@@ -1,0 +1,311 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import re
+import tempfile
+import unittest
+
+from rbench import presets, settings_ini
+
+SOURCE_TABLES = {
+    "vodka": ("crates", "larp-game", "src", "settings.rs"),
+    "kovak": ("engine", "title", "src", "settings.rs"),
+    "yotikz": ("crates", "yotikz-game", "src", "settings.rs"),
+}
+# The six title settings pinned at the title's Series X values (notes\title-settings.md 6.1), in the
+# order of the runners' tables: gamma in [picture], the other five in [untested].
+TITLE_PINS = ["gamma", "decoration_resolution_shift", "grass_lod", "shadow_alpha_tinted_shadows", "vehicle_hd_count",
+              "manual_mip_bias"]
+TITLE_PIN_VALUES = {"gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1",
+                    "shadow_alpha_tinted_shadows": "on", "vehicle_hd_count": "2", "manual_mip_bias": "0"}
+EXPECTED_KEYS = {
+    "a": {
+        "vodka": ["display_mode", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
+                  "reflex", "texture_detail"] + TITLE_PINS,
+        "yotikz": ["frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation", "reflex",
+                   "texture_detail"] + TITLE_PINS,
+    },
+    "b": {
+        "vodka": ["display_mode", "frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex",
+                  "texture_detail"] + TITLE_PINS,
+        "yotikz": ["frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex", "texture_detail"]
+        + TITLE_PINS,
+    },
+}
+for _preset in EXPECTED_KEYS.values():
+    _preset["kovak"] = _preset["vodka"]
+
+
+def _balanced(text, start, opening, closing):
+    depth = 0
+    in_string = False
+    index = start
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            if char == "\\":
+                index += 1
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == opening:
+            depth += 1
+        elif char == closing:
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    raise ValueError("unbalanced")
+
+
+def _split(body):
+    parts, depth, current, in_string, index = [], 0, [], False, 0
+    while index < len(body):
+        char = body[index]
+        if in_string:
+            current.append(char)
+            if char == "\\":
+                current.append(body[index + 1])
+                index += 1
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+            current.append(char)
+        elif char in "([{":
+            depth += 1
+            current.append(char)
+        elif char in ")]}":
+            depth -= 1
+            current.append(char)
+        elif char == "," and depth == 0:
+            parts.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+        index += 1
+    if "".join(current).strip():
+        parts.append("".join(current).strip())
+    return parts
+
+
+def _choices(expression, constants):
+    expression = expression.strip()
+    if expression in constants:
+        return constants[expression]
+    macro = re.match(r"degrees!\[(.*)\]\s*$", expression, re.S)
+    if macro:
+        return [value.strip() for value in macro.group(1).split(",") if value.strip()]
+    return re.findall(r'c\(\s*"([^"]*)"', expression)
+
+
+def options_in_source(path):
+    """[(key, page, env name or None, [values])] of the SETTINGS table of a runner's settings.rs."""
+    with open(path, "r", encoding="utf-8") as handle:
+        text = "\n".join(line for line in handle.read().splitlines() if not line.lstrip().startswith("//"))
+    constants = {}
+    for found in re.finditer(r"const (\w+): &\[Choice\] = ", text):
+        if text[found.end():found.end() + 2] == "&[":
+            end = _balanced(text, found.end() + 1, "[", "]")
+            constants[found.group(1)] = _choices(text[found.end():end], constants)
+        else:
+            constants[found.group(1)] = _choices(text[found.end():text.index(";", found.end())], constants)
+    head = "pub const SETTINGS: &[Setting] = &["
+    start = text.index(head) + len(head) - 1
+    body = text[start + 1:_balanced(text, start, "[", "]") - 1]
+    out = []
+    for item in _split(body):
+        if item.startswith("Setting {"):
+            key = re.search(r'key:\s*"([^"]+)"', item).group(1)
+            page = re.search(r"page:\s*Page::(\w+)", item).group(1).lower()
+            env = re.search(r'env:\s*Some\("([^"]+)"\)', item)
+            rest = item[re.search(r"choices:\s*", item).end():]
+            if rest.startswith("&["):
+                expression = rest[:_balanced(rest, 1, "[", "]")]
+            elif rest.startswith("degrees!"):
+                expression = rest[:_balanced(rest, rest.index("["), "[", "]")]
+            else:
+                expression = re.match(r"\w+", rest).group(0)
+            out.append((key, page, env.group(1) if env else None, _choices(expression, constants)))
+        else:
+            call = re.match(r"(\w+)\(", item)
+            arguments = _split(item[call.end():-1])
+            expression = next(a for a in arguments[3:] if a.startswith("&[") or a in constants or a.startswith("degrees!"))
+            out.append((arguments[0].strip('"'), call.group(1), None, _choices(expression, constants)))
+    return out
+
+
+def source_dir(runner):
+    """The runner's source folder from the configuration; None when it is not configured or not there."""
+    try:
+        from rbench import config
+        folder = ((config.load_config().get("runners") or {}).get(runner) or {}).get("source_dir")
+    except Exception:
+        return None
+    return folder if folder and os.path.isfile(os.path.join(folder, *SOURCE_TABLES[runner])) else None
+
+
+class WrittenFiles(unittest.TestCase):
+    def test_each_preset_and_runner_parses_back_to_the_preset(self):
+        for name in ("a", "b"):
+            preset = presets.load_preset(name)
+            for runner in settings_ini.RUNNERS:
+                with self.subTest(preset=name, runner=runner):
+                    text = settings_ini.render(preset, runner)
+                    values, strays = settings_ini.parse(text)
+                    self.assertEqual(strays, [])
+                    self.assertEqual(list(values), EXPECTED_KEYS[name][runner])
+                    self.assertEqual(values, settings_ini.runner_settings(preset, runner))
+                    table = settings_ini.options(runner)
+                    for key, value in values.items():
+                        self.assertIn(value, table[key].values, key)
+                    self.assertNotIn("resolution", values)
+                    text.encode("ascii")
+                    self.assertFalse(text.startswith("\ufeff"))
+                    self.assertTrue(text.startswith("; rbench preset %s for %s" % (name, runner)))
+                    self.assertIn("[picture]\n", text)
+                    self.assertTrue(text.endswith("\n"))
+
+    def test_preset_a_values(self):
+        preset = presets.load_preset("a")
+        self.assertEqual(settings_ini.runner_settings(preset, "vodka"), {
+            "display_mode": "borderless", "frame_rate": "60", "upscaler": "dlss", "upscaler_mode": "quality",
+            "upscaler_sharpening": "off", "frame_generation": "off", "reflex": "off", "texture_detail": "full",
+            **TITLE_PIN_VALUES})
+        self.assertEqual(settings_ini.runner_settings(preset, "kovak"), settings_ini.runner_settings(preset, "vodka"))
+
+    def test_title_pins_in_every_runner_and_preset(self):
+        for name in ("a", "b"):
+            preset = presets.load_preset(name)
+            for runner in settings_ini.RUNNERS:
+                values = settings_ini.runner_settings(preset, runner)
+                self.assertEqual({key: values.get(key) for key in TITLE_PINS}, TITLE_PIN_VALUES, (name, runner))
+                text = settings_ini.render(preset, runner)
+                self.assertIn("\n[picture]\n", text)
+                self.assertIn("\n[untested]\n", text)
+                self.assertIn("\ngrass_lod = 1\n", text)
+
+    def test_yotikz_differs(self):
+        for name in ("a", "b"):
+            preset = presets.load_preset(name)
+            yotikz = settings_ini.runner_settings(preset, "yotikz")
+            vodka = settings_ini.runner_settings(preset, "vodka")
+            self.assertNotIn("display_mode", yotikz)
+            self.assertIn("display_mode", vodka)
+            del vodka["display_mode"]
+            self.assertEqual(yotikz, vodka)
+        self.assertNotIn("display_mode", settings_ini.options("yotikz"))
+
+    def test_preset_b_has_no_upscaler_mode(self):
+        preset = presets.load_preset("b")
+        for runner in settings_ini.RUNNERS:
+            values = settings_ini.runner_settings(preset, runner)
+            self.assertEqual(values["upscaler"], "off")
+            self.assertNotIn("upscaler_mode", values)
+
+    def test_write_settings_makes_the_file_and_its_folder(self):
+        preset = presets.load_preset("a")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "data", settings_ini.TITLE_FOLDER, "settings.ini")
+            settings_ini.write_settings(preset, "kovak", path)
+            with open(path, "rb") as handle:
+                raw = handle.read()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+            self.assertNotIn(b"\r", raw)
+            self.assertEqual(settings_ini.read_settings(path), settings_ini.runner_settings(preset, "kovak"))
+
+    def test_untested_keys_go_under_their_own_header(self):
+        preset = {"name": "x", "title": "t", "settings": {"taa": 1, "frame_rate": "60", "bvh_quality": "HIGH"}}
+        text = settings_ini.render(preset, "yotikz")
+        self.assertEqual(text.splitlines()[1:], ["", "[picture]", "frame_rate = 60", "taa = 1", "", "[untested]", "bvh_quality = high"])
+
+
+class Refusals(unittest.TestCase):
+    def preset(self, **settings):
+        return {"name": "x", "title": "t", "settings": settings}
+
+    def test_unknown_key(self):
+        with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'display_mode'"):
+            settings_ini.runner_settings(self.preset(display_mode="borderless"), "yotikz")
+        with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'rain_fix'"):
+            settings_ini.runner_settings(self.preset(rain_fix="off"), "kovak")
+        self.assertEqual(settings_ini.runner_settings(self.preset(rain_fix="off"), "vodka"), {"rain_fix": "off"})
+
+    def test_value_the_option_does_not_take(self):
+        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take 'native'"):
+            settings_ini.runner_settings(self.preset(upscaler_mode="native"), "yotikz")
+        self.assertEqual(settings_ini.runner_settings(self.preset(upscaler_mode="native"), "vodka"), {"upscaler_mode": "native"})
+        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '20'"):
+            settings_ini.runner_settings(self.preset(frame_rate=20), "yotikz")
+        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '120'"):
+            settings_ini.runner_settings(self.preset(frame_rate=120), "vodka")
+
+    def test_resolution_is_never_written(self):
+        with self.assertRaisesRegex(settings_ini.SettingsError, "RESOLUTION"):
+            settings_ini.runner_settings(self.preset(resolution="3840x2160"), "vodka")
+
+    def test_default_is_left_out_and_spelling_is_the_runners(self):
+        values = settings_ini.runner_settings(self.preset(upscaler="DLSS", reflex="default", frame_rate=60, texture_detail="Full"), "vodka")
+        self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "texture_detail": "full"})
+
+    def test_no_settings_file_for_kelvaroq(self):
+        with self.assertRaises(settings_ini.SettingsError):
+            settings_ini.write_settings(presets.load_preset("a"), "kelvaroq", os.devnull)
+
+    def test_all_problems_are_named_at_once(self):
+        with self.assertRaises(settings_ini.SettingsError) as caught:
+            settings_ini.runner_settings(self.preset(display_mode="borderless", frame_rate=20, resolution="1280x720"), "yotikz")
+        text = str(caught.exception)
+        for part in ("display_mode", "'20'", "resolution"):
+            self.assertIn(part, text)
+
+
+class Tables(unittest.TestCase):
+    def test_totals_are_those_the_runners_print(self):
+        self.assertEqual([settings_ini.option_count(runner) for runner in settings_ini.RUNNERS], [116, 112, 96])
+
+    def test_printed_values(self):
+        self.assertEqual(settings_ini.printed_value("vodka", "upscaler", "off"), "Game Default (TAAU)")
+        self.assertEqual(settings_ini.printed_value("kovak", "upscaler", "off"), "Game Default (TAAU)")
+        self.assertEqual(settings_ini.printed_value("yotikz", "upscaler", "off"), "off")
+        self.assertEqual(settings_ini.printed_value("vodka", "upscaler", "dlss"), "dlss")
+        self.assertEqual(settings_ini.printed_value("vodka", "reflex", "off"), "off")
+
+    def test_environment_names_of_the_options(self):
+        table = settings_ini.options("vodka")
+        self.assertEqual(table["resolution"].env, "RESOLUTION")
+        self.assertEqual(table["upscaler_mode"].env, "UPSCALER_SCALE")
+        self.assertIsNone(table["taa"].env)
+        self.assertEqual(table["taa"].section, "picture")
+        self.assertEqual(table["bvh_quality"].section, "untested")
+
+    def test_the_parser_follows_the_runners_rules(self):
+        text = "\ufeff; comment\n# other\n[picture]\nframe_rate = 60 ; note\nupscaler=dlss # x\n\n[untested]\ntaa = 1\nstray line\n[broken\n"
+        values, strays = settings_ini.parse(text.lstrip("\ufeff"))
+        self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "taa": "1"})
+        self.assertEqual(strays, [9, 10])
+
+    def test_tables_match_the_runners_sources(self):
+        checked = 0
+        for runner in settings_ini.RUNNERS:
+            folder = source_dir(runner)
+            if not folder:
+                continue
+            checked += 1
+            with self.subTest(runner=runner):
+                found = options_in_source(os.path.join(folder, *SOURCE_TABLES[runner]))
+                table = settings_ini.options(runner)
+                self.assertEqual([item[0] for item in found], list(table))
+                prefix = presets.PREFIXES[runner] + "_"
+                for key, page, env, values in found:
+                    option = table[key]
+                    self.assertEqual(option.values, tuple(values), key)
+                    self.assertEqual(option.section, page, key)
+                    self.assertEqual(option.env, env[len(prefix):] if env else None, key)
+        if not checked:
+            self.skipTest("no runner source folder is configured (runners.<name>.source_dir)")
+
+
+if __name__ == "__main__":
+    unittest.main()

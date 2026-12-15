@@ -1,0 +1,119 @@
+{
+  "name": "a",
+  "title": "4K output, DLSS Quality (render 2560x1440), frame generation off",
+  "notes": [
+    "The default preset. It is the only configuration in which all four runners write their render size into their log, and 2560x1440 is exact on every runner's 16-pixel grid.",
+    "console: the console profile every runner is started with (--console). Kelvaroq's own default would be the game's console in its library, which is series-s on this PC.",
+    "settings: the keys written into settings.ini of the three source runners. Every key that is not named stays at the runner's default.",
+    "settings.display_mode borderless: the window of vodka and Kovak. yotikz has no such key (see runners.yotikz).",
+    "settings.frame_rate 60: the title's own frame-rate field. It sets the frame interval the title asks for and the least step of its game clock, so it must be the same number in all four. 60 is the highest value the three source runners offer, and they hold every frame to that interval.",
+    "settings.upscaler dlss with settings.upscaler_mode quality: DLSS Super Resolution at two thirds of the output, 2560x1440 for 3840x2160.",
+    "settings.upscaler_sharpening off: left alone, vodka and Kovak sharpen at 0.2 and yotikz and Kelvaroq not at all.",
+    "settings.frame_generation off and settings.reflex off: Reflex is on by default in all four and moves the start of each frame.",
+    "settings.texture_detail full: the default, written so that the log shows it.",
+    "env: variables given to the three source runners, named here without the runner's prefix (LARP_, KOVAK_, YOTIKZ_).",
+    "env.RESOLUTION: the output size. It is given at the launch only; the runners refuse it in settings.ini.",
+    "env.DLSS_PRESET K: the DLSS model. Left alone, vodka and Kovak use K and yotikz uses M.",
+    "runners.<name>: what one source runner needs differently: settings_remove (keys it does not have), settings (keys only it gets), env and env_remove (variables), expect (differences in the proof).",
+    "runners.yotikz: it has no display_mode key; YOTIKZ_FULLSCREEN=1 makes its window borderless at the start (the bare exe opens a normal window otherwise). Its log has no line that confirms the window mode.",
+    "kelvaroq.console, kelvaroq.profile, kelvaroq.set: how the conditions reach kelvaroq-cli bench: --console, --profile NAME (null: none) and one --set key=value for each entry of set, with the key names of Kelvaroq's settings catalogue. Both blocks were accepted by kelvaroq-cli settings validate.",
+    "kelvaroq.set.frame_rate and kelvaroq.set.frame_rate_cap: Kelvaroq stores two fields, the title's frame rate and the launcher's cap. The game's own cap is 30 on this PC and would be inherited, so both are set to 60.",
+    "kelvaroq.set.draw_distance, crowd_density, traffic_density, scaling_mode: the defaults, set so that the game's own values cannot leak in.",
+    "kelvaroq.profile_template: the same settings in Kelvaroq's preset format, for a profile saved once by hand with kelvaroq-cli profile save rbench-a --from - (Kelvaroq asks the player in a dialog). To use it, set kelvaroq.profile to rbench-a and keep kelvaroq.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
+    "kelvaroq.expect: what differs in the proof for Kelvaroq. frame_rate_cap is the value its bench-settings.json must show. Its DLSS model cannot be chosen from the command line and its log prints preset 0 (its own table, which its text gives as K at Quality on this card), so the model stays unproven for Kelvaroq.",
+    "expect: what the checks look for in the files of a run: output and render size, upscaler and mode, DLSS model, frame generation, the title's frame rate, Reflex, console profile, ray tracing.",
+    "Not set anywhere, because the default is the same in all four: ray tracing (on, the title's own values), HDR (off), vsync (off), draw distance and densities (100 %).",
+    "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X (research: notes\\title-settings.md section 6.1). Kelvaroq's profile hands its runs a settings.xml with the title's Series S values for five of them (grassLod 0.8, vehicleHDCount 0, decorationResolutionShift 1, no tinted shadows, manualMipBias -1.5) and the player's brightness 22; the three source runners would otherwise take whatever settings.xml their data folder holds. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. The Series S values cannot be matched instead: 0.8 and -1.5 are not values any of the four takes.",
+    "kelvaroq.set carries the same six keys (scope title in Kelvaroq's catalogue), so Kelvaroq writes the same values.",
+    "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...), for Kelvaroq in its session.log; title.console_preset checks the title's own start values against its Series X values.",
+    "Every other title setting keeps the title's Series X start value: a source runner's data folder holds the benchmark save and the settings profile container but no storage\\settings\\settings.xml, so the title has no file to load. Kelvaroq's launcher puts its profile's settings.xml into its runs; the check title.settings_file reports which of its fields differ from the Series X values and are not pinned.",
+    "Cannot be pinned in any runner: fsrQuality (quality of the title's own FidelityFX upscaler, not in use under DLSS or the title's TAAU), fsrSharpen, sharpenEnabled, anisotropicFiltering, the HDR fields, and the title's UI-plane fields, which each source runner sets itself.",
+    "Cannot be made equal by settings: how each runner presents a 3840x2160 picture on a smaller panel, Kelvaroq's value 1 for the title's temporal anti-aliasing field (the others leave the title's 2), and the acceleration-structure build flags of each runner."
+  ],
+  "console": "series-x",
+  "settings": {
+    "display_mode": "borderless",
+    "frame_rate": "60",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "upscaler_sharpening": "off",
+    "frame_generation": "off",
+    "reflex": "off",
+    "texture_detail": "full",
+    "gamma": "15",
+    "decoration_resolution_shift": "0",
+    "grass_lod": "1",
+    "shadow_alpha_tinted_shadows": "on",
+    "vehicle_hd_count": "2",
+    "manual_mip_bias": "0"
+  },
+  "env": {
+    "RESOLUTION": "3840x2160",
+    "DLSS_PRESET": "K"
+  },
+  "runners": {
+    "yotikz": {
+      "settings_remove": ["display_mode"],
+      "env": {"FULLSCREEN": "1"}
+    }
+  },
+  "kelvaroq": {
+    "console": "series-x",
+    "profile": null,
+    "set": {
+      "resolution": "3840x2160",
+      "frame_rate": "60",
+      "frame_rate_cap": "60",
+      "upscaler": "dlss",
+      "upscaler_mode": "quality",
+      "upscaler_sharpening": "off",
+      "frame_generation": "off",
+      "reflex": "off",
+      "texture_detail": "full",
+      "draw_distance": "100%",
+      "crowd_density": "100%",
+      "traffic_density": "100%",
+      "scaling_mode": "1/1",
+      "gamma": "15",
+      "decoration_resolution_shift": "0",
+      "grass_lod": "1",
+      "shadow_alpha_tinted_shadows": "on",
+      "vehicle_hd_count": "2",
+      "manual_mip_bias": "0"
+    },
+    "profile_template": {
+      "format": "kelvaroq-preset",
+      "version": 1,
+      "name": "rbench-a",
+      "graphics_version": 1,
+      "settings": {
+        "title_settings": {"resolution": "3840x2160", "frame_rate": "60", "scaling_mode": "1/1", "gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1", "shadow_alpha_tinted_shadows": "on", "vehicle_hd_count": "2", "manual_mip_bias": "0"},
+        "frame_rate_cap": 60,
+        "upscaler": "dlss",
+        "dlss_mode": "quality",
+        "sharpen": 0,
+        "frame_generation": "off",
+        "frame_generator": "dlss",
+        "reflex": "off",
+        "texture_detail": 0,
+        "draw_distance": 100,
+        "crowd_density": 100,
+        "traffic_density": 100
+      }
+    },
+    "expect": {"frame_rate_cap": 60}
+  },
+  "expect": {
+    "output": "3840x2160",
+    "render": "2560x1440",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "dlss_preset": "K",
+    "frame_generation": "off",
+    "frame_rate": 60,
+    "reflex": "off",
+    "console": "series-x",
+    "ray_tracing": "on",
+    "title_settings": {"gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1", "shadow_alpha_tinted_shadows": "on", "vehicle_hd_count": "2", "manual_mip_bias": "0"}
+  }
+}

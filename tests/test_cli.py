@@ -1,0 +1,253 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import contextlib
+import io
+import json
+import subprocess
+import unittest
+import unittest.mock
+
+import core_support
+from rbench import cli, lock, runone, winutil
+
+BENCH = os.path.join(core_support.REPO, "bench.py")
+
+
+class CommandLineTest(unittest.TestCase):
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg_path = os.path.join(self.work, "config.json")
+        with open(self.cfg_path, "w", encoding="utf-8") as handle:
+            json.dump({"work_dir": self.work, "fake": True, "game_exe": "",
+                       "kelvaroq": {"install_dir": os.path.join(self.work, "k"),
+                                    "data_dir": os.path.join(self.work, "kd"), "game": "1"},
+                       "runners": {}}, handle)
+        self.cfg = core_support.fake_config(self.work)
+
+    def main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    def test_parser(self):
+        arguments = cli.build_parser().parse_args(["run", "kovak", "--zones", "1,2", "--warm", "--input", "script",
+                                                   "--label", "x", "--dry-run"])
+        self.assertEqual((arguments.runner, arguments.zones, arguments.warm, arguments.input_method,
+                          arguments.provider, arguments.preset, arguments.dry_run),
+                         ("kovak", "1,2", True, "script", None, "a", True))
+
+    def test_wrong_arguments_and_configuration(self):
+        self.assertEqual(self.main("--config", self.cfg_path, "run", "larp")[0], runone.EXIT_USAGE)
+        self.assertEqual(self.main("--config", self.cfg_path)[0], runone.EXIT_USAGE)
+        code, text = self.main("--config", os.path.join(self.work, "missing.json"), "list")
+        self.assertEqual(code, runone.EXIT_USAGE)
+        self.assertIn("configuration error", text)
+
+    def test_doctor_changes_nothing(self):
+        before = sorted(os.listdir(self.work))
+        code, text = self.main("--config", self.cfg_path, "doctor")
+        self.assertEqual(code, 0, text)
+        self.assertIn("result: ready for a run", text)
+        self.assertIn("[skip] profile:", text)
+        self.assertEqual(sorted(os.listdir(self.work)), before)
+
+    def test_setup_does_nothing_in_a_fake_configuration(self):
+        code, text = self.main("--config", self.cfg_path, "setup")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to set up", text)
+
+    @unittest.skipUnless(os.path.isfile(os.path.join(core_support.REPO, "proxy", "build", "xinput1_4.dll")),
+                         "the proxy DLL is not built")
+    def test_setup_says_what_became_of_the_profile_container(self):
+        cfg = core_support.fake_config(self.work, fake=False)       # no runner configured: no host is copied
+        answers = ({"files": {}, "profile": None, "profile_action": "absent",
+                    "profile_problem": "no container found (test)"},
+                   {"files": {"a": {}}, "profile_action": "created", "profile_problem": None,
+                    "profile": {"container": "7952987A/saves/u/i/SettingsProfileSettings~x", "source": "D:\\d"}})
+        texts = []
+        for answer in answers:
+            with core_support.stub_modules():
+                sys.modules["rbench.vendor"].setup_vendor = lambda cfg, force=False, answer=answer: dict(answer)
+                out = io.StringIO()
+                texts.append((cli.cmd_setup(cfg, False, out), out.getvalue()))
+        self.assertEqual(texts[0][0], 1)
+        self.assertIn("FAILED settings profile container: no container found (test)", texts[0][1])
+        self.assertEqual(texts[1][0], 0, texts[1][1])
+        self.assertIn("settings profile container created: 7952987A/saves/u/i/SettingsProfileSettings~x", texts[1][1])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "hosts")))
+
+    def test_list_summarize_compare(self):
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_list(self.cfg, out), 0)
+        self.assertIn("no runs", out.getvalue())
+        result = core_support.run_fake(self.work, dry_run=True, label="first")
+        out = io.StringIO()
+        cli.cmd_list(self.cfg, out)
+        lines = out.getvalue().splitlines()
+        self.assertTrue(lines[0].startswith("run "))
+        self.assertIn(os.path.basename(result["run_dir"]), lines[1])
+        self.assertIn("dry_run", lines[1])
+        self.assertIn("first", lines[1])
+        self.assertEqual(cli.resolve_run_dir(self.cfg, os.path.basename(result["run_dir"])), result["run_dir"])
+        self.assertIsNone(cli.resolve_run_dir(self.cfg, "nothing-here"))
+        self.assertEqual(cli.cmd_summarize(self.cfg, "nothing-here", io.StringIO()), runone.EXIT_USAGE)
+        with core_support.stub_modules() as calls:
+            self.assertEqual(cli.cmd_summarize(self.cfg, result["run_dir"], io.StringIO()), 0)
+            self.assertEqual([step for step, _ in calls], ["analyse", "checks", "report"])
+            out = io.StringIO()
+            self.assertEqual(cli.cmd_compare(self.cfg, [result["run_dir"]], False, "a", None, out), 0)
+            self.assertIn("stub comparison of 1 run", out.getvalue())
+            # A dry run is never "the latest complete run".
+            self.assertEqual(cli.cmd_compare(self.cfg, [], True, "a", None, io.StringIO()), 1)
+
+    def test_stop_without_a_run(self):
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_stop(self.cfg, out), 0)
+        self.assertIn("nothing of ours is left", out.getvalue())
+
+    def test_stop_after_a_crashed_harness(self):
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-vodka-a")
+        os.makedirs(run_dir)
+        runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
+                                   "runner": {"name": "vodka"}})
+        child = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
+        child.wait()
+        with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
+            json.dump({"pid": child.pid, "runner": "vodka", "run_dir": run_dir}, handle)
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_stop(self.cfg, out), 0, out.getvalue())
+        self.assertFalse(os.path.exists(lock.lock_path(self.work)))
+        record = runone.read_run(run_dir)
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(record["failure"]["code"], "stopped")
+        self.assertIn("stopped_by_command", record["flags"])
+
+    def test_list_and_the_last_line_give_the_report_verdict(self):
+        # Review finding F2: checks.json said valid, results.json says the capture is not healthy; the report says
+        # INVALID, and so must the console's last line and bench.py list.
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-vodka-a")
+        os.makedirs(run_dir)
+        runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "complete", "flags": [],
+                                   "runner": {"name": "vodka"}, "passes": [{"pass": 1, "zone": 1, "measured": True}]})
+        for name, value in (("results.json", {"zones": [{"pass": 1, "zone": 1, "fps_mean": 30.0}],
+                                              "fps_mean_of_zones": 30.0,
+                                              "capture_health": {"ok": False, "problems": ["another swap chain"]}}),
+                            ("checks.json", {"verdict": "valid", "checks": []})):
+            with open(os.path.join(run_dir, name), "w", encoding="utf-8") as handle:
+                json.dump(value, handle)
+        self.assertIn("verdict invalid", runone.result_line(run_dir))
+        out = io.StringIO()
+        cli.cmd_list(self.cfg, out)
+        self.assertIn(" invalid ", out.getvalue().splitlines()[1] + " ")
+
+    def test_stop_names_what_is_left_of_a_kelvaroq_run(self):
+        # Review finding S3: the harness of a Kelvaroq run is gone, its kelvaroq-cli still runs. stop must not say
+        # "nothing of ours is left", and must not end Kelvaroq's processes either.
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-kelvaroq-a")
+        os.makedirs(run_dir)
+        runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
+                                   "runner": {"name": "kelvaroq"}})
+        stand_in = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+                                    creationflags=winutil.CREATE_NO_WINDOW)
+        self.addCleanup(stand_in.wait)
+        self.addCleanup(stand_in.kill)
+        harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
+        harness.wait()
+        with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
+            json.dump({"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
+                       "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid)}, handle)
+        out = io.StringIO()
+        saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
+        cli.KELVAROQ_STOP_WAIT_FAKE_S = 1.0
+        try:
+            code = cli.cmd_stop(self.cfg, out)
+        finally:
+            cli.KELVAROQ_STOP_WAIT_FAKE_S = saved
+        text = out.getvalue()
+        self.assertEqual(code, 1, text)
+        self.assertIn("still running: kelvaroq-cli of the run, process %d" % stand_in.pid, text)
+        self.assertIn("Press Escape in the game's window", text)
+        self.assertIn("NOT everything could be cleaned up", text)
+        self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
+        self.assertEqual(runone.read_run(run_dir)["status"], "aborted")
+
+    def test_stop_in_a_console_that_is_not_elevated(self):
+        # Review finding S5: without elevation the capture's trace session can be neither seen nor stopped.
+        cfg = dict(self.cfg, fake=False)
+        out = io.StringIO()
+        with unittest.mock.patch.object(winutil, "is_elevated", return_value=False):
+            self.assertEqual(cli.cmd_stop(cfg, out), 1)
+        self.assertIn("this console is not elevated", out.getvalue())
+        self.assertIn("NOT everything could be cleaned up", out.getvalue())
+
+    def test_setup_waits_for_a_build(self):
+        # Review finding S12: hashing or copying a runner's exe while cargo links it can make the build fail.
+        cfg = dict(self.cfg, fake=False)
+        out = io.StringIO()
+        with unittest.mock.patch.object(winutil, "processes_named",
+                                        return_value=[{"name": "cargo.exe", "pid": 77}]):
+            self.assertEqual(cli.cmd_setup(cfg, False, out), runone.EXIT_REFUSED)
+        self.assertIn("refused: a build is running (cargo.exe process 77)", out.getvalue())
+
+    def test_stop_from_a_second_console_during_a_run(self):
+        answers = []
+
+        def second_console(work):
+            if core_support.wait_for(lambda: (lock.read_lock(lock.lock_path(work)) or {}).get("runner_pid"), 60):
+                out = io.StringIO()
+                answers.append((cli.cmd_stop(self.cfg, out), out.getvalue()))
+
+        result = core_support.run_fake(self.work, zones="6", speed=20, during=second_console)
+        self.assertEqual(len(answers), 1, result["output"])
+        code, text = answers[0]
+        self.assertEqual(code, 0, text)
+        self.assertIn("the harness stopped the run and cleaned up", text)
+        record = result["record"]
+        self.assertEqual(record["status"], "aborted")
+        self.assertEqual(record["failure"]["code"], "stop_requested")
+        self.assertEqual(result["code"], 5)
+        self.assertFalse(core_support.lock_exists(self.work))
+        self.assertEqual(core_support.fake_runner_processes(result["run_dir"]), [])
+
+
+class EndToEndTest(unittest.TestCase):
+    """bench.py run vodka --zones 1,2 with "fake": true, through every owner's
+    real module: the fake runner, FakeCapture, the analysis, the checks and the
+    report."""
+
+    def test_fake_run_through_bench_py(self):
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        cfg_path = os.path.join(work, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as handle:
+            json.dump({"work_dir": work, "fake": True, "game_exe": "",
+                       "kelvaroq": {"install_dir": os.path.join(work, "k"), "data_dir": os.path.join(work, "kd"),
+                                    "game": "1"}, "runners": {}}, handle)
+        env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
+        done = subprocess.run([sys.executable, "-I", BENCH, "--config", cfg_path, "run", "vodka", "--zones", "1,2"],
+                              capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL,
+                              creationflags=winutil.CREATE_NO_WINDOW)
+        output = (done.stdout + done.stderr).decode("utf-8", "replace")
+        self.assertEqual(done.returncode, 0, output)
+        run_dir = core_support.only_run_dir(work)
+        record = runone.read_run(run_dir)
+        self.assertEqual(record["status"], "complete", output)
+        self.assertEqual([p["zone"] for p in record["passes"]], [1, 2])
+        self.assertEqual(record["capture"].get("csv"), "presentmon-frames.csv")
+        for name in ("results.json", "checks.json", "report.md", "presentmon-frames.csv", "scenario.jsonl"):
+            self.assertTrue(os.path.isfile(os.path.join(run_dir, name)), name)
+        with open(os.path.join(run_dir, "results.json"), "r", encoding="utf-8") as handle:
+            results = json.load(handle)
+        self.assertEqual([zone["zone"] for zone in results["zones"]], [1, 2])
+        self.assertIn("results.json written", output)
+        self.assertIn("checks.json written", output)
+        self.assertIn("report.md written", output)
+        self.assertFalse(core_support.lock_exists(work))
+
+
+if __name__ == "__main__":
+    unittest.main()

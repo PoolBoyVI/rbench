@@ -1,0 +1,93 @@
+{
+  "name": "a-taa1",
+  "title": "Preset a with the title's temporal anti-aliasing field at 1 in every runner (the value Kelvaroq's engine gives it)",
+  "notes": [
+    "Preset a in every other respect: the same output and render size, upscaler, DLSS model, frame rate, console, the six pinned title settings and the same Kelvaroq command apart from taa. Read presets\\a.json for the reasons behind each value.",
+    "taa: the title's temporal anti-aliasing field (title field +0x4CC; 0 off, 1 and 2 on). The title's own value on Series X is 2, and the three source runners leave it at 2 under preset a. Kelvaroq's engine logs 'settings: title temporal AA requested=2.0 effective=1.0' in every run, so Kelvaroq renders with 1. What 1 changes against 2 is not known.",
+    "This preset puts taa = 1 into settings.ini of the three source runners and --set taa=1 into Kelvaroq's command, so that all four render with the same value. It serves two purposes: the A/B comparison of one source runner under a and a-taa1 (docs\\first-runs.md), which shows whether the field matters, and a comparison of all four runners in which the title temporal AA condition is equal.",
+    "expect.title_settings adds taa 1: the check title.settings finds it in the runner's log (the title's first settings apply: ours put in: taa 1 (the title's 2)), and title.temporal_aa expects 1.",
+    "kelvaroq.profile is null and there is no profile template: Kelvaroq gets the values by --set, as under preset a."
+  ],
+  "console": "series-x",
+  "settings": {
+    "display_mode": "borderless",
+    "frame_rate": "60",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "upscaler_sharpening": "off",
+    "frame_generation": "off",
+    "reflex": "off",
+    "texture_detail": "full",
+    "gamma": "15",
+    "decoration_resolution_shift": "0",
+    "grass_lod": "1",
+    "shadow_alpha_tinted_shadows": "on",
+    "vehicle_hd_count": "2",
+    "manual_mip_bias": "0",
+    "taa": "1"
+  },
+  "env": {
+    "RESOLUTION": "3840x2160",
+    "DLSS_PRESET": "K"
+  },
+  "runners": {
+    "yotikz": {
+      "settings_remove": [
+        "display_mode"
+      ],
+      "env": {
+        "FULLSCREEN": "1"
+      }
+    }
+  },
+  "kelvaroq": {
+    "console": "series-x",
+    "profile": null,
+    "set": {
+      "resolution": "3840x2160",
+      "frame_rate": "60",
+      "frame_rate_cap": "60",
+      "upscaler": "dlss",
+      "upscaler_mode": "quality",
+      "upscaler_sharpening": "off",
+      "frame_generation": "off",
+      "reflex": "off",
+      "texture_detail": "full",
+      "draw_distance": "100%",
+      "crowd_density": "100%",
+      "traffic_density": "100%",
+      "scaling_mode": "1/1",
+      "gamma": "15",
+      "decoration_resolution_shift": "0",
+      "grass_lod": "1",
+      "shadow_alpha_tinted_shadows": "on",
+      "vehicle_hd_count": "2",
+      "manual_mip_bias": "0",
+      "taa": "1"
+    },
+    "expect": {
+      "frame_rate_cap": 60
+    }
+  },
+  "expect": {
+    "output": "3840x2160",
+    "render": "2560x1440",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "dlss_preset": "K",
+    "frame_generation": "off",
+    "frame_rate": 60,
+    "reflex": "off",
+    "console": "series-x",
+    "ray_tracing": "on",
+    "title_settings": {
+      "gamma": "15",
+      "decoration_resolution_shift": "0",
+      "grass_lod": "1",
+      "shadow_alpha_tinted_shadows": "on",
+      "vehicle_hd_count": "2",
+      "manual_mip_bias": "0",
+      "taa": "1"
+    }
+  }
+}

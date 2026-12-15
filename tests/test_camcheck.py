@@ -1,0 +1,206 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import shutil
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import checks_support as cs  # noqa: E402
+from rbench import camcheck, route  # noqa: E402
+
+KELVAROQ_RUNS = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq", "benchmarks")
+KELVAROQ_RUN_IDS = ("20261215-033835-88f10e6587484076a9aae1c3ec08b46d", "20261215-035024-f98f3d59b4ba4a249c2903f4f588d4c8")
+
+
+def real_route():
+    return route.load_route("virage-reference")
+
+
+class RealFlights(unittest.TestCase):
+
+    def test_kelvaroq_runs_pass_every_zone(self):
+        folders = [os.path.join(KELVAROQ_RUNS, run_id) for run_id in KELVAROQ_RUN_IDS]
+        folders = [folder for folder in folders if os.path.isfile(os.path.join(folder, "p1-flight-camera.csv"))]
+        if not folders:
+            self.skipTest("Kelvaroq's benchmark runs are not on this PC")
+        the_route = real_route()
+        limits = camcheck.tolerances_of(the_route)
+        for folder in folders:
+            for zone in range(1, 7):
+                with self.subTest(run=os.path.basename(folder)[:15], zone=zone):
+                    rows, problems = camcheck.read_camera_csv(os.path.join(folder, "p%d-flight-camera.csv" % zone))
+                    self.assertEqual(problems, [])
+                    result = camcheck.check_track(camcheck.zone_of(the_route, zone), rows, limits)
+                    self.assertEqual(result["status"], "pass", result["reasons"])
+                    self.assertLess(result["max_error_m"], 0.001)
+
+    def test_smoke_flights_pass(self):
+        the_route = real_route()
+        for runner in ("vodka", "kovak", "yotikz"):
+            with self.subTest(runner=runner):
+                rows, problems = camcheck.read_camera_csv(
+                    os.path.join(cs.FIXTURES, cs.SMOKE[runner]["name"] + "-p1-flight-camera.csv"))
+                self.assertEqual(problems, [])
+                result = camcheck.check_track(camcheck.zone_of(the_route, 1), rows, camcheck.tolerances_of(the_route))
+                self.assertEqual(result["status"], "pass", result["reasons"])
+                self.assertLess(result["max_error_m"], 0.001)
+                self.assertLess(result["end_error_m"], 0.001)
+        # yotikz's 1132 ms hitch left one sample late, and one alone is no failure
+        self.assertEqual(result["late_rows"], 1)
+        self.assertGreater(result["lag_max_s"], 1.0)
+
+    def test_smoke_quarters(self):
+        for runner in ("vodka", "kovak", "yotikz"):
+            window = cs.smoke_windows(runner)[0]
+            result = camcheck.check_quarters(window["start_qpc"], window["checkpoints_qpc"], window["end_qpc"],
+                                             window["qpc_hz"], 60)
+            self.assertEqual(result["status"], "pass", (runner, result))
+            self.assertLess(abs(result["worst_s"]), 0.2)
+
+
+class SyntheticTracks(unittest.TestCase):
+
+    def setUp(self):
+        self.route = cs.synthetic_route()
+        self.straight = camcheck.zone_of(self.route, 1)
+        self.curve = camcheck.zone_of(self.route, 2)
+
+    def check(self, zone, **kwargs):
+        return camcheck.check_track(zone, cs.camera_rows(zone, **kwargs))
+
+    def test_on_the_route(self):
+        for zone in (self.straight, self.curve):
+            result = self.check(zone)
+            self.assertEqual(result["status"], "pass", result["reasons"])
+            self.assertAlmostEqual(result["lag_median_s"], 0.033, places=2)
+            self.assertLess(result["max_error_m"], 0.01)
+
+    def test_leaving_the_route(self):
+        for zone in (self.straight, self.curve):
+            result = self.check(zone, offset=(0.0, 0.0, 2.0), offset_between=(20.0, 25.0))
+            self.assertEqual(result["status"], "fail")
+            self.assertGreaterEqual(result["off_rows"], 4)
+            self.assertIn("off the route", result["reasons"][0])
+
+    def test_a_stall(self):
+        result = self.check(self.straight, stall=(20.0, 23.0))
+        self.assertEqual(result["status"], "fail")
+        self.assertGreaterEqual(result["late_rows"], 2)
+        self.assertTrue(any("not where the route's clock puts it" in reason for reason in result["reasons"]))
+
+    def test_the_wrong_speed(self):
+        for zone in (self.straight, self.curve):
+            result = self.check(zone, speed=1.05)
+            self.assertEqual(result["status"], "fail", zone["index"])
+
+    def test_looking_elsewhere(self):
+        result = self.check(self.straight, yaw_error=2.0)
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("heading" in reason for reason in result["reasons"]))
+
+    def test_stopping_short(self):
+        result = self.check(self.straight, stop_at=40.0)
+        self.assertEqual(result["status"], "fail")
+        self.assertTrue(any("no camera sample" in reason for reason in result["reasons"]))
+
+    def test_one_late_sample_alone_passes(self):
+        rows = cs.camera_rows(self.straight)
+        track = camcheck.Track(self.straight)
+        seconds, _point, yaw = rows[30]
+        rows[30] = (seconds, track.position(seconds - 2.0), yaw)
+        result = camcheck.check_track(self.straight, rows)
+        self.assertEqual(result["status"], "pass", result["reasons"])
+        self.assertEqual(result["late_rows"], 1)
+
+    def test_too_few_samples_is_unknown(self):
+        result = camcheck.check_track(self.straight, cs.camera_rows(self.straight)[:5])
+        self.assertEqual(result["status"], "unknown")
+        self.assertIn("too few", result["reasons"][0])
+
+    def test_tolerances_come_from_the_route(self):
+        limits = camcheck.tolerances_of({"checker": {"suggested_tolerances": {"position_m": 0.2, "lag_max_s": "x"}}})
+        self.assertEqual(limits["position_m"], 0.2)
+        self.assertEqual(limits["lag_max_s"], camcheck.DEFAULT_TOLERANCES["lag_max_s"])
+        self.assertEqual(camcheck.tolerances_of(real_route())["position_m"], 0.05)
+
+    def test_a_zone_without_a_model(self):
+        with self.assertRaises(camcheck.RouteError):
+            camcheck.Track({"index": 9, "position": {"model": "teleport", "T": 10}})
+        with self.assertRaises(camcheck.RouteError):
+            camcheck.Track({"index": 9, "position": {"model": "linear", "A": [0, 0, 0], "B": [1, 1, 1]}})
+
+
+class Quarters(unittest.TestCase):
+
+    def test_exact(self):
+        hz = 10000000
+        result = camcheck.check_quarters(0, [15 * hz, 30 * hz, 45 * hz], 60 * hz, hz, 60)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["quarters_s"], [15.0, 15.0, 15.0, 15.0])
+
+    def test_a_long_quarter_fails(self):
+        hz = 10000000
+        result = camcheck.check_quarters(0, [15 * hz, int(31.2 * hz), 45 * hz], 60 * hz, hz, 60)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("second quarter lasted 16.20 s", result["reasons"][0])
+
+    def test_the_synthetic_runs_twenty_times_too_fast(self):
+        hz = 10000000
+        result = camcheck.check_quarters(0, [int(0.75 * hz), int(1.5 * hz), int(2.25 * hz)], 3 * hz, hz, 60)
+        self.assertEqual(result["status"], "fail")
+
+    def test_a_missing_mark_fails(self):
+        # The plugin writes all five marks of every flight it finishes; a flight without one is not
+        # the route's flight (review finding F7: it used to answer unknown, so the pass was ranked).
+        hz = 10000000
+        result = camcheck.check_quarters(0, [15 * hz, None, 45 * hz], 60 * hz, hz, 60)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("a mark of the flight is missing", result["reasons"][-1])
+        result = camcheck.check_quarters(0, [15 * hz, 30 * hz], 60 * hz, hz, 60)
+        self.assertEqual(result["status"], "fail")
+        # Without a counter frequency nothing can be timed: that stays unknown.
+        self.assertEqual(camcheck.check_quarters(0, [1, 2, 3], 4, None, 60)["status"], "unknown")
+
+    def test_the_whole_flight_is_timed_too(self):
+        hz = 10000000
+        # Each quarter 0.9 s long (within 1 s), the flight 3.6 s long: the whole flight fails.
+        marks = [int(15.9 * hz), int(31.8 * hz), int(47.7 * hz)]
+        result = camcheck.check_quarters(0, marks, int(63.6 * hz), hz, 60)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("the flight lasted 63.60 s, not 60.00 s", result["reasons"][-1])
+        self.assertAlmostEqual(result["total_s"], 63.6)
+
+
+class CameraFiles(unittest.TestCase):
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="rbench-cam-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def write(self, text):
+        path = os.path.join(self.folder, "p1-flight-camera.csv")
+        with open(path, "w", encoding="ascii", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    def test_a_torn_last_line(self):
+        path = self.write(cs.CAMERA_HEADER + "\n1.0,1,2,3,0,0,10,0\n2.0,1,2,3,0,0,nan,0\n3.0,1,2")
+        rows, problems = camcheck.read_camera_csv(path)
+        self.assertEqual(len(rows), 2)
+        self.assertIsNone(rows[1][2])
+        self.assertEqual(len(problems), 1)
+
+    def test_missing_columns(self):
+        rows, problems = camcheck.read_camera_csv(self.write("seconds,x,y\n1,2,3\n"))
+        self.assertEqual(rows, [])
+        self.assertIn("lacks the column(s) z", problems[0])
+
+    def test_a_missing_file(self):
+        rows, problems = camcheck.read_camera_csv(os.path.join(self.folder, "none.csv"))
+        self.assertEqual(rows, [])
+        self.assertIn("cannot be read", problems[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

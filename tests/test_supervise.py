@@ -1,0 +1,221 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import subprocess
+import unittest
+
+import core_support
+from rbench import lock, runone, supervise, winutil
+
+
+class OutcomeTest(unittest.TestCase):
+    """One harness run per outcome, with the fake runner and stand-ins for the
+    other owners' modules. Each asserts the final run.json, that no process of
+    ours is left and that the lock is gone."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+
+    def run_fake(self, **arguments):
+        result = core_support.run_fake(self.work, **arguments)
+        self.addCleanup(self.kill_leftovers, result)
+        record = result["record"]
+        self.assertIsNotNone(record, result["output"])
+        self.assertFalse(core_support.lock_exists(self.work), "the lock is left")
+        self.assertFalse(os.path.exists(lock.stop_path(self.work)))
+        self.assertEqual(core_support.fake_runner_processes(result["run_dir"]), [], "the fake runner is left")
+        self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [],
+                         "a child process is left")
+        self.assertEqual(len(record["clock_sync"]), 2)
+        self.assertIn("fake", record["flags"])
+        self.assertTrue(record["timeline_qpc"]["runner_exited"])
+        return result
+
+    @staticmethod
+    def kill_leftovers(result):
+        for pid in core_support.fake_runner_processes(result["run_dir"] or ""):
+            winutil.terminate_pid(pid)
+
+    def assert_failure(self, result, status, code, exit_code):
+        record = result["record"]
+        self.assertEqual(record["status"], status, result["output"])
+        self.assertEqual((record["failure"] or {}).get("code"), code, result["output"])
+        self.assertEqual(result["code"], exit_code)
+        # A failed run is analysed too, with its final status already in run.json.
+        self.assertEqual(result["calls"], [("analyse", status), ("checks", status), ("report", status)])
+
+    def test_complete(self):
+        result = self.run_fake(zones="4,5")
+        record = result["record"]
+        self.assertEqual(result["code"], 0, result["output"])
+        self.assertEqual(record["status"], "complete")
+        self.assertIsNone(record["failure"])
+        self.assertEqual(record["runner"]["exit_code"], 0)
+        for key, value in record["timeline_qpc"].items():
+            self.assertGreater(value, 0, key)
+        timeline = record["timeline_qpc"]
+        self.assertTrue(timeline["capture_started"] <= timeline["runner_started"] <= timeline["first_event"]
+                        <= timeline["finished"] <= timeline["runner_exited"])
+        self.assertEqual([p["zone"] for p in record["passes"]], [4, 5])
+        self.assertNotIn("runner_killed", record["flags"])
+        self.assertIn("no_profile_container", record["flags"])
+        self.assertFalse(record["profile_container"]["in_place"])
+        self.assertEqual(result["calls"], [("analyse", "complete"), ("checks", "complete"), ("report", "complete")])
+        with open(os.path.join(result["run_dir"], "keys.txt"), "r", encoding="ascii") as handle:
+            keys = handle.read().splitlines()
+        self.assertIn("Enter 0.200 0.000", keys)
+        self.assertGreaterEqual(record["input_presses"]["accepts"], 1)
+        self.assertEqual(keys.count("Enter 0.200 0.000"), record["input_presses"]["accepts"])
+        self.assertEqual(keys.count("J 0.150 0.000"), record["input_presses"]["nudges"])
+        for name in ("runner.log", "scenario.jsonl", "p1-flight-camera.csv", "p2-flight-camera.csv", "p2-path.csv",
+                     "harness.log", "presentmon-frames.csv", "results.json", "checks.json", "report.md"):
+            self.assertTrue(os.path.isfile(os.path.join(result["run_dir"], name)), name)
+        self.assertIn("close message posted", result["output"])
+        self.assertIn("this is the first start of the host", result["output"])
+        self.assertTrue(record["runner"]["host_first_start"])
+        stub = [c for c in core_support.StubCapture.instances if c.run_dir == result["run_dir"]][0]
+        self.assertEqual(stub.calls, ["start", "stop"])
+        self.assertEqual(stub.process_id, record["runner"]["process_id"])
+        self.assertEqual(stub.process_name, "vodka.exe")
+
+    def test_hook_inert(self):
+        result = self.run_fake(fail="hook_inert")
+        self.assert_failure(result, "failed", "hook_inert", 1)
+        self.assertIn("staying inert", result["record"]["failure"]["detail"])
+        self.assertEqual(result["record"]["runner"]["exit_code"], 0)      # closed by its window
+
+    def test_hook_timeout(self):
+        result = self.run_fake(fail="hook_timeout", speed=60)
+        self.assert_failure(result, "failed", "hook_timeout", 1)
+        self.assertIn("180 s", result["record"]["failure"]["detail"])
+
+    def test_startup_timeout(self):
+        result = self.run_fake(fail="startup_timeout", speed=60)
+        self.assert_failure(result, "failed", "startup_timeout", 1)
+        self.assertIn("600 s", result["record"]["failure"]["detail"])
+        self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
+        self.assertEqual(result["record"]["timeline_qpc"]["first_event"], 0)
+        self.assertIn("waiting for the game to reach the world", result["output"])
+
+    def test_scenario_error_after_a_good_pass(self):
+        result = self.run_fake(fail="scenario_error", zones="4,5")
+        self.assert_failure(result, "incomplete", "scenario_error", 3)
+        self.assertIn("camera_not_on_route", result["record"]["failure"]["detail"])
+        self.assertIn("pass 2 zone 5", result["record"]["failure"]["detail"])
+        self.assertIn("pass 1 zone 4 port-road: flight finished", result["output"])
+
+    def test_runner_exits_early(self):
+        result = self.run_fake(fail="exit")
+        self.assert_failure(result, "failed", "runner_exited", 1)
+        self.assertIn("exit code 3", result["record"]["failure"]["detail"])
+        self.assertEqual(result["record"]["runner"]["exit_code"], 3)
+
+    def test_runner_stalls(self):
+        result = self.run_fake(fail="stall")
+        self.assert_failure(result, "failed", "runner_stalled", 1)
+        # A frozen runner takes no close message: it is ended by force.
+        self.assertIn("runner_killed", result["record"]["flags"])
+        self.assertIn("ended by force", result["output"])
+
+    def test_foreign_runner_appears(self):
+        foreign = []
+
+        def start_foreign(work):
+            run_dir = None
+
+            def anchored():
+                nonlocal run_dir
+                run_dir = core_support.latest_run_dir(work)
+                return run_dir and core_support.file_contains(os.path.join(run_dir, "harness.log"), "anchored")
+
+            if core_support.wait_for(anchored, 60):
+                foreign.append(core_support.start_foreign(work))
+
+        result = self.run_fake(zones="6", during=start_foreign)
+        self.assertEqual(len(foreign), 1, result["output"])
+        try:
+            record = result["record"]
+            self.assertEqual(record["status"], "aborted", result["output"])
+            self.assertEqual(record["failure"]["code"], "foreign_process")
+            self.assertEqual(result["code"], 5)
+            # Ours was closed, theirs was not touched.
+            self.assertEqual(record["runner"]["exit_code"], 0)
+            self.assertIsNone(foreign[0].poll())
+        finally:
+            foreign[0].kill()
+            foreign[0].wait(5)
+
+
+class PieceTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.folder)
+
+    def test_tail_gives_complete_lines_only(self):
+        path = os.path.join(self.folder, "scenario.jsonl")
+        tail = supervise.Tail(path)
+        self.assertEqual(tail.lines(), [])
+        with open(path, "wb") as handle:
+            handle.write(b'{"a":1}\r\n{"b":')
+        self.assertEqual(tail.lines(), [b'{"a":1}'])
+        with open(path, "ab") as handle:
+            handle.write(b'2}\n')
+        self.assertEqual(tail.lines(), [b'{"b":2}'])
+        with open(path, "wb") as handle:                    # replaced by a shorter file
+            handle.write(b"new\n")
+        self.assertEqual(tail.lines(), [b"new"])
+
+    def test_timing(self):
+        real = supervise.Timing.for_runner(600)
+        self.assertEqual((real.startup_timeout_s, real.hook_timeout_s, real.stall_s, real.close_wait_s),
+                         (600.0, 180.0, 60.0, 20.0))
+        self.assertEqual(real.flight_limit_s(60), 75.0)
+        fast = supervise.Timing.for_runner(1200, speed=20)
+        self.assertEqual(fast.startup_timeout_s, 60.0)
+        self.assertEqual(fast.flight_limit_s(60), 3.75)
+        self.assertEqual((fast.close_wait_s, fast.stall_s, fast.hook_timeout_s), (3.0, 3.0, 9.0))
+        # Floors: starting Python and closing a window do not get faster.
+        faster = supervise.Timing.for_runner(600, speed=100)
+        self.assertEqual((faster.close_wait_s, faster.hook_timeout_s, faster.stall_s), (3.0, 3.0, 0.6))
+
+    def start_fake(self, **environ):
+        env = dict(os.environ, RBENCH_FAKE_SPEED="20", BENCHMARK_RUN_DIR=self.folder, **environ)
+        env.pop("RBENCH_FAKE_FAIL", None)
+        log = open(os.path.join(self.folder, "runner.log"), "ab")
+        self.addCleanup(log.close)
+        proc = subprocess.Popen([sys.executable, "-I", runone.fake_runner_path(), "run", "game.exe", "--execute"],
+                                env=env, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                creationflags=winutil.CREATE_NO_WINDOW)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.assertTrue(core_support.wait_for(lambda: winutil.find_main_window(proc.pid) is not None, 20))
+        return proc
+
+    def test_close_message_ends_the_runner_with_code_0(self):
+        proc = self.start_fake()
+        lines = []
+        # A stale window handle is replaced by the window found again.
+        result = supervise.stop_runner(proc, 0x7FFFFFF0, supervise.Timing(settle_s=0.1), lines.append)
+        self.assertEqual(result, {"how": "closed", "exit_code": 0})
+        self.assertIn("close message posted to the runner's window", lines)
+
+    def test_a_process_without_window_is_ended_by_force(self):
+        proc = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                                stdin=subprocess.DEVNULL, creationflags=winutil.CREATE_NO_WINDOW)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        lines = []
+        result = supervise.stop_runner(proc, None, supervise.Timing(), lines.append, settle=False)
+        self.assertEqual(result["how"], "killed")
+        self.assertIsNotNone(proc.poll())
+        self.assertIn("WARNING the runner has no window to close", lines)
+
+    def test_already_ended(self):
+        proc = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
+        proc.wait(10)
+        self.assertEqual(supervise.stop_runner(proc, None, supervise.Timing(), print), {"how": "already",
+                                                                                     "exit_code": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

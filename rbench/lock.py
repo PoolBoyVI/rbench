@@ -1,0 +1,190 @@
+"""LIVE-RUN.lock: the file that exists while a benchmark run is live.
+
+Other tools on this PC look for the file before they start or rebuild a
+runner, so it is created before anything is started and removed on every
+exit path. A lock whose process is gone is stale and may be removed.
+"""
+import json
+import os
+import time
+
+from . import winutil
+
+LOCK_NAME = "LIVE-RUN.lock"
+STOP_NAME = "LIVE-RUN.stop"
+_UNREADABLE_GRACE_S = 10.0
+_BUSY_RETRY_S = 3.0
+
+
+class LockError(Exception):
+    pass
+
+
+def _retry_busy(action, limit_s=_BUSY_RETRY_S):
+    """Run action(); on Windows a file that another process (a second console's
+    `bench.py stop` reading the lock, a virus scanner, the indexer) has open
+    cannot be replaced or removed for a moment: PermissionError. Retry until
+    limit_s has passed, then raise."""
+    end = time.monotonic() + limit_s
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
+class LockHeld(LockError):
+    """Another live process holds the lock."""
+
+    def __init__(self, path, info):
+        self.path = path
+        self.info = info or {}
+        LockError.__init__(self, "%s is held by process %s (runner %s, since %s)" % (
+            path, self.info.get("pid", "?"), self.info.get("runner", "?"), self.info.get("utc", "?")))
+
+
+def lock_path(work_dir):
+    return os.path.join(work_dir, LOCK_NAME)
+
+
+def stop_path(work_dir):
+    return os.path.join(work_dir, STOP_NAME)
+
+
+def read_lock(path):
+    """The lock's content, {} when it cannot be parsed, None when there is no file."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def owner_alive(info):
+    """True when the process that wrote the lock still runs. The recorded
+    creation time guards against a reused process id."""
+    pid = info.get("pid")
+    if not isinstance(pid, int) or not winutil.pid_alive(pid):
+        return False
+    recorded = info.get("process_started")
+    if recorded is None:
+        return True
+    actual = winutil.process_start_time(pid)
+    return actual is None or actual == recorded
+
+
+def lock_state(path):
+    """("none" | "live" | "stale", info). A lock that cannot be read counts as
+    live while it is younger than a few seconds (its writer may be between
+    creating and filling it) and as stale afterwards."""
+    info = read_lock(path)
+    if info is None:
+        return "none", None
+    if not info:
+        try:
+            age = time.time() - os.path.getmtime(path)
+        except OSError:
+            return "none", None
+        return ("live" if age < _UNREADABLE_GRACE_S else "stale"), {}
+    return ("live" if owner_alive(info) else "stale"), info
+
+
+def remove_stale(path, judged):
+    """Remove a lock that was judged stale with the content `judged`, and nothing else.
+
+    Two harnesses that start at the same moment may both judge the same lock stale; with a plain
+    remove the later one would delete the earlier one's new lock and both would run. So the lock is
+    first moved aside under a name of this process (only one move can succeed), and deleted only when
+    what was moved is the lock that was judged; otherwise it is put back. Returns True when this
+    call removed the stale lock."""
+    aside = "%s.stale-%d-%d" % (path, os.getpid(), time.monotonic_ns())
+    try:
+        _retry_busy(lambda: os.rename(path, aside))
+    except FileNotFoundError:
+        return False                    # another process took it away first
+    except OSError:
+        return False
+    moved = read_lock(aside)
+    if (moved or {}) == (judged or {}):
+        try:
+            _retry_busy(lambda: os.remove(aside))
+        except OSError:
+            pass
+        return True
+    try:
+        os.rename(aside, path)          # another harness's new lock: back where it was
+    except OSError:
+        pass
+    return False
+
+
+class RunLock:
+    def __init__(self, work_dir):
+        self.path = lock_path(work_dir)
+        self.info = None
+
+    def acquire(self, info, notice=None, on_stale=None):
+        """Create the lock exclusively. A stale lock is removed first, with a
+        notice, and on_stale(its content) is called (the harness finishes the
+        run.json of the run it names). Raises LockHeld when a live process owns it."""
+        record = {"pid": os.getpid(), "process_started": winutil.process_start_time(os.getpid()),
+                  "utc": winutil.utc_iso()}
+        record.update(info)
+        for attempt in (1, 2, 3):
+            try:
+                descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                state, found = lock_state(self.path)
+                if state == "live" or attempt == 3:
+                    raise LockHeld(self.path, found)
+                if state == "stale" and remove_stale(self.path, found):
+                    if notice:
+                        notice("removed a stale %s (process %s is gone)" % (
+                            LOCK_NAME, (found or {}).get("pid", "unknown")))
+                    if on_stale is not None:
+                        try:
+                            on_stale(found or {})
+                        except Exception as error:  # a note about an old run must not stop this one
+                            if notice:
+                                notice("WARNING the run of the stale lock could not be marked: %s" % error)
+                continue
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(record, handle, indent=1)
+            self.info = record
+            return record
+        raise LockHeld(self.path, None)
+
+    def update(self, **fields):
+        """Add fields to our lock (for example the runner's process id)."""
+        if self.info is None:
+            return
+        self.info.update(fields)
+        temporary = self.path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump(self.info, handle, indent=1)
+        _retry_busy(lambda: os.replace(temporary, self.path))
+
+    def release(self):
+        """Remove the lock if it is ours. Never raises."""
+        if self.info is None:
+            return
+        try:
+            found = read_lock(self.path)
+            if found is None or found.get("pid") in (None, os.getpid()):
+                try:
+                    _retry_busy(lambda: os.remove(self.path))
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            pass
+        finally:
+            self.info = None

@@ -1,0 +1,476 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import checks_support as cs  # noqa: E402
+from rbench import logcheck, presets  # noqa: E402
+
+SOURCE = ("vodka", "kovak", "yotikz")
+
+
+def conditions(runner, log_text, preset_name="a", preset=None, env=True):
+    preset = preset or presets.load_preset(preset_name)
+    run = cs.run_record(runner, preset_name)
+    if not env:
+        run["env"] = {}
+    return logcheck.source_conditions(logcheck.parse_log(log_text), runner, preset, run)
+
+
+def fps_line(utc, plus=0.0, dropped=0, making=0, indirect=0, module="larp_gpu::host"):
+    return ("%s  INFO %s: 43.7 fps, 22.9 ms/frame (7.0 ms preparing: copies 0.1 ms 0.6 MB; 5.4 ms on the GPU; "
+            "0.0 ms copying back 0.0 MB), 2544 draws/frame; dropped per frame: %d without a host pipeline "
+            "(%d being made), %d indirect executions" % (cs.stamp(utc, plus), module, dropped, making, indirect))
+
+
+def hitch_line(utc, plus, dt_ms, pso_wait_ms=0.0, making=0):
+    return ("%s  WARN larp_gpu::host: hitch: frame interval exceeded threshold dt_ms=%.1f present_ms=0.4 dlssfg_ms=0.0 "
+            "prep_ms=57.5 pre_prep_ms=4.5 gpu_wait_ms=0.0 thin_wait_ms=12.3 reflex_ms=0.0 frame_wait_ms=0.0 "
+            "heapfeed_ms=0.0 pso_wait_ms=%.1f copies_ms=0.1 copies_mb=0.10 copyback_ms=0.0 copyback_mb=0.00 draws=3500 "
+            "making=%d" % (cs.stamp(utc, plus), dt_ms, pso_wait_ms, making))
+
+
+START = cs.FLIGHTS[1][0]
+
+
+def clean_lines():
+    """fps lines every 5 s from 30 s before pass 1 to the end of pass 2, all clean."""
+    return [fps_line(START, plus) for plus in range(-30, 150, 5)]
+
+
+def with_lines(extra):
+    """The clean lines with `extra` (a list of (seconds after pass 1's start, text or None for an fps line)) merged in time order."""
+    lines = [(plus, fps_line(START, plus)) for plus in range(-30, 150, 5)]
+    lines += extra
+    lines.sort(key=lambda item: item[0])
+    return "\n".join(text for _plus, text in lines) + "\n"
+
+
+class ConstructedPresetLogs(unittest.TestCase):
+    """CONSTRUCTED fixtures: each runner's line formats with the values a run of the preset gives."""
+
+    def test_preset_a_every_condition_passes(self):
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                out = conditions(runner, cs.fixture_text("%s-preset-a.log" % runner))
+                self.assertEqual({item["id"]: item["status"] for item in out if item["status"] != "pass"}, {})
+                ids = cs.statuses(out)
+                for check_id in ("conditions.render_size", "conditions.dlss_model", "conditions.upscaler_mode",
+                                 "conditions.frame_generation", "conditions.frame_rate", "conditions.console",
+                                 "conditions.ray_tracing", "conditions.settings", "conditions.output_size"):
+                    self.assertIn(check_id, ids)
+
+    def test_preset_b_render_size_stays_unknown(self):
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                out = conditions(runner, cs.fixture_text("%s-preset-b.log" % runner), "b")
+                odd = {item["id"]: item["status"] for item in out if item["status"] != "pass"}
+                self.assertEqual(odd, {"conditions.render_size": "unknown"})
+
+    def test_yotikz_has_no_ultrawide_or_display_mode_check(self):
+        ids = cs.statuses(conditions("yotikz", cs.fixture_text("yotikz-preset-a.log")))
+        self.assertNotIn("conditions.no_ultrawide", ids)
+        self.assertNotIn("conditions.display_mode", ids)
+
+
+class SmokeLogs(unittest.TestCase):
+    """REAL excerpts of the live smoke runs of 2026-12-14 (current builds, real hook and plugin)."""
+
+    def smoke(self, runner, preset=None):
+        log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
+        return logcheck.source_conditions(log, runner, preset or presets.load_preset("a"), cs.smoke_run_record(runner))
+
+    def test_with_the_smoke_runs_own_settings_every_condition_passes(self):
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                out = self.smoke(runner, cs.smoke_preset())
+                self.assertEqual({item["id"]: item["observed"] for item in out if item["status"] != "pass"}, {})
+                found = cs.by_id(out)
+                self.assertEqual(found["conditions.render_size"]["observed"][:22], "2560x1440 -> 3840x2160")
+                self.assertIn("preset K", found["conditions.dlss_model"]["observed"])
+                self.assertEqual(found["conditions.frame_interval"]["status"], "pass")
+
+    def test_against_preset_a_only_the_settings_file_differs(self):
+        missing = {"vodka": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
+                   "kovak": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
+                   "yotikz": "upscaler_sharpening not set; texture_detail not set"}
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                out = self.smoke(runner)
+                odd = {item["id"]: item for item in out if item["status"] != "pass"}
+                self.assertEqual(list(odd), ["conditions.settings"])
+                self.assertEqual(odd["conditions.settings"]["status"], "fail")
+                self.assertTrue(odd["conditions.settings"]["observed"].startswith(missing[runner]))
+
+    def test_the_smoke_logs_name_their_folders(self):
+        out = cs.by_id(self.smoke("kovak"))
+        self.assertEqual(out["conditions.data_dir"]["status"], "pass")
+        self.assertEqual(out["conditions.cache_dir"]["observed"], "D:\\cache\\kovak\\dstorage")
+        self.assertEqual(out["conditions.shader_replace"]["status"], "pass")
+
+
+class RealPlayLogs(unittest.TestCase):
+    """REAL excerpts of the user's play sessions: 2560x1440, frame generation 2x, Reflex on."""
+
+    def test_each_wrong_condition_is_named(self):
+        for runner, name in (("vodka", "vodka-0.7.4-play.log"), ("kovak", "kovak-1.1.0-play.log"),
+                             ("yotikz", "yotikz-2.7-play.log")):
+            with self.subTest(runner=runner):
+                out = cs.statuses(conditions(runner, cs.fixture_text(name), env=False))
+                for check_id in ("conditions.settings", "conditions.output_size", "conditions.render_size",
+                                 "conditions.frame_generation", "conditions.reflex"):
+                    self.assertEqual(out[check_id], "fail", check_id)
+                self.assertEqual(out["conditions.data_dir"], "unknown")
+                self.assertEqual(out["conditions.console"], "pass")
+                self.assertEqual(out["conditions.ray_tracing"], "pass")
+
+    def test_yotikz_default_model_is_m(self):
+        out = cs.by_id(conditions("yotikz", cs.fixture_text("yotikz-2.7-play.log"), env=False))
+        self.assertEqual(out["conditions.dlss_model"]["status"], "fail")
+        self.assertIn("the runner's model is M", out["conditions.dlss_model"]["observed"])
+
+    def test_a_menu_change_and_ray_reconstruction_are_seen(self):
+        out = cs.by_id(conditions("kovak", cs.fixture_text("kovak-1.1.0-play.log"), env=False))
+        self.assertEqual(out["conditions.no_menu_change"]["status"], "fail")
+        self.assertIn("ray reconstruction is on", out["conditions.dlss_model"]["observed"])
+
+    def test_a_log_that_ends_before_the_world_leaves_the_upscaler_unknown(self):
+        out = cs.statuses(conditions("vodka", cs.fixture_text("vodka-0.7.3-upscaler-off.log"), env=False))
+        for check_id in ("conditions.upscaler", "conditions.upscaler_mode", "conditions.render_size"):
+            self.assertEqual(out[check_id], "unknown")
+        self.assertEqual(out["conditions.mods"], "warn")
+
+
+class OneConditionBroken(unittest.TestCase):
+    """The constructed preset-a log of vodka with one line changed each time: that check, and only it, fails."""
+
+    CASES = [
+        ("conditions.render_size", "render=2560x1440 output=3840x2160 perf_quality=2", "render=2240x1260 output=3840x2160 perf_quality=2"),
+        ("conditions.upscaler_mode", "perf_quality=2 preset=\"K\"", "perf_quality=1 preset=\"K\""),
+        ("conditions.console", "console        Xbox Series X", "console        Xbox Series S"),
+        ("conditions.frame_generation", "frame generation off at the start; changed in the layer's menu",
+         "frame generation by DLSS at the start, 1 generated to each frame (2x); changed in the layer's menu"),
+        ("conditions.reflex", "as it says mode=Off", "as it says mode=On"),
+        ("conditions.frame_rate", "frame_rate 60 (the title's 30)", "frame_rate 30 (the title's 30)"),
+        ("conditions.no_refused_setting", None,
+         "2026-12-15T06:15:00.700000Z  WARN larp_hle::settings: settings: C:\\x\\settings.ini line 9: unknown key `frame_cap`, ignored"),
+        ("conditions.no_menu_change", None,
+         "settings       menu: upscaler dlss -> Game Default (TAAU), at the title's frame reset; saved"),
+        ("conditions.mods", None,
+         "2026-12-15T06:15:00.700000Z  INFO vodka::mods: mod loaded mod_name=reshade path=C:\\x\\mods\\reshade.dll"),
+        ("conditions.ray_tracing", None,
+         "2026-12-15T06:15:01.700000Z  INFO larp_gpu::rt: host ray tracing: LARP_RT=off, rays trace against an empty TLAS"),
+        ("conditions.no_ultrawide", "ultrawide_ui=None", "ultrawide_ui=Some(3440)"),
+    ]
+
+    def test_each_case(self):
+        base = cs.fixture_text("vodka-preset-a.log")
+        for check_id, old, new in self.CASES:
+            with self.subTest(check=check_id):
+                if old is None:
+                    text = base.rstrip("\n") + "\n" + new + "\n"
+                else:
+                    self.assertIn(old, base)
+                    text = base.replace(old, new)
+                out = cs.statuses(conditions("vodka", text))
+                broken = {key: value for key, value in out.items() if value != "pass"}
+                expected = "warn" if check_id == "conditions.mods" else "fail"
+                self.assertEqual(broken, {check_id: expected})
+
+    def test_a_settings_value_and_an_environment_variable(self):
+        base = cs.fixture_text("kovak-preset-a.log")
+        out = cs.by_id(conditions("kovak", base.replace("reflex=off", "reflex=boost", 1)))
+        self.assertEqual(out["conditions.settings"]["status"], "fail")
+        self.assertIn("reflex=boost, not off", out["conditions.settings"]["observed"])
+        run = cs.run_record("kovak", "a")
+        run["env"]["KOVAK_FRAME_RATE"] = "30"
+        run["env"]["LARP_UPSCALER"] = "off"
+        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(base), "kovak", presets.load_preset("a"), run))
+        self.assertEqual(out["conditions.environment"]["status"], "fail")
+        self.assertIn("KOVAK_FRAME_RATE", out["conditions.environment"]["observed"])
+        self.assertIn("Kovak reads LARP_ names", out["conditions.environment"]["observed"])
+
+    def test_wrong_folders(self):
+        run = cs.run_record("vodka", "a")
+        run["env"]["LARP_CACHE_DIR"] = "D:\\elsewhere"
+        run["env"]["LARP_DATA_DIR"] = "D:\\data"
+        out = cs.statuses(logcheck.source_conditions(logcheck.parse_log(cs.fixture_text("vodka-preset-a.log")), "vodka",
+                                                     presets.load_preset("a"), run))
+        self.assertEqual(out["conditions.cache_dir"], "fail")
+        self.assertEqual(out["conditions.data_dir"], "fail")
+
+    def test_a_missing_settings_file_was_written_with_defaults(self):
+        base = cs.fixture_text("vodka-preset-a.log")
+        lines = [line for line in base.splitlines() if not logcheck.RX_SETTINGS.match(line)]
+        lines.insert(3, "settings       C:\\bench\\runs\\x\\data\\7952987A\\settings.ini written with its defaults")
+        out = cs.statuses(conditions("vodka", "\n".join(lines)))
+        self.assertEqual(out["conditions.settings"], "fail")
+        self.assertEqual(out["conditions.environment_overrides"], "unknown")
+
+    def test_a_stale_option_table_warns(self):
+        base = cs.fixture_text("vodka-preset-a.log")
+        self.assertIn(" of 116 options set", base)
+        out = cs.by_id(conditions("vodka", base.replace(" of 116 options set", " of 118 options set")))
+        self.assertEqual(out["conditions.settings"]["status"], "warn")
+        self.assertIn("rbench's table of them 116", out["conditions.settings"]["evidence"])
+
+
+class NoEvidence(unittest.TestCase):
+
+    def test_an_empty_log_answers_unknown_everywhere(self):
+        out = conditions("vodka", "")
+        self.assertTrue(out)
+        statuses = set(item["status"] for item in out if item["id"] != "conditions.environment")
+        self.assertEqual(statuses, {"unknown"})
+
+    def test_a_missing_file(self):
+        log = logcheck.read_log(os.path.join(cs.HERE, "no-such.log"))
+        self.assertIn("cannot be read", log.problem)
+        out = logcheck.source_conditions(log, "yotikz", presets.load_preset("a"), cs.run_record("yotikz", "a"))
+        self.assertIn("cannot be read", cs.by_id(out)["conditions.console"]["evidence"])
+
+
+class ClockTests(unittest.TestCase):
+
+    def test_two_pairs(self):
+        run = cs.run_record("vodka", "a")
+        clock = logcheck.Clock(run)
+        self.assertTrue(clock.usable)
+        self.assertEqual(logcheck.format_utc(clock.utc_us(cs.qpc_of(START))), "2026-12-15T06:17:00.000Z")
+        self.assertIn("two clock pairs", clock.note)
+
+    def test_one_pair_uses_the_frequency(self):
+        run = cs.run_record("vodka", "a")
+        run["clock_sync"] = run["clock_sync"][:1]
+        clock = logcheck.Clock(run)
+        self.assertEqual(clock.utc_us(cs.qpc_of(START, 1.5)), logcheck.parse_utc(START) + 1500000)
+        self.assertIn("one clock pair", clock.note)
+
+    def test_pairs_that_disagree_with_the_frequency(self):
+        run = cs.run_record("vodka", "a")
+        run["clock_sync"][1]["qpc"] += 10000000
+        clock = logcheck.Clock(run)
+        self.assertIn("disagree", clock.note)
+        self.assertEqual(clock.utc_us(cs.qpc_of(START)), logcheck.parse_utc(START))
+
+    def test_no_pair(self):
+        run = cs.run_record("vodka", "a")
+        run["clock_sync"] = []
+        self.assertFalse(logcheck.Clock(run).usable)
+        run["clock_sync"] = [{"qpc": 5, "utc": "yesterday"}]
+        self.assertFalse(logcheck.Clock(run).usable)
+
+    def test_utc_round_trip(self):
+        self.assertEqual(logcheck.format_utc(logcheck.parse_utc("2026-12-15T06:15:00.123456Z")), "2026-12-15T06:15:00.123Z")
+        self.assertIsNone(logcheck.parse_utc("2026-12-15 06:15"))
+
+
+class Cleanliness(unittest.TestCase):
+    """Synthetic logs on the timeline of checks_support: pass 1 from 06:17:00 for 60.04 s, pass 2 from 06:18:15.2."""
+
+    def check(self, text, runner="vodka"):
+        run = cs.run_record(runner, "a")
+        out = logcheck.cleanliness(logcheck.parse_log(text), runner, cs.windows(), logcheck.Clock(run))
+        return cs.statuses(out, "pass:1"), cs.statuses(out, "pass:2"), out
+
+    def test_a_clean_log(self):
+        first, second, out = self.check(with_lines([]))
+        self.assertEqual(set(first.values()) | set(second.values()), {"pass"})
+        self.assertEqual(len(out), 8)
+
+    def test_pipelines_being_made(self):
+        first, second, _out = self.check(with_lines([(30.5, fps_line(START, 30.5, making=120))]))
+        self.assertEqual(first["clean.pipelines"], "fail")
+        self.assertEqual(second["clean.pipelines"], "pass")
+        first, second, _out = self.check(with_lines([(61.0, fps_line(START, 61.0, making=120))]))
+        self.assertEqual(first["clean.pipelines"], "pass")
+        self.assertEqual(second["clean.pipelines"], "pass")
+
+    def test_a_draw_waiting_for_its_pipeline(self):
+        stall = ("%s  INFO larp_gpu::pipeline::make: pipeline: stall on draw/dispatch ms=102 kind=\"graphics_no_depth\" rts=1"
+                 % cs.stamp(START, 20.0))
+        first, _second, _out = self.check(with_lines([(20.0, stall)]))
+        self.assertEqual(first["clean.pipelines"], "fail")
+        early = stall.replace(cs.stamp(START, 20.0), cs.stamp(START, -0.2))
+        first, _second, _out = self.check(with_lines([(-0.2, early)]))
+        self.assertEqual(first["clean.pipelines"], "pass")
+
+    def test_dropped_draws(self):
+        first, _second, _out = self.check(with_lines([(30.5, fps_line(START, 30.5, dropped=12))]))
+        self.assertEqual(first["clean.dropped_draws"], "fail")
+        # a line 0.8 s after the end counts: its counter covers the last second of the pass
+        first, _second, _out = self.check(with_lines([(60.84, fps_line(START, 60.84, dropped=12))]))
+        self.assertEqual(first["clean.dropped_draws"], "fail")
+        # 1.5 s after the end it describes the time after the pass
+        first, second, _out = self.check(with_lines([(61.54, fps_line(START, 61.54, dropped=12))]))
+        self.assertEqual(first["clean.dropped_draws"], "pass")
+        self.assertEqual(second["clean.dropped_draws"], "pass")
+
+    def test_indirect_executions_warn(self):
+        first, _second, _out = self.check(with_lines([(30.5, fps_line(START, 30.5, indirect=3))]))
+        self.assertEqual(first["clean.dropped_draws"], "warn")
+
+    def test_hitch_lines(self):
+        first, _second, out = self.check(with_lines([(20.0, hitch_line(START, 20.0, 250.0))]))
+        self.assertEqual(first["clean.hitches"], "warn")
+        self.assertEqual(first["clean.pipelines"], "pass")
+        first, _second, _out = self.check(with_lines([(20.0, hitch_line(START, 20.0, 250.0, pso_wait_ms=180.0))]))
+        self.assertEqual(first["clean.pipelines"], "fail")
+        self.assertEqual(first["clean.hitches"], "warn")
+        # a hitch that ended 0.5 s before the start lies outside; one whose interval reaches into the pass counts
+        first, _second, _out = self.check(with_lines([(-0.5, hitch_line(START, -0.5, 300.0))]))
+        self.assertEqual(first["clean.hitches"], "pass")
+        first, _second, _out = self.check(with_lines([(0.2, hitch_line(START, 0.2, 300.0))]))
+        self.assertEqual(first["clean.hitches"], "warn")
+
+    def test_yotikz_hitch_format(self):
+        line = ("%s  INFO yotikz_gpu::pipeline::make: hitch: 478 ms between presents; title threads meanwhile: 461 ms "
+                "(summed over threads) on 2 pipelines          not made yet, 2 made by them; host pipelines made "
+                "meanwhile: 2 from their blobs, 0 compiled; 0 queued" % cs.stamp(START, 40.0))
+        lines = [(plus, fps_line(START, plus, module="yotikz_gpu::host")) for plus in range(-30, 150, 5)]
+        text = "\n".join(item[1] for item in sorted(lines + [(40.0, line)]))
+        first, second, _out = self.check(text, "yotikz")
+        self.assertEqual(first["clean.pipelines"], "fail")
+        self.assertEqual(first["clean.hitches"], "warn")
+        self.assertEqual(second["clean.hitches"], "pass")
+        quiet = line.replace("461 ms", "0 ms").replace("on 2 pipelines", "on 0 pipelines").replace(
+            "2 made by them", "0 made by them").replace("2 from their blobs", "0 from their blobs")
+        first, _second, _out = self.check(text.replace(line, quiet), "yotikz")
+        self.assertEqual(first["clean.pipelines"], "pass")
+        self.assertEqual(first["clean.hitches"], "warn")
+
+    def test_exception_reports(self):
+        report = "larp: first-chance exception 0xc0000005 at title+0x1d2f30 (read 0x0: unreadable)"
+        first, second, out = self.check(with_lines([(27.0, report)]))
+        self.assertEqual(first["clean.exceptions"], "fail")
+        self.assertEqual(second["clean.exceptions"], "pass")
+        first, second, _out = self.check(with_lines([(67.0, report)]))
+        self.assertEqual(first["clean.exceptions"], "pass")
+        self.assertEqual(second["clean.exceptions"], "pass")
+        panic = "kovak: panic on thread Some(\"render\"): index out of bounds"
+        first, _second, _out = self.check(with_lines([(27.0, panic)]), "kovak")
+        self.assertEqual(first["clean.exceptions"], "fail")
+
+    def test_a_log_that_stops_inside_a_pass(self):
+        text = "\n".join(fps_line(START, plus) for plus in range(-30, 40, 5))
+        first, second, _out = self.check(text)
+        self.assertEqual(first["clean.hitches"], "unknown")
+        self.assertEqual(first["clean.pipelines"], "pass")
+        self.assertEqual(set(second.values()), {"unknown"})
+
+    def test_no_clock(self):
+        run = cs.run_record("vodka", "a")
+        run["clock_sync"] = []
+        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "vodka", cs.windows(), logcheck.Clock(run))
+        self.assertEqual(set(item["status"] for item in out), {"unknown"})
+
+    def test_warm_lap_passes_are_not_checked(self):
+        windows = cs.windows()
+        windows[0]["measured"] = False
+        run = cs.run_record("vodka", "a")
+        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "vodka", windows, logcheck.Clock(run))
+        self.assertEqual(set(item["scope"] for item in out), {"pass:2"})
+
+    def test_the_smoke_flights(self):
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
+                clock = logcheck.Clock(cs.smoke_run_record(runner))
+                out = cs.by_id(logcheck.cleanliness(log, runner, cs.smoke_windows(runner), clock))
+                if runner == "yotikz":
+                    # two hitches in the flight while the title waited on pipelines not made yet (478 and 1132 ms)
+                    self.assertEqual(out["clean.pipelines"]["status"], "fail")
+                    self.assertIn("2 hitch line(s)", out["clean.pipelines"]["observed"])
+                    self.assertEqual(out["clean.hitches"]["status"], "warn")
+                    self.assertIn("1132 ms", out["clean.hitches"]["observed"])
+                else:
+                    self.assertEqual(set(item["status"] for item in out.values()), {"pass"})
+                    self.assertIn("12 fps line(s)", out["clean.pipelines"]["observed"])
+                self.assertEqual(out["clean.exceptions"]["status"], "pass")
+                self.assertEqual(out["clean.dropped_draws"]["status"], "pass")
+
+
+class KelvaroqConditions(unittest.TestCase):
+
+    def kelvaroq(self, preset_name, engine_name=None, **more):
+        import tempfile
+        folder = tempfile.mkdtemp(prefix="rbench-lc-")
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        engine = cs.fixture_text(engine_name) if engine_name else None
+        run = cs.make_kelvaroq_run(folder, preset_name, engine_log=engine, **more)
+        return cs.by_id(logcheck.kelvaroq_conditions(folder, presets.load_preset(preset_name), run)), folder, run
+
+    def test_standard_with_its_real_engine_log(self):
+        out, _folder, _run = self.kelvaroq("b", "kelvaroq-0.3.1-standard-engine.log")
+        self.assertEqual(out["conditions.output_size"]["status"], "pass")
+        self.assertEqual(out["conditions.upscaler"]["status"], "pass")
+        self.assertEqual(out["conditions.frame_generation"]["status"], "pass")
+        self.assertEqual(out["conditions.frame_rate_cap"]["status"], "pass")
+        self.assertEqual(out["conditions.render_size"]["status"], "unknown")
+        self.assertEqual(out["conditions.frame_interval"]["status"], "pass")
+
+    def test_preset_a_dlss_model_stays_unknown(self):
+        out, _folder, _run = self.kelvaroq("a", "kelvaroq-preset-a-engine.log")
+        self.assertEqual(out["conditions.render_size"]["status"], "pass")
+        self.assertEqual(out["conditions.upscaler_mode"]["status"], "pass")
+        self.assertEqual(out["conditions.dlss_model"]["status"], "unknown")
+        self.assertIn("preset 0", out["conditions.dlss_model"]["observed"])
+
+    def test_generated_frames_fail(self):
+        out, _folder, _run = self.kelvaroq("b", generated=5)
+        self.assertEqual(out["conditions.frame_generation"]["status"], "fail")
+        self.assertEqual(out["conditions.frame_interval"]["status"], "unknown")
+
+    def test_a_wrong_setting(self):
+        out, _folder, _run = self.kelvaroq("b", bench={"resolution": "2560x1440", "frame_rate_cap": 30})
+        self.assertEqual(out["conditions.output_size"]["status"], "fail")
+        self.assertEqual(out["conditions.frame_rate_cap"]["status"], "fail")
+
+    def test_cleanliness_from_results(self):
+        _out, folder, run = self.kelvaroq("b", compiled=3)
+        found = cs.by_id(logcheck.kelvaroq_cleanliness(folder, cs.windows(), logcheck.Clock(run)))
+        self.assertEqual(found["clean.pipelines"]["status"], "fail")
+
+
+class Patterns(unittest.TestCase):
+    """Formats of the current sources that no fixture shows, written as the sources print them."""
+
+    def test_reflex_through_the_driver(self):
+        self.assertEqual(logcheck.RX_REFLEX_DRIVER.search(
+            "Reflex: low latency mode on; the update thread sleeps before each game tick for as long as the driver says "
+            "boost=true").groups(), ("on", "true"))
+        self.assertEqual(logcheck.RX_REFLEX_DRIVER.search("Reflex: low latency mode off").group(1), "off")
+
+    def test_ray_tracing_off_in_each_runner(self):
+        for text in ("host ray tracing: LARP_RT=off, rays trace against an empty TLAS",
+                     "host ray tracing: KOVAK_RT=off, rays trace against an empty TLAS",
+                     "host ray tracing: off (YOTIKZ_RAY_TRACING=0)",
+                     "host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats)"):
+            self.assertTrue(logcheck.RX_RT_OFF.search("2026-12-15T06:15:01.000000Z  WARN x: " + text), text)
+
+    def test_frame_cap_and_live_rate(self):
+        self.assertTrue(logcheck.RX_FRAME_CAP.search(
+            "2026-12-15T06:15:01.000000Z  INFO yotikz_gpu::frame: frame interval: asked by the title, the clock ticks at "
+            "the cap (YOTIKZ_FRAME_CAP) asked=16.667ms interval=33.333ms"))
+        self.assertEqual(logcheck.RX_LIVE_RATE.search(
+            "frame interval: applied live frame_rate setting fps=30 interval=33.333ms").group(1), "30")
+
+    def test_mods(self):
+        for text in ("mod loaded mod_name=a path=C:\\m\\a.dll", "mod failed to load mod_name=b path=C:\\m\\b.dll error=126",
+                     "mod left to its plugin host mod_name=c path=C:\\m\\c.asi host=C:\\m\\dinput8.dll"):
+            self.assertTrue(logcheck.RX_MOD.search(text), text)
+
+    def test_exception_lines_of_each_runner(self):
+        for prefix in ("larp", "kovak", "yotikz"):
+            self.assertTrue(logcheck.RX_EXCEPTION.match("%s: first-chance exception 0xc0000005 at title+0x10 (read 0x0: ?)" % prefix))
+            self.assertTrue(logcheck.RX_EXCEPTION.match("%s: unhandled exception 0xc0000409 at title+0x10" % prefix))
+
+    def test_colour_codes_are_removed(self):
+        log = logcheck.parse_log(cs.fixture_bytes("vodka-0.7.4-play.log"))
+        self.assertTrue(all("\x1b" not in line.text for line in log.lines))
+        self.assertTrue(any(line.utc_us for line in log.lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

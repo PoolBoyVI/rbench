@@ -1,0 +1,545 @@
+r"""run_checks: the proof that a run was fair, written to checks.json with a verdict.
+
+Every check answers one question from the run's own files and records what it expected,
+what it saw and the line or number it saw it in. Status values: `pass`, `warn`, `fail`,
+and `unknown` when the evidence is not there. No check says `pass` without evidence.
+
+The checks, by group (ids in checks.json):
+
+- run.*          every planned measured pass finished; flags the harness raised; the PC ran on
+                 mains power; for Kelvaroq, Kelvaroq's own verdict on the game it played.
+- conditions.*   the rendering conditions of the preset held (logcheck.py). For Kelvaroq
+                 they come from the files imported into <run>\kelvaroq\.
+- clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
+                 line, no exception report inside the pass (logcheck.py).
+- camera.*       per pass: the camera followed the route, and each quarter of the flight
+                 took a quarter of the zone's seconds (camcheck.py).
+- capture.*      the frame capture is whole: exit codes, loss counters, coverage.
+- cap.*          per measured pass: the share of frames at the title's frame interval.
+- title.*        the title's own settings (gamesettings.py): the pins the preset names
+                 (expect.title_settings) as the runner put them in; the title's start values
+                 are its Series X values; the settings.xml the title could load holds nothing
+                 that is neither pinned nor the Series X value; for Kelvaroq, what would change
+                 if the title applied the file its launcher put in (`unknown` until the
+                 settings-file experiment of docs\first-runs.md has answered); the settings profile container
+                 was rbench's copy and unchanged; the title's temporal anti-aliasing field
+                 (taa) is the title's own value or the preset's pin. What the run's files show
+                 is kept in checks.json as `title_settings`, so that runs can be compared.
+- evidence.unknown  one entry that lists the checks that answered `unknown`.
+
+The verdict, and the reasoning for each class, so that the next reader can disagree:
+
+`invalid` (any `fail`): the figures do not describe the run the preset names.
+- A condition is proven wrong (another output or render size, upscaler, DLSS model, frame
+  rate, frame generation or Reflex on, ray tracing off, a refused or changed setting, a
+  variable that changes rendering). The runner did other work than the runs it is
+  compared with; no correction can be applied afterwards.
+- A title setting that the preset names has another value, the title started with
+  another console's values, or a settings.xml the title could load holds a value that is
+  neither pinned nor the Series X value. Each changes what is drawn as much as a runner's
+  option does.
+- The camera left the route, was behind or ahead of the route's clock for a second or
+  longer, looked elsewhere, or the flight's quarters were off by more than a second. The
+  scene drawn was not the scene of the other runs.
+- The capture lost events, ended badly, is not in time order, or does not cover the
+  flight. Frames are missing or misplaced, so every figure is suspect.
+- Inside a measured pass the runner was still making pipelines (queue not empty, a draw
+  waited for a pipeline) or reported dropped draws, or printed an exception report.
+  While pipelines are missing a runner either skips draws, and so looks faster than it
+  is, or holds frames back for them; an exception report is a stack walk on the
+  faulting thread. Each changes frame times in a way the other runners do not see. A
+  warm lap (`--warm`) exists to get this out of the measured passes.
+- No measured pass finished at all.
+- The PC ran on battery: Windows and the graphics driver lower the clocks on battery, so the
+  figures describe another machine than the runs on mains.
+- Kelvaroq itself did not accept the game it played (its own results.json status is not
+  complete: a freeze, stalled pictures, its timing check), even if every flight finished.
+- The frame capture is not healthy by results.json capture_health (another swap chain inside
+  a measured window, rows of another exe, a window without frame times ...): the report says
+  INVALID for these, and checks.json must say the same.
+
+`valid_with_warnings` (no `fail`, at least one `warn`): the figures stand, with
+something the reader should know.
+- Hitch lines inside a measured pass. A long frame is the runner's own behaviour and is
+  already in the frame-time figures (the route itself causes one at each change of hour);
+  only hitches that waited for pipelines fail, under the rule above.
+- More than 5 % of a pass's frames at the title's frame interval: the 60 fps limit, not
+  the runner, shaped that pass, so its average says little about the runner's speed.
+- Indirect draws dropped per frame: what this build of the runner never draws; it is
+  the same in each of its runs.
+- The settings profile container was missing, not rbench's copy, or rewritten during the
+  run: the player's profile options (camera, controls, display) may differ from the other
+  runs' a little; the title saved its settings during the run although they stayed right.
+- Some planned measured passes did not finish (those that did stay valid), the PC was
+  not quiet or ran on battery, the runner had to be terminated after the flight, a mod
+  was loaded, Streamline was not in use, a variable of the runner that the preset does
+  not name was set, more than one swap chain presented, the preset file has changed
+  since the run, a warm-lap pass (not measured) failed its camera check.
+- The title's temporal anti-aliasing field is not the title's own value (Kelvaroq's engine
+  makes it 1 where the title asks 2): what that changes is not known yet.
+- Any check answered `unknown`: part of the proof is missing. That is the standing
+  state of three things by design: preset b (with the upscaler off no runner logs a
+  render size), Kelvaroq's DLSS model (its log prints 0, its own table), and whether the
+  title applies the settings.xml Kelvaroq's launcher puts into its runs (title.file_applied).
+
+`valid`: no `fail`, no `warn`, hence also no `unknown`.
+"""
+import json
+import os
+
+from rbench import camcheck, fileio, gamesettings, logcheck, presets
+from rbench.logcheck import entry
+
+SCHEMA = "rbench-checks-1"
+CAP_SHARE_LIMIT = 0.05
+CAP_HALF_WIDTH_MS = 0.5
+RESULTS_FRAME_RATE = 60
+
+FLAG_TEXT = {
+    "not_quiet": "the PC was busy when the run started",
+    "runner_killed": "the runner did not close when asked and was terminated after the flight",
+    "no_profile_container": "the settings profile container was not in the data folder (see title.profile_container)",
+    "fake": "the fake runner and a synthetic capture: this run tests the tool and measures nothing",
+    "kelvaroq_panel_shown": "Kelvaroq drew its performance panel over the measured pictures",
+    "kelvaroq_matrix_job": "Kelvaroq played the preset as a job of several games; one of them was imported",
+    "kelvaroq_after_earlier_game": "the imported Kelvaroq game followed an earlier game of the same job, "
+                                   "without a warm lap having been asked for",
+    "kelvaroq_game_not_complete": "Kelvaroq's own verdict on the imported game is not complete "
+                                  "(see run.kelvaroq_own_status)",
+    "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
+}
+
+
+def _load(path):
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            value = json.load(handle)
+    except OSError as error:
+        return None, "%s cannot be read: %s" % (os.path.basename(path), error.strerror or error)
+    except ValueError as error:
+        return None, "%s is not valid JSON: %s" % (os.path.basename(path), error)
+    if not isinstance(value, dict):
+        return None, "%s does not hold a JSON object" % os.path.basename(path)
+    return value, None
+
+
+def _load_route(name):
+    """The route dict by rbench.route.load_route, or read from routes\\<name>.route.json; (None, why) if neither works."""
+    problem = None
+    try:
+        from rbench import route as route_module
+        loaded = route_module.load_route(name)
+        if isinstance(loaded, dict):
+            return loaded, None
+        problem = "rbench.route.load_route did not return a route"
+    except Exception as error:  # the module is another owner's; any failure falls back to the file
+        problem = "%s: %s" % (type(error).__name__, error)
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "routes", "%s.route.json" % name)
+    loaded, file_problem = _load(path)
+    if loaded is not None:
+        return loaded, None
+    return None, "the route %r is not available (%s; %s)" % (name, problem, file_problem)
+
+
+def _windows(run_dir, run, runner):
+    """(windows, problem) from the events file by rbench.scenario."""
+    folder = os.path.join(run_dir, "kelvaroq") if runner == "kelvaroq" else run_dir
+    path = os.path.join(folder, "scenario.jsonl")
+    if not os.path.isfile(path):
+        return [], "%s does not exist" % os.path.relpath(path, run_dir)
+    try:
+        from rbench import scenario
+        events = scenario.read_events(path)
+        return list(scenario.windows(events, run.get("passes") or [])), None
+    except Exception as error:  # the module is another owner's; a failure must not stop the other checks
+        return [], "the events could not be read (%s: %s)" % (type(error).__name__, error)
+
+
+def _run_entries(run, windows, windows_problem):
+    out = []
+    planned = [item for item in run.get("passes") or [] if isinstance(item, dict) and item.get("measured", True)]
+    done = set(window.get("pass") for window in windows if window.get("measured", True))
+    failure = run.get("failure") if isinstance(run.get("failure"), dict) else None
+    why = ""
+    if failure:
+        why = "run.json failure: %s %s" % (failure.get("code"), failure.get("detail") or "")
+    want = "every planned measured pass finished"
+    if not planned:
+        out.append(entry("run.passes", "unknown", want, "", "run.json lists no measured pass"))
+    else:
+        missing = [item.get("pass") for item in planned if item.get("pass") not in done]
+        seen = "%d of %d measured passes finished" % (len(planned) - len(missing), len(planned))
+        if not missing:
+            out.append(entry("run.passes", "pass", want, seen, ""))
+        elif len(missing) < len(planned):
+            out.append(entry("run.passes", "warn", want, "%s; missing: %s" % (seen, ", ".join(str(n) for n in missing)),
+                             why or windows_problem or ""))
+        else:
+            out.append(entry("run.passes", "fail", want, seen, why or windows_problem or "no pass has both of its marks"))
+    flags = run.get("flags")
+    machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    if not isinstance(flags, list):
+        out.append(entry("run.flags", "unknown", "no flag raised by the harness", "", "run.json has no `flags` list"))
+    else:
+        notes = [FLAG_TEXT.get(flag, "flag `%s`" % flag) for flag in flags]
+        if machine.get("quiet") is False and "not_quiet" not in flags:
+            notes.append(FLAG_TEXT["not_quiet"])
+        out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
+                         "; ".join(notes) or "none", "run.json flags: %s" % (", ".join(str(f) for f in flags) or "none")))
+    out.append(_power_entry(machine))
+    return out
+
+
+def _power_entry(machine):
+    """run.power: a PC on battery lowers its clocks, so its figures describe another machine."""
+    want = "the PC on mains power"
+    plan = machine.get("power_plan") or "not recorded"
+    if machine.get("on_battery") is True:
+        return entry("run.power", "fail", want, "on battery, power plan %s" % plan,
+                     "run.json machine.on_battery: on battery Windows and the graphics driver lower the clocks")
+    if machine.get("on_battery") is False:
+        return entry("run.power", "pass", want, "on mains, power plan %s" % plan, "run.json machine")
+    return entry("run.power", "unknown", want, "", "run.json does not record the power source")
+
+
+def _kelvaroq_own_entries(run_dir):
+    """run.kelvaroq_own_status: Kelvaroq's own verdict on the game that was imported (kelvaroq\\results.json).
+    Kelvaroq fails a game for a freeze, stalled pictures or its timing check even when every flight finished;
+    such a game is not a measurement for Kelvaroq, so it is none for rbench either."""
+    want = "Kelvaroq's own status of the imported game: complete"
+    own, problem = _load(os.path.join(run_dir, "kelvaroq", "results.json"))
+    if own is None:
+        return [entry("run.kelvaroq_own_status", "unknown", want, "", problem)]
+    status = own.get("status")
+    failure = own.get("failure")
+    observed = "status %s" % status
+    if failure:
+        observed += "; failure %s" % (failure if isinstance(failure, str) else json.dumps(failure, sort_keys=True))
+    if status == "complete":
+        return [entry("run.kelvaroq_own_status", "pass", want, observed, "kelvaroq\\results.json")]
+    return [entry("run.kelvaroq_own_status", "fail", want, observed,
+                  "kelvaroq\\results.json: Kelvaroq did not accept this game itself, so its figures are not a "
+                  "measurement even where its flights finished")]
+
+
+def _camera_entries(run_dir, runner, windows, route, route_problem):
+    out = []
+    limits = camcheck.tolerances_of(route) if route else dict(camcheck.DEFAULT_TOLERANCES)
+    for window in windows:
+        number = window.get("pass")
+        scope = "pass:%s" % number
+        measured = bool(window.get("measured", True))
+        want_track = "within %.2f m of the route, read-back delay up to %.1f s" % (limits["position_m"], limits["lag_max_s"])
+        zone = camcheck.zone_of(route, window.get("zone")) if route else None
+        name = "p%s-flight-camera.csv" % number
+        candidates = [os.path.join(run_dir, name)]
+        if runner == "kelvaroq":
+            candidates.insert(0, os.path.join(run_dir, "kelvaroq", name))
+        path = next((item for item in candidates if os.path.isfile(item)), None)
+        track = None
+        if route is None:
+            out.append(entry("camera.track", "unknown", want_track, "", route_problem, scope))
+        elif zone is None:
+            out.append(entry("camera.track", "unknown", want_track, "",
+                             "the route has no zone %s for this pass" % window.get("zone"), scope))
+        elif path is None:
+            out.append(entry("camera.track", "unknown", want_track, "", "%s does not exist" % name, scope))
+        else:
+            rows, problems = camcheck.read_camera_csv(path)
+            try:
+                track = camcheck.check_track(zone, rows, limits)
+            except camcheck.RouteError as error:
+                out.append(entry("camera.track", "unknown", want_track, "", "the route's zone cannot be used: %s" % error, scope))
+            if track is not None:
+                out.append(_track_entry(track, want_track, name, problems, measured, scope))
+        seconds = None
+        if zone is not None:
+            seconds = (zone.get("position") or {}).get("T", zone.get("duration_s"))
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+            seconds = window.get("seconds")
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or seconds <= 0:
+            out.append(entry("camera.timing", "unknown", "each quarter a quarter of the zone's seconds", "",
+                             route_problem or "the zone's seconds are not known", scope))
+            continue
+        timing = camcheck.check_quarters(window.get("start_qpc"), window.get("checkpoints_qpc"), window.get("end_qpc"),
+                                         window.get("qpc_hz"), seconds)
+        status = timing["status"]
+        evidence = "; ".join(timing["reasons"])
+        if status == "fail" and not measured:
+            status, evidence = "warn", "warm lap, not measured: " + evidence
+        out.append(entry("camera.timing", status,
+                         "each quarter %.2f s within %.1f s" % (timing["expected_s"], timing["tolerance_s"]),
+                         ", ".join("?" if value is None else "%.2f" % value for value in timing["quarters_s"]) + " s",
+                         evidence or "scenario.jsonl checkpoint events", scope))
+    return out
+
+
+def _track_entry(track, want, name, problems, measured, scope):
+    if track["max_error_m"] is None:
+        seen = "%d samples" % track["rows"]
+    else:
+        seen = "largest distance from the route %.4f m at %.1f s; read-back delay median %.3f s, largest %.2f s; %d samples" % (
+            track["max_error_m"], track["max_error_at_s"], track["lag_median_s"] or 0.0, abs(track["lag_max_s"] or 0.0),
+            track["rows"])
+        if track["late_rows"] or track["early_rows"]:
+            seen += ", %d late, %d early" % (track["late_rows"], track["early_rows"])
+        if track["off_rows"]:
+            seen += ", %d off the route" % track["off_rows"]
+        if track["max_yaw_error_deg"] is not None:
+            seen += "; heading within %.2f degrees (tolerance %.1f)" % (track["max_yaw_error_deg"], track["yaw_tolerance_deg"])
+    status = track["status"]
+    evidence = "; ".join(track["reasons"] + problems) or name
+    if status == "fail" and not measured:
+        status, evidence = "warn", "warm lap, not measured: " + evidence
+    elif status == "pass" and (track["late_rows"] or track["early_rows"]):
+        evidence = "%s: one sample alone outside the delay window is what a single long frame leaves" % name
+    return entry("camera.track", status, want, seen, evidence, scope)
+
+
+def _capture_entries(run, results, results_problem):
+    out = []
+    record = run.get("capture") if isinstance(run.get("capture"), dict) else None
+    want = "capture and stop ended with code 0 and the frame file exists"
+    if not record:
+        out.append(entry("capture.session", "unknown", want, "", "run.json holds no capture record"))
+        out.append(entry("capture.lost_events", "unknown", "no event lost", "", "run.json holds no capture record"))
+    else:
+        keys = ("capture_exit", "stop_exit", "csv_exists")
+        missing = [key for key in keys if key not in record]
+        bad = []
+        if record.get("capture_exit") not in (None, 0):
+            bad.append("the capture ended with code %s" % record.get("capture_exit"))
+        if record.get("stop_exit") not in (None, 0):
+            bad.append("the stop command ended with code %s" % record.get("stop_exit"))
+        if record.get("csv_exists") is False:
+            bad.append("there is no frame file")
+        shown = ", ".join("%s=%s" % (key, json.dumps(record.get(key))) for key in keys if key in record)
+        tool = "%s, session %s" % (record.get("tool", "?"), record.get("session", "?"))
+        if bad:
+            out.append(entry("capture.session", "fail", want, "; ".join(bad), tool + ": " + shown))
+        elif missing:
+            out.append(entry("capture.session", "unknown", want, shown, "the capture record lacks %s" % ", ".join(missing)))
+        else:
+            out.append(entry("capture.session", "pass", want, shown, tool))
+        counters = ("events_lost", "buffers_lost", "realtime_buffers_lost")
+        missing = [key for key in counters if not isinstance(record.get(key), int) or isinstance(record.get(key), bool)]
+        lost = [key for key in counters if key not in missing and record[key] > 0]
+        stderr = str(record.get("stderr") or "").strip()
+        shown = ", ".join("%s=%s" % (key, record.get(key)) for key in counters if key not in missing)
+        if lost or "lost" in stderr.lower() or "overflowed" in stderr.lower():
+            out.append(entry("capture.lost_events", "fail", "no event lost", shown or stderr, stderr or "loss counters of the trace session"))
+        elif missing:
+            out.append(entry("capture.lost_events", "unknown", "no event lost", shown,
+                             "the capture record lacks %s" % ", ".join(missing)))
+        elif stderr:
+            out.append(entry("capture.lost_events", "warn", "no event lost, nothing on the capture's error output", shown, stderr))
+        else:
+            out.append(entry("capture.lost_events", "pass", "no event lost", shown, "loss counters read before the stop"))
+    want = "one swap chain, time stamps in order and consistent, the capture covers the first and the last mark"
+    health = results.get("capture_health") if isinstance(results, dict) else None
+    if not isinstance(health, dict):
+        out.append(entry("capture.frames", "unknown", want, "", results_problem or "results.json has no capture_health"))
+        return out
+    bad = []
+    missing = []
+    for key, text in (("qpc_monotonic", "the time stamps are not in order"),
+                      ("ms_between_presents_consistent", "the capture's own frame times disagree with its time stamps"),
+                      ("covers_first_marker", "the capture starts after the first mark of the flight"),
+                      ("covers_last_marker", "the capture ends before the last mark of the flight")):
+        if health.get(key) is False:
+            bad.append(text)
+        elif health.get(key) is not True:
+            missing.append(key)
+    rows = health.get("rows")
+    if isinstance(rows, int) and not isinstance(rows, bool):
+        if rows <= 0:
+            bad.append("the capture holds no frame")
+    else:
+        missing.append("rows")
+    if isinstance(health.get("events_lost"), int) and health.get("events_lost") > 0:
+        bad.append("%d events lost" % health["events_lost"])
+    # analyse.py names every defect it found (another swap chain inside a window, rows of another exe, a window
+    # without frame times, a torn file, an aborted capture ...) and sets ok false: the report calls such a run
+    # INVALID, so this check fails too, with the analysis's own words.
+    problems = [str(item) for item in (health.get("problems") or []) if item] \
+        if isinstance(health.get("problems"), list) else []
+    if health.get("ok") is False:
+        bad.extend(problems or ["results.json capture_health is not ok and names no reason"])
+    chains = health.get("swap_chains")
+    shown = ", ".join("%s=%s" % (key, json.dumps(health.get(key))) for key in
+                      ("ok", "rows", "swap_chains", "qpc_monotonic", "ms_between_presents_consistent",
+                       "covers_first_marker", "covers_last_marker", "events_lost") if key in health)
+    if bad:
+        out.append(entry("capture.frames", "fail", want, "; ".join(bad), "results.json capture_health: " + shown))
+    elif missing:
+        out.append(entry("capture.frames", "unknown", want, shown, "results.json capture_health lacks %s" % ", ".join(missing)))
+    elif isinstance(chains, int) and not isinstance(chains, bool) and chains > 1:
+        out.append(entry("capture.frames", "warn", want, "%d swap chains presented; the one with the most frames was measured" % chains,
+                         "results.json capture_health: " + shown))
+    else:
+        out.append(entry("capture.frames", "pass", want, shown, "results.json capture_health"))
+    return out
+
+
+def _cap_entries(results, results_problem, frame_rate):
+    want = "at most %d %% of frames within %.1f ms of the title's frame interval" % (round(CAP_SHARE_LIMIT * 100), CAP_HALF_WIDTH_MS)
+    zones = results.get("zones") if isinstance(results, dict) else None
+    if not isinstance(zones, list) or not zones:
+        return [entry("cap.frame_interval_share", "unknown", want, "", results_problem or "results.json has no measured zone")]
+    out = []
+    for zone in zones:
+        if not isinstance(zone, dict):
+            continue
+        scope = "pass:%s" % zone.get("pass")
+        share = (zone.get("diagnostics") or {}).get("frame_interval_share") if isinstance(zone.get("diagnostics"), dict) else None
+        if frame_rate != RESULTS_FRAME_RATE:
+            out.append(entry("cap.frame_interval_share", "unknown", want, "",
+                             "results.json counts frames at 16.667 ms, but this preset's frame rate is %s" % frame_rate, scope))
+        elif not isinstance(share, (int, float)) or isinstance(share, bool):
+            out.append(entry("cap.frame_interval_share", "unknown", want, "",
+                             "results.json has no diagnostics.frame_interval_share for this pass", scope))
+        elif share > CAP_SHARE_LIMIT:
+            out.append(entry("cap.frame_interval_share", "warn", want, "%.1f %% of frames at 16.667 ms" % (share * 100.0),
+                             "the title's %d fps limit is shaping this pass" % RESULTS_FRAME_RATE, scope))
+        else:
+            out.append(entry("cap.frame_interval_share", "pass", want, "%.1f %% of frames at 16.667 ms" % (share * 100.0),
+                             "results.json diagnostics.frame_interval_share", scope))
+    return out
+
+
+def _guarded(group, function, *arguments):
+    """The entries of one group; a defect in a check becomes an `unknown` entry instead of stopping the others."""
+    try:
+        return list(function(*arguments))
+    except Exception as error:  # a damaged input must never stop the report of the other groups
+        return [entry("%s.error" % group, "unknown", "", "",
+                      "the %s checks could not run: %s: %s" % (group, type(error).__name__, error))]
+
+
+def verdict_of(checks):
+    statuses = [item.get("status") for item in checks]
+    if "fail" in statuses:
+        return "invalid"
+    if "warn" in statuses:
+        return "valid_with_warnings"
+    return "valid"
+
+
+def _title_entries(run_dir, run, record, preset, runner):
+    """The title's own settings (gamesettings.py): the pins the preset names, the title's start values,
+    the settings.xml it could load, and the settings profile container."""
+    expect = presets.runner_expect(preset, runner)
+    expected = expect.get("title_settings") or {}
+    out = []
+    if expected:
+        want = ", ".join("%s=%s" % item for item in expected.items())
+        status, observed, evidence = gamesettings.check_expected(record, expected)
+        out.append(entry("title.settings", status, want, observed, evidence))
+    console = str(expect.get("console") or preset.get("console") or "")
+    status, observed, evidence = gamesettings.check_console_preset(record, console)
+    out.append(entry("title.console_preset", status, "the title's own start values of %s" % console, observed,
+                     evidence))
+    status, observed, evidence = gamesettings.check_settings_file(record, expected)
+    want = ("every field of the settings.xml the title could load that a runner option sets is pinned or at its "
+            "Series X value" if runner == "kelvaroq" else "no settings.xml written by the title during the run")
+    out.append(entry("title.settings_file", status, want, observed, evidence))
+    applied = gamesettings.check_file_applied(record, expected)
+    if applied is not None:
+        status, observed, evidence = applied
+        out.append(entry("title.file_applied", status, "the settings.xml in the data folder changes nothing in force",
+                         observed, evidence))
+    status, observed, evidence = gamesettings.check_profile_container(run_dir, run)
+    out.append(entry("title.profile_container", status, gamesettings.PROFILE_WANT, observed, evidence))
+    status, want, observed, evidence = gamesettings.check_temporal_aa(gamesettings.temporal_aa(run_dir, record),
+                                                                      expected)
+    out.append(entry("title.temporal_aa", status, want, observed, evidence))
+    return out
+
+
+def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
+    unknown = [item for item in checks if item["status"] == "unknown"]
+    if unknown:
+        names = ["%s (%s)" % (item["id"], item["scope"]) if item["scope"] != "run" else item["id"] for item in unknown]
+        checks.append(entry("evidence.unknown", "warn", "every check finds its evidence",
+                            "%d check(s) could not find their evidence" % len(unknown), ", ".join(names)))
+    counts = dict((status, sum(1 for item in checks if item["status"] == status))
+                  for status in ("pass", "warn", "fail", "unknown"))
+    result = {"schema": SCHEMA, "run": run_id, "runner": runner, "preset": preset_name, "checks": checks,
+              "counts": counts, "verdict": verdict_of(checks)}
+    if title_settings is not None:
+        result["title_settings"] = title_settings
+    path = os.path.join(run_dir, "checks.json")
+    temporary = path + ".tmp"
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(result, handle, indent=1, ensure_ascii=True)
+        handle.write("\n")
+    fileio.replace(temporary, path)
+    return result
+
+
+def run_checks(run_dir):
+    """Check the run in `run_dir`, write its checks.json and return the same dict.
+
+    Reads run.json, results.json, the events file, runner.log (the files of <run>\\kelvaroq\\
+    for Kelvaroq) and the camera CSVs. A missing or damaged input never raises: the checks
+    that needed it answer `unknown`. Only a run folder that cannot be written raises OSError.
+    """
+    run_dir = os.path.abspath(run_dir)
+    run, problem = _load(os.path.join(run_dir, "run.json"))
+    if run is None:
+        return _finish(run_dir, os.path.basename(run_dir), None, None,
+                       [entry("run.record", "fail", "a readable run.json", "", problem)])
+    run_id = run.get("id") or os.path.basename(run_dir)
+    runner = (run.get("runner") or {}).get("name") if isinstance(run.get("runner"), dict) else None
+    preset_name = (run.get("preset") or {}).get("name") if isinstance(run.get("preset"), dict) else None
+    checks = []
+    windows, windows_problem = _windows(run_dir, run, runner)
+    checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
+    if runner == "kelvaroq":
+        checks.extend(_guarded("run", _kelvaroq_own_entries, run_dir))
+
+    log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if runner in presets.SOURCE_RUNNERS else None
+    preset = None
+    try:
+        preset = presets.load_preset(preset_name)
+    except presets.PresetError as error:
+        checks.append(entry("conditions.preset", "unknown", "the preset of the run", "", str(error)))
+    if preset is not None:
+        recorded = (run.get("preset") or {}).get("sha256")
+        if recorded and str(recorded).lower() != preset["sha256"].lower():
+            checks.append(entry("conditions.preset", "warn", "the preset file as it was at the run", "the file has changed since",
+                                "run.json preset sha256 %s, file now %s" % (str(recorded)[:12], preset["sha256"][:12])))
+        if runner == "kelvaroq":
+            checks.extend(_guarded("conditions", logcheck.kelvaroq_conditions, run_dir, preset, run))
+        elif log is not None:
+            checks.extend(_guarded("conditions", logcheck.source_conditions, log, runner, preset, run))
+        else:
+            checks.append(entry("conditions.runner", "unknown", "a known runner", str(runner), "run.json names no known runner"))
+
+    title_settings = None
+    try:
+        record = gamesettings.run_record(run_dir, runner, log)
+        pins = presets.runner_expect(preset, runner or "").get("title_settings") if preset is not None else None
+        title_settings = gamesettings.summary(record, pins)
+        title_settings["temporal_aa"] = gamesettings.temporal_aa(run_dir, record)
+        if preset is not None:
+            checks.extend(_guarded("title", _title_entries, run_dir, run, record, preset, runner))
+    except Exception as error:  # a damaged settings file must not stop the other checks
+        checks.append(entry("title.error", "unknown", "", "",
+                            "the title's settings could not be read: %s: %s" % (type(error).__name__, error)))
+
+    clock = logcheck.Clock(run)
+    if runner == "kelvaroq":
+        checks.extend(_guarded("clean", logcheck.kelvaroq_cleanliness, run_dir, windows, clock))
+    elif log is not None:
+        checks.extend(_guarded("clean", logcheck.cleanliness, log, runner, windows, clock))
+
+    route_name = (run.get("route") or {}).get("name") if isinstance(run.get("route"), dict) else None
+    route, route_problem = _load_route(route_name or "virage-reference")
+    checks.extend(_guarded("camera", _camera_entries, run_dir, runner, windows, route, route_problem))
+
+    results, results_problem = _load(os.path.join(run_dir, "results.json"))
+    checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
+    frame_rate = presets.runner_expect(preset, runner or "").get("frame_rate") if preset else RESULTS_FRAME_RATE
+    checks.extend(_guarded("cap", _cap_entries, results, results_problem, frame_rate))
+    return _finish(run_dir, run_id, runner, preset_name, checks, title_settings)

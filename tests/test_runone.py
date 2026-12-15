@@ -1,0 +1,371 @@
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import io
+import json
+import time
+import unittest
+from unittest import mock
+
+import core_support
+from rbench import hosts, lock, route, runners, runone, winutil
+
+BASE_ENV = {
+    "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
+    "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
+    "KOVAK_NO_MODS": "1", "YOTIKZ_FULLSCREEN": "1", "KELVAROQ_KEYS_FILE": "x", "VICTORY_LOAD_DLLS": "x",
+    "BENCHMARK_FLIGHT_START": "1 2 3", "VISE_ROOT": "x", "VKD3D_DEBUG": "x", "RBENCH_PROXY": "1",
+    "LARPX_OTHER": "kept: not a listed prefix",
+}
+
+
+class EnvironmentTest(unittest.TestCase):
+    def build(self, runner="vodka", preset_env=None, provider_env=None, plugin=None):
+        definition = runners.get(runner)
+        preset_env = {definition.var("RESOLUTION"): "3840x2160", definition.var("DLSS_PRESET"): "K"} \
+            if preset_env is None else preset_env
+        plugin = {"BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "C:\\bench\\runs\\r"} if plugin is None else plugin
+        return runone.build_env(BASE_ENV, definition, "C:\\bench\\runs\\r", "D:\\cache\\vodka",
+                                "C:\\bench\\hosts\\vodka-shvi", preset_env, plugin,
+                                provider_env if provider_env is not None else {"RBENCH_PROXY": "1"})
+
+    def test_nothing_leaks_in(self):
+        full, own = self.build()
+        leaked = sorted(name for name in full if name.upper().startswith(runners.ENV_STRIP_PREFIXES)
+                        and name not in own)
+        self.assertEqual(leaked, [])
+        self.assertEqual(full["PATH"], "C:\\Windows")
+        self.assertEqual(full["LARPX_OTHER"], BASE_ENV["LARPX_OTHER"])
+        self.assertNotIn("larp_cache_dir", full)
+
+    def test_the_runner_variables(self):
+        full, own = self.build()
+        self.assertEqual(own, {
+            "LARP_DATA_DIR": "C:\\bench\\runs\\r\\data", "LARP_CACHE_DIR": "D:\\cache\\vodka",
+            "LARP_SHADER_REPLACE": "C:\\bench\\hosts\\vodka-shvi\\shader-replace",
+            "LARP_DLSS_PATH": "C:\\bench\\hosts\\vodka-shvi\\dlss",
+            "LARP_STREAMLINE_DIR": "C:\\bench\\hosts\\vodka-shvi\\streamline",
+            "LARP_RESOLUTION": "3840x2160", "LARP_DLSS_PRESET": "K",
+            "BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "C:\\bench\\runs\\r", "RBENCH_PROXY": "1"})
+        for name, value in own.items():
+            self.assertEqual(full[name], value)
+
+    def test_kovak_does_not_get_larp_variables(self):
+        full, own = self.build("kovak", preset_env={"KOVAK_RESOLUTION": "3840x2160"})
+        self.assertFalse([name for name in full if name.upper().startswith("LARP_")])
+        self.assertEqual(own["KOVAK_DATA_DIR"], "C:\\bench\\runs\\r\\data")
+
+    def test_forbidden_variables_are_refused(self):
+        for preset_env in ({"LARP_MODS_DIR": "x"}, {"LARP_NO_MODS": "1"}):
+            with self.assertRaises(runone.EnvError):
+                self.build(preset_env=preset_env)
+        for name in runners.FORBIDDEN_VARIABLES:
+            with self.assertRaises(runone.EnvError):
+                self.build(provider_env={name: "x"})
+        with self.assertRaises(runone.EnvError):                 # the harness sets the data folder itself
+            self.build(preset_env={"LARP_DATA_DIR": "x"})
+        with self.assertRaises(runone.EnvError):
+            self.build(provider_env={"RBENCH_PROXY": 1})
+
+    def test_the_plugin_block_of_the_whole_route_sets_nothing_forbidden(self):
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        data = route.load_route(runners.ROUTE_NAME)
+        plugin = route.plugin_env(data, route.plan_passes(data, None, True), folder)
+        full, own = self.build(plugin=plugin)
+        self.assertEqual(own["BENCHMARK_PASS_COUNT"], "12")
+        self.assertEqual(own["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"], "300")
+        for name in runners.FORBIDDEN_VARIABLES:
+            self.assertNotIn(name, full)
+        self.assertFalse([name for name in own if name.startswith("BENCHMARK_") and not name.startswith(
+            ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT"))])
+
+    def test_removed_variables(self):
+        self.assertIn("LARP_DATA_DIR", runone.removed_variables(BASE_ENV))
+        self.assertNotIn("PATH", runone.removed_variables(BASE_ENV))
+
+
+class StatusTest(unittest.TestCase):
+    def test_final_status(self):
+        self.assertEqual(runone.final_status(2, 2, False), "complete")
+        self.assertEqual(runone.final_status(2, 1, False), "incomplete")
+        self.assertEqual(runone.final_status(2, 0, False), "failed")
+        self.assertEqual(runone.final_status(2, 2, True), "aborted")
+        self.assertEqual(runone.EXIT_CODES, {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5})
+
+
+class HarnessTest(unittest.TestCase):
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+
+    def assert_clean(self):
+        self.assertFalse(core_support.lock_exists(self.work))
+        self.assertFalse(os.path.exists(lock.stop_path(self.work)))
+        self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
+
+    def test_wrong_arguments(self):
+        cfg = core_support.fake_config(self.work)
+        for runner, arguments in (("larp", {}), ("vodka", {"zones": "7"}), ("vodka", {"zones": "1,1"}),
+                                  ("vodka", {"provider": "vise", "input_method": "keys"}),
+                                  ("kelvaroq", {"provider": "shvi"}), ("vodka", {"preset_name": "../a"})):
+            out = io.StringIO()
+            with core_support.stub_modules():
+                self.assertEqual(runone.run(cfg, runner, out=out, **arguments), runone.EXIT_USAGE, arguments)
+            self.assertIn("wrong arguments", out.getvalue())
+        with core_support.stub_modules():
+            self.assertEqual(runone.run(cfg, "vodka", preset_name="zz", out=io.StringIO(), quiet_sample_s=0),
+                             runone.EXIT_USAGE)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+        self.assert_clean()
+
+    def test_refused_while_another_run_holds_the_lock(self):
+        held = lock.RunLock(self.work)
+        held.acquire({"runner": "kovak"})
+        self.addCleanup(held.release)
+        result = core_support.run_fake(self.work)
+        self.assertEqual(result["code"], runone.EXIT_REFUSED)
+        self.assertIn("a run is live", result["output"])
+        self.assertIsNone(result["run_dir"])
+        self.assertEqual(lock.read_lock(lock.lock_path(self.work))["runner"], "kovak")
+
+    def test_refused_without_the_other_modules(self):
+        result = core_support.run_fake(self.work, without=("presets",))
+        self.assertEqual(result["code"], runone.EXIT_REFUSED)
+        self.assertIn("rbench.presets", result["output"])
+        self.assertIsNone(result["run_dir"])
+        self.assert_clean()
+
+    def test_preflight_in_a_fake_configuration(self):
+        cfg = core_support.fake_config(self.work)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["elevated"]["state"], "skip")
+        self.assertEqual(checks["lock"]["state"], "ok")
+        self.assertEqual(checks["processes"]["state"], "ok")
+        self.assertEqual(checks["profile"]["state"], "skip")
+        self.assertEqual(runone.refusals(checks.values()), [])
+        stale = lock.lock_path(self.work)
+        with open(stale, "w", encoding="utf-8") as handle:
+            json.dump({"pid": 4, "process_started": 1}, handle)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["lock"]["state"], "warn")
+        self.assertIn("[WARN] lock:", runone.format_check(checks["lock"]))
+
+    def test_real_preflight_needs_the_profile_container(self):
+        cfg = core_support.fake_config(self.work, fake=False)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["profile"]["state"], "fail")
+        self.assertIn(checks["profile"], runone.refusals(checks.values()))
+        core_support.make_profile_vendor(self.work)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["profile"]["state"], "ok", checks["profile"])
+
+    def test_real_preflight_reports_a_capture_left_running_and_a_build(self):
+        # Review findings S4 and S12.
+        cfg = core_support.fake_config(self.work, fake=False)
+        core_support.make_profile_vendor(self.work)
+        with core_support.stub_modules():
+            sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": True, "process_ids": [12020]}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["capture-leftover"]["state"], "warn")
+        self.assertIn("bench.py stop", checks["capture-leftover"]["detail"])
+        self.assertIn("12020", checks["capture-leftover"]["detail"])
+        with core_support.stub_modules():
+            sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": None, "process_ids": []}
+            checks = {check["id"]: check for check in runone.preflight(cfg, None, None, purpose="doctor")}
+        self.assertEqual(checks["capture-leftover"]["state"], "note")
+        building = [{"name": "cargo.exe", "pid": 77}]
+        with core_support.stub_modules(), mock.patch.object(
+                runone.winutil, "processes_named",
+                side_effect=lambda names: building if "cargo.exe" in names else []):
+            sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": False, "process_ids": []}
+            checks = {check["id"]: check for check in runone.preflight(cfg, None, None, purpose="doctor")}
+        self.assertIn("not checked while a build runs (cargo.exe)", checks["host-vodka"]["detail"])
+        self.assertEqual(checks["capture-leftover"]["state"], "ok")
+
+    def test_a_run_finishes_the_record_of_a_run_whose_harness_died(self):
+        # Review finding S7: the old run said "running" for good once the next run had removed its stale lock.
+        old = os.path.join(self.work, "runs", "20261215T050000Z-vodka-a")
+        os.makedirs(old)
+        runone.write_run(old, {"id": os.path.basename(old), "status": "running", "flags": [],
+                               "runner": {"name": "vodka"}})
+        with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
+            json.dump({"pid": 4, "process_started": 1, "run_id": os.path.basename(old), "run_dir": old}, handle)
+        result = core_support.run_fake(self.work, dry_run=True)
+        self.assertEqual(result["code"], 0, result["output"])
+        record = runone.read_run(old)
+        self.assertEqual((record["status"], record["failure"]["code"]), ("aborted", "harness_gone"))
+        self.assertIn("harness_gone", record["flags"])
+        self.assertIn("marked aborted", result["output"])
+
+    def test_a_settings_file_for_the_experiment(self):
+        # bench.py run --settings-xml: the file goes into the data folder before the start, recorded and flagged.
+        xml = os.path.join(self.work, "probe-settings.xml")
+        with open(xml, "w", encoding="utf-8") as handle:
+            handle.write("<rage__fwSystemSettingsCollection><video><frameRateLimit value=\"40\" /></video>"
+                         "</rage__fwSystemSettingsCollection>\n")
+        result = core_support.run_fake(self.work, dry_run=True, settings_xml=xml)
+        self.assertEqual(result["code"], 0, result["output"])
+        copied = os.path.join(result["run_dir"], "data", "7952987A", "storage", "settings", "settings.xml")
+        with open(copied, "rb") as one, open(xml, "rb") as two:
+            self.assertEqual(one.read(), two.read())
+        self.assertEqual(result["record"]["settings_xml"]["source"], xml)
+        self.assertIn("settings_xml_given", result["record"]["flags"])
+        self.assertEqual(core_support.run_fake(self.work, runner="kelvaroq", dry_run=True,
+                                               settings_xml=xml)["code"], runone.EXIT_USAGE)
+        self.assertEqual(core_support.run_fake(self.work, dry_run=True, settings_xml=xml + ".none")["code"],
+                         runone.EXIT_USAGE)
+
+    def test_dry_run_starts_nothing(self):
+        result = core_support.run_fake(self.work, dry_run=True)
+        self.assertEqual(result["code"], 0, result["output"])
+        record = result["record"]
+        self.assertEqual(record["status"], "prepared")
+        self.assertIn("dry_run", record["flags"])
+        self.assertIsNone(record["runner"]["process_id"])
+        self.assertFalse(os.path.exists(os.path.join(result["run_dir"], "runner.log")))
+        self.assertEqual(result["calls"], [])
+        self.assertIn("command: ", result["output"])
+        self.assertIn("  LARP_DATA_DIR=%s" % os.path.join(result["run_dir"], "data"), result["output"])
+        self.assertIn("  BENCHMARK_P1_SCENARIO_SECONDS=51", result["output"])
+        self.assertEqual(record["env"]["RBENCH_KEYS_FILE"], os.path.join(result["run_dir"], "keys.txt"))
+        # Only what specification 5.1 lists (and the fake runner's own switches).
+        self.assertEqual([name for name in record["env"] if not name.startswith(("LARP_", "BENCHMARK_", "RBENCH_"))],
+                         [])
+        self.assertEqual(sorted(name for name in record["env"] if name.startswith("LARP_")), [
+            "LARP_CACHE_DIR", "LARP_DATA_DIR", "LARP_DLSS_PATH", "LARP_DLSS_PRESET", "LARP_RESOLUTION",
+            "LARP_SHADER_REPLACE", "LARP_STREAMLINE_DIR"])
+        self.assertTrue(os.path.isfile(os.path.join(result["run_dir"], "data", "7952987A", "settings.ini")))
+        self.assert_clean()
+
+    def test_a_capture_that_does_not_start(self):
+        core_support.StubCapture.reset()
+        with mock.patch.object(core_support.StubCapture, "fail_start", True):
+            with mock.patch.object(core_support.StubCapture, "reset", classmethod(lambda cls: None)):
+                result = core_support.run_fake(self.work)
+        record = result["record"]
+        self.assertEqual(result["code"], 1, result["output"])
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["failure"]["code"], "capture_failed")
+        self.assertIsNone(record["runner"]["process_id"])
+        self.assertEqual(core_support.StubCapture.instances[-1].calls, ["start", "abort"])
+        self.assert_clean()
+
+    def test_a_failure_while_preparing_is_recorded(self):
+        def broken(preset, runner, path):
+            raise RuntimeError("settings cannot be written (test)")
+
+        with core_support.stub_modules() as calls:
+            sys.modules["rbench.settings_ini"].write_settings = broken
+            out = io.StringIO()
+            code = runone.run(core_support.fake_config(self.work), "vodka", zones="4", out=out, quiet_sample_s=0)
+        run_dir = core_support.only_run_dir(self.work)
+        record = runone.read_run(run_dir)
+        self.assertEqual(code, 1)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["failure"]["code"], "harness_error")
+        self.assertIn("settings cannot be written", record["failure"]["detail"])
+        self.assertEqual(len(record["clock_sync"]), 2)
+        self.assertEqual(calls, [("analyse", "failed"), ("checks", "failed"), ("report", "failed")])
+        self.assert_clean()
+
+    def test_an_old_stop_request_is_removed_and_a_new_one_stops_the_run(self):
+        with open(lock.stop_path(self.work), "w", encoding="utf-8") as handle:
+            handle.write("old\n")
+        old = time.time() - 30
+        os.utime(lock.stop_path(self.work), (old, old))
+        result = core_support.run_fake(self.work, speed=40)
+        self.assertEqual(result["record"]["status"], "complete", result["output"])
+        self.assertIn("removed an old LIVE-RUN.stop", result["output"])
+
+        def stop_soon(work):
+            if core_support.wait_for(lambda: core_support.lock_exists(work) and
+                                     (lock.read_lock(lock.lock_path(work)) or {}).get("runner_pid"), 60):
+                with open(lock.stop_path(work), "w", encoding="utf-8") as handle:
+                    handle.write("now\n")
+
+        second = core_support.run_fake(self.work, speed=20, zones="6", during=stop_soon)
+        self.assertEqual(second["record"]["status"], "aborted", second["output"])
+        self.assertEqual(second["record"]["failure"]["code"], "stop_requested")
+        self.assertEqual(second["code"], 5)
+        self.assertEqual(second["record"]["runner"]["exit_code"], 0)
+        self.assertNotIn("this is the first start", second["output"])
+        self.assertFalse(second["record"]["runner"]["host_first_start"])
+        record = hosts.read_record(os.path.join(self.work, "hosts", "fake-vodka-shvi"))
+        self.assertEqual(record["starts"], 2)
+        self.assert_clean()
+
+    def test_the_profile_container_is_copied_into_the_run(self):
+        _, tree = core_support.make_profile_vendor(self.work)
+        result = core_support.run_fake(self.work, dry_run=True)
+        record = result["record"]
+        profile = record["profile_container"]
+        self.assertTrue(profile["in_place"], result["output"])
+        self.assertEqual(profile["sha256"], tree)
+        self.assertTrue(profile["manifest_match"])
+        self.assertEqual(record["vendor"]["profile_sha256"], tree)
+        self.assertNotIn("no_profile_container", record["flags"])
+        target = os.path.join(result["run_dir"], "data", "7952987A", *profile["container"].split("/"))
+        self.assertTrue(os.path.isfile(os.path.join(target, "v8", "manifest")))
+
+    def test_kelvaroq_through_its_adapter(self):
+        adapter = {"status": "incomplete", "failure": {"code": "kelvaroq_stopped", "detail": "x"},
+                   "flags": ["kelvaroq_flag"], "runner": {"version": "test.42", "process_id": 99},
+                   "timeline_qpc": {"runner_started": 5}}
+        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", kelvaroq_result=adapter)
+        record = result["record"]
+        self.assertEqual(result["code"], 3, result["output"])
+        self.assertEqual(record["status"], "incomplete")
+        self.assertEqual(record["failure"]["code"], "kelvaroq_stopped")
+        self.assertEqual(record["runner"]["name"], "kelvaroq")
+        self.assertEqual(record["runner"]["version"], "test.42")
+        self.assertEqual(record["timeline_qpc"]["runner_started"], 5)
+        self.assertEqual(record["provider"], "kelvaroq")
+        self.assertIn("kelvaroq_flag", record["flags"])
+        self.assertEqual(record["capture"]["stop_exit"], 0)
+        self.assertEqual(core_support.StubCapture.instances[-1].process_name, "kelvaroq-engine.exe")
+        self.assertEqual(result["calls"], [("analyse", "incomplete"), ("checks", "incomplete"),
+                                           ("report", "incomplete")])
+        self.assert_clean()
+
+    def test_kelvaroq_dry_run_shows_kelvaroqs_own_plan(self):
+        # The real adapter with the stand-in kelvaroq-cli: its `bench ... --dry-run` plays nothing.
+        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", stubs=False, dry_run=True)
+        self.assertEqual(result["code"], 0, result["output"])
+        output = result["output"]
+        self.assertIn("--set grass_lod=1", output)
+        self.assertIn("Kelvaroq's plan (its dry run, nothing played): 2 game(s): 1 reference, 2 reference", output)
+        self.assertIn("Kelvaroq's plan holds every --set value", output)
+        self.assertIn("dry_run", result["record"]["flags"])
+        self.assert_clean()
+
+    def test_kelvaroq_refused_by_its_adapters_preflight(self):
+        with core_support.stub_modules():
+            sys.modules["rbench.kelvaroq"].preflight = lambda cfg, preset, zones, warm: ["Kelvaroq is busy (test)"]
+            out = io.StringIO()
+            code = runone.run(core_support.fake_config(self.work), "kelvaroq", zones="1", out=out,
+                              quiet_sample_s=0)
+        self.assertEqual(code, runone.EXIT_REFUSED)
+        self.assertIn("Kelvaroq is busy (test)", out.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+        self.assert_clean()
+
+    def test_kelvaroq_adapter_that_raises(self):
+        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1",
+                                       kelvaroq_result=RuntimeError("adapter broke (test)"))
+        record = result["record"]
+        self.assertEqual(result["code"], 1)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["failure"]["code"], "harness_error")
+        self.assertIn("capture_aborted", record["flags"])
+        self.assertEqual(core_support.StubCapture.instances[-1].calls, ["abort"])
+        self.assert_clean()
+
+
+if __name__ == "__main__":
+    unittest.main()

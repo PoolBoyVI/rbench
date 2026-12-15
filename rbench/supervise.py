@@ -1,0 +1,512 @@
+"""Supervision of one runner through its flight.
+
+The supervisor follows three files as they grow: the runner's log (liveness
+and progress), the hook's log (is the hook up) and the plugin's event file
+scenario.jsonl (the flight itself). It presses the buttons nobody is there to
+press, enforces a deadline for every step, and returns an Outcome. It starts
+and ends nothing itself except through stop_runner, which closes the runner
+the polite way and ends it by force only when that fails.
+
+A scenario that waits writes nothing, so every step has its own timeout.
+Passes that wrote finish/flyover before a failure stay valid.
+"""
+import json
+import os
+import re
+import time
+from dataclasses import dataclass, field, replace
+
+from . import providers, runners, winutil
+
+# The events of one pass, in order. The setup event is "teleport", or "spawn"
+# when the player already stands at the zone's start (a zone flown twice in a row).
+PASS_EVENTS = (
+    ("pass", None),
+    ("setup", ("teleport", "spawn")),
+    ("phase", ("warmup",)),
+    ("phase", ("flight",)),
+    ("checkpoint", ("quarter",)),
+    ("checkpoint", ("half",)),
+    ("checkpoint", ("three_quarters",)),
+    ("finish", ("flyover",)),
+)
+_FLIGHT_STEP = 3
+_FINISH_STEP = 7
+_BEING_MADE = re.compile(r"\((\d+) being made\)")
+
+
+@dataclass(frozen=True)
+class Timing:
+    """Every wait of the supervisor, in seconds."""
+    poll_s: float = 0.05
+    hook_timeout_s: float = 180.0
+    hook_poll_s: float = 0.25
+    startup_timeout_s: float = 300.0      # process start to the anchor event; per runner
+    accept_first_s: float = 15.0
+    accept_every_s: float = 5.0
+    nudge_every_s: float = 25.0
+    pass_transition_s: float = 90.0       # end of one flight (or the anchor) to the next phase/flight
+    flight_margin_s: float = 15.0         # a flight may last its seconds plus this
+    session_finish_s: float = 30.0        # last finish/flyover to finish/session
+    wait_note_s: float = 30.0             # a progress line while the game is not in the world yet
+    stall_s: float = 60.0                 # no new bytes in runner.log
+    process_scan_s: float = 1.0
+    window_scan_s: float = 0.5
+    settle_s: float = 2.0                 # after the last event, before the close
+    close_wait_s: float = 20.0
+    kill_wait_s: float = 5.0
+    speed: float = 1.0                    # the fake runner's speed factor; 1 for a real run
+
+    @classmethod
+    def for_runner(cls, startup_timeout_s, speed=1.0):
+        timing = cls(startup_timeout_s=float(startup_timeout_s))
+        return timing.scaled(speed) if speed and speed != 1.0 else timing
+
+    def scaled(self, speed):
+        """The same waits for a fake runner that divides every duration by speed.
+        Waits that depend on this PC and not on the flight keep a floor."""
+        s = float(speed)
+        return replace(
+            self, speed=s,
+            hook_timeout_s=max(3.0, self.hook_timeout_s / s), hook_poll_s=min(self.hook_poll_s, 0.05),
+            startup_timeout_s=self.startup_timeout_s / s,
+            accept_first_s=self.accept_first_s / s, accept_every_s=self.accept_every_s / s,
+            nudge_every_s=self.nudge_every_s / s, pass_transition_s=self.pass_transition_s / s,
+            flight_margin_s=self.flight_margin_s / s, session_finish_s=self.session_finish_s / s,
+            stall_s=self.stall_s / s, process_scan_s=max(0.1, self.process_scan_s / s),
+            window_scan_s=max(0.05, self.window_scan_s / s), settle_s=self.settle_s / s,
+            close_wait_s=max(3.0, self.close_wait_s / s), poll_s=min(self.poll_s, 0.02),
+            wait_note_s=self.wait_note_s / s)
+
+    def flight_limit_s(self, seconds):
+        return seconds / self.speed + self.flight_margin_s
+
+
+@dataclass
+class Outcome:
+    """How the supervision ended. code None means finish/session was seen (or
+    every pass finished and only the session's last line is missing)."""
+    code: str = None
+    detail: str = ""
+    aborted: bool = False
+    finished_passes: list = field(default_factory=list)
+    events: int = 0
+    flags: list = field(default_factory=list)
+    timeline: dict = field(default_factory=dict)
+    exit_code: int = None
+    hwnd: int = None
+
+
+class Tail:
+    """Reads what was appended to a file since the last call."""
+
+    def __init__(self, path):
+        self.path = path
+        self.offset = 0
+        self.partial = b""
+
+    def read_new(self):
+        try:
+            with open(self.path, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                if size < self.offset:          # truncated or replaced: start again
+                    self.offset = 0
+                    self.partial = b""
+                if size == self.offset:
+                    return b""
+                handle.seek(self.offset)
+                data = handle.read(size - self.offset)
+        except OSError:
+            return b""
+        self.offset += len(data)
+        return data
+
+    def lines(self):
+        """Complete new lines as bytes; a line still being written waits for its end."""
+        data = self.partial + self.read_new()
+        if not data:
+            return []
+        parts = data.split(b"\n")
+        self.partial = parts.pop()
+        return [part.rstrip(b"\r") for part in parts]
+
+
+def pass_label(entry):
+    return "pass %d zone %d %s" % (entry["pass"], entry["zone"], entry["name"])
+
+
+class Supervisor:
+    """One supervision. Create it right after the runner was started, then call run()."""
+
+    def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
+                 foreign_names=(), build_names=(), should_abort=None, bring_to_front=True):
+        self.proc = proc
+        self.passes = list(passes)
+        self.provider = provider
+        self.hook_log = hook_log
+        self.input = input_device
+        self.timing = timing
+        self.log = log
+        self.foreign_names = tuple(name.lower() for name in foreign_names)
+        self.build_names = tuple(name.lower() for name in build_names)
+        self.should_abort = should_abort
+        self.bring_to_front = bring_to_front
+        self.runner_tail = Tail(os.path.join(run_dir, "runner.log"))
+        self.event_tail = Tail(os.path.join(run_dir, "scenario.jsonl"))
+        self.outcome = Outcome(timeline={"hook_ready": 0, "first_event": 0, "finished": 0})
+        self.started = time.perf_counter()
+        self.last_log_bytes = self.started
+        self.phase = "hook"                 # hook -> world -> passes -> session -> done
+        self.pass_index = 0
+        self.step = 0
+        self.flight_started_qpc = 0
+        self.deadline = None                # (moment, failure text)
+        self.next_accept = self.started + timing.accept_first_s
+        self.next_nudge = None
+        self.next_hook_poll = self.started
+        self.next_scan = self.started + timing.process_scan_s
+        self.next_window_scan = self.started
+        self.hwnd = None
+        self.shown_markers = set()
+        self.known_builds = set()
+        self.log_partial = b""
+        self.being_made = None              # the runner's latest "(N being made)"
+        self.next_wait_note = self.started + timing.wait_note_s
+
+    # ------------------------------------------------------------ the loop
+
+    def run(self):
+        timing = self.timing
+        while True:
+            now = time.perf_counter()
+            result = (self._check_abort() or self._follow_runner_log(now) or self._follow_events(now)
+                      or self._check_process() or self._check_stall(now) or self._scan_processes(now)
+                      or self._step_phase(now))
+            if result:
+                result.hwnd = self.hwnd
+                return result
+            self._look_for_window(now)
+            time.sleep(timing.poll_s)
+
+    def _end(self, code, detail, aborted=False):
+        self.outcome.code = code
+        self.outcome.detail = detail
+        self.outcome.aborted = aborted
+        return self.outcome
+
+    def _check_abort(self):
+        reason = self.should_abort() if self.should_abort else None
+        if reason:
+            return self._end(reason[0], reason[1], aborted=True)
+        return None
+
+    # ------------------------------------------------------------ runner.log
+
+    def _follow_runner_log(self, now):
+        data = self.runner_tail.read_new()
+        if not data:
+            return None
+        self.last_log_bytes = now
+        parts = (self.log_partial + data).split(b"\n")
+        self.log_partial = parts.pop()
+        for raw in parts:
+            line = runners.strip_ansi(raw.decode("utf-8", "replace")).strip()
+            made = _BEING_MADE.search(line)
+            if made:
+                self.being_made = int(made.group(1))
+            found = runners.progress_marker(line)
+            if found is None:
+                continue
+            index, text, repeat = found
+            if repeat or index not in self.shown_markers:
+                self.shown_markers.add(index)
+                self.log("runner: %s%s" % (text, (" | " + line[:160]) if text.startswith("WARNING") else ""))
+        return None
+
+    def _check_stall(self, now):
+        if now - self.last_log_bytes > self.timing.stall_s:
+            return self._end("runner_stalled", "no new line in runner.log for %.0f s" % (
+                self.timing.stall_s * self.timing.speed))
+        return None
+
+    # ------------------------------------------------------------ processes
+
+    def _check_process(self):
+        code = self.proc.poll()
+        if code is None:
+            return None
+        # Lines the plugin wrote just before the end still count.
+        result = self._follow_events(time.perf_counter())
+        if result:
+            return result
+        self.outcome.exit_code = code
+        where = self._where()
+        return self._end("runner_exited", "the runner ended by itself with exit code %d%s" % (
+            code, (" " + where) if where else ""))
+
+    def _scan_processes(self, now):
+        if now < self.next_scan or not (self.foreign_names or self.build_names):
+            return None
+        self.next_scan = now + self.timing.process_scan_s
+        try:
+            processes = winutil.list_processes()
+        except OSError:
+            return None
+        ours = {self.proc.pid}
+        for process in processes:
+            name = process["name"].lower()
+            if process["pid"] in ours or process["ppid"] in ours:
+                continue
+            if name in self.foreign_names:
+                return self._end("foreign_process", "%s (process %d) appeared: someone started a game" % (
+                    process["name"], process["pid"]), aborted=True)
+            if name in self.build_names and process["pid"] not in self.known_builds:
+                if not self.known_builds:
+                    self.log("WARNING a build is running beside the benchmark: %s (process %d)" % (
+                        process["name"], process["pid"]))
+                    self.outcome.flags.append("build_during_run")
+                self.known_builds.add(process["pid"])
+        return None
+
+    def _look_for_window(self, now):
+        if self.hwnd is not None or now < self.next_window_scan:
+            return
+        self.next_window_scan = now + self.timing.window_scan_s
+        hwnd = winutil.find_main_window(self.proc.pid)
+        if hwnd is None:
+            return
+        self.hwnd = hwnd
+        if not self.bring_to_front:
+            self.log("runner window found (not brought to the front in a fake run)")
+            return
+        accepted, front = winutil.set_foreground(hwnd)
+        if front:
+            self.log("runner window found and brought to the front")
+        else:
+            self.log("WARNING runner window found, but Windows did not bring it to the front "
+                     "(call %s); a game that is not in front presents differently" % (
+                         "accepted" if accepted else "refused"))
+            self.outcome.flags.append("not_foreground")
+
+    def _check_foreground(self, label):
+        if self.bring_to_front and self.hwnd is not None and not winutil.is_foreground(self.hwnd):
+            self.log("WARNING %s: the runner's window is not the foreground window" % label)
+            if "lost_foreground" not in self.outcome.flags:
+                self.outcome.flags.append("lost_foreground")
+
+    # ------------------------------------------------------------ events
+
+    def _where(self):
+        if self.phase == "hook":
+            return "before the hook was up"
+        if self.phase == "world":
+            return "before the game reached the world"
+        if self.phase == "passes" and self.pass_index < len(self.passes):
+            return "in %s" % pass_label(self.passes[self.pass_index])
+        return ""
+
+    def _follow_events(self, now):
+        for raw in self.event_tail.lines():
+            if not raw.strip():
+                continue
+            try:
+                event = json.loads(raw.decode("utf-8", "replace"))
+                kind, name = str(event["event"]), str(event["name"])
+            except (ValueError, KeyError, TypeError):
+                self.log("WARNING unreadable line in scenario.jsonl: %r" % raw[:80])
+                continue
+            self.outcome.events += 1
+            ticks = event.get("qpc_ticks") if isinstance(event.get("qpc_ticks"), int) else winutil.qpc()
+            if self.outcome.events == 1:
+                self.outcome.timeline["first_event"] = ticks
+                self.next_nudge = now + self.timing.nudge_every_s
+            result = self._on_event(kind, name, ticks, now)
+            if result:
+                return result
+        return None
+
+    def _mismatch(self, kind, name, expected):
+        return self._end("scenario_mismatch", "expected %s, got %s/%s" % (expected, kind, name))
+
+    def _on_event(self, kind, name, ticks, now):
+        timing = self.timing
+        if kind == "error":
+            where = self._where()
+            return self._end("scenario_error", "%s%s" % (name, (" " + where) if where else ""))
+        if kind == "wait":
+            self.log("plugin waits: %s" % name)
+            return None
+        if self.phase in ("hook", "world"):
+            if (kind, name) != ("anchor", "player"):
+                return self._mismatch(kind, name, "anchor/player")
+            if self.phase == "hook":
+                # The plugin runs, so the hook is up, whatever its log says.
+                self.outcome.timeline["hook_ready"] = winutil.qpc()
+            self.phase = "passes"
+            self.deadline = (now + timing.pass_transition_s,
+                             "%s: no phase/flight within %.0f s of the anchor" % (
+                                 pass_label(self.passes[0]), timing.pass_transition_s * timing.speed))
+            self.log("plugin anchored: the game is in the world (%d accept(s) sent)" % getattr(
+                self.input, "accepts", 0))
+            return None
+        if self.phase == "session":
+            if (kind, name) != ("finish", "session"):
+                return self._mismatch(kind, name, "finish/session")
+            self.outcome.timeline["finished"] = ticks
+            self.phase = "done"
+            self.log("session finished")
+            return self._end(None, "")
+        if self.phase != "passes":
+            return self._mismatch(kind, name, "nothing more")
+        entry = self.passes[self.pass_index]
+        label = pass_label(entry)
+        want_kind, want_names = PASS_EVENTS[self.step]
+        if want_names is None:
+            want_names = (str(entry["pass"]),)
+        if kind != want_kind or name not in want_names:
+            return self._mismatch(kind, name, "%s/%s for %s" % (want_kind, "|".join(want_names), label))
+        if self.step == 0:
+            self.log("%s: started%s" % (label, "" if entry["measured"] else " (warm lap, not measured)"))
+        elif self.step == 1:
+            self.log("%s: %s" % (label, "teleport" if name == "teleport" else "already at the start"))
+        elif self.step == 2:
+            self.log("%s: warm-up" % label)
+        elif self.step == _FLIGHT_STEP:
+            self.flight_started_qpc = ticks
+            self.deadline = (now + timing.flight_limit_s(entry["seconds"]),
+                             "%s: the flight did not finish within %d s" % (
+                                 label, entry["seconds"] + round(timing.flight_margin_s * timing.speed)))
+            self.log("%s: flight started" % label)
+            self._check_foreground(label + " flight start")
+        elif self.step == _FINISH_STEP:
+            seconds = (ticks - self.flight_started_qpc) / float(winutil.qpc_hz()) if self.flight_started_qpc else 0
+            self.log("%s: flight finished (%.2f s)" % (label, seconds))
+            self._check_foreground(label + " flight end")
+            self.outcome.finished_passes.append(entry["pass"])
+            self.pass_index += 1
+            self.step = 0
+            if self.pass_index >= len(self.passes):
+                self.phase = "session"
+                self.deadline = (now + timing.session_finish_s, None)
+            else:
+                self.deadline = (now + timing.pass_transition_s,
+                                 "%s: no phase/flight within %.0f s of the previous flight's end" % (
+                                     pass_label(self.passes[self.pass_index]),
+                                     timing.pass_transition_s * timing.speed))
+            return None
+        else:
+            self.log("%s: %s" % (label, name.replace("_", " ")))
+        self.step += 1
+        return None
+
+    # ------------------------------------------------------------ phases
+
+    def _step_phase(self, now):
+        timing = self.timing
+        elapsed = now - self.started
+        if self.phase == "hook":
+            if now >= self.next_hook_poll:
+                self.next_hook_poll = now + timing.hook_poll_s
+                state = providers.hook_state(self.provider, self.hook_log)
+                if state == "ready":
+                    self.outcome.timeline["hook_ready"] = winutil.qpc()
+                    self.phase = "world"
+                    self.log("hook ready (%s)" % self.provider)
+                elif state.startswith("inert"):
+                    return self._end("hook_inert", state.partition(":")[2].strip() or state)
+            if self.phase == "hook" and elapsed > timing.hook_timeout_s:
+                tail = providers.hook_log_tail(self.hook_log)
+                return self._end("hook_timeout", "the hook was not ready %.0f s after the start; its log: %s" % (
+                    timing.hook_timeout_s * timing.speed, tail or "empty or missing"))
+        elif now >= self.next_hook_poll and self.phase != "done":
+            # A hook that gives up later (a faulted plugin under VISE, for example)
+            # says so in its log; the event file would only stop growing.
+            self.next_hook_poll = now + 8 * timing.hook_poll_s
+            state = providers.hook_state(self.provider, self.hook_log)
+            if state.startswith("inert"):
+                return self._end("hook_inert", state.partition(":")[2].strip() or state)
+        if self.phase == "world":
+            if now >= self.next_accept:
+                self.input.accept()
+                self.next_accept = max(self.next_accept + timing.accept_every_s, now)
+            if now >= self.next_wait_note:
+                self.next_wait_note = now + timing.wait_note_s
+                self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s, "
+                         "%s accept(s) sent%s" % (
+                             elapsed * timing.speed, timing.startup_timeout_s * timing.speed,
+                             getattr(self.input, "accepts", "scripted"),
+                             "" if self.being_made is None else
+                             "; the runner reports %d pipeline(s) being made" % self.being_made))
+            if elapsed > timing.startup_timeout_s:
+                tail = providers.hook_log_tail(self.hook_log)
+                return self._end("startup_timeout", "no anchor event %.0f s after the start; the hook's "
+                                 "log ends: %s" % (timing.startup_timeout_s * timing.speed, tail or "nothing"))
+        if self.next_nudge is not None and now >= self.next_nudge and self.phase in ("world", "passes", "session"):
+            self.input.nudge()
+            self.next_nudge = max(self.next_nudge + timing.nudge_every_s, now)
+        if self.deadline is not None and now > self.deadline[0] and self.phase in ("passes", "session"):
+            if self.phase == "session":
+                # Every pass finished; only the session's last line never came.
+                self.log("WARNING no finish/session event after the last flight")
+                self.outcome.flags.append("session_finish_missing")
+                return self._end(None, "")
+            return self._end("scenario_timeout", self.deadline[1])
+        return None
+
+
+def _close_target(proc, hwnd):
+    """The window to send the close to: the one found during the run when it
+    still exists, else the process's main window found again."""
+    if hwnd is not None and winutil.is_window(hwnd):
+        return hwnd
+    return winutil.find_main_window(proc.pid)
+
+
+def stop_runner(proc, hwnd, timing, log, settle=True, hurry=None):
+    """End the runner: wait a moment after the last event, post the one close
+    message all three runners take (WM_SYSCOMMAND / SC_CLOSE, to the main
+    window found by process id), wait for the process to end, and end it by
+    force only if it does not. hurry() true cuts the waits short.
+
+    Returns {"how": "already" | "closed" | "killed", "exit_code": code or None}."""
+    hurry = hurry or (lambda: False)
+    if proc.poll() is not None:
+        return {"how": "already", "exit_code": proc.poll()}
+    if settle:
+        end = time.perf_counter() + timing.settle_s
+        while time.perf_counter() < end and proc.poll() is None and not hurry():
+            time.sleep(0.02)
+    if proc.poll() is not None:
+        return {"how": "already", "exit_code": proc.poll()}
+    target = _close_target(proc, hwnd)
+    posted = target is not None and winutil.post_close(target)
+    if not posted and target is not None:
+        # The window may have been replaced since it was found (a mode switch).
+        target = winutil.find_main_window(proc.pid)
+        posted = target is not None and winutil.post_close(target)
+    if posted:
+        log("close message posted to the runner's window")
+        end = time.perf_counter() + (min(timing.close_wait_s, 1.5) if hurry() else timing.close_wait_s)
+        while time.perf_counter() < end and proc.poll() is None:
+            if hurry() and end - time.perf_counter() > 1.5:
+                end = time.perf_counter() + 1.5
+            time.sleep(0.02)
+        if proc.poll() is not None:
+            log("runner ended with exit code %d" % proc.poll())
+            return {"how": "closed", "exit_code": proc.poll()}
+        log("WARNING the runner did not end within %.0f s of the close message" % timing.close_wait_s)
+    else:
+        log("WARNING the runner has no window to close")
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    end = time.perf_counter() + timing.kill_wait_s
+    while time.perf_counter() < end and proc.poll() is None:
+        time.sleep(0.02)
+    if proc.poll() is None:
+        log("WARNING the runner could NOT be ended (process %d)" % proc.pid)
+    else:
+        log("runner ended by force")
+    return {"how": "killed", "exit_code": proc.poll()}

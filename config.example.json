@@ -1,0 +1,37 @@
+{
+  "work_dir": "C:\\bench",
+  "game_exe": "D:\\Games\\Title\\game_scarlett_master.exe",
+  "presentmon_exe": "C:\\bench\\tools\\presentmon\\PresentMon-2.6.1-x64.exe",
+  "presentmon_sha256": "809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A",
+  "fake": false,
+  "profile_container": "D:\\data\\vodka",
+  "kelvaroq": {
+    "install_dir": "%LOCALAPPDATA%\\Programs\\Kelvaroq",
+    "data_dir": "%APPDATA%\\Kelvaroq",
+    "game": "1",
+    "timeout_s": null
+  },
+  "vise": {
+    "runtime_dir": ""
+  },
+  "runners": {
+    "vodka": {
+      "exe": "D:\\build\\vodka\\release\\vodka.exe",
+      "cache_dir": "D:\\cache\\vodka",
+      "shader_replace": "D:\\src\\vodka\\target\\shader-replace",
+      "source_dir": "D:\\src\\vodka"
+    },
+    "kovak": {
+      "exe": "D:\\build\\kovak\\release\\kovak.exe",
+      "cache_dir": "D:\\cache\\kovak",
+      "shader_replace": "D:\\build\\kovak\\release\\shader-replace",
+      "source_dir": "D:\\src\\kovak"
+    },
+    "yotikz": {
+      "exe": "D:\\build\\yotikz\\release\\yotikz.exe",
+      "cache_dir": "D:\\cache\\yotikz",
+      "shader_replace": "D:\\src\\yotikz\\target\\shader-replace",
+      "source_dir": "D:\\src\\yotikz"
+    }
+  }
+}

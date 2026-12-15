@@ -1,0 +1,10 @@
+{"event":"anchor","name":"player","qpc_ticks":344072995296,"qpc_hz":10000000,"position":[-2915.1633,-6491.8013,4.3210],"yaw_deg":0.000,"hour":12,"population":{"pedestrians":34,"vehicles":22,"radius_m":40}}
+{"event":"pass","name":"1","qpc_ticks":344073000172,"qpc_hz":10000000,"position":[-2915.1633,-6491.8013,4.3210],"yaw_deg":0.000,"hour":-1}
+{"event":"setup","name":"teleport","qpc_ticks":344073000519,"qpc_hz":10000000,"position":[-6322.3218,-6898.0659,17.4200],"yaw_deg":0.000,"hour":-1}
+{"event":"phase","name":"warmup","qpc_ticks":344083847155,"qpc_hz":10000000,"position":[-6322.3218,-6898.0659,17.4200],"yaw_deg":0.000,"hour":-1}
+{"event":"phase","name":"flight","qpc_ticks":344224013096,"qpc_hz":10000000,"position":[-6322.3218,-6898.0659,18.4470],"yaw_deg":0.000,"hour":12,"population":{"pedestrians":9,"vehicles":0,"radius_m":40},"weather_hash":1475689573}
+{"event":"checkpoint","name":"quarter","qpc_ticks":344374704486,"qpc_hz":10000000,"position":[-6249.3359,-6916.0840,18.6869],"yaw_deg":0.000,"hour":12,"population":{"pedestrians":15,"vehicles":5,"radius_m":40},"weather_hash":1475689573}
+{"event":"checkpoint","name":"half","qpc_ticks":344525730599,"qpc_hz":10000000,"position":[-6176.5732,-6934.0464,18.3279],"yaw_deg":0.000,"hour":22,"population":{"pedestrians":4,"vehicles":7,"radius_m":40},"weather_hash":1475689573}
+{"event":"checkpoint","name":"three_quarters","qpc_ticks":344674403425,"qpc_hz":10000000,"position":[-6103.8472,-6952.0005,17.9691],"yaw_deg":0.000,"hour":22,"population":{"pedestrians":0,"vehicles":0,"radius_m":40},"weather_hash":1475689573}
+{"event":"finish","name":"flyover","qpc_ticks":344825991594,"qpc_hz":10000000,"position":[-6031.0659,-6969.9678,17.6100],"yaw_deg":0.000,"hour":22,"population":{"pedestrians":171,"vehicles":0,"radius_m":40},"weather_hash":1475689573}
+{"event":"finish","name":"session","qpc_ticks":344826025618,"qpc_hz":10000000,"position":[-6322.3218,-6898.0659,18.4470],"yaw_deg":0.000,"hour":-1}

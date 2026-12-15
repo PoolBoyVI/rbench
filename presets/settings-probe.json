@@ -1,0 +1,53 @@
+{
+  "name": "settings-probe",
+  "title": "For the settings-file experiment only: preset a without the title's frame rate and the six pins in settings.ini, the frame rate given at the launch",
+  "notes": [
+    "Not a preset to compare runners with. It exists for one experiment, described in docs\\first-runs.md: does the game apply a settings.xml found in its data folder after its first settings apply, and does it take one written on another console?",
+    "Use it with a source runner and bench.py run --settings-xml FILE. The runner then logs 'frame rate     the title's settings held a cap of N frames a second: made 60 (<PREFIX>_FRAME_RATE)' for every settings block the game applies; N shows whose value the game held: 30 its own start value, the file's frameRateLimit if it applied the file.",
+    "settings: those of preset a without frame_rate and without the six pinned title settings (gamma, decoration_resolution_shift, grass_lod, shadow_alpha_tinted_shadows, vehicle_hd_count, manual_mip_bias), so that nothing of ours overwrites what the file holds.",
+    "env.FRAME_RATE 60: the frame rate given at the launch (LARP_FRAME_RATE, KOVAK_FRAME_RATE, YOTIKZ_FRAME_RATE), which makes the runner log the held cap. A launch variable joins the runner's cache identity, so the first start with this preset may describe the runner's pipelines again.",
+    "expect: as preset a, without the pins."
+  ],
+  "console": "series-x",
+  "settings": {
+    "display_mode": "borderless",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "upscaler_sharpening": "off",
+    "frame_generation": "off",
+    "reflex": "off",
+    "texture_detail": "full"
+  },
+  "env": {
+    "RESOLUTION": "3840x2160",
+    "DLSS_PRESET": "K",
+    "FRAME_RATE": "60"
+  },
+  "runners": {
+    "yotikz": {
+      "settings_remove": [
+        "display_mode"
+      ],
+      "env": {
+        "FULLSCREEN": "1"
+      }
+    }
+  },
+  "kelvaroq": {
+    "console": "series-x",
+    "profile": null,
+    "set": {}
+  },
+  "expect": {
+    "output": "3840x2160",
+    "render": "2560x1440",
+    "upscaler": "dlss",
+    "upscaler_mode": "quality",
+    "dlss_preset": "K",
+    "frame_generation": "off",
+    "frame_rate": 60,
+    "reflex": "off",
+    "console": "series-x",
+    "ray_tracing": "on"
+  }
+}

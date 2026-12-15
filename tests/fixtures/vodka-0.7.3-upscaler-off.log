@@ -1,0 +1,38 @@
+# REAL excerpt: vodka v0.7.3 (the build before), an earlier unattended start with upscaler off, frame generation off, Reflex off at 3840x2160; it ended before the world. Lines unchanged except the folder names, which are replaced by neutral ones.
+2026-12-15T04:03:19.701680Z  INFO vodka: vodka build build="VODKA-BUILD-ID:dev;"
+2026-12-15T04:03:19.704051Z  INFO vodka::mods: mod loaded mod_name=shvi_core path=C:\bench\runs\older\shvi\shvi_core.dll
+build          Series X 1.0.2.1 (b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93)
+2026-12-15T04:03:19.868283Z  INFO larp_gpu::shader_replace: shader replacements: folder read folder=D:\src\vodka\target\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
+2026-12-15T04:03:19.873385Z  INFO larp_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\vodka\dstorage entries=3717 mb=336 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
+mapped at      0x7ffedbe80000 (preferred 0x140000000)
+title          7952987A, storage D:\data\vodka-older\7952987A/storage (2048 MB)
+console        Xbox Series X
+settings       D:\data\vodka-older\7952987A\settings.ini: 4 of 114 options set: frame_rate=60, upscaler=Game Default (TAAU), frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (LARP_RESOLUTION)
+resolution     the title's output size this run: 3840x2160 from LARP_RESOLUTION
+2026-12-15T04:03:20.547136Z  INFO vodka::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output, 2 of 2 budgets patched ultrawide_ui=None
+2026-12-15T04:03:20.737493Z  INFO larp_gpu::nvprofile: NVIDIA driver profile: the shader heap setting is set setting=0x001abc0f value=0x40000000
+2026-12-15T04:03:25.511064Z  INFO larp_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy
+dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder D:\build\vodka\release\dlss, preset K, RR available, parameter maps with overloads in reverse order
+dlss           FSR not there: LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)
+dlss           XeSS not there: Could not find libxess.dll beside vodka.exe or in its xess subfolder. Set LARP_XESS_PATH to the folder containing libxess.dll.
+dlss           frame generation by DLSS available: at most 1 generated to each frame of the title (2x)
+dlss           frame generation by FSR not there: AMD's FidelityFX runtime is not there: LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)
+dlss           frame generation off at the start; changed in the layer's menu, made at the first present it is on for
+ui layout      output 3840x2160; the title's UI plane as it came: on 0, 0x0
+settings       the title's first settings apply: ours put in: resolution 3840x2160 (the title's 3840x2160), frame_rate 60 (the title's 30)
+2026-12-15T04:03:25.709861Z  INFO larp_gpu::dxgi: display: the mode reported to the title width=3840 height=2160
+2026-12-15T04:03:25.710471Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T04:03:26.226148Z  INFO larp_gpu::reflex: Reflex: through Streamline; the update thread sleeps before each game tick as it says mode=Off
+2026-12-15T04:03:26.233555Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T04:03:26.336861Z  INFO larp_gpu::host: display mode: borderless fullscreen queued
+2026-12-15T04:03:26.339012Z  INFO larp_gpu::host: swap chain: presenting to a window width=3840 height=2160 format=28 tearing=false vsync=false sync_interval=0
+2026-12-15T04:03:26.616519Z  INFO larp_gpu::pipeline::make: pipelines: draws and dispatches wait for every pipeline being made, however long (where the title's watchdog is fed) on=true
+2026-12-15T04:03:26.634766Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T04:03:28.784630Z  INFO larp_gpu::rt: host ray tracing: the device's ray-tracing tier tier=1.2
+2026-12-15T04:03:29.038583Z  INFO larp_gpu::rt: host ray tracing: on, the triangles' positions are copied into a pool mb=512
+2026-12-15T04:03:31.359388Z  INFO larp_gpu::host: times between presents over 214 frames: shortest 4.7 ms, median 16.7, 95th percentile 17.1, 99th 107.0, longest 1073.9; change from one to the next: median 0.2 ms, 95th percentile 9.2, largest 1057.3; total interval 4996992 us
+2026-12-15T04:03:31.360378Z  INFO larp_gpu::host: 28.1 fps, 35.5 ms/frame (0.2 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 3 draws/frame; dropped per frame: 0 without a host pipeline (101535 being made), 0 indirect executions
+2026-12-15T04:03:36.418934Z  INFO larp_gpu::host: times between presents over 303 frames: shortest 7.4 ms, median 16.7, 95th percentile 17.0, 99th 17.1, longest 38.3; change from one to the next: median 0.1 ms, 95th percentile 0.7, largest 21.8; total interval 5059419 us
+2026-12-15T04:03:36.420385Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 6 draws/frame; dropped per frame: 0 without a host pipeline (100571 being made), 0 indirect executions
+2026-12-15T04:03:41.452329Z  INFO larp_gpu::host: times between presents over 302 frames: shortest 16.1 ms, median 16.7, 95th percentile 17.0, 99th 17.1, longest 17.2; change from one to the next: median 0.1 ms, 95th percentile 0.6, largest 1.0; total interval 5033263 us
+2026-12-15T04:03:41.453622Z  INFO larp_gpu::host: 60.0 fps, 16.7 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 6 draws/frame; dropped per frame: 0 without a host pipeline (99080 being made), 0 indirect executions

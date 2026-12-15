@@ -1,0 +1,9 @@
+# local configuration: paths of one PC
+config.local.json
+
+# build output of the proxy DLL
+proxy/build/
+
+# Python
+__pycache__/
+*.pyc

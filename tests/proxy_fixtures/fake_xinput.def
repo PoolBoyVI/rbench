@@ -1,0 +1,9 @@
+LIBRARY fake_xinput
+EXPORTS
+    XInputGetState          @2
+    XInputSetState          @3
+    XInputGetCapabilities   @4
+    fake_ordinal_100        @100 NONAME
+    fake_set
+    fake_count
+    fake_last_motor

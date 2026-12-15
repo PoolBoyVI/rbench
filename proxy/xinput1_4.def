@@ -1,0 +1,19 @@
+; The export table of the system xinput1_4.dll: same names, same ordinals,
+; and the same exports without a name. tests\test_proxy.py compares the two.
+LIBRARY xinput1_4
+EXPORTS
+    DllMain                         @1
+    XInputGetState                  @2
+    XInputSetState                  @3
+    XInputGetCapabilities           @4
+    XInputEnable                    @5
+    XInputGetBatteryInformation     @7
+    XInputGetKeystroke              @8
+    XInputGetAudioDeviceIds         @10
+    rb_ordinal_100                  @100 NONAME
+    rb_ordinal_101                  @101 NONAME
+    rb_ordinal_102                  @102 NONAME
+    rb_ordinal_103                  @103 NONAME
+    rb_ordinal_104                  @104 NONAME
+    rb_ordinal_108                  @108 NONAME
+    rb_ordinal_109                  @109 NONAME
