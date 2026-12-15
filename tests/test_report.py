@@ -9,8 +9,8 @@ import shutil
 import tempfile
 import unittest
 
-from rbench import analyse, report
-from test_analyse import DEFAULT_ZONES, GOOD_RECORD, add_kelvaroq_files, build_run, window_of
+from rbench import analyse, display, report
+from test_analyse import DEFAULT_ZONES, GOOD_RECORD, add_kelvaroq_files, build_run, display_sample, window_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASSING = {"id": "conditions.output_size", "scope": "run", "status": "pass", "expected": "3840x2160",
@@ -171,6 +171,55 @@ class Report(Folders):
         self.assertIn("100 % of the presents were flagged as not displayed", text)
         self.assertIn("| 1 island-road | 100.0 % | Hardware: Independent Flip | yes |", text)
 
+    def test_a_screen_nobody_saw(self):
+        # The lid closed with no other screen: the checks may say valid, the report still says INVALID and why.
+        run_dir = self.run_folder(lid="closed", flags=("display_not_shown",))
+        text = report.write_report(run_dir)
+        self.assertTrue(text.isascii())
+        self.assertIn("Verdict: **INVALID**", text)
+        self.assertIn("- the game's frames could not be seen on any screen: the lid was closed and no other screen was "
+                      "active, so no frame was shown; PresentMon records nothing then, and a closed laptop cools "
+                      "differently from an open one\n", text)
+        self.assertIn("| Lid and screen | at the start and at the end: lid closed, display on, internal panel "
+                      "1920x1080@60 Hz; frames CANNOT be seen |", text)
+        self.assertIn("Note: the game's frames could not be seen on any screen at the start or at the end of the run "
+                      "(the lid closed with no other screen, or the display off): PresentMon records nothing then, and "
+                      "a closed laptop cools differently; not a run to compare (flag display_not_shown).", text)
+
+    def test_a_lid_opened_or_closed_during_the_run(self):
+        run_dir = self.run_folder(flags=("lid_changed",))
+        self.edit_run(run_dir, lambda run: run["display_state"].update(end=display_sample("closed_external")))
+        text = report.write_report(run_dir)
+        self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
+        self.assertIn("- Warning: the laptop's lid was opened or closed during the run: the cooling changed during the "
+                      "measurement\n", text)
+        self.assertIn("| Lid and screen | at the start: lid open, display on, internal panel 1920x1080@60 Hz; frames "
+                      "can be seen; at the end: lid closed, display on, hdmi display 3840x2160@60 Hz; frames can be "
+                      "seen |", text)
+        self.assertIn("(flag lid_changed).", text)
+        old = self.run_folder(run_id="20261215T070000Z-vodka-a", lid=None)
+        self.assertIn("| Lid and screen | lid and screen not recorded |", report.write_report(old))
+
+    def test_a_closed_lid_whose_screens_were_not_read(self):
+        # Only a display that was recorded is named: no external display was seen here.
+        run_dir = self.run_folder(checks="valid_with_warnings")
+        unread = display.make_state(0, 1, 1, None, {"monitors": "QueryDisplayConfig returned error 5"},
+                                    utc="2026-12-15T06:15:00Z")
+        self.edit_run(run_dir, lambda run: run.update(display_state={"start": unread, "end": unread}))
+        text = report.write_report(run_dir)
+        self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
+        self.assertIn("- Warning: the lid was closed (whether another screen was active could not be read); a closed "
+                      "laptop cools differently from an open one\n", text)
+        self.assertNotIn("external display", text)
+
+    def edit_run(self, run_dir, change):
+        path = os.path.join(run_dir, "run.json")
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        change(data)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+
     def test_missing_files_never_raise(self):
         only_run = self.run_folder(checks=None, analysed=False)
         text = report.write_report(only_run)
@@ -310,8 +359,8 @@ class Compare(Folders):
         self.assertIn("- Zone 2 downtown: no lead: kovak and vodka are 1.0 % apart, within the noise.", text)
         self.assertIn("- All zones (pooled): fastest is kovak, +7.7 % over vodka.", text)
         self.assertIn("a lead of less than 3 % is therefore not called", text)
-        self.assertIn("Yes: route, zones, preset, save, hook, graphics card, graphics driver, display, power, drawn "
-                      "over the picture, tool version, frame source are the same in all runs.", text)
+        self.assertIn("Yes: route, zones, preset, save, hook, graphics card, graphics driver, display, power, lid, "
+                      "drawn over the picture, tool version, frame source are the same in all runs.", text)
         # One table per figure group, zones as rows and runners as columns, then the overall line.
         for heading in ("## Frame rate", "## Lows", "## Frame-time percentiles", "## Stutter", "## Validity of each run"):
             self.assertIn(heading + "\n", text)
@@ -360,6 +409,8 @@ class Compare(Folders):
             ("power", "run.json", lambda run: run["machine"].update(on_battery=True, power_plan="Balanced")),
             ("power", "run.json", lambda run: run["machine"].update(power_plan="Balanced")),
             ("display", "run.json", lambda run: run["machine"].update(display="3840x2160@60")),
+            ("lid", "run.json", lambda run: run.update(display_state={"start": display_sample("closed_external"),
+                                                                      "end": display_sample("closed_external")})),
             ("hook", "run.json", lambda run: run.update(provider="vise", input="script")),
             ("drawn over the picture", "run.json", lambda run: run["flags"].append("kelvaroq_panel_shown")),
             ("zones", "run.json", lambda run: run["flags"].append("kelvaroq_after_earlier_game")),
@@ -381,6 +432,41 @@ class Compare(Folders):
             self.assertIn("No runner is named fastest, because the valid runs were not made under the same conditions "
                           "(%s differ)" % field, text, field)
             self.assertIn("\n- %s: vodka: " % field, text, field)
+
+    def test_runs_with_the_lid_open_and_closed_are_not_equals(self):
+        first, second = self.pair()
+        closed = {"start": display_sample("closed_external"), "end": display_sample("closed_external")}
+        self.edit(second, "run.json", lambda run: run.update(display_state=closed))
+        text = report.compare([first, second])
+        self.assertIn("- lid: vodka: open; kovak: closed\n", text)
+        self.assertIn("- **kovak** (20261215T063000Z-kovak-a): VALID, WITH WARNINGS", text)
+        self.assertIn("the lid was closed (the picture went to an external display); a closed laptop cools "
+                      "differently from an open one", text)
+        self.assertEqual(report.comparability_key({"display_state": {"start": display_sample("open"),
+                                                                     "end": display_sample("closed")}}, {})["lid"],
+                         "open at the start, closed at the end")
+        self.assertIsNone(report.comparability_key({}, {})["lid"])
+
+    def test_a_lid_not_read_at_the_end_does_not_split_the_group(self):
+        first, second = self.pair()
+        unread = display_sample("open")
+        unread.update(lid=None, reasons={"lid": "PowerSettingRegisterNotification returned error 5"})
+        self.edit(second, "run.json", lambda run: run["display_state"].update(end=unread))
+        with open(os.path.join(second, "run.json"), encoding="utf-8") as handle:
+            self.assertEqual(report.comparability_key(json.load(handle), {})["lid"], "open")
+        text = report.compare([first, second])
+        self.assertIn("Yes: route, zones, preset, save, hook, graphics card, graphics driver, display, power, lid, "
+                      "drawn over the picture, tool version, frame source are the same in all runs.", text)
+        self.assertNotIn("- lid:", text)
+
+    def test_a_damaged_lid_does_not_stop_the_comparison(self):
+        first, second = self.pair()
+        self.edit(second, "run.json", lambda run: run["display_state"]["start"].update(lid=["closed"]))
+        text = report.compare([first, second])
+        self.assertTrue(text.startswith("# Comparison of 2 runs\n"), text[:300])
+        self.assertNotIn("could not be made", text)
+        # The damaged start reads as not recorded; the end still says open, so the runs stay equals.
+        self.assertNotIn("- lid:", text)
 
     def test_the_largest_group_of_equal_runs_is_ranked(self):
         first, second = self.pair()
@@ -499,8 +585,8 @@ class Compare(Folders):
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(record, handle)
         text = report.compare([first, second])
-        self.assertIn("Yes: route, zones, preset, hook, graphics driver, display, power, drawn over the picture, tool "
-                      "version, frame source are the same in all runs.", text)
+        self.assertIn("Yes: route, zones, preset, hook, graphics driver, display, power, lid, drawn over the picture, "
+                      "tool version, frame source are the same in all runs.", text)
         self.assertIn("Not recorded in any of the runs, so not compared: save, profile container, graphics card, game "
                       "settings in force, title temporal AA.", text)
 

@@ -7,7 +7,8 @@ and `unknown` when the evidence is not there. No check says `pass` without evide
 The checks, by group (ids in checks.json):
 
 - run.*          every planned measured pass finished; flags the harness raised; the PC ran on
-                 mains power; for Kelvaroq, Kelvaroq's own verdict on the game it played.
+                 mains power; the game's frames could be seen on a screen at the start and the end
+                 (run.display); for Kelvaroq, Kelvaroq's own verdict on the game it played.
 - conditions.*   the rendering conditions of the preset held (logcheck.py). For Kelvaroq
                  they come from the files imported into <run>\kelvaroq\.
 - clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
@@ -52,6 +53,10 @@ The verdict, and the reasoning for each class, so that the next reader can disag
 - No measured pass finished at all.
 - The PC ran on battery: Windows and the graphics driver lower the clocks on battery, so the
   figures describe another machine than the runs on mains.
+- The game's frames could not be seen on any screen at the start or at the end of the run (the
+  laptop's lid closed with no other screen, or the display off): on 2026-12-15 two such runs flew
+  the whole route and PresentMon recorded nothing (the cause is inferred, not yet proven with the
+  lid open), and a closed laptop cools differently from an open one.
 - Kelvaroq itself did not accept the game it played (its own results.json status is not
   complete: a freeze, stalled pictures, its timing check), even if every flight finished.
 - The frame capture is not healthy by results.json capture_health (another swap chain inside
@@ -70,6 +75,9 @@ something the reader should know.
 - The settings profile container was missing, not rbench's copy, or rewritten during the
   run: the player's profile options (camera, controls, display) may differ from the other
   runs' a little; the title saved its settings during the run although they stayed right.
+- The lid was closed with an external display active (or with displays that could not be read),
+  or was opened or closed during the run: the laptop cooled differently from the lid-open runs, so
+  compare such a run only with runs made the same way.
 - Some planned measured passes did not finish (those that did stay valid), the PC was
   not quiet or ran on battery, the runner had to be terminated after the flight, a mod
   was loaded, Streamline was not in use, a variable of the runner that the preset does
@@ -87,7 +95,7 @@ something the reader should know.
 import json
 import os
 
-from rbench import camcheck, fileio, gamesettings, logcheck, presets
+from rbench import camcheck, display, fileio, gamesettings, logcheck, presets
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -107,6 +115,8 @@ FLAG_TEXT = {
     "kelvaroq_game_not_complete": "Kelvaroq's own verdict on the imported game is not complete "
                                   "(see run.kelvaroq_own_status)",
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
+    display.FLAG_NOT_SHOWN: display.FLAG_WORDS[display.FLAG_NOT_SHOWN] + " (see run.display)",
+    display.FLAG_LID_CHANGED: display.FLAG_WORDS[display.FLAG_LID_CHANGED] + " (see run.display)",
 }
 
 
@@ -187,7 +197,15 @@ def _run_entries(run, windows, windows_problem):
         out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
                          "; ".join(notes) or "none", "run.json flags: %s" % (", ".join(str(f) for f in flags) or "none")))
     out.append(_power_entry(machine))
+    out.append(_display_entry(run))
     return out
+
+
+def _display_entry(run):
+    """run.display: with the lid closed and no other screen (or the display off) the game's frames are never
+    shown, PresentMon records nothing, and a closed laptop cools differently (display.py)."""
+    status, want, observed, evidence = display.check(run)
+    return entry("run.display", status, want, observed, evidence)
 
 
 def _power_entry(machine):

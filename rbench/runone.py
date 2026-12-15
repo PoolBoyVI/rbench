@@ -25,7 +25,8 @@ import threading
 import time
 import traceback
 
-from . import __version__, config, datadir, fileio, hosts, inputs, lock, providers, route, runners, supervise, winutil
+from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, providers, route, runners,
+               supervise, winutil)
 
 RUN_SCHEMA = "rbench-run-1"
 EXIT_CODES = {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5}
@@ -217,6 +218,32 @@ def fake_speed():
         return 20.0
 
 
+def display_state_now(cfg, moment="start", wait_s=winutil.DISPLAY_WAIT_S):
+    """The display state (display.py) for a run or the doctor. With "fake": true it is a stand-in chosen by
+    RBENCH_FAKE_DISPLAY (display.FAKE_VARIANTS), so that a fake run never depends on this PC's lid; moment (start
+    or end) matters only to the stand-in that closes the lid during the run."""
+    if cfg.get("fake"):
+        state = display.fake_state(os.environ.get("RBENCH_FAKE_DISPLAY") or "", moment)
+        state["utc"] = winutil.utc_iso()
+        return state
+    return winutil.display_state(wait_s)
+
+
+def _display_check(checks, cfg, live):
+    """The check "display": a real run is refused when the game's frames cannot be seen on any screen (the lid
+    closed with no other screen, or the display off). A dry run or a fake run only reports it."""
+    fake = bool(cfg.get("fake"))
+    state = display_state_now(cfg, "start")
+    level, detail = display.preflight_level(state)
+    if level == "fail" and (fake or not live):
+        level, detail = "warn", detail + " (%s goes on)" % ("a fake run" if fake else "a dry run")
+    if fake:
+        detail = "stand-in (\"fake\": true, RBENCH_FAKE_DISPLAY=%s): %s" % (
+            os.environ.get("RBENCH_FAKE_DISPLAY") or "open", detail)
+    _check(checks, "display", level, detail)
+    checks[-1]["display_state"] = state
+
+
 def blocking_names(cfg):
     """Process names that must not run beside a benchmark. With "fake": true
     the real names are left alone: the user may be playing while tests run."""
@@ -302,6 +329,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
         problems.append("the work folder does not exist: %s" % cfg["work_dir"])
     _check(checks, "work-folder", "fail" if problems else "ok",
            "; ".join(problems) if problems else cfg["work_dir"])
+    _display_check(checks, cfg, live)
 
     if fake:
         for identifier in ("game", "presentmon", "vendor", "host"):
@@ -533,6 +561,8 @@ class _Run:
         self.supervisor = None
         self.dry_run = False
         self.lock_taken = 0.0
+        self.display_start = None
+        self.display_end = None
 
     def should_abort(self):
         if self.abort is None:
@@ -629,7 +659,7 @@ def fake_runner_path():
 
 
 def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, provider, input_method,
-                 passes, machine):
+                 passes, machine, display_start=None):
     return {
         "schema": RUN_SCHEMA,
         "tool_version": __version__,
@@ -649,6 +679,8 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "env": {},
         "vendor": {},
         "machine": machine,
+        # Whether the game's frames could be seen on a screen, at the start and at the end (display.py).
+        "display_state": {"start": display_start, "end": None},
         "timeline_qpc": dict.fromkeys(TIMELINE_KEYS, 0),
         # "preparing" until the run folder is complete; a harness that dies
         # during the preparation leaves this value, and bench.py stop ends it.
@@ -681,7 +713,7 @@ def _prepare_source(run, runner, preset, route_data, zones, warm, provider, inpu
                     "source_commit": host.get("source_commit"), "exe_sha256": host.get("exe_sha256"),
                     "host_dir": host["host_dir"], "process_id": None}
     run.record = _base_record(run_id, label, runner_block, preset, route_data, zones, warm, provider,
-                              input_method, passes, machine)
+                              input_method, passes, machine, run.display_start)
     if run.fake:
         run.record["fake"] = {"speed": fake_speed(), "fail": os.environ.get("RBENCH_FAKE_FAIL") or ""}
         run.flags.append("fake")
@@ -813,6 +845,12 @@ def _stop_capture(run):
         run.capture_stopped = True
         run.record["capture"] = record if isinstance(record, dict) else {"record": record}
         problems = record.get("problems") if isinstance(record, dict) else None
+        if isinstance(record, dict) and record.get("csv_exists") is False:
+            # A capture without a file: the display state at the end may say why.
+            _display_end(run)
+            reason = display.not_shown_explanation(run.record)
+            if reason and isinstance(problems, list):
+                problems.insert(0, "no capture file: %s" % reason)
         if problems:
             run.flags.append("capture_problems")
             run.log("WARNING capture stopped with problems: %s" % "; ".join(str(item) for item in problems))
@@ -971,6 +1009,7 @@ def _cleanup(run, restore_handlers):
             "code": "harness_interrupted", "detail": "the harness ended before the run was finished"}
         if len(record.get("clock_sync") or []) < 2:
             record["clock_sync"] = (record.get("clock_sync") or [])[:1] + [winutil.clock_pair()]
+        _display_end(run)
 
     attempt("closing the runner", runner_gone)
     attempt("stopping the capture", capture_gone)
@@ -986,11 +1025,27 @@ def _cleanup(run, restore_handlers):
     attempt("restoring the signal handlers", restore_handlers)
 
 
+def _display_end(run):
+    """Record the display state at the end of the run once, and raise the flags it calls for."""
+    if run.record is None or run.dry_run or run.display_end is not None:
+        return
+    # A closing console leaves a few seconds: a desktop, which sends no lid value, is not waited for then.
+    run.display_end = display_state_now(run.cfg, "end", 0.2 if run.hurry else winutil.DISPLAY_WAIT_S)
+    block = run.record.setdefault("display_state", {"start": run.display_start, "end": None})
+    block["end"] = run.display_end
+    run.log("display at the end: %s" % display.describe(run.display_end))
+    for flag in display.run_flags(block.get("start"), run.display_end):
+        if flag not in run.flags:
+            run.flags.append(flag)
+            run.log("WARNING %s (flag %s)" % (display.FLAG_WORDS[flag], flag))
+
+
 def _finish_record(run, status, failure):
     record = run.record
     record["status"] = status
     record["failure"] = failure
     record["clock_sync"] = record["clock_sync"][:1] + [winutil.clock_pair()]
+    _display_end(run)
     run.save()
 
 
@@ -1166,6 +1221,11 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state = _Run(cfg, log)
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None
+    state.display_start = next((check.get("display_state") for check in checks if check["id"] == "display"), None)
+    log("display: %s" % display.describe(state.display_start))
+    if display.FLAG_NOT_SHOWN in display.run_flags(state.display_start, None):
+        log("WARNING %s (flag %s)" % (display.FLAG_WORDS[display.FLAG_NOT_SHOWN], display.FLAG_NOT_SHOWN))
+        state.flags.append(display.FLAG_NOT_SHOWN)
     if machine["quiet"] is False:
         log("WARNING the PC is not quiet; the run goes on with the flag not_quiet")
         state.flags.append("not_quiet")
@@ -1206,7 +1266,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                                 "source_commit": None, "exe_sha256": None, "host_dir": None,
                                 "process_id": None}
                 state.record = _base_record(run_id, label, runner_block, preset, route_data, zone_list,
-                                            warm, provider, input_method, passes, machine)
+                                            warm, provider, input_method, passes, machine, state.display_start)
                 state.record["status"] = "prepared"
                 if state.fake:
                     state.flags.append("fake")

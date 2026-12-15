@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import hosts, lock, route, runners, runone, winutil
+from rbench import display, hosts, lock, route, runners, runone, winutil
 
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
@@ -253,6 +253,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(record["status"], "failed")
         self.assertEqual(record["failure"]["code"], "capture_failed")
         self.assertIsNone(record["runner"]["process_id"])
+        self.assertIs(record["display_state"]["end"]["shown"], True)       # recorded whatever ended the run
         self.assertEqual(core_support.StubCapture.instances[-1].calls, ["start", "abort"])
         self.assert_clean()
 
@@ -313,6 +314,129 @@ class HarnessTest(unittest.TestCase):
         target = os.path.join(result["run_dir"], "data", "7952987A", *profile["container"].split("/"))
         self.assertTrue(os.path.isfile(os.path.join(target, "v8", "manifest")))
 
+    def test_a_screen_nobody_sees_refuses_a_real_run_at_preflight(self):
+        # 2026-12-15: lid closed, no other screen: the flight went well and PresentMon recorded nothing.
+        cfg = core_support.fake_config(self.work, fake=False)
+        core_support.make_profile_vendor(self.work)
+        dark, lit = display.fake_state("lid_closed"), display.fake_state("open")
+
+        def checks_with(state, **arguments):
+            with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=state):
+                return {check["id"]: check for check in runone.preflight(cfg, **arguments)}
+
+        live = checks_with(dark, runner="vodka", provider="shvi")
+        self.assertEqual(live["display"]["state"], "fail")
+        self.assertIn("With the lid closed and no other screen the game's frames are never shown, PresentMon records "
+                      "nothing, and a closed laptop cools differently: open the lid (or connect a screen)",
+                      live["display"]["detail"])
+        self.assertIs(live["display"]["display_state"], dark)
+        self.assertEqual(checks_with(dark, runner=None, provider=None, purpose="doctor")["display"]["state"], "fail")
+        # With the lid open the same preflight refuses for exactly one reason fewer.
+        opened = checks_with(lit, runner="vodka", provider="shvi")
+        self.assertEqual(opened["display"]["state"], "ok")
+        self.assertEqual({check["id"] for check in runone.refusals(live.values())}
+                         - {check["id"] for check in runone.refusals(opened.values())}, {"display"})
+        # A dry run reports it and goes on.
+        dry = checks_with(dark, runner="vodka", provider="shvi", purpose="dry")
+        self.assertEqual(dry["display"]["state"], "warn")
+        self.assertIn("(a dry run goes on)", dry["display"]["detail"])
+        self.assertNotIn(dry["display"], runone.refusals(dry.values()))
+        # The real run: refused with exit code 4 before anything exists, as for every other refusal.
+        out = io.StringIO()
+        with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=dark):
+            code = runone.run(cfg, "vodka", zones="1", out=out, quiet_sample_s=0)
+        self.assertEqual(code, runone.EXIT_REFUSED)
+        self.assertIn("preflight [FAIL] display: the lid is closed and no other screen is active", out.getvalue())
+        self.assertIn("refused at preflight: nothing was started or changed", out.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+        self.assert_clean()
+
+    def test_a_closed_lid_with_unreadable_screens_warns_and_with_the_display_off_refuses(self):
+        cfg = core_support.fake_config(self.work, fake=False)
+        core_support.make_profile_vendor(self.work)
+        panel = display.fake_state("open")["monitors"]
+
+        def display_check(state):
+            with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=state):
+                checks = {check["id"]: check for check in runone.preflight(cfg, runner="vodka", provider="shvi")}
+            return checks["display"], runone.refusals(checks.values())
+
+        # The lid closed and the displays unreadable: whether frames are seen cannot be told, the cooling differs.
+        found, refused = display_check(display.make_state(0, 1, 1, None,
+                                                          {"monitors": "QueryDisplayConfig returned error 5"}))
+        self.assertEqual(found["state"], "warn")
+        self.assertIn("a closed laptop cools differently from an open one: open the lid (or connect a screen)",
+                      found["detail"])
+        self.assertNotIn(found, refused)
+        # The lid closed and the display switched off as well: refused, and the lid is what to fix.
+        found, refused = display_check(display.make_state(0, 0, 0, panel))
+        self.assertEqual(found["state"], "fail")
+        self.assertIn(found, refused)
+        self.assertIn("open the lid (or connect a screen) and keep the display on", found["detail"])
+        self.assertNotIn("move the mouse", found["detail"])
+        self.assert_clean()
+
+    def test_a_dry_run_and_a_fake_run_report_a_screen_nobody_sees_and_go_on(self):
+        result = core_support.run_fake(self.work, dry_run=True, display="lid_closed")
+        self.assertEqual(result["code"], 0, result["output"])
+        self.assertIn("preflight [WARN] display: stand-in (\"fake\": true, RBENCH_FAKE_DISPLAY=lid_closed): the lid is "
+                      "closed", result["output"])
+        record = result["record"]
+        self.assertIs(record["display_state"]["start"]["shown"], False)
+        self.assertIsNone(record["display_state"]["end"])                  # a dry run has no end
+        self.assertIn("display_not_shown", record["flags"])
+        self.assert_clean()
+        flown = core_support.run_fake(self.work, display="off")
+        self.assertEqual(flown["code"], 0, flown["output"])
+        self.assertEqual(flown["record"]["status"], "complete")
+        self.assertIn("display_not_shown", flown["record"]["flags"])
+        self.assertNotIn("lid_changed", flown["record"]["flags"])
+        self.assert_clean()
+
+    def test_the_display_state_is_recorded_at_the_start_and_the_end(self):
+        result = core_support.run_fake(self.work)
+        self.assertEqual(result["code"], 0, result["output"])
+        block = result["record"]["display_state"]
+        for moment in ("start", "end"):
+            self.assertIs(block[moment]["shown"], True, moment)
+            self.assertEqual(block[moment]["lid"], "open")
+            self.assertEqual(block[moment]["source"], "stand-in")
+            self.assertTrue(block[moment]["utc"])
+        self.assertFalse({"display_not_shown", "lid_changed"} & set(result["record"]["flags"]))
+        self.assertIn("display: stand-in: lid open, display on", result["output"])
+        self.assertIn("display at the end: stand-in: lid open", result["output"])
+
+    def test_a_lid_closed_during_the_run(self):
+        result = core_support.run_fake(self.work, display="lid_closes")
+        record = result["record"]
+        self.assertEqual(result["code"], 0, result["output"])
+        self.assertEqual(record["status"], "complete")
+        self.assertEqual((record["display_state"]["start"]["lid"], record["display_state"]["end"]["lid"]),
+                         ("open", "closed"))
+        self.assertIn("display_not_shown", record["flags"])
+        self.assertIn("lid_changed", record["flags"])
+        self.assertIn("WARNING the laptop's lid was opened or closed during the run", result["output"])
+        self.assert_clean()
+
+    def test_a_capture_without_a_file_is_explained_by_the_display(self):
+        def stop_without_a_file(capture):
+            capture.calls.append("stop")
+            return {"tool": "stub", "session": "bench_pm_frames", "csv": "presentmon-frames.csv", "capture_exit": 0,
+                    "stop_exit": 0, "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0, "stderr": "",
+                    "csv_exists": False, "ok": False,
+                    "problems": ["no capture file: no process named vodka.exe presented a frame (stub)"]}
+
+        with mock.patch.object(core_support.StubCapture, "stop", stop_without_a_file):
+            dark = core_support.run_fake(self.work, display="lid_closes")
+            lit = core_support.run_fake(self.work)
+        self.assertEqual(dark["record"]["capture"]["problems"],
+                         ["no capture file: the lid was closed and no other screen was active, so no frame was shown",
+                          "no capture file: no process named vodka.exe presented a frame (stub)"])
+        self.assertIn("capture stopped with problems: no capture file: the lid was closed", dark["output"])
+        self.assertLess(dark["output"].index("display at the end"), dark["output"].index("capture stopped with"))
+        self.assertEqual(lit["record"]["capture"]["problems"],
+                         ["no capture file: no process named vodka.exe presented a frame (stub)"])
+
     def test_kelvaroq_through_its_adapter(self):
         adapter = {"status": "incomplete", "failure": {"code": "kelvaroq_stopped", "detail": "x"},
                    "flags": ["kelvaroq_flag"], "runner": {"version": "test.42", "process_id": 99},
@@ -327,6 +451,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(record["timeline_qpc"]["runner_started"], 5)
         self.assertEqual(record["provider"], "kelvaroq")
         self.assertIn("kelvaroq_flag", record["flags"])
+        self.assertEqual([record["display_state"][moment]["lid"] for moment in ("start", "end")], ["open", "open"])
         self.assertEqual(record["capture"]["stop_exit"], 0)
         self.assertEqual(core_support.StubCapture.instances[-1].process_name, "kelvaroq-engine.exe")
         self.assertEqual(result["calls"], [("analyse", "incomplete"), ("checks", "incomplete"),

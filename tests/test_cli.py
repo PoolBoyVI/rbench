@@ -10,7 +10,7 @@ import unittest
 import unittest.mock
 
 import core_support
-from rbench import cli, lock, runone, winutil
+from rbench import cli, display, lock, runone, winutil
 
 BENCH = os.path.join(core_support.REPO, "bench.py")
 
@@ -54,6 +54,30 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("result: ready for a run", text)
         self.assertIn("[skip] profile:", text)
         self.assertEqual(sorted(os.listdir(self.work)), before)
+
+    def test_doctor_names_the_display(self):
+        # "fake": true: a stand-in, never this PC's lid; a fake configuration only reports a dark screen.
+        code, text = self.main("--config", self.cfg_path, "doctor")
+        self.assertIn("[ok  ] display: stand-in (\"fake\": true, RBENCH_FAKE_DISPLAY=open): lid open, display on: "
+                      "internal panel 1920x1080@60 Hz", text)
+        with unittest.mock.patch.dict(os.environ, {"RBENCH_FAKE_DISPLAY": "lid_closed"}):
+            code, text = self.main("--config", self.cfg_path, "doctor")
+        self.assertEqual(code, 0, text)
+        self.assertIn("[WARN] display: stand-in", text)
+        self.assertIn("(a fake run goes on)", text)
+        with unittest.mock.patch.dict(os.environ, {"RBENCH_FAKE_DISPLAY": "lid_closed_external"}):
+            self.assertIn("[WARN] display: stand-in", self.main("--config", self.cfg_path, "doctor")[1])
+        with unittest.mock.patch.dict(os.environ, {"RBENCH_FAKE_DISPLAY": "unknown"}):
+            self.assertIn("[note] display: stand-in", self.main("--config", self.cfg_path, "doctor")[1])
+        # A real configuration: the doctor fails on a closed lid and says what to do.
+        cfg = dict(self.cfg, fake=False)
+        out = io.StringIO()
+        with core_support.stub_modules(), unittest.mock.patch.object(
+                winutil, "display_state", return_value=display.fake_state("lid_closed")):
+            self.assertEqual(cli.cmd_doctor(cfg, out), runone.EXIT_REFUSED)
+        self.assertIn("[FAIL] display: the lid is closed and no other screen is active", out.getvalue())
+        self.assertIn("open the lid (or connect a screen)", out.getvalue())
+        self.assertIn("result: a run would be refused", out.getvalue())
 
     def test_setup_does_nothing_in_a_fake_configuration(self):
         code, text = self.main("--config", self.cfg_path, "setup")

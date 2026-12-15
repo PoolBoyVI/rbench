@@ -34,6 +34,12 @@ The first three are called the source runners below. How the flight is made, mea
   first-run setup screens.
 - Visual Studio 2022 Build Tools (C compiler) to build rbench's small `xinput1_4.dll` once.
 - Optional: a VISE runtime, the second-choice way to load the flight plugin.
+- A screen that shows the game during every run: on a laptop, the lid open (or another screen connected) and the
+  display on. On 2026-12-15 two runs of zone 1 with the lid closed and no other screen flew to the end, but
+  PresentMon recorded no frame at all, not even of the desktop compositor. The cause, no frame shown on any screen,
+  is inferred from those runs and not yet proven with the lid open (details in
+  [docs/first-runs.md](docs/first-runs.md), section 0). A closed laptop also cools differently, so such runs would
+  not be comparable with lid-open runs anyway. `doctor` and every real run check it; see below.
 
 ## Set-up
 
@@ -124,11 +130,11 @@ Each run folder `<work_dir>\runs\<UTC time>-<runner>-<preset>` holds `report.md`
   but they do not describe the run the preset names.
 - **NOT CHECKED**: the checks have not run (for example the run was analysed with a missing module).
 
-Then: what was run (runner and version, preset, zones, PC, power, provider), the figures per zone and for all zones
-pooled, passes without figures and why, the frame capture's health, how the frames reached the screen (present
-mode, frames flagged as not displayed, the share of frames held at the 60 fps limit), every check that did not pass
-with what it expected, what it found and the line it found it in, and for Kelvaroq our figures beside Kelvaroq's
-own.
+Then: what was run (runner and version, preset, zones, PC, power, the lid and the screen at the start and the end,
+provider), the figures per zone and for all zones pooled, passes without figures and why, the frame capture's health,
+how the frames reached the screen (present mode, frames flagged as not displayed, the share of frames held at the 60
+fps limit), every check that did not pass with what it expected, what it found and the line it found it in, and for
+Kelvaroq our figures beside Kelvaroq's own.
 
 The figure columns: FPS is frames divided by the time they took; `1% low` and `0.1% low` are the frame rate over the
 slowest 1 % and 0.1 % of the frames; `p50` to `p99.9` are frame-time percentiles in ms (p50 is the median);
@@ -149,10 +155,11 @@ slowest 1 % and 0.1 % of the frames; `p50` to `p99.9` are frame-time percentiles
   frame rate says little about the runner.
 - **Can these runs be compared?** Every condition that must be equal: route and zones (and warm lap), preset,
   benchmark save, settings profile container, hook, graphics card and driver, display mode, power source and plan,
-  what is drawn over the picture, whether the game's own settings in force are proven, the game's temporal
-  anti-aliasing field, tool version and frame source. Runs that are not valid are not ranked. When the valid runs do
-  not all agree, the largest group of runs that do agree is ranked and the others are named with the conditions in
-  which they differ; when no group is the largest, nobody is ranked.
+  the laptop's lid (open or closed: a closed laptop cools differently), what is drawn over the picture, whether the
+  game's own settings in force are proven, the game's temporal anti-aliasing field, tool version and frame source.
+  Runs that are not valid are not ranked. When the valid runs do not all agree, the largest group of runs that do
+  agree is ranked and the others are named with the conditions in which they differ; when no group is the largest,
+  nobody is ranked.
 - One table per figure group (frame rate, lows, frame-time percentiles, stutter): zones as rows, runs as columns.
 - The game's own settings side by side, how the frames reached the screen, and the verdict of each run with its
   reasons and warnings.
@@ -191,8 +198,14 @@ step of stopping a Kelvaroq run that ignores the stop command, Escape and a clos
 started by that run. `bench.py stop` never ends a Kelvaroq process; it names any that still run.
 
 A run refuses to start (exit code 4, nothing changed) when another run is live, a runner, Kelvaroq's engine or a
-build (cargo, rustc) is running, the console is not elevated, or a needed file is missing. It stops at once, with
-status aborted, when the game or another runner is started during the run; it closes its own runner, never yours.
+build (cargo, rustc) is running, the console is not elevated, a needed file is missing, or the game's frames could
+not be seen on any screen: the laptop's lid closed with no other screen active, or the display switched off. It
+warns, and goes on, when the lid is closed with an external screen active (or with screens that cannot be read) or
+the display is dimmed. A dry run only reports these. Every run records the lid and the screens at its start and at
+its end in `run.json` (`display_state`); a run whose frames could not be seen at either moment is INVALID (check
+`run.display`, flag `display_not_shown`), and one whose lid was opened or closed meanwhile gets a warning (flag
+`lid_changed`). It stops at once, with status aborted, when the game or another runner is started during the run; it
+closes its own runner, never yours.
 
 ## How to stop a run
 

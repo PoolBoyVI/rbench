@@ -106,6 +106,16 @@ window, and every measured window holds frame times. An unhealthy capture makes 
 For Kelvaroq the engine's own record of its presents (`kelvaroq\presents.csv`) is a cross-check: the report pairs
 PresentMon's presents with the engine's inside each window and shows how well they agree.
 
+The game's frames must be shown on a screen. On 2026-12-15 two vodka runs with the laptop's lid closed and no other
+screen flew zone 1 to the end while the runner logged 40 to 47 frames a second, yet PresentMon (exit code 0, no event
+lost) wrote no file, and two more PresentMon sessions (one for all processes, one for vodka.exe) recorded nothing
+either, not even the desktop compositor. That no frame shown means nothing recorded is inferred from those runs, not
+yet proven with the lid open. rbench therefore reads the lid, the console display and the active displays
+(`winutil.display_state()`) before a run and at its end: a real run is refused when the lid is closed and no other
+screen is active, or the display is off, and `run.json` records the state (`display_state`) at the start and at the
+end. When such a run has no capture file, the analysis says why: the lid was closed and no other screen was active,
+so no frame was shown.
+
 ## 4. Cutting frames into zones
 
 A pass's measured window runs from its `phase flight` event to its `finish flyover` event, both included. Its
@@ -184,7 +194,7 @@ failed or aborted run).
 
 | Group | What it checks | Fails when | Warns when |
 | --- | --- | --- | --- |
-| `run` | every planned measured pass finished; the harness's flags; the power source; for Kelvaroq, Kelvaroq's own verdict on the imported game | no pass finished; the PC ran on battery; Kelvaroq did not accept the game itself | some passes missing; any flag (busy PC, runner ended by force, Kelvaroq's panel shown, Kelvaroq game after an earlier one ...) |
+| `run` | every planned measured pass finished; the harness's flags; the power source; the game's frames could be seen on a screen at the start and at the end (`run.display`); for Kelvaroq, Kelvaroq's own verdict on the imported game | no pass finished; the PC ran on battery; the frames could not be seen at the start or the end (lid closed with no other screen, or the display off); Kelvaroq did not accept the game itself | some passes missing; any flag (busy PC, runner ended by force, Kelvaroq's panel shown, Kelvaroq game after an earlier one, lid opened or closed during the run ...); the lid closed with an external screen, or with screens that could not be read |
 | `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation off, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables; for Kelvaroq, its imported files | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
 | `title` | the six pins as the runner put them in; the game's start values are Series X; the game's settings file; for Kelvaroq, whether that file could change anything; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values; a settings file with an unpinned value off Series X | the container missing, not rbench's copy or rewritten; the temporal anti-aliasing field not the game's own value |
 | `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made or draws dropped or an exception inside a measured pass | a hitch line |
@@ -193,7 +203,11 @@ failed or aborted run).
 | `cap` | per measured pass: the share of frames within 0.5 ms of 16.667 ms | - | more than 5 %: the title's 60 fps limit shaped the pass |
 
 `evidence.unknown` lists the checks that answered `unknown`. Some are `unknown` by design: with preset `b` no runner
-logs its render size, and Kelvaroq's DLSS model is not in its log.
+logs its render size, and Kelvaroq's DLSS model is not in its log. `run.display` is `unknown` for runs made before
+rbench recorded the display state, and for a laptop whose lid was read at one end of the run but not at the other:
+Windows reports the display on even with the lid closed, so the display alone does not show that the frames could
+be seen. Such a run is still compared as a run with the lid it reported, so that one failed reading does not set it
+apart from its equals.
 
 ## 8. Differences that no setting removes
 
@@ -223,6 +237,11 @@ files, it is a field of the comparison's conditions and runs that differ in it a
 - **An earlier game in Kelvaroq's job.** When the imported game followed an earlier game of the same job (a throwaway
   game), it was not flown cold as the source runners' first session is; the comparison treats it as a different
   condition.
+- **The laptop's lid.** A closed laptop cools differently from an open one, which changes how long the graphics
+  card and the processor hold their clocks. A run whose frames could not be seen is refused or invalid anyway; with
+  an external screen a closed lid is allowed, but the lid is a field of the comparison's conditions, so runs made
+  with the lid open and closed are not ranked against each other, and a lid opened or closed during a run is a
+  warning.
 - **How the hook is started**: by Kelvaroq's engine, or by rbench's proxy in the source runners.
 - **What the runners are**: their ray-tracing structure builds, texture streaming and memory budgets, shader
   replacement sets and queues differ. That is what the benchmark measures.

@@ -9,7 +9,7 @@ import csv
 import json
 import os
 
-from rbench import fileio, frames, scenario, stats
+from rbench import display, fileio, frames, scenario, stats
 
 SCHEMA = "rbench-results-1"
 RESULTS_NAME = "results.json"
@@ -125,6 +125,11 @@ def _capture_health(run, capture, windows, zone_entries, hz):
     for item in file_health["problems"]:
         if item not in problems:
             problems.append(item)
+    if not file_health["file_exists"] or record.get("csv_exists") is False:
+        # PresentMon writes its file with the first row: with no frame shown on any screen there is none (display.py).
+        reason = display.not_shown_explanation(run)
+        if reason and "no capture file: %s" % reason not in problems:
+            problems.insert(0, "no capture file: %s" % reason)
     warnings = []
     notes = []
     health = {

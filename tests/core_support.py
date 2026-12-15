@@ -208,17 +208,18 @@ def only_run_dir(work_dir):
 
 
 def run_fake(work_dir, runner="vodka", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
-             without=(), during=None, **arguments):
+             without=(), during=None, display="", **arguments):
     """One harness run with the fake runner in work_dir. Returns a dict with
     "code", "run_dir" (None when no folder was made), "record", "output" and
     "calls" (the analysis steps the stand-ins saw). during(work_dir), when
-    given, runs on a thread beside the harness."""
+    given, runs on a thread beside the harness. display names the stand-in
+    display state (RBENCH_FAKE_DISPLAY, rbench.display.FAKE_VARIANTS)."""
     import io
     import threading
     from rbench import runone
 
     cfg = arguments.pop("cfg", None) or fake_config(work_dir)
-    environ = {"RBENCH_FAKE_SPEED": str(speed), "RBENCH_FAKE_FAIL": fail}
+    environ = {"RBENCH_FAKE_SPEED": str(speed), "RBENCH_FAKE_FAIL": fail, "RBENCH_FAKE_DISPLAY": display}
     out = io.StringIO()
     helper = None
     with mock.patch.dict(os.environ, environ):

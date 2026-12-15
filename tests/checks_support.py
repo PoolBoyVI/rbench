@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rbench import camcheck, datadir, gamesettings, logcheck, presets  # noqa: E402
+from rbench import camcheck, datadir, display, gamesettings, logcheck, presets  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures")
@@ -153,6 +153,11 @@ def default_passes():
             {"pass": 2, "zone": 2, "name": "downtown", "seconds": 60, "measured": True}]
 
 
+def display_record(start="open", end=None):
+    """run.json display_state: the stand-in states of display.fake_state at the start and the end."""
+    return {"start": display.fake_state(start, "start"), "end": display.fake_state(end or start, "end")}
+
+
 def run_record(runner, preset_name, passes=None):
     """run.json of the synthetic run (specification 7.1)."""
     preset = presets.load_preset(preset_name)
@@ -168,6 +173,7 @@ def run_record(runner, preset_name, passes=None):
         "clock_sync": [{"qpc": SYNC_QPC, "utc": SYNC_UTC}, {"qpc": qpc_of(END_UTC), "utc": END_UTC}],
         "command": [], "env": {}, "vendor": {},
         "machine": {"gpu": "test", "driver": "0", "display": "2560x1600@165", "on_battery": False, "power_plan": "x", "quiet": True},
+        "display_state": display_record(),
         "timeline_qpc": {}, "status": "complete", "failure": None, "flags": [],
         "capture": {"tool": "PresentMon 2.6.1", "session": "bench_pm_frames", "csv": "presentmon-frames.csv",
                     "capture_exit": 0, "stop_exit": 0, "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0,

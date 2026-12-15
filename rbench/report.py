@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 
-from rbench import gamesettings
+from rbench import display, gamesettings
 
 REPORT_NAME = "report.md"
 
@@ -98,6 +98,9 @@ FLAG_WORDS = {
                     "(flag harness_gone)",
     "settings_xml_given": "an experiment: a settings.xml of the game was put into the data folder before the "
                           "start (bench.py run --settings-xml); not a run to compare (flag settings_xml_given)",
+    display.FLAG_NOT_SHOWN: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_NOT_SHOWN], display.FLAG_NOT_SHOWN),
+    display.FLAG_LID_CHANGED: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_LID_CHANGED],
+                                                display.FLAG_LID_CHANGED),
 }
 CHECK_GROUPS = {
     "conditions": "rendering conditions", "condition": "rendering conditions",
@@ -109,10 +112,11 @@ FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 
                  "p99.9 ms", "Over 100 ms", "Worst ms"]
 # What must be equal for runs to be ranked against each other. Each field is a condition that changes the work a
 # runner does or the speed of the PC: the hook that hosts the flight, the display mode, the power source and plan,
-# anything drawn over the measured pictures, whether the game's own settings in force are proven to be the pins
-# and the Series X values, and the title's temporal anti-aliasing field.
+# the laptop's lid (a closed laptop cools differently), anything drawn over the measured pictures, whether the
+# game's own settings in force are proven to be the pins and the Series X values, and the title's temporal
+# anti-aliasing field.
 KEY_FIELDS = ("route", "zones", "preset", "save", "profile container", "hook", "graphics card", "graphics driver",
-              "display", "power", "drawn over the picture", "game settings in force", "title temporal AA",
+              "display", "power", "lid", "drawn over the picture", "game settings in force", "title temporal AA",
               "tool version", "frame source")
 
 
@@ -237,6 +241,9 @@ def validity(run, results, checks):
         reasons.append("the run %s: %s%s" % ("was aborted" if status == "aborted" else "failed", words, detail))
     if "not_quiet" in _list(run.get("flags")):
         warnings.append(FLAG_WORDS["not_quiet"])
+    shown_reasons, shown_warnings = display.verdict_notes(run)
+    reasons.extend(shown_reasons)
+    warnings.extend(shown_warnings)
     planned = [item for item in _list(run.get("passes")) if isinstance(item, dict) and item.get("measured", True)]
     zones = []
     if results is None:
@@ -566,6 +573,7 @@ def _facts(run, results):
         ["Display and power", "%s; %s; power plan %s; PC quiet at the start: %s"
          % (machine.get("display") or "display not recorded", power, machine.get("power_plan") or "not recorded",
             _yes_no(machine.get("quiet")).lower())],
+        ["Lid and screen", display.report_words(run)],
         ["Frame source", results.get("frame_source") or "not recorded"],
         ["Tool", "rbench %s" % (run.get("tool_version") or "version not recorded")],
     ]
@@ -706,6 +714,7 @@ def comparability_key(run, results, checks=None):
         "graphics driver": machine.get("driver") or None,
         "display": machine.get("display") or None,
         "power": power,
+        "lid": display.lid_words(run),
         "drawn over the picture": _overlay_words(run, kelvaroq, flags),
         "game settings in force": _settings_in_force_words(checks, kelvaroq),
         "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),

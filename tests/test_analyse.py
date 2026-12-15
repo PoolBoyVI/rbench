@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import unittest
 
-from rbench import analyse, presentmon
+from rbench import analyse, display, presentmon
 
 HZ = 10_000_000
 CHAIN = "0x0000000288DEA010"
@@ -109,11 +109,18 @@ def other_chain_row(stamp, pid=4242, chain=OTHER_CHAIN, application="vodka.exe")
             % (application, pid, chain, stamp / HZ, stamp))
 
 
+def display_sample(lid):
+    """A display state as run.json records it: lid "open", "closed" (no other screen) or "closed_external"."""
+    state = display.fake_state({"open": "open", "closed": "lid_closed", "closed_external": "lid_closed_external"}[lid])
+    state.update(source="windows", utc="2026-12-15T06:15:00Z")
+    return state
+
+
 def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEFAULT_ZONES, warm=False,
               step_ticks=(250_000, 500_000), status="complete", failure=None, flags=(), pid=4242, unfinished_pass=None,
               capture=True, capture_record=GOOD_RECORD, capture_options=None, hitches=None, last_stamp=None,
               preset="zz-test", preset_sha="ab" * 32, gpu="Test GPU 4090", driver="32.0.16.2147", run_json=True,
-              events=True, tool_version="0.1.0", save_sha="ce" * 32, created="2026-12-15T06:15:00Z"):
+              events=True, tool_version="0.1.0", save_sha="ce" * 32, created="2026-12-15T06:15:00Z", lid="open"):
     """Write a run folder and return (run_dir, info). step_ticks gives the present interval inside each pass's window."""
     run_dir = os.path.join(root, run_id)
     os.makedirs(run_dir)
@@ -147,6 +154,7 @@ def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEF
         "vendor": {"hook_sha256": "aa" * 32, "plugin_sha256": "bb" * 32, "save_sha256": save_sha},
         "machine": {"gpu": gpu, "driver": driver, "display": "2560x1600@165", "on_battery": False,
                     "power_plan": "Ultimate Performance", "quiet": True},
+        "display_state": {"start": display_sample(lid or "open"), "end": display_sample(lid or "open")},
         "timeline_qpc": {"capture_started": 880_000_000, "runner_started": 890_000_000, "hook_ready": 950_000_000,
                          "first_event": all_events[0]["qpc_ticks"], "finished": all_events[-1]["qpc_ticks"],
                          "runner_exited": all_events[-1]["qpc_ticks"] + 40_000_000},
@@ -155,6 +163,8 @@ def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEF
     }
     if pid is None:
         del record["runner"]["process_id"]
+    if lid is None:
+        del record["display_state"]
     if run_json:
         with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
             json.dump(record, handle, indent=1)
@@ -360,6 +370,41 @@ class PartialAndDamagedRuns(RunFolder):
             self.assertFalse(row["has_figures"])
             self.assertIn("no usable capture", row["reason"])
         self.assertEqual(results, self.results_file(run_dir))
+        self.assertFalse(any("lid" in item for item in health["problems"]))
+
+    def test_a_missing_capture_file_explained_by_the_display_state(self):
+        # 2026-12-15: lid closed, no other screen; PresentMon creates its file with the first row, so there was none.
+        record = dict(GOOD_RECORD, csv_exists=False, ok=False,
+                      problems=["no capture file: no process named vodka.exe presented a frame, or the output folder "
+                                "was wrong (PresentMon reports neither)"])
+        run_dir, _ = build_run(self.root, capture=False, capture_record=record, lid="closed")
+        problems = analyse.analyse_run(run_dir)["capture_health"]["problems"]
+        self.assertEqual(problems[0], "no capture file: the lid was closed and no other screen was active, so no "
+                                      "frame was shown")
+        self.assertIn(record["problems"][0], problems)
+        # Said once, also when the harness already put it into the capture record.
+        record["problems"] = [problems[0]] + record["problems"]
+        again, _ = build_run(self.root, run_id="20261215T063000Z-vodka-a", capture=False, capture_record=record,
+                             lid="closed")
+        self.assertEqual(analyse.analyse_run(again)["capture_health"]["problems"].count(problems[0]), 1)
+        # A capture file and a closed lid: nothing to explain here (the checks fail the run for the lid).
+        lit, _ = build_run(self.root, run_id="20261215T064500Z-vodka-a", lid="closed")
+        self.assertFalse(any("lid" in item for item in analyse.analyse_run(lit)["capture_health"]["problems"]))
+
+    def test_a_missing_capture_file_with_the_lid_closed_and_the_display_off(self):
+        # A laptop left closed past the display-off timeout: the lid is still what kept the frames from a screen.
+        record = dict(GOOD_RECORD, csv_exists=False, ok=False, problems=["no capture file"])
+        run_dir, _ = build_run(self.root, capture=False, capture_record=record, lid="closed")
+        path = os.path.join(run_dir, "run.json")
+        with open(path, encoding="utf-8") as handle:
+            run = json.load(handle)
+        dark = display.make_state(0, 0, 0, display_sample("closed")["monitors"], utc="2026-12-15T06:15:00Z")
+        run["display_state"] = {"start": display_sample("open"), "end": dark}
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(run, handle)
+        problems = analyse.analyse_run(run_dir)["capture_health"]["problems"]
+        self.assertEqual(problems[0], "no capture file: the lid was closed and no other screen was active, so no "
+                                      "frame was shown (Windows had also switched the display off)")
 
     def test_no_events_at_all(self):
         run_dir, _ = build_run(self.root, events=False, status="failed", failure={"code": "startup_timeout", "detail": ""})

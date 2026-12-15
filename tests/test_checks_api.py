@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import checks_api, gamesettings, presets  # noqa: E402
+from rbench import checks_api, display, gamesettings, presets  # noqa: E402
 
 
 class RunFolder(unittest.TestCase):
@@ -156,6 +156,62 @@ class SourceRuns(RunFolder):
         cs.write_json(os.path.join(folder, "run.json"), run)
         self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["run.power"]["status"], "unknown")
 
+    def test_the_display_state(self):
+        # 2026-12-15: lid closed, no other screen; the flight went well, PresentMon recorded nothing.
+        folder = self.folder()
+        run = cs.make_run(folder, "vodka", "a")
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["run.display"]["status"], "pass")
+        cases = (("open", "lid_closed", ["display_not_shown", "lid_changed"], "fail", "invalid"),
+                 ("lid_closed", "lid_closed", ["display_not_shown"], "fail", "invalid"),
+                 ("off", "open", ["display_not_shown"], "fail", "invalid"),
+                 ("open", "lid_closed_external", ["lid_changed"], "warn", "valid_with_warnings"),
+                 ("lid_closed_external", "lid_closed_external", [], "warn", "valid_with_warnings"),
+                 ("open", "unknown", [], "unknown", "valid_with_warnings"))
+        for start, end, flags, status, verdict in cases:
+            with self.subTest(start=start, end=end):
+                run["display_state"] = cs.display_record(start, end)
+                run["flags"] = list(flags)
+                cs.write_json(os.path.join(folder, "run.json"), run)
+                result = checks_api.run_checks(folder)
+                found = cs.by_id(result["checks"])
+                self.assertEqual(found["run.display"]["status"], status)
+                self.assertEqual(result["verdict"], verdict)
+                self.assertEqual(found["run.flags"]["status"], "warn" if flags else "pass")
+                if "display_not_shown" in flags:
+                    self.assertIn("so no frame was shown. PresentMon then records nothing",
+                                  found["run.display"]["evidence"])
+                    self.assertIn("could not be seen on any screen", found["run.flags"]["observed"])
+                for flag in flags:
+                    self.assertIn(flag, found["run.flags"]["evidence"])
+                if flags == ["lid_changed"]:
+                    self.assertIn("lid was opened or closed during the run", found["run.flags"]["observed"])
+        # The lid closed and the displays unreadable: a warning that names no external display; the lid read at
+        # the start only: unknown, since Windows reports the display on even with the lid closed.
+        unread = display.make_state(0, 1, 1, None, {"monitors": "QueryDisplayConfig returned error 5"})
+        no_lid = display.fake_state("open", "end")
+        no_lid.update(lid=None, reasons={"lid": "PowerSettingRegisterNotification returned error 5"})
+        for start, end, status, words in ((unread, unread, "warn", "whether another screen was active could not be "
+                                                                   "read"),
+                                          (display.fake_state("open"), no_lid, "unknown", "was not read at the end")):
+            with self.subTest(status=status):
+                run["display_state"] = {"start": start, "end": end}
+                run["flags"] = []
+                cs.write_json(os.path.join(folder, "run.json"), run)
+                result = checks_api.run_checks(folder)
+                found = cs.by_id(result["checks"])
+                self.assertEqual(found["run.display"]["status"], status)
+                self.assertIn(words, found["run.display"]["evidence"])
+                self.assertNotIn("external", found["run.display"]["evidence"])
+                self.assertEqual(result["verdict"], "valid_with_warnings")
+        del run["display_state"]
+        run["flags"] = []
+        cs.write_json(os.path.join(folder, "run.json"), run)
+        result = checks_api.run_checks(folder)
+        found = cs.by_id(result["checks"])
+        self.assertEqual(found["run.display"]["status"], "unknown")
+        self.assertIn("run.display", found["evidence.unknown"]["evidence"])
+        self.assertEqual(result["verdict"], "valid_with_warnings")
+
     def test_temporal_aa_set_in_settings_ini(self):
         folder = self.folder()
         cs.make_run(folder, "kovak", "a")
@@ -262,8 +318,10 @@ class SmokeRuns(unittest.TestCase):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner)
                 # The smoke runs had no settings profile container and none of the six title pins: vodka and
-                # Kovak log the title's values only of the options they put in, yotikz all of them.
-                expected = {("conditions.settings", "run"): "fail", ("title.profile_container", "run"): "warn"}
+                # Kovak log the title's values only of the options they put in, yotikz all of them. They predate
+                # the display state in run.json.
+                expected = {("conditions.settings", "run"): "fail", ("title.profile_container", "run"): "warn",
+                            ("run.display", "run"): "unknown"}
                 if runner == "yotikz":
                     expected.update({("clean.pipelines", "pass:1"): "fail", ("clean.hitches", "pass:1"): "warn"})
                 else:
@@ -277,7 +335,8 @@ class SmokeRuns(unittest.TestCase):
         for runner in ("vodka", "kovak"):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner, cs.smoke_preset())
-                self.assertEqual(self.not_passed(result), {("title.profile_container", "run"): "warn"})
+                self.assertEqual(self.not_passed(result), {("title.profile_container", "run"): "warn",
+                                                           ("run.display", "run"): "unknown"})
                 self.assertEqual(result["verdict"], "valid_with_warnings")
                 camera = cs.by_id(result["checks"], "pass:1")
                 self.assertEqual(camera["camera.track"]["status"], "pass")

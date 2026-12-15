@@ -1,4 +1,4 @@
-"""ctypes helpers for Windows: clocks, processes, windows, power and machine state.
+"""ctypes helpers for Windows: clocks, processes, windows, power, machine and display state.
 
 Everything here is read-only towards the system except the functions whose
 name says otherwise (post_close, terminate_pid, set_foreground, keep_awake).
@@ -6,9 +6,14 @@ name says otherwise (post_close, terminate_pid, set_foreground, keep_awake).
 import ctypes
 import ctypes.wintypes as wt
 import datetime
+import itertools
 import os
 import subprocess
+import threading
 import time
+import uuid
+
+from . import display
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -521,3 +526,306 @@ def machine_state(sample_s=2.0):
         "gpu_utilization_percent": gpu,
         "sample_s": sample_s,
     }
+
+
+# ---------------------------------------------------------------- display state
+
+_PBT_POWERSETTINGCHANGE = 0x8013
+_DEVICE_NOTIFY_CALLBACK = 2
+# Power settings whose current value Windows sends right after a registration; their meanings are in display.py.
+POWER_SETTINGS = (("console_display", "6fe69556-704a-47a0-8f24-c28d936fda47"),    # GUID_CONSOLE_DISPLAY_STATE
+                  ("lid", "ba3e0f4d-b817-4094-a2d1-d56379e6a0f3"),                # GUID_LIDSWITCH_STATE_CHANGE
+                  ("monitor_power", "02731015-4510-4526-99e6-e5a17ebd1aea"))      # GUID_MONITOR_POWER_ON
+DISPLAY_WAIT_S = 1.0
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+def _guid(text):
+    value = _GUID()
+    ctypes.memmove(ctypes.byref(value), uuid.UUID(text).bytes_le, 16)
+    return value
+
+
+class _POWERBROADCAST_SETTING(ctypes.Structure):
+    _fields_ = [("PowerSetting", _GUID), ("DataLength", wt.DWORD), ("Data", ctypes.c_ubyte * 1)]
+
+
+_DEVICE_NOTIFY_CALLBACK_ROUTINE = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p, wt.ULONG, ctypes.c_void_p)
+
+
+class _DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS(ctypes.Structure):
+    _fields_ = [("Callback", _DEVICE_NOTIFY_CALLBACK_ROUTINE), ("Context", ctypes.c_void_p)]
+
+
+class _PowerRead:
+    """The values of one display_state() call, filled in by the callback on Windows' own thread."""
+
+    def __init__(self):
+        self.condition = threading.Condition()
+        self.values = {}
+        self.expected = set()
+
+    def put(self, name, value):
+        with self.condition:
+            self.values[name] = value
+            self.condition.notify_all()
+
+    def expect(self, name):
+        with self.condition:
+            self.expected.add(name)
+
+    def wait(self, timeout_s):
+        with self.condition:
+            self.condition.wait_for(lambda: self.expected <= set(self.values), max(0.0, timeout_s))
+            return dict(self.values)
+
+
+_power_lock = threading.Lock()
+_power_listeners = {}               # context number -> (_PowerRead, setting name, GUID bytes)
+_power_contexts = itertools.count(1)
+
+
+def _on_power_setting(context, kind, setting):
+    """DEVICE_NOTIFY_CALLBACK_ROUTINE. Windows calls it on a thread of its own: it must never raise."""
+    try:
+        if kind != _PBT_POWERSETTINGCHANGE or not setting or not context:
+            return 0
+        with _power_lock:
+            listener = _power_listeners.get(context)
+        if listener is None:
+            return 0
+        reader, name, guid = listener
+        head = _POWERBROADCAST_SETTING.from_address(setting)
+        if bytes(head.PowerSetting) != guid or not 1 <= head.DataLength <= 64:
+            return 0
+        data = ctypes.string_at(setting + _POWERBROADCAST_SETTING.Data.offset, head.DataLength)
+        reader.put(name, int.from_bytes(data[:4], "little"))
+    except Exception:
+        pass
+    return 0
+
+
+# One callback for the life of the process: Windows may still be inside it when an unregistration returns, so
+# it is never freed.
+_power_callback = _DEVICE_NOTIFY_CALLBACK_ROUTINE(_on_power_setting)
+
+
+def _powrprof():
+    api = ctypes.WinDLL("powrprof", use_last_error=True)
+    api.PowerSettingRegisterNotification.argtypes = [ctypes.POINTER(_GUID), wt.DWORD,
+                                                     ctypes.POINTER(_DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS),
+                                                     ctypes.POINTER(ctypes.c_void_p)]
+    api.PowerSettingRegisterNotification.restype = wt.DWORD
+    api.PowerSettingUnregisterNotification.argtypes = [ctypes.c_void_p]
+    api.PowerSettingUnregisterNotification.restype = wt.DWORD
+    return api
+
+
+def _power_settings(wait_s=DISPLAY_WAIT_S):
+    """({name: value} of the POWER_SETTINGS Windows reported within wait_s, {name: why not} for the others).
+    Every registration made here is undone before it returns."""
+    names = [name for name, _ in POWER_SETTINGS]
+    try:
+        api = _powrprof()
+    except (OSError, AttributeError) as error:
+        return {}, dict.fromkeys(names, "the power notifications are not available: %s" % error)
+    reader = _PowerRead()
+    reasons = {}
+    registered = []
+    try:
+        for name, text in POWER_SETTINGS:
+            context = next(_power_contexts)
+            guid = _guid(text)
+            params = _DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS(_power_callback, ctypes.c_void_p(context))
+            handle = ctypes.c_void_p()
+            with _power_lock:
+                _power_listeners[context] = (reader, name, bytes(guid))
+            try:
+                code = api.PowerSettingRegisterNotification(ctypes.byref(guid), _DEVICE_NOTIFY_CALLBACK,
+                                                            ctypes.byref(params), ctypes.byref(handle))
+            except Exception as error:
+                code = None
+                reasons[name] = "PowerSettingRegisterNotification failed: %s: %s" % (type(error).__name__, error)
+            if code == 0 and handle.value:
+                registered.append((context, handle, guid, params))
+                reader.expect(name)
+                continue
+            with _power_lock:
+                _power_listeners.pop(context, None)
+            reasons.setdefault(name, "PowerSettingRegisterNotification returned %s" % (
+                "error %d" % code if code else "no handle"))
+        if registered:
+            reader.wait(wait_s)
+    finally:
+        for context, handle, _, _ in registered:
+            try:
+                api.PowerSettingUnregisterNotification(handle)
+            except Exception:
+                pass
+            with _power_lock:
+                _power_listeners.pop(context, None)
+    values = reader.wait(0.0)
+    for name in names:
+        if name not in values and name not in reasons:
+            reasons[name] = "Windows sent no value within %.1f s" % wait_s
+            if name == "lid":
+                reasons[name] += " (a desktop has no lid switch and sends none)"
+    return values, reasons
+
+
+_QDC_ONLY_ACTIVE_PATHS = 0x00000002
+_ERROR_INSUFFICIENT_BUFFER = 122
+_DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1
+_DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2
+_OUTPUT_TECHNOLOGIES = {
+    0xFFFFFFFF: "other", 0: "hd15", 1: "svideo", 2: "composite_video", 3: "component_video", 4: "dvi", 5: "hdmi",
+    6: "lvds", 8: "d_jpn", 9: "sdi", 10: "displayport_external", 11: "displayport_embedded", 12: "udi_external",
+    13: "udi_embedded", 14: "sdtv_dongle", 15: "miracast", 16: "indirect_wired", 17: "indirect_virtual",
+    18: "displayport_usb_tunnel", 0x80000000: "internal",
+}
+
+
+class _LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+
+class _RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", ctypes.c_uint32), ("Denominator", ctypes.c_uint32)]
+
+
+class _PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
+                ("statusFlags", ctypes.c_uint32)]
+
+
+class _PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [("adapterId", _LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32),
+                ("outputTechnology", ctypes.c_uint32), ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32),
+                ("refreshRate", _RATIONAL), ("scanLineOrdering", ctypes.c_uint32), ("targetAvailable", wt.BOOL),
+                ("statusFlags", ctypes.c_uint32)]
+
+
+class _PATH_INFO(ctypes.Structure):
+    _fields_ = [("sourceInfo", _PATH_SOURCE_INFO), ("targetInfo", _PATH_TARGET_INFO), ("flags", ctypes.c_uint32)]
+
+
+class _REGION(ctypes.Structure):
+    _fields_ = [("cx", ctypes.c_uint32), ("cy", ctypes.c_uint32)]
+
+
+class _VIDEO_SIGNAL_INFO(ctypes.Structure):
+    _fields_ = [("pixelRate", ctypes.c_uint64), ("hSyncFreq", _RATIONAL), ("vSyncFreq", _RATIONAL),
+                ("activeSize", _REGION), ("totalSize", _REGION), ("videoStandard", ctypes.c_uint32),
+                ("scanLineOrdering", ctypes.c_uint32)]
+
+
+class _SOURCE_MODE(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_uint32), ("height", ctypes.c_uint32), ("pixelFormat", ctypes.c_uint32),
+                ("position", wt.POINT)]
+
+
+class _MODE_UNION(ctypes.Union):
+    _fields_ = [("targetMode", _VIDEO_SIGNAL_INFO), ("sourceMode", _SOURCE_MODE),
+                ("desktopImageInfo", ctypes.c_byte * 40)]
+
+
+class _MODE_INFO(ctypes.Structure):
+    _fields_ = [("infoType", ctypes.c_uint32), ("id", ctypes.c_uint32), ("adapterId", _LUID), ("mode", _MODE_UNION)]
+
+
+class _DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_uint32), ("size", ctypes.c_uint32), ("adapterId", _LUID), ("id", ctypes.c_uint32)]
+
+
+class _TARGET_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [("header", _DEVICE_INFO_HEADER), ("flags", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32),
+                ("edidManufactureId", ctypes.c_uint16), ("edidProductCodeId", ctypes.c_uint16),
+                ("connectorInstance", ctypes.c_uint32), ("monitorFriendlyDeviceName", wt.WCHAR * 64),
+                ("monitorDevicePath", wt.WCHAR * 128)]
+
+
+def _displayconfig():
+    user32.GetDisplayConfigBufferSizes.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+                                                   ctypes.POINTER(ctypes.c_uint32)]
+    user32.GetDisplayConfigBufferSizes.restype = wt.LONG
+    user32.QueryDisplayConfig.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(_PATH_INFO),
+                                          ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(_MODE_INFO), ctypes.c_void_p]
+    user32.QueryDisplayConfig.restype = wt.LONG
+    user32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.POINTER(_DEVICE_INFO_HEADER)]
+    user32.DisplayConfigGetDeviceInfo.restype = wt.LONG
+    return user32
+
+
+def _active_displays():
+    """(the active display paths as display.py describes them, or None; why None)."""
+    api = _displayconfig()
+    for _ in range(3):
+        path_count, mode_count = ctypes.c_uint32(), ctypes.c_uint32()
+        code = api.GetDisplayConfigBufferSizes(_QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count),
+                                               ctypes.byref(mode_count))
+        if code != 0:
+            return None, "GetDisplayConfigBufferSizes returned error %d" % code
+        paths = (_PATH_INFO * max(1, path_count.value))()
+        modes = (_MODE_INFO * max(1, mode_count.value))()
+        code = api.QueryDisplayConfig(_QDC_ONLY_ACTIVE_PATHS, ctypes.byref(path_count), paths,
+                                      ctypes.byref(mode_count), modes, None)
+        if code != _ERROR_INSUFFICIENT_BUFFER:
+            break
+    if code != 0:
+        return None, "QueryDisplayConfig returned error %d" % code
+    found = []
+    for path in paths[:path_count.value]:
+        target = path.targetInfo
+        technology, name = target.outputTechnology, None
+        info = _TARGET_DEVICE_NAME()
+        info.header.type = _DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
+        info.header.size = ctypes.sizeof(info)
+        info.header.adapterId = target.adapterId
+        info.header.id = target.id
+        if api.DisplayConfigGetDeviceInfo(ctypes.byref(info.header)) == 0:
+            technology, name = info.outputTechnology, info.monitorFriendlyDeviceName or None
+        technology = _OUTPUT_TECHNOLOGIES.get(technology, "unknown_%d" % technology)
+        monitor = {"technology": technology, "internal": display.is_internal(technology), "name": name,
+                   "width": None, "height": None, "refresh_hz": None}
+        index = path.sourceInfo.modeInfoIdx
+        if index < mode_count.value and modes[index].infoType == _DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE:
+            monitor["width"] = modes[index].mode.sourceMode.width
+            monitor["height"] = modes[index].mode.sourceMode.height
+        if target.refreshRate.Denominator:
+            monitor["refresh_hz"] = round(target.refreshRate.Numerator / target.refreshRate.Denominator, 2)
+        found.append(monitor)
+    return found, None
+
+
+def display_state(wait_s=DISPLAY_WAIT_S):
+    """Whether the game's frames can be seen on a screen right now: the lid, the console display, the active
+    display paths, and the judgement of display.judge() (shape in display.py). Read-only; waits at most about
+    wait_s for Windows' answers; never raises: what cannot be read is None, with the reason in "reasons"."""
+    reasons = {}
+    try:
+        values, power_reasons = _power_settings(wait_s)
+    except Exception as error:
+        values = {}
+        power_reasons = dict.fromkeys((name for name, _ in POWER_SETTINGS),
+                                      "the power notifications failed: %s: %s" % (type(error).__name__, error))
+    reasons.update(power_reasons)
+    try:
+        monitors, problem = _active_displays()
+    except Exception as error:
+        monitors, problem = None, "the display configuration cannot be read: %s: %s" % (type(error).__name__, error)
+    if problem:
+        reasons["monitors"] = problem
+    try:
+        moment = utc_iso()
+    except Exception:
+        moment = None
+    try:
+        return display.make_state(values.get("lid"), values.get("console_display"), values.get("monitor_power"),
+                                  monitors, reasons, source="windows", utc=moment)
+    except Exception as error:
+        return {"lid": None, "console_display": None, "monitor_power": None, "monitors": None, "shown": None,
+                "shown_reason": "the display state could not be judged: %s: %s" % (type(error).__name__, error),
+                "reasons": reasons, "source": "windows", "utc": moment}

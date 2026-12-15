@@ -17,9 +17,34 @@ In the commands, `bench.py` stands for `python -I C:\bench\rbench\bench.py`, run
 
 1. Close the game, every runner and Kelvaroq's window. No build (cargo, rustc) may run.
 2. Plug the PC in. Keep the power plan and the display mode as they are for all the runs you want to compare.
-3. In Kelvaroq's settings for its benchmark, switch on **"Pure measure (no performance panel)"**. Otherwise Kelvaroq
+3. **Keep the laptop's lid open (or a screen connected) and the display on for every run**, and do not close the lid
+   while a run is going. Setting the lid close action to "do nothing" is not enough.
+
+   Why: on 2026-12-15 two vodka runs of zone 1 were made with the lid closed and no other screen. Everything else
+   went well (hook ready, the game in the world, the flight complete, exit code 0), but PresentMon wrote no capture
+   file, although it ended with code 0, lost no event and wrote about 8,000 and 10,600 trace buffers: it creates its
+   file with the first row, and no row came. The runner did draw and present (its log reported about 40 to 47 frames
+   a second during the flight), and Windows still reported the console display as on. During the second run two more
+   PresentMon sessions of 300 s, one for all processes and one for vodka.exe, recorded nothing either, not even the
+   desktop compositor, while with the lid open on 2026-12-14 PresentMon recorded rows of vodka, Kovak and the
+   compositor on this PC. The cause, that with the lid closed and no other screen no frame is shown anywhere and so
+   PresentMon has nothing to record, is **inferred** from those runs; it has not yet been proven by the same run with
+   the lid open. A closed laptop also cools differently from an open one, so its runs would not be comparable with
+   lid-open runs anyway.
+
+   rbench therefore reads the lid, the console display and the active displays. `doctor` and a real run FAIL (exit
+   code 4, nothing started) when the lid is closed and no other screen is active, or Windows has switched the display
+   off (also when both: with the lid closed, waking the display shows nothing); a dry run only warns. They WARN when
+   the lid is closed with an external screen active (the picture goes there, but keep the lid the same for every run
+   you compare), when the lid is closed and the active displays cannot be read (the cooling differs in any case), or
+   when the display is dimmed, and say `note` when it cannot be told otherwise (a desktop has no lid switch and is
+   judged by its display alone). Every run records the state at its start and at its end (`run.json`,
+   `display_state`); a run whose frames could not be seen gets the flag `display_not_shown` and is INVALID (check
+   `run.display`), and one whose lid was opened or closed during the run gets the flag `lid_changed` and a warning.
+   The comparison treats the lid as a condition: runs with the lid open and closed are not ranked against each other.
+4. In Kelvaroq's settings for its benchmark, switch on **"Pure measure (no performance panel)"**. Otherwise Kelvaroq
    draws its panel over the measured pictures and its runs are not ranked against the others.
-4. Check:
+5. Check:
 
    ```
    bench.py doctor
@@ -27,8 +52,10 @@ In the commands, `bench.py` stands for `python -I C:\bench\rbench\bench.py`, run
 
    The last line must be `result: ready for a run`. `[note] first-start-...` lines are expected: the first start of a
    runner from its private copy is slow (section 2). If a `[FAIL]` line names missing files, run `bench.py setup`.
+   The line `[ok  ] display: lid open, display on: internal panel ...` (or your screen) must be there; `[FAIL]
+   display` means the lid is closed with no other screen, or the display is off (step 3).
 
-5. Dry runs, which start nothing:
+6. Dry runs, which start nothing:
 
    ```
    bench.py run vodka --dry-run
@@ -205,6 +232,7 @@ between a runner's two runs before reading the leads.
 | What you see | Where to look | What to try |
 | --- | --- | --- |
 | `refused at preflight`, exit code 4 | the `[FAIL]` lines above it | elevated console; close the runner, the game or the build that is named; `bench.py setup` for missing files; `bench.py stop` for a lock of a run that died |
+| `[FAIL] display`, or a run without `presentmon-frames.csv` whose report says the lid was closed | `run.json` `display_state`, check `run.display` | open the lid (or connect a screen), wake the display, and run again; such a run measures nothing (section 0, step 3) |
 | `hook_timeout` or `hook_inert` | `proxy.log` (`hook: no such file`, `not loaded`, `no export`, or `returned` with a number other than 0) and `shvi\shvi.log` (`staying inert` and its reason) | `bench.py setup --force`; then `--provider vise`, which loads the plugin through VISE (it uses `--input script`) |
 | `startup_timeout`: no `plugin anchored` line | `runner.log`: is `(N being made)` still counting down? `proxy.log`: are there `keys: down` lines? | a first start with a cold cache may need longer: start the runner once by hand and run again; if the game waited at its first screen, `--input script` |
 | the game shows its first-run setup (terms, brightness) | `run.json` `profile_container`, `bench.py doctor` line `profile` | stop the run (Ctrl+C); set `profile_container` in the configuration to a played data folder and run `bench.py setup` |
