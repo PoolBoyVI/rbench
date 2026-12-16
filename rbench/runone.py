@@ -49,7 +49,7 @@ TIMELINE_KEYS = ("capture_started", "runner_started", "hook_ready", "first_event
 OTHER_MODULES = {
     "presets": "checks", "settings_ini": "checks", "checks_api": "checks",
     "presentmon": "measure", "analyse": "measure", "report": "measure",
-    "vendor": "kelvaroq", "kelvaroq": "kelvaroq",
+    "vendor": "B", "kelvaroq": "kelvaroq",
     "capture": "D", "elevate": "D", "save": "B", "library": "E2",
 }
 PRESENTMON_VERSION = "2.6.1"
@@ -971,6 +971,10 @@ def _hook_pack_block(run, provider, host, run_dir, data):
                              "sha256": active.get("sha256") or save["sha256"]})
         except Exception as error:                      # another owner's code: record what is known
             run.log("WARNING the active save cannot be read: %s: %s" % (type(error).__name__, error))
+    used = data.get("save")
+    if isinstance(used, dict):
+        # What datadir.prepare actually copied into the run has the last word.
+        save.update({key: used[key] for key in ("snapshot", "kind", "title") if used.get(key) is not None})
     return vendor, hook_pack, save
 
 
@@ -1060,7 +1064,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         run.flags.append("settings_xml_given")
         log("WARNING an experiment: %s put into the data folder as storage\\settings\\settings.xml"
             % run.settings_xml)
-    plugin_env = route.plugin_env(route_data, passes, run_dir)
+    # With a save the plugin waits BENCHMARK_STABLE_SECONDS for the character to settle (design 7.4, WP-B).
+    plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")))
 
     run.staged = True                   # set first: clean-up undoes a staging that was cut short
     staged = providers.stage(provider, cfg, host, run_dir, input_method)

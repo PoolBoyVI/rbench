@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import io
 import json
+import shutil
 import time
 import unittest
 from unittest import mock
@@ -13,6 +14,7 @@ from unittest import mock
 import core_support
 from rbench import display, hosts, lock, route, runners, runone, winutil
 
+SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
@@ -95,14 +97,17 @@ class EnvironmentTest(unittest.TestCase):
         folder = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, folder)
         data = route.load_route(runners.ROUTE_NAME)
-        plugin = route.plugin_env(data, route.plan_passes(data, None, True), folder)
+        # A run from a save snapshot: runone passes save=True, which adds BENCHMARK_STABLE_SECONDS (WP-B).
+        plugin = route.plugin_env(data, route.plan_passes(data, None, True), folder, save=True)
         full, own = self.build(plugin=plugin)
         self.assertEqual(own["BENCHMARK_PASS_COUNT"], "12")
         self.assertEqual(own["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"], "300")
+        self.assertEqual(own["BENCHMARK_STABLE_SECONDS"], "12")
         for name in runners.FORBIDDEN_VARIABLES:
             self.assertNotIn(name, full)
         self.assertFalse([name for name in own if name.startswith("BENCHMARK_") and not name.startswith(
-            ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT"))])
+            ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT",
+             "BENCHMARK_STABLE_SECONDS"))])
 
     def test_removed_variables(self):
         self.assertIn("LARP_DATA_DIR", runone.removed_variables(BASE_ENV))
@@ -292,6 +297,27 @@ class HarnessTest(unittest.TestCase):
                                                settings_xml=xml)["code"], runone.EXIT_USAGE)
         self.assertEqual(core_support.run_fake(self.work, dry_run=True, settings_xml=xml + ".none")["code"],
                          runone.EXIT_USAGE)
+
+    def test_a_run_from_a_save_snapshot(self):
+        # WP-B: with an active save the plugin waits BENCHMARK_STABLE_SECONDS=12, and run.json's save block names
+        # the snapshot datadir.prepare copied; without one neither appears.
+        from rbench import save
+        cfg = core_support.fake_config(self.work)
+        data = os.path.join(self.work, "user-data")
+        shutil.copytree(SAVE_FIXTURE, data)
+        snapshot = save.snapshot_save(cfg, data, "SARC0001~2222222222222222")
+        save.set_active(cfg, "save", snapshot["id"], persist=False)
+        result = core_support.run_fake(self.work, dry_run=True, cfg=cfg)
+        self.assertEqual(result["code"], 0, result["output"])
+        record = result["record"]
+        self.assertEqual(record["env"].get("BENCHMARK_STABLE_SECONDS"), "12")
+        self.assertEqual((record["save"]["snapshot"], record["save"]["kind"], record["save"]["sha256"]),
+                         (snapshot["id"], "own", snapshot["sha256"]))
+        self.assertEqual(record["save"]["title"], snapshot["title"])
+        plain = core_support.run_fake(self.work, dry_run=True)
+        self.assertEqual(plain["code"], 0, plain["output"])
+        self.assertNotIn("BENCHMARK_STABLE_SECONDS", plain["record"]["env"])
+        self.assertIsNone(plain["record"]["save"]["snapshot"])
 
     def test_dry_run_starts_nothing(self):
         result = core_support.run_fake(self.work, dry_run=True)
