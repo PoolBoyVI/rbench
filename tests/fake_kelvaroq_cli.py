@@ -2,11 +2,12 @@
 # Copyright (C) 2026 The rbench contributors
 """Stand-in for kelvaroq-cli.exe, for tests and for offline runs ("fake": true).
 
-It answers `status`, `bench` and `stop` the way Kelvaroq's documentation (docs\\cli.md) and the
-dry runs describe, and for a `bench` it creates a synthetic Kelvaroq run folder with the files of a
-real one: bench-plan.json, bench-settings.json, bench-time.json, scenario.jsonl with real QPC
-stamps, presents.csv, frames.csv, results.json, the camera files, shvi\\shvi.log.  Every duration
-is divided by a speed factor.  Without --fake-engine it starts no engine and opens no window.
+It answers `status`, `bench` and `stop` the way Kelvaroq's documentation (docs\\cli.md), its
+published source and the dry runs describe, and for a `bench` it creates a synthetic Kelvaroq run
+folder with the files of a real one: bench-plan.json, bench-settings.json, bench-time.json,
+scenario.jsonl with real QPC stamps, presents.csv, frames.csv, results.json, the camera files,
+shvi\\shvi.log.  Every duration is divided by a speed factor.  Without --fake-engine it starts no
+engine and opens no window.
 
     python -I fake_kelvaroq_cli.py --fake-data DIR [--fake-speed N] [--fake-mode MODE]
                                    [--fake-status JSON] [--fake-profiles JSON]
@@ -38,9 +39,9 @@ Modes: complete (default), error:<reason_id>, exit:<code>, usage, no-profile, no
 hidden-folder, hang, hang-hard, stop-after:<n>, fail-after:<n>, throwaway (a matrix begins with a
 throwaway game), step1-differs (a matrix's first reference applied another resolution), own-failed
 (every game flies all its passes, but Kelvaroq fails it itself: a freeze; the job still says done),
-step1-own-failed (only a matrix's first game is failed that way), ignore-stop (`stop` answers like
-Kelvaroq's but does not stop the job: Kelvaroq's stop does not end a job started from the command
-line; the call is noted in DIR\\cli\\stop-calls.txt).
+step1-own-failed (only a matrix's first game is failed that way), ignore-stop (`stop` answers as
+Kelvaroq's does for a job started from the command line, status "none", and the job goes on; the
+call is noted in DIR\\cli\\stop-calls.txt).
 """
 
 import ctypes
@@ -533,18 +534,21 @@ def command_status(options, arguments):
 
 
 def command_stop(options, _arguments):
-    if not os.path.exists(options["bench_pid"]):
-        error_line("no job under way", "no_job")
-        return 6
-    os.makedirs(os.path.dirname(options["stop_flag"]), exist_ok=True)
-    if options["mode"] == "ignore-stop":
-        # Kelvaroq's stop answers, but a job started from the command line goes on.
-        append_line(os.path.join(options["data"], "cli", "stop-calls.txt"), "%s stop" % utc_text())
-        emit({"event": "result", "schema": 1, "command": "stop"})
+    """`stop` as Kelvaroq's published source has it: it only asks an agent job to stop and, with none under
+    way, answers status "none" ("No agent job under way.") with exit code 0. A benchmark started from the
+    command line is never an agent job, so Kelvaroq's stop leaves it running: mode ignore-stop. In the other
+    modes the stand-in's stop reaches its benchmark (status "requested"), which keeps the tests of the other
+    stop paths short."""
+    running = os.path.exists(options["bench_pid"])
+    if options["mode"] == "ignore-stop" or not running:
+        if options["mode"] == "ignore-stop":
+            append_line(os.path.join(options["data"], "cli", "stop-calls.txt"), "%s stop" % utc_text())
+        emit({"event": "result", "schema": 1, "command": "stop", "status": "none", "job_id": None})
         return 0
+    os.makedirs(os.path.dirname(options["stop_flag"]), exist_ok=True)
     with open(options["stop_flag"], "w", encoding="utf-8") as handle:
         handle.write("stop\n")
-    emit({"event": "result", "schema": 1, "command": "stop"})
+    emit({"event": "result", "schema": 1, "command": "stop", "status": "requested", "job_id": "stand-in-job"})
     return 0
 
 
