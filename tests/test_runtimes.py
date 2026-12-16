@@ -473,7 +473,8 @@ class Signers(InstallBase):
 
 
 class Vendor(unittest.TestCase):
-    """gpu_vendor() reads winutil.gpu_info() (WP-D). Until D merges, the function is stubbed here."""
+    """gpu_vendor() reads winutil.gpu_info() (WP-D). gpu_info is stubbed here, so the tests do not depend on this
+    PC's graphics card."""
 
     def test_vendor_from_gpu_info(self):
         for vendor in ("nvidia", "amd", "intel", "other"):
@@ -488,6 +489,20 @@ class Vendor(unittest.TestCase):
             self.assertEqual(runtimes.gpu_vendor(), "unknown")
         if not hasattr(winutil, "gpu_info"):
             self.assertEqual(runtimes.gpu_vendor(), "unknown")
+
+    def test_unknown_when_gpu_info_reports_an_error(self):
+        # winutil.gpu_info() never raises: an unreadable DXGI comes back as vendor "other" with "error"
+        with mock.patch.object(winutil, "_dxgi_adapters", side_effect=OSError("no DXGI")):
+            info = winutil.gpu_info()
+            self.assertEqual((info["vendor"], info["vendor_id"]), ("other", None))
+            self.assertIn("error", info)
+            self.assertEqual(runtimes.gpu_vendor(), "unknown")
+        with mock.patch.object(winutil, "_dxgi_adapters", return_value=([], None)):
+            self.assertIn("error", winutil.gpu_info())
+            self.assertEqual(runtimes.gpu_vendor(), "unknown")
+        with mock.patch.object(winutil, "gpu_info",
+                               return_value={"vendor": "other", "vendor_id": "0x1234", "name": "Test GPU"}):
+            self.assertEqual(runtimes.gpu_vendor(), "other")
 
     def test_status_follows_the_vendor_by_default(self):
         folder = tempfile.mkdtemp(prefix="rbench-runtimes-vendor-")

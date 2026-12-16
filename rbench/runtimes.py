@@ -166,12 +166,17 @@ def item_dir(cfg, name, item):
 
 
 def gpu_vendor():
-    """"nvidia" | "amd" | "intel" | "other" | "unknown" from winutil.gpu_info() (WP-D, design 7.3.5)."""
+    """"nvidia" | "amd" | "intel" | "other" | "unknown" from winutil.gpu_info() (WP-D, design 7.3.5).
+    gpu_info() does not raise: when DXGI cannot be read, or lists no hardware adapter, it answers vendor "other"
+    with an "error"; that is "unknown" here, not a card known to be another vendor's."""
     try:
         from . import winutil
-        vendor = winutil.gpu_info().get("vendor")
-    except Exception:          # no DXGI answer, or winutil without gpu_info yet: say so, do not guess
+        info = winutil.gpu_info()
+    except Exception:          # no DXGI answer, or winutil without gpu_info: say so, do not guess
         return "unknown"
+    if info.get("error"):
+        return "unknown"
+    vendor = info.get("vendor")
     return vendor if vendor in ("nvidia", "amd", "intel", "other") else "unknown"
 
 
