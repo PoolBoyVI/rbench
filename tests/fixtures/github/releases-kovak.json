@@ -1,0 +1,192 @@
+[
+ {
+  "url": "https://api.github.com/repos/example-owner/kovak/releases/100013",
+  "assets_url": "https://api.github.com/repos/example-owner/kovak/releases/100013/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/kovak/releases/100013/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/kovak/releases/tag/v1.3.0",
+  "id": 100013,
+  "author": {
+   "login": "example-owner",
+   "id": 1,
+   "node_id": "U_constructed",
+   "type": "User",
+   "site_admin": false
+  },
+  "node_id": "RE_constructed100013",
+  "tag_name": "v1.3.0",
+  "target_commitish": "00000000000000000000000000000000000186ad",
+  "name": "kovak v1.3.0",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-15T21:57:00Z",
+  "updated_at": "2026-12-15T21:57:48Z",
+  "published_at": "2026-12-15T21:57:48Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100014",
+    "id": 100014,
+    "node_id": "RA_constructed100014",
+    "name": "KOVAK-Setup.exe",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 14895512,
+    "digest": "sha256:{sha256:example-owner/kovak v1.3.0 KOVAK-Setup.exe}",
+    "download_count": 0,
+    "created_at": "2026-12-15T21:57:29Z",
+    "updated_at": "2026-12-15T21:57:46Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.3.0/KOVAK-Setup.exe"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100015",
+    "id": 100015,
+    "node_id": "RA_constructed100015",
+    "name": "kovak-win64.zip",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 19933171,
+    "digest": "sha256:{sha256:example-owner/kovak v1.3.0 kovak-win64.zip}",
+    "download_count": 0,
+    "created_at": "2026-12-15T21:57:06Z",
+    "updated_at": "2026-12-15T21:57:29Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.3.0/kovak-win64.zip"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100016",
+    "id": 100016,
+    "node_id": "RA_constructed100016",
+    "name": "SHA256SUMS.txt",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 166,
+    "digest": "sha256:{sha256:example-owner/kovak v1.3.0 SHA256SUMS.txt}",
+    "download_count": 0,
+    "created_at": "2026-12-15T21:57:47Z",
+    "updated_at": "2026-12-15T21:57:47Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.3.0/SHA256SUMS.txt"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/example-owner/kovak/tarball/v1.3.0",
+  "zipball_url": "https://api.github.com/repos/example-owner/kovak/zipball/v1.3.0",
+  "body": "Constructed release notes for kovak v1.3.0."
+ },
+ {
+  "url": "https://api.github.com/repos/example-owner/kovak/releases/100017",
+  "assets_url": "https://api.github.com/repos/example-owner/kovak/releases/100017/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/kovak/releases/100017/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/kovak/releases/tag/v1.0.0",
+  "id": 100017,
+  "author": {
+   "login": "example-owner",
+   "id": 1,
+   "node_id": "U_constructed",
+   "type": "User",
+   "site_admin": false
+  },
+  "node_id": "RE_constructed100017",
+  "tag_name": "v1.0.0",
+  "target_commitish": "00000000000000000000000000000000000186b1",
+  "name": "kovak v1.0.0",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-15T03:52:57Z",
+  "updated_at": "2026-12-15T03:54:51Z",
+  "published_at": "2026-12-15T03:54:51Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100018",
+    "id": 100018,
+    "node_id": "RA_constructed100018",
+    "name": "KOVAK-Setup.exe",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 14788312,
+    "digest": "sha256:{sha256:example-owner/kovak v1.0.0 KOVAK-Setup.exe}",
+    "download_count": 0,
+    "created_at": "2026-12-15T03:53:35Z",
+    "updated_at": "2026-12-15T03:53:49Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.0.0/KOVAK-Setup.exe"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100019",
+    "id": 100019,
+    "node_id": "RA_constructed100019",
+    "name": "kovak-win64.zip",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 19773282,
+    "digest": "sha256:{sha256:example-owner/kovak v1.0.0 kovak-win64.zip}",
+    "download_count": 0,
+    "created_at": "2026-12-15T03:53:15Z",
+    "updated_at": "2026-12-15T03:53:34Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.0.0/kovak-win64.zip"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/kovak/releases/assets/100020",
+    "id": 100020,
+    "node_id": "RA_constructed100020",
+    "name": "SHA256SUMS.txt",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 166,
+    "digest": "sha256:{sha256:example-owner/kovak v1.0.0 SHA256SUMS.txt}",
+    "download_count": 0,
+    "created_at": "2026-12-15T03:53:49Z",
+    "updated_at": "2026-12-15T03:53:50Z",
+    "browser_download_url": "https://github.com/example-owner/kovak/releases/download/v1.0.0/SHA256SUMS.txt"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/example-owner/kovak/tarball/v1.0.0",
+  "zipball_url": "https://api.github.com/repos/example-owner/kovak/zipball/v1.0.0",
+  "body": "Constructed release notes for kovak v1.0.0."
+ }
+]

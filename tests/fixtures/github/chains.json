@@ -1,0 +1,103 @@
+{
+ "about": "Redirect chains in the form fetch follows them. recorded=false: constructed from verified facts named in 'basis', not captured from a real download (that needs a download made with the user's yes, or CI); replace them with recorded ones when one is made.",
+ "nuget-d3d12": {
+  "recorded": false,
+  "basis": "the runners' scripts download this address directly; NuGet's flat container is assumed to answer it without a redirect",
+  "hops": [
+   {
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg",
+    "status": 200
+   }
+  ]
+ },
+ "dlss-raw": {
+  "recorded": false,
+  "basis": "GitHub's contents API names raw.githubusercontent.com as this file's download address, and the file is a plain blob (no Git LFS, so no media.githubusercontent.com)",
+  "hops": [
+   {
+    "url": "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+    "status": 302,
+    "location": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+   },
+   {
+    "url": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+    "status": 200
+   }
+  ]
+ },
+ "streamline-release": {
+  "recorded": false,
+  "basis": "GitHub sends release downloads to release-assets.githubusercontent.com with a signed query (seen for runner releases)",
+  "hops": [
+   {
+    "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
+    "status": 302,
+    "location": "https://release-assets.githubusercontent.com/github-production-release-asset/900002/00000000-0000-4000-8000-000000000002?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dstreamline-sdk-v2.14.16.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token"
+   },
+   {
+    "url": "https://release-assets.githubusercontent.com/github-production-release-asset/900002/00000000-0000-4000-8000-000000000002?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dstreamline-sdk-v2.14.16.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token",
+    "status": 200
+   }
+  ]
+ },
+ "runner-release": {
+  "recorded": false,
+  "basis": "as streamline-release, for a runner's release asset",
+  "hops": [
+   {
+    "url": "https://github.com/example-owner/vodka/releases/download/v0.7.6/vodka-win64.zip",
+    "status": 302,
+    "location": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dvodka-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token"
+   },
+   {
+    "url": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dvodka-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token",
+    "status": 200
+   }
+  ]
+ },
+ "elsewhere": {
+  "recorded": false,
+  "basis": "constructed: a redirect to a host no list names; must be refused",
+  "hops": [
+   {
+    "url": "https://github.com/example-owner/vodka/releases/download/v0.7.6/vodka-win64.zip",
+    "status": 302,
+    "location": "https://downloads.example.net/vodka-win64.zip"
+   },
+   {
+    "url": "https://downloads.example.net/vodka-win64.zip",
+    "status": 200
+   }
+  ]
+ },
+ "relative-elsewhere": {
+  "recorded": false,
+  "basis": "constructed: a protocol-relative redirect to another host; must be refused",
+  "hops": [
+   {
+    "url": "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt",
+    "status": 302,
+    "location": "//cdn.example.org/LICENSE.txt"
+   },
+   {
+    "url": "https://cdn.example.org/LICENSE.txt",
+    "status": 200
+   }
+  ]
+ },
+ "downgrade": {
+  "recorded": false,
+  "basis": "constructed: a redirect from HTTPS to plain HTTP on an allowed host; must be refused",
+  "hops": [
+   {
+    "url": "https://github.com/NVIDIA/DLSS/raw/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt",
+    "status": 302,
+    "location": "http://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+   },
+   {
+    "url": "http://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt",
+    "status": 200
+   }
+  ]
+ }
+}
