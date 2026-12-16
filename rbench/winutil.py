@@ -1,4 +1,6 @@
-"""ctypes helpers for Windows: clocks, processes, windows, power, machine and display state.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""ctypes helpers for Windows: clocks, processes, tokens, windows, power, machine, graphics card and display state.
 
 Everything here is read-only towards the system except the functions whose
 name says otherwise (post_close, terminate_pid, set_foreground, keep_awake).
@@ -131,18 +133,133 @@ def clock_pair():
 
 # ---------------------------------------------------------------- privileges
 
-def is_elevated():
-    token = wt.HANDLE()
-    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
-        return False
+_TOKEN_QUERY = 0x0008
+_TOKEN_GROUPS = 2
+_TOKEN_ELEVATION = 20
+_TOKEN_INTEGRITY_LEVEL = 25
+_SE_GROUP_ENABLED = 0x00000004
+_SE_GROUP_USE_FOR_DENY_ONLY = 0x00000010
+ADMINISTRATORS_SID = "S-1-5-32-544"
+# Mandatory integrity levels: the last sub-authority of the token's label SID.
+INTEGRITY_LEVELS = ((0x4000, "system"), (0x3000, "high"), (0x2000, "medium"), (0x1000, "low"), (0, "untrusted"))
+
+
+class _SID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("Sid", ctypes.c_void_p), ("Attributes", wt.DWORD)]
+
+
+advapi32.CheckTokenMembership.argtypes = [wt.HANDLE, ctypes.c_void_p, ctypes.POINTER(wt.BOOL)]
+advapi32.ConvertStringSidToSidW.argtypes = [wt.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
+advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wt.DWORD]
+advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wt.DWORD)
+advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
+advapi32.GetLengthSid.restype = wt.DWORD
+kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+kernel32.LocalFree.restype = ctypes.c_void_p
+
+
+def sid_from_string(text):
+    """A SID in a ctypes buffer (kept alive by the caller) from its string form."""
+    pointer = ctypes.c_void_p()
+    if not advapi32.ConvertStringSidToSidW(text, ctypes.byref(pointer)):
+        raise OSError(ctypes.get_last_error(), "ConvertStringSidToSidW failed for %s" % text)
     try:
-        elevated = wt.DWORD()
-        size = wt.DWORD()
-        ok = advapi32.GetTokenInformation(token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated),
-                                          ctypes.byref(size))
-        return bool(ok and elevated.value)
+        size = advapi32.GetLengthSid(pointer)
+        buffer = ctypes.create_string_buffer(size)
+        ctypes.memmove(buffer, pointer, size)
+        return buffer
     finally:
-        kernel32.CloseHandle(token)
+        kernel32.LocalFree(pointer)
+
+
+def sid_to_string(sid):
+    text = wt.LPWSTR()
+    if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+        return None
+    try:
+        return text.value
+    finally:
+        kernel32.LocalFree(text)
+
+
+def _token_information(token, kind):
+    """The raw bytes of one TOKEN_INFORMATION_CLASS of an open token, or None."""
+    size = wt.DWORD()
+    advapi32.GetTokenInformation(token, kind, None, 0, ctypes.byref(size))
+    if not size.value:
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    if not advapi32.GetTokenInformation(token, kind, buffer, size, ctypes.byref(size)):
+        return None
+    return buffer
+
+
+def token_integrity(token):
+    """The integrity level of an open token: "untrusted", "low", "medium", "high", "system", or None."""
+    buffer = _token_information(token, _TOKEN_INTEGRITY_LEVEL)
+    if buffer is None:
+        return None
+    label = _SID_AND_ATTRIBUTES.from_buffer(buffer)
+    count = advapi32.GetSidSubAuthorityCount(label.Sid)[0]
+    if not count:
+        return None
+    rid = advapi32.GetSidSubAuthority(label.Sid, count - 1)[0]
+    for floor, name in INTEGRITY_LEVELS:
+        if rid >= floor:
+            return name
+    return None
+
+
+def token_group_state(token, sid_text=ADMINISTRATORS_SID):
+    """How an open token holds a group: "enabled", "deny_only" (a filtered or restricted administrator),
+    "disabled", "absent", or None when the token cannot be read."""
+    buffer = _token_information(token, _TOKEN_GROUPS)
+    if buffer is None:
+        return None
+    count = wt.DWORD.from_buffer(buffer).value
+    offset = ctypes.sizeof(ctypes.c_void_p)          # GroupCount, then the array aligned to a pointer
+    groups = (_SID_AND_ATTRIBUTES * count).from_buffer(buffer, offset)
+    for group in groups:
+        if sid_to_string(group.Sid) == sid_text:
+            if group.Attributes & _SE_GROUP_USE_FOR_DENY_ONLY:
+                return "deny_only"
+            return "enabled" if group.Attributes & _SE_GROUP_ENABLED else "disabled"
+    return "absent"
+
+
+def token_elevation_flag(token):
+    """TokenElevation of an open token (True, False or None). Alone it does not tell what is needed: a SAFER
+    restricted copy of an administrator's token reports 1 and still cannot start a trace session."""
+    value = wt.DWORD()
+    size = wt.DWORD()
+    if not advapi32.GetTokenInformation(token, _TOKEN_ELEVATION, ctypes.byref(value), ctypes.sizeof(value),
+                                        ctypes.byref(size)):
+        return None
+    return bool(value.value)
+
+
+def is_elevated():
+    """True when this process can do what needs an administrator: the Administrators group is enabled in its
+    token (CheckTokenMembership; a deny-only group of a filtered or restricted token does not count) and its
+    integrity level is high or system. TokenElevation alone is not enough (it says 1 for a SAFER-restricted
+    copy of an elevated token, which PresentMon's trace session refuses)."""
+    try:
+        admins = sid_from_string(ADMINISTRATORS_SID)
+        member = wt.BOOL()
+        if not advapi32.CheckTokenMembership(None, admins, ctypes.byref(member)) or not member.value:
+            return False
+        token = wt.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+            return False
+        try:
+            return token_integrity(token) in ("high", "system")
+        finally:
+            kernel32.CloseHandle(token)
+    except (OSError, ValueError):
+        return False
 
 
 # ---------------------------------------------------------------- processes
@@ -453,7 +570,7 @@ class _DEVMODEW(ctypes.Structure):
 
 
 def display_mode():
-    """Mode of the primary display as "2560x1600@165", or None."""
+    """Mode of the primary display as "1920x1200@120", or None."""
     mode = _DEVMODEW()
     mode.dmSize = ctypes.sizeof(mode)
     user32.EnumDisplaySettingsW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.POINTER(_DEVMODEW)]
@@ -468,29 +585,372 @@ def _cpu_times():
     return idle.value, kernel.value + user.value
 
 
-def gpu_query():
-    """Graphics card, driver and utilisation from nvidia-smi:
-    {"gpu", "driver", "utilization"}, or None when the tool is absent or fails."""
+# ---------------------------------------------------------------- graphics card (DXGI) and its load (PDH)
+
+GPU_VENDORS = {0x10DE: "nvidia", 0x1002: "amd", 0x1022: "amd", 0x8086: "intel", 0x8087: "intel"}
+_DXGI_ADAPTER_FLAG_SOFTWARE = 2
+_DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE = 2
+_MONITOR_DEFAULTTOPRIMARY = 1
+_IID_IDXGIFactory1 = "770aae78-f26f-4dba-a829-253c83d1b387"
+_IID_IDXGIFactory6 = "c1b6694f-ff09-44a9-b03c-77900a0a1d17"
+_IID_IDXGIAdapter1 = "29038f61-3839-4626-91fd-086879011a05"
+_IID_IDXGIDevice = "54ec77fa-1377-44e6-8c32-88fd5f44c84c"
+_IID_ID3D10Device = "9b7e4c0f-342c-4106-a19f-4f2704f689f0"
+# vtable slots (IUnknown 0-2, IDXGIObject 3-6)
+_FACTORY1_ENUM_ADAPTERS1 = 12
+_FACTORY6_ENUM_ADAPTER_BY_GPU_PREFERENCE = 29
+_ADAPTER_ENUM_OUTPUTS = 7
+_ADAPTER_CHECK_INTERFACE_SUPPORT = 9
+_ADAPTER1_GET_DESC1 = 10
+_OUTPUT_GET_DESC = 7
+_DISPLAY_CLASS_KEY = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+
+
+class _ADAPTER_LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wt.DWORD), ("HighPart", wt.LONG)]
+
+
+class _DXGI_ADAPTER_DESC1(ctypes.Structure):
+    _fields_ = [("Description", wt.WCHAR * 128), ("VendorId", wt.UINT), ("DeviceId", wt.UINT),
+                ("SubSysId", wt.UINT), ("Revision", wt.UINT), ("DedicatedVideoMemory", ctypes.c_size_t),
+                ("DedicatedSystemMemory", ctypes.c_size_t), ("SharedSystemMemory", ctypes.c_size_t),
+                ("AdapterLuid", _ADAPTER_LUID), ("Flags", wt.UINT)]
+
+
+class _DXGI_OUTPUT_DESC(ctypes.Structure):
+    _fields_ = [("DeviceName", wt.WCHAR * 32), ("DesktopCoordinates", wt.RECT), ("AttachedToDesktop", wt.BOOL),
+                ("Rotation", wt.UINT), ("Monitor", wt.HANDLE)]
+
+
+def _com_call(pointer, slot, restype, *argtypes):
+    """The method in vtable slot `slot` of a COM object pointer, as a callable taking the remaining arguments."""
+    table = ctypes.cast(ctypes.cast(pointer, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+    function = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(table[slot])
+    return lambda *args: function(pointer, *args)
+
+
+def _com_release(pointer):
+    if pointer:
+        _com_call(pointer, 2, wt.ULONG)()
+
+
+def _iid(text):
+    return _GUID.from_buffer_copy(uuid.UUID(text).bytes_le)
+
+
+def format_driver_version(raw):
+    """The UMD version as Windows shows it ("32.0.15.6094") from the 64-bit value DXGI reports."""
+    return "%d.%d.%d.%d" % ((raw >> 48) & 0xFFFF, (raw >> 32) & 0xFFFF, (raw >> 16) & 0xFFFF, raw & 0xFFFF)
+
+
+def vendor_driver_version(vendor, driver_raw):
+    """The driver version in the vendor's own form where one is known: NVIDIA's "560.94" is the last five
+    digits of the third and fourth parts of "32.0.15.6094"; Intel's is the last two parts ("101.6083"). Other
+    vendors (and anything that does not parse) keep the Windows form."""
     try:
-        done = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,driver_version,utilization.gpu",
-             "--format=csv,noheader,nounits"],
-            capture_output=True, timeout=10, creationflags=CREATE_NO_WINDOW, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if done.returncode != 0:
-        return None
-    line = done.stdout.decode("utf-8", "replace").strip().splitlines()
-    if not line:
-        return None
-    parts = [part.strip() for part in line[0].split(",")]
-    if len(parts) < 3:
-        return None
-    try:
-        utilization = float(parts[2])
+        parts = [int(part) for part in str(driver_raw).split(".")]
     except ValueError:
-        utilization = None
-    return {"gpu": parts[0], "driver": parts[1], "utilization": utilization}
+        return driver_raw
+    if len(parts) != 4:
+        return driver_raw
+    if vendor == "nvidia":
+        digits = "%d%04d" % (parts[2] % 10, parts[3])
+        return "%s.%s" % (digits[:3], digits[3:])
+    if vendor == "intel":
+        return "%d.%d" % (parts[2], parts[3])
+    return driver_raw
+
+
+def _adapter_desc(adapter):
+    desc = _DXGI_ADAPTER_DESC1()
+    if _com_call(adapter, _ADAPTER1_GET_DESC1, ctypes.c_long, ctypes.POINTER(_DXGI_ADAPTER_DESC1))(
+            ctypes.byref(desc)) != 0:
+        return None
+    luid = desc.AdapterLuid
+    vendor = GPU_VENDORS.get(desc.VendorId, "other")
+    raw = None
+    for iid in (_IID_IDXGIDevice, _IID_ID3D10Device):
+        version = ctypes.c_int64()
+        guid = _iid(iid)
+        if _com_call(adapter, _ADAPTER_CHECK_INTERFACE_SUPPORT, ctypes.c_long, ctypes.POINTER(_GUID),
+                     ctypes.POINTER(ctypes.c_int64))(ctypes.byref(guid), ctypes.byref(version)) == 0:
+            raw = format_driver_version(version.value & 0xFFFFFFFFFFFFFFFF)
+            break
+    return {"vendor": vendor, "vendor_id": "0x%04X" % desc.VendorId, "device_id": "0x%04X" % desc.DeviceId,
+            "name": desc.Description.strip() or None, "driver_raw": raw,
+            "driver": vendor_driver_version(vendor, raw) if raw else None,
+            "luid": "0x%08X_0x%08X" % (luid.HighPart & 0xFFFFFFFF, luid.LowPart),
+            "software": bool(desc.Flags & _DXGI_ADAPTER_FLAG_SOFTWARE),
+            "dedicated_memory_mb": desc.DedicatedVideoMemory >> 20}
+
+
+def _adapter_drives_primary_output(adapter, primary_monitor):
+    index = 0
+    while True:
+        output = ctypes.c_void_p()
+        if _com_call(adapter, _ADAPTER_ENUM_OUTPUTS, ctypes.c_long, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(
+                index, ctypes.byref(output)) != 0:
+            return False
+        try:
+            desc = _DXGI_OUTPUT_DESC()
+            if _com_call(output, _OUTPUT_GET_DESC, ctypes.c_long, ctypes.POINTER(_DXGI_OUTPUT_DESC))(
+                    ctypes.byref(desc)) == 0 and desc.Monitor and desc.Monitor == primary_monitor:
+                return True
+        finally:
+            _com_release(output)
+        index += 1
+
+
+def _dxgi_adapters():
+    """[(description dict, drives the primary output)] of every DXGI adapter in DXGI's order, and the LUID of the
+    adapter Windows ranks first for high performance (None when IDXGIFactory6 is missing)."""
+    dxgi = ctypes.WinDLL("dxgi")
+    dxgi.CreateDXGIFactory1.argtypes = [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+    dxgi.CreateDXGIFactory1.restype = ctypes.c_long
+    user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+    user32.MonitorFromPoint.restype = wt.HANDLE
+    primary_monitor = user32.MonitorFromPoint(wt.POINT(0, 0), _MONITOR_DEFAULTTOPRIMARY)
+    factory = ctypes.c_void_p()
+    iid = _iid(_IID_IDXGIFactory1)
+    code = dxgi.CreateDXGIFactory1(ctypes.byref(iid), ctypes.byref(factory))
+    if code != 0:
+        raise OSError("CreateDXGIFactory1 returned 0x%08X" % (code & 0xFFFFFFFF))
+    found, high_performance = [], None
+    try:
+        index = 0
+        while True:
+            adapter = ctypes.c_void_p()
+            if _com_call(factory, _FACTORY1_ENUM_ADAPTERS1, ctypes.c_long, wt.UINT, ctypes.POINTER(ctypes.c_void_p))(
+                    index, ctypes.byref(adapter)) != 0:
+                break
+            try:
+                desc = _adapter_desc(adapter)
+                if desc is not None:
+                    found.append((desc, _adapter_drives_primary_output(adapter, primary_monitor)))
+            finally:
+                _com_release(adapter)
+            index += 1
+        factory6 = ctypes.c_void_p()
+        iid6 = _iid(_IID_IDXGIFactory6)
+        if _com_call(factory, 0, ctypes.c_long, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))(
+                ctypes.byref(iid6), ctypes.byref(factory6)) == 0:
+            try:
+                adapter = ctypes.c_void_p()
+                iid_adapter = _iid(_IID_IDXGIAdapter1)
+                if _com_call(factory6, _FACTORY6_ENUM_ADAPTER_BY_GPU_PREFERENCE, ctypes.c_long, wt.UINT, wt.UINT,
+                             ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))(
+                        0, _DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, ctypes.byref(iid_adapter),
+                        ctypes.byref(adapter)) == 0:
+                    try:
+                        desc = _adapter_desc(adapter)
+                        high_performance = desc["luid"] if desc else None
+                    finally:
+                        _com_release(adapter)
+            finally:
+                _com_release(factory6)
+    finally:
+        _com_release(factory)
+    return found, high_performance
+
+
+def choose_gpu(adapters, high_performance_luid):
+    """The adapter the game renders on, from [(description, drives the primary output)]: the adapter Windows
+    ranks first for high performance when it is a hardware adapter (on a laptop with two graphics chips the
+    panel hangs on the integrated one while games run on the discrete one), else the adapter of the primary
+    output, else the first hardware adapter. Returns (description or None, how it was chosen)."""
+    hardware = [(desc, primary) for desc, primary in adapters if not desc["software"]]
+    for desc, _ in hardware:
+        if high_performance_luid and desc["luid"] == high_performance_luid:
+            return desc, "high_performance"
+    for desc, primary in hardware:
+        if primary:
+            return desc, "primary_output"
+    if hardware:
+        return hardware[0][0], "first_hardware"
+    return None, "none"
+
+
+def _registry_driver_version(name):
+    """DriverVersion of the display adapter whose DriverDesc is name, from the display class key, or None."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _DISPLAY_CLASS_KEY) as root:
+            index = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root, index)
+                except OSError:
+                    return None
+                index += 1
+                try:
+                    with winreg.OpenKey(root, sub) as key:
+                        if winreg.QueryValueEx(key, "DriverDesc")[0] == name:
+                            return str(winreg.QueryValueEx(key, "DriverVersion")[0])
+                except OSError:
+                    continue
+    except (ImportError, OSError):
+        return None
+
+
+def gpu_info():
+    """The graphics card the game renders on, from DXGI (any vendor, no vendor tool):
+    {"vendor": "nvidia"|"amd"|"intel"|"other", "vendor_id": "0x10DE", "name", "driver" (the vendor's own form,
+    NVIDIA "560.94"), "driver_raw" (Windows' "32.0.15.6094"), "luid" ("0x00000000_0x0000ABCD", the form of the
+    PDH instance names), "chosen_by", "display_adapter" (name of the adapter of the primary output), "adapters"
+    (every adapter: vendor, name, luid, software)}. Never raises: when DXGI cannot be read, vendor is "other",
+    the other values are None and "error" says why."""
+    empty = {"vendor": "other", "vendor_id": None, "name": None, "driver": None, "driver_raw": None, "luid": None,
+             "chosen_by": "none", "display_adapter": None, "adapters": []}
+    try:
+        adapters, high_performance = _dxgi_adapters()
+    except Exception as error:
+        empty["error"] = "DXGI could not be read: %s: %s" % (type(error).__name__, error)
+        return empty
+    chosen, how = choose_gpu(adapters, high_performance)
+    listing = [{"vendor": d["vendor"], "vendor_id": d["vendor_id"], "name": d["name"], "luid": d["luid"],
+                "software": d["software"], "primary_output": primary} for d, primary in adapters]
+    display_adapter = next((d["name"] for d, primary in adapters if primary), None)
+    if chosen is None:
+        empty.update(adapters=listing, display_adapter=display_adapter, error="DXGI lists no hardware adapter")
+        return empty
+    info = {key: chosen[key] for key in ("vendor", "vendor_id", "name", "driver", "driver_raw", "luid")}
+    if info["driver_raw"] is None and info["name"]:
+        info["driver_raw"] = _registry_driver_version(info["name"])
+        info["driver"] = vendor_driver_version(info["vendor"], info["driver_raw"]) if info["driver_raw"] else None
+    info.update(chosen_by=how, display_adapter=display_adapter, adapters=listing)
+    return info
+
+
+_PDH_FMT_DOUBLE = 0x00000200
+_PDH_FMT_NOCAP100 = 0x00008000
+_PDH_MORE_DATA = 0x800007D2
+_PDH_CSTATUS_VALID_DATA = 0
+_PDH_CSTATUS_NEW_DATA = 1
+GPU_ENGINE_COUNTER = r"\GPU Engine(*)\Utilization Percentage"
+
+
+class _PDH_FMT_COUNTERVALUE(ctypes.Structure):
+    _fields_ = [("CStatus", wt.DWORD), ("doubleValue", ctypes.c_double)]
+
+
+class _PDH_FMT_COUNTERVALUE_ITEM_W(ctypes.Structure):
+    _fields_ = [("szName", wt.LPWSTR), ("FmtValue", _PDH_FMT_COUNTERVALUE)]
+
+
+def _pdh():
+    api = ctypes.WinDLL("pdh", use_last_error=True)
+    api.PdhOpenQueryW.argtypes = [wt.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+    api.PdhAddEnglishCounterW.argtypes = [ctypes.c_void_p, wt.LPCWSTR, ctypes.c_size_t,
+                                          ctypes.POINTER(ctypes.c_void_p)]
+    api.PdhCollectQueryData.argtypes = [ctypes.c_void_p]
+    api.PdhGetFormattedCounterArrayW.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD),
+                                                 ctypes.POINTER(wt.DWORD), ctypes.c_void_p]
+    api.PdhCloseQuery.argtypes = [ctypes.c_void_p]
+    for name in ("PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterArrayW",
+                 "PdhCloseQuery"):
+        getattr(api, name).restype = wt.DWORD
+    return api
+
+
+def engine_utilization(samples, luid=None):
+    """The graphics card's load from the per-process, per-engine samples of "GPU Engine(*)\\Utilization
+    Percentage" ([(instance name, percent)]), as Task Manager shows it: each engine's load is the sum over
+    its processes, the card's load is its busiest engine (capped at 100). Only instances of luid when given.
+    None when no sample fits."""
+    engines = {}
+    for name, value in samples:
+        parts = name.split("_")
+        try:
+            at = parts.index("luid")
+            instance_luid = "_".join(parts[at + 1:at + 3]).upper().replace("0X", "0x")
+            engine = name[name.index("_luid_"):].split("_engtype_")[0]
+        except (ValueError, IndexError):
+            continue
+        if luid and instance_luid.lower() != luid.lower():
+            continue
+        engines[engine] = engines.get(engine, 0.0) + max(0.0, float(value))
+    if not engines:
+        return None
+    return round(min(100.0, max(engines.values())), 1)
+
+
+class GpuSampler:
+    """The graphics card's load over a time span from PDH: begin(), wait, end() -> percent or None. Works for
+    every vendor; needs no rights. Never raises."""
+
+    def __init__(self, luid=None):
+        self.luid = luid
+        self._api = self._query = self._counter = None
+        self.error = None
+
+    def begin(self):
+        try:
+            self._api = _pdh()
+            query, counter = ctypes.c_void_p(), ctypes.c_void_p()
+            code = self._api.PdhOpenQueryW(None, 0, ctypes.byref(query))
+            if code != 0:
+                raise OSError("PdhOpenQueryW returned 0x%08X" % code)
+            self._query = query
+            code = self._api.PdhAddEnglishCounterW(query, GPU_ENGINE_COUNTER, 0, ctypes.byref(counter))
+            if code != 0:
+                raise OSError("PdhAddEnglishCounterW returned 0x%08X" % code)
+            self._counter = counter
+            self._api.PdhCollectQueryData(query)
+        except Exception as error:
+            self.error = "%s: %s" % (type(error).__name__, error)
+            self.close()
+        return self
+
+    def end(self):
+        if self._counter is None:
+            return None
+        try:
+            code = self._api.PdhCollectQueryData(self._query)
+            if code != 0:
+                raise OSError("PdhCollectQueryData returned 0x%08X" % code)
+            return engine_utilization(self._read(), self.luid)
+        except Exception as error:
+            self.error = "%s: %s" % (type(error).__name__, error)
+            return None
+        finally:
+            self.close()
+
+    def _read(self):
+        for _ in range(4):
+            size, count = wt.DWORD(0), wt.DWORD(0)
+            code = self._api.PdhGetFormattedCounterArrayW(self._counter, _PDH_FMT_DOUBLE | _PDH_FMT_NOCAP100,
+                                                         ctypes.byref(size), ctypes.byref(count), None)
+            if code != _PDH_MORE_DATA:
+                return []
+            buffer = (ctypes.c_byte * (size.value + 4096))()
+            size = wt.DWORD(len(buffer))
+            code = self._api.PdhGetFormattedCounterArrayW(self._counter, _PDH_FMT_DOUBLE | _PDH_FMT_NOCAP100,
+                                                         ctypes.byref(size), ctypes.byref(count), buffer)
+            if code == _PDH_MORE_DATA:
+                continue
+            if code != 0:
+                raise OSError("PdhGetFormattedCounterArrayW returned 0x%08X" % code)
+            items = ctypes.cast(buffer, ctypes.POINTER(_PDH_FMT_COUNTERVALUE_ITEM_W))
+            return [(items[i].szName, items[i].FmtValue.doubleValue) for i in range(count.value)
+                    if items[i].szName and items[i].FmtValue.CStatus in (_PDH_CSTATUS_VALID_DATA,
+                                                                           _PDH_CSTATUS_NEW_DATA)]
+        return []
+
+    def close(self):
+        if self._query is not None and self._api is not None:
+            try:
+                self._api.PdhCloseQuery(self._query)
+            except Exception:
+                pass
+        self._query = self._counter = None
+
+
+def gpu_utilization(sample_s=1.0, luid=None):
+    """The graphics card's load in percent over sample_s seconds (PDH "GPU Engine", any vendor), for the
+    adapter with that LUID (gpu_info()["luid"]) or all adapters; None when it cannot be read."""
+    sampler = GpuSampler(luid).begin()
+    time.sleep(max(0.05, sample_s))
+    return sampler.end()
 
 
 QUIET_CPU_PERCENT = 15.0
@@ -498,32 +958,34 @@ QUIET_GPU_PERCENT = 20.0
 
 
 def machine_state(sample_s=2.0):
-    """What the PC looks like right before a run: graphics card and driver,
-    display mode, power, and whether it is quiet. Load is sampled over sample_s
-    seconds: total CPU load over all cores, and the higher of two readings of
-    the graphics card's utilisation."""
-    first = gpu_query()
+    """What the PC looks like right before a run: graphics card (DXGI) and driver, display mode, power, and
+    whether it is quiet. Load is measured over sample_s seconds: total CPU load over all cores, and the
+    graphics card's load (PDH, its busiest engine)."""
+    gpu = gpu_info()
+    sampler = GpuSampler(gpu.get("luid")).begin()
     idle_0, total_0 = _cpu_times()
     time.sleep(max(0.0, sample_s))
     idle_1, total_1 = _cpu_times()
-    second = gpu_query() if first else None
+    gpu_load = sampler.end()
     cpu = None
     if total_1 > total_0:
         cpu = round(100.0 * (1.0 - (idle_1 - idle_0) / (total_1 - total_0)), 1)
-    gpu_values = [g["utilization"] for g in (first, second) if g and g["utilization"] is not None]
-    gpu = max(gpu_values) if gpu_values else None
     quiet = None
     if cpu is not None:
-        quiet = cpu <= QUIET_CPU_PERCENT and (gpu is None or gpu <= QUIET_GPU_PERCENT)
+        quiet = cpu <= QUIET_CPU_PERCENT and (gpu_load is None or gpu_load <= QUIET_GPU_PERCENT)
     return {
-        "gpu": first["gpu"] if first else None,
-        "driver": first["driver"] if first else None,
+        "gpu": gpu.get("name"),
+        "gpu_vendor": gpu.get("vendor"),
+        "gpu_vendor_id": gpu.get("vendor_id"),
+        "driver": gpu.get("driver"),
+        "driver_raw": gpu.get("driver_raw"),
+        "gpu_source": "dxgi",
         "display": display_mode(),
         "on_battery": on_battery(),
         "power_plan": power_plan(),
         "quiet": quiet,
         "cpu_load_percent": cpu,
-        "gpu_utilization_percent": gpu,
+        "gpu_utilization_percent": gpu_load,
         "sample_s": sample_s,
     }
 

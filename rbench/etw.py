@@ -1,11 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Query (and, as a last resort, stop) an ETW trace session by name with ControlTraceW.
 
 PresentMon does not report lost events when it is stopped from outside, so the
 counters are read from the session itself just before the stop.
+
+An unelevated process can still tell an absent session (status 4201) from one that exists but may not be
+read (status 5, access denied): session_state() names both, so the app can offer a clean-up without asking
+for administrator rights first.
 """
 import ctypes
 
 ERROR_SUCCESS = 0
+ERROR_ACCESS_DENIED = 5
 ERROR_WMI_INSTANCE_NOT_FOUND = 4201
 EVENT_TRACE_CONTROL_QUERY = 0
 EVENT_TRACE_CONTROL_STOP = 1
@@ -83,6 +90,24 @@ def session_exists(name):
     """True, False, or None when the query failed (not elevated): None is falsy, so a caller that only acts
     on a session it saw is safe; a caller that reports must say "not known"."""
     return query_session(name)["exists"]
+
+
+def session_state(name):
+    """What can be said about the trace session of that name without changing anything:
+    {"state": "running" | "running_no_access" | "none" | "unknown", "status": <ControlTrace status>,
+     "counters": {...} (only when "running")}.
+    "running_no_access" is status 5: the session exists, but this process is not elevated and may neither read
+    nor stop it. "unknown" is any other failure."""
+    result = query_session(name)
+    status = result["status"]
+    if result["exists"]:
+        counters = {key: value for key, value in result.items() if key not in ("status", "exists")}
+        return {"state": "running", "status": status, "counters": counters}
+    if status == ERROR_WMI_INSTANCE_NOT_FOUND:
+        return {"state": "none", "status": status}
+    if status == ERROR_ACCESS_DENIED:
+        return {"state": "running_no_access", "status": status}
+    return {"state": "unknown", "status": status}
 
 
 def stop_session(name):

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
@@ -8,6 +10,23 @@ import unittest
 from rbench import etw
 
 NO_SUCH_SESSION = "rbench_selftest_no_such_session"
+
+
+class State(unittest.TestCase):
+    def test_states(self):
+        from unittest import mock
+        self.assertEqual(etw.session_state(NO_SUCH_SESSION), {"state": "none", "status": 4201})
+        with mock.patch.object(etw, "query_session", return_value={"status": 4201, "exists": False}):
+            self.assertEqual(etw.session_state("x"), {"state": "none", "status": 4201})
+        with mock.patch.object(etw, "query_session", return_value={"status": 5, "exists": None}):
+            self.assertEqual(etw.session_state("x"), {"state": "running_no_access", "status": 5})
+        counters = {"status": 0, "exists": True, "events_lost": 0, "log_buffers_lost": 0}
+        with mock.patch.object(etw, "query_session", return_value=counters):
+            state = etw.session_state("x")
+        self.assertEqual(state, {"state": "running", "status": 0,
+                                 "counters": {"events_lost": 0, "log_buffers_lost": 0}})
+        with mock.patch.object(etw, "query_session", return_value={"status": 87, "exists": None}):
+            self.assertEqual(etw.session_state("x"), {"state": "unknown", "status": 87})
 
 
 class Layout(unittest.TestCase):
@@ -35,8 +54,8 @@ class Query(unittest.TestCase):
         # as "no session", so bench.py stop said the capture was stopped while it still ran.
         from unittest import mock
         with mock.patch.object(etw, "_control", return_value=(5, None)):
-            self.assertEqual(etw.query_session("bench_pm_frames"), {"status": 5, "exists": None})
-            self.assertIsNone(etw.session_exists("bench_pm_frames"))
+            self.assertEqual(etw.query_session("rbench_pm_frames"), {"status": 5, "exists": None})
+            self.assertIsNone(etw.session_exists("rbench_pm_frames"))
 
     def test_stopping_a_session_that_does_not_exist_changes_nothing(self):
         status = etw.stop_session(NO_SUCH_SESSION)
