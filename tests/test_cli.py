@@ -104,7 +104,28 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("FAILED settings profile container: no container found (test)", texts[0][1])
         self.assertEqual(texts[1][0], 0, texts[1][1])
         self.assertIn("settings profile container created: 7952987A/saves/u/i/SettingsProfileSettings~x", texts[1][1])
+        self.assertIn("runtimes verified: d3d12", texts[1][1])
         self.assertFalse(os.path.exists(os.path.join(self.work, "hosts")))
+
+    @unittest.skipUnless(os.path.isfile(os.path.join(core_support.REPO, "proxy", "build", "xinput1_4.dll")),
+                         "the proxy DLL is not built")
+    def test_setup_fails_on_a_needed_runtime_that_is_not_verified(self):
+        # WP-E1's runtimes: a runtime this PC's graphics vendor needs and that is missing fails setup; one it does
+        # not need is not asked for.
+        cfg = core_support.fake_config(self.work, fake=False)
+        with core_support.stub_modules():
+            sys.modules["rbench.runtimes"].answer = {
+                "d3d12": {"installed": True, "verified": True, "problems": [], "version": "1.0.0", "needed": True},
+                "dlss": {"installed": False, "verified": False, "problems": ["not installed"], "version": "2.0.0",
+                         "needed": True},
+                "streamline": {"installed": False, "verified": False, "problems": ["not installed"],
+                               "version": "3.0.0", "needed": False}}
+            out = io.StringIO()
+            code = cli.cmd_setup(cfg, False, out)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("FAILED runtimes not installed or not verified: dlss (the app downloads them on a yes)",
+                      out.getvalue())
+        self.assertIn("setup FAILED in part", out.getvalue())
 
     def test_list_summarize_compare(self):
         out = io.StringIO()
@@ -184,8 +205,10 @@ class CommandLineTest(unittest.TestCase):
         harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
         harness.wait()
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
+            # The stand-in engine's name: the real stop_engines looks only for engines of that name.
             json.dump({"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
-                       "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid)}, handle)
+                       "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
+                       "kelvaroq_engine_exe": "rbench-fake-engine.exe", "kelvaroq_engines": []}, handle)
         out = io.StringIO()
         saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
         cli.KELVAROQ_STOP_WAIT_FAKE_S = 1.0
@@ -200,6 +223,43 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("NOT everything could be cleaned up", text)
         self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
         self.assertEqual(runone.read_run(run_dir)["status"], "aborted")
+
+    def test_stop_gives_kelvaroqs_stop_the_engines_the_lock_names(self):
+        # WP-A with WP-F: kelvaroq.stop_engines gets the run's lock (the engines the run saw start, its
+        # kelvaroq-cli), not detect()'s description of the installation, which names no engine of the run.
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-kelvaroq-a")
+        os.makedirs(run_dir)
+        runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
+                                   "runner": {"name": "kelvaroq"}})
+        stand_in = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+                                    creationflags=winutil.CREATE_NO_WINDOW)
+        self.addCleanup(stand_in.wait)
+        self.addCleanup(stand_in.kill)
+        harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
+        harness.wait()
+        noted = {"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
+                 "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
+                 "kelvaroq_engine_exe": "rbench-fake-engine.exe",
+                 "kelvaroq_engines": [{"pid": 999999, "started": 1}]}
+        with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
+            json.dump(noted, handle)
+        given = []
+        out = io.StringIO()
+        saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
+        cli.KELVAROQ_STOP_WAIT_FAKE_S = 0.5
+        try:
+            with core_support.stub_modules():
+                sys.modules["rbench.kelvaroq"].stop_engines = (
+                    lambda info, log, wait_s=20: given.append((dict(info), wait_s)) or [])
+                cli.cmd_stop(self.cfg, out)
+        finally:
+            cli.KELVAROQ_STOP_WAIT_FAKE_S = saved
+        self.assertEqual(len(given), 1, out.getvalue())
+        info, wait_s = given[0]
+        for key in ("kelvaroq_cli_pid", "kelvaroq_cli_started", "kelvaroq_engine_exe", "kelvaroq_engines"):
+            self.assertEqual(info.get(key), noted[key], key)
+        self.assertEqual(wait_s, 0.5)
+        self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
 
     def test_stop_in_a_console_that_is_not_elevated(self):
         # Review finding S5: without elevation the capture's trace session can be neither seen nor stopped.

@@ -547,6 +547,17 @@ class HarnessTest(unittest.TestCase):
                                            ("report", "incomplete")])
         self.assert_clean()
 
+    def test_kelvaroq_run_names_its_cli_and_engines_in_the_lock(self):
+        # WP-A with WP-F: what the adapter reports through on_started and on_engine goes into the lock, where
+        # rbench-cli stop finds it for kelvaroq.stop_engines.
+        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1")
+        self.assertEqual(len(core_support.KELVAROQ_LOCKS), 1, result["output"])
+        noted = core_support.KELVAROQ_LOCKS[0]
+        self.assertEqual(noted["kelvaroq_cli_pid"], os.getpid())
+        self.assertEqual(noted["kelvaroq_cli_started"], winutil.process_start_time(os.getpid()))
+        self.assertEqual((noted["kelvaroq_engine_exe"], noted["kelvaroq_engines"]), ("rbench-fake-engine.exe", []))
+        self.assert_clean()
+
     def test_kelvaroq_dry_run_shows_kelvaroqs_own_plan(self):
         # The real adapter with the stand-in kelvaroq-cli: its `bench ... --dry-run` plays nothing.
         result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", stubs=False, dry_run=True)

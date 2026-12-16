@@ -34,7 +34,7 @@ import shutil
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import fetch, unpack
+from . import fetch, paths, unpack
 
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtimes.json")
 SCHEMA = "rbench-runtimes-1"
@@ -139,18 +139,9 @@ def load_pins(path=None):
 # ---------------------------------------------------------------- where things are
 
 def library_dir(cfg):
-    """The library folder: paths.library_dir(cfg) (WP-A, design 7.3.1). Until that module exists, the same rule
-    by hand: settings key library_dir, else <data root>\\library."""
-    try:
-        from . import paths
-        return paths.library_dir(cfg)
-    except (ImportError, AttributeError):
-        pass
-    if cfg.get("library_dir"):
-        return cfg["library_dir"]
-    root = cfg.get("work_dir") or os.environ.get("RBENCH_DATA_ROOT") or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "rbench")
-    return os.path.join(root, "library")
+    """The library folder: paths.library_dir(cfg) (design 7.3.1): settings key library_dir, else
+    <work_dir or data root>\\library."""
+    return paths.library_dir(cfg)
 
 
 def runtimes_dir(cfg):

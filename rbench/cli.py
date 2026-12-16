@@ -420,10 +420,9 @@ def _stop_kelvaroq(cfg, info, log, fake):
     try:
         adapter = runone.module("kelvaroq")
         if hasattr(adapter, "stop_engines"):
-            # WP-F: Kelvaroq's own stop and the window close; it reports what still runs and never ends the
-            # launcher.
-            adapter.stop_engines(adapter.detect(cfg), log,
-                                 wait_s=KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
+            # WP-F: the window close for the engines the run's lock names (kelvaroq_engine_exe, kelvaroq_engines,
+            # kelvaroq_cli_pid/_started); it reports what still runs and never ends the launcher.
+            adapter.stop_engines(info, log, wait_s=KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
         else:
             adapter.emergency_stop(cfg, log)
     except Exception as error:

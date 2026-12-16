@@ -1339,8 +1339,15 @@ def _fly_kelvaroq(run, preset, zones, warm):
         # player's files back), so a stop must be able to tell whether it still runs.
         run.lock.update(kelvaroq_cli_pid=pid, kelvaroq_cli_started=winutil.process_start_time(pid))
 
+    def engines(fields):
+        # WP-F: the engines this run saw start ({kelvaroq_engine_exe, kelvaroq_engines}); rbench-cli stop gives
+        # the lock to kelvaroq.stop_engines, which closes these and no other process.
+        run.lock.update(**fields)
+
+    extra = {"on_engine": engines} if _accepts(adapter.run_kelvaroq, "on_engine") else {}
     result = adapter.run_kelvaroq(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
-                                  should_abort=run.should_abort, hurry=lambda: run.hurry, on_started=started)
+                                  should_abort=run.should_abort, hurry=lambda: run.hurry, on_started=started,
+                                  **extra)
     _merge_kelvaroq(run.record, result)
     capture = run.record.get("capture")
     if isinstance(capture, dict) and capture.get("capture_exit") == 0 and capture.get("stop_exit") == 0:

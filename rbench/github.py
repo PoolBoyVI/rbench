@@ -29,7 +29,7 @@ import time
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import __version__, fetch
+from . import __version__, fetch, paths
 
 API = "https://api.github.com"
 WEB = "https://github.com"
@@ -339,15 +339,8 @@ def _host_of(base):
 
 
 def _default_cache_dir():
-    """<data root>\\cache\\github (design 2.5). The data root comes from paths.data_root() (WP-A); until that module
-    exists, from RBENCH_DATA_ROOT or %LOCALAPPDATA%\\rbench, the same rule."""
-    try:
-        from . import paths
-        root = paths.data_root()
-    except (ImportError, AttributeError):
-        root = os.environ.get("RBENCH_DATA_ROOT") or (
-            os.path.join(os.environ["LOCALAPPDATA"], "rbench") if os.environ.get("LOCALAPPDATA") else None)
-    return os.path.join(root, "cache", "github") if root else None
+    """<data root>\\cache\\github (design 2.5); the data root is paths.data_root() (design 7.3.1)."""
+    return os.path.join(paths.data_root(), "cache", "github")
 
 
 def _max_age(headers):

@@ -56,6 +56,10 @@ def fake_config(work_dir, **overrides):
     return config.validate(cfg)
 
 
+# The run's lock as the stand-in Kelvaroq adapter saw it after its on_started and on_engine calls (one per run).
+KELVAROQ_LOCKS = []
+
+
 class StubCapture:
     """Stands in for presentmon.Capture and FakeCapture, and for what capture.open (WP-D) returns: same
     constructor and methods. backend says "fake", as capture.open's fake backend would."""
@@ -159,12 +163,25 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
 
     vendor.load_manifest = load_manifest
 
+    # WP-E1's runtimes: what this PC needs counts as installed and verified, so that no test depends on this PC's
+    # graphics vendor or on runtimes in its data folder. A test may replace runtimes.answer.
+    runtimes = types.ModuleType("rbench.runtimes")
+    runtimes.answer = {"d3d12": {"installed": True, "verified": True, "problems": [], "version": "1.0.0",
+                                 "needed": True}}
+    runtimes.verify_runtimes = lambda cfg, pins=None, vendor=None: {
+        name: dict(item) for name, item in runtimes.answer.items()}
+
     kelvaroq = types.ModuleType("rbench.kelvaroq")
 
-    def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None):
+    def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None,
+                     on_engine=None):
         log("stub adapter: zones %s" % zones)
         if on_started is not None:
             on_started(os.getpid())
+        if on_engine is not None:
+            # The lock fields WP-F's adapter gives for rbench-cli stop; no engine process, so nothing to close.
+            on_engine({"kelvaroq_engine_exe": "rbench-fake-engine.exe", "kelvaroq_engines": []})
+        KELVAROQ_LOCKS.append(lock.read_lock(lock.lock_path(cfg["work_dir"])))
         if isinstance(kelvaroq_result, BaseException):
             raise kelvaroq_result
         capture.start()
@@ -178,7 +195,7 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
     kelvaroq.stop_engines = lambda info, log, wait_s=20: []
     return {"rbench.presets": presets, "rbench.settings_ini": settings_ini, "rbench.presentmon": presentmon,
             "rbench.analyse": analyse, "rbench.checks_api": checks_api, "rbench.report": report,
-            "rbench.vendor": vendor, "rbench.kelvaroq": kelvaroq}
+            "rbench.vendor": vendor, "rbench.runtimes": runtimes, "rbench.kelvaroq": kelvaroq}
 
 
 def stub_capture_module():
@@ -212,6 +229,7 @@ def stub_modules(kelvaroq_result=None, without=(), capture=True, library=None):
     for name in without:
         modules["rbench." + name] = None        # None in sys.modules makes the import fail
     StubCapture.reset()
+    del KELVAROQ_LOCKS[:]
     with mock.patch.dict(sys.modules, modules):
         yield calls
 
