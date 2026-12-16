@@ -158,10 +158,16 @@ def cmd_doctor(cfg, out):
     for check in checks:
         _say(out, runone.format_check(check))
     if not cfg.get("fake"):
-        vise = providers.vendor_paths(cfg)["vise_dir"]
-        present = all(os.path.isfile(os.path.join(vise, name)) for name in providers.VISE_ROOT_FILES)
-        _say(out, "[%s] vise: the fallback provider's runtime is %s in %s" % (
-            "ok  " if present else "WARN", "present" if present else "not present", vise))
+        # VISE is installed only on request (vendor.install_vise, WP-B); its status checks every kept file.
+        try:
+            vise = runone.module("vendor").vise_status(cfg) or {}
+        except Exception as error:                      # another owner's code: report, never crash
+            vise = {"verified": False, "dir": providers.vendor_paths(cfg)["vise_dir"],
+                    "problems": ["its status cannot be read: %s: %s" % (type(error).__name__, error)]}
+        _say(out, "[%s] vise: the fallback provider's runtime %s" % (
+            "ok  " if vise.get("verified") else "WARN",
+            "is verified in %s" % vise.get("dir") if vise.get("verified")
+            else "is not ready: %s" % "; ".join(vise.get("problems") or ["not verified (%s)" % vise.get("dir")])))
     machine = winutil.machine_state(2.0)
     _say(out, "machine: %s, driver %s, display %s, %s, power plan %s" % (
         machine["gpu"], machine["driver"], machine["display"],

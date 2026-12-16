@@ -81,6 +81,29 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("open the lid (or connect a screen)", out.getvalue())
         self.assertIn("result: a run would be refused", out.getvalue())
 
+    def test_doctor_asks_vendor_whether_vise_is_verified(self):
+        # VISE is installed only on request (WP-B); the doctor reports vendor.vise_status, which checks every file.
+        from rbench import vendor
+        cfg = dict(self.cfg, fake=False)
+        machine = {"gpu": "constructed card", "driver": "1.0", "display": "1920x1080@60", "on_battery": False,
+                   "power_plan": "Balanced", "quiet": True, "cpu_load_percent": 0, "gpu_utilization_percent": 0}
+        folder = os.path.join(self.work, "vendor", "vise", "0.6.2")
+        cases = (({"verified": False, "dir": folder, "problems": ["VISE 0.6.2 is not installed (%s)" % folder]},
+                  "[WARN] vise: the fallback provider's runtime is not ready: VISE 0.6.2 is not installed (%s)"
+                  % folder),
+                 ({"verified": True, "dir": folder, "problems": []},
+                  "[ok  ] vise: the fallback provider's runtime is verified in %s" % folder),
+                 (RuntimeError("broken"),
+                  "[WARN] vise: the fallback provider's runtime is not ready: its status cannot be read: "
+                  "RuntimeError: broken"))
+        for status, line in cases:
+            out = io.StringIO()
+            with unittest.mock.patch.object(runone, "preflight", return_value=[]), \
+                    unittest.mock.patch.object(winutil, "machine_state", return_value=machine), \
+                    unittest.mock.patch.object(vendor, "vise_status", side_effect=[status]):
+                self.assertEqual(cli.cmd_doctor(cfg, out), 0)
+            self.assertIn(line, out.getvalue())
+
     def test_setup_does_nothing_in_a_fake_configuration(self):
         code, text = self.main("--config", self.cfg_path, "setup")
         self.assertEqual(code, 0)
