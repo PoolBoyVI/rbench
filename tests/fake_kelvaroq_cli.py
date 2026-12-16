@@ -164,7 +164,7 @@ def figures(frametimes, rows, window_ticks, hz):
         "frametime_p50_ms": nearest_rank(ordered, 0.5), "frametime_p95_ms": nearest_rank(ordered, 0.95),
         "frametime_p99_ms": nearest_rank(ordered, 0.99), "frametime_p99_9_ms": nearest_rank(ordered, 0.999),
         "frames_over_100ms": sum(1 for value in ordered if value > 100.0), "worst_frame_ms": ordered[-1],
-        "low_1pct_fps": 1000.0 * slow_1 / plain_sum(ordered[count - slow_1:]),
+        "low_1pct_fps": 1000.0 / (plain_sum(ordered[count - slow_1:]) / slow_1),
         "low_0_1pct_fps": 1000.0 * slow_01 / plain_sum(ordered[count - slow_01:]),
     })
     return out
