@@ -1,0 +1,691 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""The benchmark save and the settings profile: the user's own data, snapshotted (design 3.9, 3.10).
+
+Every run starts from the same save and the same settings profile container, copied fresh into the run's data
+folder (datadir.prepare). Both come from the user's own data: a runner's data folder (the folder that holds
+7952987A) or a "Play once" folder. rbench copies what it needs into its snapshots folder and never writes to the
+source:
+
+    <data>\snapshots\saves\<id>\snapshot.json        the record
+    <data>\snapshots\saves\<id>\7952987A\saves\<user>\<scid>\SARC000N~<id>\v<N>\{0,1,manifest}
+                                                     ...\Player~<id>\v<N>\...
+    <data>\snapshots\profiles\<id>\profile.json
+    <data>\snapshots\profiles\<id>\SettingsProfileSettings~<id>\v<N>\{0,1,manifest}
+
+The game keeps every container as a folder per version (v<N>) with blob files: "0" the data (it starts with
+"ASAV" and the format version 2), "1" the header (the display title as UTF-16 at byte 36, the Unix time of the
+write at byte 16), "manifest" the blob names (each a 32-bit length and ASCII; the first two are the container's
+name). A save snapshot keeps the newest version of one manual slot (SARC000N) and of Player~; an import of
+Kelvaroq's bundled save keeps that folder as it is, so that both hash alike. A profile snapshot keeps the newest
+version of SettingsProfileSettings~ and records its format version and the two values that can change what is
+drawn: motionBlurStrength and sharpenIntensity (keys of the payload are Jenkins one-at-a-time hashes of the
+names, "$0x%08x").
+
+A save snapshot's sha256 is rbench's tree hash (HASH_METHOD) over its 7952987A folder: the value a run records as
+save_sha256 after copying it. A profile snapshot's sha256 is datadir.digest of its container. The snapshot to use
+is the settings' save.active and profile.active (design 7.3.2); active() reads them.
+"""
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import struct
+import time
+from datetime import datetime, timezone
+
+from . import config, hosts, runners
+
+TITLE_ID = runners.TITLE_ID
+CONTAINER = re.compile(r"^(?P<name>[A-Za-z0-9]+)~(?P<id>[0-9A-Fa-f]{16})$")
+VERSION_FOLDER = re.compile(r"^v(\d+)$")
+SLOT = re.compile(r"^SARC\d{4}$")
+PLAYER = "Player"
+PROFILE = "SettingsProfileSettings"
+# The game's own autosave slot (written at mission checkpoints): a poor benchmark start.
+AUTOSAVE_SLOTS = ("SARC0015",)
+AUTOSAVE_TITLE = re.compile(r"^\(\s*auto", re.IGNORECASE)
+
+MAGIC = b"ASAV"
+FORMAT_VERSION = 2
+BLOBS = ("0", "1", "manifest")
+HEADER_TIME_AT = 16
+HEADER_TITLE_AT = 36
+HEADER_TITLE_CHARS = 130
+PAYLOAD_OFFSET_AT = 0x14
+# Plausible header times: 2020-01-01 .. 2106-02-07 (the end of an unsigned 32-bit time).
+_TIME_RANGE = (1577836800, 4294967296)
+
+SAVE_SCHEMA = "rbench-save-snapshot-1"
+PROFILE_SCHEMA = "rbench-profile-snapshot-1"
+SAVE_RECORD = "snapshot.json"
+PROFILE_RECORD = "profile.json"
+KINDS = ("own", "kelvaroq-bundled")
+HASH_METHOD = ("SHA-256 of the UTF-8 text made of one line '<path>\\t<size>\\t<sha256>\\n' for every file under the "
+               "snapshot's 7952987A folder, the path relative to the snapshot folder with forward slashes "
+               "('7952987A/saves/...'), the lines sorted by path")
+PROFILE_HASH_METHOD = "datadir.digest: the same lines for the container's files, paths relative to the container"
+
+# Where a runner keeps its data without <P>_DATA_DIR: <exe dir>\data when it exists (vodka, Kovak), else
+# %LOCALAPPDATA%\<folder>\data.
+DEFAULT_DATA = {"vodka": "larp", "kovak": "kovak", "yotikz": "yotikz"}
+BESIDE_EXE = ("vodka", "kovak")
+_BUSY_RETRY_S = 10.0
+
+
+class SaveError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- the game's containers
+
+def joaat(text):
+    """Jenkins one-at-a-time hash of the name as written (the payload's keys are "$0x%08x" of it)."""
+    mask = 0xFFFFFFFF
+    value = 0
+    for byte in text.encode("utf-8"):
+        value = (value + byte) & mask
+        value = (value + (value << 10)) & mask
+        value ^= value >> 6
+    value = (value + (value << 3)) & mask
+    value ^= value >> 11
+    value = (value + (value << 15)) & mask
+    return value
+
+
+def key_of(name):
+    return "$0x%08x" % joaat(name)
+
+
+def container_name(path):
+    """(name, id) of a container folder such as SARC0000~0123456789abcdef, or None."""
+    match = CONTAINER.match(os.path.basename(os.path.normpath(path)))
+    return (match.group("name"), match.group("id")) if match else None
+
+
+def versions_of(container):
+    """The container's version folders, oldest first (v2 before v10)."""
+    try:
+        names = os.listdir(container)
+    except OSError:
+        return []
+    found = [(int(match.group(1)), name) for name in names
+             for match in [VERSION_FOLDER.match(name)] if match and os.path.isdir(os.path.join(container, name))]
+    return [name for _, name in sorted(found)]
+
+
+def manifest_names(data):
+    names = []
+    at = 0
+    while at + 4 <= len(data):
+        (length,) = struct.unpack_from("<I", data, at)
+        at += 4
+        if length > 256 or at + length > len(data):
+            break
+        names.append(data[at:at + length].decode("ascii", "replace"))
+        at += length
+    return names
+
+
+def read_header(data):
+    """{"title", "utc"} from a header blob ("1"); None where it does not say."""
+    title = None
+    if len(data) >= HEADER_TITLE_AT + 2:
+        raw = data[HEADER_TITLE_AT:HEADER_TITLE_AT + 2 * HEADER_TITLE_CHARS]
+        raw = raw[:len(raw) - len(raw) % 2]
+        text = raw.decode("utf-16-le", "replace")
+        title = text.split("\x00", 1)[0].strip() or None
+    utc = None
+    if len(data) >= HEADER_TIME_AT + 4:
+        (seconds,) = struct.unpack_from("<I", data, HEADER_TIME_AT)
+        if _TIME_RANGE[0] <= seconds < _TIME_RANGE[1]:
+            utc = datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"title": title, "utc": utc}
+
+
+def _read(path, limit=None):
+    with open(path, "rb") as handle:
+        return handle.read() if limit is None else handle.read(limit)
+
+
+def check_container(container):
+    """The newest version of a container, checked: {"container", "name", "id", "version", "versions", "dir",
+    "title", "utc", "problems"}. Reads only."""
+    parts = container_name(container)
+    info = {"container": os.path.basename(os.path.normpath(container)), "name": parts[0] if parts else None,
+            "id": parts[1] if parts else None, "version": None, "versions": [], "dir": None, "title": None,
+            "utc": None, "problems": []}
+    problems = info["problems"]
+    if parts is None:
+        problems.append("%s is not a container folder (<name>~<16 hex digits>)" % info["container"])
+        return info
+    versions = versions_of(container)
+    info["versions"] = versions
+    if not versions:
+        problems.append("%s has no version folder (v<N>)" % info["container"])
+        return info
+    newest = os.path.join(container, versions[-1])
+    info.update(version=versions[-1], dir=newest)
+    missing = [name for name in BLOBS if not os.path.isfile(os.path.join(newest, name))]
+    if missing:
+        problems.append("%s\\%s lacks %s" % (info["container"], versions[-1], ", ".join(missing)))
+        return info
+    try:
+        head = _read(os.path.join(newest, "0"), 8)
+        names = manifest_names(_read(os.path.join(newest, "manifest"), 4096))
+        header = read_header(_read(os.path.join(newest, "1"), 4096))
+    except OSError as error:
+        problems.append("%s cannot be read: %s" % (newest, error))
+        return info
+    if head[:4] != MAGIC:
+        problems.append("%s\\%s\\0 does not start with ASAV: not a save of the game" % (info["container"],
+                                                                                       versions[-1]))
+    elif len(head) < 8 or struct.unpack_from("<I", head, 4)[0] != FORMAT_VERSION:
+        problems.append("%s\\%s\\0 is not format version %d" % (info["container"], versions[-1], FORMAT_VERSION))
+    if names[:2] != [parts[0], parts[0]]:
+        problems.append("%s\\%s\\manifest does not name the container" % (info["container"], versions[-1]))
+    info.update(title=header["title"], utc=header["utc"])
+    if not header["title"]:
+        problems.append("%s\\%s\\1 holds no display title" % (info["container"], versions[-1]))
+    return info
+
+
+def title_dir(data_folder):
+    """The 7952987A folder of a data folder (the folder that holds it, or the folder itself)."""
+    folder = os.path.normpath(data_folder)
+    if os.path.basename(folder).upper() == TITLE_ID:
+        return folder
+    return os.path.join(folder, TITLE_ID)
+
+
+def containers_in(title):
+    """Every container folder below <title>\\saves\\<user>\\<scid>\\."""
+    found = []
+    saves = os.path.join(title, "saves")
+    for user in _subfolders(saves):
+        for scid in _subfolders(user):
+            found += [path for path in _subfolders(scid) if container_name(path)]
+    return sorted(found)
+
+
+def _subfolders(folder):
+    try:
+        return [os.path.join(folder, name) for name in sorted(os.listdir(folder))
+                if os.path.isdir(os.path.join(folder, name))]
+    except OSError:
+        return []
+
+
+def is_autosave(name, title):
+    return name in AUTOSAVE_SLOTS or bool(title and AUTOSAVE_TITLE.match(title))
+
+
+def list_slots(data_folder):
+    """The save slots of a data folder, newest first: [{"container", "title", "utc", "version", "autosave",
+    "path", "problems"}]. Profile and player containers are not slots. Reads only."""
+    slots = []
+    for path in containers_in(title_dir(data_folder)):
+        name = container_name(path)[0]
+        if not SLOT.match(name):
+            continue
+        info = check_container(path)
+        slots.append({"container": info["container"], "title": info["title"], "utc": info["utc"],
+                      "version": info["version"], "autosave": is_autosave(name, info["title"]), "path": path,
+                      "problems": info["problems"]})
+    slots.sort(key=lambda slot: (slot["utc"] or "", slot["container"]), reverse=True)
+    return slots
+
+
+def check_save_tree(root, kind="own"):
+    """Problems of a save tree (the folder that holds 7952987A): every container well formed, one Player~, and
+    exactly one manual slot for an own snapshot (at least one for Kelvaroq's bundled save)."""
+    title = title_dir(root)
+    problems = []
+    containers = containers_in(title)
+    if not containers:
+        return ["no save container under %s\\saves\\<user>\\<scid>" % title]
+    slots = [path for path in containers if SLOT.match(container_name(path)[0])]
+    players = [path for path in containers if container_name(path)[0] == PLAYER]
+    for path in containers:
+        problems += check_container(path)["problems"]
+    if kind == "own" and len(slots) != 1:
+        problems.append("a snapshot holds exactly one save slot, this tree has %d" % len(slots))
+    elif not slots:
+        problems.append("the tree has no save slot (SARC000N~...)")
+    if len(players) != 1:
+        problems.append("the tree needs one Player~ container, it has %d" % len(players))
+    return problems
+
+
+# ---------------------------------------------------------------- the settings profile
+
+def read_profile(container):
+    """The newest version of a SettingsProfileSettings~ container: {"version", "format", "motion_blur",
+    "sharpen", "utc", "problems"}. Reads only."""
+    info = check_container(container)
+    result = {"version": info["version"], "format": None, "motion_blur": None, "sharpen": None,
+              "utc": info["utc"], "problems": list(info["problems"])}
+    if info["name"] != PROFILE:
+        result["problems"].append("%s is not a settings profile container" % info["container"])
+        return result
+    if info["problems"]:
+        return result
+    try:
+        data = _read(os.path.join(info["dir"], "0"))
+        (offset,) = struct.unpack_from("<I", data, PAYLOAD_OFFSET_AT)
+        payload = json.loads(data[offset:].decode("utf-8").rstrip("\x00 \r\n\t"))
+    except (OSError, struct.error, UnicodeDecodeError, ValueError) as error:
+        result["problems"].append("the profile's payload cannot be read: %s" % error)
+        return result
+    roots = list(payload.values()) if isinstance(payload, dict) else []
+    root = roots[0] if len(roots) == 1 and isinstance(roots[0], dict) else None
+    if root is None:
+        result["problems"].append("the profile's payload has no single top-level object")
+        return result
+    major, minor = root.get(key_of("versionMajor")), root.get(key_of("versionMinor"))
+    if isinstance(major, int) and isinstance(minor, int):
+        result["format"] = "%d.%d" % (major, minor)
+
+    def value(*names):
+        node = root
+        for name in names:
+            node = node.get(key_of(name)) if isinstance(node, dict) else None
+        return node if isinstance(node, (int, float)) and not isinstance(node, bool) else None
+
+    result["motion_blur"] = value("camera", "accessibility", "motionBlurStrength")
+    result["sharpen"] = value("display", "sharpenIntensity")
+    for field, label in (("motion_blur", "motionBlurStrength"), ("sharpen", "sharpenIntensity")):
+        if result[field] is None:
+            result["problems"].append("the profile's payload has no %s" % label)
+    return result
+
+
+# ---------------------------------------------------------------- where the user's data is
+
+def snapshots_dir(cfg):
+    try:
+        from . import paths
+    except ImportError:
+        paths = None
+    if paths is not None and hasattr(paths, "snapshots_dir"):
+        return paths.snapshots_dir(cfg)
+    return os.path.join(cfg["work_dir"], "snapshots")
+
+
+def _folder_of(path):
+    """The data folder (the one that holds 7952987A) above a path given as a data folder or a container."""
+    path = os.path.normpath(path)
+    probe = path
+    for _ in range(8):
+        if os.path.isdir(os.path.join(probe, TITLE_ID)):
+            return probe
+        if os.path.basename(probe).upper() == TITLE_ID:
+            return os.path.dirname(probe)
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    return None
+
+
+def find_data_folders(cfg, environ=None):
+    """The game's data folders rbench can see, each once: [{"path", "runner", "source"}], source "configured"
+    (the configuration's runners and profile_container), "play" (a "Play once" folder), "beside-exe"
+    (<exe dir>\\data) or "default" (%LOCALAPPDATA%\\<runner>\\data). Only folders that hold 7952987A."""
+    environ = os.environ if environ is None else environ
+    found = []
+    seen = set()
+
+    def add(path, runner, source):
+        if not isinstance(path, str) or not path:
+            return
+        path = os.path.normpath(path)
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen or not os.path.isdir(os.path.join(path, TITLE_ID)):
+            return
+        seen.add(key)
+        found.append({"path": path, "runner": runner, "source": source})
+
+    configured = (cfg or {}).get("runners") or {}
+    for runner, entry in configured.items():
+        if isinstance(entry, dict):
+            add(entry.get("data_dir"), runner, "configured")
+    legacy = (cfg or {}).get("profile_container")
+    if isinstance(legacy, str) and legacy:
+        add(_folder_of(legacy), None, "configured")
+    if (cfg or {}).get("work_dir"):
+        play = os.path.join(snapshots_dir(cfg), "play")
+        for folder in _subfolders(play):
+            runner = None
+            try:
+                with open(os.path.join(folder, "play.json"), "r", encoding="utf-8") as handle:
+                    record = json.load(handle)
+                runner = record.get("runner") if isinstance(record, dict) else None
+            except (OSError, ValueError):
+                pass
+            add(os.path.join(folder, "data"), runner if isinstance(runner, str) else None, "play")
+    for runner, entry in configured.items():
+        exe = entry.get("exe") if isinstance(entry, dict) else None
+        if runner in BESIDE_EXE and isinstance(exe, str) and exe:
+            add(os.path.join(os.path.dirname(exe), "data"), runner, "beside-exe")
+    local = environ.get("LOCALAPPDATA")
+    if local:
+        for runner, folder in DEFAULT_DATA.items():
+            add(os.path.join(local, folder, "data"), runner, "default")
+    return found
+
+
+def _runner_of(cfg, data_folder, environ=None):
+    key = os.path.normcase(os.path.abspath(data_folder))
+    for entry in find_data_folders(cfg, environ):
+        if os.path.normcase(os.path.abspath(entry["path"])) == key:
+            return entry["runner"], entry["source"]
+    return None, "chosen"
+
+
+def find_profile_containers(cfg, environ=None):
+    """Settings profile containers in the data folders rbench sees, newest first: [{"path", "data_folder",
+    "runner", "source", "version", "utc"}]. Reads only."""
+    found = []
+    for entry in find_data_folders(cfg, environ):
+        for path in containers_in(title_dir(entry["path"])):
+            if container_name(path)[0] != PROFILE:
+                continue
+            info = check_container(path)
+            found.append({"path": path, "data_folder": entry["path"], "runner": entry["runner"],
+                          "source": entry["source"], "version": info["version"], "utc": info["utc"],
+                          "problems": info["problems"]})
+    found.sort(key=lambda item: (item["utc"] or "", int(item["version"][1:]) if item["version"] else -1),
+               reverse=True)
+    return found
+
+
+# ---------------------------------------------------------------- snapshots
+
+def tree_sha256(snapshot_dir):
+    """rbench's hash of a save snapshot (HASH_METHOD): its 7952987A folder, paths from the snapshot folder."""
+    return hosts.tree_sha256(snapshot_dir, only=TITLE_ID + "/")
+
+
+def _utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _retry_busy(action, *arguments):
+    deadline = time.monotonic() + _BUSY_RETRY_S
+    delay = 0.05
+    while True:
+        try:
+            return action(*arguments)
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 145) or time.monotonic() >= deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.5)
+
+
+def _remove_tree(folder):
+    def retry_writable(function, path, _error):
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+
+    if os.path.isdir(folder):
+        _retry_busy(lambda: shutil.rmtree(folder, onexc=retry_writable))
+
+
+def _copy_tree(source, target):
+    """Copy a folder's files (contents only, no times or attributes); the source is only read."""
+    for base, dirs, names in os.walk(source):
+        dirs.sort()
+        relative = os.path.relpath(base, source)
+        destination = target if relative == "." else os.path.join(target, relative)
+        os.makedirs(destination, exist_ok=True)
+        for name in sorted(names):
+            shutil.copyfile(os.path.join(base, name), os.path.join(destination, name))
+
+
+def _kind_dir(cfg, what):
+    if what not in ("save", "profile"):
+        raise ValueError("what must be save or profile, not %r" % what)
+    return os.path.join(snapshots_dir(cfg), "saves" if what == "save" else "profiles")
+
+
+def _record_name(what):
+    return SAVE_RECORD if what == "save" else PROFILE_RECORD
+
+
+def _store(cfg, what, fill, prefix):
+    """Make a snapshot: fill(temporary folder) copies the files and returns the record (without id); the folder is
+    named <prefix>-<first 12 hex digits of its sha256>. An equal snapshot that exists already is kept."""
+    root = _kind_dir(cfg, what)
+    os.makedirs(root, exist_ok=True)
+    temporary = os.path.join(root, ".new-%s" % secrets.token_hex(4))
+    try:
+        os.makedirs(temporary)
+        record = fill(temporary)
+        snapshot_id = "%s-%s" % (prefix, record["sha256"][:12])
+        record["id"] = snapshot_id
+        final = os.path.join(root, snapshot_id)
+        if os.path.isdir(final):
+            existing = load_snapshot(cfg, what, snapshot_id)
+            if existing.get("sha256") == record["sha256"] and not verify_snapshot(existing):
+                return existing
+            _remove_tree(final)
+        with open(os.path.join(temporary, _record_name(what)), "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(record, handle, indent=1)
+            handle.write("\n")
+        _retry_busy(os.rename, temporary, final)
+        record["dir"] = final
+        return record
+    finally:
+        if os.path.isdir(temporary):
+            _remove_tree(temporary)
+
+
+def snapshot_save(cfg, data_folder, container):
+    """Snapshot one manual slot (container: its folder name or path) and the Player~ container beside it, each
+    in its newest version. The source is only read. Returns the record {"id", "kind": "own", "title", "utc",
+    "sha256", ...}; SaveError when the slot or the copy is not a usable save (no ASAV, no title, ...)."""
+    title = title_dir(data_folder)
+    name = os.path.basename(os.path.normpath(container))
+    matches = [path for path in containers_in(title) if os.path.basename(path).lower() == name.lower()]
+    if len(matches) != 1:
+        raise SaveError("%s has no save slot %s" % (title, name))
+    slot = matches[0]
+    if not SLOT.match(container_name(slot)[0]):
+        raise SaveError("%s is not a save slot (SARC000N~...)" % name)
+    slot_info = check_container(slot)
+    players = [path for path in _subfolders(os.path.dirname(slot))
+               if container_name(path) and container_name(path)[0] == PLAYER]
+    if len(players) != 1:
+        raise SaveError("the slot's folder %s holds %d Player~ containers; a save needs exactly one"
+                        % (os.path.dirname(slot), len(players)))
+    player_info = check_container(players[0])
+    problems = slot_info["problems"] + player_info["problems"]
+    if problems:
+        raise SaveError("not a usable save: %s" % "; ".join(problems))
+    runner, source = _runner_of(cfg, os.path.dirname(title))
+    below = os.path.relpath(os.path.dirname(slot), title)
+
+    def fill(temporary):
+        for info in (slot_info, player_info):
+            _copy_tree(info["dir"], os.path.join(temporary, TITLE_ID, below, info["container"], info["version"]))
+        found = check_save_tree(temporary, "own")
+        if found:
+            raise SaveError("the copy is not a usable save: %s" % "; ".join(found))
+        return {"schema": SAVE_SCHEMA, "kind": "own", "title": slot_info["title"], "utc": slot_info["utc"],
+                "autosave": is_autosave(slot_info["name"], slot_info["title"]),
+                "slot": {"container": slot_info["container"], "version": slot_info["version"]},
+                "player": {"container": player_info["container"], "version": player_info["version"]},
+                "source": {"data_folder": os.path.dirname(title), "runner": runner, "kind": source},
+                "created_utc": _utc_now(), "sha256": tree_sha256(temporary), "hash_method": HASH_METHOD}
+
+    return _store(cfg, "save", fill, "own")
+
+
+def import_kelvaroq_save(cfg, kelvaroq_info):
+    """Snapshot Kelvaroq's bundled save (kelvaroq.detect(cfg)["bundled_save"]) as it is: every container and
+    version, so that the snapshot's sha256 equals kelvaroq.SAVE_HASH_METHOD over that folder (what a Kelvaroq run
+    records). Kelvaroq's folder is only read. Returns the record with kind "kelvaroq-bundled"."""
+    folder = (kelvaroq_info or {}).get("bundled_save")
+    if not folder or not os.path.isdir(folder):
+        raise SaveError("Kelvaroq's bundled save was not found (Kelvaroq is optional; its save is only offered "
+                        "when it is installed)")
+    outside = [name for name in os.listdir(folder) if name.upper() != TITLE_ID]
+    if outside:
+        raise SaveError("Kelvaroq's save folder holds more than %s: %s" % (TITLE_ID, ", ".join(sorted(outside))))
+    problems = check_save_tree(folder, "kelvaroq-bundled")
+    if problems:
+        raise SaveError("Kelvaroq's bundled save is not usable: %s" % "; ".join(problems))
+    slots = list_slots(folder)
+    manual = [slot for slot in slots if not slot["autosave"]]
+    shown = (manual or slots)[0]
+    expected = _kelvaroq_hash(folder)
+
+    def fill(temporary):
+        _copy_tree(os.path.join(folder, TITLE_ID), os.path.join(temporary, TITLE_ID))
+        copied = tree_sha256(temporary)
+        if copied != expected:
+            raise SaveError("the copy of Kelvaroq's bundled save differs from the folder (was it changed while it "
+                            "was copied?)")
+        return {"schema": SAVE_SCHEMA, "kind": "kelvaroq-bundled", "title": shown["title"], "utc": shown["utc"],
+                "autosave": False, "slots": [{"container": slot["container"], "version": slot["version"],
+                                              "autosave": slot["autosave"]} for slot in slots],
+                "source": {"data_folder": folder, "runner": "kelvaroq", "kind": "kelvaroq",
+                           "kelvaroq_version": (kelvaroq_info or {}).get("version")},
+                "created_utc": _utc_now(), "sha256": copied, "hash_method": HASH_METHOD}
+
+    return _store(cfg, "save", fill, "kelvaroq")
+
+
+def _kelvaroq_hash(folder):
+    """The bundled save's hash as a Kelvaroq run records it (kelvaroq.SAVE_HASH_METHOD over the folder), with
+    rbench's equal tree hash when the kelvaroq module is not there."""
+    try:
+        from . import kelvaroq
+        method = getattr(kelvaroq, "_tree_sha256", None)
+    except ImportError:
+        method = None
+    value = method(folder) if method is not None else hosts.tree_sha256(folder)
+    if not value:
+        raise SaveError("Kelvaroq's bundled save holds no files")
+    return value
+
+
+def snapshot_profile(cfg, data_folder):
+    """Snapshot the settings profile container of a data folder (data_folder may also name the container), its
+    newest version. Returns {"id", "sha256", "version", "format", "motion_blur", "sharpen", ...}."""
+    from . import datadir
+    if container_name(data_folder) and container_name(data_folder)[0] == PROFILE:
+        candidates = [os.path.normpath(data_folder)]
+    else:
+        candidates = [path for path in containers_in(title_dir(data_folder)) if container_name(path)[0] == PROFILE]
+    if not candidates:
+        raise SaveError("no %s~ container in %s: start the game once in a runner (\"Play once\") and accept its "
+                        "first screens" % (PROFILE, title_dir(data_folder)))
+    infos = sorted(((check_container(path), path) for path in candidates),
+                   key=lambda pair: (pair[0]["utc"] or "", int(pair[0]["version"][1:]) if pair[0]["version"]
+                                     else -1), reverse=True)
+    info, container = infos[0]
+    profile = read_profile(container)
+    if profile["problems"]:
+        raise SaveError("the settings profile %s is not usable: %s" % (container, "; ".join(profile["problems"])))
+    runner, source = _runner_of(cfg, _folder_of(container) or data_folder)
+
+    def fill(temporary):
+        target = os.path.join(temporary, info["container"])
+        _copy_tree(info["dir"], os.path.join(target, info["version"]))
+        copied = read_profile(target)
+        if copied["problems"]:
+            raise SaveError("the copy is not a usable profile: %s" % "; ".join(copied["problems"]))
+        return {"schema": PROFILE_SCHEMA, "kind": "profile", "container": info["container"],
+                "version": info["version"], "format": profile["format"], "motion_blur": profile["motion_blur"],
+                "sharpen": profile["sharpen"], "utc": info["utc"],
+                "source": {"data_folder": _folder_of(container), "runner": runner, "kind": source},
+                "created_utc": _utc_now(), "sha256": datadir.digest(datadir.container_files(target)),
+                "hash_method": PROFILE_HASH_METHOD}
+
+    return _store(cfg, "profile", fill, "profile")
+
+
+def load_snapshot(cfg, what, snapshot_id):
+    """The record of a snapshot with "dir" added. SaveError when it does not exist or cannot be read."""
+    if not isinstance(snapshot_id, str) or not re.fullmatch(r"[a-z]+-[0-9a-f]{12}", snapshot_id):
+        raise SaveError("not a snapshot id: %r" % (snapshot_id,))
+    folder = os.path.join(_kind_dir(cfg, what), snapshot_id)
+    try:
+        with open(os.path.join(folder, _record_name(what)), "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise SaveError("the %s snapshot %s cannot be read: %s" % (what, snapshot_id, error))
+    if not isinstance(record, dict) or record.get("id") != snapshot_id:
+        raise SaveError("the %s snapshot %s has a broken record" % (what, snapshot_id))
+    record["dir"] = folder
+    return record
+
+
+def snapshot_container(record):
+    """The container folder of a profile snapshot."""
+    return os.path.join(record["dir"], record["container"])
+
+
+def verify_snapshot(record):
+    """Problems of a snapshot against its record (its files hashed again); empty when intact."""
+    folder = record.get("dir")
+    if not folder or not os.path.isdir(folder):
+        return ["the snapshot's folder is missing: %s" % folder]
+    if record.get("schema") == PROFILE_SCHEMA:
+        from . import datadir
+        container = snapshot_container(record)
+        if not os.path.isdir(container):
+            return ["the profile snapshot lacks its container %s" % container]
+        now = datadir.digest(datadir.container_files(container))
+    else:
+        now = tree_sha256(folder)
+    if now != record.get("sha256"):
+        return ["the snapshot %s was changed after it was taken (its sha256 differs from its record)"
+                % record.get("id")]
+    return []
+
+
+def list_snapshots(cfg, what):
+    """Every readable snapshot of one kind ("save" or "profile"), newest first."""
+    found = []
+    for folder in _subfolders(_kind_dir(cfg, what)):
+        name = os.path.basename(folder)
+        if name.startswith("."):
+            continue
+        try:
+            found.append(load_snapshot(cfg, what, name))
+        except SaveError:
+            continue
+    found.sort(key=lambda record: record.get("created_utc") or "", reverse=True)
+    return found
+
+
+def active(cfg):
+    """The snapshots in use: {"save": record or None, "profile": record or None}, from the settings' save.active
+    and profile.active. SaveError when an active id names a snapshot that is missing or broken."""
+    result = {}
+    for what in ("save", "profile"):
+        section = (cfg or {}).get(what)
+        snapshot_id = section.get("active") if isinstance(section, dict) else None
+        result[what] = load_snapshot(cfg, what, snapshot_id) if snapshot_id else None
+    return result
+
+
+def set_active(cfg, what, snapshot_id, persist=True):
+    """Make a snapshot (or None) the active one in cfg; with persist, also in the settings file when cfg came from
+    one (config.save_cfg_settings, WP-A). Returns True when it was saved to the file."""
+    if snapshot_id is not None:
+        load_snapshot(cfg, what, snapshot_id)
+    section = cfg.get(what) if isinstance(cfg.get(what), dict) else {}
+    section["active"] = snapshot_id
+    cfg[what] = section
+    saver = getattr(config, "save_cfg_settings", None)
+    if persist and saver is not None and cfg.get("_settings_path"):
+        saver(cfg, {what: {"active": snapshot_id}})
+        return True
+    return False

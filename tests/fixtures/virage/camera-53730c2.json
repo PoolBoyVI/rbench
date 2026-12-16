@@ -1,0 +1,26 @@
+{
+ "project": "VIrage",
+ "repository": "https://github.com/VIrage-bench/VIrage",
+ "commit": "53730c25f7a895fe4cdf76bc2b76a7814ff3f3a5",
+ "license": "MIT, Copyright (c) 2026 The VIrage Team (LICENSE beside this file)",
+ "lines": {
+  "plugins/benchmark_flyover.cpp": {
+   "61": "static constexpr float pitch = -0.12f;  // radians, slightly down, like the game's camera",
+   "62": "static constexpr float field_of_view = 50.0f;",
+   "380": "const double path_scale = recorded ? path.duration() / seconds : 1.0;",
+   "412": "const bool by_length = actor || camera_motion;",
+   "513": "while (events.since(warmup) < (by_length ? 14 : 8)) next_tick();",
+   "537": "if (from_spawn || by_length) points.front() = actual;",
+   "553": "const auto ahead = flight_position(std::min(1.0, (elapsed + 0.6) / seconds));",
+   "554": "const auto behind = flight_position(std::max(0.0, (elapsed - 0.6) / seconds));",
+   "555": "return std::atan2(behind.x - ahead.x, ahead.y - behind.y);",
+   "591": "return recorded ? point : N::Vec3{point.x, point.y, point.z + 0.6f, 0};"
+  },
+  "plugins/benchmark_scene.hpp": {
+   "187": "const auto stable_seconds = scenario_setting(\"BENCHMARK_STABLE_SECONDS\", 3);"
+  },
+  "virage/record.py": {
+   "937": "environment[\"BENCHMARK_STABLE_SECONDS\"] = \"12\""
+  }
+ }
+}

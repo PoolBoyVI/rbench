@@ -1,9 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Providers: the two ways the flight plugin gets into a runner's process.
 
-shvi  Kelvaroq's own hook (shvi_core.dll), started by our proxy xinput1_4.dll
-      beside the host exe. The hook folder is private to the run.
-vise  VISE's proxy and core beside the host exe; its bridge loads the same
-      plugin. Its files are removed from the host again after the run.
+shvi  ScriptHook VI's core (shvi_core.dll) from rbench's hook pack, started by
+      rbench's proxy xinput1_4.dll beside the host exe. The hook folder
+      <run>\\shvi is private to the run: the core, its native table and the
+      flight plugin, copied from the verified hook pack, plus overlay.off and
+      crash_report.off (no drawing, no crash helper).
+vise  VISE's proxy and core beside the host exe (installed on demand,
+      vendor.install_vise); its bridge loads the same plugin. Its files are
+      removed from the host again after the run.
 
 Everything that differs between the two is in this module. The rest of the
 harness only knows the plugin's event file.
@@ -13,7 +19,7 @@ import os
 import re
 import shutil
 
-from . import config, hosts
+from . import config, hosts, vendor
 
 PLUGIN_NAME = "benchmark_flyover.asi"
 PROXY_NAME = "xinput1_4.dll"
@@ -26,7 +32,7 @@ VISE_DEFAULT_STAGED = VISE_ROOT_FILES + ("profiles/1.0.2.1.json", "profiles/nati
 _SHVI_READY = re.compile(r"ready: (\d+) plugin")
 _SHVI_INERT = ("staying inert", "preflight refused:")
 _VISE_READY = ("script-thread inline hook installed at", "loaded plugin '%s'" % PLUGIN_NAME)
-# vise-build notes, section 10.3: lines that mean the hook will not fly the plugin,
+# Lines of VISE's log that mean the hook will not fly the plugin,
 # or that VISE does something a benchmark run must not have.
 _VISE_INERT = (
     "vise.ini not found; using defaults", "problem in 'vise.ini'", "script-thread inline hook skipped",
@@ -45,14 +51,21 @@ def proxy_build_path():
     return os.path.join(config.repo_dir(), "proxy", "build", PROXY_NAME)
 
 
+SHVI_FOLDER = "shvi"
+# Marker files the hook reads from its own folder: no overlay (no drawing, no DXGI hooks) and no crash helper.
+SHVI_MARKERS = ("overlay.off", "crash_report.off")
+
+
 def vendor_paths(cfg):
-    kelvaroq = os.path.join(config.vendor_dir(cfg), "kelvaroq")
+    """Where a run's files come from: the hook pack's three files and VISE's folder."""
+    files = vendor.hook_pack_files(cfg)
     return {
-        "hook_dir": os.path.join(kelvaroq, "hook"),
-        "hook": os.path.join(kelvaroq, "hook", "shvi_core.dll"),
-        "plugin": os.path.join(kelvaroq, "plugins", PLUGIN_NAME),
-        "save_dir": os.path.join(kelvaroq, "save"),
-        "vise_dir": os.path.join(config.vendor_dir(cfg), "vise"),
+        "hook_pack_dir": vendor.hook_pack_dir(cfg),
+        "hook_dir": vendor.hook_pack_dir(cfg),
+        "hook": files["hook"],
+        "natives": files["natives"],
+        "plugin": files["plugin"],
+        "vise_dir": vendor.vise_dir(cfg),
     }
 
 
@@ -74,9 +87,24 @@ def hook_log_path(provider, host, run_dir):
     return os.path.join(host["host_dir"], VISE_LOG)
 
 
-def _require(path, what):
+def _require(path, what, advice="run: bench.py setup"):
     if not os.path.exists(path):
-        raise ProviderError("%s is missing: %s (run: bench.py setup)" % (what, path))
+        raise ProviderError("%s is missing: %s (%s)" % (what, path, advice))
+
+
+def _verified_pack(cfg):
+    """verify_hook_pack's result, or ProviderError naming what is wrong with the pack."""
+    checked = vendor.verify_hook_pack(cfg)
+    if not checked["ok"]:
+        raise ProviderError("the hook pack does not verify: %s" % "; ".join(checked["problems"]))
+    return checked
+
+
+def _copy_checked(source, target, sha256):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    shutil.copyfile(source, target)
+    if hosts.sha256_file(target) != sha256:
+        raise ProviderError("the copy of %s differs from the hook pack's file" % source)
 
 
 def _copy_if_different(source, target):
@@ -87,38 +115,29 @@ def _copy_if_different(source, target):
 
 
 def _stage_shvi(cfg, host, run_dir, input_method):
-    root = os.path.join(run_dir, "shvi")
+    root = os.path.join(run_dir, SHVI_FOLDER)
+    if os.path.exists(root):
+        raise ProviderError("the run already has a hook folder: %s" % root)
     if cfg.get("fake"):
-        os.makedirs(os.path.join(root, "plugins"), exist_ok=True)
+        os.makedirs(os.path.join(root, "plugins"))
     else:
-        vendor = vendor_paths(cfg)
-        _require(vendor["hook"], "the hook")
-        _require(os.path.join(vendor["hook_dir"], "natives"), "the hook's natives table")
-        _require(vendor["plugin"], "the flight plugin")
+        checked = _verified_pack(cfg)
         _require(proxy_build_path(), "the proxy DLL")
-        if os.path.exists(root):
-            raise ProviderError("the run already has a hook folder: %s" % root)
-        shutil.copytree(vendor["hook_dir"], root)
-        plugins = os.path.join(root, "plugins")
-        os.makedirs(plugins, exist_ok=True)
-        # The hook loads every .asi in plugins: the run's folder must hold our
-        # plugin only, and no log of an earlier start (the upstream harness
-        # clears both in the same way).
-        for name in os.listdir(plugins):
-            if os.path.isfile(os.path.join(plugins, name)):
-                os.remove(os.path.join(plugins, name))
-        if os.path.exists(os.path.join(root, "shvi.log")):
-            os.remove(os.path.join(root, "shvi.log"))
-        shutil.copy2(vendor["plugin"], os.path.join(plugins, PLUGIN_NAME))
+        folder = checked["folder"]
+        # Only the three files the hook needs: the core, its native table and the flight plugin (the hook loads
+        # every .asi in plugins\, so that folder holds ours alone). Each copy is checked against the pack.
+        os.makedirs(root)
+        for name in (vendor.HOOK_FILE, vendor.NATIVES_FILE, vendor.PLUGIN_FILE):
+            _copy_checked(os.path.join(folder, *name.split("/")), os.path.join(root, *name.split("/")),
+                          checked["files"][name]["sha256"])
         _copy_if_different(proxy_build_path(), os.path.join(host["host_dir"], PROXY_NAME))
-    # overlay.off switches the hook's own drawing and its DXGI hooks off, as in Kelvaroq's runs.
-    with open(os.path.join(root, "overlay.off"), "wb"):
-        pass
+    for marker in SHVI_MARKERS:
+        with open(os.path.join(root, marker), "wb"):
+            pass
     env = {
         "RBENCH_PROXY": "1",
         "RBENCH_HOOK_DLL": os.path.join(root, "shvi_core.dll"),
         "RBENCH_PROXY_LOG": os.path.join(run_dir, "proxy.log"),
-        "BENCHMARK_SHVI_ROOT": run_dir,
     }
     if input_method == "keys":
         env["RBENCH_KEYS_FILE"] = os.path.join(run_dir, "keys.txt")
@@ -127,20 +146,20 @@ def _stage_shvi(cfg, host, run_dir, input_method):
 
 def _vise_sources(cfg):
     """[(source file, path inside the host with forward slashes)] for a VISE staging:
-    the runtime without the Luau plugin and without scripts, plus the flight plugin."""
-    vendor = vendor_paths(cfg)
-    root = vendor["vise_dir"]
-    items = []
-    for name in VISE_ROOT_FILES:
-        _require(os.path.join(root, name), "VISE's " + name)
-        items.append((os.path.join(root, name), name))
-    profiles = os.path.join(root, "profiles")
-    _require(profiles, "VISE's profiles folder")
-    for name in sorted(os.listdir(profiles)):
-        if name.lower().endswith(".json"):
-            items.append((os.path.join(profiles, name), "profiles/" + name))
-    _require(vendor["plugin"], "the flight plugin")
-    items.append((vendor["plugin"], "plugins/" + PLUGIN_NAME))
+    VISE's proxy, core, rbench's vise.ini and the two profiles (no Luau plugin, no
+    scripts), plus the flight plugin from the hook pack."""
+    status = vendor.vise_status(cfg)
+    if not status["verified"]:
+        raise ProviderError("VISE is not ready: %s (install it from rbench's settings, or use provider shvi)"
+                            % "; ".join(status["problems"]))
+    root = status["dir"]
+    items = [(os.path.join(root, name), name) for name in VISE_ROOT_FILES]
+    items += [(os.path.join(root, "profiles", name), "profiles/" + name)
+              for name in ("1.0.2.1.json", "natives.1.0.2.1.json")]
+    for source, relative in items:
+        _require(source, "VISE's " + relative)
+    checked = _verified_pack(cfg)
+    items.append((os.path.join(checked["folder"], *vendor.PLUGIN_FILE.split("/")), "plugins/" + PLUGIN_NAME))
     return items
 
 
@@ -270,7 +289,7 @@ def hook_state(provider, hook_log):
     shvi is ready at its line "ready: <n> plugin(s); ..." with n of at least 1,
     and inert at any "staying inert" line. vise is ready when its script-thread
     hook is installed and the plugin is loaded, and inert at any of the lines
-    the VISE notes list as a failed or unwanted start."""
+    _VISE_INERT lists as a failed or unwanted start."""
     text = _read_log(hook_log)
     if not text:
         return "waiting"
