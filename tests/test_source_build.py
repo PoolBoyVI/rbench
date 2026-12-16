@@ -5,6 +5,7 @@ stand-in; builds replayed from constructed tool outputs (tests/fixtures/cargo), 
 cancel and the build-id check; the Job-object command runner on the test's own Python children. No runner is ever
 built: git, rustup and cargo are never started here."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -153,6 +154,14 @@ class Preflight(ToolsBase):
         found = source_build.preflight(self.cfg, "1.98.1", self.env, run_vswhere=False)
         self.assertTrue(found["ok"], found["needs"])
         self.assertTrue(found["tools"]["cargo"].startswith(os.path.join(self.home, ".cargo", "bin")))
+
+    def test_windows_sdk_version_of_dxc(self):
+        self.assertEqual(source_build.sdk_version(os.path.join(self.x86, "Windows Kits", "10", "bin", "10.0.26100.0",
+                                                               "x64", "dxc.exe")), "10.0.26100.0")
+        self.assertEqual(source_build.sdk_version(os.path.join(self.tools, "dxc.exe")), "other")
+        self.assertIsNone(source_build.sdk_version(None))
+        found = source_build.preflight(self.cfg, "1.98.1", self.env, run_vswhere=False)
+        self.assertEqual((found["msvc_version"], found["sdk_version"]), ("14.44.35207", "10.0.26100.0"))
 
     def test_this_pc_read_only(self):
         found = source_build.preflight(self.cfg, None)
@@ -406,6 +415,11 @@ class Builds(ServerBase):
         self.assertEqual(source["flags"], source_build.FLAGS)
         self.assertEqual(source["build_id"], env["VODKA_BUILD_ID"])
         self.assertEqual(source["compiled"], 6)
+        # The tools that made it (design note 6.5), by version only: no path of this PC enters the record.
+        self.assertEqual((source["msvc"], source["windows_sdk"]), ("14.44.35207", "10.0.26100.0"))
+        self.assertIsInstance(source["duration_s"], float)
+        self.assertEqual(source["log"], "logs/" + os.path.basename(result["log"]))
+        self.assertNotIn(self.root.lower(), json.dumps(build).lower().replace("\\\\", "\\"))
         self.assertEqual(build["label"], "v0.7.6@%s (built here)" % TAG_COMMIT[:7])
         self.assertEqual(build["exe"]["build_id"], "VODKA:%s" % env["VODKA_BUILD_ID"])
         self.assertEqual(sorted(os.listdir(library.payload_dir(self.cfg, "example-runner", result["build"]))),

@@ -35,7 +35,6 @@ import contextlib
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
-import importlib
 import json
 import os
 import re
@@ -45,7 +44,7 @@ import stat
 import threading
 import time
 
-from . import fetch, fileio, github, inspect_exe, unpack, winutil
+from . import elevate, fetch, fileio, github, inspect_exe, paths, unpack, winutil
 
 LIBRARY_SCHEMA = "app-library-1"
 RUNNER_SCHEMA = "app-runner-1"
@@ -137,27 +136,19 @@ def _check_cancel(cancel):
 # ---------------------------------------------------------------- where things are
 
 def library_dir(cfg):
-    """paths.library_dir(cfg) (WP-A, design 7.3.1); until that module exists, the same rule: the settings key
-    library_dir, else <data root>\\library with the data root = cfg work_dir."""
-    try:
-        from . import paths
-        return paths.library_dir(cfg)
-    except (ImportError, AttributeError):
-        pass
-    if cfg.get("library_dir"):
-        return cfg["library_dir"]
-    root = cfg.get("work_dir") or os.environ.get("RBENCH_DATA_ROOT") or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "rbench")
-    return os.path.join(root, "library")
+    """The library folder: the settings key library_dir, else <data root>\\library (paths.library_dir, design
+    7.3.1)."""
+    return paths.library_dir(cfg)
 
 
 def runs_dir(cfg):
-    try:
-        from . import paths
-        return paths.runs_dir(cfg)
-    except (ImportError, AttributeError):
-        pass
-    return cfg.get("runs_dir") or os.path.join(cfg["work_dir"], "runs")
+    return paths.runs_dir(cfg)
+
+
+def data_root(cfg):
+    """The data root of cfg (its work_dir, else paths.data_root()): where the live-run locks and settings.json are,
+    also when the library or the runs folder was moved elsewhere."""
+    return (cfg or {}).get("work_dir") or paths.data_root()
 
 
 def runners_root(cfg):
@@ -504,19 +495,11 @@ def safe_key(text):
 
 # ---------------------------------------------------------------- busy checks
 
-def _work_dir(cfg):
-    return cfg.get("work_dir") or os.path.dirname(library_dir(cfg))
-
-
 def run_live(cfg):
-    """True while a benchmark run (LIVE-RUN.lock) or a job (LIVE-JOB.lock, WP-A) is live."""
+    """True while a benchmark run (LIVE-RUN.lock) or a job (LIVE-JOB.lock) is live."""
     from . import lock
-    work = _work_dir(cfg)
-    paths = [lock.lock_path(work)]
-    job_path = getattr(lock, "job_lock_path", None)
-    if job_path is not None:
-        paths.append(job_path(work))
-    for path in paths:
+    work = data_root(cfg)
+    for path in (lock.lock_path(work), lock.job_lock_path(work)):
         try:
             if lock.lock_state(path)[0] == "live":
                 return True
@@ -984,7 +967,9 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
 def list_releases(cfg, repo, include_pre=False):
     """A repository's releases for the GitHub release tab: {repo, repo_info, runner (the library's runner of this
     repository or None), releases: [{tag, name, date, prerelease, asset: {name, size, checks} or None, choices,
-    reason, in_library}]}. GitHub's typed errors (NotFound, Blocked, RateLimited, Unreachable) pass through."""
+    reason, in_library, replaced, note}]}. replaced is True when the library has a build of that tag and GitHub
+    now publishes another file under it (design 4.5: the publisher replaced the release; adding it gives a new
+    build). GitHub's typed errors (NotFound, Blocked, RateLimited, Unreachable) pass through."""
     repo = github.parse_repo(repo)
     info = github.repo_info(repo)
     releases = github.releases(repo, include_pre=include_pre)
@@ -993,19 +978,22 @@ def list_releases(cfg, repo, include_pre=False):
     in_library = {}
     if runner_id:
         pattern = (get_runner(cfg, runner_id).get("source") or {}).get("asset_pattern")
-        for build in list_builds(cfg, runner_id):
-            tag = (build.get("source") or {}).get("tag")
-            if tag:
-                in_library.setdefault(tag, []).append(build["key"])
+        in_library = _release_builds(cfg, runner_id)
     entries = []
     for release in releases:
         picked = github.pick_asset(release, pattern, repo.split("/", 1)[1])
+        builds = in_library.get(release["tag"], [])
         entry = {"tag": release["tag"], "name": release.get("name"), "date": release.get("published_utc"),
                  "prerelease": release["prerelease"], "asset": None, "choices": [], "reason": None,
-                 "in_library": in_library.get(release["tag"], []), "html_url": release.get("html_url")}
+                 "in_library": [key for key, _sha in builds], "html_url": release.get("html_url"),
+                 "replaced": False, "note": None}
         if isinstance(picked, dict):
             entry["asset"] = {"name": picked["name"], "size": picked.get("size"),
                               "checks": github.checksum_sources(release, picked)}
+            published = picked.get("sha256")
+            if builds and published and published not in {sha for _key, sha in builds}:
+                entry["replaced"] = True
+                entry["note"] = replaced_text(release["tag"], [key for key, _sha in builds])
         elif isinstance(picked, list):
             entry["choices"] = [{"name": asset["name"], "size": asset.get("size"),
                                  "checks": github.checksum_sources(release, asset)} for asset in picked]
@@ -1016,6 +1004,22 @@ def list_releases(cfg, repo, include_pre=False):
     if not entries:
         note = "this repository has no %sreleases; build it from source instead" % ("" if include_pre else "stable ")
     return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note}
+
+
+def _release_builds(cfg, runner_id):
+    """{tag: [(build key, asset sha256)]} of a runner's release builds."""
+    found = {}
+    for build in list_builds(cfg, runner_id):
+        source = build.get("source") or {}
+        if source.get("kind") == "release" and source.get("tag"):
+            found.setdefault(source["tag"], []).append((build["key"], source.get("asset_sha256")))
+    return found
+
+
+def replaced_text(tag, keys):
+    return ("the publisher replaced release %s after rbench added it (GitHub now serves another file under that tag): "
+            "adding it gives a new build, and %s %s stays" % (tag, "build" if len(keys) == 1 else "builds",
+                                                               ", ".join(keys)))
 
 
 def _choose_release(releases, tag):
@@ -1152,6 +1156,9 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         tree, shader = payload_record(payload, detection["exe_name"])
         safe_tag = safe_key(release["tag"])
         key = "rel-%s-%s" % (safe_tag[:48], archive_sha[:8])
+        earlier = _release_builds(cfg, runner_id).get(release["tag"], []) if runner_id else []
+        if earlier and archive_sha not in {sha for _key, sha in earlier}:
+            warnings.append(replaced_text(release["tag"], [other for other, _sha in earlier]))
         source = {"kind": "release", "repo": repo, "tag": release["tag"], "commit": _tag_commit(repo, release["tag"]),
                   "target_commitish": release.get("target_commitish"), "release_id": release.get("id"),
                   "published_utc": release.get("published_utc"), "prerelease": release["prerelease"],
@@ -1268,8 +1275,10 @@ def check_updates(cfg, runner_id=None, max_age_s=None):
     """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all. Releases
     from the web redirect of releases/latest (no API request), source builds from the refs advertisement (no API
     request), picked programs from their file. Never installs anything. max_age_s skips runners checked more
-    recently and answers their last result (the app's start-up check uses 6 h)."""
+    recently and answers their last result (the app's start-up check uses 6 h). Never during a run (design 4.5):
+    while a benchmark or a job is live, nothing is asked or hashed and each runner's last result is answered."""
     found = []
+    live = run_live(cfg)
     for identifier in ([runner_id] if runner_id else runner_ids(cfg)):
         try:
             record = get_runner(cfg, identifier)
@@ -1278,7 +1287,9 @@ def check_updates(cfg, runner_id=None, max_age_s=None):
                 raise
             continue
         update = record.get("update") or {}
-        if max_age_s is not None and update.get("checked_epoch") and time.time() - update["checked_epoch"] < max_age_s:
+        recent = max_age_s is not None and update.get("checked_epoch") and \
+            time.time() - update["checked_epoch"] < max_age_s
+        if live or recent:
             found += update.get("results") or []
             continue
         record, results = _check_one(cfg, identifier)
@@ -1358,36 +1369,18 @@ def clear_cache(cfg, runner_id):
 
 # ---------------------------------------------------------------- moving the data folders
 
-SAMPLE_RUN_NAME = "20261216T000629Z-" + "r" * 24 + "-" + "p" * 12
-SAMPLE_HOST_PARTS = ("runners", "r" * 24, "hosts", "rel-" + "t" * 19 + "-" + "a" * 8 + "-shvi")
-
-
 def _dest_problems(what, dest):
-    try:
-        from . import paths
-        check = paths.check_path
-    except (ImportError, AttributeError):
-        check = _check_path
-    problems = list(check(dest, "folder"))
+    """The path rules (paths.check_path) for a new runs or library folder, tested with the longest name it must hold
+    (paths.SAMPLE_RUN_NAME, a host folder of paths.SAMPLE_HOST_PARTS), as paths.check_data_paths does."""
+    problems = list(paths.check_path(dest, "folder"))
     if what == "runs":
-        problems += [problem for problem in check(os.path.join(dest, SAMPLE_RUN_NAME), "run")
-                     if problem not in problems]
+        sample, kind = os.path.join(dest, paths.SAMPLE_RUN_NAME), "run"
     else:
-        problems += [problem for problem in check(os.path.join(dest, *SAMPLE_HOST_PARTS), "host")
-                     if problem not in problems]
-    return problems
-
-
-def _check_path(path, kind):
-    problems = []
-    if not path.isascii():
-        problems.append("the path is not plain ASCII (the flight plugin reads it with ANSI functions)")
-    if " " in path:
-        problems.append("the path contains a space (PresentMon and the runners are only known to work without)")
-    limit = {"run": 120, "host": 150}.get(kind)
-    if limit and len(path) > limit:
-        problems.append("a %s folder path may be at most %d characters long, and %s would need %d"
-                        % ("run" if kind == "run" else "host", limit, "this folder", len(path)))
+        sample, kind = os.path.join(dest, *paths.SAMPLE_HOST_PARTS), "host"
+    for problem in paths.check_path(sample, kind):
+        if not problem.startswith(("the path is not plain ASCII", "the path contains a space")):
+            problems.append(problem.replace(repr(sample), repr(sample) + " (a sample of the longest name the folder "
+                                            "must hold)"))
     return problems
 
 
@@ -1400,13 +1393,12 @@ def _old_form(cfg):
 def _save_setting(cfg, key, value):
     """Write one settings.json key: config.save_cfg_settings of WP-A for a configuration that config.load_config
     made from settings.json (it has _settings_path); else (a configuration dict made by hand) a read, merge and
-    atomic replace of <data root>\\settings.json."""
+    atomic replace of <data root>\\settings.json (paths.settings_path)."""
     from . import config
-    save = getattr(config, "save_cfg_settings", None)
-    if save is not None and cfg.get("_settings_path"):
-        save(cfg, {key: value})
+    if cfg.get("_settings_path"):
+        config.save_cfg_settings(cfg, {key: value})
     else:
-        path = os.path.join(_work_dir(cfg), "settings.json")
+        path = paths.settings_path(cfg)
         try:
             settings = read_json(path)
         except FileNotFoundError:
@@ -1492,36 +1484,6 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
 
 # ---------------------------------------------------------------- NVIDIA profile
 
-def _elevate_module():
-    try:
-        return importlib.import_module("rbench.elevate")
-    except ImportError:
-        return None
-
-
-def _wait_handle(elevate, handle, timeout_s):
-    wait = getattr(elevate, "wait_handle", None)
-    if wait is not None:
-        return wait(handle, timeout_s)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-    kernel32.WaitForSingleObject.restype = wt.DWORD
-    kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
-    if kernel32.WaitForSingleObject(wt.HANDLE(int(handle)), int(timeout_s * 1000)) != 0:
-        return None
-    code = wt.DWORD()
-    kernel32.GetExitCodeProcess(wt.HANDLE(int(handle)), ctypes.byref(code))
-    return code.value
-
-
-def _close_handle(elevate, handle):
-    close = getattr(elevate, "close_handle", None)
-    if close is not None:
-        close(handle)
-    elif isinstance(handle, int):
-        winutil.close_handle(handle)
-
-
 def nvprofile_text(code):
     """(state, plain sentence) for an exit code of "<runner> nvprofile" (0 set, 1 failed, 2 needs administrator,
     3 nothing to do)."""
@@ -1531,9 +1493,11 @@ def nvprofile_text(code):
 
 
 def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
-    """Run "<host exe> nvprofile" of a build with administrator rights (one prompt, elevate.run_elevated of WP-D)
-    and say what happened: {code, state, text}. code is the runner's exit code (0 set, 1 failed, 2 needs
-    administrator, 3 nothing to do), None when the prompt was declined or nothing ran."""
+    """Run "<host exe> nvprofile" of a build with administrator rights (one prompt: elevate.run_elevated, design
+    2.4) and say what happened: {code, state, text}. code is the runner's exit code (0 set, 1 failed, 2 needs
+    administrator, 3 nothing to do), None when the prompt was declined, the start failed or the runner did not end
+    within NVPROFILE_TIMEOUT_S. The host is synced first, so the program started is the build's own (checked by its
+    SHA-256)."""
     refuse_while_running(cfg, "Setting the NVIDIA profile")
     build = get_build(cfg, runner_id, key)
     features = (build.get("exe") or {}).get("features") or {}
@@ -1541,33 +1505,26 @@ def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
         raise Refused("this build has no nvprofile command, so rbench cannot set its NVIDIA profile")
     from . import hosts
     host = hosts.sync_host(cfg, runner_id, key, "shvi")
-    elevate = _elevate_module()
-    if elevate is None:
-        result = {"code": None, "state": "unavailable",
-                  "text": "This build of rbench cannot ask for administrator rights yet; nothing was changed."}
-    else:
-        declined = getattr(elevate, "ElevationDeclined", ())
+    handle = None
+    try:
+        handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)
+    except elevate.ElevationDeclined:
+        result = {"code": None, "state": "declined",
+                  "text": "The administrator prompt was declined; the NVIDIA profile was not set."}
+    except OSError as error:
+        result = {"code": None, "state": "failed", "text": "The runner could not be started with administrator "
+                  "rights: %s" % (error.strerror or error)}
+    if handle is not None:
         try:
-            handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)
-        except declined:
-            handle = None
-            result = {"code": None, "state": "declined",
-                      "text": "The administrator prompt was declined; the NVIDIA profile was not set."}
-        except OSError as error:
-            handle = None
-            result = {"code": None, "state": "failed", "text": "The runner could not be started with administrator "
-                      "rights: %s" % (error.strerror or error)}
-        if handle is not None:
-            try:
-                code = _wait_handle(elevate, handle, NVPROFILE_TIMEOUT_S)
-            finally:
-                _close_handle(elevate, handle)
-            if code is None:
-                result = {"code": None, "state": "timeout", "text": "The runner did not finish setting the NVIDIA "
-                          "profile within %d s; its state is not known." % NVPROFILE_TIMEOUT_S}
-            else:
-                state, text = nvprofile_text(code)
-                result = {"code": code, "state": state, "text": text}
+            code = elevate.wait_handle(handle, NVPROFILE_TIMEOUT_S)
+        finally:
+            winutil.close_handle(handle)
+        if code is None:
+            result = {"code": None, "state": "timeout", "text": "The runner did not finish setting the NVIDIA "
+                      "profile within %d s; its state is not known." % NVPROFILE_TIMEOUT_S}
+        else:
+            state, text = nvprofile_text(code)
+            result = {"code": code, "state": state, "text": text}
     with _lock:
         record = get_runner(cfg, runner_id)
         record.setdefault("nvprofile", {})[key] = {"state": result["state"], "code": result["code"], "utc": _now()}
