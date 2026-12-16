@@ -228,10 +228,12 @@ class CommandLineTest(unittest.TestCase):
         harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
         harness.wait()
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
-            # The stand-in engine's name: the real stop_engines looks only for engines of that name.
+            # The stand-in engine's name: the real stop_engines looks only for engines of that name. A name of this
+            # test's own, so that the stop never closes a stand-in engine of another suite running at the same time.
             json.dump({"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
                        "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
-                       "kelvaroq_engine_exe": "rbench-fake-engine.exe", "kelvaroq_engines": []}, handle)
+                       "kelvaroq_engine_exe": "rbench-cli-test-engine-%d.exe" % os.getpid(),
+                       "kelvaroq_engines": []}, handle)
         out = io.StringIO()
         saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
         cli.KELVAROQ_STOP_WAIT_FAKE_S = 1.0
@@ -242,7 +244,9 @@ class CommandLineTest(unittest.TestCase):
         text = out.getvalue()
         self.assertEqual(code, 1, text)
         self.assertIn("still running: kelvaroq-cli of the run, process %d" % stand_in.pid, text)
-        self.assertIn("Press Escape in the game's window", text)
+        self.assertIn("close the game's window (its job ends with it)", text)
+        self.assertIn("never Kelvaroq's launcher", text)
+        self.assertNotIn("Escape", text, "Escape does not end Kelvaroq's job (design 5)")
         self.assertIn("NOT everything could be cleaned up", text)
         self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
         self.assertEqual(runone.read_run(run_dir)["status"], "aborted")

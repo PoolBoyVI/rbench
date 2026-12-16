@@ -28,8 +28,8 @@ from . import __version__, config, events, hosts, jobs, lock, providers, runners
 
 STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
-# Kelvaroq's adapter ends its benchmark in steps (its stop command, Escape, close, the engine ended by force):
-# up to about 140 s.
+# Kelvaroq's adapter ends its benchmark in steps (its stop command, the game window closed, the run's engine ended
+# by force as the last resort): up to about 140 s.
 STOP_GRACE_KELVAROQ_S = 200.0
 KELVAROQ_STOP_WAIT_S = 30.0
 KELVAROQ_STOP_WAIT_FAKE_S = 10.0
@@ -418,9 +418,10 @@ def _kelvaroq_left(info):
 
 
 def _stop_kelvaroq(cfg, info, log, fake):
-    """After the harness of a Kelvaroq run is gone (or did not finish): Kelvaroq's own stop command, a short wait,
-    and the Kelvaroq processes still running, which are reported and never ended here: Kelvaroq's launcher has
-    to put the player's files back when its job ends. Returns True when none is left."""
+    """After the harness of a Kelvaroq run is gone (or did not finish): kelvaroq.stop_engines closes the game
+    windows of the engines the run saw start (its lock names them) and, as the last resort, ends those engines;
+    then a short wait, and the Kelvaroq processes still running are reported. Kelvaroq's launcher is never closed
+    or ended: it puts the player's files back when its job ends. Returns True when none is left."""
     if not _kelvaroq_left(info):
         return True
     try:
@@ -440,9 +441,9 @@ def _stop_kelvaroq(cfg, info, log, fake):
     for pid, words in left:
         log("WARNING still running: %s, process %d" % (words, pid))
     if left:
-        log("WARNING Kelvaroq's benchmark may still be flying. Press Escape in the game's window (Kelvaroq's "
-            "documented way to end it) and wait for Kelvaroq to close; rbench does not end Kelvaroq's processes, "
-            "because its launcher puts the player's files back when the job ends")
+        log("WARNING Kelvaroq's benchmark may still be flying: close the game's window (its job ends with it) and "
+            "wait for Kelvaroq to put the player's files back; rbench closes, and as the last resort ends, only the "
+            "engines its run saw start, never Kelvaroq's launcher")
     return not left
 
 
@@ -450,8 +451,9 @@ def cmd_stop(cfg, out):
     """Emergency stop, from a second console while a run is live or after a
     crash. A live harness is asked to stop and given time to clean up by
     itself; whatever it leaves is then ended here. A runner that was started
-    from anywhere but the work folder's hosts is never touched, and neither is
-    Kelvaroq: what of it still runs is named."""
+    from anywhere but the work folder's hosts is never touched. Of a Kelvaroq
+    run only the engines the run saw start are closed (ended as the last
+    resort), never Kelvaroq's launcher; what of it still runs is named."""
     log = runone.Progress(out)
     work = cfg["work_dir"]
     fake = bool(cfg.get("fake"))
