@@ -1,19 +1,30 @@
-"""One benchmark run, from preflight to clean-up.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""One benchmark run, from preflight to clean-up; and "Play once".
 
-The run of a source runner: preflight, lock, prepare the run folder and the
-environment, start the frame capture, start the runner, supervise the flight,
-close the runner, stop the capture, analyse, clean up. Kelvaroq gets the same
-frame around a different middle (its own adapter flies the route).
+The run of a runner of the family (a library runner, a runner of an old configuration file, or a fake one): preflight,
+lock, prepare the run folder and the environment, start the frame capture, start the runner, supervise the flight,
+close the runner, stop the capture, analyse, clean up. Kelvaroq gets the same frame around a different middle (its
+own adapter flies the route).
 
 Whatever happens after the lock was taken, clean-up runs: the runner we
 started is gone, the capture is stopped, what the provider put beside the
 host exe is removed, the lock is removed, and run.json says what happened.
 
-The other owners' modules (presets, settings_ini, presentmon, analyse,
-checks_api, report, vendor, kelvaroq) are imported late and by name, so that
-this module loads without them and a missing one is reported in words.
+run.json is rbench-run-2 (design 7.3.3b): the runner block names the runner id, its display name, its profile and
+prefix; the build block says which build of it ran. Every progress line is also a `stage` event, and the run sends
+the typed events of design 7.3.4 (run_created, preflight, elevation, capture_ready, runner_started, runner_log,
+loading, world_reached, pass, stop_requested, runner_stopped, analysis, run_finished) through `emit`.
+
+play_once starts a runner build the normal way (no proxy, hook, plugin, capture or settings.ini pins) with a fresh
+data folder, so that the player can make a settings profile or a free-roam save there.
+
+The other owners' modules (presets, settings_ini, presentmon, capture, elevate, analyse, checks_api, report,
+vendor, save, kelvaroq, library) are imported late and by name, so that this module loads without them and a
+missing one is reported in words.
 """
 import importlib
+import inspect
 import json
 import os
 import re
@@ -25,10 +36,11 @@ import threading
 import time
 import traceback
 
-from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, providers, route, runners,
+from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, paths, providers, route, runners,
                supervise, winutil)
+from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
-RUN_SCHEMA = "rbench-run-1"
+RUN_SCHEMA = "rbench-run-2"
 EXIT_CODES = {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5}
 EXIT_USAGE = 2
 EXIT_REFUSED = 4
@@ -38,7 +50,10 @@ OTHER_MODULES = {
     "presets": "checks", "settings_ini": "checks", "checks_api": "checks",
     "presentmon": "measure", "analyse": "measure", "report": "measure",
     "vendor": "kelvaroq", "kelvaroq": "kelvaroq",
+    "capture": "D", "elevate": "D", "save": "B", "library": "E2",
 }
+PRESENTMON_VERSION = "2.6.1"
+PLAY_PURPOSES = ("profile", "save")
 
 
 class MissingModule(Exception):
@@ -80,38 +95,19 @@ def module(name):
         raise MissingModule(name, error)
 
 
-# ---------------------------------------------------------------- progress output
+def optional_module(name):
+    """Another owner's module that this build may not have yet (capture, elevate, save, library): None then."""
+    try:
+        return importlib.import_module("rbench." + name)
+    except ImportError:
+        return None
 
-class Progress:
-    """One plain line per stage: "[  95.2] text", seconds since the start of the
-    command. Once a run folder exists the lines also go to its harness.log."""
 
-    def __init__(self, stream=None):
-        self.stream = stream if stream is not None else sys.stdout
-        self.started = time.perf_counter()
-        self.file = None
-
-    def attach(self, path):
-        self.file = open(path, "a", encoding="utf-8", newline="\n")
-
-    def detach(self):
-        if self.file is not None:
-            self.file.close()
-            self.file = None
-
-    def __call__(self, text):
-        line = "[%7.1f] %s" % (time.perf_counter() - self.started, text)
-        try:
-            self.stream.write(line + "\n")
-            self.stream.flush()
-        except (OSError, ValueError):
-            pass
-        if self.file is not None:
-            try:
-                self.file.write(line + "\n")
-                self.file.flush()
-            except (OSError, ValueError):
-                pass
+def _accepts(function, name):
+    try:
+        return name in inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 # ---------------------------------------------------------------- run.json
@@ -172,10 +168,11 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
     """The environment of the runner process (specification 5.1).
 
     Returns (full environment, the variables the harness set). Inherited
-    variables of any runner, of Kelvaroq, of the plugin, of VISE and of this
-    tool are removed first: nothing may leak into a runner's cache identity."""
-    full = {name: value for name, value in base_env.items()
-            if not name.upper().startswith(runners.ENV_STRIP_PREFIXES)}
+    variables of any runner (the runner's own prefix included), of Kelvaroq,
+    of the plugin, of VISE and of this tool are removed first: nothing may
+    leak into a runner's cache identity."""
+    strip = runners.strip_prefixes(runner)
+    full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
     own = {
         runner.var("DATA_DIR"): os.path.join(run_dir, "data"),
         runner.var("CACHE_DIR"): cache_dir,
@@ -201,8 +198,9 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
     return full, own
 
 
-def removed_variables(base_env):
-    return sorted(name for name in base_env if name.upper().startswith(runners.ENV_STRIP_PREFIXES))
+def removed_variables(base_env, runner=None):
+    strip = runners.strip_prefixes(runner)
+    return sorted(name for name in base_env if name.upper().startswith(strip))
 
 
 # ---------------------------------------------------------------- preflight and doctor
@@ -252,23 +250,91 @@ def blocking_names(cfg):
     return runners.BLOCKING_PROCESSES, runners.FOREIGN_PROCESSES, runners.BUILD_PROCESSES
 
 
-def preflight(cfg, runner=None, provider=None, purpose="run"):
+def foreign_folder(cfg):
+    """With "fake": true only a stand-in foreign process started from the work folder counts (another fake run's
+    stand-in, for instance of a test suite beside this one, is not this run's business); None otherwise."""
+    return cfg["work_dir"] if cfg.get("fake") else None
+
+
+def _blocking_running(cfg, names):
+    running = winutil.processes_named(names)
+    folder = foreign_folder(cfg)
+    if folder is None:
+        return running
+    return [p for p in running if winutil.path_is_under(winutil.process_image(p["pid"]), folder)]
+
+
+def resolve_runner(cfg, runner, build=None):
+    """The RunnerDef of a runner id (or the RunnerDef itself); KeyError (runners.UnknownRunner) when unknown."""
+    if isinstance(runner, runners.RunnerDef):
+        return runner
+    return runners.resolve(cfg, runner, build)
+
+
+def library_runner_dir(cfg, runner_id):
+    """<library>\\runners\\<id>: the library's own answer when it has one."""
+    library = optional_module("library")
+    if library is not None and hasattr(library, "runner_dir"):
+        try:
+            return library.runner_dir(cfg, runner_id)
+        except Exception:                               # another owner's code: fall back to the layout
+            pass
+    return os.path.join(paths.library_dir(cfg), "runners", runner_id)
+
+
+def cache_dir_of(cfg, definition, run_dir=None):
+    """The runner's shader cache folder: configured (old configuration file), the library runner's cache\\, or, for
+    a fake runner, the run folder's cache\\."""
+    if definition.kind == "configured":
+        return (cfg.get("runners", {}).get(definition.name) or {}).get("cache_dir") or ""
+    if definition.kind == "fake" or cfg.get("fake"):
+        return os.path.join(run_dir, "cache") if run_dir else ""
+    return os.path.join(library_runner_dir(cfg, definition.name), "cache")
+
+
+def _host_status(cfg, runner, provider):
+    """hosts.host_status for a runner of an old configuration file (cfg, name, provider) or a library build
+    (cfg, runner id, build key, provider: WP-E2's signature)."""
+    if isinstance(runner, runners.RunnerDef) and runner.kind == "library":
+        if _accepts(hosts.host_status, "build_key"):
+            return hosts.host_status(cfg, runner.name, runner.build_key, provider)
+        return {"state": "error", "host_dir": None, "starts": 0,
+                "detail": "this build of rbench cannot host library runners yet: hosts.host_status(cfg, runner_id, "
+                          "build_key, provider) is missing (WP-E2)"}
+    return hosts.host_status(cfg, getattr(runner, "name", runner), provider)
+
+
+def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     """The checks a run needs, as a list of {"id", "state", "detail"} with
     state ok, warn, fail or skip. Nothing is changed. bench.py doctor prints
     the same list; a run is refused when any check fails.
 
+    runner: a runner id, a RunnerDef, "kelvaroq", or None for every runner of the configuration.
     purpose "dry" (a dry run starts nothing) turns the checks that only
     matter for a live run into warnings."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
-    source = runner in runners.SOURCE_RUNNERS
+    kelvaroq = runner is not None and runners.is_kelvaroq(runner)
+    source = runner is not None and not kelvaroq
     hard = "fail" if live else "warn"
+    definition = None
+    if source:
+        try:
+            definition = resolve_runner(cfg, runner, build)
+        except KeyError as error:
+            # The checks that do not depend on the runner (game, hook pack, profile) are still made.
+            _check(checks, "runner", "fail", str(error).strip('"'))
+        else:
+            _check(checks, "runner", "ok", "%s (%s), profile %s%s, prefix %s, build %s" % (
+                definition.display_name, definition.name, definition.profile.name,
+                " (generic profile)" if definition.profile.generic else "", definition.prefix,
+                runners.build_label(definition)))
 
     needed = ["presets", "presentmon"]
     if source or runner is None:
         needed.append("settings_ini")
-    if runner in (None, runners.KELVAROQ):
+    if runner is None or kelvaroq:
         needed.append("kelvaroq")
     if not fake and (source or runner is None):
         needed.append("vendor")
@@ -291,6 +357,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
 
     if fake:
         _check(checks, "elevated", "skip", "not needed with \"fake\": true")
+    elif optional_module("capture") is not None:
+        _check(checks, "elevated", "ok", "the frame capture asks for its rights itself (capture broker)")
     elif winutil.is_elevated():
         _check(checks, "elevated", "ok", "this process is elevated")
     else:
@@ -307,12 +375,16 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
                    lock.LOCK_NAME, (info or {}).get("pid", "unknown"), (info or {}).get("run_id", "?")))
     else:
         _check(checks, "lock", "ok", "no %s" % lock.LOCK_NAME)
+    held = lock.busy(cfg["work_dir"])
+    if held is not None and held["what"] == "job":
+        _check(checks, "job", "fail", "a job is live: %s held by process %s (job %s)" % (
+            lock.JOB_LOCK_NAME, held["info"].get("pid", "?"), held["info"].get("job", "?")))
     if not fake:
         _capture_leftover_check(checks, cfg)
 
     blocking, _, _ = blocking_names(cfg)
     try:
-        running = winutil.processes_named(blocking)
+        running = _blocking_running(cfg, blocking)
     except OSError as error:
         running = []
         _check(checks, "processes", "fail", "the process list cannot be read: %s" % error)
@@ -323,8 +395,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
         else:
             _check(checks, "processes", "ok", "no runner, engine or build is running")
 
-    sample = os.path.join(config.runs_dir(cfg), "20261215T061500Z-kelvaroq-" + "x" * 12)
-    problems = route.check_run_dir(sample)
+    problems = []
+    for folder in paths.check_data_paths(cfg):
+        problems += ["%s: %s" % (paths.FOLDER_WORDS[folder["folder"]], text) for text in folder["problems"]]
     if not os.path.isdir(cfg["work_dir"]):
         problems.append("the work folder does not exist: %s" % cfg["work_dir"])
     _check(checks, "work-folder", "fail" if problems else "ok",
@@ -350,21 +423,28 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
         else:
             _check(checks, "game", "fail", "game_exe is not a file: %r" % game)
 
-    exe = cfg["presentmon_exe"]
-    if not os.path.isfile(exe):
-        _check(checks, "presentmon", "fail", "PresentMon is missing: %s" % exe)
-    elif hosts.sha256_file(exe).upper() != cfg["presentmon_sha256"]:
-        _check(checks, "presentmon", "fail", "PresentMon's SHA-256 is not the pinned one: %s" % exe)
-    else:
-        _check(checks, "presentmon", "ok", "%s, hash as pinned" % exe)
+    capture = optional_module("capture")
+    if capture is None:
+        exe = cfg["presentmon_exe"]
+        if not os.path.isfile(exe):
+            _check(checks, "presentmon", "fail", "PresentMon is missing: %s" % exe)
+        elif hosts.sha256_file(exe).upper() != cfg["presentmon_sha256"]:
+            _check(checks, "presentmon", "fail", "PresentMon's SHA-256 is not the pinned one: %s" % exe)
+        else:
+            _check(checks, "presentmon", "ok", "%s, hash as pinned" % exe)
+    elif hasattr(capture, "status") and (runner is None or source or kelvaroq):
+        # capture.status (WP-D) starts nothing and asks for nothing: is a capture possible here, and how.
+        try:
+            found = capture.status(cfg) or {}
+        except Exception as error:                       # another owner's code: named, never a crash
+            _check(checks, "presentmon", "warn", "the frame capture cannot be checked: %s: %s" % (
+                type(error).__name__, error))
+        else:
+            detail = "backend %s: %s" % (found.get("backend", "?"), found.get("detail") or "")
+            _check(checks, "presentmon", "ok" if found.get("ready") else hard, detail.rstrip(": "))
 
     if runner is None or source:
-        try:
-            vendor_problems = list(module("vendor").verify_vendor(cfg))
-        except MissingModule as error:
-            vendor_problems = [str(error)]
-        except Exception as error:                      # another owner's code: report, never crash
-            vendor_problems = ["verify_vendor failed: %s: %s" % (type(error).__name__, error)]
+        vendor_problems = _vendor_problems(cfg)
         # The profile container has a check of its own below; it is not said twice.
         vendor_problems = [text for text in vendor_problems if "profile container" not in text]
         if provider == "vise":
@@ -374,7 +454,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
                                 if not os.path.isfile(os.path.join(vise, name))]
         _check(checks, "vendor", "fail" if vendor_problems else "ok",
                "; ".join(vendor_problems) + " (run: bench.py setup)" if vendor_problems
-               else "vendor files verified")
+               else "hook pack verified")
         found = datadir.find_container(cfg)
         if found["state"] == "ok":
             _check(checks, "profile", "ok", "settings profile container: " + found["detail"])
@@ -393,13 +473,15 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
         building = winutil.processes_named(runners.BUILD_PROCESSES)
     except OSError:
         building = []
-    for name in (runners.SOURCE_RUNNERS if runner is None else [runner] if source else []):
+    targets = ([definition] if definition is not None else []) if runner is not None else _all_runners(cfg)
+    for target in targets:
+        name = target.name
         if building:
             # Hashing the installed exe holds it open: a build that finishes then cannot replace it.
             _check(checks, "host-" + name, "warn", "not checked while a build runs (%s): reading the runner's exe "
                    "could make the build fail" % ", ".join(sorted({p["name"] for p in building})))
             continue
-        status = hosts.host_status(cfg, name, provider or "shvi")
+        status = _host_status(cfg, target, provider or "shvi")
         identifier = "host-" + name
         if status["state"] == "current":
             _check(checks, identifier, "ok", "%s, %s, started %d time(s)" % (
@@ -410,25 +492,58 @@ def preflight(cfg, runner=None, provider=None, purpose="run"):
             _check(checks, identifier, hard, status["detail"] + ("" if live else "; a dry run copies it"))
         else:
             _check(checks, identifier, "fail", status["detail"])
-        if status["state"] != "no-source" and (status["state"] == "stale" or not status["starts"]):
+        if status["state"] not in ("no-source", "error") and (status["state"] == "stale" or not status["starts"]):
             _check(checks, "first-start-" + name, "note", "%s has not been started from this host yet; %s" % (
-                name, first_start_text(name)))
-        entry = cfg.get("runners", {}).get(name) or {}
-        cache = entry.get("cache_dir") or ""
+                name, first_start_text(target)))
+        cache = cache_dir_of(cfg, target)
         if cache and os.path.isdir(cache):
             _check(checks, "cache-" + name, "ok", cache)
-        elif entry:
+        elif target.kind == "configured":
             _check(checks, "cache-" + name, "fail", "the shader cache folder is missing: %r (a cold cache "
                    "takes many minutes to fill and falsifies a run)" % cache)
-        if name == "yotikz" and cache and os.path.isfile(os.path.join(cache, "pipelines", "crashed.txt")):
+        elif cache:
+            _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
+                   "of this runner fills it (a slow start)" % cache)
+        if target.profile.name == "yotikz" and cache and os.path.isfile(os.path.join(cache, "pipelines",
+                                                                                     "crashed.txt")):
             _check(checks, "yotikz-crashed-list", "warn", "%s exists: yotikz never makes the pipelines "
                    "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
 
-    if runner in (None, runners.KELVAROQ):
+    if runner is None or kelvaroq:
         cli = os.path.join(cfg["kelvaroq"]["install_dir"], runners.KELVAROQ_CLI_EXE)
         state = "ok" if os.path.isfile(cli) else ("fail" if runner else "warn")
         _check(checks, "kelvaroq", state, cli if os.path.isfile(cli) else "Kelvaroq's command line is missing: %s" % cli)
     return checks
+
+
+def _all_runners(cfg):
+    """Every runner of the library (its default build) and of an old configuration file, for a preflight
+    without a runner (doctor). A runner that does not resolve is left out: its own run names the problem."""
+    found = []
+    for identifier in runners.runner_ids(cfg):
+        if runners.is_kelvaroq(identifier):
+            continue
+        try:
+            found.append(resolve_runner(cfg, identifier))
+        except KeyError:
+            continue
+    return found
+
+
+def _vendor_problems(cfg):
+    """The problems of the hook pack: vendor.verify_hook_pack (WP-B) when it exists, else the older
+    vendor.verify_vendor."""
+    try:
+        vendor = module("vendor")
+    except MissingModule as error:
+        return [str(error)]
+    try:
+        if hasattr(vendor, "verify_hook_pack"):
+            result = vendor.verify_hook_pack(cfg) or {}
+            return [str(text) for text in result.get("problems") or []]
+        return [str(text) for text in vendor.verify_vendor(cfg)]
+    except Exception as error:                          # another owner's code: report, never crash
+        return ["the hook pack check failed: %s: %s" % (type(error).__name__, error)]
 
 
 def _capture_leftover_check(checks, cfg):
@@ -460,10 +575,12 @@ def _finish_stale_run(found, log):
 
 
 def first_start_text(runner):
-    """What a person should know before the first start of a host."""
+    """What a person should know before the first start of a host (runner: a RunnerDef or a profile name)."""
+    if not isinstance(runner, runners.RunnerDef):
+        runner = runners.PROFILES.get(runner) or runners.get(runner)
     return ("the first start of a host is slow: the runner describes its pipelines again while the game waits "
             "at its loading screen (live tests: about 3 to 4 minutes to the world; a cold cache much longer); "
-            "the start-up deadline is %d s" % runners.get(runner).startup_timeout_s)
+            "the start-up deadline is %d s" % runner.startup_timeout_s)
 
 
 def refusals(checks):
@@ -480,24 +597,55 @@ def format_check(check):
 
 def summarize(run_dir, log):
     """Analyse, check and report a run folder. Each step runs even when the one
-    before it failed. Returns the flags of the steps that failed."""
+    before it failed. Returns the flags of the steps that failed. Sends an
+    `analysis` event per step when log is a Progress."""
     flags = []
-    steps = (("analyse", "analyse_run", "analysis_failed", "analysis"),
-             ("checks_api", "run_checks", "checks_failed", "checks"),
-             ("report", "write_report", "report_failed", "report"))
-    for name, function, flag, word in steps:
+    event = getattr(log, "event", None) or (lambda *args, **kwargs: None)
+    steps = (("analyse", "analyse_run", "analysis_failed", "analysis", "frames"),
+             ("checks_api", "run_checks", "checks_failed", "checks", "checks"),
+             ("report", "write_report", "report_failed", "report", "report"))
+    for name, function, flag, word, step in steps:
+        event("analysis", step=step, done=False)
         try:
             getattr(module(name), function)(run_dir)
             log("%s written" % {"analysis": "results.json", "checks": "checks.json", "report": "report.md"}[word])
+            event("analysis", step=step, done=True)
         except MissingModule as error:
             flags.append(flag)
             log("WARNING no %s: %s" % (word, error))
+            event("analysis", step=step, done=True, failed=str(error))
         except Exception as error:                      # another owner's code must not end the clean-up
             flags.append(flag)
             log("WARNING the %s failed: %s: %s" % (word, type(error).__name__, error))
             for line in traceback.format_exc().rstrip().splitlines()[-6:]:
                 log("    " + line)
+            event("analysis", step=step, done=True, failed="%s: %s" % (type(error).__name__, error))
     return flags
+
+
+def check_counts(run_dir):
+    """{pass, warn, fail, unknown}: how many checks of checks.json ended so (zeros when there is none)."""
+    counts = {"pass": 0, "warn": 0, "fail": 0, "unknown": 0}
+    try:
+        with open(os.path.join(run_dir, "checks.json"), "r", encoding="utf-8") as handle:
+            checks = json.load(handle).get("checks") or []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return counts
+    items = checks.values() if isinstance(checks, dict) else checks
+    for item in items:
+        if isinstance(item, dict):
+            status = str(item.get("status") or item.get("state") or "unknown")
+            counts[status if status in counts else "unknown"] += 1
+    return counts
+
+
+def fps_mean(run_dir):
+    try:
+        with open(os.path.join(run_dir, "results.json"), "r", encoding="utf-8") as handle:
+            value = json.load(handle).get("fps_mean_of_zones")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def run_verdict(run_dir):
@@ -537,8 +685,12 @@ class _Run:
     def __init__(self, cfg, log):
         self.cfg = cfg
         self.log = log
+        self.event = getattr(log, "event", None) or (lambda *args, **kwargs: None)
         self.fake = bool(cfg.get("fake"))
         self.lock = lock.RunLock(cfg["work_dir"])
+        self.definition = None
+        self.capture_factory = None
+        self.stop_said = False
         self.record = None
         self.run_dir = None
         self.host = None
@@ -569,9 +721,24 @@ class _Run:
             now = time.perf_counter()
             if now >= self.next_stop_look:
                 self.next_stop_look = now + 1.0
-                if os.path.exists(lock.stop_path(self.cfg["work_dir"])):
-                    self.abort = ("stop_requested", "bench.py stop was called")
+                request = lock.read_stop(self.cfg["work_dir"])
+                if request is not None:
+                    by = request.get("by") or "user"
+                    self.abort = ("stop_requested", "a stop was requested (%s)" % (
+                        "bench.py stop was called" if by == "user" else "by %s" % by))
+                    if request.get("force"):
+                        self.hurry = True
+                    self.say_stop(by, bool(request.get("force")))
+        elif self.abort is not None and not self.stop_said:
+            self.say_stop({"user_abort": "console", "console_closed": "console"}.get(self.abort[0], "user"),
+                          self.hurry)
         return self.abort
+
+    def say_stop(self, by, force):
+        if not self.stop_said:
+            self.stop_said = True
+            self.event("stop_requested", by=by if by in ("user", "console", "shutdown", "deadline") else "user",
+                       force=bool(force))
 
     def check(self):
         reason = self.should_abort()
@@ -624,42 +791,105 @@ def _install_handlers(run, flag_signals):
     return restore
 
 
-def _new_run_dir(cfg, runner, preset_name):
-    """Create runs/<UTC stamp>-<runner>-<preset>. Two runs cannot share a
+def planned_run_id(runner_id, preset_name):
+    return "%s-%s-%s" % (winutil.utc_stamp(), runner_id, preset_name)
+
+
+def _new_run_dir(cfg, runner, preset_name, run_id=None):
+    """Create runs/<UTC stamp>-<runner id>-<preset> (run_id first, when given). Two runs cannot share a
     second: wait for the next one when the name is taken."""
     root = config.runs_dir(cfg)
     os.makedirs(root, exist_ok=True)
     for _ in range(5):
-        run_id = "%s-%s-%s" % (winutil.utc_stamp(), runner, preset_name)
+        run_id = run_id or "%s-%s-%s" % (winutil.utc_stamp(), runner, preset_name)
         run_dir = os.path.join(root, run_id)
         try:
             os.mkdir(run_dir)
             return run_id, run_dir
         except FileExistsError:
+            run_id = None
             time.sleep(1.05)
     raise OSError("cannot create a new run folder in %s" % root)
 
 
 def _fake_host(cfg, runner, provider):
     """With "fake": true there is no installed runner: an empty folder stands
-    in for the host and Python runs tests/fake_runner.py. It gets a host record
+    in for the host and Python runs rbench/fake_runner.py. It gets a host record
     of its own, so that its first start is told as for a real host."""
-    folder = os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (runner, provider))
+    definition = runner if isinstance(runner, runners.RunnerDef) else runners.get(runner)
+    folder = os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (definition.name, provider))
     os.makedirs(folder, exist_ok=True)
     if hosts.read_record(folder) is None:
-        hosts._write_record(folder, {"schema": hosts.RECORD_SCHEMA, "runner": runner, "provider": provider,
+        hosts._write_record(folder, {"schema": hosts.RECORD_SCHEMA, "runner": definition.name, "provider": provider,
                                      "host_dir": folder, "fake": True, "copied_utc": winutil.utc_iso(),
                                      "starts": 0})
-    return {"host_dir": folder, "exe": sys.executable, "exe_name": runners.get(runner).exe_name,
+    return {"host_dir": folder, "exe": paths.python_exe(), "exe_name": definition.exe_name,
             "exe_sha256": None, "version": "fake", "source_commit": None}
 
 
 def fake_runner_path():
-    return os.path.join(config.repo_dir(), "tests", "fake_runner.py")
+    """The fake runner of fake mode and the tests: part of the package, so an installed app has it too."""
+    return os.path.join(paths.app_root(), "rbench", "fake_runner.py")
+
+
+def fake_command(cfg, definition, console, extra_args=("--execute",)):
+    game = cfg.get("game_exe") or "game_scarlett_master.exe"
+    return [paths.python_exe(), "-I", fake_runner_path(), "run", game] + list(extra_args) + ["--console", console]
+
+
+def sync_host(cfg, definition, provider):
+    """The host folder of a runner build: hosts.sync_host(cfg, runner id, build key, provider) for a library
+    build (WP-E2's signature), hosts.sync_host(cfg, name, provider) for a runner of an old configuration file."""
+    if definition.kind == "library":
+        if not _accepts(hosts.sync_host, "build_key"):
+            raise _Failure("host_failed", "this build of rbench cannot host library runners yet: "
+                           "hosts.sync_host(cfg, runner_id, build_key, provider) is missing (WP-E2)")
+        return hosts.sync_host(cfg, definition.name, definition.build_key, provider)
+    return hosts.sync_host(cfg, definition.name, provider)
+
+
+def gpu_vendor(machine):
+    """nvidia, amd, intel or other: winutil.gpu_info() (WP-D) when this build has it, else the adapter's name."""
+    info = getattr(winutil, "gpu_info", None)
+    if info is not None:
+        try:
+            vendor = (info() or {}).get("vendor")
+            if vendor:
+                return vendor
+        except Exception:                               # another owner's code: fall back to the name
+            pass
+    name = str((machine or {}).get("gpu") or "").lower()
+    for vendor, words in (("nvidia", ("nvidia", "geforce", "rtx", "quadro")), ("amd", ("amd", "radeon")),
+                          ("intel", ("intel", "arc "))):
+        if any(word in name for word in words):
+            return vendor
+    return "other"
+
+
+def runner_block(cfg, definition, host):
+    """The run.json runner block (rbench-run-2)."""
+    build = definition.build or {}
+    nvprofile = build.get("nvprofile")
+    return {"name": definition.name, "display_name": definition.display_name,
+            "profile": definition.profile.name, "prefix": definition.prefix, "generic": definition.profile.generic,
+            "exe_name": definition.exe_name, "integrity": None,
+            "rights_setting": (cfg.get("advanced") or {}).get("runner_rights", "standard"),
+            "nvprofile": nvprofile if nvprofile in ("unset", "set") else "unknown",
+            "version": (host or {}).get("version"), "source_commit": (host or {}).get("source_commit"),
+            "exe_sha256": (host or {}).get("exe_sha256"), "host_dir": (host or {}).get("host_dir"),
+            "process_id": None}
 
 
 def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, provider, input_method,
-                 passes, machine, display_start=None):
+                 passes, machine, display_start=None, build_block=None, job=None):
+    machine = dict(machine or {})
+    machine.setdefault("gpu_vendor", gpu_vendor(machine))
+    fingerprint = None
+    if hasattr(route, "fingerprint"):
+        try:
+            fingerprint = route.fingerprint(route_data, list(zones), bool(warm))
+        except Exception:                               # another owner's code: a missing field, never a crash
+            fingerprint = None
     return {
         "schema": RUN_SCHEMA,
         "tool_version": __version__,
@@ -667,9 +897,10 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "created_utc": winutil.utc_iso(),
         "label": label or "",
         "runner": runner_block,
+        "build": build_block or {"key": None, "kind": None, "label": None},
         "preset": {"name": preset.get("name"), "sha256": preset.get("sha256")},
-        "route": {"name": route_data["name"], "sha256": route_data["sha256"], "zones": list(zones),
-                  "warm_lap": bool(warm)},
+        "route": {"name": route_data["name"], "sha256": route_data["sha256"], "fingerprint": fingerprint,
+                  "zones": list(zones), "warm_lap": bool(warm)},
         "provider": provider,
         "input": input_method,
         "passes": passes,
@@ -678,7 +909,10 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "command": [],
         "env": {},
         "vendor": {},
+        "hook_pack": {},
+        "save": {},
         "machine": machine,
+        "job": dict(job) if job else None,
         # Whether the game's frames could be seen on a screen, at the start and at the end (display.py).
         "display_state": {"start": display_start, "end": None},
         "timeline_qpc": dict.fromkeys(TIMELINE_KEYS, 0),
@@ -691,32 +925,89 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
     }
 
 
-def _prepare_source(run, runner, preset, route_data, zones, warm, provider, input_method, passes, label,
-                    machine):
-    cfg, log = run.cfg, run.log
-    definition = runners.get(runner)
-    if run.fake:
-        host = _fake_host(cfg, runner, provider)
+def _hook_pack_block(run, provider, host, run_dir, data):
+    """run.json hook_pack and save (rbench-run-2), and the older vendor block, which R still reads."""
+    cfg = run.cfg
+    vendor = {}
+    hook_pack = {"version": None, "provider": provider, "kelvaroq_own": False}
+    save = {"kind": "own", "sha256": data.get("save_sha256"), "snapshot": None}
+    if not run.fake:
+        hook = (os.path.join(run_dir, "shvi", "shvi_core.dll") if provider == "shvi"
+                else os.path.join(host["host_dir"], "vise_core.dll"))
+        plugin = (os.path.join(run_dir, "shvi", "plugins", providers.PLUGIN_NAME) if provider == "shvi"
+                  else os.path.join(host["host_dir"], "plugins", providers.PLUGIN_NAME))
+        vendor = {"hook_sha256": hosts.sha256_file(hook), "plugin_sha256": hosts.sha256_file(plugin),
+                  "save_sha256": data.get("save_sha256")}
+        hook_pack.update({"hook_sha256": vendor["hook_sha256"], "plugin_sha256": vendor["plugin_sha256"],
+                          "natives_sha256": None})
+        try:
+            record = getattr(module("vendor"), "run_record", None)
+            if record is not None:
+                given = record(cfg) or {}
+                hook_pack.update({key: value for key, value in given.items() if key != "hook_pack"})
+                if "hook_pack" in given:
+                    hook_pack["version"] = given["hook_pack"]
+        except Exception as error:                      # another owner's code: record what is known
+            run.log("WARNING the hook pack record cannot be read: %s: %s" % (type(error).__name__, error))
     else:
-        host = hosts.sync_host(cfg, runner, provider)
+        hook_pack["fake"] = True
+    save_module = optional_module("save")
+    if save_module is not None and hasattr(save_module, "active"):
+        try:
+            active = (save_module.active(cfg) or {}).get("save")
+            if isinstance(active, dict):
+                save.update({"kind": active.get("kind", "own"), "snapshot": active.get("id"),
+                             "sha256": active.get("sha256") or save["sha256"]})
+        except Exception as error:                      # another owner's code: record what is known
+            run.log("WARNING the active save cannot be read: %s: %s" % (type(error).__name__, error))
+    return vendor, hook_pack, save
+
+
+def _known_keys(definition, host):
+    """For a generic runner: the settings keys its exe knows (build.json exe.settings_keys, else the exe's
+    strings). None: not known (every key of the preset is written)."""
+    if not definition.profile.generic:
+        return None
+    exe = (definition.build or {}).get("exe") or {}
+    if isinstance(exe.get("settings_keys"), list):
+        return set(exe["settings_keys"])
+    path = (host or {}).get("exe")
+    if not path or not os.path.isfile(path) or os.path.normcase(path) == os.path.normcase(paths.python_exe()):
+        return None
+    settings_ini = module("settings_ini")
+    table = getattr(settings_ini, "options", None)
+    finder = getattr(settings_ini, "known_keys_of_exe", None)
+    if table is None or finder is None:
+        return None
+    return finder(path, list(table(definition)))
+
+
+def _prepare_source(run, definition, preset, route_data, zones, warm, provider, input_method, passes, label,
+                    machine, job=None, run_id=None):
+    cfg, log = run.cfg, run.log
+    if run.fake:
+        host = _fake_host(cfg, definition, provider)
+    else:
+        host = sync_host(cfg, definition, provider)
         log("host %s: %s (%s, exe sha256 %s...)" % (
             "copied" if host.get("copied_now") else "current", host["host_dir"],
-            host.get("version") or "version unknown", host["exe_sha256"][:12]))
+            host.get("version") or "version unknown", str(host.get("exe_sha256") or "")[:12]))
     run.host, run.provider = host, provider
-    run_id, run_dir = _new_run_dir(cfg, runner, preset["name"])
+    run_id, run_dir = _new_run_dir(cfg, definition.name, preset["name"], run_id)
     run.run_dir = run_dir
+    log.run = run_id
     log.attach(os.path.join(run_dir, "harness.log"))
     log("run folder %s" % run_dir)
     run.lock.update(run_id=run_id, run_dir=run_dir, provider=provider, host_dir=host["host_dir"])
     # The record exists from here on, so that a failure while preparing is recorded too.
-    runner_block = {"name": runner, "exe_name": definition.exe_name, "version": host.get("version"),
-                    "source_commit": host.get("source_commit"), "exe_sha256": host.get("exe_sha256"),
-                    "host_dir": host["host_dir"], "process_id": None}
-    run.record = _base_record(run_id, label, runner_block, preset, route_data, zones, warm, provider,
-                              input_method, passes, machine, run.display_start)
+    run.record = _base_record(run_id, label, runner_block(cfg, definition, host), preset, route_data, zones, warm,
+                              provider, input_method, passes, machine, run.display_start,
+                              runners.build_record(definition, host.get("exe_sha256")), job)
     if run.fake:
         run.record["fake"] = {"speed": fake_speed(), "fail": os.environ.get("RBENCH_FAKE_FAIL") or ""}
         run.flags.append("fake")
+    if definition.profile.generic:
+        run.flags.append("generic_profile")
     run.save()
     run.check()
 
@@ -732,11 +1023,24 @@ def _prepare_source(run, runner, preset, route_data, zones, warm, provider, inpu
         log("WARNING data folder: no settings profile container (%s); the game may show its first-run "
             "setup, and the accept presses would click through it" % profile["reason"])
         run.flags.append("no_profile_container")
-    module("settings_ini").write_settings(preset, runner, os.path.join(run_dir, "data", runners.TITLE_ID,
-                                                                         "settings.ini"))
+    settings_path = os.path.join(run_dir, "data", runners.TITLE_ID, "settings.ini")
+    known = _known_keys(definition, host)
+    if known is None:
+        written = module("settings_ini").write_settings(preset, definition, settings_path)
+    else:
+        written = module("settings_ini").write_settings(preset, definition, settings_path, known_keys=known)
+    dropped = list((written or {}).get("dropped") or []) if isinstance(written, dict) else []
+    if definition.profile.generic:
+        run.record["settings_generic"] = {"checked_against_exe": known is not None, "dropped": dropped}
+        if dropped:
+            run.flags.append("generic_settings_dropped")
+            log("WARNING generic profile: %s's exe does not know %d preset key(s), left out of settings.ini: %s"
+                % (definition.display_name, len(dropped), ", ".join(dropped)))
+        elif known is None:
+            log("generic profile: the preset's keys could not be checked against the exe's strings")
     if getattr(run, "settings_xml", None):
-        # An experiment (docs\first-runs.md): the game's own settings file put in before the start, to see
-        # whether the game applies such a file. A normal run has none: the game then has nothing to load.
+        # An experiment: the game's own settings file put in before the start, to see whether the game applies
+        # such a file. A normal run has none: the game then has nothing to load.
         target = os.path.join(run_dir, "data", runners.TITLE_ID, "storage", "settings", "settings.xml")
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copyfile(run.settings_xml, target)
@@ -757,42 +1061,69 @@ def _prepare_source(run, runner, preset, route_data, zones, warm, provider, inpu
     if run.fake:
         extra["RBENCH_FAKE_SPEED"] = "%g" % fake_speed()
         extra["RBENCH_FAKE_HOOK_LOG"] = staged["hook_log"]
+        extra["RBENCH_FAKE_PROFILE"] = definition.profile.name
+        extra["RBENCH_FAKE_PREFIX"] = definition.prefix
         if os.environ.get("RBENCH_FAKE_FAIL"):
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
-    cache_dir = (cfg.get("runners", {}).get(runner) or {}).get("cache_dir") or os.path.join(run_dir, "cache")
-    preset_env = dict(module("presets").runner_env(preset, runner))
+    cache_dir = cache_dir_of(cfg, definition, run_dir)
+    presets = module("presets")
+    preset_env = dict(presets.runner_env(preset, definition))
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
                                   plugin_env, staged["env"], extra)
-    findings = getattr(module("presets"), "environment_findings", None)
+    findings = getattr(presets, "environment_findings", None)
     if findings is not None:
         # The presets module knows which variables change the conditions; the
         # checks judge the same list after the run. Said here, before minutes are spent.
-        for level, text in findings(preset, runner, own_env):
+        for level, text in findings(preset, definition, own_env):
             log("WARNING environment (%s): %s" % (level, text))
     console = preset.get("console") or runners.CONSOLE
-    game = cfg.get("game_exe") or "game_scarlett_master.exe"
     if run.fake:
-        command = [sys.executable, "-I", fake_runner_path(), "run", game, "--execute", "--console", console]
+        command = fake_command(cfg, definition, console)
     else:
+        game = cfg.get("game_exe") or "game_scarlett_master.exe"
         command = [host["exe"], "run", game, "--execute", "--console", console]
 
-    vendor = {}
-    if not run.fake:
-        hook = (os.path.join(run_dir, "shvi", "shvi_core.dll") if provider == "shvi"
-                else os.path.join(host["host_dir"], "vise_core.dll"))
-        plugin = (os.path.join(run_dir, "shvi", "plugins", providers.PLUGIN_NAME) if provider == "shvi"
-                  else os.path.join(host["host_dir"], "plugins", providers.PLUGIN_NAME))
-        vendor = {"hook_sha256": hosts.sha256_file(hook), "plugin_sha256": hosts.sha256_file(plugin),
-                  "save_sha256": data["save_sha256"]}
+    vendor, hook_pack, save = _hook_pack_block(run, provider, host, run_dir, data)
     if profile["in_place"]:
         vendor["profile_sha256"] = profile["sha256"]
     run.record["command"] = command
     run.record["env"] = own_env
     run.record["vendor"] = vendor
+    run.record["hook_pack"] = hook_pack
+    run.record["save"] = save
     run.record["status"] = "prepared"
     run.save()
     return {"command": command, "env": full_env, "own_env": own_env, "device": device,
             "hook_log": staged["hook_log"], "definition": definition}
+
+
+def spawn_process(cfg, command, env, cwd, job, stdout=None):
+    """Start a runner process without a console window. A real runner starts through elevate.spawn (WP-D) with
+    the rights of advanced.runner_rights when this build has it; otherwise, and in fake mode, through Popen (the
+    child then has this process's rights). Returns (process, already tied to the job)."""
+    popen = {"stdin": subprocess.DEVNULL, "stdout": stdout if stdout is not None else subprocess.DEVNULL,
+             "stderr": subprocess.STDOUT if stdout is not None else subprocess.DEVNULL,
+             "creationflags": winutil.CREATE_NO_WINDOW}
+    elevate = None if cfg.get("fake") else optional_module("elevate")
+    if elevate is not None and hasattr(elevate, "spawn"):
+        rights = (cfg.get("advanced") or {}).get("runner_rights", "standard")
+        return elevate.spawn(command, env, cwd, rights=rights, job=job, **popen), True
+    return subprocess.Popen(command, cwd=cwd, env=env, **popen), False
+
+
+def integrity_of(pid):
+    """low, medium, high or system: elevate.integrity_level (WP-D) when this build has it; else this process's own
+    (a child started by Popen has its parent's token)."""
+    elevate = optional_module("elevate")
+    if elevate is not None and hasattr(elevate, "integrity_level"):
+        try:
+            return elevate.integrity_level(pid)
+        except Exception:                               # another owner's code: fall back
+            pass
+    try:
+        return "high" if winutil.is_elevated() else "medium"
+    except Exception:
+        return None
 
 
 def _start_runner(run, prepared):
@@ -801,16 +1132,16 @@ def _start_runner(run, prepared):
     run.runner_log = open(os.path.join(run.run_dir, "runner.log"), "ab")
     run.job = winutil.kill_on_close_job()
     try:
-        run.proc = subprocess.Popen(
-            prepared["command"], cwd=run.host["host_dir"], env=prepared["env"], stdin=subprocess.DEVNULL,
-            stdout=run.runner_log, stderr=subprocess.STDOUT, creationflags=winutil.CREATE_NO_WINDOW)
+        run.proc, tied = spawn_process(run.cfg, prepared["command"], prepared["env"], run.host["host_dir"], run.job,
+                                       run.runner_log)
     except OSError as error:
         raise _Failure("runner_start_failed", "the runner could not be started: %s" % error)
     started = winutil.qpc()
-    if not winutil.assign_to_job(run.job, run.proc._handle):
+    if not tied and not winutil.assign_to_job(run.job, run.proc._handle):
         run.log("note: the runner could not be tied to this process's life (job object refused)")
     run.record["timeline_qpc"]["runner_started"] = started
     run.record["runner"]["process_id"] = run.proc.pid
+    run.record["runner"]["integrity"] = integrity_of(run.proc.pid)
     run.record["status"] = "running"
     run.lock.update(runner_pid=run.proc.pid, runner_started=winutil.process_start_time(run.proc.pid))
     if hasattr(run.capture, "set_process_id"):
@@ -822,9 +1153,11 @@ def _start_runner(run, prepared):
     run.record["runner"]["host_first_start"] = earlier == 0
     run.save()
     run.log("runner started: process %d, %s" % (run.proc.pid, subprocess.list2cmdline(prepared["command"])))
+    definition = prepared["definition"]
+    run.event("runner_started", pid=run.proc.pid, first_start=earlier == 0,
+              deadline_s=definition.startup_timeout_s)
     if earlier == 0:
-        run.log("this is the first start of the host %s; %s" % (
-            run.host["host_dir"], first_start_text(prepared["definition"].name)))
+        run.log("this is the first start of the host %s; %s" % (run.host["host_dir"], first_start_text(definition)))
 
 
 def _stop_capture(run):
@@ -836,14 +1169,17 @@ def _stop_capture(run):
     if run.hurry or run.capture_by_adapter:
         run.capture.abort()
         run.capture_stopped = True
-        if not run.record.get("capture"):
-            run.record["capture"] = {"aborted": True}
+        if not run.record.get("capture") or list(run.record["capture"]) == ["backend"]:
+            run.record["capture"] = dict(run.record.get("capture") or {}, aborted=True)
         run.flags.append("capture_aborted")
         return
     try:
         record = run.capture.stop()
         run.capture_stopped = True
-        run.record["capture"] = record if isinstance(record, dict) else {"record": record}
+        backend = (run.record.get("capture") or {}).get("backend")
+        run.record["capture"] = dict(record) if isinstance(record, dict) else {"record": record}
+        if backend:
+            run.record["capture"].setdefault("backend", backend)
         problems = record.get("problems") if isinstance(record, dict) else None
         if isinstance(record, dict) and record.get("csv_exists") is False:
             # A capture without a file: the display state at the end may say why.
@@ -873,6 +1209,12 @@ def _close_runner(run, settle):
                                        hurry=lambda: run.hurry)
         if result["how"] == "killed":
             run.flags.append("runner_killed")
+        how = {"already": "ended"}.get(result["how"], result["how"])
+    else:
+        how = "ended"
+    if not getattr(run, "stopped_said", False):
+        run.stopped_said = True
+        run.event("runner_stopped", how=how, exit_code=run.proc.poll())
     if run.record is not None:
         if not run.record["timeline_qpc"].get("runner_exited"):
             run.record["timeline_qpc"]["runner_exited"] = winutil.qpc()
@@ -882,25 +1224,68 @@ def _close_runner(run, settle):
         run.runner_log = None
 
 
-def _fly_source(run, prepared, passes):
-    """Capture, start, supervise, stop. Returns the supervisor's outcome."""
-    cfg, log = run.cfg, run.log
-    definition = prepared["definition"]
+def open_capture(run, process_name):
+    """The frame capture of a run: capture_factory(cfg, run_dir, process_name) when the caller gave one,
+    capture.open (WP-D) when this build has it, else presentmon.Capture (FakeCapture with "fake": true)."""
+    cfg = run.cfg
+    if run.capture_factory is not None:
+        return run.capture_factory(cfg, run.run_dir, process_name)
+    capture = optional_module("capture")
+    if capture is not None and hasattr(capture, "open"):
+        return capture.open(cfg, run.run_dir, process_name)
     presentmon = module("presentmon")
     capture_class = presentmon.FakeCapture if run.fake else presentmon.Capture
-    run.capture = capture_class(cfg["presentmon_exe"], cfg["presentmon_sha256"], run.run_dir,
-                                definition.exe_name)
+    return capture_class(cfg["presentmon_exe"], cfg["presentmon_sha256"], run.run_dir, process_name)
+
+
+def capture_backend(run, capture):
+    backend = getattr(capture, "backend", None)
+    if backend in ("direct", "broker", "fake"):
+        return backend
+    if run.fake or type(capture).__name__.lower().startswith(("fake", "stub")):
+        return "fake"
+    return "direct"
+
+
+def _start_capture(run, process_name):
+    """Open and start the capture; the elevation and capture_ready events around it."""
+    needs_rights = not run.fake and optional_module("capture") is not None and not winutil.is_elevated()
+    run.event("elevation", state="asking" if needs_rights else "not_needed")
+    try:
+        run.capture = open_capture(run, process_name)
+    except Exception as error:
+        if type(error).__name__ == "ElevationDeclined":
+            run.event("elevation", state="declined")
+            raise _Failure("elevation_declined", "the frame capture needs administrator rights, and the request "
+                           "was declined: %s" % error)
+        raise _Failure("capture_failed", "the capture could not be opened: %s: %s" % (type(error).__name__, error))
     run.check()
     try:
         run.capture.start()
     except Exception as error:
         run.capture.abort()             # a start cut short must not leave a session behind
+        if type(error).__name__ == "ElevationDeclined":
+            run.event("elevation", state="declined")
+            raise _Failure("elevation_declined", "the frame capture needs administrator rights, and the request "
+                           "was declined: %s" % error)
         raise _Failure("capture_failed", "the capture did not start: %s: %s" % (type(error).__name__, error))
     except BaseException:
         run.capture.abort()
         raise
+    if needs_rights:
+        run.event("elevation", state="granted")
     run.capture_started = True          # from here on clean-up must stop or abort it
     run.record["timeline_qpc"]["capture_started"] = winutil.qpc()
+    backend = capture_backend(run, run.capture)
+    run.record["capture"] = {"backend": backend}
+    run.event("capture_ready", backend=backend, presentmon=PRESENTMON_VERSION)
+
+
+def _fly_source(run, prepared, passes):
+    """Capture, start, supervise, stop. Returns the supervisor's outcome."""
+    cfg, log = run.cfg, run.log
+    definition = prepared["definition"]
+    _start_capture(run, definition.exe_name)
     log("capture started for %s" % definition.exe_name)
     run.check()
 
@@ -911,7 +1296,7 @@ def _fly_source(run, prepared, passes):
     run.supervisor = supervise.Supervisor(
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
-        bring_to_front=not run.fake)
+        bring_to_front=not run.fake, emit=run.event, foreign_folder=foreign_folder(cfg))
     outcome = run.supervisor.run()
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags
@@ -943,11 +1328,8 @@ def _merge_kelvaroq(record, result):
 
 def _fly_kelvaroq(run, preset, zones, warm):
     cfg, log = run.cfg, run.log
-    presentmon = module("presentmon")
     adapter = module("kelvaroq")
-    capture_class = presentmon.FakeCapture if run.fake else presentmon.Capture
-    run.capture = capture_class(cfg["presentmon_exe"], cfg["presentmon_sha256"], run.run_dir,
-                                runners.KELVAROQ_ENGINE_EXE)
+    run.capture = open_capture(run, runners.KELVAROQ_ENGINE_EXE)
     # The adapter starts and stops the capture; clean-up aborts what is left of it.
     run.capture_started = run.capture_by_adapter = True
     winutil.keep_awake(True)
@@ -984,8 +1366,9 @@ def _cleanup(run, restore_handlers):
         if run.capture is not None and run.capture_started and not run.capture_stopped:
             run.capture.abort()
             run.capture_stopped = True
-            if run.record is not None and not run.record.get("capture"):
-                run.record["capture"] = {"aborted": True}
+            if run.record is not None and (not run.record.get("capture")
+                                           or list(run.record["capture"]) == ["backend"]):
+                run.record["capture"] = dict(run.record.get("capture") or {}, aborted=True)
 
     def unstage():
         if run.staged and run.host is not None:
@@ -1050,17 +1433,22 @@ def _finish_record(run, status, failure):
 
 
 def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, input_method=None, label="",
-        dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None):
+        dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None,
+        build=None, emit=None, capture_factory=None, job=None):
     """bench.py run: one benchmark run. Returns the command's exit code:
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
 
+    runner: a runner id (library, old configuration file, fake, or kelvaroq); build: one of its build keys (None:
+    its default build). emit: an events.Emitter or a function(type, run=None, **data) that receives the typed
+    events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
+    configured one. job: {id, index, of, repeat, parity} when the run is part of a job (run.json job block).
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
-    log = Progress(out)
+    log = Progress(out, emit)
     try:
         return _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
-                    install_handlers, quiet_sample_s, settings_xml)
+                    install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job)
     finally:
         log.detach()
 
@@ -1094,7 +1482,7 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
         log("environment set by the harness (%d variables):" % len(prepared["own_env"]))
         for name in sorted(prepared["own_env"]):
             log("  %s=%s" % (name, prepared["own_env"][name]))
-        removed = removed_variables(os.environ)
+        removed = removed_variables(os.environ, prepared["definition"])
         log("inherited variables removed: %s" % (", ".join(removed) if removed else "none"))
         return
     adapter = module("kelvaroq")
@@ -1150,13 +1538,31 @@ def _kelvaroq_problems(cfg, preset, zones, warm):
         return []
 
 
+def _preflight_event(log, checks):
+    log.event("preflight", checks=[{"id": check["id"], "status": {"ok": "pass", "skip": "pass", "note": "pass"}.get(
+        check["state"], check["state"]), "state": check["state"], "text": check["detail"]} for check in checks])
+
+
+def _finished_event(log, status, code, run_dir=None):
+    verdict = run_verdict(run_dir) if run_dir else None
+    log.event("run_finished", status=status, exit_code=code, verdict=verdict,
+              counts=check_counts(run_dir) if run_dir else {"pass": 0, "warn": 0, "fail": 0, "unknown": 0},
+              fps_mean_of_zones=fps_mean(run_dir) if run_dir else None)
+    return code
+
+
 def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
-         install_handlers, quiet_sample_s, settings_xml=None):
+         install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None):
+    definition = None
     try:
-        if runner not in runners.ALL_RUNNERS:
-            raise UsageError("unknown runner %r (known: %s)" % (runner, ", ".join(runners.ALL_RUNNERS)))
-        source = runner in runners.SOURCE_RUNNERS
+        if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
+            raise UsageError("no runner named")
+        source = not runners.is_kelvaroq(runner)
         if source:
+            try:
+                definition = resolve_runner(cfg, runner, build)
+            except KeyError as error:
+                raise UsageError(str(error))
             provider = provider or "shvi"
             input_method = input_method or runners.DEFAULT_INPUT.get(provider, "keys")
             problem = providers.check_combination(provider, input_method)
@@ -1165,7 +1571,10 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         else:
             if provider or input_method:
                 raise UsageError("--provider and --input do not apply to kelvaroq: it flies the route itself")
+            if build not in (None, "kelvaroq"):
+                raise UsageError("kelvaroq has no builds to choose from")
             provider = input_method = runners.KELVAROQ
+            definition = runners.kelvaroq_def()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", preset_name or ""):
             raise UsageError("bad preset name %r" % preset_name)
         if settings_xml:
@@ -1182,29 +1591,43 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             raise UsageError(str(error))
     except UsageError as error:
         log("wrong arguments: %s" % error)
-        return EXIT_USAGE
+        log.event("error", code="usage", message=str(error))
+        return _finished_event(log, "refused", EXIT_USAGE)
 
-    log("rbench %s: run %s, preset %s, zones %s%s%s%s" % (
-        __version__, runner, preset_name, ",".join(str(z) for z in zone_list), ", warm lap" if warm else "",
+    runner_id = definition.name
+    run_id = planned_run_id(runner_id, preset_name)
+    log.run = run_id
+    job = dict(job) if job else None
+    log.event("run_created", index=(job or {}).get("index", 1), of=(job or {}).get("of", 1), runner=runner_id,
+              display_name=definition.display_name, profile=definition.profile.name, build=definition.build_key,
+              build_label=runners.build_label(definition), preset=preset_name, zones=list(zone_list),
+              warm=bool(warm), dry_run=bool(dry_run))
+    log("rbench %s: run %s%s, preset %s, zones %s%s%s%s" % (
+        __version__, runner_id, "" if not source else " (%s, profile %s, build %s)" % (
+            definition.display_name, definition.profile.name, runners.build_label(definition)),
+        preset_name, ",".join(str(z) for z in zone_list), ", warm lap" if warm else "",
         ", provider %s, input %s" % (provider, input_method) if source else "",
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 
     # ---- 1. preflight: refuse with nothing changed
-    checks = preflight(cfg, runner, provider if source else None, purpose="dry" if dry_run else "run")
+    checks = preflight(cfg, definition if source else runner, provider if source else None,
+                       purpose="dry" if dry_run else "run")
     for check in checks:
         if check["state"] in ("fail", "warn", "note"):
             log("preflight " + format_check(check))
+    _preflight_event(log, checks)
     if refusals(checks):
         log("refused at preflight: nothing was started or changed")
-        return EXIT_REFUSED
+        return _finished_event(log, "refused", EXIT_REFUSED)
     try:
         preset = module("presets").load_preset(preset_name)
     except MissingModule as error:
         log("refused at preflight: %s" % error)
-        return EXIT_REFUSED
+        return _finished_event(log, "refused", EXIT_REFUSED)
     except Exception as error:
         log("wrong arguments: preset %r cannot be loaded: %s: %s" % (preset_name, type(error).__name__, error))
-        return EXIT_USAGE
+        log.event("error", code="usage", message="preset %r cannot be loaded: %s" % (preset_name, error))
+        return _finished_event(log, "refused", EXIT_USAGE)
     preset.setdefault("name", preset_name)
     if not source and not dry_run:
         problems = _kelvaroq_problems(cfg, preset, zone_list, warm)
@@ -1212,13 +1635,15 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             log("preflight [FAIL] kelvaroq: %s" % text)
         if problems:
             log("refused at preflight: nothing was started or changed")
-            return EXIT_REFUSED
+            return _finished_event(log, "refused", EXIT_REFUSED)
     machine = winutil.machine_state(quiet_sample_s)
     log("machine: %s, driver %s, display %s, %s, power plan %s, CPU load %s %%, GPU %s %%" % (
         machine["gpu"], machine["driver"], machine["display"],
         "on battery" if machine["on_battery"] else "on mains", machine["power_plan"],
         machine["cpu_load_percent"], machine["gpu_utilization_percent"]))
     state = _Run(cfg, log)
+    state.definition = definition
+    state.capture_factory = capture_factory
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None
     state.display_start = next((check.get("display_state") for check in checks if check["id"] == "display"), None)
@@ -1236,14 +1661,15 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
 
     # ---- 2. lock: from here on every exit path runs the clean-up
     try:
-        state.lock.acquire({"runner": runner, "fake": state.fake, "dry_run": bool(dry_run)}, notice=log,
+        state.lock.acquire({"runner": runner_id, "build": definition.build_key, "fake": state.fake,
+                            "dry_run": bool(dry_run), "job": (job or {}).get("id")}, notice=log,
                            on_stale=lambda found: _finish_stale_run(found, log))
     except lock.LockHeld as error:
         log("refused at preflight: %s" % error)
-        return EXIT_REFUSED
+        return _finished_event(log, "refused", EXIT_REFUSED)
     except OSError as error:
         log("refused at preflight: %s cannot be created: %s" % (lock.LOCK_NAME, error))
-        return EXIT_REFUSED
+        return _finished_event(log, "refused", EXIT_REFUSED)
     state.lock_taken = time.time()
     restore = lambda: None              # noqa: E731
     status, failure = "failed", None
@@ -1254,19 +1680,23 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         try:
             # ---- 3. prepare
             if source:
-                prepared = _prepare_source(state, runner, preset, route_data, zone_list, warm, provider,
-                                           input_method, passes, label, machine)
+                prepared = _prepare_source(state, definition, preset, route_data, zone_list, warm, provider,
+                                           input_method, passes, label, machine, job, run_id)
             else:
                 prepared = None
-                run_id, state.run_dir = _new_run_dir(cfg, runner, preset["name"])
+                run_id, state.run_dir = _new_run_dir(cfg, runner_id, preset["name"], run_id)
+                log.run = run_id
                 log.attach(os.path.join(state.run_dir, "harness.log"))
                 log("run folder %s" % state.run_dir)
                 state.lock.update(run_id=run_id, run_dir=state.run_dir, provider=provider)
-                runner_block = {"name": runner, "exe_name": runners.KELVAROQ_ENGINE_EXE, "version": None,
-                                "source_commit": None, "exe_sha256": None, "host_dir": None,
-                                "process_id": None}
-                state.record = _base_record(run_id, label, runner_block, preset, route_data, zone_list,
-                                            warm, provider, input_method, passes, machine, state.display_start)
+                block = runner_block(cfg, definition, None)
+                block.update({"exe_name": runners.KELVAROQ_ENGINE_EXE, "prefix": None})
+                state.record = _base_record(run_id, label, block, preset, route_data, zone_list, warm, provider,
+                                            input_method, passes, machine, state.display_start,
+                                            {"key": None, "kind": "kelvaroq", "label": "Kelvaroq", "repo": None,
+                                             "tag": None, "commit": None, "exe_sha256": None, "toolchain": None},
+                                            job)
+                state.record["hook_pack"] = {"version": None, "provider": None, "kelvaroq_own": True}
                 state.record["status"] = "prepared"
                 if state.fake:
                     state.flags.append("fake")
@@ -1274,6 +1704,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             log("prepared")
             if dry_run:
                 _dry_run_output(state, source, prepared, preset, zone_list, warm)
+                _finished_event(log, "complete", 0)
                 return 0
 
             # ---- 4 to 7. capture, start, supervise, stop
@@ -1291,11 +1722,13 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             log("ABORTED: %s: %s" % (stop.code, stop.detail))
         except KeyboardInterrupt:
             status, failure = "aborted", {"code": "user_abort", "detail": "stopped by the user (Ctrl+C)"}
+            state.say_stop("console", False)
             log("ABORTED: stopped by the user")
         except _Failure as error:
             status = _status_after_error(state, passes, False)
             failure = {"code": error.code, "detail": error.detail}
             log("FAILED: %s: %s" % (error.code, error.detail))
+            log.event("error", code=error.code, message=error.detail)
         except Exception as error:
             code = {MissingModule: "missing_module", datadir.DataError: "prepare_failed",
                     providers.ProviderError: "prepare_failed", hosts.HostError: "prepare_failed",
@@ -1303,10 +1736,11 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             status = _status_after_error(state, passes, False)
             failure = {"code": code, "detail": "%s: %s" % (type(error).__name__, error)}
             log("FAILED: %s: %s" % (type(error).__name__, error))
+            log.event("error", code=code, message="%s: %s" % (type(error).__name__, error))
             for line in traceback.format_exc().rstrip().splitlines()[-8:]:
                 log("    " + line)
         if state.record is None:
-            return EXIT_CODES[status]
+            return _finished_event(log, status, EXIT_CODES[status])
         # Whatever happened: the runner goes before anything is analysed.
         _close_runner(state, settle=False)
         _stop_capture(state)
@@ -1327,6 +1761,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     finally:
         # ---- 9. clean up, always
         _cleanup(state, restore)
+    if state.record is None:
+        return _finished_event(log, status, EXIT_CODES.get(status, 1))
     status = state.record.get("status", status)
     failure = state.record.get("failure", failure)
     figures = result_line(state.run_dir)
@@ -1334,4 +1770,169 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                            (" (%s: %s)" % (failure["code"], failure["detail"])) if failure else "",
                            ("; " + figures) if figures else ""))
     log("folder: %s" % state.run_dir)
-    return EXIT_CODES.get(status, 1)
+    return _finished_event(log, status, EXIT_CODES.get(status, 1), state.run_dir)
+
+
+# ---------------------------------------------------------------- play once
+
+class PlayRefused(Exception):
+    """play_once cannot start now (a run, a job or another play holds the data root, or the arguments are wrong)."""
+
+
+def _job_in_this_process():
+    """The job of this process while it runs (jobs.current() also answers with the last finished one), or None."""
+    jobs = sys.modules.get("rbench.jobs")
+    try:
+        found = jobs.current() if jobs is not None else None
+    except Exception:
+        return None
+    return found if found is not None and found.get("status") == "running" else None
+
+
+def play_folder(cfg, runner_id):
+    """A fresh snapshots\\play\\<id> folder (id: UTC stamp and runner id) with an empty data\\ in it."""
+    root = os.path.join(paths.snapshots_dir(cfg), "play")
+    os.makedirs(root, exist_ok=True)
+    for _ in range(5):
+        play_id = "%s-%s" % (winutil.utc_stamp(), runner_id)
+        folder = os.path.join(root, play_id)
+        try:
+            os.mkdir(folder)
+            os.mkdir(os.path.join(folder, "data"))
+            return play_id, os.path.join(folder, "data")
+        except FileExistsError:
+            time.sleep(1.05)
+    raise OSError("cannot create a new play folder in %s" % root)
+
+
+def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None):
+    """The environment of a normal start: the family's variables stripped as for a run, then only the runner's
+    folders (data, cache, DLSS and Streamline beside the host); no preset, plugin or provider variable."""
+    strip = runners.strip_prefixes(definition)
+    full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
+    own = {definition.var("DATA_DIR"): data_dir, definition.var("CACHE_DIR"): cache_dir,
+           definition.var("DLSS_PATH"): os.path.join(host_dir, "dlss"),
+           definition.var("STREAMLINE_DIR"): os.path.join(host_dir, "streamline")}
+    own.update(extra or {})
+    full.update(own)
+    return full, own
+
+
+def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, emit=None, cancel=None, out=None):
+    """Start a runner build the normal way, not as a benchmark: no proxy, hook, plugin, capture or settings.ini
+    pins, with a fresh data folder snapshots\\play\\<id>\\data (data_dir: continue in that folder). The player
+    accepts the terms and sets the brightness (purpose "profile") or plays to free roam and saves (purpose "save")
+    and quits; this waits until the runner ends or cancel (a threading.Event) is set, then closes it.
+
+    Returns {"data_dir", "exit_code", "seconds", "play_id", "purpose", "runner", "build"}. Raises PlayRefused while
+    a run, a job or another play holds the data root (LIVE-RUN.lock, LIVE-JOB.lock), and for wrong arguments."""
+    log = Progress(out, emit)
+    try:
+        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel)
+    finally:
+        log.detach()
+
+
+def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
+    if purpose not in PLAY_PURPOSES:
+        raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
+    if runners.is_kelvaroq(runner_id):
+        raise PlayRefused("Kelvaroq is started from its own launcher, not with Play once")
+    try:
+        definition = resolve_runner(cfg, runner_id, build_key)
+    except KeyError as error:
+        raise PlayRefused(str(error))
+    if data_dir is not None and not os.path.isdir(data_dir):
+        raise PlayRefused("the data folder to continue in does not exist: %s" % data_dir)
+    if _job_in_this_process() is not None:
+        raise PlayRefused("a job is running: Play once waits until it has finished")
+    held = lock.busy(cfg["work_dir"])
+    if held is not None:
+        raise PlayRefused("a %s is live (process %s): Play once waits until it has finished" % (
+            held["what"], held["info"].get("pid", "?")))
+    fake = bool(cfg.get("fake"))
+    if not fake:
+        game = cfg.get("game_exe") or ""
+        if not game or not os.path.isfile(game):
+            raise PlayRefused("the game file is not set or missing: %r" % game)
+    try:
+        config.ensure_data_root(cfg)
+    except OSError as error:
+        raise PlayRefused("the data folder cannot be made: %s" % error)
+    run_lock = lock.RunLock(cfg["work_dir"])
+    try:
+        run_lock.acquire({"runner": definition.name, "build": definition.build_key, "play": purpose,
+                          "fake": fake}, notice=log)
+    except lock.LockHeld as error:
+        raise PlayRefused("a run or another play is live: %s" % error)
+    proc = job = runner_log = None
+    started = time.perf_counter()
+    exit_code = None
+    try:
+        if fake:
+            host = _fake_host(cfg, definition, "play")
+        else:
+            try:
+                host = sync_host(cfg, definition, "shvi")
+            except _Failure as error:
+                raise PlayRefused(error.detail)
+        if data_dir is None:
+            play_id, data_dir = play_folder(cfg, definition.name)
+        else:
+            play_id = os.path.basename(os.path.dirname(os.path.abspath(data_dir)))
+        folder = os.path.dirname(os.path.abspath(data_dir))
+        run_lock.update(play_dir=folder, host_dir=host["host_dir"])
+        cache_dir = cache_dir_of(cfg, definition, folder)
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+        extra = {}
+        if fake:
+            extra = {"RBENCH_FAKE_PLAY": "1", "RBENCH_FAKE_SPEED": "%g" % fake_speed(),
+                     "RBENCH_FAKE_PROFILE": definition.profile.name, "RBENCH_FAKE_PREFIX": definition.prefix,
+                     "RBENCH_FAKE_PLAY_SAVE": "1" if purpose == "save" else "0"}
+            if os.environ.get("RBENCH_FAKE_PLAY_S"):
+                extra["RBENCH_FAKE_PLAY_S"] = os.environ["RBENCH_FAKE_PLAY_S"]
+        full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra)
+        if fake:
+            command = fake_command(cfg, definition, runners.CONSOLE)
+        else:
+            command = [host["exe"], "run", cfg["game_exe"], "--execute", "--console", runners.CONSOLE]
+        with open(os.path.join(folder, "play.json"), "w", encoding="utf-8", newline="\n") as handle:
+            json.dump({"schema": "rbench-play-1", "id": play_id, "purpose": purpose, "runner": definition.name,
+                       "build": definition.build_key, "profile": definition.profile.name,
+                       "created_utc": winutil.utc_iso(), "command": command, "env": own_env}, handle, indent=1)
+        log("play once (%s): %s, build %s, data folder %s" % (purpose, definition.display_name,
+                                                              runners.build_label(definition), data_dir))
+        runner_log = open(os.path.join(folder, "runner.log"), "ab")
+        job = winutil.kill_on_close_job()
+        proc, tied = spawn_process(cfg, command, full_env, host["host_dir"], job, runner_log)
+        if not tied:
+            winutil.assign_to_job(job, proc._handle)
+        run_lock.update(runner_pid=proc.pid, runner_started=winutil.process_start_time(proc.pid))
+        log("runner started: process %d (not a benchmark: no hook, plugin or capture)" % proc.pid)
+        log.event("runner_started", pid=proc.pid, first_start=None, deadline_s=None)
+        how = "ended"
+        while proc.poll() is None:
+            if cancel is not None and cancel.is_set():
+                log("cancelled: the runner is closed")
+                timing = supervise.Timing.for_runner(definition.startup_timeout_s,
+                                                     fake_speed() if fake else 1.0)
+                result = supervise.stop_runner(proc, winutil.find_main_window(proc.pid), timing, log, settle=False)
+                how = {"already": "ended"}.get(result["how"], result["how"])
+                break
+            time.sleep(0.2)
+        exit_code = proc.poll()
+        log("runner ended with exit code %s" % exit_code)
+        log.event("runner_stopped", how=how, exit_code=exit_code)
+    finally:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        if runner_log is not None:
+            runner_log.close()
+        winutil.close_handle(job)
+        run_lock.release()
+    return {"data_dir": data_dir, "exit_code": exit_code, "seconds": round(time.perf_counter() - started, 1),
+            "play_id": play_id, "purpose": purpose, "runner": definition.name, "build": definition.build_key}

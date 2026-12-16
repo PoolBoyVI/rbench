@@ -1,4 +1,6 @@
-r"""settings.ini of the three source runners: what each accepts, and how to write one from a preset.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""settings.ini of the runners: what each profile accepts, and how to write one from a preset.
 
 How the runners read the file (one mechanism, read in the sources of vodka v0.7.4,
 Kovak v1.1.0 and yotikz v2.7; paths are relative to each source tree):
@@ -25,16 +27,23 @@ So the file written here holds the preset's keys and nothing else: one comment l
 section headers and one line per key. Every other option stays at its default, and the
 runner has no reason to touch the file.
 
-The option tables below were taken from the three sources with
-C:\bench\scratch\build-checks\extract_options.py (vodka crates\larp-game\src\settings.rs,
+The option tables below were read from the three sources (vodka crates\larp-game\src\settings.rs,
 Kovak engine\title\src\settings.rs, yotikz crates\yotikz-game\src\settings.rs). Their sizes
 are the totals the runners print in their `settings` line: 116, 112 and 96 options
 without the launch-only one. tests\test_settings_ini.py compares them with the sources
-again when the sources are there.
+again when RBENCH_REAL_DATA names a folder that holds them.
+
+The tables belong to a runner's profile (runners.PROFILES), not to its id: a runner "my-vodka" of
+profile vodka gets vodka's table. A runner of the generic profile (larp-generic: a fork of the LARP
+family) gets vodka's table, and the preset's keys are checked against the strings of its exe
+(known_keys): a key the exe does not know is left out of the file and reported, so that the run says
+which conditions it could not set instead of the runner warning about lines it ignores.
 """
 import os
 
 RUNNERS = ("vodka", "kovak", "yotikz")
+GENERIC = "larp-generic"
+PROFILE_TABLES = {"vodka": "vodka", "kovak": "kovak", "yotikz": "yotikz", GENERIC: "vodka"}
 TITLE_FOLDER = "7952987A"
 LAUNCH_ONLY = ("resolution",)
 
@@ -215,16 +224,41 @@ class Option:
         return None
 
 
+def profile_name(runner):
+    """The profile of a runner: a RunnerDef's profile, or the name itself (vodka, kovak, yotikz, larp-generic)."""
+    profile = getattr(runner, "profile", None)
+    if profile is not None:
+        return getattr(profile, "name", profile)
+    return runner
+
+
+def table_name(runner):
+    """The option table a runner uses (larp-generic: vodka's)."""
+    name = profile_name(runner)
+    if name not in PROFILE_TABLES:
+        raise SettingsError("no settings.ini for runner %r: only the profiles %s have one"
+                            % (name, ", ".join(PROFILE_TABLES)))
+    return PROFILE_TABLES[name]
+
+
+def preset_block(preset, runner):
+    """The preset's `runners.<profile>` block for a runner: larp-generic takes its own block when the preset has
+    one, else vodka's (the family it forks)."""
+    blocks = preset.get("runners") or {}
+    name = profile_name(runner)
+    if name == GENERIC and GENERIC not in blocks:
+        name = "vodka"
+    return blocks.get(name) or {}
+
+
 def _need_runner(runner):
-    if runner not in RUNNERS:
-        raise SettingsError("no settings.ini for runner %r: only %s have one" % (runner, ", ".join(RUNNERS)))
+    table_name(runner)
 
 
 def options(runner):
-    """Every option of the runner by key, in the order of its own table."""
-    _need_runner(runner)
+    """Every option of the runner's table by key, in the order of its own table."""
     table = {}
-    for section, rows in (("picture", _PICTURE[runner]), ("untested", _UNTESTED)):
+    for section, rows in (("picture", _PICTURE[table_name(runner)]), ("untested", _UNTESTED)):
         for key, env, values in rows:
             table[key] = Option(key, section, env, tuple(values.split("|")))
     return table
@@ -235,6 +269,21 @@ def option_count(runner):
     return len([key for key in options(runner) if key not in LAUNCH_ONLY])
 
 
+def known_keys_of_exe(path, keys):
+    """The keys whose names occur in the exe's bytes (ASCII or UTF-16), or None when the file cannot be read.
+    A generic runner's table is vodka's; this is how rbench learns which of its keys the fork still has."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    found = set()
+    for key in keys:
+        if key.encode("ascii") in data or key.encode("utf-16-le") in data:
+            found.add(key)
+    return found
+
+
 def _text(value):
     if isinstance(value, bool):
         return "on" if value else "off"
@@ -243,15 +292,8 @@ def _text(value):
     return str(value).strip()
 
 
-def runner_settings(preset, runner):
-    """The keys the preset sets in this runner's file, with the values in the runner's spelling.
-
-    The preset's `settings`, without the runner's `settings_remove`, with the runner's own
-    `settings` laid over them. A value of `default` means the key is left out. The order is
-    the runner's table order, which is also the order of its `settings` log line.
-    """
-    table = options(runner)
-    own = (preset.get("runners") or {}).get(runner) or {}
+def _wanted(preset, runner):
+    own = preset_block(preset, runner)
     wanted = {}
     for key, value in (preset.get("settings") or {}).items():
         wanted[key] = value
@@ -259,21 +301,43 @@ def runner_settings(preset, runner):
         wanted.pop(key, None)
     for key, value in (own.get("settings") or {}).items():
         wanted[key] = value
+    return wanted
+
+
+def dropped_settings(preset, runner, known_keys):
+    """The keys of the preset that a generic runner's exe does not know (empty without known_keys)."""
+    if known_keys is None or profile_name(runner) != GENERIC:
+        return []
+    return sorted(key for key, value in _wanted(preset, runner).items()
+                  if _text(value).lower() != "default" and key not in LAUNCH_ONLY and key not in known_keys)
+
+
+def runner_settings(preset, runner, known_keys=None):
+    """The keys the preset sets in this runner's file, with the values in the runner's spelling.
+
+    The preset's `settings`, without the runner's `settings_remove`, with the runner's own
+    `settings` laid over them. A value of `default` means the key is left out. The order is
+    the runner's table order, which is also the order of its `settings` log line. For a generic
+    runner, keys outside known_keys (the strings of its exe) are left out (dropped_settings).
+    """
+    table = options(runner)
+    shown = profile_name(runner)
+    dropped = set(dropped_settings(preset, runner, known_keys))
     result = {}
     problems = []
-    for key, value in wanted.items():
+    for key, value in _wanted(preset, runner).items():
         text = _text(value)
-        if text.lower() == "default":
+        if text.lower() == "default" or key in dropped:
             continue
         option = table.get(key)
         if option is None:
-            problems.append("%s has no option %r" % (runner, key))
+            problems.append("%s has no option %r" % (shown, key))
         elif key in LAUNCH_ONLY:
             problems.append("%r is given at the launch through the environment (%s), not in settings.ini"
                             % (key, option.env))
         elif option.canonical(text) is None:
             problems.append("%s option %r does not take %r (it takes: default, %s)"
-                            % (runner, key, text, ", ".join(option.values)))
+                            % (shown, key, text, ", ".join(option.values)))
         else:
             result[key] = option.canonical(text)
     if problems:
@@ -288,7 +352,7 @@ def printed_value(runner, key, value):
     crates\larp-hle\src\settings.rs:91-93, Kovak engine\services\src\settings.rs:90-92) and the
     first-person angle with its unit; yotikz prints every value as the file has it.
     """
-    if runner in ("vodka", "kovak"):
+    if table_name(runner) in ("vodka", "kovak"):
         if key == "upscaler" and value == "off":
             return "Game Default (TAAU)"
         if key == "first_person_fov":
@@ -296,12 +360,13 @@ def printed_value(runner, key, value):
     return value
 
 
-def render(preset, runner):
+def render(preset, runner, known_keys=None):
     """The text of settings.ini for this preset and runner."""
     table = options(runner)
-    settings = runner_settings(preset, runner)
+    settings = runner_settings(preset, runner, known_keys)
     title = str(preset.get("title") or "").encode("ascii", "replace").decode("ascii")
-    lines = ["; rbench preset %s for %s: %s" % (preset.get("name", "?"), runner, title.replace("\n", " "))]
+    shown = str(getattr(runner, "name", runner)).encode("ascii", "replace").decode("ascii")
+    lines = ["; rbench preset %s for %s: %s" % (preset.get("name", "?"), shown, title.replace("\n", " "))]
     for section in ("picture", "untested"):
         keys = [key for key in settings if table[key].section == section]
         if not keys:
@@ -313,13 +378,16 @@ def render(preset, runner):
     return "\n".join(lines) + "\n"
 
 
-def write_settings(preset, runner, path):
-    """Write the runner's settings.ini for the preset to `path` (the file itself, not its folder)."""
-    text = render(preset, runner)
+def write_settings(preset, runner, path, known_keys=None):
+    """Write the runner's settings.ini for the preset to `path` (the file itself, not its folder).
+    Returns {"keys": the keys written, "dropped": the keys a generic runner's exe does not know}."""
+    text = render(preset, runner, known_keys)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     with open(path, "w", encoding="ascii", newline="\n") as handle:
         handle.write(text)
+    return {"keys": list(runner_settings(preset, runner, known_keys)),
+            "dropped": dropped_settings(preset, runner, known_keys)}
 
 
 def parse(text):

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -25,9 +27,9 @@ class EnvironmentTest(unittest.TestCase):
         definition = runners.get(runner)
         preset_env = {definition.var("RESOLUTION"): "3840x2160", definition.var("DLSS_PRESET"): "K"} \
             if preset_env is None else preset_env
-        plugin = {"BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "C:\\bench\\runs\\r"} if plugin is None else plugin
-        return runone.build_env(BASE_ENV, definition, "C:\\bench\\runs\\r", "D:\\cache\\vodka",
-                                "C:\\bench\\hosts\\vodka-shvi", preset_env, plugin,
+        plugin = {"BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "D:\\data\\runs\\r"} if plugin is None else plugin
+        return runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka",
+                                "D:\\data\\hosts\\vodka-shvi", preset_env, plugin,
                                 provider_env if provider_env is not None else {"RBENCH_PROXY": "1"})
 
     def test_nothing_leaks_in(self):
@@ -42,19 +44,19 @@ class EnvironmentTest(unittest.TestCase):
     def test_the_runner_variables(self):
         full, own = self.build()
         self.assertEqual(own, {
-            "LARP_DATA_DIR": "C:\\bench\\runs\\r\\data", "LARP_CACHE_DIR": "D:\\cache\\vodka",
-            "LARP_SHADER_REPLACE": "C:\\bench\\hosts\\vodka-shvi\\shader-replace",
-            "LARP_DLSS_PATH": "C:\\bench\\hosts\\vodka-shvi\\dlss",
-            "LARP_STREAMLINE_DIR": "C:\\bench\\hosts\\vodka-shvi\\streamline",
+            "LARP_DATA_DIR": "D:\\data\\runs\\r\\data", "LARP_CACHE_DIR": "D:\\cache\\vodka",
+            "LARP_SHADER_REPLACE": "D:\\data\\hosts\\vodka-shvi\\shader-replace",
+            "LARP_DLSS_PATH": "D:\\data\\hosts\\vodka-shvi\\dlss",
+            "LARP_STREAMLINE_DIR": "D:\\data\\hosts\\vodka-shvi\\streamline",
             "LARP_RESOLUTION": "3840x2160", "LARP_DLSS_PRESET": "K",
-            "BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "C:\\bench\\runs\\r", "RBENCH_PROXY": "1"})
+            "BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "D:\\data\\runs\\r", "RBENCH_PROXY": "1"})
         for name, value in own.items():
             self.assertEqual(full[name], value)
 
     def test_kovak_does_not_get_larp_variables(self):
         full, own = self.build("kovak", preset_env={"KOVAK_RESOLUTION": "3840x2160"})
         self.assertFalse([name for name in full if name.upper().startswith("LARP_")])
-        self.assertEqual(own["KOVAK_DATA_DIR"], "C:\\bench\\runs\\r\\data")
+        self.assertEqual(own["KOVAK_DATA_DIR"], "D:\\data\\runs\\r\\data")
 
     def test_forbidden_variables_are_refused(self):
         for preset_env in ({"LARP_MODS_DIR": "x"}, {"LARP_NO_MODS": "1"}):
@@ -154,6 +156,50 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(checks["lock"]["state"], "warn")
         self.assertIn("[WARN] lock:", runone.format_check(checks["lock"]))
 
+    def test_a_fake_foreign_process_counts_only_from_the_work_folder(self):
+        # Another fake run's stand-in (a test suite beside this one) must not refuse or end this run.
+        cfg = core_support.fake_config(self.work)
+        elsewhere = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, elsewhere)
+        theirs = core_support.start_foreign(elsewhere)
+        self.addCleanup(theirs.wait, 60)
+        self.addCleanup(theirs.kill)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["processes"]["state"], "ok", checks["processes"])
+        ours = core_support.start_foreign(self.work)
+        self.addCleanup(ours.wait, 60)
+        self.addCleanup(ours.kill)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+        self.assertEqual(checks["processes"]["state"], "fail")
+        self.assertIn("(process %d)" % ours.pid, checks["processes"]["detail"])
+        self.assertNotIn("(process %d)" % theirs.pid, checks["processes"]["detail"])
+
+    def test_real_preflight_asks_the_capture_module_when_there_is_one(self):
+        cfg = self.real_config()
+        with core_support.stub_modules(capture=True):
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "ok")
+            self.assertEqual(checks["presentmon"]["detail"], "backend direct: stand-in capture")
+            self.assertEqual(checks["elevated"]["state"], "ok")
+            sys.modules["rbench.capture"].status = lambda cfg: {"backend": "none", "ready": False,
+                                                                "detail": "the capture broker is not installed"}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "fail")
+            self.assertIn(checks["presentmon"], runone.refusals(checks.values()))
+            self.assertIn("not installed", checks["presentmon"]["detail"])
+            dry = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi", purpose="dry")}
+            self.assertEqual(dry["presentmon"]["state"], "warn")
+
+            def broken(cfg):
+                raise RuntimeError("no ETW")
+
+            sys.modules["rbench.capture"].status = broken
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "warn")
+            self.assertIn("RuntimeError: no ETW", checks["presentmon"]["detail"])
+
     def test_real_preflight_needs_the_profile_container(self):
         cfg = core_support.fake_config(self.work, fake=False)
         with core_support.stub_modules():
@@ -165,9 +211,14 @@ class HarnessTest(unittest.TestCase):
             checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
         self.assertEqual(checks["profile"]["state"], "ok", checks["profile"])
 
+    def real_config(self):
+        """A real (not fake) configuration of the old form naming the runner vodka; nothing of it exists."""
+        return core_support.fake_config(self.work, fake=False, runners={"vodka": {
+            "exe": os.path.join(self.work, "build", "vodka.exe"), "cache_dir": os.path.join(self.work, "cache")}})
+
     def test_real_preflight_reports_a_capture_left_running_and_a_build(self):
         # Review findings S4 and S12.
-        cfg = core_support.fake_config(self.work, fake=False)
+        cfg = self.real_config()
         core_support.make_profile_vendor(self.work)
         with core_support.stub_modules():
             sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": True, "process_ids": [12020]}
@@ -301,6 +352,44 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(record["starts"], 2)
         self.assert_clean()
 
+    def test_library_runners_use_their_profile_and_prefix(self):
+        # Acceptance (WP-A): "my-vodka" (profile vodka) and "tequila" (larp-generic, prefix TEQUILA from the build's
+        # detection) run with their profile's prefix and write rbench-run-2 with the 7.3.3b blocks.
+        library = core_support.stub_library_module()
+        for runner, profile, prefix, build in (("my-vodka", "vodka", "LARP", "exe-0123456789ab"),
+                                               ("tequila", "larp-generic", "TEQUILA", "rel-v1.0.0-01234567")):
+            with self.subTest(runner=runner):
+                result = core_support.run_fake(self.work, runner=runner, zones="1", library=library, capture=True,
+                                               job={"id": "J20261216T000000Z", "index": 1, "of": 1, "repeat": 1,
+                                                    "parity": None})
+                self.assertEqual(result["code"], 0, result["output"][-3000:])
+                record = result["record"]
+                self.assertEqual(record["schema"], "rbench-run-2")
+                self.assertIn("-%s-a" % runner, os.path.basename(result["run_dir"]))
+                block = record["runner"]
+                self.assertEqual((block["name"], block["profile"], block["prefix"], block["generic"]),
+                                 (runner, profile, prefix, profile == "larp-generic"))
+                for key in ("display_name", "exe_name", "integrity", "rights_setting", "nvprofile", "exit_code",
+                            "host_dir", "process_id"):
+                    self.assertIn(key, block)
+                self.assertEqual(record["build"]["key"], build)
+                self.assertEqual(record["build"]["exe_sha256"], core_support.FAKE_EXE_SHA256)
+                self.assertEqual(record["capture"]["backend"], "fake")
+                self.assertEqual(record["job"]["id"], "J20261216T000000Z")
+                for key in ("hook_pack", "save", "route", "machine"):
+                    self.assertIn(key, record)
+                self.assertIn(record["machine"]["gpu_vendor"], ("nvidia", "amd", "intel", "other"))
+                own = [name for name in record["env"] if name.endswith(("_DATA_DIR", "_CACHE_DIR", "_RESOLUTION"))]
+                self.assertTrue(own)
+                for name in own:
+                    self.assertTrue(name.startswith(prefix + "_"), name)
+                self.assertEqual(runners.profile_of_run(record), (profile, prefix))
+                self.assertEqual("generic_profile" in record["flags"], profile == "larp-generic")
+                with open(os.path.join(result["run_dir"], "runner.log"), "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    self.assertIn("(%s_RESOLUTION)" % prefix, handle.read())
+                self.assert_clean()
+
     def test_the_profile_container_is_copied_into_the_run(self):
         _, tree = core_support.make_profile_vendor(self.work)
         result = core_support.run_fake(self.work, dry_run=True)
@@ -316,7 +405,7 @@ class HarnessTest(unittest.TestCase):
 
     def test_a_screen_nobody_sees_refuses_a_real_run_at_preflight(self):
         # 2026-12-15: lid closed, no other screen: the flight went well and PresentMon recorded nothing.
-        cfg = core_support.fake_config(self.work, fake=False)
+        cfg = self.real_config()
         core_support.make_profile_vendor(self.work)
         dark, lit = display.fake_state("lid_closed"), display.fake_state("open")
 

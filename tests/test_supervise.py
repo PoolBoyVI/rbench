@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -47,7 +49,8 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(result["calls"], [("analyse", status), ("checks", status), ("report", status)])
 
     def test_complete(self):
-        result = self.run_fake(zones="4,5")
+        # Without capture.py (the presentmon path); the other outcomes go through capture.open's stand-in.
+        result = self.run_fake(zones="4,5", capture=False)
         record = result["record"]
         self.assertEqual(result["code"], 0, result["output"])
         self.assertEqual(record["status"], "complete")
@@ -79,6 +82,33 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(stub.calls, ["start", "stop"])
         self.assertEqual(stub.process_id, record["runner"]["process_id"])
         self.assertEqual(stub.process_name, "vodka.exe")
+
+    def test_typed_events_of_the_supervisor(self):
+        # Design 7.3.4: runner_log, loading, world_reached and every pass phase in order, for each pass.
+        from rbench import events
+        emitter = events.Emitter()
+        result = self.run_fake(zones="4,5", emit=emitter)
+        self.assertEqual(result["code"], 0, result["output"])
+        found = emitter.replay(0)
+        reached = [event for event in found if event["type"] == "world_reached"]
+        self.assertEqual(len(reached), 1)
+        self.assertGreater(reached[0]["data"]["seconds"], 0)
+        self.assertGreaterEqual(reached[0]["data"]["accepts"], 1)
+        self.assertTrue([event for event in found if event["type"] == "runner_log"])
+        passes = [event["data"] for event in found if event["type"] == "pass"]
+        numbers = sorted({item["pass"] for item in passes})
+        self.assertEqual(len(numbers), 2)
+        for number in numbers:
+            phases = [item["phase"] for item in passes if item["pass"] == number]
+            self.assertEqual(phases, [phase for phase in supervise.PASS_PHASES if phase in phases], phases)
+            for phase in ("started", "flight", "finished"):
+                self.assertIn(phase, phases)
+            finished = [item for item in passes if item["pass"] == number and item["phase"] == "finished"][0]
+            self.assertGreater(finished["flight_s"], 0)
+            self.assertEqual(finished["zone"], 4 if number == numbers[0] else 5)
+            self.assertGreater(finished["planned_s"], 0)
+        first_pass = next(index for index, event in enumerate(found) if event["type"] == "pass")
+        self.assertLess(found.index(reached[0]), first_pass)
 
     def test_hook_inert(self):
         result = self.run_fake(fail="hook_inert")

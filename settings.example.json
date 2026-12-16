@@ -1,0 +1,15 @@
+{
+ "schema": "rbench-settings-1",
+ "setup_done": false,
+ "game_exe": "D:\\Games\\Title\\game_scarlett_master.exe",
+ "library_dir": null,
+ "runs_dir": null,
+ "capture": {"backend": "auto"},
+ "updates": {"check": true, "last_check_utc": null},
+ "kelvaroq": {"mode": "auto", "install_dir": null, "data_dir": null},
+ "save": {"active": null},
+ "profile": {"active": null},
+ "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
+              "provider": "shvi", "input": "keys", "kelvaroq_parity": true},
+ "advanced": {"runner_rights": "standard"}
+}

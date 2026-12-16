@@ -1,15 +1,21 @@
-"""The command line: bench.py <command> ...
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""The command line: rbench-cli <command> ... (bench.py <command> ... in a source checkout)
 
   doctor                     state of everything a run needs; changes nothing
-  setup [--force]            vendor files, proxy build, hosts
-  run <runner> [...]         one benchmark run
+  setup [--force]            hook pack and runtimes verified, proxy build, hosts of configured runners
+  runners                    the runners a run may name, with profile and default build
+  run <runner> [...]         one benchmark run (--build <key> for a build other than the default)
+  job <file> [--plan]        several runs as one job (a rbench-job-1 request); --plan prints the plan only
+  play <runner> [...]        start a runner build normally, for a settings profile or a save ("Play once")
   summarize <run folder>     analyse, check and report again
   compare [<run folder> ...] side-by-side report of several runs
   list                       the runs, newest first
   stop                       emergency: end our runner and capture, clean up
 
-Output is plain text, one line per stage, so that a person or a script can
-follow it.
+--fake runs everything with the fake runner and a synthetic capture (no game, no runner). --config <file>
+names a settings file or a configuration file of the old form (tests, fake mode). Output is plain text, one
+line per stage, so that a person or a script can follow it.
 """
 import argparse
 import json
@@ -18,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, config, hosts, lock, providers, runners, runone, winutil
+from . import __version__, config, events, hosts, jobs, lock, providers, runners, runone, winutil
 
 STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
@@ -32,16 +38,28 @@ RUNNER_ORDER = {name: index for index, name in enumerate(runners.ALL_RUNNERS)}
 
 def build_parser():
     parser = argparse.ArgumentParser(
-        prog="bench.py", description="rbench %s: which runner of the game runs best on this PC" % __version__)
-    parser.add_argument("--config", metavar="FILE", help="configuration file (default: config.local.json "
-                        "beside bench.py, or the file named by the environment variable RBENCH_CONFIG)")
+        prog="rbench-cli", description="rbench %s: which runner of the game runs best on this PC" % __version__)
+    parser.add_argument("--config", metavar="FILE", help="settings file (default: settings.json in the data "
+                        "folder, or the file named by the environment variable RBENCH_CONFIG)")
+    parser.add_argument("--fake", action="store_true", help="the fake runner and a synthetic capture: no game, "
+                        "no runner, nothing elevated")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
     commands.required = True
     commands.add_parser("doctor", help="state of everything a run needs; changes nothing")
-    setup = commands.add_parser("setup", help="vendor files, proxy build, hosts")
+    setup = commands.add_parser("setup", help="hook pack and runtimes verified, proxy build, hosts")
     setup.add_argument("--force", action="store_true", help="copy and build again even when present")
+    commands.add_parser("runners", help="the runners a run may name")
+    job = commands.add_parser("job", help="several runs as one job, from a rbench-job-1 request file")
+    job.add_argument("request_file", metavar="file", help="the job request (JSON)")
+    job.add_argument("--plan", action="store_true", help="print the plan and its estimate, start nothing")
+    play = commands.add_parser("play", help="start a runner build normally (Play once), for a profile or a save")
+    play.add_argument("runner")
+    play.add_argument("--build", help="build key (default: the runner's default build)")
+    play.add_argument("--purpose", choices=runone.PLAY_PURPOSES, default="profile")
+    play.add_argument("--data-dir", dest="data_dir", help="continue in this data folder of an earlier Play once")
     run = commands.add_parser("run", help="one benchmark run")
-    run.add_argument("runner", choices=runners.ALL_RUNNERS)
+    run.add_argument("runner", help="runner id (see: runners), or kelvaroq")
+    run.add_argument("--build", help="build key (default: the runner's default build)")
     run.add_argument("--preset", default="a", help="preset name (default: a)")
     run.add_argument("--zones", default="all", help="zones to fly: 1,2 or all (default: all)")
     run.add_argument("--warm", action="store_true", help="fly the zones twice, measure the second lap")
@@ -51,7 +69,7 @@ def build_parser():
     run.add_argument("--label", default="", help="free text stored with the run")
     run.add_argument("--settings-xml", metavar="FILE", dest="settings_xml",
                      help="an experiment: put this file into the run's data folder as the game's own "
-                          "settings.xml before the start (source runners only; see docs\\first-runs.md)")
+                          "settings.xml before the start (not for kelvaroq)")
     run.add_argument("--dry-run", action="store_true",
                      help="prepare the run folder, print command and environment, start nothing")
     summarize = commands.add_parser("summarize", help="analyse, check and report a run folder again")
@@ -115,7 +133,7 @@ def latest_complete(cfg, preset):
         name = (record.get("runner") or {}).get("name")
         if name and name not in chosen:
             chosen[name] = folder
-    return [chosen[name] for name in sorted(chosen, key=lambda name: RUNNER_ORDER.get(name, 99))]
+    return [chosen[name] for name in sorted(chosen, key=lambda name: (RUNNER_ORDER.get(name, 99), name))]
 
 
 def _read_json(path):
@@ -130,7 +148,8 @@ def _read_json(path):
 
 def cmd_doctor(cfg, out):
     _say(out, "rbench %s doctor" % __version__)
-    _say(out, "configuration: %s" % (cfg.get("_path") or "built-in defaults (no config.local.json)"))
+    _say(out, "configuration: %s" % (cfg.get("_path") or "built-in defaults (no settings file yet)"))
+    _say(out, "data folder: %s" % cfg["work_dir"])
     if cfg.get("_unknown_keys"):
         _say(out, "[WARN] config: unknown keys are ignored: %s" % ", ".join(cfg["_unknown_keys"]))
     if cfg.get("fake"):
@@ -180,9 +199,22 @@ def cmd_setup(cfg, force, out):
     failed = False
 
     try:
-        manifest = runone.module("vendor").setup_vendor(cfg, force=force)
+        vendor = runone.module("vendor")
+        if hasattr(vendor, "verify_hook_pack"):
+            # The app's way: the hook pack ships with rbench and is only verified here.
+            result = vendor.verify_hook_pack(cfg) or {}
+            problems = [str(text) for text in result.get("problems") or []]
+            if problems:
+                failed = True
+                log("FAILED hook pack: %s" % "; ".join(problems))
+            else:
+                log("hook pack %s verified (%d files)" % (result.get("version", "?"), len(result.get("files") or {})))
+            manifest = {}
+        else:
+            manifest = vendor.setup_vendor(cfg, force=force)
         count = len(manifest.get("files", [])) if isinstance(manifest, dict) else 0
-        log("vendor files ready%s" % (" (%d files in the manifest)" % count if count else ""))
+        if manifest:
+            log("vendor files ready%s" % (" (%d files in the manifest)" % count if count else ""))
         profile = manifest.get("profile") if isinstance(manifest, dict) else None
         if isinstance(manifest, dict) and manifest.get("profile_problem"):
             failed = not profile
@@ -195,6 +227,22 @@ def cmd_setup(cfg, force, out):
     except Exception as error:
         failed = True
         log("FAILED vendor files: %s: %s" % (type(error).__name__, error))
+
+    runtimes = runone.optional_module("runtimes")
+    if runtimes is not None and hasattr(runtimes, "verify_runtimes"):
+        try:
+            verified = runtimes.verify_runtimes(cfg) or {}
+            bad = [name for name, item in verified.items()
+                   if isinstance(item, dict) and item.get("needed", True) and not item.get("verified")]
+            if bad:
+                failed = True
+                log("FAILED runtimes not installed or not verified: %s (the app downloads them on a yes)"
+                    % ", ".join(sorted(bad)))
+            else:
+                log("runtimes verified: %s" % (", ".join(sorted(verified)) or "none needed"))
+        except Exception as error:
+            failed = True
+            log("FAILED runtimes: %s: %s" % (type(error).__name__, error))
 
     proxy = providers.proxy_build_path()
     script = os.path.join(config.repo_dir(), "proxy", "build.cmd")
@@ -370,7 +418,14 @@ def _stop_kelvaroq(cfg, info, log, fake):
     if not _kelvaroq_left(info):
         return True
     try:
-        runone.module("kelvaroq").emergency_stop(cfg, log)
+        adapter = runone.module("kelvaroq")
+        if hasattr(adapter, "stop_engines"):
+            # WP-F: Kelvaroq's own stop and the window close; it reports what still runs and never ends the
+            # launcher.
+            adapter.stop_engines(adapter.detect(cfg), log,
+                                 wait_s=KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
+        else:
+            adapter.emergency_stop(cfg, log)
     except Exception as error:
         log("WARNING Kelvaroq's stop command could not be run: %s: %s" % (type(error).__name__, error))
     end = time.perf_counter() + (KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
@@ -404,12 +459,17 @@ def cmd_stop(cfg, out):
         log("WARNING this console is not elevated: the frame capture's trace session can be neither seen nor "
             "stopped from here. Run bench.py stop again from an elevated console.")
     kelvaroq_run = info.get("runner") == runners.KELVAROQ
+    job_state, job_info = lock.lock_state(lock.job_lock_path(work))
+    job_info = job_info or {}
+    if job_state == "live":
+        log("a job is live (process %s, job %s): asking it to stop; the runs it has not started are skipped" % (
+            job_info.get("pid", "?"), job_info.get("job", "?")))
+        lock.write_stop(work, by="user")
     if state == "live":
         pid = info.get("pid")
         log("a run is live (harness process %s, runner %s, since %s): asking it to stop" % (
             pid, info.get("runner", "?"), info.get("utc", "?")))
-        with open(stop_file, "w", encoding="utf-8") as handle:
-            handle.write(winutil.utc_iso() + "\n")
+        lock.write_stop(work, by="user")
         grace = STOP_GRACE_FAKE_S if fake else (STOP_GRACE_KELVAROQ_S if kelvaroq_run else STOP_GRACE_S)
         end = time.perf_counter() + grace
         said = time.perf_counter()
@@ -479,6 +539,17 @@ def cmd_stop(cfg, out):
     elif os.path.exists(lock_file):
         clean = False
         log("WARNING the lock is still held by a live process")
+    if job_state == "live":
+        # The job reads the stop request between its runs and removes it when it ends.
+        end = time.perf_counter() + (STOP_GRACE_FAKE_S if fake else STOP_GRACE_S)
+        job_file = lock.job_lock_path(work)
+        while time.perf_counter() < end and os.path.exists(job_file) and lock.owner_alive(job_info):
+            time.sleep(0.2)
+        if os.path.exists(job_file) and lock.owner_alive(job_info):
+            clean = False
+            log("WARNING the job (process %s) has not ended yet" % job_info.get("pid", "?"))
+        else:
+            log("the job stopped")
     try:
         os.remove(stop_file)
     except FileNotFoundError:
@@ -489,8 +560,111 @@ def cmd_stop(cfg, out):
     return 0 if clean else 1
 
 
+def cmd_runners(cfg, out):
+    """The runners a run may name: id, display name, profile, prefix and default build."""
+    rows = [("runner", "name", "profile", "prefix", "build", "kind")]
+    for identifier in runners.runner_ids(cfg):
+        try:
+            definition = runners.resolve(cfg, identifier)
+        except KeyError as error:
+            rows.append((identifier, "-", "-", "-", str(error), "-"))
+            continue
+        rows.append((definition.name, definition.display_name,
+                     definition.profile.name + (" (generic)" if definition.profile.generic else ""),
+                     definition.prefix or "-", runners.build_label(definition), definition.kind))
+    widths = [max(len(str(row[column])) for row in rows) for column in range(len(rows[0]))]
+    for row in rows:
+        _say(out, "  ".join(str(cell).ljust(width) for cell, width in zip(row, widths)).rstrip())
+    return 0
+
+
+class _LineEvents:
+    """Prints the job's own events (the runs print their lines themselves)."""
+
+    def __init__(self, out):
+        self.out = out
+
+    def __call__(self, event):
+        kind, data = event["type"], event["data"]
+        if kind == "job_started":
+            _say(self.out, "job %s: %d run(s), estimate %s" % (event["job"], len(data["runs"]),
+                                                               _duration(data["estimate_s"])))
+        elif kind == "job_finished":
+            _say(self.out, "job %s: %s; runs: %s%s" % (event["job"], data["status"], ", ".join(data["runs"]) or "none",
+                                                    "; %d run(s) skipped" % data["skipped"] if data.get("skipped")
+                                                    else ""))
+        elif kind == "error" and event.get("run") is None:
+            _say(self.out, "job: %s: %s" % (data.get("code"), data.get("message")))
+
+
+def _duration(seconds):
+    seconds = int(round(seconds or 0))
+    return "%d h %02d min" % (seconds // 3600, seconds % 3600 // 60) if seconds >= 3600 else \
+        "%d min %02d s" % (seconds // 60, seconds % 60)
+
+
+def cmd_job(cfg, request_file, plan_only, out):
+    try:
+        with open(request_file, "r", encoding="utf-8-sig") as handle:
+            request = json.load(handle)
+    except (OSError, ValueError) as error:
+        _say(out, "wrong arguments: the job request %s cannot be read: %s" % (request_file, error))
+        return runone.EXIT_USAGE
+    try:
+        checked = jobs.plan(cfg, request)
+    except jobs.UsageError as error:
+        _say(out, "wrong arguments: %s" % error)
+        return runone.EXIT_USAGE
+    _say(out, "plan: preset %s, zones %s%s, %d run(s), order %s, estimate %s" % (
+        checked["preset"], checked["request"]["zones"], ", warm lap" if checked["request"]["warm"] else "",
+        len(checked["runs"]), checked["request"]["order"], _duration(checked["estimate_s"])))
+    for item in checked["runs"]:
+        _say(out, "  %2d. %s (%s), repeat %d, about %s%s" % (
+            item["index"], item["runner"], item["build_label"], item["repeat"], _duration(item["estimate_s"]),
+            ", first start of this build" if item["first_start"] else ""))
+    for text in checked["problems"]:
+        _say(out, "preflight [FAIL] %s" % text)
+    if plan_only:
+        return 0 if checked["ok"] else runone.EXIT_REFUSED
+    if not checked["ok"]:
+        _say(out, "refused at preflight: nothing was started")
+        return runone.EXIT_REFUSED
+    emitter = events.Emitter()
+    queue = emitter.subscribe()
+    printer = _LineEvents(out)
+
+    def drain():
+        while True:
+            event = queue.get()
+            if event is None:
+                return
+            printer(event)
+
+    import threading
+    thread = threading.Thread(target=drain, daemon=True)
+    thread.start()
+    try:
+        code = jobs.run_job_blocking(cfg, request, emitter, out=out)
+    finally:
+        queue.put(None)
+        thread.join(5)
+        emitter.unsubscribe(queue)
+    return code
+
+
+def cmd_play(cfg, runner, build, purpose, data_dir, out):
+    try:
+        result = runone.play_once(cfg, runner, build, purpose=purpose, data_dir=data_dir, out=out)
+    except runone.PlayRefused as error:
+        _say(out, "refused: %s" % error)
+        return runone.EXIT_REFUSED
+    _say(out, "play once ended after %.0f s (exit code %s); data folder: %s" % (
+        result["seconds"], result["exit_code"], result["data_dir"]))
+    return 0
+
+
 def main(argv):
-    """Entry point of bench.py. Returns the process exit code."""
+    """Entry point of rbench-cli and bench.py. Returns the process exit code."""
     out = sys.stdout
     try:
         arguments = build_parser().parse_args(argv)
@@ -501,17 +675,31 @@ def main(argv):
     except config.ConfigError as error:
         _say(out, "configuration error: %s" % error)
         return runone.EXIT_USAGE
+    if arguments.fake:
+        cfg["fake"] = True
+    if arguments.command in ("setup", "job", "play", "run"):
+        try:
+            config.ensure_data_root(cfg)
+        except OSError as error:
+            _say(out, "the data folder cannot be made: %s" % error)
+            return runone.EXIT_REFUSED
     try:
         if arguments.command == "doctor":
             return cmd_doctor(cfg, out)
         if arguments.command == "setup":
             return cmd_setup(cfg, arguments.force, out)
+        if arguments.command == "runners":
+            return cmd_runners(cfg, out)
+        if arguments.command == "job":
+            return cmd_job(cfg, arguments.request_file, arguments.plan, out)
+        if arguments.command == "play":
+            return cmd_play(cfg, arguments.runner, arguments.build, arguments.purpose, arguments.data_dir, out)
         if arguments.command == "run":
             return runone.run(cfg, arguments.runner, preset_name=arguments.preset, zones=arguments.zones,
                               warm=arguments.warm, provider=arguments.provider,
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
-                              settings_xml=arguments.settings_xml)
+                              settings_xml=arguments.settings_xml, build=arguments.build)
         if arguments.command == "summarize":
             return cmd_summarize(cfg, arguments.run_folder, out)
         if arguments.command == "compare":

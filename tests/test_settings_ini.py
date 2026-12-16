@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -5,15 +7,15 @@ import re
 import tempfile
 import unittest
 
-from rbench import presets, settings_ini
+from rbench import presets, runners, settings_ini
 
 SOURCE_TABLES = {
     "vodka": ("crates", "larp-game", "src", "settings.rs"),
     "kovak": ("engine", "title", "src", "settings.rs"),
     "yotikz": ("crates", "yotikz-game", "src", "settings.rs"),
 }
-# The six title settings pinned at the title's Series X values (notes\title-settings.md 6.1), in the
-# order of the runners' tables: gamma in [picture], the other five in [untested].
+# The six title settings the presets pin at the title's Series X values, in the order of the runners' tables:
+# gamma in [picture], the other five in [untested].
 TITLE_PINS = ["gamma", "decoration_resolution_shift", "grass_lod", "shadow_alpha_tinted_shadows", "vehicle_hd_count",
               "manual_mip_bias"]
 TITLE_PIN_VALUES = {"gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1",
@@ -137,7 +139,10 @@ def options_in_source(path):
 
 
 def source_dir(runner):
-    """The runner's source folder from the configuration; None when it is not configured or not there."""
+    """The runner's source folder from this PC's configuration; only with RBENCH_REAL_DATA=1 (opt-in to this PC's
+    files), None when it is not configured or not there."""
+    if os.environ.get("RBENCH_REAL_DATA") != "1":
+        return None
     try:
         from rbench import config
         folder = ((config.load_config().get("runners") or {}).get(runner) or {}).get("source_dir")
@@ -304,7 +309,48 @@ class Tables(unittest.TestCase):
                     self.assertEqual(option.section, page, key)
                     self.assertEqual(option.env, env[len(prefix):] if env else None, key)
         if not checked:
-            self.skipTest("no runner source folder is configured (runners.<name>.source_dir)")
+            self.skipTest("no runner source folder is read (RBENCH_REAL_DATA=1 and runners.<name>.source_dir)")
+
+
+TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA", "tequila.exe",
+                            1200, 600, "rel-v1.0.0-01234567")
+
+
+class GenericProfile(unittest.TestCase):
+    """larp-generic (design 7.3.3): vodka's table, keys the fork's exe does not know are dropped and named."""
+
+    def test_the_table_and_block_are_vodkas(self):
+        self.assertEqual(settings_ini.table_name(TEQUILA), "vodka")
+        self.assertEqual(settings_ini.table_name("larp-generic"), "vodka")
+        self.assertEqual(settings_ini.option_count(TEQUILA), settings_ini.option_count("vodka"))
+        a = presets.load_preset("a")
+        self.assertEqual(settings_ini.runner_settings(a, TEQUILA), settings_ini.runner_settings(a, "vodka"))
+        a["runners"]["larp-generic"] = {"settings": {"reflex": "on"}}
+        self.assertEqual(settings_ini.runner_settings(a, TEQUILA)["reflex"], "on")
+        self.assertTrue(settings_ini.render(a, TEQUILA).startswith("; rbench preset a for tequila"))
+
+    def test_keys_the_exe_does_not_know_are_dropped(self):
+        a = presets.load_preset("a")
+        every = settings_ini.runner_settings(a, "vodka")
+        known = set(every) - {"grass_lod", "manual_mip_bias"}
+        self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, known), ["grass_lod", "manual_mip_bias"])
+        self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, None), [])
+        self.assertEqual(settings_ini.dropped_settings(a, "vodka", known), [], "only a generic runner drops keys")
+        with tempfile.TemporaryDirectory() as folder:
+            exe = os.path.join(folder, "tequila.exe")
+            with open(exe, "wb") as handle:
+                handle.write(b"MZ\0" + b"\0".join(key.encode("ascii") for key in sorted(known))
+                             + "\0upscaler_mode".encode("utf-16-le"))
+            found = settings_ini.known_keys_of_exe(exe, list(every))
+            self.assertEqual(found, known)
+            self.assertIsNone(settings_ini.known_keys_of_exe(os.path.join(folder, "absent.exe"), ["x"]))
+            path = os.path.join(folder, "data", settings_ini.TITLE_FOLDER, "settings.ini")
+            result = settings_ini.write_settings(a, TEQUILA, path, found)
+            self.assertEqual(result["dropped"], ["grass_lod", "manual_mip_bias"])
+            self.assertNotIn("grass_lod", result["keys"])
+            written = settings_ini.read_settings(path)
+            self.assertNotIn("grass_lod", written)
+            self.assertEqual(written["upscaler"], "dlss")
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -236,6 +238,105 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(result["code"], 5)
         self.assertFalse(core_support.lock_exists(self.work))
         self.assertEqual(core_support.fake_runner_processes(result["run_dir"]), [])
+
+
+class JobsAndRunnersTest(unittest.TestCase):
+    """rbench-cli runners, job (--plan) and play, in a fake configuration with stand-ins for the other owners'
+    modules and the runner library."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg_path = os.path.join(self.work, "config.json")
+        with open(self.cfg_path, "w", encoding="utf-8") as handle:
+            json.dump({"work_dir": self.work, "fake": True, "game_exe": "", "runners": {},
+                       "kelvaroq": {"install_dir": os.path.join(self.work, "k"),
+                                    "data_dir": os.path.join(self.work, "kd"), "game": "1"}}, handle)
+        patch = unittest.mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def main(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = cli.main(list(argv))
+        return code, out.getvalue()
+
+    def request(self, **request):
+        path = os.path.join(self.work, "job-request.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(request, handle)
+        return path
+
+    def test_runners_lists_ids_profiles_and_builds(self):
+        with core_support.stub_library():
+            code, text = self.main("--config", self.cfg_path, "runners")
+        self.assertEqual(code, 0, text)
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("runner"))
+        tequila = next(line for line in lines if line.startswith("tequila"))
+        for word in ("larp-generic (generic)", "TEQUILA", "v1.0.0 (release, exe 01234567)", "library"):
+            self.assertIn(word, tequila)
+        self.assertTrue(any(line.startswith("vodka ") and "fake build" in line for line in lines), text)
+        self.assertTrue(any(line.startswith("kelvaroq") for line in lines), text)
+
+    def test_job_two_runners_two_repeats_interleaved(self):
+        # Acceptance (WP-A): the job completes from rbench-cli job.
+        path = self.request(runs=[{"runner": "my-vodka"}, {"runner": "tequila"}], preset="a", zones="1", repeats=2,
+                            warm=False, order="interleaved")
+        with core_support.stub_modules(capture=True, library=core_support.stub_library_module()):
+            code, text = self.main("--config", self.cfg_path, "job", path)
+        self.assertEqual(code, 0, text[-5000:])
+        self.assertIn("plan: preset a, zones 1, 4 run(s), order interleaved", text)
+        self.assertRegex(text, r"\n   1\. my-vodka \(vodka\.exe \(picked, exe 01234567\)\), repeat 1")
+        self.assertRegex(text, r"\n   4\. tequila \(v1\.0\.0 \(release, exe 01234567\)\), repeat 2")
+        self.assertRegex(text, r"job J\d{8}T\d{6}Z: 4 run\(s\), estimate")
+        self.assertRegex(text, r"job J\d{8}T\d{6}Z: complete; runs: ")
+        job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
+        with open(os.path.join(self.work, "jobs", job_id, "job.json"), "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual([(item["runner"], item["repeat"], item["status"]) for item in record["runs"]],
+                         [("my-vodka", 1, "complete"), ("tequila", 1, "complete"), ("my-vodka", 2, "complete"),
+                          ("tequila", 2, "complete")])
+        self.assertFalse(core_support.lock_exists(self.work))
+
+    def test_job_plan_only_and_wrong_requests(self):
+        path = self.request(runs=["vodka", "kovak", "yotikz"], preset="a", zones="all", repeats=3, warm=True)
+        with core_support.stub_modules():
+            code, text = self.main("--config", self.cfg_path, "job", path, "--plan")
+        self.assertEqual(code, 0, text)
+        self.assertIn("9 run(s)", text)
+        self.assertIn("first start of this build", text)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "jobs")))
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+        with core_support.stub_modules():
+            code, text = self.main("--config", self.cfg_path, "job", self.request(runs=["nobody"], preset="a"))
+        self.assertEqual(code, runone.EXIT_USAGE)
+        self.assertIn("wrong arguments: unknown runner 'nobody'", text)
+        code, text = self.main("--config", self.cfg_path, "job", os.path.join(self.work, "absent.json"))
+        self.assertEqual(code, runone.EXIT_USAGE)
+        self.assertIn("cannot be read", text)
+
+    def test_play_once(self):
+        with core_support.stub_modules():
+            code, text = self.main("--config", self.cfg_path, "play", "vodka")
+        self.assertEqual(code, 0, text)
+        self.assertIn("play once ended after", text)
+        self.assertIn(os.path.join(self.work, "snapshots", "play"), text)
+        code, text = self.main("--config", self.cfg_path, "play", "kelvaroq")
+        self.assertEqual(code, runone.EXIT_REFUSED)
+        self.assertIn("refused: Kelvaroq is started from its own launcher", text)
+
+    def test_fake_switch_and_the_default_data_root(self):
+        root = os.path.join(self.work, "fresh-root")
+        environ = {"RBENCH_DATA_ROOT": root, "RBENCH_CONFIG": ""}
+        with unittest.mock.patch.dict(os.environ, environ):
+            code, text = self.main("doctor")
+            self.assertFalse(os.path.exists(root), "doctor changes nothing, not even the data root")
+            with core_support.stub_modules():
+                code, text = self.main("--fake", "run", "kovak", "--zones", "1")
+        self.assertEqual(code, 0, text[-4000:])
+        self.assertEqual(len(os.listdir(os.path.join(root, "runs"))), 1)
 
 
 class EndToEndTest(unittest.TestCase):

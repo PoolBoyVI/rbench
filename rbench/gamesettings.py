@@ -1,12 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 r"""The title's own settings of a run, read from the run's files, and their comparison between runs.
 
 The runners set only the options a preset names (settings.ini, conditions.settings proves
 them). Every other option of the title keeps the value of the title's own settings
-profile, and the live tests of 2026-12-14 found those values different between runs:
-Kelvaroq's benchmark ran with grassLod 0.8, vehicleHDCount 0 and manualMipBias -1.5 where
-a fresh profile in vodka and Kovak had 1.0, 2 and 0 (notes\live-smoke.md). This module
-reads what a run's files say about those values. Which of them the presets pin, and to
-what, is decided by the research in notes\title-settings.md, not here.
+profile, and that value can differ between runs: a settings file a launcher puts into the
+data folder can hold other values (another console's, say grassLod 0.8 where a fresh
+profile has 1.0). This module reads what a run's files say about those values. Which of
+them the presets pin, and to what, is decided in the presets (their notes), not here.
 
 Two sources, both optional:
 
@@ -29,18 +30,18 @@ Two sources, both optional:
 The two naming schemes differ ("grass_lod" against "advancedGraphics/grassLod") and so do
 the value spellings ("on" against "true", "high" against a number). normal_key and
 normal_value make the obvious matches (case, underscores, on/true, 1/1.000000); XML_KEYS
-maps the 50 fields of settings.xml that a runner option sets (notes\title-settings.md
-section 2).
+maps the 50 fields of settings.xml that a runner option sets.
 
-What the research established, and what the checks below rest on (title-settings.md):
+What the checks below rest on:
 
 - At its first settings apply the title holds its start values for the console it was started
-  as (SERIES_X; Series S differs in SERIES_S_DIFFERENT), never a file's values. VERIFIED.
+  as (SERIES_X, taken from yotikz's log; rbench holds no table for Series S), never a file's
+  values. VERIFIED in the runners' logs.
 - A runner writes every option its settings.ini sets into every block the title applies, the
   first one included. VERIFIED in the three source runners' code; INFERRED for Kelvaroq.
 - Later, very probably, the title reads storage\settings\settings.xml and applies it. INFERRED;
-  whether it takes a file written on another console is not known. The settings-file experiment
-  of docs\first-runs.md settles both; its answers go into TITLE_APPLIES_SETTINGS_XML and
+  whether it takes a file written on another console is not known. A settings-file experiment
+  with the game settles both; its answers go into TITLE_APPLIES_SETTINGS_XML and
   TITLE_TAKES_OTHER_CONSOLE_XML below. A source runner's data folder therefore holds no
   settings.xml, and Kelvaroq's launcher puts its profile's file into every Kelvaroq run.
 
@@ -73,7 +74,7 @@ RX_OWN_HEAD = re.compile(r"^settings\s+the title's own values at its first apply
 RX_CONTINUATION = re.compile(r"^\s{4,}(\S.*)$")
 RX_FIRST_APPLY = re.compile(r"^settings\s+the title's first settings apply: (.*)$")
 RX_PUT_IN = re.compile(r"^(\w+) (.+?)(?: \(the title's (.*)\))?$")
-# Answers of the settings-file experiment (docs\first-runs.md), which needs the game: does the title apply a
+# Answers of the settings-file experiment, which needs the game: does the title apply a
 # storage\settings\settings.xml after its first settings apply (part 1), and does it take a file written on another
 # console (part 2)? None: not known yet. Enter False or True here once the experiment has answered.
 TITLE_APPLIES_SETTINGS_XML = None
@@ -85,9 +86,8 @@ RX_HELD_CAP = re.compile(
 
 
 # The title's own start values on Series X ("boot preset"): every option of the runners' tables that
-# the title holds, as yotikz v2.7 logs them at its first settings apply (smoke run of 2026-12-14) and
-# as Kelvaroq records them (capabilities.json title_own; console-values.json series-x): the same 90
-# values (notes\title-settings.md sections 3.1 and 4).
+# the title holds, as yotikz v2.7 logs them at its first settings apply when started with
+# --console series-x (the line "settings       the title's own values at its first apply: ...").
 SERIES_X = {
     "resolution": "3840x2160", "frame_rate": "30", "scaling_mode": "1/1", "taa": "2", "motion_blur": "on",
     "motion_blur_limit": "16", "motion_blur_scale": "1", "gamma": "15", "sync_interval": "2", "desired_fps": "30",
@@ -119,19 +119,8 @@ SERIES_X = {
     "world_height_shadow_quality": "0", "map_msaa": "off", "vrs_enabled": "off", "timecycle_quality": "medium",
     "manual_mip_bias": "0",
 }
-# Where the title's start values on Series S differ (Kelvaroq's console-values.json, series-s).
-SERIES_S_DIFFERENT = {
-    "resolution": "1920x1080", "directional_shadow_quality": "medium", "local_shadow_quality": "low",
-    "tessellation": "low", "texture_quality": "medium", "bvh_quality": "low", "decoration_resolution_shift": "1",
-    "grass_lod": "0.8", "hair_gpu_memory_budget": "low", "hair_simulation_quality": "low",
-    "texture_streaming_quality": "low", "shadow_alpha_shadow_quality": "low", "shadow_alpha_tinted_shadows": "off",
-    "shadow_grass_shadows": "low", "tree_quality": "low", "imposter_quality": "low",
-    "vehicle_max_texture_quality": "medium", "vehicle_hd_count": "0", "volumetrics_lighting_quality": "low",
-    "water_simulation_quality": "medium", "water_surface_wave_sim_quality": "medium",
-    "weapon_max_texture_quality": "low", "timecycle_quality": "low", "manual_mip_bias": "-1.5",
-}
 # settings.xml fields that a runner option sets, with the option's key (the same in vodka, Kovak,
-# yotikz and Kelvaroq's catalogue; notes\title-settings.md section 2).
+# yotikz and Kelvaroq's catalogue).
 XML_KEYS = {
     "graphics/gamma": "gamma", "graphics/desiredFPS": "desired_fps",
     "graphics/graphicsQualityPreset": "graphics_quality_preset",
@@ -186,7 +175,7 @@ XML_UNKEYED_SERIES_X = {
 }
 # Options that follow the preset and are checked by conditions.* (output size, the title's frame rate).
 PRESET_KEYS = ("resolution", "frame_rate")
-# Options that do not change the work (title-settings.md section 8.2): no reader of them was found, the map
+# Options that do not change the work: no reader of them was found in the runners' sources, the map
 # only, or vSync, which matters only without a frame-rate cap.
 IRRELEVANT_KEYS = ("desired_fps", "graphics_quality_preset", "sharpen_intensity", "map_msaa", "sync_interval")
 # Options that change the picture but not the work (the brightness): off its value it is a warning, not a fail.
@@ -475,7 +464,7 @@ def check_temporal_aa(found, pins):
         return "pass", expected, observed, found.get("source") or ""
     return "warn", expected, observed, (
         "%s: the title's temporal anti-aliasing field differs from the other runners'; what %s changes against "
-        "%s is not known (an A/B run settles it: docs\\first-runs.md)" % (found.get("source"), found["value"], want))
+        "%s is not known (an A/B run of presets a and a-taa1 settles it)" % (found.get("source"), found["value"], want))
 
 
 def normal_key(name):
@@ -695,7 +684,7 @@ def start_values(record):
 
     Source runners: the log (yotikz lists all 90, vodka and Kovak the start value of each option
     they put in). Kelvaroq: capabilities.json title_own (90 values and the console; whether Kelvaroq
-    measures it in each run or copies it from its console-values.json is not known) and its
+    measures it in each run or takes it from a table of its own is not known) and its
     session.log when imported.
     """
     values, sources = {}, []
@@ -735,11 +724,9 @@ def check_console_preset(record, console):
         wrong["console"] = (found["console"], "series-x")
     evidence = "; ".join(found["sources"])
     if wrong:
-        series_s = [key for key, (value, _want) in wrong.items()
-                    if key in SERIES_S_DIFFERENT and same_value(value, SERIES_S_DIFFERENT[key])]
         observed = ", ".join("%s=%s (Series X: %s)" % (key, value, want) for key, (value, want) in sorted(wrong.items()))
-        if series_s and len(series_s) >= len(wrong) - (1 if "console" in wrong else 0):
-            observed += "; these are the title's Series S start values: it was started as Series S"
+        observed += "; %d start value%s differ%s from Series X" % (
+            len(wrong), "" if len(wrong) == 1 else "s", "s" if len(wrong) == 1 else "")
         return "fail", observed, evidence
     shown = len([key for key in values if key in SERIES_X])
     observed = "%d of %d start values shown, each the Series X value" % (shown, len(SERIES_X))
@@ -850,11 +837,11 @@ def check_file_applied(record, pins):
     other_console = bool(found["console"] and found["console"] != "Xbox Series X")
     if TITLE_APPLIES_SETTINGS_XML is False:
         return "pass", "the title does not apply a settings.xml after its first settings apply", (
-            "the settings-file experiment (docs\\first-runs.md), entered in rbench\\gamesettings.py: %s changes "
+            "the settings-file experiment, entered in rbench\\gamesettings.py: %s changes "
             "nothing" % record.get("xml_file"))
     if other_console and TITLE_TAKES_OTHER_CONSOLE_XML is False:
         return "pass", "the title does not take a settings.xml written on %s" % found["console"], (
-            "the settings-file experiment (docs\\first-runs.md), entered in rbench\\gamesettings.py: %s changes "
+            "the settings-file experiment, entered in rbench\\gamesettings.py: %s changes "
             "nothing" % record.get("xml_file"))
     residual = []
     if found["unkeyed"]:
@@ -874,7 +861,7 @@ def check_file_applied(record, pins):
     return "unknown", "; ".join(residual), (
         "Kelvaroq's launcher put %s into the run's data folder. Whether the title applies a settings.xml after "
         "its first settings apply, and whether it takes a file written on another console, is not known: the "
-        "settings-file experiment of docs\\first-runs.md settles it with two short starts of vodka; the residual "
+        "settings-file experiment settles it with two short starts of a runner; the residual "
         "above is in force only if it does" % record.get("xml_file"))
 
 
@@ -890,7 +877,9 @@ def container_now(run_dir, record):
     folder = os.path.join(run_dir, "data", TITLE_FOLDER, *str(relative).split("/"))
     if not os.path.isdir(folder):
         return None
-    return {"sha256": datadir.digest(datadir._container_files(folder)),
+    # datadir.container_files is the public name (WP-B); the private one stays as an alias for all of v1.
+    files = getattr(datadir, "container_files", None) or datadir._container_files
+    return {"sha256": datadir.digest(files(folder)),
             "versions": sorted(name for name in os.listdir(folder) if os.path.isdir(os.path.join(folder, name)))}
 
 

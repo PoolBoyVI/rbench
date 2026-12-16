@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -128,6 +130,36 @@ class LockTest(unittest.TestCase):
         old = time.time() - 60
         os.utime(self.path, (old, old))
         self.assertEqual(lock.lock_state(self.path), ("stale", {}))
+
+    def test_stop_requests(self):
+        self.assertIsNone(lock.read_stop(self.work))
+        lock.write_stop(self.work, by="shutdown", force=True)
+        request = lock.read_stop(self.work)
+        self.assertEqual((request["by"], request["force"], request["pid"]), ("shutdown", True, os.getpid()))
+        self.assertTrue(request["utc"].endswith("Z"))
+        lock.clear_stop(self.work)
+        self.assertIsNone(lock.read_stop(self.work))
+        lock.clear_stop(self.work)                          # nothing to clear: no error
+        with open(lock.stop_path(self.work), "w", encoding="utf-8") as handle:
+            handle.write("now\n")                           # the form of older versions
+        self.assertEqual(lock.read_stop(self.work), {"by": "user", "force": False})
+
+    def test_busy_names_the_job_or_run_of_another_process(self):
+        self.assertIsNone(lock.busy(self.work))
+        job = lock.JobLock(self.work)
+        job.acquire({"job": "J20261216T000000Z"})
+        self.addCleanup(job.release)
+        self.assertEqual(lock.job_lock_path(self.work), os.path.join(self.work, "LIVE-JOB.lock"))
+        self.assertTrue(os.path.isfile(lock.job_lock_path(self.work)))
+        self.assertIsNone(lock.busy(self.work), "this process's own locks do not make it busy")
+        with unittest.mock.patch.object(lock.os, "getpid", return_value=os.getpid() + 1):
+            found = lock.busy(self.work)
+        self.assertEqual(found["what"], "job")
+        self.assertEqual(found["info"]["job"], "J20261216T000000Z")
+        with self.assertRaises(lock.LockHeld):
+            lock.JobLock(self.work).acquire({"job": "J2"})
+        job.release()
+        self.assertFalse(os.path.exists(lock.job_lock_path(self.work)))
 
     def test_no_lock(self):
         self.assertEqual(lock.lock_state(self.path), ("none", None))

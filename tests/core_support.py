@@ -1,9 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Support for the core owner's tests: a fake configuration, stand-ins for the
 other owners' modules, and helpers that look for left-over processes.
 
 The stand-ins make the harness tests independent of the real presets,
 capture and analysis modules: those have their own tests. They are put into
-sys.modules only for the duration of a test.
+sys.modules only for the duration of a test. stub_library() stands in for the
+runner library (WP-E2, design 7.3.5) with constructed records: "my-vodka" (a
+picked vodka build, profile vodka) and "tequila" (a release of a LARP fork whose
+detection found the prefix TEQUILA, profile larp-generic). Every value here is
+made up; nothing comes from a real PC, runner or game file.
 """
 import contextlib
 import json
@@ -21,14 +27,19 @@ from rbench import config, lock, runners, winutil  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _usable(base):
+    return bool(base) and " " not in base and base.isascii() and len(base) <= 60
+
+
 def temp_dir():
-    """A fresh folder with a short ASCII path without spaces. The system temp
-    folder is used when its path qualifies, else a folder beside the work
-    folder's scratch space."""
-    base = tempfile.gettempdir()
-    if " " in base or not base.isascii() or len(base) > 60:
-        base = os.path.join(os.path.dirname(REPO), "scratch", "build-core", "tmp")
-        os.makedirs(base, exist_ok=True)
+    """A fresh folder with a short ASCII path without spaces: under RBENCH_TEST_SCRATCH when it is set, else in
+    the system temp folder (its 8.3 short form when the long one does not qualify)."""
+    from rbench import paths
+    candidates = [os.environ.get("RBENCH_TEST_SCRATCH"), tempfile.gettempdir()]
+    candidates.append(paths.short_form(tempfile.gettempdir()) if os.path.isdir(tempfile.gettempdir()) else None)
+    base = next((os.path.abspath(item) for item in candidates if item and _usable(os.path.abspath(item))),
+                tempfile.gettempdir())
+    os.makedirs(base, exist_ok=True)
     return tempfile.mkdtemp(prefix="rb-", dir=base)
 
 
@@ -46,7 +57,10 @@ def fake_config(work_dir, **overrides):
 
 
 class StubCapture:
-    """Stands in for presentmon.Capture and FakeCapture: same constructor and methods."""
+    """Stands in for presentmon.Capture and FakeCapture, and for what capture.open (WP-D) returns: same
+    constructor and methods. backend says "fake", as capture.open's fake backend would."""
+
+    backend = "fake"
 
     instances = []
     fail_start = False
@@ -97,16 +111,17 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
                 "env": {"RESOLUTION": "3840x2160", "DLSS_PRESET": "K"}}
 
     def runner_env(preset, runner):
-        prefix = runners.get(runner).prefix
+        prefix = runner.prefix if isinstance(runner, runners.RunnerDef) else runners.get(runner).prefix
         return {"%s_%s" % (prefix, key): value for key, value in preset["env"].items()}
 
     presets.load_preset, presets.runner_env = load_preset, runner_env
 
     settings_ini = types.ModuleType("rbench.settings_ini")
 
-    def write_settings(preset, runner, path):
+    def write_settings(preset, runner, path, known_keys=None):
         with open(path, "w", encoding="utf-8") as handle:
-            handle.write("; stub settings for %s, preset %s\n" % (runner, preset["name"]))
+            handle.write("; stub settings for %s, preset %s\n" % (getattr(runner, "name", runner), preset["name"]))
+        return {"keys": [], "dropped": []}
 
     settings_ini.write_settings = write_settings
 
@@ -159,23 +174,120 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
         return result
 
     kelvaroq.run_kelvaroq = run_kelvaroq
+    kelvaroq.detect = lambda cfg: {"installed": False}
+    kelvaroq.stop_engines = lambda info, log, wait_s=20: []
     return {"rbench.presets": presets, "rbench.settings_ini": settings_ini, "rbench.presentmon": presentmon,
             "rbench.analyse": analyse, "rbench.checks_api": checks_api, "rbench.report": report,
             "rbench.vendor": vendor, "rbench.kelvaroq": kelvaroq}
 
 
+def stub_capture_module():
+    """A stand-in for capture.py (WP-D): open() gives a StubCapture."""
+    capture = types.ModuleType("rbench.capture")
+    capture.opened = []
+
+    def open_capture(cfg, run_dir, process_name, backend=None):
+        capture.opened.append((run_dir, process_name, backend))
+        return StubCapture(cfg.get("presentmon_exe"), cfg.get("presentmon_sha256"), run_dir, process_name)
+
+    capture.open = open_capture
+    capture.status = lambda cfg: {"backend": "fake" if cfg.get("fake") else "direct", "ready": True,
+                                  "detail": "stand-in capture", "leftover_session": False, "broker_running": False}
+    return capture
+
+
 @contextlib.contextmanager
-def stub_modules(kelvaroq_result=None, without=()):
+def stub_modules(kelvaroq_result=None, without=(), capture=True, library=None):
     """Stand-ins for the other owners' modules while the block runs. Yields the
     list of analysis calls, each (step, the run's status at that moment).
-    Modules named in without are made unimportable instead."""
+    Modules named in without are made unimportable instead. capture: stand in
+    for capture.py (capture.open gives a StubCapture; WP-D's real module would
+    use the real presentmon, which is stubbed here); False: no capture.py at all,
+    as before WP-D. library: a stub library module (stub_library_module)."""
     calls = []
     modules = _stub_modules(calls, kelvaroq_result)
+    modules["rbench.capture"] = stub_capture_module() if capture else None
+    if library is not None:
+        modules["rbench.library"] = library
     for name in without:
         modules["rbench." + name] = None        # None in sys.modules makes the import fail
     StubCapture.reset()
     with mock.patch.dict(sys.modules, modules):
         yield calls
+
+
+# ---------------------------------------------------------------- a stand-in runner library (WP-E2)
+
+FAKE_EXE_SHA256 = "0123456789abcdef" * 4
+
+
+def library_records():
+    """Constructed runner.json and build.json records (app-runner-1, app-build-1)."""
+    return {
+        "my-vodka": {
+            "runner": {"schema": "app-runner-1", "id": "my-vodka", "name": "vodka (my fork)", "profile": "vodka",
+                       "source": {"kind": "picked"},
+                       "detected": {"prefix": "LARP", "exe_name": "vodka.exe", "family": "larp"},
+                       "added_utc": "2026-12-16T00:00:00Z", "default_build": "exe-0123456789ab"},
+            "builds": {"exe-0123456789ab": {
+                "schema": "app-build-1", "runner": "my-vodka", "key": "exe-0123456789ab",
+                "source": {"kind": "picked", "file_name": "vodka.exe"},
+                "exe": {"name": "vodka.exe", "sha256": FAKE_EXE_SHA256, "bytes": 1024,
+                        "build_id": "VODKA-BUILD-ID:dev", "prefix": "LARP"}}},
+        },
+        "tequila": {
+            "runner": {"schema": "app-runner-1", "id": "tequila", "name": "Tequila (a LARP fork)",
+                       "profile": "larp-generic",
+                       "source": {"kind": "release", "repo": "example/tequila"},
+                       "detected": {"prefix": "TEQUILA", "exe_name": "tequila.exe", "family": "larp"},
+                       "added_utc": "2026-12-16T00:00:00Z", "default_build": "rel-v1.0.0-01234567"},
+            "builds": {"rel-v1.0.0-01234567": {
+                "schema": "app-build-1", "runner": "tequila", "key": "rel-v1.0.0-01234567",
+                "source": {"kind": "release", "repo": "example/tequila", "tag": "v1.0.0"},
+                "exe": {"name": "tequila.exe", "sha256": FAKE_EXE_SHA256, "bytes": 2048,
+                        "build_id": "TEQUILA-BUILD-ID:dev", "prefix": "TEQUILA"}}},
+        },
+    }
+
+
+def stub_library_module(records=None):
+    """A stand-in for rbench.library with the interface of design 7.3.5 (the parts runners.resolve and runone
+    use), over in-memory records."""
+    records = records if records is not None else library_records()
+    library = types.ModuleType("rbench.library")
+
+    def list_runners(cfg):
+        return [dict(entry["runner"]) for entry in records.values()]
+
+    def get_runner(cfg, runner_id):
+        if runner_id not in records:
+            raise KeyError("no runner %r in the library" % runner_id)
+        return dict(records[runner_id]["runner"])
+
+    def get_build(cfg, runner_id, key):
+        try:
+            return dict(records[runner_id]["builds"][key])
+        except KeyError:
+            raise KeyError("runner %s has no build %s" % (runner_id, key))
+
+    def default_build(cfg, runner_id):
+        return get_runner(cfg, runner_id).get("default_build")
+
+    def runner_dir(cfg, runner_id):
+        from rbench import paths
+        return os.path.join(paths.library_dir(cfg), "runners", runner_id)
+
+    library.list_runners, library.get_runner, library.get_build = list_runners, get_runner, get_build
+    library.default_build, library.runner_dir = default_build, runner_dir
+    return library
+
+
+@contextlib.contextmanager
+def stub_library(records=None):
+    """rbench.library replaced by stub_library_module while the block runs."""
+    library = stub_library_module(records)
+    with mock.patch.dict(sys.modules, {"rbench.library": library}):
+        yield library
 
 
 def children_of(pid=None):
@@ -208,12 +320,16 @@ def only_run_dir(work_dir):
 
 
 def run_fake(work_dir, runner="vodka", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
-             without=(), during=None, display="", **arguments):
+             without=(), during=None, display="", library=None, capture=True, **arguments):
     """One harness run with the fake runner in work_dir. Returns a dict with
     "code", "run_dir" (None when no folder was made), "record", "output" and
     "calls" (the analysis steps the stand-ins saw). during(work_dir), when
     given, runs on a thread beside the harness. display names the stand-in
-    display state (RBENCH_FAKE_DISPLAY, rbench.display.FAKE_VARIANTS)."""
+    display state (RBENCH_FAKE_DISPLAY, rbench.display.FAKE_VARIANTS).
+    library: a stub library module (stub_library_module()); capture: True
+    stands in for capture.py (capture.open), False runs without it (the
+    presentmon path of a build before WP-D). Other arguments (build, emit,
+    capture_factory, job, ...) go to runone.run."""
     import io
     import threading
     from rbench import runone
@@ -223,8 +339,8 @@ def run_fake(work_dir, runner="vodka", zones="4", fail="", speed=40, stubs=True,
     out = io.StringIO()
     helper = None
     with mock.patch.dict(os.environ, environ):
-        context = stub_modules(kelvaroq_result=kelvaroq_result, without=without) if stubs \
-            else contextlib.nullcontext([])
+        context = stub_modules(kelvaroq_result=kelvaroq_result, without=without, capture=capture,
+                               library=library) if stubs else contextlib.nullcontext([])
         with context as calls:
             if during is not None:
                 helper = threading.Thread(target=during, args=(work_dir,), daemon=True)
@@ -268,13 +384,18 @@ def file_contains(path, text):
         return False
 
 
-def make_profile_vendor(work_dir, manifest=True, layout="vendor"):
+# The container name make_profile_vendor uses. test_datadir.py (WP-B) compares with this literal; it changes to an
+# invented id together with that file (request to WP-B: use core_support.PROFILE_CONTAINER there).
+PROFILE_CONTAINER = "SettingsProfileSettings~0b4e25fca06268d0"
+
+
+def make_profile_vendor(work_dir, manifest=True, layout="vendor", name=None):
     """A settings profile container in work_dir\\vendor\\profile, as setup leaves
     it: the vendor layout (7952987A\\saves\\<user>\\<save>\\<container>) and,
     with manifest, the vendor manifest's "profile" section. Returns
     (container folder, the container's hash)."""
     import hashlib
-    name = "SettingsProfileSettings~0b4e25fca06268d0"
+    name = name or PROFILE_CONTAINER
     root = os.path.join(work_dir, "vendor", "profile")
     if layout == "vendor":
         relative = "7952987A/saves/0009000000000001/00000000-0000-0000-0000-00007952987a/" + name

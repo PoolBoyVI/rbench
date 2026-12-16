@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -8,14 +10,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from rbench import presets, settings_ini
+from rbench import presets, runners, settings_ini
 
 
 class LoadPresets(unittest.TestCase):
 
     def test_the_presets_load_with_their_hash(self):
-        self.assertEqual(presets.list_presets(), ["a", "a-taa1", "b", "settings-probe"])
-        for name in ("a", "a-taa1", "b", "settings-probe"):
+        self.assertEqual(presets.list_presets(), ["a", "a-taa1", "b"])
+        for name in ("a", "a-taa1", "b"):
             preset = presets.load_preset(name)
             with open(os.path.join(presets.presets_dir(), name + ".json"), "rb") as handle:
                 self.assertEqual(preset["sha256"], hashlib.sha256(handle.read()).hexdigest())
@@ -41,14 +43,20 @@ class LoadPresets(unittest.TestCase):
         for runner in ("vodka", "kovak", "yotikz"):
             self.assertEqual(presets.runner_expect(taa1, runner)["title_settings"]["taa"], "1")
 
-    def test_the_settings_probe_leaves_the_frame_rate_to_the_launch(self):
-        # For the settings-file experiment: nothing of ours may overwrite what the game's settings file holds.
-        a, probe = presets.load_preset("a"), presets.load_preset("settings-probe")
-        self.assertNotIn("frame_rate", probe["settings"])
-        for key in a["expect"]["title_settings"]:
-            self.assertNotIn(key, probe["settings"])
-        self.assertNotIn("title_settings", probe["expect"])
-        self.assertEqual(presets.runner_env(probe, "vodka")["LARP_FRAME_RATE"], "60")
+    def test_the_presets_name_no_private_notes_and_b_not_kelvaroq(self):
+        # Design 9.4: the settings probe (an experiment) is gone, b's title does not name Kelvaroq, and no preset
+        # points to notes that are not part of the repository.
+        self.assertFalse(os.path.exists(os.path.join(presets.presets_dir(), "settings-probe.json")))
+        self.assertNotIn("Kelvaroq", presets.load_preset("b")["title"])
+        for name in presets.list_presets():
+            text = " ".join(presets.load_preset(name)["notes"])
+            self.assertNotIn("notes\\", text)
+            self.assertNotIn("first-runs.md", text)
+
+    def test_default_preset_by_graphics_vendor(self):
+        self.assertEqual(presets.default_preset_name("nvidia"), "a")
+        for vendor in ("amd", "intel", "other", None):
+            self.assertEqual(presets.default_preset_name(vendor), "b")
 
     def test_preset_b_has_no_render_size(self):
         expect = presets.load_preset("b")["expect"]
@@ -82,9 +90,12 @@ class Validation(unittest.TestCase):
         self.assertIn("`console`", self.problems(lambda p: p.update(console="xbox")))
         self.assertIn("`notes`", self.problems(lambda p: p.update(notes="text")))
         self.assertIn("unknown keys: colour", self.problems(lambda p: p["runners"]["yotikz"].update(colour=1)))
-        self.assertIn("only vodka, kovak, yotikz", self.problems(lambda p: p["runners"].update(kelvaroq={})))
+        self.assertIn("only the profiles vodka, kovak, yotikz, larp-generic",
+                      self.problems(lambda p: p["runners"].update(kelvaroq={})))
         self.assertIn("without the runner's prefix", self.problems(lambda p: p["env"].update(LARP_RESOLUTION="1")))
         self.assertIn("belongs to the harness", self.problems(lambda p: p["env"].update(DATA_DIR="C:\\x")))
+        self.assertIn("larp-generic option", self.problems(
+            lambda p: p["runners"].update({"larp-generic": {"settings": {"upscaler": "magic"}}})))
         self.assertIn("in capitals", self.problems(lambda p: p["env"].update(resolution="1")))
         self.assertIn("has no option", self.problems(lambda p: p["settings"].update(frame_cap="60")))
         self.assertIn("`expect.frame_rate`", self.problems(lambda p: p["expect"].update(frame_rate="60")))
@@ -154,6 +165,31 @@ class Environment(unittest.TestCase):
                 self.assertEqual(len(findings), 1, findings)
                 self.assertEqual(findings[0][0], level)
                 self.assertIn(text, findings[0][1])
+
+    def test_a_runner_follows_its_profile_and_prefix_not_its_id(self):
+        # Design 7.3.3: "my-vodka" (profile vodka) gets vodka's variables; "tequila" (larp-generic, prefix TEQUILA)
+        # gets the preset's variables with its own prefix and the union of the forbidden suffixes.
+        a = presets.load_preset("a")
+        mine = runners.RunnerDef("my-vodka", "vodka (my fork)", runners.PROFILES["vodka"], "LARP", "vodka.exe",
+                                 600, 150, "exe-0123456789ab")
+        tequila = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA",
+                                    "tequila.exe", 1200, 600, "rel-v1.0.0-01234567")
+        self.assertEqual(presets.runner_env(a, mine), presets.runner_env(a, "vodka"))
+        self.assertEqual(presets.runner_env(a, tequila), {"TEQUILA_RESOLUTION": "3840x2160",
+                                                          "TEQUILA_DLSS_PRESET": "K"})
+        self.assertEqual(presets.runner_env(a, "larp-generic", "TEQUILA"), presets.runner_env(a, tequila))
+        self.assertIn("TEQUILA_DATA_DIR", presets.harness_variables(tequila))
+        forbidden = presets.forbidden_variables(tequila)
+        for suffix in ("FRAME_RATE", "PROFILE", "FRAME_CAP", "RAIN_FIX"):
+            self.assertIn("TEQUILA_" + suffix, forbidden)
+        env = dict(presets.runner_env(a, tequila), TEQUILA_DATA_DIR="C:\\r\\data")
+        self.assertEqual(presets.check_environment(a, tequila, env), [])
+        findings = presets.environment_findings(a, tequila, dict(env, TEQUILA_REFLEX="on", TEQUILA_LOG="debug"))
+        self.assertEqual(sorted(level for level, _ in findings), ["fail", "warn"])
+        self.assertEqual(presets.runner_expect(a, tequila), presets.runner_expect(a, "vodka"))
+        self.assertEqual(presets.forbidden_prefixes(tequila)[-1], "TEQUILA_")
+        with self.assertRaises(presets.PresetError):
+            presets.runner_env(a, "larp-generic")
 
     def test_larp_names_in_vodka_are_its_own(self):
         a = presets.load_preset("a")

@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""runone.play_once in fake mode, and fake mode from an installed layout (no tests\\ folder, Python under the
+launcher's runtime\\ folder)."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import io
+import json
+import shutil
+import subprocess
+import threading
+import unittest
+from unittest import mock
+
+import core_support
+from rbench import events, fake_runner, lock, paths, runone, winutil
+
+
+class PlayOnce(unittest.TestCase):
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg = core_support.fake_config(self.work)
+        self.patch = mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": ""})
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def assert_clean(self):
+        self.assertFalse(core_support.lock_exists(self.work))
+        self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
+
+    def test_a_fresh_data_folder_without_hook_plugin_or_capture(self):
+        # Acceptance (WP-A): the build starts the normal way in a fresh data folder, which is returned.
+        emitter = events.Emitter()
+        out = io.StringIO()
+        with core_support.stub_modules(capture=True, library=core_support.stub_library_module()) as calls:
+            result = runone.play_once(self.cfg, "tequila", purpose="profile", emit=emitter, out=out)
+            opened = sys.modules["rbench.capture"].opened
+        self.assertEqual(result["exit_code"], 0, out.getvalue())
+        self.assertEqual((result["runner"], result["build"], result["purpose"]),
+                         ("tequila", "rel-v1.0.0-01234567", "profile"))
+        data_dir = result["data_dir"]
+        self.assertEqual(os.path.dirname(os.path.dirname(data_dir)), os.path.join(self.work, "snapshots", "play"))
+        self.assertEqual(os.path.basename(os.path.dirname(data_dir)), result["play_id"])
+        container = os.path.join(data_dir, *fake_runner.PLAY_USER_DIR, fake_runner.PLAY_CONTAINER)
+        self.assertTrue(os.path.isfile(os.path.join(container, "v8", "manifest")))
+        self.assertFalse(os.path.exists(os.path.join(data_dir, *fake_runner.PLAY_USER_DIR, fake_runner.PLAY_SLOT)))
+        # No capture, no analysis, no run folder, no hook or plugin.
+        self.assertEqual(opened, [])
+        self.assertEqual(calls, [])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+        with open(os.path.join(os.path.dirname(data_dir), "play.json"), "r", encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual(record["schema"], "rbench-play-1")
+        self.assertEqual(record["profile"], "larp-generic")
+        own = {name for name in record["env"] if not name.startswith("RBENCH_FAKE_")}
+        self.assertEqual(own, {"TEQUILA_DATA_DIR", "TEQUILA_CACHE_DIR", "TEQUILA_DLSS_PATH", "TEQUILA_STREAMLINE_DIR"})
+        self.assertEqual(record["env"]["TEQUILA_DATA_DIR"], data_dir)
+        self.assertEqual(record["env"]["RBENCH_FAKE_PREFIX"], "TEQUILA")
+        for name in record["env"]:
+            self.assertFalse(name.startswith(("BENCHMARK_", "RBENCH_PROXY", "SHVI", "VISE")), name)
+        self.assertNotIn("--input-script", " ".join(record["command"]))
+        with open(os.path.join(os.path.dirname(data_dir), "runner.log"), "r", encoding="utf-8",
+                  errors="replace") as handle:
+            self.assertIn("settings profile", handle.read())
+        kinds = [event["type"] for event in emitter.replay(0) if event["type"] != "stage"]
+        self.assertEqual(kinds, ["runner_started", "runner_stopped"])
+        self.assertEqual(emitter.replay(0)[-1]["data"], {"how": "ended", "exit_code": 0})
+        self.assert_clean()
+
+    def test_a_save_and_continuing_in_the_same_folder(self):
+        with core_support.stub_modules():
+            first = runone.play_once(self.cfg, "vodka", purpose="profile", out=io.StringIO())
+            second = runone.play_once(self.cfg, "vodka", purpose="save", data_dir=first["data_dir"],
+                                      out=io.StringIO())
+        self.assertEqual(second["data_dir"], first["data_dir"])
+        self.assertEqual(second["play_id"], first["play_id"])
+        user = os.path.join(first["data_dir"], *fake_runner.PLAY_USER_DIR)
+        self.assertTrue(os.path.isdir(os.path.join(user, fake_runner.PLAY_CONTAINER)))
+        self.assertTrue(os.path.isfile(os.path.join(user, fake_runner.PLAY_SLOT, "slot")))
+        self.assert_clean()
+
+    def test_cancel_closes_the_runner(self):
+        cancel = threading.Event()
+        emitter = events.Emitter()
+        watcher = emitter.subscribe()
+
+        def cancel_when_started():
+            while True:
+                event = watcher.get(timeout=60)
+                if event["type"] == "runner_started":
+                    break
+            # Once its window is there, so that it is closed the orderly way (before, it would be ended by force).
+            core_support.wait_for(lambda: winutil.find_main_window(event["data"]["pid"]), 30)
+            cancel.set()
+
+        helper = threading.Thread(target=cancel_when_started, daemon=True)
+        helper.start()
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "100000"}), core_support.stub_modules():
+            result = runone.play_once(self.cfg, "kovak", emit=emitter, cancel=cancel, out=io.StringIO())
+        helper.join(10)
+        self.assertLess(result["seconds"], 60)
+        stopped = [event for event in emitter.replay(0) if event["type"] == "runner_stopped"]
+        self.assertEqual(stopped[0]["data"]["how"], "closed", stopped)
+        self.assertEqual(result["exit_code"], 0)
+        self.assert_clean()
+
+    def test_refusals(self):
+        held = lock.RunLock(self.work)
+        held.acquire({"runner": "kovak"})
+        try:
+            with self.assertRaises(runone.PlayRefused) as caught:
+                runone.play_once(self.cfg, "vodka", out=io.StringIO())
+            self.assertIn("is live", str(caught.exception))
+            self.assertIn("LIVE-RUN.lock", str(caught.exception))
+        finally:
+            held.release()
+        for arguments, words in ((("kelvaroq",), "own launcher"), (("no-such",), "unknown runner"),
+                                 (("vodka", None, "other"), "purpose must be"),
+                                 (("vodka", None, "save", os.path.join(self.work, "absent")), "does not exist")):
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(runone.PlayRefused) as caught:
+                    runone.play_once(self.cfg, *arguments, out=io.StringIO())
+                self.assertIn(words, str(caught.exception))
+        real = core_support.fake_config(self.work, fake=False, runners={"vodka": {
+            "exe": os.path.join(self.work, "build", "vodka.exe"), "cache_dir": os.path.join(self.work, "cache")}})
+        with self.assertRaises(runone.PlayRefused) as caught:
+            runone.play_once(real, "vodka", out=io.StringIO())
+        self.assertIn("game file", str(caught.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.work, "snapshots")))
+        self.assert_clean()
+
+
+class InstalledLayout(unittest.TestCase):
+    """Acceptance (WP-A): fake mode from <install>\\app (rbench\\, presets\\, routes\\, no tests\\), started by the
+    Python of <install>\\runtime as the launcher does (RBENCH_LAUNCHER)."""
+
+    def setUp(self):
+        self.root = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.root)
+
+    def make_install(self):
+        install = os.path.join(self.root, "inst")
+        app = os.path.join(install, "app")
+        ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+        for name in ("rbench", "presets", "routes"):
+            shutil.copytree(os.path.join(paths.app_root(), name), os.path.join(app, name), ignore=ignore)
+        runtime = os.path.join(install, "runtime")
+        os.makedirs(runtime)
+        # The runtime's python.exe: the standard library's venv redirector, pointed at this Python by pyvenv.cfg
+        # (files of this PC; the real installer ships the embeddable Python there).
+        redirector = os.path.join(sys.base_prefix, "Lib", "venv", "scripts", "nt", "python.exe")
+        if not os.path.isfile(redirector):
+            self.skipTest("this Python has no venv redirector to stand in for runtime\\python.exe")
+        shutil.copy2(redirector, os.path.join(runtime, "python.exe"))
+        with open(os.path.join(runtime, "pyvenv.cfg"), "w", encoding="utf-8") as handle:
+            handle.write("home = %s\ninclude-system-site-packages = false\nversion = %d.%d.%d\n" % (
+                sys.base_prefix, *sys.version_info[:3]))
+        return install, app
+
+    def test_a_fake_run_and_job_from_the_installed_layout(self):
+        install, app = self.make_install()
+        self.assertFalse(os.path.exists(os.path.join(app, "tests")))
+        data = os.path.join(self.root, "data")
+        request = os.path.join(self.root, "job.json")
+        with open(request, "w", encoding="utf-8") as handle:
+            json.dump({"runs": ["vodka", "kovak"], "preset": "a", "zones": "1", "repeats": 1, "warm": False},
+                      handle)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from rbench import cli, paths; "
+                "print('python:', paths.python_exe()); print('app:', paths.app_root()); "
+                "sys.exit(cli.main(sys.argv[2:]))")
+        env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
+        env.update({"RBENCH_LAUNCHER": os.path.join(install, "rbench-cli.exe"), "RBENCH_DATA_ROOT": data,
+                    "RBENCH_FAKE_SPEED": "40"})
+        python = os.path.join(install, "runtime", "python.exe")
+        done = subprocess.run([python, "-I", "-c", code, app, "--fake", "job", request], cwd=self.root, env=env,
+                              capture_output=True, timeout=600, stdin=subprocess.DEVNULL,
+                              creationflags=winutil.CREATE_NO_WINDOW)
+        output = (done.stdout + done.stderr).decode("utf-8", "replace")
+        self.assertEqual(done.returncode, 0, output[-6000:])
+        self.assertIn("python: %s" % python, output)
+        self.assertIn("app: %s" % app, output)
+        runs = sorted(os.listdir(os.path.join(data, "runs")))
+        self.assertEqual(len(runs), 2, output[-4000:])
+        for name in runs:
+            with open(os.path.join(data, "runs", name, "run.json"), "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+            self.assertEqual(record["status"], "complete", output[-4000:])
+            self.assertIn("fake", record["flags"])
+        self.assertTrue(os.path.isdir(os.path.join(data, "hosts")))
+        self.assertTrue(os.path.isdir(os.path.join(data, "jobs")))
+        self.assertFalse(os.path.exists(os.path.join(data, "LIVE-RUN.lock")))
+        self.assertFalse(os.path.exists(os.path.join(data, "LIVE-JOB.lock")))
+
+
+if __name__ == "__main__":
+    unittest.main()
