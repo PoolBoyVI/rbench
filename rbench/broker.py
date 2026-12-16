@@ -17,7 +17,11 @@ and asks it for captures. What the broker trusts and what it does not:
 - fixed commands only, every argument checked (capture_id [A-Za-z0-9-]{1,64}, process_name
   [A-Za-z0-9._-]{1,64}.exe); anything else is answered {"ok": false, "error": "refused"};
 - PresentMon writes into %ProgramData%\\rbench\\capture\\<capture_id>\\ (administrators own it; no reparse point
-  on the way); the app copies the files from there and then sends "release";
+  on the way); the app copies the files from there and then sends "release". Nobody but SYSTEM and Administrators
+  may change these folders: each capture folder is made with its own protected access list (not inherited),
+  a staging root that lets others write gets the protected list (an installer that only adds permissions
+  leaves ProgramData's "Users may add files"), a parent that lets others delete or re-permission the root is
+  refused, and a folder someone else owns is never emptied by the broker;
 - it ends an active capture the orderly way (PresentMon's own stop, so the CSV is whole) when the app's process
   ends, when the pipe breaks, on "bye", and at the end of the Windows session (a hidden top-level window answers
   WM_QUERYENDSESSION and, on WM_ENDSESSION, stops the capture, tells the app {"event": "ended_by_session"}
@@ -70,6 +74,16 @@ _INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 _SYNCHRONIZE = 0x00100000
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _OWNER_SECURITY_INFORMATION = 0x1
+_DACL_SECURITY_INFORMATION = 0x4
+_INHERIT_ONLY_ACE = 0x08
+_ALLOWED_ACE_TYPES = (0x0, 0x9)            # ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_CALLBACK_ACE: mask, then the SID
+_DENIED_ACE_TYPES = (0x1, 0x6, 0xA, 0xC)
+# Rights by which someone could change what an elevated process writes into a folder: add files or folders,
+# write data, extended attributes or attributes (a reparse point), delete it or its children, change its
+# permissions or owner, and the generic rights that include them.
+_WRITE_RIGHTS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# Rights on the parent by which someone could put another folder in the root's place.
+_REPLACE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
 _SE_FILE_OBJECT = 1
 _FOLDERID_PROGRAM_DATA = "62AB5D82-FDC1-4DC3-A9DD-070D1D495D97"
 
@@ -100,6 +114,10 @@ _advapi32.GetNamedSecurityInfoW.argtypes = [wt.LPCWSTR, ctypes.c_int, wt.DWORD, 
                                             ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
                                             ctypes.POINTER(ctypes.c_void_p)]
 _advapi32.GetNamedSecurityInfoW.restype = wt.DWORD
+_advapi32.GetAce.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+_advapi32.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.BOOL),
+                                                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wt.BOOL)]
+_advapi32.SetFileSecurityW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.c_void_p]
 _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
     wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wt.ULONG)]
 _shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wt.DWORD, wt.HANDLE, ctypes.POINTER(wt.LPWSTR)]
@@ -197,24 +215,105 @@ def owner_sid(path):
         _kernel32.LocalFree(descriptor)
 
 
-def _make_protected_dir(path):
+def _staging_descriptor():
     descriptor = ctypes.c_void_p()
     if not _advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(STAGING_SDDL, 1, ctypes.byref(descriptor),
                                                                           None):
         raise OSError(ctypes.get_last_error(), "the staging folder's security descriptor could not be made")
+    return descriptor
+
+
+def _make_protected_dir(path, exist_ok=True):
+    descriptor = _staging_descriptor()
     try:
         class _SA(ctypes.Structure):
             _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wt.BOOL)]
         attributes = _SA(ctypes.sizeof(_SA), descriptor, False)
         if not _kernel32.CreateDirectoryW(path, ctypes.byref(attributes)):
             error = ctypes.get_last_error()
-            if error != 183:                     # ERROR_ALREADY_EXISTS
+            if error != 183 or not exist_ok:     # ERROR_ALREADY_EXISTS
                 raise OSError(error, "the folder could not be made", path)
     finally:
         _kernel32.LocalFree(descriptor)
 
 
 TRUSTED_OWNERS = ("S-1-5-32-544", "S-1-5-18")         # Administrators, SYSTEM
+
+
+def loose_access(path, rights=_WRITE_RIGHTS):
+    """The principals other than SYSTEM and Administrators that hold any of rights on folder path itself (entries
+    that only pass to what is made inside are not counted), as SID strings; a folder without an access list (all
+    rights for everyone) gives ["everyone"], an allowing entry rbench does not read gives "an entry of type N".
+    Raises OSError when the access list cannot be read."""
+    descriptor = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    code = _advapi32.GetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None,
+                                           ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if code != 0:
+        raise OSError(code, "the permissions of %s cannot be read" % path)
+    try:
+        if not dacl.value:
+            return ["everyone"]
+        count = ctypes.cast(dacl.value + 4, ctypes.POINTER(wt.WORD))[0]       # ACL: revision, -, size, count
+        found = []
+        for index in range(count):
+            ace = ctypes.c_void_p()
+            if not _advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                raise OSError(ctypes.get_last_error(), "the permissions of %s cannot be read" % path)
+            header = ctypes.cast(ace, ctypes.POINTER(ctypes.c_ubyte))
+            kind, flags = header[0], header[1]
+            if kind in _DENIED_ACE_TYPES or flags & _INHERIT_ONLY_ACE:
+                continue
+            if kind not in _ALLOWED_ACE_TYPES:
+                found.append("an entry of type %d" % kind)
+                continue
+            mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wt.DWORD))[0]
+            sid = winutil.sid_to_string(ctypes.c_void_p(ace.value + 8))
+            if mask & rights and sid not in TRUSTED_OWNERS:
+                found.append(sid or "an unreadable SID")
+        return found
+    finally:
+        _kernel32.LocalFree(descriptor)
+
+
+def protect(path):
+    """Give folder path the protected access list of STAGING_SDDL (nothing inherited). Only path itself changes:
+    what is inside keeps its own list (no walk through the folder, which could meet a link)."""
+    descriptor = _staging_descriptor()
+    try:
+        if not _advapi32.SetFileSecurityW(path, _DACL_SECURITY_INFORMATION, descriptor):
+            raise OSError(ctypes.get_last_error(), "the permissions of %s could not be set" % path)
+    finally:
+        _kernel32.LocalFree(descriptor)
+
+
+def secure_folder(folder, log=None):
+    """Make sure only SYSTEM and Administrators may change folder: no junction or link on its way, it and its parent
+    owned by them (untrusted_reason), nobody else may delete or re-permission it through the parent; a folder others
+    may write into gets the protected access list (logged). Raises Refused naming the problem, OSError when the
+    permissions cannot be read or set."""
+    reason = untrusted_reason(folder)
+    if reason:
+        raise Refused(reason)
+    parent = os.path.dirname(folder)
+    others = loose_access(parent, _REPLACE_RIGHTS)
+    if others:
+        raise Refused("%s lets %s delete or change what is in it" % (parent, ", ".join(others)))
+    others = loose_access(folder)
+    if others:
+        protect(folder)
+        if log is not None:
+            log("%s let %s change it; it now has the protected permissions" % (folder, ", ".join(others)))
+        still = loose_access(folder)
+        if still:
+            raise Refused("%s still lets %s change it" % (folder, ", ".join(still)))
+    return folder
+
+
+def make_capture_folder(path):
+    """Make a capture's staging folder with its own protected access list (SYSTEM and Administrators full, Users
+    read, nothing inherited from the root); it must not exist yet."""
+    _make_protected_dir(path, exist_ok=False)
 
 
 def untrusted_reason(folder):
@@ -244,10 +343,11 @@ def make_folders(folder, protected=True):
                 os.makedirs(path, exist_ok=True)
 
 
-def prepare_staging_root(root, check_owner=True):
+def prepare_staging_root(root, check_owner=True, log=None):
     """Make sure the staging root exists (made with the protected ACL when missing), has no junction or link on
-    its way, and it and its parent are owned by Administrators or SYSTEM. Raises Refused naming the problem.
-    check_owner False (tests only): plain folders, only the junction check."""
+    its way, it and its parent are owned by Administrators or SYSTEM and only they may change it (secure_folder:
+    a root others may write into gets the protected permissions, logged by log). Raises Refused naming the
+    problem. check_owner False (tests only): plain folders, only the junction check."""
     root = os.path.abspath(root)
     links = reparse_points_on(root)
     if links:
@@ -257,9 +357,10 @@ def prepare_staging_root(root, check_owner=True):
     if links:
         raise Refused("the staging folder %s has a junction or link on its way (%s)" % (root, ", ".join(links)))
     if check_owner:
-        reason = untrusted_reason(root)
-        if reason:
-            raise Refused("the staging folder is not safe: %s" % reason)
+        try:
+            secure_folder(root, log)
+        except Refused as error:
+            raise Refused("the staging folder is not safe: %s" % error)
     return root
 
 
@@ -301,7 +402,7 @@ def check_server(channel, parent_pid, install_dir, parents=ALLOWED_PARENTS):
 
 class Log:
     """broker.log, one line per event. An elevated process writes it only into a folder that is safe for that
-    (untrusted_reason); otherwise the broker runs without a log (self.disabled says why)."""
+    (secure_folder); otherwise the broker runs without a log (self.disabled says why)."""
 
     def __init__(self, path, check_owner=True):
         self.path = path
@@ -309,13 +410,17 @@ class Log:
         self.disabled = None
         if path:
             folder = os.path.dirname(os.path.abspath(path))
+            notes = []
             try:
                 make_folders(folder, protected=check_owner)
-                self.disabled = untrusted_reason(folder) if check_owner else None
-            except OSError as error:
+                if check_owner:
+                    secure_folder(folder, notes.append)
+            except (OSError, Refused) as error:
                 self.disabled = str(error)
             if self.disabled:
                 self.path = None
+            for note in notes:
+                self(note)
 
     def __call__(self, text):
         if not self.path:
@@ -355,11 +460,14 @@ def check_request(message):
 
 class Broker:
     """The command loop. tool: how PresentMon is reached (presentmon.Tool of the install, or a stand-in in
-    tests); staging_root: an administrator-owned folder (prepare_staging_root)."""
+    tests); staging_root: an administrator-owned folder (prepare_staging_root). protected: capture folders get
+    their own protected access list, the root is checked again before each capture, and a folder in the root
+    someone else owns is never emptied (False only for the tests' unelevated stand-in)."""
 
     def __init__(self, channel, tool, staging_root, log=None, parent_handle=None, idle_s=IDLE_EXIT_S,
-                 session=presentmon.SESSION_NAME):
+                 session=presentmon.SESSION_NAME, protected=True):
         self.channel = channel
+        self.protected = protected   # False only for the tests' unelevated stand-in: plain folders
         self.tool = tool
         self.staging_root = staging_root
         self.log = log or (lambda text: None)
@@ -471,9 +579,20 @@ class Broker:
         staging = os.path.join(self.staging_root, capture_id)
         if reparse_points_on(staging):
             raise Refused("the staging folder has a junction or link on its way")
+        if self.protected:
+            try:
+                secure_folder(self.staging_root, self.log)
+            except OSError as error:
+                raise Refused("the staging folder is not safe: %s" % error)
         if os.path.lexists(staging):
+            reason = untrusted_reason(staging) if self.protected else None
+            if reason:
+                raise Refused("an old staging folder is left alone: %s" % reason)
             shutil.rmtree(staging)
-        os.makedirs(staging)
+        if self.protected:
+            make_capture_folder(staging)
+        else:
+            os.makedirs(staging)
         capture = presentmon.Capture(None, None, staging, process_name, tool=self.tool, session=self.session)
         try:
             capture.start()
@@ -540,6 +659,10 @@ class Broker:
             if name in self.finished or not CAPTURE_ID_RX.fullmatch(name) or not os.path.isdir(path):
                 continue
             if is_reparse_point(path):
+                continue
+            reason = untrusted_reason(path) if self.protected else None
+            if reason:
+                self.log("cleanup: left %s alone: %s" % (name, reason))
                 continue
             shutil.rmtree(path, ignore_errors=True)
             removed += 1
@@ -682,7 +805,7 @@ def run(argv, install_dir, tool, staging_root, log_path, idle_s=IDLE_EXIT_S, che
         return EXIT_REFUSED
     try:
         try:
-            staging_root = prepare_staging_root(staging_root, check_owner=check_owner)
+            staging_root = prepare_staging_root(staging_root, check_owner=check_owner, log=log)
         except (Refused, OSError) as error:
             log("refused: %s" % error)
             return EXIT_REFUSED
@@ -698,7 +821,7 @@ def run(argv, install_dir, tool, staging_root, log_path, idle_s=IDLE_EXIT_S, che
                 log("refused the pipe's server: %s" % error)
                 return EXIT_REFUSED
             log("serving %s (process %d)" % (image, args["parent"]))
-            broker = Broker(channel, tool, staging_root, log, parent, idle_s)
+            broker = Broker(channel, tool, staging_root, log, parent, idle_s, protected=check_owner)
             if window:
                 broker.start_window()
             try:
