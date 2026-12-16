@@ -1,31 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import hashlib
+import unittest.mock
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
 
 from rbench import etw, frames, presentmon
+import fake_presentmon
 
 NO_SUCH_PROCESS = "rbench-no-such-process.exe"
 RECORD_KEYS = {"tool", "exe", "sha256", "session", "csv", "capture_exit", "stop_exit", "events_lost", "buffers_lost",
                "realtime_buffers_lost", "stderr", "csv_exists"}
 
 
+PRESENTMON_ENV = "RBENCH_TEST_PRESENTMON"
+
+
 def configured_presentmon():
-    """(exe, sha256) from the tool's configuration, or None when it cannot be told or is not there."""
-    try:
-        from rbench import config
-        settings = config.load_config()
-        exe, digest = settings["presentmon_exe"], settings["presentmon_sha256"]
-    except Exception:
-        return None
+    """(exe, pinned sha256) of the real PresentMon named by RBENCH_TEST_PRESENTMON (opt-in: these tests start
+    it), or None. A clean-machine run removes the variable, so they skip there."""
+    exe = os.environ.get(PRESENTMON_ENV)
     if not exe or not os.path.isfile(exe):
         return None
-    return exe, digest
+    return exe, presentmon.PINNED_SHA256
 
 
 class TempDir(unittest.TestCase):
@@ -112,7 +117,8 @@ class RealCapture(TempDir):
         super().setUp()
         found = configured_presentmon()
         if found is None:
-            self.skipTest("PresentMon is not configured or not on this PC")
+            self.skipTest("set %s to PresentMon %s to run these tests (they start it)"
+                          % (PRESENTMON_ENV, presentmon.VERSION))
         if not presentmon.is_elevated():
             self.skipTest("PresentMon needs an elevated shell")
         if " " in self.dir or not self.dir.isascii():
@@ -150,7 +156,8 @@ class RealCapture(TempDir):
         self.assertEqual(record["tool"], "PresentMon 2.6.1")
         self.assertEqual(os.path.normcase(record["exe"]), os.path.normcase(os.path.abspath(self.exe)))
         self.assertEqual(record["sha256"], self.sha256.upper())
-        self.assertEqual(record["session"], "bench_pm_frames")
+        self.assertEqual(record["session"], presentmon.SESSION_NAME)
+        self.assertEqual(record["backend"], "direct")
         self.assertEqual(record["csv"], "presentmon-frames.csv")
         self.assertEqual((record["capture_exit"], record["stop_exit"]), (0, 0))
         self.assertEqual((record["events_lost"], record["buffers_lost"], record["realtime_buffers_lost"]), (0, 0, 0))
@@ -255,6 +262,166 @@ class RealCapture(TempDir):
     def test_real_executable_is_signed(self):
         self.assertEqual(presentmon.authenticode_status(self.exe), 0)
         self.assertEqual(presentmon.file_sha256(self.exe), self.sha256.upper())
+
+
+class Pins(unittest.TestCase):
+    def test_the_pinned_tool(self):
+        self.assertEqual(presentmon.VERSION, "2.6.1")
+        self.assertEqual(presentmon.TOOL, "PresentMon 2.6.1")
+        self.assertEqual(presentmon.EXE_NAME, "PresentMon-2.6.1-x64.exe")
+        self.assertRegex(presentmon.PINNED_SHA256, r"^[0-9A-F]{64}$")
+        self.assertEqual(presentmon.PINNED_SIGNER, "Intel Corporation")
+        # the public name: not the session of earlier private builds, so the two never stop each other
+        self.assertEqual(presentmon.SESSION_NAME, "rbench_pm_frames")
+
+    def test_the_real_tool_is_the_pinned_one(self):
+        found = configured_presentmon()
+        if found is None:
+            self.skipTest("set %s to PresentMon %s to check it" % (PRESENTMON_ENV, presentmon.VERSION))
+        described = presentmon.Tool(found[0]).describe()          # hash and signature only, nothing is started
+        self.assertEqual(described, {"version": "2.6.1", "sha256_ok": True, "signature": "valid", "detail": ""})
+
+
+class ToolCheck(TempDir):
+    def write(self, name, data):
+        path = os.path.join(self.dir, name)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def test_verify_refuses_by_presence_hash_and_signature(self):
+        with self.assertRaisesRegex(presentmon.CaptureError, "is not at"):
+            presentmon.Tool(os.path.join(self.dir, "absent.exe")).verify()
+        path = self.write("pm.exe", b"MZ not PresentMon")
+        with self.assertRaisesRegex(presentmon.CaptureError, "not the pinned PresentMon"):
+            presentmon.Tool(path).verify()
+        tool = presentmon.Tool(path, hashlib.sha256(b"MZ not PresentMon").hexdigest())
+        with self.assertRaisesRegex(presentmon.CaptureError, "Authenticode"):
+            tool.verify()
+        self.assertIsNone(tool._held, "nothing stays open after a refusal")
+
+    def test_describe_never_raises(self):
+        self.assertEqual(presentmon.Tool(os.path.join(self.dir, "absent.exe")).describe()["signature"], "missing")
+        path = self.write("pm.exe", b"MZ not PresentMon")
+        described = presentmon.Tool(path).describe()
+        self.assertEqual((described["sha256_ok"], described["signature"]), (False, "not checked"))
+        described = presentmon.Tool(path, hashlib.sha256(b"MZ not PresentMon").hexdigest()).describe()
+        self.assertEqual((described["sha256_ok"], described["signature"]), (True, "invalid"))
+
+    def test_the_checked_file_is_held_until_released(self):
+        data = b"MZ held file"
+        path = self.write("pm.exe", data)
+        tool = presentmon.Tool(path, hashlib.sha256(data).hexdigest())
+        with unittest.mock.patch.object(presentmon, "authenticode_status", return_value=0):
+            self.assertEqual(tool.verify(), {"sha256": hashlib.sha256(data).hexdigest().upper(), "signature": "valid"})
+        try:
+            with self.assertRaises(PermissionError):
+                open(path, "r+b").close()
+            with self.assertRaises(PermissionError):
+                os.replace(path, path + ".moved")
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), data)         # reading stays possible (PresentMon starts from it)
+        finally:
+            tool.release()
+        with open(path, "r+b") as handle:
+            handle.write(b"MZ")
+        tool.release()
+
+
+class StandIn(TempDir):
+    """presentmon.Capture with the PresentMon stand-in (tests/fake_presentmon.py): the start, stop and clean-up
+    order of the real one, without elevation."""
+
+    def setUp(self):
+        super().setUp()
+        self.tool = fake_presentmon.FakeTool(os.path.join(self.dir, "state"), target_pid=os.getpid())
+
+    def capture(self, name, tool=None):
+        made = presentmon.Capture(None, None, os.path.join(self.dir, name), "python.exe", tool=tool or self.tool)
+        self.addCleanup(made.abort)
+        return made
+
+    def test_start_and_stop(self):
+        made = self.capture("run")
+        made.set_process_id(os.getpid())
+        made.start()
+        self.assertTrue(self.tool.session_exists(presentmon.SESSION_NAME))
+        self.assertEqual(len(self.tool.running()), 1)
+        self.assertEqual(self.tool.verified, 1)
+        time.sleep(0.5)
+        record = made.stop()
+        self.assertTrue(RECORD_KEYS <= set(record))
+        self.assertEqual((record["backend"], record["session"], record["signature"]),
+                         ("direct", presentmon.SESSION_NAME, "valid"))
+        self.assertEqual((record["capture_exit"], record["stop_exit"], record["ok"]), (0, 0, True))
+        self.assertEqual(record["stdout"], "Started recording.")
+        self.assertEqual((self.tool.running(), self.tool.session_exists(presentmon.SESSION_NAME)), ([], False))
+        data = frames.read_presentmon_csv(made.csv_path, os.getpid(), presentmon.qpc_hz())
+        self.assertEqual(data["health"]["problems"], [])
+
+    def test_lost_events_and_messages_are_recorded(self):
+        made = self.capture("run", fake_presentmon.FakeTool(os.path.join(self.dir, "state2"), os.getpid(),
+                                                            modes="lose-events,stderr"))
+        made.start()
+        time.sleep(0.3)
+        record = made.stop()
+        self.assertFalse(record["ok"])
+        self.assertEqual(record["events_lost"], 3)
+        self.assertIn("a stand-in message on stderr", record["stderr"])
+
+    def test_start_over_an_orphaned_session(self):
+        first = self.capture("first")
+        first.start()
+        first._process.kill()
+        first._process.wait(10)
+        self.assertTrue(self.tool.session_exists(presentmon.SESSION_NAME))
+        second = self.capture("second")
+        second.start()
+        record = second.stop()
+        self.assertEqual((record["capture_exit"], record["stop_exit"], record["stderr"]), (0, 0, ""))
+        self.assertEqual(self.tool.running(), [])
+        self.assertFalse(first.stop()["ok"])
+
+    def test_start_while_an_earlier_instance_still_runs(self):
+        first = self.capture("first")
+        first.start()
+        second = self.capture("second")
+        second.start()
+        self.assertEqual(first._process.poll(), 0, "the earlier instance ended by its own stop, not killed")
+        self.assertEqual(len(self.tool.running()), 1)
+        second.stop()
+        lost = first.stop()
+        self.assertEqual(lost["stop_exit"], 7)
+        self.assertFalse(lost["ok"])
+
+    def test_an_instance_that_ignores_its_stop_is_not_ours_to_end(self):
+        stubborn = fake_presentmon.FakeTool(self.tool.state_dir, os.getpid(), modes="ignore-stop")
+        first = self.capture("first", stubborn)
+        first.start()
+        self.addCleanup(lambda: first._process and first._process.poll() is None and first._process.kill())
+        second = self.capture("second")
+        old = presentmon.LEFTOVER_WAIT_S
+        presentmon.LEFTOVER_WAIT_S = 0.5
+        try:
+            with self.assertRaisesRegex(presentmon.CaptureError, "not ours to end"):
+                second.start()
+        finally:
+            presentmon.LEFTOVER_WAIT_S = old
+        self.assertIsNone(first._process.poll(), "never killed by the second capture")
+
+    def test_a_presentmon_that_exits_at_once(self):
+        made = self.capture("run", fake_presentmon.FakeTool(os.path.join(self.dir, "state3"), os.getpid(),
+                                                            modes="exit-at-once"))
+        with self.assertRaisesRegex(presentmon.CaptureError, "exit code 6"):
+            made.start()
+
+    def test_leftovers_are_removed_in_order(self):
+        fake_presentmon.write_json(fake_presentmon.session_file(self.tool.state_dir, presentmon.SESSION_NAME),
+                                   {"owner": 1})
+        found = presentmon.remove_leftovers(self.tool, presentmon.SESSION_NAME)
+        self.assertEqual(found, {"processes": 0, "session": True, "stop_exit": 0})
+        self.assertEqual(presentmon.remove_leftovers(self.tool, presentmon.SESSION_NAME),
+                         {"processes": 0, "session": False, "stop_exit": 7})
 
 
 class Fake(TempDir):

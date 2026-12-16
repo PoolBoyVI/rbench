@@ -1,11 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import ctypes
+import ctypes.wintypes as wt
 import datetime
+import json
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -13,6 +19,8 @@ import uuid
 from unittest import mock
 
 from rbench import winutil
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def sleeper(seconds=30):
@@ -92,11 +100,11 @@ class ProcessTest(unittest.TestCase):
                 child.kill()
 
     def test_path_is_under(self):
-        self.assertTrue(winutil.path_is_under(r"C:\bench\hosts\vodka-shvi\vodka.exe", r"C:\Bench\Hosts"))
-        self.assertTrue(winutil.path_is_under(r"C:\bench\hosts\a", "C:\\bench\\hosts\\"))
-        self.assertFalse(winutil.path_is_under(r"C:\bench\hosts-old\vodka.exe", r"C:\bench\hosts"))
-        self.assertFalse(winutil.path_is_under(r"C:\bench\hosts", r"C:\bench\hosts"))
-        self.assertFalse(winutil.path_is_under(None, r"C:\bench"))
+        self.assertTrue(winutil.path_is_under(r"C:\work\hosts\runner-a\runner.exe", r"C:\Work\Hosts"))
+        self.assertTrue(winutil.path_is_under(r"C:\work\hosts\a", "C:\\work\\hosts\\"))
+        self.assertFalse(winutil.path_is_under(r"C:\work\hosts-old\runner.exe", r"C:\work\hosts"))
+        self.assertFalse(winutil.path_is_under(r"C:\work\hosts", r"C:\work\hosts"))
+        self.assertFalse(winutil.path_is_under(None, r"C:\work"))
         self.assertFalse(winutil.path_is_under(r"C:\x", ""))
 
 
@@ -124,6 +132,202 @@ class MachineTest(unittest.TestCase):
         self.assertEqual(winutil.windows_of(os.getpid()), [])
         self.assertFalse(winutil.is_window(0))
         self.assertFalse(winutil.is_window(None))
+
+
+def pythonw():
+    """pythonw.exe next to this interpreter (no console window), or None."""
+    for folder in (os.path.dirname(sys.executable), os.path.dirname(getattr(sys, "_base_executable", "") or "")):
+        candidate = os.path.join(folder, "pythonw.exe")
+        if folder and os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def run_filtered(test, code, timeout_s=30.0):
+    """Run code (Python; it gets the repo folder and an output path in sys.argv) with a filtered administrator
+    token, as an application started unelevated with UAC on gets it: runas /trustlevel:0x20000. Returns the
+    JSON the code wrote to its output path; skips where that is impossible (not elevated, no runas, no
+    pythonw.exe for a run without a window)."""
+    if not winutil.is_elevated():
+        test.skipTest("this process is not elevated: there is no administrator token to filter")
+    runas = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "runas.exe")
+    interpreter = pythonw()
+    if not os.path.isfile(runas) or interpreter is None:
+        test.skipTest("runas.exe or pythonw.exe is missing")
+    folder = tempfile.mkdtemp(prefix="rbench-test-filtered-")
+    test.addCleanup(shutil.rmtree, folder, True)
+    script, output = os.path.join(folder, "child.py"), os.path.join(folder, "out.json")
+    with open(script, "w", encoding="utf-8") as handle:
+        handle.write(code)
+    line = subprocess.list2cmdline([interpreter, "-I", script, REPO, output])
+    done = subprocess.run([runas, "/trustlevel:0x20000", line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, creationflags=winutil.CREATE_NO_WINDOW, timeout=30)
+    if done.returncode != 0:
+        test.skipTest("runas /trustlevel is not possible here (exit %d)" % done.returncode)
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if os.path.isfile(output):
+            try:
+                with open(output, encoding="utf-8") as handle:
+                    return json.load(handle)
+            except ValueError:
+                pass                                   # still being written
+        time.sleep(0.1)
+    test.fail("the filtered child wrote nothing within %.0f s" % timeout_s)
+
+
+TOKEN_CHILD = r"""
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from rbench import elevate, winutil
+summary = elevate.token_summary(os.getpid())
+with open(sys.argv[2] + ".tmp", "w", encoding="utf-8") as handle:
+    json.dump({"is_elevated": winutil.is_elevated(), "summary": summary}, handle)
+os.replace(sys.argv[2] + ".tmp", sys.argv[2])
+"""
+
+
+class TokenTest(unittest.TestCase):
+    def test_sid_round_trip(self):
+        for text in ("S-1-5-32-544", "S-1-16-8192", "S-1-5-18"):
+            sid = winutil.sid_from_string(text)
+            self.assertEqual(winutil.sid_to_string(sid), text)
+        with self.assertRaises(OSError):
+            winutil.sid_from_string("not a sid")
+
+    def test_own_token(self):
+        token = wt.HANDLE()
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = wt.HANDLE
+        self.assertTrue(advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)))
+        self.addCleanup(winutil.close_handle, token.value)
+        integrity = winutil.token_integrity(token)
+        self.assertIn(integrity, ("low", "medium", "high", "system"))
+        group = winutil.token_group_state(token)
+        self.assertIn(group, ("enabled", "deny_only", "disabled", "absent"))
+        self.assertEqual(winutil.token_group_state(token, "S-1-5-32-546") in ("enabled", "absent", "deny_only",
+                                                                               "disabled"), True)
+        self.assertEqual(winutil.is_elevated(), group == "enabled" and integrity in ("high", "system"))
+
+    def test_integrity_levels_by_rid(self):
+        self.assertEqual(dict((name, rid) for rid, name in winutil.INTEGRITY_LEVELS),
+                         {"system": 0x4000, "high": 0x3000, "medium": 0x2000, "low": 0x1000, "untrusted": 0})
+
+    def test_a_filtered_administrator_token_is_not_elevated(self):
+        result = run_filtered(self, TOKEN_CHILD)
+        self.assertIs(result["is_elevated"], False)
+        self.assertEqual(result["summary"]["administrators"], "deny_only")
+        # runas /trustlevel filters the groups but leaves the integrity level where it was when UAC is off
+        self.assertIn(result["summary"]["integrity"], ("medium", "high"))
+
+
+def adapter(vendor, name, luid, software=False, vendor_id=None):
+    ids = {"nvidia": "0x10DE", "amd": "0x1002", "intel": "0x8086", "other": "0x1414"}
+    return {"vendor": vendor, "vendor_id": vendor_id or ids[vendor], "device_id": "0x0001", "name": name,
+            "driver_raw": "31.0.15.1234", "driver": winutil.vendor_driver_version(vendor, "31.0.15.1234"),
+            "luid": luid, "software": software, "dedicated_memory_mb": 0 if software else 4096}
+
+
+class GpuTest(unittest.TestCase):
+    def test_driver_versions(self):
+        self.assertEqual(winutil.format_driver_version((31 << 48) | (0 << 32) | (15 << 16) | 1234), "31.0.15.1234")
+        cases = [("nvidia", "31.0.15.1234", "512.34"), ("nvidia", "30.0.14.9876", "498.76"),
+                 ("nvidia", "32.0.16.2007", "620.07"), ("intel", "31.0.101.1234", "101.1234"),
+                 ("amd", "31.0.21001.1234", "31.0.21001.1234"), ("other", "10.0.1.2", "10.0.1.2"),
+                 ("nvidia", "not.a.version", "not.a.version"), ("nvidia", "1.2.3", "1.2.3")]
+        for vendor, raw, expected in cases:
+            self.assertEqual(winutil.vendor_driver_version(vendor, raw), expected, (vendor, raw))
+
+    def test_the_card_games_render_on_is_chosen(self):
+        integrated = adapter("intel", "Integrated Graphics", "0x00000000_0x0000A001")
+        discrete = adapter("nvidia", "Discrete Graphics", "0x00000000_0x0000A002")
+        basic = adapter("other", "Basic Render Driver", "0x00000000_0x0000A003", software=True)
+        hybrid = [(integrated, True), (discrete, False), (basic, False)]
+        self.assertEqual(winutil.choose_gpu(hybrid, discrete["luid"]), (discrete, "high_performance"))
+        self.assertEqual(winutil.choose_gpu(hybrid, None), (integrated, "primary_output"))
+        self.assertEqual(winutil.choose_gpu(hybrid, basic["luid"]), (integrated, "primary_output"),
+                         "a software adapter is never chosen")
+        self.assertEqual(winutil.choose_gpu([(basic, False), (discrete, False)], None), (discrete, "first_hardware"))
+        self.assertEqual(winutil.choose_gpu([(basic, True)], basic["luid"]), (None, "none"))
+        self.assertEqual(winutil.choose_gpu([], None), (None, "none"))
+
+    def test_gpu_info_from_constructed_adapters(self):
+        integrated = adapter("intel", "Integrated Graphics", "0x00000000_0x0000A001")
+        discrete = adapter("nvidia", "Discrete Graphics", "0x00000000_0x0000A002")
+        with mock.patch.object(winutil, "_dxgi_adapters", return_value=([(integrated, True), (discrete, False)],
+                                                                        discrete["luid"])):
+            info = winutil.gpu_info()
+        self.assertEqual({key: info[key] for key in ("vendor", "vendor_id", "name", "driver", "driver_raw", "luid",
+                                                      "chosen_by", "display_adapter")},
+                         {"vendor": "nvidia", "vendor_id": "0x10DE", "name": "Discrete Graphics", "driver": "512.34",
+                          "driver_raw": "31.0.15.1234", "luid": "0x00000000_0x0000A002",
+                          "chosen_by": "high_performance", "display_adapter": "Integrated Graphics"})
+        self.assertEqual([a["name"] for a in info["adapters"]], ["Integrated Graphics", "Discrete Graphics"])
+        with mock.patch.object(winutil, "_dxgi_adapters", side_effect=OSError("no DXGI")):
+            info = winutil.gpu_info()
+        self.assertEqual((info["vendor"], info["name"], info["driver"]), ("other", None, None))
+        self.assertIn("no DXGI", info["error"])
+        missing = dict(discrete, driver_raw=None, driver=None)
+        with mock.patch.object(winutil, "_dxgi_adapters", return_value=([(missing, True)], None)), \
+                mock.patch.object(winutil, "_registry_driver_version", return_value="30.0.14.9876"):
+            info = winutil.gpu_info()
+        self.assertEqual((info["driver_raw"], info["driver"]), ("30.0.14.9876", "498.76"))
+
+    def test_this_pcs_card_from_dxgi_without_a_vendor_tool(self):
+        def refuse(*args, **kwargs):
+            raise AssertionError("gpu_info started a program: %r" % (args[:1],))
+        with mock.patch.object(subprocess, "Popen", side_effect=refuse), \
+                mock.patch.object(subprocess, "run", side_effect=refuse):
+            info = winutil.gpu_info()
+        if info.get("error"):
+            self.skipTest("DXGI lists no hardware adapter here: %s" % info["error"])
+        self.assertIn(info["vendor"], ("nvidia", "amd", "intel", "other"))
+        self.assertRegex(info["vendor_id"], r"^0x[0-9A-F]{4}$")
+        self.assertTrue(info["name"])
+        self.assertRegex(info["driver_raw"] or "", r"^\d+\.\d+\.\d+\.\d+$")
+        if info["vendor"] == "nvidia":
+            self.assertRegex(info["driver"], r"^\d{3}\.\d{2}$")
+        self.assertRegex(info["luid"], r"^0x[0-9A-F]{8}_0x[0-9A-F]{8}$")
+        self.assertIn(info["chosen_by"], ("high_performance", "primary_output", "first_hardware"))
+        self.assertIn(info["luid"], [a["luid"] for a in info["adapters"]])
+
+    def test_engine_utilization(self):
+        luid_a, luid_b = "0x00000000_0x0000A001", "0x00000000_0x0000A002"
+
+        def name(pid, luid, engine, kind):
+            return "pid_%d_luid_%s_phys_0_eng_%d_engtype_%s" % (pid, luid, engine, kind)
+        samples = [(name(10, luid_a, 0, "3D"), 30.0), (name(11, luid_a, 0, "3D"), 25.5),
+                   (name(10, luid_a, 1, "Copy"), 70.0), (name(12, luid_b, 0, "3D"), 90.0),
+                   (name(12, luid_b, 3, "Video Decode"), 5.0), ("_Total", 12.0), ("garbage", 50.0)]
+        self.assertEqual(winutil.engine_utilization(samples, luid_a), 70.0)
+        self.assertEqual(winutil.engine_utilization(samples, luid_a.lower()), 70.0)
+        self.assertEqual(winutil.engine_utilization(samples, luid_b), 90.0)
+        self.assertEqual(winutil.engine_utilization(samples), 90.0)
+        self.assertEqual(winutil.engine_utilization([(name(1, luid_a, 0, "3D"), 80.0),
+                                                     (name(2, luid_a, 0, "3D"), 45.0)]), 100.0)
+        self.assertIsNone(winutil.engine_utilization(samples, "0x00000000_0x0000FFFF"))
+        self.assertIsNone(winutil.engine_utilization([]))
+
+    def test_utilization_from_pdh(self):
+        load = winutil.gpu_utilization(0.3)
+        if load is None:
+            self.skipTest("PDH has no GPU Engine counters here")
+        self.assertTrue(0.0 <= load <= 100.0)
+        sampler = winutil.GpuSampler("0x00000000_0x0000FFFF").begin()
+        self.assertIsNone(sampler.end(), "no instance of an adapter that does not exist")
+        with mock.patch.object(winutil, "_pdh", side_effect=OSError("pdh.dll is missing")):
+            sampler = winutil.GpuSampler().begin()
+            self.assertIsNone(sampler.end())
+            self.assertIn("pdh.dll is missing", sampler.error)
+
+    def test_machine_state_names_the_vendor(self):
+        integrated = adapter("intel", "Integrated Graphics", "0x00000000_0x0000A001")
+        with mock.patch.object(winutil, "_dxgi_adapters", return_value=([(integrated, True)], None)):
+            state = winutil.machine_state(0.05)
+        self.assertEqual((state["gpu"], state["gpu_vendor"], state["gpu_vendor_id"], state["driver"],
+                          state["gpu_source"]), ("Integrated Graphics", "intel", "0x8086", "15.1234", "dxgi"))
 
 
 GUIDS = dict(winutil.POWER_SETTINGS)
@@ -261,7 +465,7 @@ class DisplayStateTest(unittest.TestCase):
         values = {GUIDS["lid"]: 0, GUIDS["console_display"]: 1, GUIDS["monitor_power"]: 1}
         for options in ({}, {"delay_s": 0.05}, {"garbage": True}):
             api = StandInPowrprof(values, **options)
-            displays = StandInDisplayConfig([(0x80000000, 0x80000000, 2560, 1600, 165000, 1000, "")])
+            displays = StandInDisplayConfig([(0x80000000, 0x80000000, 1920, 1200, 120000, 1000, "")])
             with mock.patch.object(winutil, "_powrprof", return_value=api), \
                     mock.patch.object(winutil, "_displayconfig", return_value=displays):
                 started = time.perf_counter()
@@ -274,7 +478,7 @@ class DisplayStateTest(unittest.TestCase):
             self.assertLess(took, 1.0, "it stops waiting once every value is in")
             self.assertIs(state["shown"], False)
             self.assertEqual(state["monitors"], [{"technology": "internal", "internal": True, "name": None,
-                                                  "width": 2560, "height": 1600, "refresh_hz": 165.0}])
+                                                  "width": 1920, "height": 1200, "refresh_hz": 120.0}])
             self.assertEqual(state["reasons"], {})
             self.assertEqual(sorted(api.unregistered), sorted(api.registered))
             self.assertEqual(len(api.registered), 3)
@@ -296,7 +500,7 @@ class DisplayStateTest(unittest.TestCase):
         self.assertEqual(sorted(api.unregistered), sorted(api.registered))
 
     def test_failing_power_notifications_never_raise(self):
-        displays = StandInDisplayConfig([(0x80000000, 0x80000000, 2560, 1600, 165, 1, "")])
+        displays = StandInDisplayConfig([(0x80000000, 0x80000000, 1920, 1200, 120, 1, "")])
         cases = ((mock.patch.object(winutil, "_powrprof", side_effect=OSError("powrprof.dll is missing")),
                   "not available"),
                  (mock.patch.object(winutil, "_powrprof", return_value=StandInPowrprof(code=87)), "error 87"),
@@ -341,7 +545,7 @@ class DisplayStateTest(unittest.TestCase):
         api = StandInPowrprof({GUIDS["lid"]: 0, GUIDS["console_display"]: 1, GUIDS["monitor_power"]: 1})
         # The target name call fails for the first display: its technology comes from the path. The first
         # query finds the buffers too small (the configuration changed in between) and is asked again.
-        displays = StandInDisplayConfig([(11, None, 2560, 1600, 165, 1, ""), (10, 10, 3840, 2160, 120, 1, "Desk")],
+        displays = StandInDisplayConfig([(11, None, 1920, 1200, 120, 1, ""), (10, 10, 3840, 2160, 120, 1, "Desk")],
                                         query_codes=(122, 0))
         with mock.patch.object(winutil, "_powrprof", return_value=api), \
                 mock.patch.object(winutil, "_displayconfig", return_value=displays):
