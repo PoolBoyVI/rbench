@@ -1391,12 +1391,19 @@ def _check_path(path, kind):
     return problems
 
 
+def _old_form(cfg):
+    """True when cfg came from a configuration file of the old form (config.load_config sets _settings_path None):
+    its settings are never written, so its folders cannot be moved here."""
+    return "_settings_path" in cfg and not cfg["_settings_path"]
+
+
 def _save_setting(cfg, key, value):
-    """Write one settings.json key (config.save_cfg_settings of WP-A when this build has it; else a read, merge and
-    atomic replace of <data root>\\settings.json)."""
+    """Write one settings.json key: config.save_cfg_settings of WP-A for a configuration that config.load_config
+    made from settings.json (it has _settings_path); else (a configuration dict made by hand) a read, merge and
+    atomic replace of <data root>\\settings.json."""
     from . import config
     save = getattr(config, "save_cfg_settings", None)
-    if save is not None:
+    if save is not None and cfg.get("_settings_path"):
         save(cfg, {key: value})
     else:
         path = os.path.join(_work_dir(cfg), "settings.json")
@@ -1416,6 +1423,9 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
     files, bytes, recycled}."""
     if what not in ("library", "runs"):
         raise LibraryError("what must be library or runs, not %r" % (what,))
+    if _old_form(cfg):
+        raise Refused("this configuration comes from a file of the old form (%s), which rbench never writes: set "
+                      "%s_dir in that file instead" % (cfg.get("_path") or "unknown file", what))
     refuse_while_running(cfg, "Moving a data folder")
     refuse_while_building(cfg, "Moving a data folder")
     if activities():

@@ -895,6 +895,43 @@ class MoveData(Base):
             library.move_data(self.cfg, "library", dest)
         self.assertIn("characters", str(caught.exception))
 
+    def environ(self):
+        env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
+        env["RBENCH_DATA_ROOT"] = self.cfg["work_dir"]
+        return env
+
+    def test_a_configuration_from_settings_is_saved_through_config(self):
+        from rbench import config
+        env = self.environ()
+        cfg = config.load_config(environ=env)
+        self.assertEqual(cfg["_settings_path"], os.path.join(self.cfg["work_dir"], "settings.json"))
+        self.assertEqual(library.library_dir(cfg), self.lib)
+        dest = os.path.join(self.root, "newlib")
+        with mock.patch.object(config, "save_cfg_settings", wraps=config.save_cfg_settings) as save:
+            library.move_data(cfg, "library", dest)
+        save.assert_called_once_with(cfg, {"library_dir": dest})
+        self.assertEqual(self.settings()["schema"], config.SETTINGS_SCHEMA)
+        self.assertEqual(self.settings()["library_dir"], dest)
+        self.assertEqual(cfg["library_dir"], dest)
+        self.assertEqual(config.load_config(environ=env)["library_dir"], dest)
+        self.assertEqual(library.get_runner(cfg, self.added["runner"])["id"], self.added["runner"])
+
+    def test_a_configuration_file_of_the_old_form_is_refused_before_any_copy(self):
+        from rbench import config
+        path = os.path.join(self.root, "old-form.json")
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"work_dir": self.cfg["work_dir"]}, handle)
+        cfg = config.load_config(path, environ=self.environ())
+        self.assertIsNone(cfg["_settings_path"])
+        dest = os.path.join(self.root, "newlib")
+        with self.assertRaises(library.Refused) as caught:
+            library.move_data(cfg, "library", dest)
+        self.assertIn("old form", str(caught.exception))
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(self.settings(), {})
+        self.assertEqual(self.trash.items, [])
+        self.assertTrue(os.path.isfile(os.path.join(self.lib, "library.json")))
+
 
 # ---------------------------------------------------------------- NVIDIA profile
 

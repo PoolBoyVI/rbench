@@ -58,6 +58,27 @@ class EnvironmentTest(unittest.TestCase):
         self.assertFalse([name for name in full if name.upper().startswith("LARP_")])
         self.assertEqual(own["KOVAK_DATA_DIR"], "D:\\data\\runs\\r\\data")
 
+    def test_dlss_and_streamline_come_from_the_shared_runtime_folders_of_a_library_host(self):
+        definition = runners.get("vodka")
+        host = {"host_dir": "D:\\data\\library\\runners\\vodka\\hosts\\exe-0123456789ab-shvi",
+                "dlss_dir": "D:\\data\\library\\runtimes\\dlss\\310.1.0",
+                "streamline_dir": "D:\\data\\library\\runtimes\\streamline\\2.7.2"}
+        full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka", host["host_dir"],
+                                     {}, {}, {}, runtime_dirs=host)
+        self.assertEqual(own["LARP_DLSS_PATH"], host["dlss_dir"])
+        self.assertEqual(own["LARP_STREAMLINE_DIR"], host["streamline_dir"])
+        self.assertEqual(own["LARP_SHADER_REPLACE"], host["host_dir"] + "\\shader-replace")
+        _full, played = runone.play_env(BASE_ENV, definition, "D:\\data\\play\\data", "D:\\cache\\vodka",
+                                        host["host_dir"], runtime_dirs=host)
+        self.assertEqual(played["LARP_DLSS_PATH"], host["dlss_dir"])
+        self.assertEqual(played["LARP_STREAMLINE_DIR"], host["streamline_dir"])
+        # Not needed or not installed (None), or a host record without them: the folders beside the host's exe.
+        for record in ({"dlss_dir": None, "streamline_dir": None}, {}, None):
+            _full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka",
+                                          host["host_dir"], {}, {}, {}, runtime_dirs=record)
+            self.assertEqual(own["LARP_DLSS_PATH"], host["host_dir"] + "\\dlss")
+            self.assertEqual(own["LARP_STREAMLINE_DIR"], host["host_dir"] + "\\streamline")
+
     def test_forbidden_variables_are_refused(self):
         for preset_env in ({"LARP_MODS_DIR": "x"}, {"LARP_NO_MODS": "1"}):
             with self.assertRaises(runone.EnvError):

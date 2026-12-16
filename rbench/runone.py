@@ -163,22 +163,33 @@ def _unique(items):
 
 # ---------------------------------------------------------------- the environment
 
+def runtime_folders(host_dir, runtime_dirs=None):
+    """(DLSS folder, Streamline folder) of a run: the shared runtime folders of the host record (dlss_dir and
+    streamline_dir of hosts.sync_host for a library build, design 4.3) when it names them, else the folders beside
+    the host's exe (a runner of an old configuration file copies them there)."""
+    runtime_dirs = runtime_dirs or {}
+    return (runtime_dirs.get("dlss_dir") or os.path.join(host_dir, "dlss"),
+            runtime_dirs.get("streamline_dir") or os.path.join(host_dir, "streamline"))
+
+
 def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin_env, provider_env,
-              extra_env=None):
+              extra_env=None, runtime_dirs=None):
     """The environment of the runner process (specification 5.1).
 
     Returns (full environment, the variables the harness set). Inherited
     variables of any runner (the runner's own prefix included), of Kelvaroq,
     of the plugin, of VISE and of this tool are removed first: nothing may
-    leak into a runner's cache identity."""
+    leak into a runner's cache identity. runtime_dirs: the host record (its
+    dlss_dir and streamline_dir, see runtime_folders)."""
     strip = runners.strip_prefixes(runner)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
+    dlss_dir, streamline_dir = runtime_folders(host_dir, runtime_dirs)
     own = {
         runner.var("DATA_DIR"): os.path.join(run_dir, "data"),
         runner.var("CACHE_DIR"): cache_dir,
         runner.var("SHADER_REPLACE"): os.path.join(host_dir, hosts.SHADER_REPLACE),
-        runner.var("DLSS_PATH"): os.path.join(host_dir, "dlss"),
-        runner.var("STREAMLINE_DIR"): os.path.join(host_dir, "streamline"),
+        runner.var("DLSS_PATH"): dlss_dir,
+        runner.var("STREAMLINE_DIR"): streamline_dir,
     }
     for name, value in preset_env.items():
         if name in own:
@@ -1069,7 +1080,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     presets = module("presets")
     preset_env = dict(presets.runner_env(preset, definition))
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
-                                  plugin_env, staged["env"], extra)
+                                  plugin_env, staged["env"], extra, runtime_dirs=host)
     findings = getattr(presets, "environment_findings", None)
     if findings is not None:
         # The presets module knows which variables change the conditions; the
@@ -1812,14 +1823,16 @@ def play_folder(cfg, runner_id):
     raise OSError("cannot create a new play folder in %s" % root)
 
 
-def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None):
+def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None, runtime_dirs=None):
     """The environment of a normal start: the family's variables stripped as for a run, then only the runner's
-    folders (data, cache, DLSS and Streamline beside the host); no preset, plugin or provider variable."""
+    folders (data, cache, DLSS and Streamline as for a run, see runtime_folders); no preset, plugin or provider
+    variable."""
     strip = runners.strip_prefixes(definition)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
+    dlss_dir, streamline_dir = runtime_folders(host_dir, runtime_dirs)
     own = {definition.var("DATA_DIR"): data_dir, definition.var("CACHE_DIR"): cache_dir,
-           definition.var("DLSS_PATH"): os.path.join(host_dir, "dlss"),
-           definition.var("STREAMLINE_DIR"): os.path.join(host_dir, "streamline")}
+           definition.var("DLSS_PATH"): dlss_dir,
+           definition.var("STREAMLINE_DIR"): streamline_dir}
     own.update(extra or {})
     full.update(own)
     return full, own
@@ -1899,7 +1912,8 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
                      "RBENCH_FAKE_PLAY_SAVE": "1" if purpose == "save" else "0"}
             if os.environ.get("RBENCH_FAKE_PLAY_S"):
                 extra["RBENCH_FAKE_PLAY_S"] = os.environ["RBENCH_FAKE_PLAY_S"]
-        full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra)
+        full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra,
+                                     runtime_dirs=host)
         if fake:
             command = fake_command(cfg, definition, runners.CONSOLE)
         else:
