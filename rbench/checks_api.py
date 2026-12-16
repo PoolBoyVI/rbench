@@ -541,7 +541,7 @@ def _record_entries(run, profile, log, kelvaroq):
     if kelvaroq or pack.get("kelvaroq_own"):
         out.append(entry("hook.pack", "pass", "Kelvaroq's own hook and plugin", "Kelvaroq's own",
                          "a comparison names this as a caveat"))
-    elif pack.get("fake"):
+    elif pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
         out.append(entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no hook pack"))
     elif hook and plugin:
         seen = "hook pack %s" % pack["version"] if pack.get("version") is not None else "hook pack"

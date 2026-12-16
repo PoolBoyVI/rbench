@@ -433,6 +433,12 @@ class RecordedFields(RunFolder):
         self.assertEqual(found["hook.pack"]["status"], "unknown")
         found = self.checked(lambda run: run.update({"hook_pack": {"fake": True}}))
         self.assertEqual(found["hook.pack"]["status"], "warn")
+        # A fake run as the harness records it: no hashes, the flag `fake` and the fake capture backend.
+        found = self.checked(lambda run: (run.update({"hook_pack": {"version": None, "provider": "shvi",
+                                                                     "kelvaroq_own": False}}),
+                                          run["flags"].append("fake"), run["capture"].update({"backend": "fake"})))
+        self.assertEqual((found["hook.pack"]["status"], found["hook.pack"]["observed"]), ("warn", "none (fake run)"))
+        self.assertEqual(found["capture.backend"]["status"], "warn")
 
     def test_kelvaroq(self):
         folder = self.folder("kelvaroq")
