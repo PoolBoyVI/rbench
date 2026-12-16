@@ -47,12 +47,18 @@ stop, the app's Stop and `rbench-cli stop`):
   1. `kelvaroq-cli stop --json`, then a wait of 5 s;
   2. WM_SYSCOMMAND / SC_CLOSE to every visible top-level window of each engine
      process this run saw start (flag kelvaroq_window_closed), a wait of up to 20 s:
-     `stop` does not end a job started from the command line, and Escape in the
-     game does nothing, but closing the game's window ends the engine and the job;
+     `stop` does not end a job started from the command line (it only asks an
+     agent job to stop, and answers status "none" otherwise), and Escape in the
+     game does nothing, but closing the game's window ends the engine and the job
+     (seen live within about 5 s);
   3. as the last resort, TerminateProcess on those engines only (flag runner_killed);
      kelvaroq-cli is ended only when it is our own child.
 
 Kelvaroq's launcher is never ended: it puts the player's files back when its job ends.
+
+The adapter drives one series of Kelvaroq (SUPPORTED_SERIES): its command line, JSON lines, run
+folders and window behaviour.  Another series is reported by detect() as an unsupported version,
+and preflight() refuses its runs before anything is started, instead of letting them fail midway.
 """
 
 import ctypes
@@ -87,6 +93,10 @@ CONSOLES = ("series-x", "series-s")
 DEFAULT_INSTALL = ("LOCALAPPDATA", ("Programs", "Kelvaroq"))
 DEFAULT_DATA = ("APPDATA", ("Kelvaroq",))
 NOT_FOUND = "Kelvaroq not found (optional)"
+# The (major, minor) series of Kelvaroq this adapter was written and checked against: kelvaroq-cli's bench, status,
+# stop and dry-run forms, its JSON lines, run folders and engine window (0.3.1 test builds). A version of another
+# series is an "unsupported version" (design risk R13): detect() says so and preflight() refuses its runs.
+SUPPORTED_SERIES = ((0, 3),)
 # Below the installation: the engine, and the bundled benchmark save Kelvaroq flies with.
 ENGINE_RELATIVE = ("native", ENGINE_EXE)
 VIRAGE_RELATIVE = ("native", "benchmark", "virage")
@@ -414,6 +424,14 @@ class _Context:
             return ("%s: %s does not exist (settings kelvaroq.install_dir)" % (NOT_FOUND, program))
         return None
 
+    def version_problem(self):
+        """The unsupported-version refusal (version_support) of the installed Kelvaroq, or None. A stand-in is
+        never refused; files are read, nothing is started."""
+        if self.stand_in:
+            return None
+        supported, words = version_support(kelvaroq_version(self.install_dir)[0])
+        return words if supported is False else None
+
 
 def _file_sha256(path):
     digest = hashlib.sha256()
@@ -492,19 +510,45 @@ def kelvaroq_version(install):
     return None, "not found (no version resource in Kelvaroq.exe, no heading in RELEASE_NOTES.md)"
 
 
+def _series_text():
+    return " or ".join("%d.%d.x" % series for series in SUPPORTED_SERIES)
+
+
+def version_support(version):
+    """(supported, words) for a Kelvaroq version text (kelvaroq_version): True for a version of a series in
+    SUPPORTED_SERIES (and the stand-in), False for a version of another series (an unsupported version), None
+    when the version is not known or cannot be read (not checked: the run goes on, and the adapter reports what
+    Kelvaroq does)."""
+    if version == "stand-in":
+        return True, "the stand-in for kelvaroq-cli"
+    if not version:
+        return None, "the version of Kelvaroq is not known: not checked against the supported %s" % _series_text()
+    match = re.match(r"\s*v?(\d+)\.(\d+)(?!\d)", str(version))
+    if not match:
+        return None, "the version of Kelvaroq (%s) cannot be read: not checked against the supported %s" % (
+            version, _series_text())
+    if (int(match.group(1)), int(match.group(2))) in SUPPORTED_SERIES:
+        return True, "Kelvaroq %s: a supported version (%s)" % (version, _series_text())
+    return False, ("Kelvaroq %s is an unsupported version: this rbench drives Kelvaroq %s (its command line, run "
+                   "folders and game window); its runs are refused until rbench supports that version"
+                   % (version, _series_text()))
+
+
 def detect(cfg, environ=None):
     """Is Kelvaroq installed, and where? Only files are read: nothing is started.
 
-    Returns {"installed", "mode", "reason", "stand_in", "version", "version_source", "install_dir", "cli",
-    "engine_exe", "data_dir", "bundled_save", "problems"}. installed is true when kelvaroq-cli.exe is in the
-    installation folder (settings kelvaroq.install_dir, else %LOCALAPPDATA%\\Programs\\Kelvaroq); reason says
-    in words why it is false ("Kelvaroq not found (optional)", or switched off in the settings). data_dir and
-    bundled_save (Kelvaroq's benchmark save, for save.import_kelvaroq_save) are None when absent; problems
-    lists what is missing of an installation that was found. environ replaces os.environ (tests).
+    Returns {"installed", "mode", "reason", "stand_in", "version", "version_source", "supported", "support",
+    "install_dir", "cli", "engine_exe", "data_dir", "bundled_save", "problems"}. installed is true when
+    kelvaroq-cli.exe is in the installation folder (settings kelvaroq.install_dir, else
+    %LOCALAPPDATA%\\Programs\\Kelvaroq); reason says in words why it is false ("Kelvaroq not found (optional)",
+    or switched off in the settings). supported and support are version_support(version): false marks an
+    unsupported version, whose runs preflight() refuses. data_dir and bundled_save (Kelvaroq's benchmark save,
+    for save.import_kelvaroq_save) are None when absent; problems lists what is missing of an installation that
+    was found, and an unsupported version. environ replaces os.environ (tests).
     """
     info = {"installed": False, "mode": "off" if switched_off(cfg) else "auto", "reason": None, "stand_in": False,
-            "version": None, "version_source": None, "install_dir": None, "cli": None, "engine_exe": None,
-            "data_dir": None, "bundled_save": None, "problems": []}
+            "version": None, "version_source": None, "supported": None, "support": None, "install_dir": None,
+            "cli": None, "engine_exe": None, "data_dir": None, "bundled_save": None, "problems": []}
     if info["mode"] == "off":
         info["reason"] = "Kelvaroq is switched off in the settings (kelvaroq.mode \"off\")"
         return info
@@ -516,6 +560,8 @@ def detect(cfg, environ=None):
                     version_source="the stand-in for kelvaroq-cli (fake mode or the tests' kelvaroq.cli)",
                     cli=context.cli[0] if context.override else _FAKE_CLI,
                     data_dir=context.data_dir or None, install_dir=context.install_dir or None)
+        if problem is None:
+            info["supported"], info["support"] = version_support("stand-in")
         return info
     install = install_folder(cfg, environ)
     info["install_dir"] = install
@@ -525,6 +571,9 @@ def detect(cfg, environ=None):
         return info
     info.update(installed=True, cli=cli)
     info["version"], info["version_source"] = kelvaroq_version(install)
+    info["supported"], info["support"] = version_support(info["version"])
+    if info["supported"] is False:
+        info["problems"].append(info["support"])
     engine = os.path.join(install, *ENGINE_RELATIVE)
     if os.path.isfile(engine):
         info["engine_exe"] = engine
@@ -624,7 +673,7 @@ def _end_engine(entry, name):
     return _terminate(entry["pid"])
 
 
-def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None):
+def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None, hurry=None):
     """Steps 2 to 4 of a Kelvaroq stop (design 5) for the engines of one run (run_engines(info)).
 
     WM_SYSCOMMAND / SC_CLOSE to every visible top-level window of each engine, a wait of up to wait_s seconds
@@ -634,15 +683,17 @@ def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None):
 
     log takes one line. tick(), when given, is called while waiting (the adapter reads kelvaroq-cli's output
     there). done(), when given, must also be true before the wait ends early (the adapter: its kelvaroq-cli has
-    ended); it lets a stop wait for an engine that has not started yet. report, when a dict, receives
-    {"engines", "windows", "window_closed", "ended", "killed", "left", "seconds"}: window_closed is true when a
-    close was posted to at least one window (flag kelvaroq_window_closed), killed lists the engines ended by
-    force (flag runner_killed).
+    ended); it lets a stop wait for an engine that has not started yet. hurry(), when given and true during the
+    wait (a forced stop, a second Ctrl+C, a closing console), cuts the wait short: the last resort follows at
+    once. report, when a dict, receives {"engines", "windows", "window_closed", "ended", "killed", "left",
+    "seconds", "hurried"}: window_closed is true when a close was posted to at least one window (flag
+    kelvaroq_window_closed), killed lists the engines ended by force (flag runner_killed).
 
     Returns what still runs of the run's engines: [{"pid", "started", "why"}].
     """
     report = report if isinstance(report, dict) else {}
-    report.update(engines=[], windows=0, window_closed=False, ended=[], killed=[], left=[], seconds=None)
+    report.update(engines=[], windows=0, window_closed=False, ended=[], killed=[], left=[], seconds=None,
+                  hurried=False)
     info = info or {}
     name = str(info.get("kelvaroq_engine_exe") or ENGINE_EXE).lower()
     began = time.monotonic()
@@ -684,6 +735,9 @@ def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None):
         now = time.monotonic()
         if now >= end:
             break
+        if hurry is not None and hurry():
+            report["hurried"] = True
+            break
         if now >= next_look:
             look()
             next_look = now + TIMING["close_rescan_s"]
@@ -693,11 +747,15 @@ def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None):
         for entry in left:
             if _end_engine(entry, name):
                 report["killed"].append(entry["pid"])
-                log("the engine, process %d, did not end within %d s of the close: ended by force (last resort)"
-                    % (entry["pid"], round(float(wait_s))))
+                if report["hurried"]:
+                    log("the stop cannot wait any longer: the engine, process %d, ended by force (last resort)"
+                        % entry["pid"])
+                else:
+                    log("the engine, process %d, did not end within %d s of the close: ended by force (last "
+                        "resort)" % (entry["pid"], round(float(wait_s))))
             else:
                 log("WARNING the engine, process %d, could not be ended" % entry["pid"])
-        end = time.monotonic() + TIMING["kill_wait_s"]
+        end = time.monotonic() + (min(1.0, TIMING["kill_wait_s"]) if report["hurried"] else TIMING["kill_wait_s"])
         while running() and time.monotonic() < end:
             if tick is not None:
                 tick()
@@ -1303,41 +1361,25 @@ def import_run(source_dir, run_dir, data_dir=None, started_unix=None):
     return result
 
 
-def _container_helpers():
-    """datadir's public find_containers and container_files (design 7.3.5); the older private names until the
-    public ones exist."""
-    find = getattr(datadir, "find_containers", None) or getattr(datadir, "_find_containers")
-    files = getattr(datadir, "container_files", None) or getattr(datadir, "_container_files")
-    return find, files
-
-
 def rbench_profile_sha256(cfg):
-    """The hash of rbench's own copy of the settings profile container, or None: the active profile snapshot
-    (save.active, design 7.3.5) once that module exists, else the older vendor copy (datadir.find_container).
-    Reads only; never fails a run."""
-    try:
-        from . import save
-    except ImportError:
-        save = None
-    if save is not None:
-        try:
-            profile = (save.active(cfg) or {}).get("profile")
-        except Exception:  # a broken snapshot record must not fail a Kelvaroq run
-            return None
-        return profile.get("sha256") if isinstance(profile, dict) else None
-    finder = getattr(datadir, "find_container", None)
-    if finder is None or not cfg.get("work_dir"):
+    """The hash of rbench's own copy of the settings profile container, the one a source runner's run copies
+    (datadir.find_container: the active profile snapshot, else an older setup's copy), or None when there is
+    none, it is broken, or cfg names no work folder. Reads only; never fails a run."""
+    if not (cfg or {}).get("work_dir"):
         return None
     try:
-        return finder(cfg).get("sha256")
-    except Exception:  # the same: information only
+        found = datadir.find_container(cfg)
+    except Exception:  # a broken setup must not fail a Kelvaroq run: this record is information only
         return None
+    return found.get("sha256") if found.get("state") in ("ok", "unlisted") else None
 
 
 def profile_container_record(game_dir, cfg):
     """The settings profile container in a Kelvaroq run's data folder, hashed as rbench's own copy is
-    (datadir.digest), for run.json profile_container. Kelvaroq's folder is only read."""
-    find_containers, container_files = _container_helpers()
+    (datadir.digest over datadir.container_files), for run.json profile_container. Kelvaroq's folder is only read.
+    vendor_sha256 and same_as_vendor (names kept for the readers of rbench-run-1 records) compare it with
+    rbench's own copy (rbench_profile_sha256)."""
+    find_containers, container_files = datadir.find_containers, datadir.container_files
     title = os.path.join(game_dir, "data", "7952987A")
     found = find_containers(title) if os.path.isdir(title) else []
     own_sha = rbench_profile_sha256(cfg)
@@ -1555,10 +1597,11 @@ def status_problems(status, game):
 def preflight(cfg, preset=None, zones=None, warm=False):
     """Everything that stands in the way of a Kelvaroq run, in words; empty when it may start.
 
-    Runs only the read `kelvaroq-cli status`.  Changes nothing.
+    Runs only the read `kelvaroq-cli status`, and not even that for an unsupported version (version_support),
+    which is refused before anything is started.  Changes nothing.
     """
     context = _Context(cfg)
-    problem = context.cli_problem()
+    problem = context.cli_problem() or context.version_problem()
     if problem:
         return [problem]
     problems = []
@@ -1711,8 +1754,20 @@ def choose_route(cfg, preset, zones):
     return answer
 
 
+def stop_answer(objects):
+    """The status of `kelvaroq-cli stop --json`'s result line: "requested" (an agent job was asked to stop),
+    "none" (no agent job under way: a benchmark started from the command line goes on, Kelvaroq's own answer
+    "No agent job under way."), another text, or None without a result line."""
+    for value in objects or []:
+        if isinstance(value, dict) and value.get("event") == "result" and value.get("command") == "stop":
+            status = value.get("status")
+            return str(status) if status is not None else None
+    return None
+
+
 def emergency_stop(cfg, log=None):
-    """`kelvaroq-cli stop --json`: asks Kelvaroq to stop the job under way. Returns {"exit_code", "lines"}."""
+    """`kelvaroq-cli stop --json`: asks Kelvaroq to stop its agent job under way (a benchmark started from its
+    command line goes on: stop_engines closes its game window). Returns {"exit_code", "lines"}."""
     context = _Context(cfg)
     problem = context.cli_problem()
     if problem:
@@ -2066,7 +2121,9 @@ class _Run:
     def stop(self, reason):
         """End the benchmark (design 5): Kelvaroq's own stop command; then, while the job goes on, close the game
         window of the engines this run saw start, and end those engines by force as the last resort; our own
-        kelvaroq-cli is ended last if it does not end by itself. Kelvaroq's launcher is never ended."""
+        kelvaroq-cli is ended last if it does not end by itself. Kelvaroq's launcher is never ended. Already in
+        a hurry: stop_quickly; a hurry that comes during the waits (a forced stop, a second Ctrl+C) cuts them
+        short."""
         self.flag("kelvaroq_stop_requested")
         if self.in_hurry():
             self.stop_quickly(reason)
@@ -2083,6 +2140,11 @@ class _Run:
             if other or errors:
                 self.say("stop: " + "; ".join(other + ([errors] if errors else [])))
             self.info["stop_exit_code"] = code
+            answer = stop_answer(objects)
+            self.info["stop_answer"] = answer
+            if answer == "none":
+                self.say("Kelvaroq's stop reached no job: it asks only an agent job to stop, not a benchmark "
+                         "started from its command line")
         except KelvaroqError as error:
             self.say("stop: " + str(error))
         except KeyboardInterrupt:
@@ -2097,11 +2159,12 @@ class _Run:
 
         try:
             stop_engines(self.stop_info(), self.say, wait_s=TIMING["close_wait_s"], tick=tick,
-                         done=lambda: self.process.poll() is not None, report=report)
+                         done=lambda: self.process.poll() is not None, report=report, hurry=self.in_hurry)
         except KeyboardInterrupt:
             self.say("interrupted again: next step")
         self.info["stop"] = {key: report.get(key) for key in
-                             ("engines", "windows", "window_closed", "ended", "killed", "left", "seconds")}
+                             ("engines", "windows", "window_closed", "ended", "killed", "left", "seconds",
+                              "hurried")}
         if report.get("window_closed"):
             self.flag("kelvaroq_window_closed")
         if report.get("killed"):
@@ -2161,6 +2224,9 @@ class _Run:
         problem = context.cli_problem()
         if problem:
             return self.answer("failed", {"code": "kelvaroq_not_installed", "detail": problem}, passes, command)
+        problem = context.version_problem()
+        if problem:
+            return self.answer("failed", {"code": "kelvaroq_unsupported_version", "detail": problem}, passes, command)
         if _bench_switched_off():
             detail = "KELVAROQ_CLI_BENCH_OUTPUT=0 is set: the player has switched Kelvaroq's bench command off"
             return self.answer("failed", {"code": "kelvaroq_not_ready", "detail": detail}, passes, command)
@@ -2508,8 +2574,8 @@ class _Run:
             if not self.profile_container["in_place"]:
                 self.say("WARNING " + self.profile_container["reason"])
             elif self.profile_container.get("same_as_vendor") is False:
-                self.say("WARNING the settings profile container of Kelvaroq's run (%s) is not rbench's vendor copy"
-                         % "/".join(self.profile_container["versions"]))
+                self.say("WARNING the settings profile container of Kelvaroq's run (%s) is not the one rbench's "
+                         "own runs use (its profile snapshot)" % "/".join(self.profile_container["versions"]))
             if not [name for name in SESSION_LOGS if name in imported["files"]]:
                 self.say("Kelvaroq's session.log of this run was not found: its title settings lines cannot be checked")
             xml = os.path.join(target, TITLE_SETTINGS_XML.replace("/", os.sep))
