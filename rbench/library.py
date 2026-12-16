@@ -1,0 +1,1565 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""The runner library: the runners the user added and their builds, side by side.
+
+A runner is one entry the user added (a GitHub repository or a picked program) with one or more builds: releases,
+source builds and picked programs. A benchmark picks a build; results name the exact build (design 4, 7.3.6).
+
+    <library>\                                   paths.library_dir(cfg): <data root>\library, movable in Settings
+      library.json                               {schema app-library-1}
+      runners\<runner id>\
+        runner.json                              app-runner-1: display name, profile, colour, source, default build
+        builds\<build key>\build.json            app-build-1: never changed once written
+        builds\<build key>\payload\              the program, shader-replace\, pipeline-lists\, D3D12\, DLLs, licences
+        hosts\<build key>-<provider>\            the run copies (rbench.hosts)
+        cache\                                   <P>_CACHE_DIR, shared by the runner's builds
+        source\  target\  logs\                  source builds: checkout, cargo's target folder, build logs
+      downloads\<sha256>.zip                     verified release archives
+      staging\<random>\                          work in progress; nothing enters builds\ until it is complete
+
+Runner ids are ASCII slugs [a-z0-9-]{1,24} made from the repository's or the program folder's name, unique, never
+"kelvaroq", and independent of the display name (which the user may change freely). Build keys: exe-<exe sha256[:12]>
+(picked), rel-<tag>-<asset sha256[:8]> (release), src-<commit[:12]>-<flags hash[:6]> (source).
+
+The three ways to add a runner (design 4.1): add_picked (the original folder is only read), list_releases +
+add_release (GitHub release: download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's
+checksum file, unpacked safely, only the runner's files kept), plan_source + add_source (rbench.source_build). Every
+long action takes progress= (called with task_progress fields: bytes, total, compiled, line) and cancel= (a
+threading.Event); a cancelled or failed add leaves nothing in builds\.
+
+Removing builds, runners, caches and moved data folders uses the Recycle Bin (least destructive), never a plain
+delete, and never anything outside the library. Errors are LibraryError subclasses whose str() is a plain sentence
+and whose .code is the API's error code (refused, busy, not_found, invalid). Standard library only.
+"""
+import contextlib
+import ctypes
+import ctypes.wintypes as wt
+import hashlib
+import importlib
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import threading
+import time
+
+from . import fetch, fileio, github, inspect_exe, unpack, winutil
+
+LIBRARY_SCHEMA = "app-library-1"
+RUNNER_SCHEMA = "app-runner-1"
+BUILD_SCHEMA = "app-build-1"
+RUNNER_ID = re.compile(r"^[a-z0-9-]{1,24}$")
+BUILD_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+RESERVED_IDS = ("kelvaroq",)
+SHADER_REPLACE = "shader-replace"
+PIPELINE_LISTS = "pipeline-lists"
+D3D12_FOLDER = "D3D12"
+D3D12_CORE = "D3D12Core.dll"
+# Runner identity colours (design 6): validated for colour-vision deficiency on the dark surface, assigned once in
+# this order and kept. The profile's own colour is preferred when it is free; Kelvaroq's colour is never given out.
+PALETTE = ("#338ced", "#e76624", "#00a888")
+EXTRA_COLORS = ("#c46fd6", "#c9a227", "#e05d8b")        # beyond three runners; not validated for CVD
+KELVAROQ_COLOR = "#d28e05"
+PROFILE_COLORS = {"vodka": "#338ced", "kovak": "#e76624", "yotikz": "#00a888"}
+# Folder names that say nothing about the runner (a picked program in a cargo output folder).
+GENERIC_FOLDERS = {"release", "debug", "bin", "target", "x86_64-pc-windows-msvc", "build", "dist", "out", "x64",
+                   "win64", "windows", "program files", "downloads", "desktop", "documents"}
+DLL_NAMES = re.compile(r"(?i)^(sdl3|msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|concrt140|vccorlib140)\.dll$")
+LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|credits|notice|third[-_]party[-_]notices)([-_.][^\\/]*)?$")
+LICENCE_FOLDERS = ("licenses", "licences", "LICENSES")
+# Beside a picked program, these change what the runner does; they are never copied (design 6.2).
+STRAY_ITEMS = ("mods", "data", "cache", "kovak.env", "xinput1_4.dll")
+VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+UPDATE_EVERY_S = 6 * 3600
+MAX_DISPLAY_NAME = 80
+NVPROFILE_TIMEOUT_S = 120
+NVPROFILE_TEXT = {
+    0: ("set", "The NVIDIA profile for this build is set; its next start uses it."),
+    1: ("failed", "The runner could not set the NVIDIA profile (it reported a failure); runs work without it."),
+    2: ("needs_admin", "The runner says it needs administrator rights to set the NVIDIA profile, and it did not "
+                       "get them; nothing was changed."),
+    3: ("nothing_to_do", "Nothing to do: the NVIDIA profile was already set, or this PC has no NVIDIA driver."),
+}
+
+_lock = threading.RLock()
+_active = {}                   # additions in progress in this process: {token: what}
+
+
+# ---------------------------------------------------------------- errors
+
+class LibraryError(Exception):
+    """A library action that cannot be done. str() is a plain sentence; .code is the API's error code."""
+    code = "invalid"
+
+    def __str__(self):
+        return str(self.args[0]) if self.args else self.__class__.__name__
+
+
+class Refused(LibraryError):
+    code = "refused"
+
+
+class Busy(LibraryError):
+    code = "busy"
+
+
+class Ambiguous(LibraryError):
+    """Several equally good choices (assets of a release, runner programs in a zip): the user picks one."""
+    code = "invalid"
+
+    def __init__(self, message, choices):
+        super().__init__(message)
+        self.choices = list(choices)
+
+
+class UnknownRunner(LibraryError, KeyError):
+    code = "not_found"
+
+
+class UnknownBuild(LibraryError, KeyError):
+    code = "not_found"
+
+
+Cancelled = fetch.Cancelled
+
+
+def _report(progress, **fields):
+    if progress is not None:
+        progress(**{key: value for key, value in fields.items() if value is not None})
+
+
+def _check_cancel(cancel):
+    fetch.check_cancel(cancel)
+
+
+# ---------------------------------------------------------------- where things are
+
+def library_dir(cfg):
+    """paths.library_dir(cfg) (WP-A, design 7.3.1); until that module exists, the same rule: the settings key
+    library_dir, else <data root>\\library with the data root = cfg work_dir."""
+    try:
+        from . import paths
+        return paths.library_dir(cfg)
+    except (ImportError, AttributeError):
+        pass
+    if cfg.get("library_dir"):
+        return cfg["library_dir"]
+    root = cfg.get("work_dir") or os.environ.get("RBENCH_DATA_ROOT") or os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "rbench")
+    return os.path.join(root, "library")
+
+
+def runs_dir(cfg):
+    try:
+        from . import paths
+        return paths.runs_dir(cfg)
+    except (ImportError, AttributeError):
+        pass
+    return cfg.get("runs_dir") or os.path.join(cfg["work_dir"], "runs")
+
+
+def runners_root(cfg):
+    return os.path.join(library_dir(cfg), "runners")
+
+
+def check_runner_id(runner_id):
+    if not isinstance(runner_id, str) or not RUNNER_ID.match(runner_id):
+        raise UnknownRunner("no runner %r in the library (runner ids are a-z, 0-9 and -)" % (runner_id,))
+    return runner_id
+
+
+def check_build_key(key):
+    if not isinstance(key, str) or not BUILD_KEY.match(key) or key in (".", ".."):
+        raise UnknownBuild("no build %r (build keys are A-Z, a-z, 0-9, ., _ and -)" % (key,))
+    return key
+
+
+def runner_dir(cfg, runner_id):
+    """<library>\\runners\\<id> (for "Open folder")."""
+    return os.path.join(runners_root(cfg), check_runner_id(runner_id))
+
+
+def builds_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "builds")
+
+
+def build_dir(cfg, runner_id, key):
+    return os.path.join(builds_dir(cfg, runner_id), check_build_key(key))
+
+
+def payload_dir(cfg, runner_id, key):
+    return os.path.join(build_dir(cfg, runner_id, key), "payload")
+
+
+def hosts_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "hosts")
+
+
+def cache_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "cache")
+
+
+def source_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "source")
+
+
+def target_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "target")
+
+
+def logs_dir(cfg, runner_id):
+    return os.path.join(runner_dir(cfg, runner_id), "logs")
+
+
+def downloads_dir(cfg):
+    return os.path.join(library_dir(cfg), "downloads")
+
+
+def staging_dir(cfg):
+    return os.path.join(library_dir(cfg), "staging")
+
+
+def new_staging(cfg):
+    """A fresh folder under <library>\\staging for work in progress."""
+    folder = os.path.join(staging_dir(cfg), secrets.token_hex(6))
+    os.makedirs(folder)
+    return folder
+
+
+def remove_staging(cfg, folder):
+    """Remove a staging folder (only one inside <library>\\staging), retrying briefly for a virus scanner."""
+    if not folder or not winutil.path_is_under(folder, staging_dir(cfg)):
+        return
+    for _attempt in range(20):
+        try:
+            shutil.rmtree(folder, onexc=_clear_readonly)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.1)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def _clear_readonly(function, path, _info):
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------- records
+
+def _now():
+    return winutil.utc_iso()
+
+
+def read_json(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("%s does not hold a JSON object" % path)
+    return data
+
+
+def write_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = "%s.%s.tmp" % (path, secrets.token_hex(4))
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(data, handle, indent=1, sort_keys=False)
+    fileio.replace(temporary, path)
+
+
+def ensure_library(cfg):
+    """Create the library folder and its library.json on first use."""
+    root = library_dir(cfg)
+    record = os.path.join(root, "library.json")
+    if not os.path.isfile(record):
+        from . import __version__
+        write_json(record, {"schema": LIBRARY_SCHEMA, "app_version": __version__, "created_utc": _now()})
+    return root
+
+
+def get_runner(cfg, runner_id):
+    """runner.json of a runner (app-runner-1); UnknownRunner (a KeyError) when there is none."""
+    path = os.path.join(runner_dir(cfg, runner_id), "runner.json")
+    try:
+        record = read_json(path)
+    except FileNotFoundError:
+        raise UnknownRunner("no runner %r in the library" % runner_id) from None
+    except (OSError, ValueError) as error:
+        raise UnknownRunner("the record of runner %r cannot be read: %s" % (runner_id, error)) from None
+    record["id"] = runner_id
+    return record
+
+
+def _save_runner(cfg, record):
+    record = dict(record)
+    write_json(os.path.join(runner_dir(cfg, record["id"]), "runner.json"), record)
+    return record
+
+
+def get_build(cfg, runner_id, key):
+    """build.json of a build (app-build-1); UnknownBuild (a KeyError) when there is none."""
+    path = os.path.join(build_dir(cfg, runner_id, key), "build.json")
+    try:
+        return read_json(path)
+    except FileNotFoundError:
+        if not os.path.isdir(runner_dir(cfg, runner_id)):
+            raise UnknownRunner("no runner %r in the library" % runner_id) from None
+        raise UnknownBuild("runner %s has no build %s" % (runner_id, key)) from None
+    except (OSError, ValueError) as error:
+        raise UnknownBuild("the record of build %s of %s cannot be read: %s" % (key, runner_id, error)) from None
+
+
+def list_builds(cfg, runner_id):
+    """The builds of a runner, newest first."""
+    folder = builds_dir(cfg, runner_id)
+    found = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if not BUILD_KEY.match(name):
+            continue
+        try:
+            found.append(get_build(cfg, runner_id, name))
+        except LibraryError:
+            continue
+    found.sort(key=lambda build: (build.get("added_utc") or "", build.get("key") or ""), reverse=True)
+    return found
+
+
+def default_build(cfg, runner_id):
+    """The runner's default build key: the one the user set, else the newest; None without builds."""
+    record = get_runner(cfg, runner_id)
+    keys = [build["key"] for build in list_builds(cfg, runner_id)]
+    chosen = record.get("default_build")
+    if chosen in keys:
+        return chosen
+    return keys[0] if keys else None
+
+
+def runner_ids(cfg):
+    root = runners_root(cfg)
+    if not os.path.isdir(root):
+        return []
+    return sorted(name for name in os.listdir(root)
+                  if RUNNER_ID.match(name) and os.path.isfile(os.path.join(root, name, "runner.json")))
+
+
+def find_runner_by_repo(cfg, repo):
+    """The id of the runner made from this repository (owner/name, compared without case), or None."""
+    wanted = str(repo or "").casefold()
+    for runner_id in runner_ids(cfg):
+        try:
+            record = get_runner(cfg, runner_id)
+        except LibraryError:
+            continue
+        if str((record.get("source") or {}).get("repo") or "").casefold() == wanted and wanted:
+            return runner_id
+    return None
+
+
+def _folder_bytes(folder):
+    total = 0
+    stack = [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def build_summary(build):
+    exe = build.get("exe") or {}
+    source = build.get("source") or {}
+    return {"key": build.get("key"), "label": build.get("label"), "kind": source.get("kind"),
+            "exe_sha256": exe.get("sha256"), "added_utc": build.get("added_utc"), "profile": build.get("profile"),
+            "tag": source.get("tag"), "commit": source.get("commit"), "prerelease": source.get("prerelease")}
+
+
+def _public_source(source):
+    """The runner's source without local paths (what the API shows)."""
+    return {key: value for key, value in (source or {}).items() if not key.startswith("original_")}
+
+
+def list_runners(cfg):
+    """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
+    color, source, builds: [{key, label, kind, exe_sha256, added_utc, ...}], default_build, update, cache_bytes,
+    nvprofile, unavailable_since}]. Kelvaroq is added by the API from kelvaroq.detect (WP-F)."""
+    found = []
+    for runner_id in runner_ids(cfg):
+        try:
+            record = get_runner(cfg, runner_id)
+        except LibraryError:
+            continue
+        builds = list_builds(cfg, runner_id)
+        keys = [build["key"] for build in builds]
+        chosen = record.get("default_build") if record.get("default_build") in keys else (keys[0] if keys else None)
+        found.append({
+            "id": runner_id, "display_name": record.get("display_name") or record.get("name") or runner_id,
+            "name": record.get("display_name") or record.get("name") or runner_id,
+            "kind": "library", "profile": record.get("profile"), "color": record.get("color"),
+            "source": _public_source(record.get("source")), "detected": record.get("detected") or {},
+            "builds": [build_summary(build) for build in builds], "default_build": chosen,
+            "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
+            "nvprofile": record.get("nvprofile") or {}, "unavailable_since": record.get("unavailable_since"),
+            "added_utc": record.get("added_utc")})
+    return found
+
+
+# ---------------------------------------------------------------- ids, names and colours
+
+def slug(text, limit=24):
+    """An ASCII slug [a-z0-9-] of at most `limit` characters ("" when nothing is left)."""
+    text = str(text or "").lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    text = re.sub(r"-{2,}", "-", text)
+    return text[:limit].strip("-")
+
+
+def new_runner_id(cfg, seed):
+    """A new unique runner id from a repository or folder name: its slug, made unique with -2, -3 ..."""
+    base = slug(seed) or "runner"
+    root = runners_root(cfg)
+    taken = set(RESERVED_IDS) | set(runner_ids(cfg))
+    if os.path.isdir(root):
+        taken |= {name for name in os.listdir(root)}
+    if base not in taken:
+        return base
+    for number in range(2, 1000):
+        suffix = "-%d" % number
+        candidate = base[:24 - len(suffix)].rstrip("-") + suffix
+        if candidate not in taken:
+            return candidate
+    raise LibraryError("no free runner id for %r" % seed)
+
+
+def _seed_of_program(exe_path):
+    """The folder name that names a picked program: the first folder above it that is not a generic build or
+    download folder, else the program's own name."""
+    folder = os.path.dirname(os.path.abspath(exe_path))
+    for _level in range(6):
+        name = os.path.basename(folder)
+        if not name or folder == os.path.dirname(folder):
+            break
+        if name.lower() not in GENERIC_FOLDERS and slug(name):
+            return name
+        folder = os.path.dirname(folder)
+    return os.path.splitext(os.path.basename(exe_path))[0]
+
+
+def _color_for(cfg, profile):
+    used = set()
+    for runner_id in runner_ids(cfg):
+        try:
+            used.add(get_runner(cfg, runner_id).get("color"))
+        except LibraryError:
+            continue
+    preferred = PROFILE_COLORS.get(profile)
+    if preferred and preferred not in used:
+        return preferred
+    for color in PALETTE + EXTRA_COLORS:
+        if color not in used:
+            return color
+    colors = PALETTE + EXTRA_COLORS
+    return colors[len(used) % len(colors)]
+
+
+def clean_display_name(text, fallback):
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or "")).strip()
+    return (text or fallback)[:MAX_DISPLAY_NAME]
+
+
+def build_label(source, exe):
+    """How results and lists name a build (design 4.4): "v0.7.6 (release, exe 7424562e)", "main@0f331e0 (built
+    here)", "vodka.exe (picked, exe 03501e89)"."""
+    sha8 = str((exe or {}).get("sha256") or "")[:8]
+    kind = (source or {}).get("kind")
+    if kind == "release":
+        return "%s (release, exe %s)" % (source.get("tag") or "release", sha8)
+    if kind == "source":
+        commit = str(source.get("commit") or "")[:7]
+        return "%s@%s (built here)" % (source.get("ref") or "source", commit)
+    name = (source or {}).get("file_name") or (exe or {}).get("name") or "program"
+    version = (source or {}).get("version")
+    return "%s%s (picked, exe %s)" % (name, " %s" % version if version else "", sha8)
+
+
+def safe_key(text):
+    """A build key part sanitised to [A-Za-z0-9._-]."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(text or "")).strip("-.") or "x"
+
+
+# ---------------------------------------------------------------- busy checks
+
+def _work_dir(cfg):
+    return cfg.get("work_dir") or os.path.dirname(library_dir(cfg))
+
+
+def run_live(cfg):
+    """True while a benchmark run (LIVE-RUN.lock) or a job (LIVE-JOB.lock, WP-A) is live."""
+    from . import lock
+    work = _work_dir(cfg)
+    paths = [lock.lock_path(work)]
+    job_path = getattr(lock, "job_lock_path", None)
+    if job_path is not None:
+        paths.append(job_path(work))
+    for path in paths:
+        try:
+            if lock.lock_state(path)[0] == "live":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def refuse_while_running(cfg, what):
+    if run_live(cfg):
+        raise Busy("%s is not possible while a benchmark runs; try again when it has finished" % what)
+
+
+@contextlib.contextmanager
+def activity(what):
+    """Mark an addition in progress (a data-folder move waits for none)."""
+    token = secrets.token_hex(6)
+    with _lock:
+        _active[token] = what
+    try:
+        yield
+    finally:
+        with _lock:
+            _active.pop(token, None)
+
+
+def activities():
+    with _lock:
+        return sorted(_active.values())
+
+
+def build_running(cfg):
+    """The runner ids with a source build in progress (this process, or another one that holds a build lock)."""
+    from . import source_build
+    return source_build.running(cfg)
+
+
+def refuse_while_building(cfg, what, runner_id=None):
+    busy = build_running(cfg)
+    if busy and (runner_id is None or runner_id in busy):
+        raise Busy("%s is not possible while a source build runs (%s); cancel it or wait for it to finish"
+                   % (what, ", ".join(sorted(busy))))
+
+
+# ---------------------------------------------------------------- the Recycle Bin
+
+class _SHFILEOPSTRUCTW(ctypes.Structure):
+    _fields_ = [("hwnd", wt.HWND), ("wFunc", wt.UINT), ("pFrom", wt.LPCWSTR), ("pTo", wt.LPCWSTR),
+                ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wt.BOOL),
+                ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wt.LPCWSTR)]
+
+
+_FO_DELETE = 3
+_FOF_SILENT = 0x0004
+_FOF_NOCONFIRMATION = 0x0010
+_FOF_ALLOWUNDO = 0x0040
+_FOF_NOERRORUI = 0x0400
+_FOF_WANTNUKEWARNING = 0x4000
+
+
+def recycle(path):
+    """Move a file or folder to the Recycle Bin (SHFileOperationW with FOF_ALLOWUNDO). Where it cannot be recycled
+    (too large for the bin, a drive without one), Windows asks before deleting it for good
+    (FOF_WANTNUKEWARNING); a No leaves it in place and raises LibraryError."""
+    full = os.path.abspath(path)
+    if not os.path.lexists(full):
+        return False
+    operation = _SHFILEOPSTRUCTW()
+    operation.wFunc = _FO_DELETE
+    operation.pFrom = full + "\0"
+    operation.fFlags = _FOF_ALLOWUNDO | _FOF_NOCONFIRMATION | _FOF_SILENT | _FOF_NOERRORUI | _FOF_WANTNUKEWARNING
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    shell32.SHFileOperationW.argtypes = [ctypes.POINTER(_SHFILEOPSTRUCTW)]
+    shell32.SHFileOperationW.restype = ctypes.c_int
+    code = shell32.SHFileOperationW(ctypes.byref(operation))
+    if code != 0:
+        raise LibraryError("%s could not be moved to the Recycle Bin (error 0x%x); it is still there" % (full, code))
+    if operation.fAnyOperationsAborted or os.path.lexists(full):
+        raise LibraryError("%s was not moved to the Recycle Bin; it is still there" % full)
+    return True
+
+
+# Tests replace this with a stand-in that moves into a folder of their own.
+trash = recycle
+
+
+def _trash_inside(path, root):
+    """Recycle path, which must lie inside root (never anything outside the library)."""
+    if not winutil.path_is_under(path, root):
+        raise LibraryError("refusing to remove %s: it is not inside %s" % (path, root))
+    if os.path.lexists(path):
+        trash(path)
+        return True
+    return False
+
+
+# ---------------------------------------------------------------- payloads
+
+def find_shader_replace(exe_dir):
+    """The runner's own rule (design 4.1): shader-replace beside the program, else two folders up."""
+    for folder in (exe_dir, os.path.dirname(os.path.dirname(exe_dir))):
+        candidate = os.path.join(folder, SHADER_REPLACE)
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def find_pipeline_lists(exe_dir):
+    for folder in (exe_dir, os.path.dirname(os.path.dirname(exe_dir))):
+        candidate = os.path.join(folder, PIPELINE_LISTS)
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
+def _has_files(folder):
+    for _root, _dirs, files in os.walk(folder):
+        if files:
+            return True
+    return False
+
+
+def pinned_d3d12_version():
+    """The D3D12SDKVersion of the pinned Agility runtime (1.620.2 -> 620), or None."""
+    try:
+        from . import runtimes
+        version = runtimes.load_pins()["items"]["d3d12"]["version"]
+        return int(str(version).split(".")[1])
+    except Exception:
+        return None
+
+
+def _system_dll(name):
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
+    return bool(root) and os.path.isfile(os.path.join(root, "System32", name))
+
+
+def _git_commit(start):
+    """The commit of the git checkout above a picked program, read from .git without running git; None when
+    there is none or it cannot be read."""
+    folder = os.path.abspath(start)
+    for _level in range(8):
+        git = os.path.join(folder, ".git")
+        if os.path.isdir(git):
+            try:
+                with open(os.path.join(git, "HEAD"), encoding="utf-8") as handle:
+                    head = handle.read().strip()
+                if re.fullmatch(r"[0-9a-f]{40}", head):
+                    return head
+                if head.startswith("ref: "):
+                    ref = head[5:].strip()
+                    loose = os.path.join(git, *ref.split("/"))
+                    if os.path.isfile(loose):
+                        with open(loose, encoding="utf-8") as handle:
+                            value = handle.read().strip()
+                        return value if re.fullmatch(r"[0-9a-f]{40}", value) else None
+                    packed = os.path.join(git, "packed-refs")
+                    if os.path.isfile(packed):
+                        with open(packed, encoding="utf-8") as handle:
+                            for line in handle:
+                                parts = line.split()
+                                if len(parts) == 2 and parts[1] == ref and re.fullmatch(r"[0-9a-f]{40}", parts[0]):
+                                    return parts[0]
+            except (OSError, UnicodeDecodeError):
+                return None
+            return None
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            break
+        folder = parent
+    return None
+
+
+def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_dir=None):
+    """What a build's payload is made of, from the folder of a runner program: {items: [(source, name in the
+    payload)], warnings, problems, d3d12: "payload" | "runtime"}. The original files are only read.
+
+    Copied: the program, shader-replace (beside it or two folders up, or shader_dir), pipeline-lists, D3D12\\ (when
+    its D3D12Core.dll is the version the program asks for), SDL3 and Visual C++ runtime DLLs beside the program,
+    and licence files beside it or in extra_roots (a release's top folder). Never copied: anything else, among it
+    mods\\, data\\, cache\\, kovak.env and another xinput1_4.dll (a warning names them)."""
+    exe_dir = os.path.dirname(os.path.abspath(exe_path))
+    items = [(os.path.abspath(exe_path), os.path.basename(exe_path))]
+    warnings, problems = [], []
+    shader = os.path.abspath(shader_dir) if shader_dir else find_shader_replace(exe_dir)
+    if shader_dir and not os.path.isdir(shader):
+        problems.append("the shader folder %s does not exist" % shader_dir)
+    elif not shader:
+        problems.append("no shader-replace folder beside the program or two folders above it: every runner of the "
+                        "family needs it; choose the folder (a source checkout's target\\shader-replace)")
+    elif not _has_files(shader):
+        problems.append("the shader folder %s is empty" % shader)
+    else:
+        items.append((shader, SHADER_REPLACE))
+    lists = pipeline_dir if pipeline_dir and os.path.isdir(pipeline_dir) else find_pipeline_lists(exe_dir)
+    if lists:
+        items.append((lists, PIPELINE_LISTS))
+    elif detection.get("profile") == "yotikz" or (detection.get("features") or {}).get("pipeline_lists"):
+        warnings.append("no pipeline-lists folder beside the program: its first start makes every pipeline anew")
+
+    wanted = detection.get("d3d12_sdk_version")
+    pinned = pinned_d3d12_version()
+    d3d12 = None
+    shipped = os.path.join(exe_dir, D3D12_FOLDER)
+    if os.path.isfile(os.path.join(shipped, D3D12_CORE)):
+        version = inspect_exe.sdk_version_of_runtime(os.path.join(shipped, D3D12_CORE))
+        if version == wanted:
+            items.append((shipped, D3D12_FOLDER))
+            d3d12 = "payload"
+        else:
+            warnings.append("the D3D12 folder beside the program holds runtime %s, but the program asks for %s: "
+                            "rbench uses its own runtime instead" % (version, wanted))
+    if d3d12 is None:
+        if wanted is not None and pinned is not None and wanted != pinned:
+            problems.append("the program asks for the Direct3D 12 Agility runtime %s, and rbench has only %s: no "
+                            "D3D12 runtime for its SDK version" % (wanted, pinned))
+        d3d12 = "runtime"
+
+    for name in sorted(os.listdir(exe_dir)):
+        path = os.path.join(exe_dir, name)
+        if os.path.isfile(path) and DLL_NAMES.match(name):
+            items.append((path, name))
+    beside = {name.lower() for _source, name in items}
+    for name in detection.get("vc_runtime") or []:
+        if name.lower() not in beside and not _system_dll(name):
+            problems.append("the Microsoft Visual C++ runtime is missing (%s): install the x64 redistributable "
+                            "from Microsoft (%s), then add the runner again" % (name, VC_REDIST_URL))
+    for root in (exe_dir,) + tuple(extra_roots):
+        for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+            path = os.path.join(root, name)
+            target = name if root == exe_dir else os.path.join("licenses", name)
+            if os.path.isfile(path) and LICENCE_FILE.match(name) and name.lower() not in beside:
+                items.append((path, target))
+                beside.add(target.lower())
+            elif os.path.isdir(path) and name in LICENCE_FOLDERS and "licenses" not in beside:
+                items.append((path, "licenses"))
+                beside.add("licenses")
+    stray = [name for name in STRAY_ITEMS if os.path.exists(os.path.join(exe_dir, name))]
+    if stray:
+        warnings.append("not copied from beside the program: %s (they change what the runner does)"
+                        % ", ".join(stray))
+    return {"items": items, "warnings": warnings, "problems": problems, "d3d12": d3d12, "shader_dir": shader}
+
+
+def copy_payload(items, dest, cancel=None, progress=None):
+    """Copy [(source, name)] into dest (new), checking cancel between files. Returns (files, bytes)."""
+    os.makedirs(dest)
+    files = []
+    for source, name in items:
+        target = os.path.join(dest, name)
+        if os.path.isdir(source):
+            for root, dirs, names in os.walk(source):
+                dirs.sort()
+                for item in sorted(names):
+                    path = os.path.join(root, item)
+                    files.append((path, os.path.join(target, os.path.relpath(path, source))))
+        else:
+            files.append((source, target))
+    total = sum(os.path.getsize(source) for source, _ in files)
+    done = 0
+    for source, target in files:
+        _check_cancel(cancel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copyfile(source, target)
+        done += os.path.getsize(target)
+        _report(progress, bytes=done, total=total)
+    return len(files), done
+
+
+def payload_record(folder, exe_name):
+    """{files, bytes, tree_sha256} of a payload and {files, tree_sha256} of its shader-replace."""
+    entries, shader = [], []
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(root, name)
+            relative = os.path.relpath(path, folder).replace("\\", "/")
+            entry = (relative, os.path.getsize(path), fetch.sha256_file(path))
+            entries.append(entry)
+            if relative.startswith(SHADER_REPLACE + "/"):
+                shader.append(entry)
+    from .hosts import tree_digest
+    return ({"files": len(entries), "bytes": sum(entry[1] for entry in entries), "tree_sha256": tree_digest(entries)},
+            {"files": len(shader), "tree_sha256": tree_digest(shader)})
+
+
+def exe_record(detection, relative_path):
+    return {"name": detection["exe_name"], "exe_name": detection["exe_name"], "path": relative_path.replace("\\", "/"),
+            "sha256": detection["sha256"], "bytes": detection["bytes"], "build_id": detection.get("build_id"),
+            "d3d12_sdk_version": detection.get("d3d12_sdk_version"), "prefix": detection.get("prefix"),
+            "machine": detection.get("machine"), "subsystem": detection.get("subsystem"),
+            "imports_xinput": detection.get("imports_xinput"), "vc_runtime": detection.get("vc_runtime") or [],
+            "features": detection.get("features") or {}}
+
+
+def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection, display_name=None,
+                 make_default=True, new_id=None):
+    """Put a complete payload (a staging folder) into the library as build build["key"] of runner_id (a new runner
+    made from seed when None, or new_id when given) and write build.json and runner.json. A build that exists
+    already is kept as it is (builds never change). Returns {runner, build, added}."""
+    key = check_build_key(build["key"])
+    with _lock:
+        ensure_library(cfg)
+        record = None
+        if runner_id is not None:
+            record = get_runner(cfg, runner_id)
+        elif new_id is not None:
+            # A folder reserved before (a source build's checkout): it must not hold a runner yet.
+            runner_id = check_runner_id(new_id)
+            if os.path.isfile(os.path.join(runner_dir(cfg, runner_id), "runner.json")):
+                record = get_runner(cfg, runner_id)
+        else:
+            runner_id = new_runner_id(cfg, seed)
+        folder = build_dir(cfg, runner_id, key)
+        build = dict(build, runner=runner_id)
+        added = not os.path.isdir(folder)
+        if added:
+            # The build is completed in staging and enters builds\ in one rename.
+            holder = new_staging(cfg)
+            try:
+                os.replace(payload, os.path.join(holder, "payload"))
+                write_json(os.path.join(holder, "build.json"), build)
+                os.makedirs(os.path.dirname(folder), exist_ok=True)
+                os.replace(holder, folder)
+            except BaseException:
+                remove_staging(cfg, holder)
+                raise
+        else:
+            build = get_build(cfg, runner_id, key)
+        profile = build.get("profile") or detection.get("profile")
+        if record is None:
+            record = {"schema": RUNNER_SCHEMA, "id": runner_id,
+                      "name": clean_display_name(display_name, runner_id),
+                      "display_name": clean_display_name(display_name, runner_id), "profile": profile,
+                      "source": dict(runner_source),
+                      "detected": {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
+                                   "family": detection.get("family") or "larp", "build_id": detection.get("build_id")},
+                      "color": _color_for(cfg, profile), "default_build": key, "added_utc": _now(),
+                      "update": None, "nvprofile": {}, "unavailable_since": None}
+        else:
+            merged = dict(record.get("source") or {})
+            for name, value in runner_source.items():
+                if value is not None and (name not in merged or name not in ("kind", "repo")):
+                    merged[name] = value
+            record["source"] = merged
+            if added and make_default:
+                record["default_build"] = key
+                record["profile"] = profile
+                record["detected"] = {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
+                                      "family": detection.get("family") or "larp",
+                                      "build_id": detection.get("build_id")}
+            update = record.get("update") or {}
+            if added and update.get("available") and update.get("available") in (
+                    (build.get("source") or {}).get("tag"), (build.get("source") or {}).get("commit")):
+                record["update"] = dict(update, available=None)
+        _save_runner(cfg, record)
+        return {"runner": runner_id, "build": key, "added": added, "label": build.get("label")}
+
+
+# ---------------------------------------------------------------- way 1: pick the program
+
+def inspect_program(cfg, exe_path, shader_dir=None):
+    """What "Pick program" shows before adding: the detection, the folders found, warnings and problems
+    (POST /api/runners/inspect)."""
+    detection = inspect_exe.inspect(exe_path)
+    result = dict(detection)
+    if not detection["ok"]:
+        result["payload"] = None
+        return result
+    plan = plan_payload(exe_path, detection, shader_dir)
+    result["shader_dir"] = plan["shader_dir"]
+    result["pipeline_lists"] = any(name == PIPELINE_LISTS for _source, name in plan["items"])
+    result["d3d12"] = plan["d3d12"]
+    result["warnings"] = list(detection.get("warnings") or []) + plan["warnings"]
+    result["problems"] = plan["problems"]
+    result["ok"] = not plan["problems"]
+    if plan["problems"]:
+        result["reason"] = "; ".join(plan["problems"])
+    result["suggested_name"] = os.path.splitext(detection["exe_name"])[0]
+    result["git_commit"] = _git_commit(os.path.dirname(os.path.abspath(exe_path)))
+    return result
+
+
+def _picked_runner(cfg, exe_path):
+    """The runner that was made from this program's path before (to add a changed program as a new build)."""
+    wanted = os.path.normcase(os.path.abspath(exe_path))
+    for runner_id in runner_ids(cfg):
+        try:
+            source = get_runner(cfg, runner_id).get("source") or {}
+        except LibraryError:
+            continue
+        original = source.get("original_path")
+        if source.get("kind") == "picked" and original and os.path.normcase(original) == wanted:
+            return runner_id
+    return None
+
+
+def add_picked(cfg, exe_path, name=None, shader_dir=None, runner_id=None, version=None, progress=None, cancel=None):
+    """Add a program the user picked: inspect it (never started), copy it and the items found beside it into
+    builds\\exe-<sha12>\\payload; the original folder is only read. runner_id adds it as a new build of that runner
+    (a program that changed since it was added); the same path as an earlier pick does the same. Returns
+    {runner, build, added, label, warnings}."""
+    with activity("adding %s" % os.path.basename(str(exe_path or ""))):
+        return _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel)
+
+
+def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel):
+    exe_path = os.path.abspath(str(exe_path or ""))
+    if not exe_path.lower().endswith(".exe") or not os.path.isfile(exe_path):
+        raise Refused("pick a runner program (.exe): %s is not one" % exe_path)
+    refuse_while_running(cfg, "Adding a runner")
+    detection = inspect_exe.inspect(exe_path)
+    if not detection["ok"]:
+        raise Refused(detection["reason"])
+    plan = plan_payload(exe_path, detection, shader_dir)
+    if plan["problems"]:
+        raise Refused("this program cannot be added: %s" % "; ".join(plan["problems"]))
+    if runner_id is not None:
+        get_runner(cfg, runner_id)
+    else:
+        runner_id = _picked_runner(cfg, exe_path)
+    key = "exe-%s" % detection["sha256"][:12]
+    if runner_id is not None and os.path.isdir(build_dir(cfg, runner_id, key)):
+        return {"runner": runner_id, "build": key, "added": False, "label": get_build(cfg, runner_id, key).get("label"),
+                "warnings": []}
+    stage = new_staging(cfg)
+    try:
+        payload = os.path.join(stage, "payload")
+        _report(progress, line="copying %s" % detection["exe_name"])
+        copy_payload(plan["items"], payload, cancel, progress)
+        copied = fetch.sha256_file(os.path.join(payload, detection["exe_name"]))
+        if copied != detection["sha256"]:
+            raise Refused("the program changed while it was copied; pick it again")
+        tree, shader = payload_record(payload, detection["exe_name"])
+        git_commit = _git_commit(os.path.dirname(exe_path))
+        source = {"kind": "picked", "file_name": detection["exe_name"], "git_commit": git_commit,
+                  "version": clean_display_name(version, "") or None}
+        exe = exe_record(detection, detection["exe_name"])
+        warnings = list(detection.get("warnings") or []) + plan["warnings"]
+        build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe),
+                 "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
+                 "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,
+                 "runtimes": {"d3d12": plan["d3d12"]}, "warnings": warnings, "added_utc": _now()}
+        stat_result = os.stat(exe_path)
+        runner_source = {"kind": "picked", "file_name": detection["exe_name"], "original_path": exe_path,
+                         "original_bytes": stat_result.st_size, "original_mtime_ns": stat_result.st_mtime_ns,
+                         "original_sha256": detection["sha256"]}
+        _check_cancel(cancel)
+        result = commit_build(cfg, runner_id, _seed_of_program(exe_path), payload, build, runner_source, detection,
+                              display_name=name or os.path.splitext(detection["exe_name"])[0])
+        if result["added"] and runner_id is not None:
+            # The runner now follows this program for "changed since it was added"; its kind and repository stay.
+            with _lock:
+                record = get_runner(cfg, result["runner"])
+                record["source"] = dict(record.get("source") or {}, **{
+                    key: value for key, value in runner_source.items() if key.startswith("original_")})
+                _save_runner(cfg, record)
+        result["warnings"] = warnings
+        return result
+    finally:
+        remove_staging(cfg, stage)
+
+
+# ---------------------------------------------------------------- way 2: GitHub release
+
+def list_releases(cfg, repo, include_pre=False):
+    """A repository's releases for the GitHub release tab: {repo, repo_info, runner (the library's runner of this
+    repository or None), releases: [{tag, name, date, prerelease, asset: {name, size, checks} or None, choices,
+    reason, in_library}]}. GitHub's typed errors (NotFound, Blocked, RateLimited, Unreachable) pass through."""
+    repo = github.parse_repo(repo)
+    info = github.repo_info(repo)
+    releases = github.releases(repo, include_pre=include_pre)
+    runner_id = find_runner_by_repo(cfg, repo)
+    pattern = None
+    in_library = {}
+    if runner_id:
+        pattern = (get_runner(cfg, runner_id).get("source") or {}).get("asset_pattern")
+        for build in list_builds(cfg, runner_id):
+            tag = (build.get("source") or {}).get("tag")
+            if tag:
+                in_library.setdefault(tag, []).append(build["key"])
+    entries = []
+    for release in releases:
+        picked = github.pick_asset(release, pattern, repo.split("/", 1)[1])
+        entry = {"tag": release["tag"], "name": release.get("name"), "date": release.get("published_utc"),
+                 "prerelease": release["prerelease"], "asset": None, "choices": [], "reason": None,
+                 "in_library": in_library.get(release["tag"], []), "html_url": release.get("html_url")}
+        if isinstance(picked, dict):
+            entry["asset"] = {"name": picked["name"], "size": picked.get("size"),
+                              "checks": github.checksum_sources(release, picked)}
+        elif isinstance(picked, list):
+            entry["choices"] = [{"name": asset["name"], "size": asset.get("size"),
+                                 "checks": github.checksum_sources(release, asset)} for asset in picked]
+        else:
+            entry["reason"] = github.no_asset_reason(release)
+        entries.append(entry)
+    note = None
+    if not entries:
+        note = "this repository has no %sreleases; build it from source instead" % ("" if include_pre else "stable ")
+    return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note}
+
+
+def _choose_release(releases, tag):
+    if tag:
+        for release in releases:
+            if release["tag"] == tag:
+                return release
+        raise Refused("the repository has no release %s" % tag)
+    stable = [release for release in releases if not release["prerelease"]]
+    if not stable:
+        raise Refused("the repository has no stable release; choose a pre-release by its tag, or build from source")
+    return stable[0]
+
+
+def _tag_commit(repo, tag):
+    """The commit a tag points to (annotated tags peeled), from the refs advertisement (no API request)."""
+    try:
+        return github.ls_remote(repo)["tags"].get(tag)
+    except (github.GitHubError, KeyError, ValueError):
+        return None
+
+
+def _cached_download(cfg, sha256):
+    if not sha256:
+        return None
+    path = os.path.join(downloads_dir(cfg), "%s.zip" % sha256)
+    if os.path.isfile(path):
+        if fetch.sha256_file(path) == sha256:
+            return path
+        fetch.remove_quietly(path)
+    return None
+
+
+def find_runner_programs(folder):
+    """[(relative path, detection)] of every .exe under folder, the runners first."""
+    found = []
+    for root, dirs, names in os.walk(folder):
+        dirs.sort()
+        for name in sorted(names):
+            if name.lower().endswith(".exe"):
+                path = os.path.join(root, name)
+                found.append((os.path.relpath(path, folder).replace("\\", "/"), inspect_exe.inspect(path)))
+    found.sort(key=lambda item: (not item[1]["ok"], item[0].count("/"), item[0]))
+    return found
+
+
+def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, runner_id=None, exe=None):
+    """Add a GitHub release as a build: the newest stable release when tag is None, its Windows zip (asset names
+    another one). Download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's checksum
+    file (a conflict refuses the file), unpacked safely, the one runner program found by its detection (exe names
+    it when there are several), only the runner's files kept. Key rel-<tag>-<asset sha256[:8]>. The repository's
+    runner gets the build (a new runner when there is none). Returns {runner, build, added, label, warnings}."""
+    with activity("downloading %s" % repo):
+        return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe)
+
+
+def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
+    repo = github.parse_repo(repo)
+    refuse_while_running(cfg, "Downloading a runner")
+    _report(progress, line="reading the releases of %s" % repo)
+    release = _choose_release(github.releases(repo, include_pre=True), tag)
+    if runner_id is None:
+        runner_id = find_runner_by_repo(cfg, repo)
+    else:
+        get_runner(cfg, runner_id)
+    pattern = (get_runner(cfg, runner_id).get("source") or {}).get("asset_pattern") if runner_id else None
+    if asset:
+        chosen = next((item for item in release["assets"] if item["name"] == asset), None)
+        if chosen is None:
+            raise Refused("release %s has no file %s" % (release["tag"], asset))
+        if github.pick_asset({"assets": [chosen]}) is None:
+            raise Refused("%s is not a Windows zip of a runner; rbench never runs installers" % asset)
+    else:
+        chosen = github.pick_asset(release, pattern, repo.split("/", 1)[1])
+        if chosen is None:
+            raise Refused(github.no_asset_reason(release) or "release %s has nothing to download" % release["tag"])
+        if isinstance(chosen, list):
+            raise Ambiguous("release %s offers several Windows zips: choose one" % release["tag"],
+                            [item["name"] for item in chosen])
+    _check_cancel(cancel)
+    try:
+        expected = github.expected_sha256(release, chosen, cancel)
+    except github.ChecksumConflict as error:
+        raise Refused("the release's checksums disagree, so the file is not used: %s" % error) from None
+    warnings = list(expected.get("problems") or [])
+    if not expected.get("sha256"):
+        warnings.append("GitHub and the release publish no SHA-256 for %s: it could not be checked" % chosen["name"])
+    archive = _cached_download(cfg, expected.get("sha256"))
+    if archive is None:
+        _report(progress, line="downloading %s" % chosen["name"], bytes=0, total=chosen.get("size"))
+        info = fetch.download(chosen["url"], downloads_dir(cfg), expected_size=chosen.get("size"),
+                              expected_sha256=expected.get("sha256"), allowed_hosts=github.release_hosts(),
+                              progress=progress, cancel=cancel)
+        archive, archive_sha = info["path"], info["sha256"]
+        if not archive.lower().endswith(".zip"):
+            final = os.path.join(downloads_dir(cfg), "%s.zip" % archive_sha)
+            os.replace(archive, final)
+            archive = final
+    else:
+        archive_sha = expected["sha256"]
+    _check_cancel(cancel)
+    stage = new_staging(cfg)
+    try:
+        unpacked = os.path.join(stage, "unpacked")
+        _report(progress, line="unpacking %s" % chosen["name"])
+        try:
+            unpack.safe_extract(archive, unpacked, cancel=cancel, progress=progress)
+        except unpack.ArchiveError as error:
+            raise Refused("the release's zip was refused: %s" % error) from None
+        _check_cancel(cancel)
+        _report(progress, line="looking for the runner program")
+        programs = find_runner_programs(unpacked)
+        usable = [(path, detection) for path, detection in programs if detection["ok"]]
+        if exe:
+            usable = [(path, detection) for path, detection in usable if path.lower() == str(exe).replace(
+                "\\", "/").lower() or detection["exe_name"].lower() == str(exe).lower()]
+        if not usable:
+            reasons = "; ".join("%s: %s" % (path, detection["reason"]) for path, detection in programs[:6])
+            raise Refused("no program in this release is a runner rbench can fly%s" % (
+                " (%s)" % reasons if reasons else ": it holds no .exe"))
+        if len(usable) > 1:
+            raise Ambiguous("this release holds several runner programs: choose one",
+                            [path for path, _detection in usable])
+        relative, detection = usable[0]
+        exe_path = os.path.join(unpacked, *relative.split("/"))
+        plan = plan_payload(exe_path, detection, extra_roots=(unpacked,) if os.path.dirname(exe_path) != unpacked
+                            else ())
+        if plan["problems"]:
+            raise Refused("the runner in this release cannot be used: %s" % "; ".join(plan["problems"]))
+        _check_cancel(cancel)
+        payload = os.path.join(stage, "payload")
+        _report(progress, line="keeping the runner's files")
+        copy_payload(plan["items"], payload, cancel)
+        tree, shader = payload_record(payload, detection["exe_name"])
+        safe_tag = safe_key(release["tag"])
+        key = "rel-%s-%s" % (safe_tag[:48], archive_sha[:8])
+        source = {"kind": "release", "repo": repo, "tag": release["tag"], "commit": _tag_commit(repo, release["tag"]),
+                  "target_commitish": release.get("target_commitish"), "release_id": release.get("id"),
+                  "published_utc": release.get("published_utc"), "prerelease": release["prerelease"],
+                  "asset": chosen["name"], "asset_bytes": chosen.get("size"), "asset_sha256": archive_sha,
+                  "checked_by": expected.get("checked_by") or [], "release_url": release.get("html_url")}
+        exe_block = exe_record(detection, detection["exe_name"])
+        warnings += list(detection.get("warnings") or []) + plan["warnings"]
+        build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe_block),
+                 "profile": detection["profile"], "source": source, "exe": exe_block, "payload": tree,
+                 "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,
+                 "runtimes": {"d3d12": plan["d3d12"]}, "warnings": warnings, "added_utc": _now()}
+        runner_source = {"kind": "github-release", "repo": repo,
+                         "channel": "pre" if release["prerelease"] else "stable",
+                         "asset_pattern": github.asset_pattern(chosen["name"], release["tag"])}
+        _check_cancel(cancel)
+        result = commit_build(cfg, runner_id, repo.split("/", 1)[1], payload, build, runner_source, detection,
+                              display_name=repo.split("/", 1)[1])
+        result["warnings"] = warnings
+        return result
+    finally:
+        remove_staging(cfg, stage)
+
+
+# ---------------------------------------------------------------- way 3: build from source
+
+def plan_source(cfg, repo, ref=None):
+    """What a source build would do, before anything is downloaded: {repo, ref, commit, package, bin,
+    toolchain, commands: [...], needs: [...], ...} (rbench.source_build.plan)."""
+    from . import source_build
+    return source_build.plan(cfg, repo, ref)
+
+
+def add_source(cfg, plan, progress=None, cancel=None):
+    """Build the plan's commit with the user's own tools and add it as build src-<commit12>-<flags6>
+    (rbench.source_build.build). A failure is explained in plain words; its log is kept; nothing enters builds\\."""
+    from . import source_build
+    return source_build.build(cfg, plan, progress=progress, cancel=cancel)
+
+
+# ---------------------------------------------------------------- updates
+
+def _newest_release_build(builds):
+    releases = [build for build in builds if (build.get("source") or {}).get("kind") == "release"]
+    releases.sort(key=lambda build: ((build.get("source") or {}).get("published_utc") or "",
+                                     build.get("added_utc") or ""), reverse=True)
+    return releases[0] if releases else None
+
+
+def _newest_source_build(builds):
+    sources = [build for build in builds if (build.get("source") or {}).get("kind") == "source"]
+    return sources[0] if sources else None
+
+
+def _check_one(cfg, runner_id):
+    record = get_runner(cfg, runner_id)
+    builds = list_builds(cfg, runner_id)
+    source = record.get("source") or {}
+    found = []
+    repo = source.get("repo")
+    release_build = _newest_release_build(builds)
+    source_build_record = _newest_source_build(builds)
+    try:
+        if repo and (release_build or source.get("kind") == "github-release"):
+            current = (release_build.get("source") or {}).get("tag") if release_build else None
+            latest = github.latest_tag(repo)
+            have = {(build.get("source") or {}).get("tag") for build in builds}
+            available = latest if latest and latest not in have else None
+            found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
+        if repo and source_build_record:
+            built = source_build_record.get("source") or {}
+            ref = built.get("ref")
+            refs = github.ls_remote(repo)
+            head = refs["tags"].get(ref) or refs["branches"].get(ref) if ref else refs.get("head")
+            newest_tag = None
+            if ref in refs["tags"]:
+                try:
+                    newest_tag = github.latest_tag(repo)
+                except github.GitHubError:
+                    newest_tag = None
+            available = None
+            if newest_tag and newest_tag != ref:
+                available = newest_tag
+            elif head and head != built.get("commit"):
+                available = "%s@%s" % (ref or "HEAD", head[:7])
+            found.append({"runner": runner_id, "kind": "rebuild", "current": "%s@%s" % (
+                ref or "source", str(built.get("commit") or "")[:7]), "available": available})
+        if source.get("original_path"):
+            path = source["original_path"]
+            changed = None
+            if os.path.isfile(path):
+                info = os.stat(path)
+                if info.st_size != source.get("original_bytes") or info.st_mtime_ns != source.get("original_mtime_ns"):
+                    sha = fetch.sha256_file(path)
+                    known = {(build.get("exe") or {}).get("sha256") for build in builds}
+                    changed = None if sha in known else "exe %s" % sha[:8]
+            found.append({"runner": runner_id, "kind": "picked-changed", "current": source.get("file_name"),
+                          "available": changed,
+                          "text": ("%s changed since it was added: add it as a new build?" % source.get("file_name"))
+                          if changed else None, "missing": not os.path.isfile(path)})
+        if repo:
+            record["unavailable_since"] = None
+    except (github.NotFound, github.Blocked) as error:
+        record["unavailable_since"] = record.get("unavailable_since") or _now()
+        found.append({"runner": runner_id, "kind": "release" if release_build else "rebuild", "current": None,
+                      "available": None, "error": "%s; its builds stay usable (unavailable since %s)"
+                      % (error, record["unavailable_since"][:10])})
+    except github.GitHubError as error:
+        found.append({"runner": runner_id, "kind": "release" if release_build else "rebuild", "current": None,
+                      "available": None, "error": str(error)})
+    return record, found
+
+
+def check_updates(cfg, runner_id=None, max_age_s=None):
+    """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all. Releases
+    from the web redirect of releases/latest (no API request), source builds from the refs advertisement (no API
+    request), picked programs from their file. Never installs anything. max_age_s skips runners checked more
+    recently and answers their last result (the app's start-up check uses 6 h)."""
+    found = []
+    for identifier in ([runner_id] if runner_id else runner_ids(cfg)):
+        try:
+            record = get_runner(cfg, identifier)
+        except LibraryError:
+            if runner_id:
+                raise
+            continue
+        update = record.get("update") or {}
+        if max_age_s is not None and update.get("checked_epoch") and time.time() - update["checked_epoch"] < max_age_s:
+            found += update.get("results") or []
+            continue
+        record, results = _check_one(cfg, identifier)
+        available = next((item["available"] for item in results if item.get("available")), None)
+        kind = next((item["kind"] for item in results if item.get("available")), None)
+        record["update"] = {"checked_utc": _now(), "checked_epoch": time.time(), "available": available,
+                            "kind": kind, "results": results}
+        with _lock:
+            _save_runner(cfg, record)
+        found += results
+    return found
+
+
+# ---------------------------------------------------------------- remove, rename, default, caches
+
+def remove_build(cfg, runner_id, key):
+    """Move a build and its hosts to the Recycle Bin (results keep their build records). Refused during a run."""
+    refuse_while_running(cfg, "Removing a build")
+    refuse_while_building(cfg, "Removing a build", runner_id)
+    get_build(cfg, runner_id, key)
+    with _lock:
+        root = runner_dir(cfg, runner_id)
+        hosts = hosts_dir(cfg, runner_id)
+        for name in sorted(os.listdir(hosts)) if os.path.isdir(hosts) else []:
+            if name.startswith(key + "-"):
+                _trash_inside(os.path.join(hosts, name), root)
+        _trash_inside(build_dir(cfg, runner_id, key), root)
+        record = get_runner(cfg, runner_id)
+        if record.get("default_build") == key:
+            remaining = [build["key"] for build in list_builds(cfg, runner_id)]
+            record["default_build"] = remaining[0] if remaining else None
+        record.get("nvprofile", {}).pop(key, None)
+        _save_runner(cfg, record)
+    return None
+
+
+def remove_runner(cfg, runner_id):
+    """Move a runner's folder (builds, hosts, cache, source) to the Recycle Bin. Results stay."""
+    refuse_while_running(cfg, "Removing a runner")
+    refuse_while_building(cfg, "Removing a runner", runner_id)
+    get_runner(cfg, runner_id)
+    with _lock:
+        _trash_inside(runner_dir(cfg, runner_id), runners_root(cfg))
+    return None
+
+
+def rename_runner(cfg, runner_id, display_name=None, default_build=None):
+    """Change the display name (the id never changes) and/or the default build; returns runner.json."""
+    with _lock:
+        record = get_runner(cfg, runner_id)
+        if display_name is not None:
+            text = clean_display_name(display_name, "")
+            if not text:
+                raise LibraryError("a runner needs a name")
+            record["display_name"] = record["name"] = text
+        if default_build is not None:
+            get_build(cfg, runner_id, default_build)
+            record["default_build"] = default_build
+        return _save_runner(cfg, record)
+
+
+def set_default_build(cfg, runner_id, key):
+    return rename_runner(cfg, runner_id, default_build=key)
+
+
+def clear_cache(cfg, runner_id):
+    """Move the runner's cache\\ to the Recycle Bin (the next start of each build is slow); {bytes_freed}.
+    Refused during a run."""
+    refuse_while_running(cfg, "Clearing a cache")
+    get_runner(cfg, runner_id)
+    folder = cache_dir(cfg, runner_id)
+    size = _folder_bytes(folder) if os.path.isdir(folder) else 0
+    with _lock:
+        _trash_inside(folder, runner_dir(cfg, runner_id))
+    return {"bytes_freed": size}
+
+
+# ---------------------------------------------------------------- moving the data folders
+
+SAMPLE_RUN_NAME = "20261216T000629Z-" + "r" * 24 + "-" + "p" * 12
+SAMPLE_HOST_PARTS = ("runners", "r" * 24, "hosts", "rel-" + "t" * 19 + "-" + "a" * 8 + "-shvi")
+
+
+def _dest_problems(what, dest):
+    try:
+        from . import paths
+        check = paths.check_path
+    except (ImportError, AttributeError):
+        check = _check_path
+    problems = list(check(dest, "folder"))
+    if what == "runs":
+        problems += [problem for problem in check(os.path.join(dest, SAMPLE_RUN_NAME), "run")
+                     if problem not in problems]
+    else:
+        problems += [problem for problem in check(os.path.join(dest, *SAMPLE_HOST_PARTS), "host")
+                     if problem not in problems]
+    return problems
+
+
+def _check_path(path, kind):
+    problems = []
+    if not path.isascii():
+        problems.append("the path is not plain ASCII (the flight plugin reads it with ANSI functions)")
+    if " " in path:
+        problems.append("the path contains a space (PresentMon and the runners are only known to work without)")
+    limit = {"run": 120, "host": 150}.get(kind)
+    if limit and len(path) > limit:
+        problems.append("a %s folder path may be at most %d characters long, and %s would need %d"
+                        % ("run" if kind == "run" else "host", limit, "this folder", len(path)))
+    return problems
+
+
+def _save_setting(cfg, key, value):
+    """Write one settings.json key (config.save_cfg_settings of WP-A when this build has it; else a read, merge and
+    atomic replace of <data root>\\settings.json)."""
+    from . import config
+    save = getattr(config, "save_cfg_settings", None)
+    if save is not None:
+        save(cfg, {key: value})
+    else:
+        path = os.path.join(_work_dir(cfg), "settings.json")
+        try:
+            settings = read_json(path)
+        except FileNotFoundError:
+            settings = {"schema": "rbench-settings-1"}
+        settings[key] = value
+        write_json(path, settings)
+    cfg[key] = value
+
+
+def move_data(cfg, what, dest, progress=None, cancel=None):
+    """Move the library or the runs folder to dest: copy every file, verify each copy by its SHA-256, switch the
+    setting (library_dir or runs_dir), and only then move the old folder to the Recycle Bin. A cancelled or failed
+    move removes the copy and changes nothing else. Refused during a run or a source build. Returns {what, from, to,
+    files, bytes, recycled}."""
+    if what not in ("library", "runs"):
+        raise LibraryError("what must be library or runs, not %r" % (what,))
+    refuse_while_running(cfg, "Moving a data folder")
+    refuse_while_building(cfg, "Moving a data folder")
+    if activities():
+        raise Busy("Moving a data folder is not possible while rbench is %s; wait for it or cancel it"
+                   % ", ".join(activities()))
+    source = os.path.abspath(library_dir(cfg) if what == "library" else runs_dir(cfg))
+    dest = os.path.abspath(str(dest or ""))
+    problems = _dest_problems(what, dest)
+    if problems:
+        raise Refused("%s cannot hold the %s: %s" % (dest, what, "; ".join(problems)))
+    if os.path.normcase(source) == os.path.normcase(dest):
+        raise Refused("the %s are already in %s" % (what, dest))
+    if winutil.path_is_under(dest, source) or winutil.path_is_under(source, dest):
+        raise Refused("the new folder must not lie inside the old one, nor the old one inside the new one")
+    if os.path.exists(dest) and (not os.path.isdir(dest) or os.listdir(dest)):
+        raise Refused("%s is not empty: choose a new or empty folder" % dest)
+    created = not os.path.exists(dest)
+    files = []
+    if os.path.isdir(source):
+        for root, dirs, names in os.walk(source):
+            dirs.sort()
+            for name in sorted(names):
+                path = os.path.join(root, name)
+                files.append((path, os.path.join(dest, os.path.relpath(path, source))))
+    total = sum(os.path.getsize(path) for path, _target in files)
+    done = 0
+    try:
+        os.makedirs(dest, exist_ok=True)
+        for path, target in files:
+            _check_cancel(cancel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            digest = hashlib.sha256()
+            with open(path, "rb") as reader, open(target, "xb") as writer:
+                for block in iter(lambda: reader.read(1 << 20), b""):
+                    _check_cancel(cancel)
+                    digest.update(block)
+                    writer.write(block)
+                    done += len(block)
+                    _report(progress, bytes=done, total=total)
+            shutil.copystat(path, target)
+            if fetch.sha256_file(target) != digest.hexdigest():
+                raise LibraryError("the copy of %s does not match the original; nothing was moved" % path)
+        for root, dirs, _names in os.walk(source):
+            for name in dirs:
+                os.makedirs(os.path.join(dest, os.path.relpath(os.path.join(root, name), source)), exist_ok=True)
+        _check_cancel(cancel)
+        _save_setting(cfg, "library_dir" if what == "library" else "runs_dir", dest)
+    except BaseException:
+        if created:
+            shutil.rmtree(dest, ignore_errors=True)
+        else:
+            for entry in os.listdir(dest) if os.path.isdir(dest) else []:
+                target = os.path.join(dest, entry)
+                shutil.rmtree(target, ignore_errors=True) if os.path.isdir(target) else fetch.remove_quietly(target)
+        raise
+    recycled = False
+    if os.path.isdir(source):
+        try:
+            recycled = bool(trash(source))
+        except LibraryError:
+            recycled = False
+    return {"what": what, "from": source, "to": dest, "files": len(files), "bytes": done, "recycled": recycled}
+
+
+# ---------------------------------------------------------------- NVIDIA profile
+
+def _elevate_module():
+    try:
+        return importlib.import_module("rbench.elevate")
+    except ImportError:
+        return None
+
+
+def _wait_handle(elevate, handle, timeout_s):
+    wait = getattr(elevate, "wait_handle", None)
+    if wait is not None:
+        return wait(handle, timeout_s)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    kernel32.WaitForSingleObject.restype = wt.DWORD
+    kernel32.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    if kernel32.WaitForSingleObject(wt.HANDLE(int(handle)), int(timeout_s * 1000)) != 0:
+        return None
+    code = wt.DWORD()
+    kernel32.GetExitCodeProcess(wt.HANDLE(int(handle)), ctypes.byref(code))
+    return code.value
+
+
+def _close_handle(elevate, handle):
+    close = getattr(elevate, "close_handle", None)
+    if close is not None:
+        close(handle)
+    elif isinstance(handle, int):
+        winutil.close_handle(handle)
+
+
+def nvprofile_text(code):
+    """(state, plain sentence) for an exit code of "<runner> nvprofile" (0 set, 1 failed, 2 needs administrator,
+    3 nothing to do)."""
+    if code in NVPROFILE_TEXT:
+        return NVPROFILE_TEXT[code]
+    return "unknown", "The runner ended with exit code %s; the NVIDIA profile state is not known." % code
+
+
+def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
+    """Run "<host exe> nvprofile" of a build with administrator rights (one prompt, elevate.run_elevated of WP-D)
+    and say what happened: {code, state, text}. code is the runner's exit code (0 set, 1 failed, 2 needs
+    administrator, 3 nothing to do), None when the prompt was declined or nothing ran."""
+    refuse_while_running(cfg, "Setting the NVIDIA profile")
+    build = get_build(cfg, runner_id, key)
+    features = (build.get("exe") or {}).get("features") or {}
+    if features and not features.get("nvprofile"):
+        raise Refused("this build has no nvprofile command, so rbench cannot set its NVIDIA profile")
+    from . import hosts
+    host = hosts.sync_host(cfg, runner_id, key, "shvi")
+    elevate = _elevate_module()
+    if elevate is None:
+        result = {"code": None, "state": "unavailable",
+                  "text": "This build of rbench cannot ask for administrator rights yet; nothing was changed."}
+    else:
+        declined = getattr(elevate, "ElevationDeclined", ())
+        try:
+            handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)
+        except declined:
+            handle = None
+            result = {"code": None, "state": "declined",
+                      "text": "The administrator prompt was declined; the NVIDIA profile was not set."}
+        except OSError as error:
+            handle = None
+            result = {"code": None, "state": "failed", "text": "The runner could not be started with administrator "
+                      "rights: %s" % (error.strerror or error)}
+        if handle is not None:
+            try:
+                code = _wait_handle(elevate, handle, NVPROFILE_TIMEOUT_S)
+            finally:
+                _close_handle(elevate, handle)
+            if code is None:
+                result = {"code": None, "state": "timeout", "text": "The runner did not finish setting the NVIDIA "
+                          "profile within %d s; its state is not known." % NVPROFILE_TIMEOUT_S}
+            else:
+                state, text = nvprofile_text(code)
+                result = {"code": code, "state": state, "text": text}
+    with _lock:
+        record = get_runner(cfg, runner_id)
+        record.setdefault("nvprofile", {})[key] = {"state": result["state"], "code": result["code"], "utc": _now()}
+        _save_runner(cfg, record)
+    return result

@@ -1,0 +1,653 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""source_build: the plan (ref resolution, package detection, preflight, the exact commands) against a local GitHub
+stand-in; builds replayed from constructed tool outputs (tests/fixtures/cargo), with the failures in plain words,
+cancel and the build-id check; the Job-object command runner on the test's own Python children. No runner is ever
+built: git, rustup and cargo are never started here."""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
+sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
+
+from rbench import fetch, github, library, source_build, winutil  # noqa: E402
+import github_fixtures as fx  # noqa: E402
+import pe_builder  # noqa: E402
+
+CARGO = os.path.join(HERE, "fixtures", "cargo")
+REPO = "example-owner/example-runner"
+TAG_COMMIT = hashlib.sha1(b"constructed example-runner v0.7.6").hexdigest()
+MAIN_COMMIT = hashlib.sha1(b"constructed example-runner main").hexdigest()
+OTHER_COMMIT = hashlib.sha1(b"constructed example-runner other").hexdigest()
+BUILD_RS = ('fn main() {\n    println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion");\n'
+            '    println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");\n}\n')
+LAUNCHER_BUILD_RS = 'fn main() {\n    println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");\n}\n'
+REPO_FILES = {
+    "apps/larp/build.rs": BUILD_RS,
+    "apps/larp/Cargo.toml": '[package]\nname = "larp"\nversion = "0.7.6"\n\n[[bin]]\nname = "vodka"\n'
+                            'path = "src/main.rs"\n',
+    "apps/larp/src/main.rs": "fn main() {}\n",
+    "desktop/src-tauri/build.rs": LAUNCHER_BUILD_RS,
+    "desktop/src-tauri/Cargo.toml": '[package]\nname = "launcher"\nversion = "0.1.0"\n',
+    "crates/render/Cargo.toml": '[package]\nname = "render"\n',
+    "rust-toolchain.toml": '[toolchain]\nchannel = "1.98.1"\nprofile = "minimal"\n'
+                           'targets = ["x86_64-pc-windows-msvc"]\n',
+    "Cargo.lock": "version = 4\n" + "".join('\n[[package]]\nname = "crate-%d"\nversion = "1.0.0"\n' % index
+                                            for index in range(6)),
+    "Cargo.toml": '[workspace]\nmembers = ["apps/larp", "crates/render"]\n',
+}
+EXPECTED_KINDS = {
+    "git-repo-not-found.txt": "repo-missing", "git-no-network.txt": "network", "git-bad-commit.txt": "commit-missing",
+    "rustup-toolchain-missing.txt": "toolchain", "cargo-fetch-network.txt": "network",
+    "cargo-build-linker.txt": "msvc", "cargo-build-dxc.txt": "dxc", "cargo-build-shader.txt": "shader",
+    "cargo-build-locked.txt": "locked", "cargo-build-compile-error.txt": "compile",
+    "cargo-build-disk-full.txt": "disk-full", "cargo-build-antivirus.txt": "blocked",
+}
+PLAIN_WORDS = {
+    "repo-missing": "does not exist or is private", "network": "network failed", "commit-missing": "no longer in",
+    "toolchain": "rustup toolchain install 1.98.1", "msvc": "Microsoft C++ build tools are missing",
+    "dxc": "DirectX shader compiler (dxc.exe) was not found", "shader": "A shader of the project did not compile",
+    "locked": "Cargo.lock does not match", "compile": "does not compile at this commit (error[E0425]",
+    "disk-full": "The disk is full", "blocked": "most likely by antivirus",
+}
+
+
+def fixture_lines(name):
+    with open(os.path.join(CARGO, name), encoding="utf-8") as handle:
+        return handle.read().splitlines()
+
+
+def pkt(line):
+    data = line.encode("utf-8")
+    return b"%04x" % (len(data) + 4) + data
+
+
+def refs_body(tags, branches):
+    lines = [pkt("# service=git-upload-pack\n"), b"0000",
+             pkt("%s HEAD\0symref=HEAD:refs/heads/main agent=git/constructed\n" % branches["main"])]
+    lines += [pkt("%s refs/heads/%s\n" % (sha, name)) for name, sha in sorted(branches.items())]
+    lines += [pkt("%s refs/tags/%s\n" % (sha, name)) for name, sha in sorted(tags.items())]
+    return b"".join(lines + [b"0000"])
+
+
+class ToolsBase(unittest.TestCase):
+    """A temporary library and a constructed set of build tools (empty stand-in files, never started)."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="rb-src-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.cfg = {"work_dir": os.path.join(self.root, "data")}
+        os.makedirs(self.cfg["work_dir"])
+        self.lib = library.library_dir(self.cfg)
+        tools = os.path.join(self.root, "tools")
+        x86 = os.path.join(self.root, "pf86")
+        home = os.path.join(self.root, "home")
+        for name in ("git.exe", "rustup.exe", "cargo.exe"):
+            pe_builder.write_file(os.path.join(tools, name), b"MZ constructed stand-in")
+        pe_builder.write_file(os.path.join(x86, "Microsoft Visual Studio", "2022", "BuildTools", "VC", "Tools", "MSVC",
+                                           "14.44.35207", "bin", "Hostx64", "x64", "link.exe"), b"MZ stand-in")
+        pe_builder.write_file(os.path.join(x86, "Microsoft Visual Studio", "2019", "BuildTools", "VC", "Tools", "MSVC",
+                                           "14.27.29110", "bin", "Hostx64", "x64", "link.exe"), b"MZ stand-in")
+        pe_builder.write_file(os.path.join(x86, "Windows Kits", "10", "bin", "10.0.22621.0", "x64", "dxc.exe"), b"MZ")
+        pe_builder.write_file(os.path.join(x86, "Windows Kits", "10", "bin", "10.0.26100.0", "x64", "dxc.exe"), b"MZ")
+        os.makedirs(os.path.join(home, ".rustup", "toolchains", "1.98.1-x86_64-pc-windows-msvc"))
+        self.tools, self.x86, self.home = tools, x86, home
+        self.env = {"PATH": tools, "ProgramFiles(x86)": x86, "ProgramFiles": os.path.join(self.root, "pf"),
+                    "USERPROFILE": home, "SystemRoot": os.environ.get("SystemRoot", ""),
+                    "LARP_DATA_DIR": "inherited", "KOVAK_CACHE_DIR": "inherited", "OTHER_BUILD_ID": "inherited"}
+        patcher = mock.patch.object(source_build, "_free_bytes", return_value=100 << 30)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class Preflight(ToolsBase):
+    def test_everything_present(self):
+        found = source_build.preflight(self.cfg, "1.98.1", self.env, run_vswhere=False)
+        self.assertTrue(found["ok"], found["needs"])
+        self.assertEqual(found["needs"], [])
+        self.assertTrue(found["toolchain_installed"])
+        self.assertEqual(found["tools"]["git"].lower(), os.path.join(self.tools, "git.exe").lower())
+        self.assertIn("14.44.35207", found["tools"]["link"])
+        self.assertIn("10.0.26100.0", found["tools"]["dxc"])
+        self.assertEqual([item["name"] for item in found["items"]],
+                         ["git", "rustup", "msvc", "dxc", "disk", "toolchain"])
+
+    def test_missing_tools_are_named_with_their_installers(self):
+        env = {"PATH": os.path.join(self.root, "empty"), "USERPROFILE": os.path.join(self.root, "nobody")}
+        with mock.patch.object(source_build, "_free_bytes", return_value=1 << 30):
+            found = source_build.preflight(self.cfg, "1.98.1", env, run_vswhere=False)
+        self.assertFalse(found["ok"])
+        needs = {need["name"]: need for need in found["needs"]}
+        self.assertEqual(sorted(needs), ["disk", "dxc", "git", "msvc", "rustup", "toolchain"])
+        self.assertEqual(needs["git"]["winget"], "Git.Git")
+        self.assertEqual(needs["rustup"]["winget"], "Rustlang.Rustup")
+        self.assertEqual(needs["msvc"]["winget"], "Microsoft.VisualStudio.2022.BuildTools")
+        self.assertTrue(needs["dxc"]["url"].startswith("https://"))
+        self.assertFalse(needs["toolchain"]["blocking"])
+        self.assertIn("at least 5 GB", needs["disk"]["detail"])
+
+    def test_dxc_variable_and_old_msvc(self):
+        named = pe_builder.write_file(os.path.join(self.root, "sdk", "dxc.exe"), b"MZ")
+        self.assertEqual(source_build.find_dxc(dict(self.env, DXC=named)), named)
+        shutil.rmtree(os.path.join(self.x86, "Microsoft Visual Studio", "2022"))
+        found = source_build.preflight(self.cfg, None, self.env, run_vswhere=False)
+        self.assertFalse(found["ok"])
+        self.assertIn("older than 14.28", [need for need in found["needs"] if need["name"] == "msvc"][0]["detail"])
+
+    def test_rustup_in_its_default_folder(self):
+        os.remove(os.path.join(self.tools, "rustup.exe"))
+        os.remove(os.path.join(self.tools, "cargo.exe"))
+        for name in ("rustup.exe", "cargo.exe"):
+            pe_builder.write_file(os.path.join(self.home, ".cargo", "bin", name), b"MZ")
+        found = source_build.preflight(self.cfg, "1.98.1", self.env, run_vswhere=False)
+        self.assertTrue(found["ok"], found["needs"])
+        self.assertTrue(found["tools"]["cargo"].startswith(os.path.join(self.home, ".cargo", "bin")))
+
+    def test_this_pc_read_only(self):
+        found = source_build.preflight(self.cfg, None)
+        self.assertEqual({item["name"] for item in found["items"]}, {"git", "rustup", "msvc", "dxc", "disk"})
+        self.assertIsInstance(found["ok"], bool)
+
+
+class Analysis(unittest.TestCase):
+    def test_package_bin_build_id_toolchain_and_crates(self):
+        found = source_build.analyse_sources(REPO_FILES)
+        self.assertEqual(found, {"package": "larp", "bin": "vodka", "build_rs": "apps/larp/build.rs",
+                                 "build_id_env": "VODKA_BUILD_ID", "toolchain": "1.98.1", "crates": 6,
+                                 "problems": []})
+
+    def test_bin_defaults_to_the_package(self):
+        files = dict(REPO_FILES)
+        files["apps/larp/Cargo.toml"] = '[package]\nname = "kovak"\n'
+        files["rust-toolchain.toml"] = None
+        del files["rust-toolchain.toml"]
+        files["rust-toolchain"] = "1.97.0\n"
+        found = source_build.analyse_sources(files)
+        self.assertEqual((found["package"], found["bin"], found["toolchain"]), ("kovak", "kovak", "1.97.0"))
+
+    def test_problems(self):
+        files = {path: text for path, text in REPO_FILES.items() if path != "apps/larp/build.rs"}
+        self.assertIn("not a runner of the family", source_build.analyse_sources(files)["problems"][0])
+        files = dict(REPO_FILES, **{"apps/other/build.rs": BUILD_RS})
+        self.assertIn("several build.rs", source_build.analyse_sources(files)["problems"][0])
+        files = {path: text for path, text in REPO_FILES.items() if path != "Cargo.lock"}
+        self.assertIn("--locked", source_build.analyse_sources(files)["problems"][0])
+
+    def test_local_files_skip_target_and_git(self):
+        root = tempfile.mkdtemp(prefix="rb-src-local-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for path, text in REPO_FILES.items():
+            pe_builder.write_file(os.path.join(root, *path.split("/")), text)
+        pe_builder.write_file(os.path.join(root, "target", "debug", "build.rs"), BUILD_RS)
+        pe_builder.write_file(os.path.join(root, ".git", "build.rs"), BUILD_RS)
+        files = source_build.local_files(root)
+        self.assertEqual(source_build.analyse_sources(files)["package"], "larp")
+        self.assertNotIn("crates/render/Cargo.toml", files)
+
+
+class ServerBase(ToolsBase):
+    def setUp(self):
+        super().setUp()
+        self.server = fx.FixtureServer().start()
+        self.addCleanup(self.server.stop)
+        previous = github.configure(self.server.client(cache_dir=os.path.join(self.root, "gh-cache")))
+        self.addCleanup(github.configure, previous)
+        self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 200,
+                        {"Content-Type": "application/x-git-upload-pack-advertisement"},
+                        refs_body({"v0.7.6": TAG_COMMIT, "v0.7.5": OTHER_COMMIT}, {"main": MAIN_COMMIT}))
+        self.server.add("/%s/releases/latest" % REPO, 302,
+                        {"Location": self.server.base + "/%s/releases/tag/v0.7.6" % REPO})
+        for commit in (TAG_COMMIT, MAIN_COMMIT, OTHER_COMMIT):
+            self.serve_tree(commit, REPO_FILES)
+
+    def serve_tree(self, commit, files):
+        entries = [{"path": path, "type": "blob", "mode": "100644"} for path in sorted(files)]
+        entries.append({"path": "apps", "type": "tree", "mode": "040000"})
+        self.server.add("/api/repos/%s/git/trees/%s?recursive=1" % (REPO, commit), 200, {},
+                        {"sha": commit, "tree": entries, "truncated": False})
+        for path, text in files.items():
+            self.server.add("/%s/raw/%s/%s" % (REPO, commit, path), 200, {"Content-Type": "text/plain"},
+                            text.encode("utf-8"))
+
+    def plan(self, ref=None):
+        return source_build.plan(self.cfg, "https://github.com/%s" % REPO, ref, env=self.env, run_vswhere=False)
+
+
+class Plans(ServerBase):
+    def test_plan_lists_the_exact_commands(self):
+        plan = self.plan()
+        self.assertEqual((plan["ref"], plan["ref_kind"], plan["commit"]), ("v0.7.6", "tag", TAG_COMMIT))
+        self.assertEqual((plan["package"], plan["bin"], plan["toolchain"]), ("larp", "vodka", "1.98.1"))
+        self.assertEqual(plan["build_id_env"], "VODKA_BUILD_ID")
+        self.assertEqual(plan["runner"], "example-runner")
+        self.assertTrue(plan["ready"])
+        self.assertRegex(plan["key"], r"^src-%s-[0-9a-f]{6}$" % TAG_COMMIT[:12])
+        source = os.path.join(self.lib, "runners", "example-runner", "source")
+        git, cargo = (os.path.join(self.tools, name) for name in ("git.exe", "cargo.exe"))
+        texts = [step["text"] for step in plan["commands"]]
+        self.assertEqual([text.lower() for text in texts], [text.lower() for text in [
+            subprocess.list2cmdline([git, "clone", "--filter=blob:none", "--no-checkout",
+                                     "%s/%s.git" % (self.server.base, REPO), source]),
+            subprocess.list2cmdline([git, "-C", source, "checkout", "--force", "--detach", TAG_COMMIT]),
+            subprocess.list2cmdline([git, "-C", source, "rev-parse", "HEAD"]),
+            subprocess.list2cmdline([cargo, "fetch", "--locked"]),
+            subprocess.list2cmdline([cargo, "build", "--release", "--locked", "--offline", "-p", "larp", "--target",
+                                     "x86_64-pc-windows-msvc"])]])
+        self.assertEqual(plan["env"]["RUSTFLAGS"], "-C target-cpu=x86-64-v3")
+        self.assertEqual(plan["env"]["CARGO_PROFILE_RELEASE_LTO"], "fat")
+        self.assertEqual(plan["env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
+        self.assertEqual(plan["env"]["RUSTUP_AUTO_INSTALL"], "0")
+        self.assertEqual(plan["env"]["VODKA_BUILD_ID"], "%s-<yyyyMMddHHmmss>" % TAG_COMMIT[:12])
+        self.assertEqual(plan["env"]["CARGO_TARGET_DIR"], os.path.join(self.lib, "runners", "example-runner",
+                                                                       "target"))
+        self.assertIn("build only projects you trust", plan["notice"])
+        self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")), "a plan downloads and writes nothing")
+
+    def test_missing_toolchain_adds_the_rustup_command(self):
+        shutil.rmtree(os.path.join(self.home, ".rustup"))
+        plan = self.plan()
+        self.assertTrue(plan["ready"])
+        self.assertIn([os.path.join(self.tools, "rustup.exe").lower(), "toolchain", "install", "1.98.1", "--profile",
+                       "minimal", "--target", "x86_64-pc-windows-msvc"],
+                      [[part.lower() for part in step["argv"]] for step in plan["commands"]])
+        self.assertEqual([need["name"] for need in plan["needs"]], ["toolchain"])
+
+    def test_refs(self):
+        self.assertEqual(self.plan("main")["commit"], MAIN_COMMIT)
+        self.assertEqual(self.plan("v0.7.5")["commit"], OTHER_COMMIT)
+        plan = self.plan(MAIN_COMMIT[:10])
+        self.assertEqual((plan["ref_kind"], plan["commit"]), ("commit", MAIN_COMMIT))
+        self.assertEqual(self.plan(OTHER_COMMIT.upper())["commit"], OTHER_COMMIT)
+        with self.assertRaises(library.Refused):
+            self.plan("no-such-branch")
+        with self.assertRaises(library.Refused):
+            self.plan("abcdef1")
+
+    def test_default_branch_when_there_is_no_release(self):
+        self.server.add("/%s/releases/latest" % REPO, 302, {"Location": self.server.base + "/%s/releases" % REPO})
+        plan = self.plan()
+        self.assertEqual((plan["ref"], plan["ref_kind"], plan["commit"]), ("main", "branch", MAIN_COMMIT))
+
+    def test_files_unreadable_before_the_clone(self):
+        self.server.add("/api/repos/%s/git/trees/%s?recursive=1" % (REPO, TAG_COMMIT), 500, {}, b"{}")
+        plan = self.plan()
+        self.assertIsNone(plan["package"])
+        self.assertIn("-p <package>", plan["commands"][-1]["text"])
+        self.assertIn("after the clone", plan["warnings"][0])
+
+    def test_not_a_runner(self):
+        self.serve_tree(TAG_COMMIT, {path: text for path, text in REPO_FILES.items()
+                                     if path != "apps/larp/build.rs"})
+        with self.assertRaises(library.Refused) as caught:
+            self.plan()
+        self.assertIn("not a runner of the family", str(caught.exception))
+
+    def test_unknown_repository(self):
+        with self.assertRaises(github.NotFound):
+            source_build.plan(self.cfg, "example-owner/missing", env=self.env, run_vswhere=False)
+
+
+class Replay:
+    """Stands in for the command runner: recognises each step by its arguments, does what the real tool would leave
+    behind (a checkout, a program carrying the build id from the environment) and replays a constructed output."""
+
+    def __init__(self, test, fail=None, build_id=None, cancel_at=None, cancel=None):
+        self.test = test
+        self.fail = fail or {}
+        self.build_id = build_id
+        self.cancel_at = cancel_at
+        self.cancel = cancel
+        self.calls = []
+        self.during = {}
+
+    @staticmethod
+    def step_of(argv):
+        if argv[1] == "clone":
+            return "clone"
+        if argv[1] == "-C":
+            return {"fetch": "fetch", "checkout": "checkout", "rev-parse": "verify"}[argv[3]]
+        if argv[1] == "toolchain":
+            return "toolchain"
+        return {"fetch": "fetch-crates", "build": "build"}[argv[1]]
+
+    def __call__(self, argv, cwd, env, on_line, cancel):
+        step = self.step_of(argv)
+        self.calls.append((step, list(argv), cwd, dict(env)))
+        self.during[step] = {"running": source_build.running(self.test.cfg)}
+        if step == self.cancel_at:
+            on_line("constructed output before the cancel")
+            self.cancel.set()
+            fetch.check_cancel(cancel)
+        if step in self.fail:
+            name, code = self.fail[step]
+            for line in fixture_lines(name):
+                on_line(line)
+            return code
+        if step == "clone":
+            for path, text in REPO_FILES.items():
+                pe_builder.write_file(os.path.join(argv[-1], *path.split("/")), text)
+            os.makedirs(os.path.join(argv[-1], ".git"), exist_ok=True)
+            lines = fixture_lines("git-clone-ok.txt")
+        elif step == "verify":
+            lines = [self.test.commit]
+        elif step == "build":
+            value = self.build_id or env["VODKA_BUILD_ID"]
+            target = os.path.join(env["CARGO_TARGET_DIR"], "x86_64-pc-windows-msvc", "release")
+            pe_builder.write_file(os.path.join(target, "vodka.exe"), pe_builder.runner_pe(
+                "LARP", ("LIMITVODKA-BUILD-ID:%s;" % value).encode("ascii"), extra=[b"nvprofile"]))
+            pe_builder.write_file(os.path.join(cwd, "target", "shader-replace", "built.bin"), b"constructed shader")
+            pe_builder.write_file(os.path.join(cwd, "target", "shader-replace", "nvidia-od", "od.bin"), b"od")
+            lines = fixture_lines("cargo-build-ok.txt")
+        else:
+            lines = []
+        for line in lines:
+            on_line(line)
+        return 0
+
+
+class Builds(ServerBase):
+    def setUp(self):
+        super().setUp()
+        self.commit = TAG_COMMIT
+        self.plan_ = self.plan()
+
+    def run_build(self, replay, progress=None, cancel=None):
+        return source_build.build(self.cfg, self.plan_, progress=progress, cancel=cancel, execute=replay,
+                                  env=self.env, run_vswhere=False)
+
+    def runner_folder(self):
+        return os.path.join(self.lib, "runners", "example-runner")
+
+    def assert_nothing_added(self):
+        folder = self.runner_folder()
+        self.assertFalse(os.path.isdir(os.path.join(folder, "builds")) and os.listdir(os.path.join(folder, "builds")))
+        self.assertFalse(os.path.isfile(os.path.join(folder, "runner.json")))
+        self.assertFalse(os.path.isfile(os.path.join(folder, "build.lock")))
+        self.assertEqual(source_build.running(self.cfg), set())
+        staging = library.staging_dir(self.cfg)
+        self.assertFalse(os.path.isdir(staging) and os.listdir(staging))
+        self.assertEqual(library.list_runners(self.cfg), [])
+
+    def test_a_replayed_build_is_added(self):
+        events = []
+        replay = Replay(self)
+        result = self.run_build(replay, progress=lambda **fields: events.append(fields))
+        self.assertEqual(result["runner"], "example-runner")
+        self.assertEqual(result["build"], self.plan_["key"])
+        self.assertTrue(result["added"])
+        self.assertEqual([call[0] for call in replay.calls], ["clone", "checkout", "verify", "fetch-crates", "build"])
+        self.assertEqual([call[1] for call in replay.calls], [step["argv"] for step in self.plan_["commands"]])
+        env = replay.calls[-1][3]
+        self.assertEqual(env["CARGO_TARGET_DIR"], os.path.join(self.runner_folder(), "target"))
+        self.assertEqual(env["RUSTFLAGS"], "-C target-cpu=x86-64-v3")
+        self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "fat")
+        self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
+        self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "0")
+        self.assertIn("10.0.26100.0", env["DXC"])
+        self.assertRegex(env["VODKA_BUILD_ID"], r"^%s-\d{14}$" % TAG_COMMIT[:12])
+        for name in ("LARP_DATA_DIR", "KOVAK_CACHE_DIR", "OTHER_BUILD_ID"):
+            self.assertNotIn(name, env)
+        build = library.get_build(self.cfg, "example-runner", result["build"])
+        source = build["source"]
+        self.assertEqual(source["kind"], "source")
+        self.assertEqual((source["repo"], source["ref"], source["commit"]), (REPO, "v0.7.6", TAG_COMMIT))
+        self.assertEqual((source["toolchain"], source["package"], source["bin"]), ("1.98.1", "larp", "vodka"))
+        self.assertEqual(source["flags"], source_build.FLAGS)
+        self.assertEqual(source["build_id"], env["VODKA_BUILD_ID"])
+        self.assertEqual(source["compiled"], 6)
+        self.assertEqual(build["label"], "v0.7.6@%s (built here)" % TAG_COMMIT[:7])
+        self.assertEqual(build["exe"]["build_id"], "VODKA:%s" % env["VODKA_BUILD_ID"])
+        self.assertEqual(sorted(os.listdir(library.payload_dir(self.cfg, "example-runner", result["build"]))),
+                         ["shader-replace", "vodka.exe"])
+        runner = library.get_runner(self.cfg, "example-runner")
+        self.assertEqual(runner["source"]["kind"], "github-source")
+        self.assertEqual(runner["source"]["repo"], REPO)
+        self.assertEqual(runner["profile"], "vodka")
+        self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "pending.json")))
+        self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "build.lock")))
+        compiled = [event["compiled"] for event in events if "compiled" in event]
+        self.assertEqual(compiled, [1, 2, 3, 4, 5, 6])
+        self.assertTrue(all(event["total"] == 6 for event in events if "compiled" in event))
+        with open(result["log"], encoding="utf-8") as handle:
+            log = handle.read()
+        self.assertIn("> ", log)
+        self.assertIn("Finished `release` profile", log)
+        self.assertIn("added build %s" % result["build"], log)
+        self.assertEqual(replay.during["build"]["running"], {"example-runner"})
+        # The same plan again: the build exists, nothing runs.
+        again = Replay(self)
+        self.assertFalse(self.run_build(again)["added"])
+        self.assertEqual(again.calls, [])
+
+    def test_a_second_build_reuses_the_checkout_and_the_target(self):
+        self.run_build(Replay(self))
+        self.commit = MAIN_COMMIT
+        self.plan_ = self.plan("main")
+        self.assertTrue(self.plan_["runner_exists"])
+        self.assertEqual(self.plan_["commands"][0]["argv"][2:4], [os.path.join(self.runner_folder(), "source"),
+                                                                 "fetch"])
+        replay = Replay(self)
+        result = self.run_build(replay)
+        self.assertEqual([call[0] for call in replay.calls], ["fetch", "checkout", "verify", "fetch-crates", "build"])
+        self.assertEqual(result["runner"], "example-runner")
+        self.assertEqual(library.default_build(self.cfg, "example-runner"), result["build"])
+        self.assertEqual(len(library.list_builds(self.cfg, "example-runner")), 2)
+
+    def test_failures_in_plain_words_keep_the_log_and_add_nothing(self):
+        steps = {"git-repo-not-found.txt": "clone", "git-no-network.txt": "clone", "git-bad-commit.txt": "checkout",
+                 "rustup-toolchain-missing.txt": "fetch-crates", "cargo-fetch-network.txt": "fetch-crates"}
+        for name, kind in sorted(EXPECTED_KINDS.items()):
+            step = steps.get(name, "build")
+            # Each attempt starts without a checkout, so that the first git step is the clone.
+            shutil.rmtree(os.path.join(self.runner_folder(), "source"), ignore_errors=True)
+            with self.subTest(fixture=name):
+                with self.assertRaises(source_build.SourceBuildError) as caught:
+                    self.run_build(Replay(self, fail={step: (name, 101)}))
+                error = caught.exception
+                self.assertEqual(error.kind, kind)
+                self.assertEqual(error.step, step)
+                self.assertIn(PLAIN_WORDS[kind], str(error))
+                self.assertTrue(os.path.isfile(error.log))
+                self.assertTrue(error.tail)
+                self.assertEqual(error.code, "refused")
+                self.assert_nothing_added()
+        logs = os.listdir(os.path.join(self.runner_folder(), "logs"))
+        self.assertGreaterEqual(len(logs), 1)
+
+    def test_rebuild_available(self):
+        self.run_build(Replay(self))
+        found = library.check_updates(self.cfg, "example-runner")
+        self.assertEqual(found, [{"runner": "example-runner", "kind": "rebuild", "current": "v0.7.6@%s"
+                                  % TAG_COMMIT[:7], "available": None}])
+        newer = hashlib.sha1(b"constructed example-runner v0.7.7").hexdigest()
+        self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 200,
+                        {"Content-Type": "application/x-git-upload-pack-advertisement"},
+                        refs_body({"v0.7.6": TAG_COMMIT, "v0.7.7": newer}, {"main": MAIN_COMMIT}))
+        self.server.add("/%s/releases/latest" % REPO, 302,
+                        {"Location": self.server.base + "/%s/releases/tag/v0.7.7" % REPO})
+        self.assertEqual(library.check_updates(self.cfg, "example-runner")[0]["available"], "v0.7.7")
+        self.assertEqual(library.get_runner(self.cfg, "example-runner")["update"]["kind"], "rebuild")
+
+    def test_rebuild_of_a_branch_follows_its_head(self):
+        self.commit = MAIN_COMMIT
+        self.plan_ = self.plan("main")
+        self.run_build(Replay(self))
+        self.assertIsNone(library.check_updates(self.cfg, "example-runner")[0]["available"])
+        moved = hashlib.sha1(b"constructed example-runner main moved").hexdigest()
+        self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 200,
+                        {"Content-Type": "application/x-git-upload-pack-advertisement"},
+                        refs_body({"v0.7.6": TAG_COMMIT}, {"main": moved}))
+        self.assertEqual(library.check_updates(self.cfg, "example-runner")[0]["available"], "main@%s" % moved[:7])
+
+    def test_an_unknown_failure(self):
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            self.run_build(Replay(self, fail={"build": ("git-clone-ok.txt", 3)}))
+        self.assertEqual(caught.exception.kind, "failed")
+        self.assertIn("exit code 3", str(caught.exception))
+
+    def test_a_program_without_the_build_id_is_refused(self):
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            self.run_build(Replay(self, build_id="somewhere-else"))
+        self.assertEqual(caught.exception.kind, "build-id")
+        self.assert_nothing_added()
+
+    def test_a_checkout_at_another_commit_is_refused(self):
+        self.commit = OTHER_COMMIT
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            self.run_build(Replay(self))
+        self.assertEqual(caught.exception.kind, "commit-mismatch")
+        self.assert_nothing_added()
+
+    def test_cancel_during_the_build_leaves_nothing_in_builds(self):
+        for step in ("clone", "fetch-crates", "build"):
+            with self.subTest(step=step):
+                cancel = threading.Event()
+                with self.assertRaises(fetch.Cancelled):
+                    self.run_build(Replay(self, cancel_at=step, cancel=cancel), cancel=cancel)
+                self.assert_nothing_added()
+        logs = os.path.join(self.runner_folder(), "logs")
+        texts = []
+        for name in os.listdir(logs):
+            with open(os.path.join(logs, name), encoding="utf-8") as handle:
+                texts.append(handle.read())
+        self.assertTrue(any("cancelled by the user" in text for text in texts))
+
+    def test_missing_tools_refuse_before_anything_runs(self):
+        os.remove(os.path.join(self.tools, "git.exe"))
+        replay = Replay(self)
+        with self.assertRaises(source_build.NotReady) as caught:
+            self.run_build(replay)
+        self.assertEqual(replay.calls, [])
+        self.assertIn("winget install Git.Git", str(caught.exception))
+        self.assertEqual([need["name"] for need in caught.exception.needs], ["git"])
+
+    def test_busy_while_a_run_is_live_and_other_actions_wait_for_the_build(self):
+        with mock.patch.object(library, "run_live", return_value=True):
+            with self.assertRaises(library.Busy):
+                self.run_build(Replay(self))
+        seen = {}
+
+        class Checking(Replay):
+            def __call__(inner, argv, cwd, env, on_line, cancel):
+                if inner.step_of(argv) == "build":
+                    for name, action in (("remove", lambda: library.remove_runner(self.cfg, "example-runner")),
+                                         ("move", lambda: library.move_data(self.cfg, "library",
+                                                                            os.path.join(self.root, "moved"))),
+                                         ("again", lambda: source_build.build(self.cfg, self.plan_, execute=Replay(
+                                             self), env=self.env, run_vswhere=False))):
+                        try:
+                            action()
+                            seen[name] = "done"
+                        except library.LibraryError as error:
+                            seen[name] = error.code
+                return super().__call__(argv, cwd, env, on_line, cancel)
+
+        self.run_build(Checking(self))
+        self.assertEqual(seen, {"remove": "busy", "move": "busy", "again": "busy"})
+
+    def test_a_build_lock_of_another_live_process_counts(self):
+        folder = self.runner_folder()
+        os.makedirs(folder)
+        child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"],
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        library.write_json(os.path.join(folder, "build.lock"), {"pid": child.pid})
+        self.assertEqual(source_build.running(self.cfg), {"example-runner"})
+        child.kill()
+        child.wait()
+        self.assertEqual(source_build.running(self.cfg), set())
+
+
+class Explain(unittest.TestCase):
+    def test_every_constructed_failure(self):
+        for name, kind in EXPECTED_KINDS.items():
+            with self.subTest(fixture=name):
+                found, text = source_build.explain_failure("build", fixture_lines(name), 101,
+                                                           {"toolchain": "1.98.1", "commit": TAG_COMMIT})
+                self.assertEqual(found, kind)
+                self.assertIn(PLAIN_WORDS[kind], text)
+                self.assertNotIn("{", text)
+
+    def test_successful_outputs_match_nothing(self):
+        for name in ("git-clone-ok.txt", "cargo-build-ok.txt"):
+            self.assertEqual(source_build.explain_failure("build", fixture_lines(name), 1)[0], "failed")
+
+    def test_the_fixture_index_is_complete(self):
+        names = {name for name in os.listdir(CARGO) if name.endswith(".txt")}
+        self.assertEqual(names - {"git-clone-ok.txt", "cargo-build-ok.txt"}, set(EXPECTED_KINDS))
+        with open(os.path.join(CARGO, "README.md"), encoding="utf-8") as handle:
+            readme = handle.read()
+        for name in names:
+            self.assertIn(name, readme)
+
+
+class JobObject(unittest.TestCase):
+    """run_command on the test's own Python children: output, exit codes, and Cancel ending the whole tree."""
+
+    def run_python(self, code, cancel=None, on_line=None):
+        lines = []
+
+        def collect(text):
+            lines.append(text)
+            if on_line:
+                on_line(text)
+
+        result = source_build.run_command([sys.executable, "-I", "-u", "-c", code], None, dict(os.environ),
+                                          collect, cancel)
+        return result, lines
+
+    def test_output_and_exit_code(self):
+        code, lines = self.run_python("print('   Compiling a v1.0.0'); print('second'); raise SystemExit(3)")
+        self.assertEqual(code, 3)
+        self.assertEqual(lines, ["   Compiling a v1.0.0", "second"])
+
+    def test_cancel_ends_the_whole_tree(self):
+        child_code = ("import subprocess, sys, time; "
+                      "grandchild = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)']); "
+                      "print('pids', grandchild.pid, flush=True); time.sleep(60)")
+        cancel = threading.Event()
+        pids = []
+
+        def on_line(text):
+            match = re.match(r"^pids (\d+)$", text)
+            if match:
+                pids.append(int(match.group(1)))
+                cancel.set()
+
+        started = time.monotonic()
+        with self.assertRaises(fetch.Cancelled):
+            self.run_python(child_code, cancel, on_line)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual(len(pids), 1)
+        deadline = time.monotonic() + 10
+        while winutil.pid_alive(pids[0]) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(winutil.pid_alive(pids[0]), "the grandchild outlived the cancel")
+
+    def test_already_cancelled_starts_nothing(self):
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(fetch.Cancelled):
+            self.run_python("print('never')", cancel)
+
+    def test_a_missing_program(self):
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            source_build.run_command([os.path.join(tempfile.gettempdir(), "no-such-tool-rb.exe")], None,
+                                     dict(os.environ), lambda text: None)
+        self.assertEqual(caught.exception.kind, "not-started")
+
+
+if __name__ == "__main__":
+    unittest.main()

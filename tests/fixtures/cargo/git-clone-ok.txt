@@ -1,0 +1,7 @@
+Cloning into 'D:\build\runners\example-runner\source'...
+remote: Enumerating objects: 4120, done.
+remote: Counting objects: 100% (4120/4120), done.
+remote: Compressing objects: 100% (1900/1900), done.
+remote: Total 4120 (delta 2100), reused 3900 (delta 2000), pack-reused 0 (from 0)
+Receiving objects: 100% (4120/4120), 2.10 MiB | 9.00 MiB/s, done.
+Resolving deltas: 100% (2100/2100), done.

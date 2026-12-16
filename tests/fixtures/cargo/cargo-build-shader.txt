@@ -1,0 +1,9 @@
+   Compiling constructed-shaders v0.1.0 (D:\src\example-runner\crates\shaders)
+error: failed to run custom build command for `constructed-shaders v0.1.0 (D:\src\example-runner\crates\shaders)`
+
+Caused by:
+  process didn't exit successfully: `D:\build\runners\example-runner\target\release\build\constructed-shaders-0000\build-script-build` (exit code: 101)
+  --- stderr
+  constructed.hlsl:12:5: error: use of undeclared identifier 'constructedValue'
+  thread 'main' panicked at crates\shaders\build.rs:52:9:
+  shader constructed.hlsl failed to compile

@@ -1,13 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""hosts: the stable host folder of a library build per provider (design 4.3) and, for runners of an old
+configuration file, the copy of the configured exe's folder. Runners are synthetic PE files or stand-in bytes;
+nothing is started."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
 
 import hashlib
 import json
+import shutil
 import unittest
+from unittest import mock
 
 import core_support
-from rbench import config, hosts
+import pe_builder
+from rbench import config, hosts, library
 
 
 def write(path, data):
@@ -160,6 +169,140 @@ class HashTest(unittest.TestCase):
         self.addCleanup(core_support.remove_dir, folder)
         self.assertEqual(hosts.source_version(folder), (None, None))
         self.assertEqual(hosts.source_version(""), (None, None))
+
+
+
+class LibraryHostTest(unittest.TestCase):
+    """sync_host(cfg, runner id, build key, provider) for library builds."""
+
+    def setUp(self):
+        self.base = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.base)
+        self.work = os.path.join(self.base, "work")
+        os.makedirs(self.work)
+        self.cfg = core_support.fake_config(self.work)
+        self.lib = library.library_dir(self.cfg)
+        self.runtime = pe_builder.install_d3d12_runtime(self.lib)
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "vodka"))
+        added = library.add_picked(self.cfg, exe)
+        self.runner, self.key = added["runner"], added["build"]
+        self.payload_before = snapshot(library.payload_dir(self.cfg, self.runner, self.key))
+
+    def tearDown(self):
+        # The library build is never written by a host sync.
+        self.assertEqual(snapshot(library.payload_dir(self.cfg, self.runner, self.key)), self.payload_before)
+
+    def test_first_sync_copies_payload_and_runtime(self):
+        record = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        folder = os.path.join(self.lib, "runners", self.runner, "hosts", "%s-shvi" % self.key)
+        self.assertEqual(record["host_dir"], folder)
+        self.assertEqual(hosts.host_dir(self.cfg, self.runner, self.key, "shvi"), folder)
+        self.assertTrue(record["copied_now"])
+        self.assertEqual(record["exe"], os.path.join(folder, "vodka.exe"))
+        self.assertEqual(record["schema"], "rbench-host-1")
+        self.assertEqual(record["build_key"], self.key)
+        self.assertEqual(record["provider"], "shvi")
+        build = library.get_build(self.cfg, self.runner, self.key)
+        self.assertEqual(record["exe_sha256"], build["exe"]["sha256"])
+        self.assertEqual(record["version"], build["label"])
+        self.assertEqual(record["d3d12"]["source"], "runtime")
+        self.assertEqual(record["d3d12"]["version"], "1.620.2")
+        self.assertIn("dlss_dir", record)
+        self.assertIn("streamline_dir", record)
+        self.assertEqual(record["cache_dir"], library.cache_dir(self.cfg, self.runner))
+        copied = sorted(snapshot(folder))
+        self.assertEqual(copied, sorted([hosts.RECORD_NAME, "vodka.exe", "LICENSE", "SDL3.dll", "vcruntime140.dll",
+                                         os.path.join("shader-replace", "constructed-a.bin"),
+                                         os.path.join("shader-replace", "nvidia-od", "constructed-b.bin"),
+                                         os.path.join("D3D12", "D3D12Core.dll"), os.path.join("D3D12", "LICENSE.txt"),
+                                         os.path.join("D3D12", "LICENSE-CODE.txt")]))
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "shvi")["state"], "current")
+
+    def test_the_path_is_stable_and_a_current_host_is_not_copied(self):
+        first = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        exe_time = os.stat(first["exe"]).st_mtime_ns
+        second = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        self.assertFalse(second["copied_now"])
+        self.assertEqual(second["host_dir"], first["host_dir"])
+        self.assertEqual(second["copied_utc"], first["copied_utc"])
+        self.assertEqual(os.stat(second["exe"]).st_mtime_ns, exe_time)
+        with mock.patch.object(hosts.shutil, "copytree", side_effect=AssertionError("copied")):
+            self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
+
+    def test_providers_have_their_own_hosts(self):
+        shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")
+        self.assertNotEqual(shvi["host_dir"], vise["host_dir"])
+        self.assertTrue(vise["host_dir"].endswith("%s-vise" % self.key))
+
+    def test_changes_copy_again(self):
+        record = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        with open(record["exe"], "ab") as handle:
+            handle.write(b"changed")
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "shvi")["state"], "stale")
+        self.assertTrue(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
+        pe_builder.write_file(os.path.join(self.runtime, "D3D12Core.dll"), pe_builder.d3d12_core_pe(620) + b"x")
+        status = hosts.host_status(self.cfg, self.runner, self.key, "shvi")
+        self.assertEqual(status["state"], "stale")
+        self.assertIn("Direct3D 12", status["detail"])
+        self.assertTrue(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
+        self.assertTrue(hosts.sync_host(self.cfg, self.runner, self.key, "shvi", force=True)["copied_now"])
+
+    def test_starts_are_counted_and_reset_by_a_copy(self):
+        record = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        self.assertEqual(hosts.note_start(record["host_dir"], "run-a"), 0)
+        self.assertEqual(hosts.note_start(record["host_dir"], "run-b"), 1)
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "shvi")["starts"], 2)
+        self.assertEqual(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["starts"], 2)
+        self.assertEqual(hosts.sync_host(self.cfg, self.runner, self.key, "shvi", force=True)["starts"], 0)
+
+    def test_a_build_that_ships_d3d12_needs_no_runtime(self):
+        shutil.rmtree(self.runtime)
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "shipped"), d3d12=620,
+                                             build_id=b"LIMITVODKA-BUILD-ID:shipped;")
+        added = library.add_picked(self.cfg, exe)
+        record = hosts.sync_host(self.cfg, added["runner"], added["build"], "shvi")
+        self.assertEqual(record["d3d12"], {"source": "payload", "sha256": None})
+        self.assertFalse(hosts.sync_host(self.cfg, added["runner"], added["build"], "shvi")["copied_now"])
+
+    def test_refusals(self):
+        with self.assertRaises(hosts.HostError):
+            hosts.sync_host(self.cfg, self.runner, self.key, "other")
+        with self.assertRaises(hosts.HostError):
+            hosts.sync_host(self.cfg, self.runner, "exe-000000000000", "shvi")
+        with self.assertRaises(hosts.HostError):
+            hosts.sync_host(self.cfg, "no-such-runner", self.key, "shvi")
+        with self.assertRaises(hosts.HostError):
+            hosts.sync_host(self.cfg, self.runner, self.key)
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, "exe-000000000000", "shvi")["state"], "no-source")
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "shvi")["state"], "missing")
+        shutil.rmtree(self.runtime)
+        with self.assertRaises(hosts.HostError) as caught:
+            hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        self.assertIn("Runtimes", str(caught.exception))
+
+    def test_path_rules(self):
+        long_cfg = dict(self.cfg, library_dir=os.path.join(self.base, "l" * 110))
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "long"))
+        pe_builder.install_d3d12_runtime(library.library_dir(long_cfg))
+        added = library.add_picked(long_cfg, exe)
+        with self.assertRaises(hosts.HostError) as caught:
+            hosts.sync_host(long_cfg, added["runner"], added["build"], "shvi")
+        self.assertIn("characters", str(caught.exception))
+        self.assertFalse(os.path.isdir(library.hosts_dir(long_cfg, added["runner"])))
+
+    def test_the_payload_must_still_match_its_record(self):
+        payload_exe = os.path.join(library.payload_dir(self.cfg, self.runner, self.key), "vodka.exe")
+        original = self.payload_before["vodka.exe"]
+        try:
+            with open(payload_exe, "ab") as handle:
+                handle.write(b"tampered")
+            with self.assertRaises(hosts.HostError) as caught:
+                hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+            self.assertIn("no longer matches", str(caught.exception))
+        finally:
+            with open(payload_exe, "wb") as handle:
+                handle.write(original)
 
 
 if __name__ == "__main__":

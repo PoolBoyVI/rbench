@@ -1,0 +1,4 @@
+   Compiling constructed-core v0.1.0
+error: failed to write D:\build\runners\example-runner\target\x86_64-pc-windows-msvc\release\deps\constructed_core.rlib: There is not enough space on the disk. (os error 112)
+
+error: could not compile `constructed-core` (lib) due to 1 previous error
