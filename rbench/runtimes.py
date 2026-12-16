@@ -23,9 +23,16 @@ card that is not NVIDIA (including when the vendor cannot be told).
     verify_runtimes(cfg)                    -> {name: {installed, verified, problems, ...}}
     runtime_paths(cfg)                      -> {d3d12_dir, dlss_dir, streamline_dir} (None when not needed or absent)
 
+Before the user's yes (setup step 3, design 3.13): what to show for each item.
+
+    license_text(name)                      -> {texts: {file: text}, ...}: a licence that is a file of its own
+                                               (DLSS), read into memory and checked against its pin
+    download_sizes(names)                   -> {name: {bytes, source, detail}}: from the pins, else the server (HEAD)
+
 Standard library only.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -322,6 +329,103 @@ def verify_runtimes(cfg, pins=None, vendor=None):
         result[name] = {"installed": len(present) == len(item["files"]), "verified": not problems,
                         "problems": problems, "version": item["version"], "needed": needed(item, vendor)}
     _write_state(cfg, state)
+    return result
+
+
+def _item(pins, name):
+    try:
+        return pins["items"][name]
+    except KeyError:
+        raise ValueError("unknown runtime %r (known: %s)" % (name, ", ".join(pins["items"]))) from None
+
+
+def license_text(name, pins=None, cancel=None, timeout=fetch.TIMEOUT_S):
+    """The licence of runtime `name`, to show before its download (design 3.7: the DLSS licence is shown before the
+    download; 3.13 step 3).
+
+    Returns {name, label, license (the pin's licence record), texts: {file name: text}, detail}. When the item is
+    downloaded file by file (DLSS) and its licence files are among its pinned files, each is read into memory from
+    the item's own hosts and must have its pinned SHA-256 (nothing is written to disk). When the licence comes
+    inside the item's archive (D3D12, Streamline), nothing is downloaded: texts is empty and detail says where the
+    licence is. Raises fetch's errors (HostRefused, HttpError, NetworkError, Cancelled) and RuntimeVerifyError for a
+    licence file that is not the pinned one."""
+    pins = pins or load_pins()
+    item = _item(pins, name)
+    licence = dict(item.get("license") or {})
+    named = [str(file_name) for file_name in licence.get("files") or []]
+    entries = [entry for entry in item["files"] if entry["name"] in named]
+    result = {"name": name, "label": item.get("label", name), "license": licence, "texts": {}, "detail": None}
+    if not item.get("base") or not entries:
+        where = (" and online at %s" % licence["url"]) if licence.get("url") else ""
+        result["detail"] = ("the licence (%s) comes inside the download; it is kept beside the runtime%s"
+                            % (", ".join(named) or "no file named", where))
+        return result
+    for entry in entries:
+        address = item["base"] + urllib.parse.quote(entry["path"])
+        limit = int(entry["bytes"]) if entry.get("bytes") else 1 << 20
+        data = fetch.get_bytes(address, item["hosts"], max_bytes=limit, timeout=timeout, cancel=cancel)
+        got = hashlib.sha256(data).hexdigest()
+        if got != entry["sha256"].lower():
+            raise RuntimeVerifyError("%s from %s has SHA-256 %s, %s was expected; it is not shown"
+                                     % (entry["name"], fetch.strip_query(address), got, entry["sha256"].lower()))
+        result["texts"][entry["name"]] = data.decode("utf-8", "replace").lstrip("\ufeff")
+    result["detail"] = "read from %s and checked against its pinned SHA-256" % item["hosts"][0]
+    return result
+
+
+def _head_size(address, hosts, timeout, cancel):
+    """(bytes, problem): the Content-Length a HEAD request gets for address under hosts, redirects included."""
+    try:
+        response = fetch.request(address, hosts, method="HEAD", timeout=timeout, cancel=cancel)
+    except fetch.Cancelled:
+        raise
+    except fetch.FetchError as error:
+        return None, str(error)
+    try:
+        length = response.header("content-length", "")
+        if response.status != 200:
+            return None, "the server answered %d for %s" % (response.status, fetch.strip_query(address))
+        if not str(length).strip().isdigit():
+            return None, "the server does not say how large %s is" % fetch.strip_query(address)
+        return int(length), None
+    finally:
+        response.close()
+
+
+def download_sizes(names=None, pins=None, cancel=None, timeout=fetch.TIMEOUT_S):
+    """What each runtime's download weighs, for the confirm of setup step 3 (design 3.13: "size from the server"):
+    {name: {bytes, source: "pins" | "server" | None, detail}}. A size the pins carry is used as it is (the download
+    is checked against it); otherwise one HEAD request per address, under the item's own hosts, so nothing is
+    downloaded. A failed request gives bytes None and the reason; only a cancel raises (fetch.Cancelled).
+    names None: every item."""
+    pins = pins or load_pins()
+    names = list(names) if names else list(pins["items"])
+    result = {}
+    for name in names:
+        item = _item(pins, name)
+        fetch.check_cancel(cancel)
+        if item.get("url"):
+            if item.get("archive_bytes"):
+                result[name] = {"bytes": int(item["archive_bytes"]), "source": "pins", "detail": None}
+                continue
+            size, problem = _head_size(item["url"], item["hosts"], timeout, cancel)
+        else:
+            if all(entry.get("bytes") for entry in item["files"]):
+                result[name] = {"bytes": sum(int(entry["bytes"]) for entry in item["files"]), "source": "pins",
+                                "detail": None}
+                continue
+            size, problem = 0, None
+            for entry in item["files"]:
+                if entry.get("bytes"):
+                    size += int(entry["bytes"])
+                    continue
+                part, problem = _head_size(item["base"] + urllib.parse.quote(entry["path"]), item["hosts"], timeout,
+                                           cancel)
+                if part is None:
+                    size = None
+                    break
+                size += part
+        result[name] = {"bytes": size, "source": "server" if size is not None else None, "detail": problem}
     return result
 
 
