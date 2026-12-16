@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Input: the two ways the harness presses buttons that nobody is there to press.
 
 KeysInput    appends key lines to <run>/keys.txt, which our proxy follows and

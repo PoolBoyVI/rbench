@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Reader for the PresentMon 2.6.1 capture file (--v1_metrics --qpc_time).
 
 It applies the reading rules of the wrapper specification: exact header, 20

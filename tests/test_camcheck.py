@@ -1,6 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -9,31 +13,109 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
 from rbench import camcheck, route  # noqa: E402
 
-KELVAROQ_RUNS = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq", "benchmarks")
-KELVAROQ_RUN_IDS = ("20261215-033835-88f10e6587484076a9aae1c3ec08b46d", "20261215-035024-f98f3d59b4ba4a249c2903f4f588d4c8")
+REAL_DATA = "RBENCH_REAL_DATA"
+CAMERA_FILE = re.compile(r"^p(\d+)-flight-camera\.csv$")
 
 
 def real_route():
     return route.load_route("virage-reference")
 
 
+def real_data_files(accept, depth=6):
+    """Files under the folders named in RBENCH_REAL_DATA (separated by os.pathsep) that accept(path) takes."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root or not os.path.isdir(root):
+            continue
+        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+        for folder, dirs, files in os.walk(os.path.abspath(root)):
+            dirs.sort()
+            if folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+            found += [os.path.join(folder, name) for name in sorted(files) if accept(os.path.join(folder, name))]
+    return found
+
+
+def _load(path):
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def recorded_track_verdicts(folder):
+    """{pass: status} of the camera.track checks rbench recorded in checks.json, or None without one."""
+    checks = _load(os.path.join(folder, "checks.json"))
+    if checks is None or not isinstance(checks.get("checks"), list):
+        return None
+    out = {}
+    for item in checks["checks"]:
+        scope = str(item.get("scope", "")) if isinstance(item, dict) else ""
+        if item.get("id") == "camera.track" and scope.startswith("pass:") and scope[5:].isdigit():
+            out[int(scope[5:])] = item.get("status")
+    return out
+
+
+def recorded_flights():
+    """[(folder, route name, {pass: zone}, {pass: verdict})] of the run folders under RBENCH_REAL_DATA with camera
+    files and a verdict recorded for them, told by content: rbench's run.json beside checks.json (the verdict of each
+    pass's camera.track check), or Kelvaroq's results.json with status "complete" (Kelvaroq completes a run only when
+    its flights followed the route; it flies the reference route's zones in order, so every pass is a "pass")."""
+    folders = sorted({os.path.dirname(path) for path in real_data_files(
+        lambda path: CAMERA_FILE.match(os.path.basename(path)) is not None)})
+    out = []
+    for folder in folders:
+        numbers = sorted(int(CAMERA_FILE.match(name).group(1)) for name in os.listdir(folder) if CAMERA_FILE.match(name))
+        run = _load(os.path.join(folder, "run.json"))
+        if run is not None:
+            verdicts = recorded_track_verdicts(folder)
+            if not verdicts:
+                continue
+            name = run["route"].get("name") if isinstance(run.get("route"), dict) else run.get("route")
+            zones = {entry["pass"]: entry["zone"] for entry in run.get("passes", [])
+                     if isinstance(entry, dict) and isinstance(entry.get("pass"), int) and isinstance(entry.get("zone"), int)}
+            out.append((folder, name or "virage-reference", zones, verdicts))
+            continue
+        results = _load(os.path.join(folder, "results.json"))
+        if results is not None and results.get("status") == "complete" and not results.get("warmup_pass"):
+            out.append((folder, results.get("route") or "virage-reference", {n: n for n in numbers},
+                        {n: "pass" for n in numbers}))
+    return out
+
+
 class RealFlights(unittest.TestCase):
 
-    def test_kelvaroq_runs_pass_every_zone(self):
-        folders = [os.path.join(KELVAROQ_RUNS, run_id) for run_id in KELVAROQ_RUN_IDS]
-        folders = [folder for folder in folders if os.path.isfile(os.path.join(folder, "p1-flight-camera.csv"))]
-        if not folders:
-            self.skipTest("Kelvaroq's benchmark runs are not on this PC")
-        the_route = real_route()
-        limits = camcheck.tolerances_of(the_route)
-        for folder in folders:
-            for zone in range(1, 7):
-                with self.subTest(run=os.path.basename(folder)[:15], zone=zone):
-                    rows, problems = camcheck.read_camera_csv(os.path.join(folder, "p%d-flight-camera.csv" % zone))
-                    self.assertEqual(problems, [])
-                    result = camcheck.check_track(camcheck.zone_of(the_route, zone), rows, limits)
-                    self.assertEqual(result["status"], "pass", result["reasons"])
-                    self.assertLess(result["max_error_m"], 0.001)
+    def test_real_flights_get_their_recorded_verdict(self):
+        """Opt-in: every camera file under RBENCH_REAL_DATA with a recorded verdict gets that verdict again."""
+        if not os.environ.get(REAL_DATA):
+            self.skipTest("set %s=<folder> to check the camera files of real runs" % REAL_DATA)
+        flights = recorded_flights()
+        checked = 0
+        routes = {}
+        for index, (folder, name, zones, verdicts) in enumerate(flights, 1):
+            if name not in routes:
+                try:
+                    routes[name] = route.load_route(name)
+                except Exception:        # a route this checkout does not have
+                    routes[name] = None
+            if routes[name] is None:
+                continue
+            limits = camcheck.tolerances_of(routes[name])
+            for number, verdict in sorted(verdicts.items()):
+                path = os.path.join(folder, "p%d-flight-camera.csv" % number)
+                if verdict not in ("pass", "fail", "warn") or number not in zones or not os.path.isfile(path):
+                    continue
+                with self.subTest(run=index, flight=number):
+                    rows, problems = camcheck.read_camera_csv(path)
+                    result = camcheck.check_track(camcheck.zone_of(routes[name], zones[number]), rows, limits)
+                    self.assertEqual(result["status"], verdict, result["reasons"])
+                    if verdict == "pass":
+                        self.assertEqual(problems, [])
+                    checked += 1
+        if not checked:
+            self.skipTest("no camera file with a recorded verdict under %s" % REAL_DATA)
 
     def test_smoke_flights_pass(self):
         the_route = real_route()

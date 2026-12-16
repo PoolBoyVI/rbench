@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Frame figures with Kelvaroq's exact definitions.
 
 Every rule here was determined on Kelvaroq's own run folders and reproduces

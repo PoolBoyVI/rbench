@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
@@ -5,11 +7,16 @@ sys.dont_write_bytecode = True
 import csv
 import json
 import random
+import re
+import shutil
+import tempfile
 import unittest
 
-from rbench import stats
+from rbench import analyse, frames, scenario, stats
 
 HZ = 10_000_000
+GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "golden")
+REAL_DATA = "RBENCH_REAL_DATA"
 
 
 def stamps_from(start, frametimes_ticks):
@@ -194,13 +201,45 @@ class Pooled(unittest.TestCase):
         self.assertIsNone(stats.mean_of_zones([empty]))
 
 
+def real_data_files(accept, depth=6):
+    """Files under the folders named in RBENCH_REAL_DATA (separated by os.pathsep) that accept(path) takes."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root or not os.path.isdir(root):
+            continue
+        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+        for folder, dirs, files in os.walk(os.path.abspath(root)):
+            dirs.sort()
+            if folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+            found += [os.path.join(folder, name) for name in sorted(files) if accept(os.path.join(folder, name))]
+    return found
+
+
+def skip_without_real_data(case, found, what):
+    if not os.environ.get(REAL_DATA):
+        case.skipTest("set %s=<folder> to check %s of a real PC" % (REAL_DATA, what))
+    if not found:
+        case.skipTest("no %s under %s" % (what, REAL_DATA))
+
+
+def is_kelvaroq_results(path):
+    """Kelvaroq's results.json, told by its content: zones and summary, beside presents.csv and scenario.jsonl."""
+    folder = os.path.dirname(path)
+    if os.path.basename(path) != "results.json" or not all(
+            os.path.isfile(os.path.join(folder, name)) for name in ("presents.csv", "scenario.jsonl")):
+        return False
+    try:
+        with open(path, encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("zones"), list) and isinstance(data.get("summary"), dict)
+
+
 def kelvaroq_runs():
-    base = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq", "benchmarks")
-    if not os.path.isdir(base):
-        return []
-    needed = ("results.json", "presents.csv", "scenario.jsonl")
-    return [os.path.join(base, name) for name in sorted(os.listdir(base))
-            if all(os.path.isfile(os.path.join(base, name, item)) for item in needed)]
+    """Kelvaroq run folders under RBENCH_REAL_DATA, found by their files and content (no run id is named here)."""
+    return [os.path.dirname(path) for path in real_data_files(is_kelvaroq_results)]
 
 
 def recompute_kelvaroq_run(folder):
@@ -249,10 +288,11 @@ def recompute_kelvaroq_run(folder):
 
 
 class KelvaroqRuns(unittest.TestCase):
+    """Opt-in: RBENCH_REAL_DATA=<folder> with Kelvaroq run folders (results.json, presents.csv, scenario.jsonl)."""
+
     def test_every_figure_of_kelvaroqs_own_results_is_reproduced_exactly(self):
         runs = kelvaroq_runs()
-        if not runs:
-            self.skipTest("no Kelvaroq run folders under %APPDATA%\\Kelvaroq\\benchmarks")
+        skip_without_real_data(self, runs, "Kelvaroq run folders")
         compared = 0
         worst = 0.0
         used = 0
@@ -265,12 +305,103 @@ class KelvaroqRuns(unittest.TestCase):
                 compared += 1
                 if mine != theirs:
                     worst = max(worst, abs(mine - theirs) / abs(theirs) if theirs else float("inf"))
-                self.assertEqual(mine, theirs, "%s: %s" % (os.path.basename(folder), label))
+                self.assertEqual(mine, theirs, "run %d: %s" % (used, label))
         if not used:
-            self.skipTest("no complete Kelvaroq run without frame generation")
+            self.skipTest("no complete Kelvaroq run without frame generation under %s" % REAL_DATA)
         sys.stderr.write("[%d Kelvaroq run(s), %d values compared, largest relative deviation %r] "
                          % (used, compared, worst))
         self.assertEqual(worst, 0.0)
+
+
+def golden_expected():
+    with open(os.path.join(GOLDEN, "expected.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def exact(value):
+    """A figure of expected.json: a number, or "a/b" for the double nearest to the quotient."""
+    if isinstance(value, str) and re.fullmatch(r"\d+/\d+", value):
+        numerator, denominator = value.split("/")
+        return int(numerator) / int(denominator)
+    return value
+
+
+class Golden(unittest.TestCase):
+    """The constructed run of tests/fixtures/golden: figures worked out by hand (expected.json) before any code ran.
+
+    Every comparison is exact: the data makes each figure exact in binary or one correctly rounded division."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.expected = golden_expected()
+        run_dir = os.path.join(GOLDEN, "run")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            cls.record = json.load(handle)
+        cls.capture = frames.read_presentmon_csv(os.path.join(run_dir, "presentmon-frames.csv"),
+                                                 cls.record["runner"]["process_id"], cls.record["qpc_hz"])
+        cls.windows = scenario.windows(scenario.read_events(os.path.join(run_dir, "scenario.jsonl")), cls.record["passes"])
+
+    def assert_figures(self, expected, actual, label):
+        for key, value in expected.items():
+            if key in ("pass", "zone", "name", "zones") and key not in actual:
+                continue
+            self.assertEqual(actual[key], exact(value), "%s: %s" % (label, key))
+
+    def zone(self, number):
+        window = next(item for item in self.windows if item["pass"] == number)
+        return stats.zone_figures(self.capture["qpc"], window["start_qpc"], window["end_qpc"], window["qpc_hz"])
+
+    def test_the_capture_reads_clean(self):
+        health = self.capture["health"]
+        self.assertTrue(health["usable"])
+        self.assertEqual(health["problems"], [])
+        self.assertTrue(health["ms_between_presents_consistent"])
+        self.assertEqual([(w["pass"], w["measured"]) for w in self.windows], [(1, False), (2, True), (3, True)])
+
+    def test_zone_figures(self):
+        for expected in self.expected["zones"] + self.expected["warm_lap_zones"]:
+            self.assert_figures(expected, self.zone(expected["pass"]), "pass %d" % expected["pass"])
+
+    def test_pooled_figures_and_mean_of_zones(self):
+        zones = [self.zone(item["pass"]) for item in self.expected["zones"]]
+        self.assert_figures(self.expected["overall"], stats.pooled_figures(zones), "overall")
+        self.assertEqual(stats.mean_of_zones(zones), self.expected["fps_mean_of_zones"])
+        # the warm lap counts in neither
+        with_warm = zones + [self.zone(self.expected["warm_lap_zones"][0]["pass"])]
+        self.assertNotEqual(stats.pooled_figures(with_warm)["worst_frame_ms"], self.expected["overall"]["worst_frame_ms"])
+
+    def test_analyse_run(self):
+        folder = tempfile.mkdtemp(prefix="rbench-golden-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        run_dir = os.path.join(folder, "run")
+        shutil.copytree(os.path.join(GOLDEN, "run"), run_dir)
+        results = analyse.analyse_run(run_dir)
+        self.assertEqual(results["problems"], [])
+        self.assertTrue(results["capture_health"]["ok"], results["capture_health"]["problems"])
+        self.assertEqual(results["qpc_hz"], self.expected["qpc_hz"])
+        for key in ("zones", "warm_lap_zones"):
+            self.assertEqual(len(results[key]), len(self.expected[key]), key)
+            for expected, actual in zip(self.expected[key], results[key]):
+                self.assert_figures(expected, actual, "%s pass %d" % (key, expected["pass"]))
+        self.assert_figures(self.expected["overall"], results["overall"], "overall")
+        self.assertEqual(results["fps_mean_of_zones"], self.expected["fps_mean_of_zones"])
+        with open(os.path.join(run_dir, "results.json"), encoding="utf-8") as handle:
+            written = json.load(handle)
+        self.assertEqual(written["overall"]["fps_mean"], exact(self.expected["overall"]["fps_mean"]))
+
+    def test_the_files_are_what_the_generator_writes(self):
+        folder = tempfile.mkdtemp(prefix="rbench-golden-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        sys.path.insert(0, GOLDEN)
+        try:
+            import make_golden
+        finally:
+            sys.path.remove(GOLDEN)
+        make_golden.write(folder)
+        for name in ("run.json", "scenario.jsonl", "presentmon-frames.csv"):
+            with open(os.path.join(folder, name), "rb") as made, open(os.path.join(GOLDEN, "run", name), "rb") as kept:
+                # a checkout may change the line ends (core.autocrlf); the content must be the same
+                self.assertEqual(made.read().replace(b"\r\n", b"\n"), kept.read().replace(b"\r\n", b"\n"), name)
 
 
 if __name__ == "__main__":

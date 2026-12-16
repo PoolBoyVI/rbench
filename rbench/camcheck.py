@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 r"""Did the camera fly the route? Each pass's camera samples against the route's own model.
 
 The model is the route file's: for zones 1 to 4 a straight line at constant speed,

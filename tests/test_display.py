@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -5,10 +7,10 @@ import unittest
 
 from rbench import display
 
-INTERNAL = {"technology": "internal", "internal": True, "name": None, "width": 2560, "height": 1600,
-            "refresh_hz": 165.0}
-EMBEDDED_DP = {"technology": "displayport_embedded", "internal": True, "name": None, "width": 2560, "height": 1600,
-               "refresh_hz": 165.0}
+INTERNAL = {"technology": "internal", "internal": True, "name": None, "width": 1920, "height": 1200,
+            "refresh_hz": 120.0}
+EMBEDDED_DP = {"technology": "displayport_embedded", "internal": True, "name": None, "width": 1920, "height": 1200,
+               "refresh_hz": 120.0}
 HDMI = {"technology": "hdmi", "internal": False, "name": "Big Screen", "width": 3840, "height": 2160,
         "refresh_hz": 59.94}
 
@@ -27,7 +29,7 @@ class JudgeTest(unittest.TestCase):
         found = state(lid=0, console=1, monitors=[INTERNAL])
         self.assertEqual((found["lid"], found["console_display"], found["monitor_power"]), ("closed", "on", "on"))
         self.assertIs(found["shown"], False)
-        self.assertIn("the lid is closed and no other screen is active (internal panel 2560x1600@165 Hz)",
+        self.assertIn("the lid is closed and no other screen is active (internal panel 1920x1200@120 Hz)",
                       found["shown_reason"])
 
     def test_every_internal_technology_counts_as_the_panel(self):
@@ -93,7 +95,7 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("cannot be told", detail)
         self.assertIn("QueryDisplayConfig returned error 5", detail)
         self.assertEqual(display.preflight_level(state()), ("ok", "lid open, display on: internal panel "
-                                                                  "2560x1600@165 Hz"))
+                                                                  "1920x1200@120 Hz"))
         self.assertEqual(display.preflight_level(state(lid=None, monitors=[HDMI]))[0], "ok")
         self.assertEqual(display.preflight_level(None)[0], "note")
 
@@ -116,7 +118,7 @@ class PreflightTest(unittest.TestCase):
         level, detail = display.preflight_level(state(lid=0, console=0, monitor=0))
         self.assertEqual(level, "fail")
         self.assertTrue(detail.startswith(
-            "the lid is closed and no other screen is active (internal panel 2560x1600@165 Hz), and Windows has "
+            "the lid is closed and no other screen is active (internal panel 1920x1200@120 Hz), and Windows has "
             "switched the display off. With the lid closed and no other screen the game's frames are never shown, "
             "PresentMon records nothing, and a closed laptop cools differently: open the lid (or connect a screen) "
             "and keep the display on; see "), detail)
