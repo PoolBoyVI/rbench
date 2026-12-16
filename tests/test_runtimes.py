@@ -339,8 +339,12 @@ class Install(InstallBase):
     def test_a_changed_file_fails_verification_and_downloads_again(self):
         self.install(["d3d12", "dlss"])
         target = os.path.join(self.folder("dlss"), "nvngx_dlss.dll")
+        before = os.stat(target)
         with open(target, "r+b") as handle:
             handle.write(b"XX")
+        # A change made at another time than the install: a write within the same clock tick as the install keeps
+        # the file's time and size, so the state's (size, time) stamp could not tell (seen 2 runs in 10).
+        os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns - 2_000_000_000))
         status = runtimes.runtimes_status(self.cfg, self.pins, "nvidia")
         self.assertTrue(status["dlss"]["installed"])
         self.assertFalse(status["dlss"]["verified"])
