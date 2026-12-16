@@ -123,6 +123,64 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(runone.EXIT_CODES, {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5})
 
 
+class ForceAfterStopTest(unittest.TestCase):
+    """A Force stop that follows a normal Stop reaches the run (design 2.3: Force stop ends the runner at once):
+    while a stop is under way the stop file is read again, at most once a second, and force: true sets hurry."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.lines = []
+        self.run = runone._Run({"work_dir": self.work, "fake": True}, self.lines.append)
+
+    def look_now(self):
+        self.run.next_stop_look = 0.0
+
+    def test_a_normal_stop_then_a_forced_one(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.assertEqual(self.run.should_abort()[0], "stop_requested")
+        self.assertFalse(self.run.hurried(), "a normal stop does not hurry")
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.assertTrue(self.run.hurried())
+        self.assertTrue(self.run.hurry)
+        self.assertIn("a forced stop was requested: no more waiting", self.lines)
+        self.assertEqual(self.run.should_abort()[0], "stop_requested", "the first reason is kept")
+
+    def test_should_abort_also_sees_the_forced_stop(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.run.should_abort()
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.run.should_abort()
+        self.assertTrue(self.run.hurry)
+
+    def test_the_file_is_read_at_most_once_a_second(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.run.should_abort()
+        lock.write_stop(self.work, by="user", force=True)
+        reads = []
+        real = lock.read_stop
+        with mock.patch.object(lock, "read_stop", side_effect=lambda work: reads.append(work) or real(work)):
+            for _ in range(20):
+                self.run.hurried()
+                self.run.should_abort()
+        self.assertEqual(reads, [], "read within the second after the first look")
+        self.assertFalse(self.run.hurry)
+
+    def test_no_stop_requested_no_file_read_by_hurried(self):
+        with mock.patch.object(lock, "read_stop", side_effect=AssertionError("no stop under way")):
+            self.assertFalse(self.run.hurried())
+        self.assertIsNone(self.run.abort)
+
+    def test_ctrl_c_then_a_forced_stop_from_another_console(self):
+        self.run.abort = ("user_abort", "stopped by the user (Ctrl+C)")
+        self.assertFalse(self.run.hurried(), "no stop file: no hurry")
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.assertTrue(self.run.hurried())
+
+
 class HarnessTest(unittest.TestCase):
     def setUp(self):
         self.work = core_support.temp_dir()

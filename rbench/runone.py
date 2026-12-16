@@ -740,10 +740,32 @@ class _Run:
                     if request.get("force"):
                         self.hurry = True
                     self.say_stop(by, bool(request.get("force")))
-        elif self.abort is not None and not self.stop_said:
-            self.say_stop({"user_abort": "console", "console_closed": "console"}.get(self.abort[0], "user"),
-                          self.hurry)
+        else:
+            self.look_for_force()
+            if not self.stop_said:
+                self.say_stop({"user_abort": "console", "console_closed": "console"}.get(self.abort[0], "user"),
+                              self.hurry)
         return self.abort
+
+    def look_for_force(self):
+        """A Force stop that follows a normal Stop (design 2.3): while a stop is under way, LIVE-RUN.stop is read
+        again at most once a second, and a request with force: true sets hurry (the runner is ended at once)."""
+        if self.hurry or self.abort is None:
+            return
+        now = time.perf_counter()
+        if now < self.next_stop_look:
+            return
+        self.next_stop_look = now + 1.0
+        request = lock.read_stop(self.cfg["work_dir"])
+        if request is not None and request.get("force"):
+            self.hurry = True
+            self.log("a forced stop was requested: no more waiting")
+
+    def hurried(self):
+        """The hurry callable for the waits of a stop (supervise.stop_runner, Kelvaroq's adapter): true once the
+        console closes, a second Ctrl+C comes or a forced stop is requested, also after a normal Stop."""
+        self.look_for_force()
+        return self.hurry
 
     def say_stop(self, by, force):
         if not self.stop_said:
@@ -1222,7 +1244,7 @@ def _close_runner(run, settle):
         return
     if run.proc.poll() is None:
         result = supervise.stop_runner(run.proc, run.hwnd, run.timing, run.log, settle=settle,
-                                       hurry=lambda: run.hurry)
+                                       hurry=run.hurried)
         if result["how"] == "killed":
             run.flags.append("runner_killed")
         how = {"already": "ended"}.get(result["how"], result["how"])
@@ -1362,7 +1384,7 @@ def _fly_kelvaroq(run, preset, zones, warm):
 
     extra = {"on_engine": engines} if _accepts(adapter.run_kelvaroq, "on_engine") else {}
     result = adapter.run_kelvaroq(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
-                                  should_abort=run.should_abort, hurry=lambda: run.hurry, on_started=started,
+                                  should_abort=run.should_abort, hurry=run.hurried, on_started=started,
                                   **extra)
     _merge_kelvaroq(run.record, result)
     capture = run.record.get("capture")
