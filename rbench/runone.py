@@ -877,15 +877,33 @@ def gpu_vendor(machine):
     return "other"
 
 
-def runner_block(cfg, definition, host):
-    """The run.json runner block (rbench-run-2)."""
-    build = definition.build or {}
-    nvprofile = build.get("nvprofile")
+# What "Apply NVIDIA profile" (library.apply_nvprofile, WP-E2) last recorded for a build, in runner.json
+# nvprofile[<build key>].state, as run.json runner.nvprofile says it (design 7.3.3b: set, unset or unknown).
+# "nothing_to_do" is the runner's answer when the profile is already set or there is no NVIDIA driver: set on an
+# NVIDIA card, not known on another. A declined prompt, a time-out or no elevation module changed nothing that is
+# known. Without a record the runner's own log line decides (WP-R's check reads it first).
+NVPROFILE_STATES = {"set": "set", "failed": "unset", "needs_admin": "unset", "unset": "unset"}
+
+
+def nvprofile_state(definition, vendor=None):
+    """set, unset or unknown: the runner build's NVIDIA profile as the library recorded it."""
+    recorded = (definition.record or {}).get("nvprofile")
+    entry = recorded.get(definition.build_key) if isinstance(recorded, dict) and definition.build_key else None
+    state = entry.get("state") if isinstance(entry, dict) else entry
+    if state is None:
+        state = (definition.build or {}).get("nvprofile")
+    if state == "nothing_to_do":
+        return "set" if vendor == "nvidia" else "unknown"
+    return NVPROFILE_STATES.get(state, "unknown") if isinstance(state, str) else "unknown"
+
+
+def runner_block(cfg, definition, host, vendor=None):
+    """The run.json runner block (rbench-run-2); vendor: the graphics vendor (machine.gpu_vendor)."""
     return {"name": definition.name, "display_name": definition.display_name,
             "profile": definition.profile.name, "prefix": definition.prefix, "generic": definition.profile.generic,
             "exe_name": definition.exe_name, "integrity": None,
             "rights_setting": (cfg.get("advanced") or {}).get("runner_rights", "standard"),
-            "nvprofile": nvprofile if nvprofile in ("unset", "set") else "unknown",
+            "nvprofile": nvprofile_state(definition, vendor),
             "version": (host or {}).get("version"), "source_commit": (host or {}).get("source_commit"),
             "exe_sha256": (host or {}).get("exe_sha256"), "host_dir": (host or {}).get("host_dir"),
             "process_id": None}
@@ -954,7 +972,8 @@ def _hook_pack_block(run, provider, host, run_dir, data):
         try:
             record = getattr(module("vendor"), "run_record", None)
             if record is not None:
-                given = record(cfg) or {}
+                # The provider's own files: VISE's core and natives are not the hook pack's (WP-B).
+                given = (record(cfg, provider=provider) if _accepts(record, "provider") else record(cfg)) or {}
                 hook_pack.update({key: value for key, value in given.items() if key != "hook_pack"})
                 if "hook_pack" in given:
                     hook_pack["version"] = given["hook_pack"]
@@ -1015,7 +1034,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     log("run folder %s" % run_dir)
     run.lock.update(run_id=run_id, run_dir=run_dir, provider=provider, host_dir=host["host_dir"])
     # The record exists from here on, so that a failure while preparing is recorded too.
-    run.record = _base_record(run_id, label, runner_block(cfg, definition, host), preset, route_data, zones, warm,
+    block = runner_block(cfg, definition, host, (machine or {}).get("gpu_vendor") or gpu_vendor(machine))
+    run.record = _base_record(run_id, label, block, preset, route_data, zones, warm,
                               provider, input_method, passes, machine, run.display_start,
                               runners.build_record(definition, host.get("exe_sha256")), job)
     if run.fake:
@@ -1189,10 +1209,10 @@ def _stop_capture(run):
             run.record["capture"] = dict(run.record.get("capture") or {}, aborted=True)
         run.flags.append("capture_aborted")
         return
+    backend = (run.record.get("capture") or {}).get("backend")
     try:
         record = run.capture.stop()
         run.capture_stopped = True
-        backend = (run.record.get("capture") or {}).get("backend")
         run.record["capture"] = dict(record) if isinstance(record, dict) else {"record": record}
         if backend:
             run.record["capture"].setdefault("backend", backend)
@@ -1212,6 +1232,8 @@ def _stop_capture(run):
         run.log("WARNING the capture did not stop cleanly: %s: %s" % (type(error).__name__, error))
         run.flags.append("capture_failed")
         run.record["capture"] = {"error": "%s: %s" % (type(error).__name__, error)}
+        if backend:
+            run.record["capture"]["backend"] = backend
         run.capture.abort()
         run.capture_stopped = True
 
