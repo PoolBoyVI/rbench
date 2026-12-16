@@ -1,0 +1,52 @@
+{
+ "capture_health": {
+  "ok": true,
+  "problems": [],
+  "warnings": []
+ },
+ "fps_mean_of_zones": 31.51,
+ "frame_source": "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents",
+ "overall": {
+  "fps_mean": 31.1949,
+  "frametime_p50_ms": 31.8,
+  "low_1pct_fps": 18.906,
+  "zones": [
+   1,
+   2
+  ]
+ },
+ "run": "20261104T091000Z-kovak-a",
+ "schema": "rbench-results-1",
+ "zones": [
+  {
+   "diagnostics": {
+    "present_modes": [
+     "Hardware: Independent Flip"
+    ]
+   },
+   "fps_mean": 33.0,
+   "frametime_p50_ms": 30.3,
+   "low_1pct_fps": 23.1,
+   "name": "island-road",
+   "pass": 1,
+   "samples": 1980,
+   "window_s": 60.0,
+   "zone": 1
+  },
+  {
+   "diagnostics": {
+    "present_modes": [
+     "Hardware: Independent Flip"
+    ]
+   },
+   "fps_mean": 30.0,
+   "frametime_p50_ms": 33.3,
+   "low_1pct_fps": 21.0,
+   "name": "downtown",
+   "pass": 2,
+   "samples": 1800,
+   "window_s": 60.0,
+   "zone": 2
+  }
+ ]
+}

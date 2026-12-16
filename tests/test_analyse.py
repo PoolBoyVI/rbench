@@ -1,5 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import csv
@@ -10,6 +13,7 @@ import tempfile
 import unittest
 
 from rbench import analyse, display, presentmon
+import test_stats  # noqa: E402  (the RBENCH_REAL_DATA helpers)
 
 HZ = 10_000_000
 CHAIN = "0x0000000288DEA010"
@@ -18,8 +22,8 @@ FIRST_FLIGHT = 1_200_000_000        # ticks of the first pass's phase/flight eve
 PASS_SPACING = 400_000_000          # from one flight start to the next
 WINDOW_EXTRA = 400_000              # the finish event comes 40 ms after the planned seconds, as in real runs
 DEFAULT_ZONES = ((1, "island-road", 3.0), (2, "downtown", 3.0))
-GOOD_RECORD = {"tool": "PresentMon 2.6.1", "exe": "C:\\tools\\PresentMon-2.6.1-x64.exe", "sha256": "80" * 32,
-               "session": "bench_pm_frames", "csv": "presentmon-frames.csv", "capture_exit": 0, "stop_exit": 0,
+GOOD_RECORD = {"tool": "PresentMon 2.6.1", "exe": "C:\\work\\tools\\PresentMon-2.6.1-x64.exe", "sha256": "80" * 32,
+               "session": presentmon.SESSION_NAME, "csv": "presentmon-frames.csv", "capture_exit": 0, "stop_exit": 0,
                "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0, "stderr": "", "csv_exists": True}
 
 
@@ -119,7 +123,7 @@ def display_sample(lid):
 def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEFAULT_ZONES, warm=False,
               step_ticks=(250_000, 500_000), status="complete", failure=None, flags=(), pid=4242, unfinished_pass=None,
               capture=True, capture_record=GOOD_RECORD, capture_options=None, hitches=None, last_stamp=None,
-              preset="zz-test", preset_sha="ab" * 32, gpu="Test GPU 4090", driver="32.0.16.2147", run_json=True,
+              preset="zz-test", preset_sha="ab" * 32, gpu="Example GPU", driver="30.0.10.0001", run_json=True,
               events=True, tool_version="0.1.0", save_sha="ce" * 32, created="2026-12-15T06:15:00Z", lid="open"):
     """Write a run folder and return (run_dir, info). step_ticks gives the present interval inside each pass's window."""
     run_dir = os.path.join(root, run_id)
@@ -144,15 +148,15 @@ def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEF
     record = {
         "schema": "rbench-run-1", "tool_version": tool_version, "id": run_id, "created_utc": created, "label": "",
         "runner": {"name": runner, "exe_name": exe_name, "version": "v0.7.4", "source_commit": "18b1fcf",
-                   "exe_sha256": "11" * 32, "host_dir": "C:\\bench\\hosts\\%s-shvi" % runner, "process_id": pid},
+                   "exe_sha256": "11" * 32, "host_dir": "C:\\work\\hosts\\%s-shvi" % runner, "process_id": pid},
         "preset": {"name": preset, "sha256": preset_sha},
         "route": {"name": "virage-reference", "sha256": "2b" * 32, "zones": [zone for zone, _, _ in zones], "warm_lap": warm},
         "provider": "shvi", "input": "keys", "passes": passes, "qpc_hz": HZ,
         "clock_sync": [{"qpc": 900_000_000, "utc": "2026-12-15T06:15:00.123456Z"}],
-        "command": ["C:\\bench\\hosts\\%s-shvi\\%s" % (runner, exe_name), "run", "game.exe", "--execute"],
+        "command": ["C:\\work\\hosts\\%s-shvi\\%s" % (runner, exe_name), "run", "game.exe", "--execute"],
         "env": {"LARP_RESOLUTION": "3840x2160"},
         "vendor": {"hook_sha256": "aa" * 32, "plugin_sha256": "bb" * 32, "save_sha256": save_sha},
-        "machine": {"gpu": gpu, "driver": driver, "display": "2560x1600@165", "on_battery": False,
+        "machine": {"gpu": gpu, "driver": driver, "display": "3840x2160@60", "on_battery": False,
                     "power_plan": "Ultimate Performance", "quiet": True},
         "display_state": {"start": display_sample(lid or "open"), "end": display_sample(lid or "open")},
         "timeline_qpc": {"capture_started": 880_000_000, "runner_started": 890_000_000, "hook_ready": 950_000_000,
@@ -700,53 +704,63 @@ class KelvaroqShapedRun(RunFolder):
         self.assertIsNone(results["cross_check"]["agree"])
         self.assertTrue(results["cross_check"]["notes"])
 
-    def test_real_kelvaroq_run_with_a_capture_made_from_its_own_frame_file(self):
-        base = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq", "benchmarks")
-        source = os.path.join(base, "20261215-035024-f98f3d59b4ba4a249c2903f4f588d4c8")
+    def test_real_kelvaroq_runs_with_a_capture_made_from_their_own_frame_files(self):
+        """Opt-in (RBENCH_REAL_DATA=<folder>): every complete Kelvaroq run folder found there by its content, given
+        the PresentMon capture its own presents would have made, is analysed with Kelvaroq's own figures."""
+        runs = [folder for folder in test_stats.kelvaroq_runs()
+                if os.path.isfile(os.path.join(folder, "bench-plan.json"))]
+        test_stats.skip_without_real_data(self, runs, "Kelvaroq run folders with a bench-plan.json")
         needed = ("scenario.jsonl", "results.json", "presents.csv", "bench-plan.json")
-        if not all(os.path.isfile(os.path.join(source, name)) for name in needed):
-            self.skipTest("the Kelvaroq run of 2026-12-15 03:50 is not on this PC")
-        run_dir = os.path.join(self.root, "20261215T035024Z-kelvaroq-b")
-        os.makedirs(os.path.join(run_dir, "kelvaroq"))
-        for name in needed:
-            shutil.copy(os.path.join(source, name), os.path.join(run_dir, "kelvaroq", name))
-        with open(os.path.join(source, "bench-plan.json"), encoding="utf-8-sig") as handle:
-            plan = json.load(handle)
-        passes = [{"pass": index + 1, "zone": entry["zone"], "name": plan["route"]["parts"][entry["zone"] - 1]["part"],
-                   "seconds": plan["route"]["parts"][entry["zone"] - 1]["seconds"], "measured": not entry["warmup"]}
-                  for index, entry in enumerate(plan["passes"])]
-        with open(os.path.join(source, "presents.csv"), encoding="utf-8-sig", newline="") as handle:
-            engine = [int(row["qpc_ticks"]) for row in csv.DictReader(handle)]
-        # What PresentMon would have seen: the same presents, stamped 0.3 ms earlier, each within +-0.02 ms.
-        generator = random.Random(1)
-        write_capture(os.path.join(run_dir, "presentmon-frames.csv"),
-                      [stamp - 3000 + generator.randint(-200, 200) for stamp in engine], pid=2900,
-                      application="kelvaroq-engine.exe")
-        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
-            json.dump({"schema": "rbench-run-1", "id": "20261215T035024Z-kelvaroq-b", "qpc_hz": HZ, "status": "complete",
-                       "runner": {"name": "kelvaroq", "exe_name": "kelvaroq-engine.exe"}, "passes": passes,
-                       "capture": GOOD_RECORD}, handle)
-        results = analyse.analyse_run(run_dir)
-        self.assertEqual(results["problems"], [])
-        self.assertTrue(results["capture_health"]["ok"])
-        self.assertEqual([z["zone"] for z in results["zones"]], [1, 2, 3, 4, 5, 6])
-        own = results["kelvaroq_own"]
-        self.assertEqual(own["stats_check"], {"exact": True, "values_compared": 78, "largest_relative_error": 0.0,
-                                              "differences": [], "note": None})
-        for item in own["zones"] + [own["overall"]]:
-            self.assertEqual(item["relative_difference"]["samples"], 0.0)
-            self.assertLess(abs(item["relative_difference"]["fps_mean"]), 1e-5)
-            self.assertLess(abs(item["relative_difference"]["frametime_p50_ms"]), 2e-3)
-        self.assertEqual(own["zones"][4]["kelvaroq"]["worst_frame_ms"], 3350.1087)
-        cross = results["cross_check"]
-        self.assertTrue(cross["agree"])
-        self.assertEqual([z["kelvaroq_presents"] for z in cross["zones"]], [2110, 1781, 1739, 1570, 1282, 4631])
-        for zone in cross["zones"]:
-            self.assertEqual(zone["presentmon_presents"], zone["kelvaroq_presents"])
-            self.assertEqual((zone["only_presentmon"], zone["only_kelvaroq"]), (0, 0))
-            self.assertAlmostEqual(zone["stamp_offset_ms"]["median"], -0.3, places=2)
-            self.assertLessEqual(zone["frametime_difference_ms"]["max_abs"], 0.0401)
-
+        used = 0
+        for index, source in enumerate(runs):
+            with open(os.path.join(source, "results.json"), encoding="utf-8-sig") as handle:
+                if json.load(handle).get("status") != "complete":
+                    continue
+            with self.subTest(run=index):
+                run_id = "20261101T%06dZ-kelvaroq-b" % index
+                run_dir = os.path.join(self.root, run_id)
+                os.makedirs(os.path.join(run_dir, "kelvaroq"))
+                for name in needed:
+                    shutil.copy(os.path.join(source, name), os.path.join(run_dir, "kelvaroq", name))
+                with open(os.path.join(source, "bench-plan.json"), encoding="utf-8-sig") as handle:
+                    plan = json.load(handle)
+                parts = plan["route"]["parts"]
+                passes = [{"pass": number + 1, "zone": item["zone"], "name": parts[item["zone"] - 1]["part"],
+                           "seconds": parts[item["zone"] - 1]["seconds"], "measured": not item["warmup"]}
+                          for number, item in enumerate(plan["passes"])]
+                with open(os.path.join(source, "presents.csv"), encoding="utf-8-sig", newline="") as handle:
+                    engine = [int(row["qpc_ticks"]) for row in csv.DictReader(handle)]
+                # What PresentMon would have seen: the same presents, stamped 0.3 ms earlier, each within +-0.02 ms.
+                generator = random.Random(1)
+                write_capture(os.path.join(run_dir, "presentmon-frames.csv"),
+                              [stamp - 3000 + generator.randint(-200, 200) for stamp in engine], pid=2900,
+                              application="kelvaroq-engine.exe")
+                with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"schema": "rbench-run-1", "id": run_id, "qpc_hz": HZ, "status": "complete",
+                               "runner": {"name": "kelvaroq", "exe_name": "kelvaroq-engine.exe"}, "passes": passes,
+                               "capture": GOOD_RECORD}, handle)
+                results = analyse.analyse_run(run_dir)
+                self.assertEqual(results["problems"], [])
+                self.assertTrue(results["capture_health"]["ok"])
+                measured = sorted(set(item["zone"] for item in passes if item["measured"]))
+                self.assertEqual([z["zone"] for z in results["zones"]], measured)
+                own = results["kelvaroq_own"]
+                self.assertTrue(own["stats_check"]["exact"])
+                self.assertEqual(own["stats_check"]["differences"], [])
+                for item in own["zones"] + [own["overall"]]:
+                    self.assertEqual(item["relative_difference"]["samples"], 0.0)
+                    self.assertLess(abs(item["relative_difference"]["fps_mean"]), 1e-5)
+                    self.assertLess(abs(item["relative_difference"]["frametime_p50_ms"]), 2e-3)
+                cross = results["cross_check"]
+                self.assertTrue(cross["agree"])
+                for zone in cross["zones"]:
+                    self.assertEqual(zone["presentmon_presents"], zone["kelvaroq_presents"])
+                    self.assertEqual((zone["only_presentmon"], zone["only_kelvaroq"]), (0, 0))
+                    self.assertAlmostEqual(zone["stamp_offset_ms"]["median"], -0.3, places=2)
+                    self.assertLessEqual(zone["frametime_difference_ms"]["max_abs"], 0.0401)
+                used += 1
+        if not used:
+            self.skipTest("no complete Kelvaroq run under %s" % test_stats.REAL_DATA)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,36 @@
+{
+ "checks": [
+  {
+   "evidence": "synthetic",
+   "expected": "3840x2160",
+   "id": "conditions.output_size",
+   "observed": "3840x2160",
+   "scope": "run",
+   "status": "pass"
+  },
+  {
+   "evidence": "synthetic",
+   "expected": "",
+   "id": "title.settings_file",
+   "observed": "",
+   "scope": "run",
+   "status": "pass"
+  },
+  {
+   "evidence": "synthetic",
+   "expected": "none",
+   "id": "clean.pipelines",
+   "observed": "one",
+   "scope": "pass:2",
+   "status": "fail"
+  }
+ ],
+ "run": "20261104T092000Z-kovak-a",
+ "schema": "rbench-checks-1",
+ "title_settings": {
+  "temporal_aa": {
+   "value": "1"
+  }
+ },
+ "verdict": "invalid"
+}

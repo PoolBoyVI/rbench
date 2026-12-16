@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -290,6 +292,167 @@ class KelvaroqRuns(RunFolder):
         result = checks_api.run_checks(folder)
         self.assertEqual(cs.by_id(result["checks"])["conditions.frame_generation"]["status"], "fail")
         self.assertEqual(result["verdict"], "invalid")
+
+
+class ProfileDispatch(RunFolder):
+    """Design 7.3.3: the checks dispatch on the run's profile and prefix, not on the runner's name."""
+
+    def ids(self, result):
+        return sorted(set((item["id"], item["scope"]) for item in result["checks"]))
+
+    def run_of(self, runner, preset_name="a", schema="rbench-run-2"):
+        folder = self.folder("%s-%s-%s" % (runner, preset_name, schema))
+        cs.make_run(folder, runner, preset_name, schema=schema)
+        return checks_api.run_checks(folder)
+
+    def test_a_library_runner_of_the_vodka_profile_gets_vodkas_checks(self):
+        for preset_name in ("a", "b"):
+            with self.subTest(preset=preset_name):
+                vodka = self.run_of("vodka", preset_name)
+                mine = self.run_of("my-vodka", preset_name)
+                self.assertEqual(self.ids(mine), self.ids(vodka))
+                self.assertEqual(self.odd(mine), self.odd(vodka))
+                self.assertEqual(mine["runner"], "my-vodka")
+                self.assertNotIn("conditions.runner", cs.by_id(mine["checks"]))
+
+    def test_a_generic_runner_with_its_own_prefix(self):
+        vodka = self.run_of("vodka")
+        tequila = self.run_of("tequila")
+        self.assertNotIn("conditions.runner", cs.by_id(tequila["checks"]))
+        # The same checks as vodka's; evidence.unknown lists those a generic profile cannot prove.
+        self.assertEqual([key for key in self.ids(tequila) if key[0] != "evidence.unknown"],
+                         [key for key in self.ids(vodka) if key[0] != "evidence.unknown"])
+        found = cs.by_id(tequila["checks"])
+        for check_id in ("conditions.no_ultrawide", "conditions.display_mode"):
+            self.assertEqual(found[check_id]["status"], "unknown")
+            self.assertTrue(found[check_id]["evidence"].startswith("generic profile"))
+        # The checks that read the shared lines with the runner's own prefix pass.
+        for check_id in ("conditions.output", "conditions.data_dir", "conditions.cache_dir", "conditions.settings",
+                         "conditions.environment", "conditions.dlss_model"):
+            if check_id in found:
+                self.assertEqual(found[check_id]["status"], "pass", check_id)
+        self.assertIn("TEQUILA", json.dumps(found["conditions.data_dir"]) + json.dumps(found.get("conditions.environment")))
+        self.assertEqual(tequila["verdict"], "valid_with_warnings")
+        self.assertIn(checks_api.FLAG_TEXT["generic_profile"], found["run.flags"]["observed"])
+
+    def test_the_vodka_prefix_in_a_generic_runners_log_is_not_its_own(self):
+        folder = self.folder()
+        log = cs.library_log("tequila", "a").replace("TEQUILA_", "LARP_")
+        cs.make_run(folder, "tequila", "a", log=log)
+        result = checks_api.run_checks(folder)
+        self.assertEqual(result["verdict"], "invalid")
+
+    def test_an_old_run_dispatches_on_its_runners_name(self):
+        old = self.run_of("vodka", schema="rbench-run-1")
+        new = self.run_of("vodka", schema="rbench-run-2")
+        self.assertEqual(old["verdict"], "valid")
+        added = set(self.ids(new)) - set(self.ids(old))
+        self.assertEqual(added, {("capture.backend", "run"), ("runner.integrity", "run"), ("runner.nvprofile", "run"),
+                                 ("save.kind", "run"), ("hook.pack", "run")})
+        self.assertEqual(set(self.ids(old)) - set(self.ids(new)), set())
+        # An rbench-run-1 run of a name rbench does not know is not guessed at.
+        folder = self.folder("unknown-old")
+        cs.make_run(folder, "vodka", "a")
+        with open(os.path.join(folder, "run.json"), "r", encoding="utf-8") as handle:
+            run = json.load(handle)
+        run["runner"]["name"] = "my-vodka"
+        cs.write_json(os.path.join(folder, "run.json"), run)
+        result = checks_api.run_checks(folder)
+        self.assertEqual(cs.by_id(result["checks"])["conditions.runner"]["status"], "unknown")
+
+
+class RecordedFields(RunFolder):
+    """The checks of the fields rbench-run-2 records (design 7.3.3b)."""
+
+    def checked(self, change, runner="vodka", preset_name="a", log=None):
+        self.count = getattr(self, "count", 0) + 1
+        folder = self.folder("run%d" % self.count)
+        cs.make_run(folder, runner, preset_name, log=log, schema="rbench-run-2")
+        path = os.path.join(folder, "run.json")
+        with open(path, "r", encoding="utf-8") as handle:
+            run = json.load(handle)
+        change(run)
+        cs.write_json(path, run)
+        return cs.by_id(checks_api.run_checks(folder)["checks"])
+
+    def test_all_pass(self):
+        found = self.checked(lambda run: None)
+        for check_id in ("capture.backend", "runner.integrity", "runner.nvprofile", "save.kind", "hook.pack"):
+            self.assertEqual(found[check_id]["status"], "pass", check_id)
+        self.assertEqual(found["capture.backend"]["observed"], "direct")
+        self.assertIn("shvi", found["hook.pack"]["observed"])
+        self.assertIn("shader heap", found["runner.nvprofile"]["evidence"])
+
+    def test_capture_backend(self):
+        def broker(run):
+            run["capture"].update({"backend": "broker", "broker_version": "1.0.0"})
+        self.assertEqual(self.checked(broker)["capture.backend"]["observed"], "broker 1.0.0")
+        self.assertEqual(self.checked(lambda run: run["capture"].update({"backend": "fake"}))["capture.backend"]["status"],
+                         "warn")
+        self.assertEqual(self.checked(lambda run: run["capture"].pop("backend"))["capture.backend"]["status"], "unknown")
+
+    def test_runner_rights(self):
+        found = self.checked(lambda run: run["runner"].update({"integrity": "high"}))
+        self.assertEqual(found["runner.integrity"]["status"], "warn")
+        found = self.checked(lambda run: run["runner"].update({"integrity": "high", "rights_setting": "inherit"}))
+        self.assertEqual(found["runner.integrity"]["status"], "pass")
+        self.assertEqual(found["runner.integrity"]["observed"], "high integrity")
+        found = self.checked(lambda run: run["runner"].update({"integrity": None}))
+        self.assertEqual(found["runner.integrity"]["status"], "unknown")
+
+    def test_nvidia_profile(self):
+        # The log's own line decides; without it, run.json's record; without both, an AMD or Intel card needs none.
+        with_line = cs.fixture_text("vodka-preset-a.log")
+        line = next(item for item in with_line.splitlines() if "NVIDIA driver profile" in item)
+        without = with_line.replace(line + "\n", "")
+        not_set = with_line.replace("the shader heap setting is set", "the shader heap setting is not set")
+        found = self.checked(lambda run: None, log=not_set)
+        self.assertEqual(found["runner.nvprofile"]["status"], "warn")
+        self.assertIn("not set", found["runner.nvprofile"]["observed"])
+        found = self.checked(lambda run: run["runner"].update({"nvprofile": "unset"}), log=without)
+        self.assertEqual(found["runner.nvprofile"]["status"], "warn")
+        found = self.checked(lambda run: run["runner"].update({"nvprofile": "set"}), log=without)
+        self.assertEqual(found["runner.nvprofile"]["status"], "pass")
+        found = self.checked(lambda run: (run["runner"].pop("nvprofile"), run["machine"].update({"gpu_vendor": "amd"})),
+                             log=without)
+        self.assertEqual(found["runner.nvprofile"]["status"], "pass")
+        found = self.checked(lambda run: run["runner"].pop("nvprofile"), log=without)
+        self.assertEqual(found["runner.nvprofile"]["status"], "unknown")
+
+    def test_save_kind(self):
+        found = self.checked(lambda run: run["job"].update({"parity": "kelvaroq"}))
+        self.assertEqual(found["save.kind"]["status"], "fail")
+        found = self.checked(lambda run: (run["job"].update({"parity": "kelvaroq"}),
+                                          run["save"].update({"kind": "kelvaroq-bundled"})))
+        self.assertEqual(found["save.kind"]["status"], "pass")
+        self.assertEqual(self.checked(lambda run: run["save"].update({"sha256": None}))["save.kind"]["status"], "warn")
+        self.assertEqual(self.checked(lambda run: run.pop("save"))["save.kind"]["status"], "unknown")
+
+    def test_hook_pack(self):
+        found = self.checked(lambda run: run["hook_pack"].update({"hook_sha256": None}))
+        self.assertEqual(found["hook.pack"]["status"], "unknown")
+        found = self.checked(lambda run: run.update({"hook_pack": {"fake": True}}))
+        self.assertEqual(found["hook.pack"]["status"], "warn")
+
+    def test_kelvaroq(self):
+        folder = self.folder("kelvaroq")
+        cs.make_kelvaroq_run(folder, "b", engine_log=cs.fixture_text("kelvaroq-0.3.1-standard-engine.log"),
+                             schema="rbench-run-2")
+        result = checks_api.run_checks(folder)
+        found = cs.by_id(result["checks"])
+        self.assertNotIn("runner.integrity", found)
+        self.assertNotIn("runner.nvprofile", found)
+        self.assertEqual(found["hook.pack"]["observed"], "Kelvaroq's own")
+        self.assertEqual(found["save.kind"]["status"], "pass")
+        self.assertIn("run.kelvaroq_own_status", found)
+        self.assertEqual(result["verdict"], "valid_with_warnings")
+
+    def test_flags_have_words(self):
+        for flag in ("kelvaroq_window_closed", "session_ended", "nvprofile_unset", "generic_profile",
+                     "generic_settings_dropped", "runner_elevated"):
+            self.assertIn(flag, checks_api.FLAG_TEXT)
+        found = self.checked(lambda run: run["flags"].append("kelvaroq_window_closed"))
+        self.assertIn("stop command", found["run.flags"]["observed"])
 
 
 class SmokeRuns(unittest.TestCase):

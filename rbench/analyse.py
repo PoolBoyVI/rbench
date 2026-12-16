@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Turn a finished run folder into results.json: the capture cut into the flight's zones, with Kelvaroq's figures.
 
 analyse_run never raises on a missing or damaged input. Whatever is wrong is

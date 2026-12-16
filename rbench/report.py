@@ -1,30 +1,35 @@
-"""report.md of one run, and the side-by-side comparison of several runs.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""report.md of one run, and the comparison of several runs (design 7.3.8).
 
 Both are written for a reader who was not there: every figure comes with what
 it is, and nothing is called a result unless the run it comes from is valid.
+A comparison ranks runner builds, never two runs of one build against each
+other: the repeats of a build are aggregated with their median.
 """
 import hashlib
 import json
+import ntpath
 import os
+import re
 
 from rbench import display, gamesettings
 
 REPORT_NAME = "report.md"
 
-# Two identical cold Kelvaroq runs on the PC this tool was built on differed by up to 2.3 % in a
-# zone's mean frame rate (8.2 % in a zone where one run had a single long freeze); Kelvaroq states
-# up to 3 % between two cold runs. A lead below this is not called.
+# A lead below this is not called. Identical runs of one runner differ by a few percent in a zone's mean frame rate
+# (more in a zone where one run had a single long freeze), so 3 % is the least noise a lead must clear; a build whose
+# repeats spread more widens it (7.3.8).
 NOISE_FPS_PERCENT = 3.0
-# The median frame time of those identical runs differed by up to 2.1 %; a single freeze does not move it. A lead
-# needs the median as well, so that one long frame cannot make one.
+# A lead needs the median frame time as well, so that one long frame cannot make one: a single freeze moves a zone's
+# mean by several percent and its median not at all.
 NOISE_MEDIAN_PERCENT = 3.0
-NOISE_TEXT = ("Two identical runs of the same runner on this PC differed by up to 2.3 %% in a zone's mean frame rate, "
-              "and by 8.2 %% in a zone where one of them had a single long freeze; a lead of less than %.0f %% is "
-              "therefore not called, and a lead also needs a median frame time at least %.0f %% shorter than the "
-              "runner-up's (the medians of those runs differed by up to 2.1 %%, and a freeze does not move them). "
-              "Lows, high percentiles and stutter counts moved by tens of percent between those identical runs: they "
-              "are shown as information and never decide who is fastest."
-              % (NOISE_FPS_PERCENT, NOISE_MEDIAN_PERCENT))
+NOISE_TEXT = ("A lead is called only when the leader's mean of zones is at least %.0f %% above the runner-up's and the "
+              "runner-up's median frame time is at least %.0f %% longer than the leader's; when the repeats of a build "
+              "spread more than that, their spread is the noise to clear instead. Identical runs differ by a few "
+              "percent in a zone's mean frame rate, and a single long freeze moves the mean but not the median. Lows, "
+              "high percentiles, stutter counts and the pooled frame rate are shown as information and never decide "
+              "who is fastest." % (NOISE_FPS_PERCENT, NOISE_MEDIAN_PERCENT))
 
 VERDICT_WORDS = {
     "valid": "VALID",
@@ -65,7 +70,7 @@ FLAG_WORDS = {
     "lost_foreground": "the runner's window was not in front during a flight (flag lost_foreground)",
     "engine_not_foreground": "Kelvaroq's engine window was not in front during the run (flag engine_not_foreground)",
     "build_during_run": "a build (cargo or rustc) ran during the run (flag build_during_run)",
-    "stopped_by_command": "the run was ended by bench.py stop (flag stopped_by_command)",
+    "stopped_by_command": "the run was ended by the stop command (flag stopped_by_command)",
     "scenario_error": "the flight plugin reported an error (flag scenario_error)",
     "engine_pid_unknown": "Kelvaroq's engine process could not be identified for the frame capture "
                           "(flag engine_pid_unknown)",
@@ -94,10 +99,19 @@ FLAG_WORDS = {
                                    "(flag kelvaroq_after_earlier_game)",
     "kelvaroq_game_not_complete": "Kelvaroq itself did not accept the game that was imported "
                                   "(flag kelvaroq_game_not_complete)",
+    "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
+                              "the job) (flag kelvaroq_window_closed)",
+    "session_ended": "Windows was shutting down or signing out, so the run was ended early (flag session_ended)",
+    "nvprofile_unset": "the runner's NVIDIA driver profile was not set (flag nvprofile_unset)",
+    "generic_settings_dropped": "settings the runner does not know were left out of its settings file "
+                                "(flag generic_settings_dropped)",
+    "runner_elevated": "the runner ran elevated, with the app's rights (flag runner_elevated)",
+    "generic_profile": "the runner has a generic profile: the checks that read a named runner's own log lines answer "
+                       "unknown (flag generic_profile)",
     "harness_gone": "the harness ended without its clean-up; the next run found its lock "
                     "(flag harness_gone)",
     "settings_xml_given": "an experiment: a settings.xml of the game was put into the data folder before the "
-                          "start (bench.py run --settings-xml); not a run to compare (flag settings_xml_given)",
+                          "start (run --settings-xml); not a run to compare (flag settings_xml_given)",
     display.FLAG_NOT_SHOWN: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_NOT_SHOWN], display.FLAG_NOT_SHOWN),
     display.FLAG_LID_CHANGED: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_LID_CHANGED],
                                                 display.FLAG_LID_CHANGED),
@@ -110,14 +124,20 @@ CHECK_GROUPS = {
 }
 FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 ms", "p95 ms", "p99 ms",
                  "p99.9 ms", "Over 100 ms", "Worst ms"]
-# What must be equal for runs to be ranked against each other. Each field is a condition that changes the work a
-# runner does or the speed of the PC: the hook that hosts the flight, the display mode, the power source and plan,
-# the laptop's lid (a closed laptop cools differently), anything drawn over the measured pictures, whether the
-# game's own settings in force are proven to be the pins and the Series X values, and the title's temporal
-# anti-aliasing field.
-KEY_FIELDS = ("route", "zones", "preset", "save", "profile container", "hook", "graphics card", "graphics driver",
-              "display", "power", "lid", "drawn over the picture", "game settings in force", "title temporal AA",
-              "tool version", "frame source")
+# The key fields of a comparison (7.3.8), in three classes. Blocking fields change what is drawn or measured: builds
+# are ranked together only when they agree in them. "game settings in force" blocks when two runs prove different
+# values and is a caveat when one of them is not proven. Caveat fields never stop a ranking; they are named beside
+# the lead. Information fields are only shown: the runner build is what is compared.
+BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "profile container", "hook",
+                   "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
+                   "frame source")
+SETTINGS_FIELD = "game settings in force"
+CAVEAT_FIELDS = ("warm state", "hook build", "plugin build", "runner rights", "tool version")
+INFORMATION_FIELDS = ("runner build", "save kind", "graphics vendor verified")
+KEY_FIELDS = BLOCKING_FIELDS + (SETTINGS_FIELD,) + CAVEAT_FIELDS + INFORMATION_FIELDS
+FIELD_CLASSES = dict([(field, "blocking") for field in BLOCKING_FIELDS] + [(SETTINGS_FIELD, "blocking")]
+                     + [(field, "caveat") for field in CAVEAT_FIELDS]
+                     + [(field, "information") for field in INFORMATION_FIELDS])
 
 
 def _load_json(path):
@@ -427,6 +447,12 @@ def _capture_section(results, run):
     lines.extend(["Health: **%s**." % ("good" if health.get("ok") is True else "NOT GOOD"), ""])
     lines.append("- Tool: %s; exit code %s, stop command %s."
                  % (record.get("tool") or "not recorded", _fmt(health.get("capture_exit")), _fmt(health.get("stop_exit"))))
+    if record.get("backend"):
+        backend = {"direct": "PresentMon in the app's own process", "broker": "PresentMon through the capture broker",
+                   "fake": "synthetic frames (fake mode)"}.get(record["backend"], str(record["backend"]))
+        if record.get("broker_version"):
+            backend += " %s" % record["broker_version"]
+        lines.append("- Capture backend: %s." % backend)
     lines.append("- Lost by the trace session: %s events, %s buffers, %s real-time buffers (- means not read)."
                  % (_fmt(health.get("events_lost")), _fmt(health.get("buffers_lost")),
                     _fmt(health.get("realtime_buffers_lost"))))
@@ -666,48 +692,166 @@ def write_report(run_dir):
     return text
 
 
-# ---- comparison of several runs
+# ---- comparison of several runs (design 7.3.8)
 
-def comparability_key(run, results, checks=None):
-    """What must be equal for two runs to be compared: one printable value (or None) per field of KEY_FIELDS."""
+COMPARE_SCHEMA = "rbench-compare-1"
+COMPARE_METRIC = "fps_mean_of_zones"
+# A build whose repeats spread more than this gets a warning, and its spread widens the noise a lead must clear.
+SPREAD_WARNING_PERCENT = 3.0
+# The route key: the flight-input fingerprint of route.fingerprint (7.3.13), recomputed here for runs that predate it.
+ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
+ROUTE_PLACEHOLDER = "<run>"
+ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
+PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
+DISPLAY_NAMES = {"vodka": "vodka", "kovak": "Kovak", "yotikz": "yotikz", "kelvaroq": "Kelvaroq"}
+KELVAROQ = "kelvaroq"
+KELVAROQ_CAVEAT = "Kelvaroq uses its own hook, plugin and warm-up"
+# The caveat fields the Kelvaroq sentence above already speaks for.
+KELVAROQ_OWN_FIELDS = ("hook build", "plugin build", "warm state")
+NOT_PROVEN = "not proven"
+PROVEN_SETTINGS = "the pins and the Series X values"
+
+
+def route_fingerprint(run, run_dir=None):
+    """The route key of a run: run.json route.fingerprint when recorded (rbench-run-2); for an older run the same
+    sha256 recomputed from what it gave the plugin: run.json env (BENCHMARK_PASS_COUNT, BENCHMARK_RUN_DIR,
+    BENCHMARK_SCENARIO_STARTUP_TIMEOUT and every BENCHMARK_P<n>_ variable, the run folder replaced by "<run>") and
+    the bytes of its p<n>-path.csv files. None when the run gave no plugin block or a path file is missing."""
+    run = _dict(run)
+    given = _dict(run.get("route")).get("fingerprint")
+    if isinstance(given, str) and given:
+        return given
+    env = _dict(run.get("env"))
+    folder, count = env.get("BENCHMARK_RUN_DIR"), env.get("BENCHMARK_PASS_COUNT")
+    if not isinstance(folder, str) or not folder or not isinstance(count, str) or not count.isdigit():
+        return None
+    block = {name: value for name, value in env.items()
+             if isinstance(name, str) and isinstance(value, str) and (name in ROUTE_BLOCK or PASS_VARIABLE.match(name))}
+    block["BENCHMARK_RUN_DIR"] = ROUTE_PLACEHOLDER
+    files = []
+    for number in range(1, int(count) + 1):
+        name = "BENCHMARK_P%d_FLIGHT_PATH" % number
+        if name not in block:
+            continue
+        file_name = ntpath.basename(block[name]) or "p%d-path.csv" % number
+        block[name] = ROUTE_PLACEHOLDER + "\\" + file_name
+        if run_dir is None:
+            return None
+        try:
+            with open(os.path.join(run_dir, file_name), "rb") as handle:
+                files.append((block[name], handle.read()))
+        except OSError:
+            return None
+    digest = hashlib.sha256()
+    digest.update(("%s\n" % ROUTE_FINGERPRINT_SCHEMA).encode("ascii"))
+    for name in sorted(block):
+        digest.update(("%s=%s\n" % (name, block[name])).encode("utf-8"))
+    for target, data in files:
+        digest.update(("%s %d\n" % (target, len(data))).encode("ascii"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def is_kelvaroq_run(run):
+    """Whether a run was made by Kelvaroq (its own hook, plugin and warm-up), in either run.json format."""
+    run = _dict(run)
+    runner = _dict(run.get("runner"))
+    return (runner.get("name") == KELVAROQ or runner.get("profile") == KELVAROQ
+            or _dict(run.get("build")).get("kind") == KELVAROQ or _dict(run.get("hook_pack")).get("kelvaroq_own") is True)
+
+
+def build_of(run):
+    """{"runner", "display", "key", "label"}: the runner build a run belongs to (the unit of a comparison).
+    rbench-run-2 records build.key and build.label; an older run is keyed by its exe's sha256, a Kelvaroq run by
+    Kelvaroq's version."""
+    run = _dict(run)
+    runner, build = _dict(run.get("runner")), _dict(run.get("build"))
+    name = str(runner.get("name") or "unknown")
+    display_name = str(runner.get("display_name") or DISPLAY_NAMES.get(name, name))
+    version = runner.get("version")
+    sha = str(runner.get("exe_sha256") or build.get("exe_sha256") or "")
+    if is_kelvaroq_run(run):
+        text = str(version or build.get("label") or "version not recorded")
+        return {"runner": name, "display": display_name, "key": "kelvaroq-%s" % text.replace(" ", "-"), "label": text}
+    key = build.get("key") if isinstance(build.get("key"), str) and build.get("key") else None
+    label = build.get("label") if isinstance(build.get("label"), str) and build.get("label") else None
+    if key is None:
+        key = "exe-%s" % sha[:12] if sha else ("version-%s" % version if version else "unknown")
+    if label is None:
+        parts = [str(version)] if version else []
+        if sha:
+            parts.append("(exe %s)" % sha[:8])
+        label = " ".join(parts) or "build not recorded"
+    return {"runner": name, "display": display_name, "key": key, "label": label}
+
+
+def _warm_words(run, route, flags):
+    if not _list(route.get("zones")):
+        return None
+    if "kelvaroq_warm_by_separate_game" in flags:
+        return "an earlier game of Kelvaroq's job"
+    if route.get("warm_lap"):
+        return "warm lap"
+    if "kelvaroq_after_earlier_game" in flags:
+        before = _dict(_dict(_dict(run.get("runner")).get("kelvaroq")).get("step_choice")).get("games_before")
+        return "%s earlier game(s) of Kelvaroq's job" % (before or "one or more")
+    return "none"
+
+
+def _build_part(kelvaroq, version, pack, digest, word):
+    if kelvaroq:
+        return "kelvaroq %s" % (version or "version not recorded")
+    if pack.get("fake"):
+        return "fake"
+    if pack.get("version") is not None:
+        return "hook pack %s" % pack["version"]
+    return "%s %s" % (word, str(digest)[:12]) if digest else None
+
+
+def comparability_key(run, results, checks=None, run_dir=None):
+    """The key fields of a run (KEY_FIELDS, 7.3.8): one printable value per field, None when the run does not
+    record it. run_dir lets an older run's route key be computed from its path files."""
     run, results = _dict(run), _dict(results)
     route, preset = _dict(run.get("route")), _dict(run.get("preset"))
     machine, vendor = _dict(run.get("machine")), _dict(run.get("vendor"))
+    pack, save = _dict(run.get("hook_pack")), _dict(run.get("save"))
     flags = _list(run.get("flags"))
     runner = _dict(run.get("runner"))
-    kelvaroq = runner.get("name") == "kelvaroq"
+    kelvaroq = is_kelvaroq_run(run)
 
     def named(name, digest):
         if not name and not digest:
             return None
         return "%s (sha256 %s)" % (name or "no name", str(digest)[:12] if digest else "not recorded")
 
-    zones = _list(route.get("zones"))
-    zone_words = None
-    if zones:
-        if "kelvaroq_warm_by_separate_game" in flags:
-            lap = "with a warm lap by an earlier game of Kelvaroq's job"
-        elif route.get("warm_lap"):
-            lap = "with a warm lap"
-        elif "kelvaroq_after_earlier_game" in flags:
-            before = _dict(_dict(runner.get("kelvaroq")).get("step_choice")).get("games_before")
-            lap = "no warm lap, but %s earlier game(s) of Kelvaroq's job before it" % (before or "one or more")
-        else:
-            lap = "no warm lap"
-        zone_words = "%s; %s" % (", ".join(str(zone) for zone in zones), lap)
-    hook = run.get("provider")
+    fingerprint = route_fingerprint(run, run_dir)
+    # The zone set is the zones that have figures (a run that ended early flew fewer), else the planned ones.
+    zones = []
+    for entry in _dicts(results.get("zones")):
+        if entry.get("zone") is not None and entry["zone"] not in zones:
+            zones.append(entry["zone"])
+    zones = zones or _list(route.get("zones"))
+    hook = pack.get("provider") or run.get("provider")
     if kelvaroq:
-        hook = "shvi"           # Kelvaroq's engine starts the same hook (shvi_core.dll) with the same plugin
+        hook = "shvi"           # Kelvaroq's engine starts the same hook (shvi_core.dll) with its own build of it
     power = None
     if isinstance(machine.get("on_battery"), bool) or machine.get("power_plan"):
         power = "%s, power plan %s" % ({True: "on battery", False: "on mains"}.get(machine.get("on_battery"),
                                                                                  "power source not recorded"),
                                        machine.get("power_plan") or "not recorded")
+    save_sha = save.get("sha256") or vendor.get("save_sha256")
+    rights = runner.get("rights_setting")
+    if rights and runner.get("integrity"):
+        rights = "%s (%s integrity)" % (rights, runner["integrity"])
+    gpu_vendor = machine.get("gpu_vendor")
+    if gpu_vendor and machine.get("gpu_vendor_verified") is True:
+        gpu_vendor = "%s (verified)" % gpu_vendor
     return {
-        "route": named(route.get("name"), route.get("sha256")),
-        "zones": zone_words,
+        "route": "%s (fingerprint %s)" % (route.get("name") or "no name", fingerprint[:12]) if fingerprint else None,
+        "zones": ", ".join(str(zone) for zone in zones) if zones else None,
         "preset": named(preset.get("name"), preset.get("sha256")),
-        "save": str(vendor.get("save_sha256"))[:12] if vendor.get("save_sha256") else None,
+        "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
+        "save": str(save_sha)[:12] if save_sha else None,
         "profile container": _container_words(run),
         "hook": hook if hook in ("shvi", "vise") else None,
         "graphics card": machine.get("gpu") or None,
@@ -716,10 +860,18 @@ def comparability_key(run, results, checks=None):
         "power": power,
         "lid": display.lid_words(run),
         "drawn over the picture": _overlay_words(run, kelvaroq, flags),
-        "game settings in force": _settings_in_force_words(checks, kelvaroq),
-        "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
-        "tool version": run.get("tool_version") or None,
         "frame source": results.get("frame_source") or None,
+        SETTINGS_FIELD: _settings_in_force_words(checks, kelvaroq),
+        "warm state": _warm_words(run, route, flags),
+        "hook build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("hook_sha256")
+                                  or vendor.get("hook_sha256"), "hook"),
+        "plugin build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("plugin_sha256")
+                                    or vendor.get("plugin_sha256"), "plugin"),
+        "runner rights": rights or None,
+        "tool version": run.get("tool_version") or None,
+        "runner build": build_of(run)["label"] if run else None,
+        "save kind": save.get("kind") or None,
+        "graphics vendor verified": gpu_vendor or None,
     }
 
 
@@ -744,14 +896,14 @@ def _settings_in_force_words(checks, kelvaroq):
     if kelvaroq and "title.file_applied" in status:
         found = status["title.file_applied"]
         if found == "unknown":
-            return "not proven: whether the game applies the settings.xml Kelvaroq's launcher put in is not known"
+            return NOT_PROVEN + ": whether the game applies the settings.xml Kelvaroq's launcher put in is not known"
     else:
         found = status.get("title.settings_file")
     if found in ("pass", "warn"):
-        return "the pins and the Series X values"
+        return PROVEN_SETTINGS
     if found == "fail":
         return "other values"
-    return None if found is None else "not proven"
+    return None if found is None else NOT_PROVEN
 
 
 def _container_words(run):
@@ -882,49 +1034,6 @@ def _zone_key(entry):
     return entry.get("zone") if entry.get("zone") is not None else "pass %s" % entry.get("pass")
 
 
-def _zone_rows(loaded):
-    """Zones in route order over all runs: [(zone, name, [zone entry or None per run])]."""
-    names = {}
-    for item in loaded:
-        for entry in _list(_dict(item["results"]).get("zones")):
-            if isinstance(entry, dict):
-                names.setdefault(_zone_key(entry), entry.get("name") or "")
-    rows = []
-    for key in sorted(names, key=lambda value: (isinstance(value, str), value)):
-        entries = []
-        for item in loaded:
-            found = None
-            for entry in _list(_dict(item["results"]).get("zones")):
-                if isinstance(entry, dict) and _zone_key(entry) == key:
-                    found = entry
-            entries.append(found)
-        rows.append((key, names[key], entries))
-    return rows
-
-
-def _group_table(keys, digits, zone_rows, loaded, labels, lead_column=None, mean_row=False):
-    def cell(entry):
-        if not isinstance(entry, dict) or not entry:
-            return "-"
-        return " / ".join(_fmt(entry.get(key), digits) for key in keys)
-
-    header = ["Zone"] + labels + (["Lead"] if lead_column else [])
-    rows = []
-    for index, (zone, name, entries) in enumerate(zone_rows):
-        rows.append([("%s %s" % (zone, name)).strip()] + [cell(entry) for entry in entries]
-                    + ([lead_column[0][index]] if lead_column else []))
-    rows.append(["**All zones (pooled)**"] + [cell(_dict(item["results"]).get("overall")) for item in loaded]
-                + ([lead_column[1]] if lead_column else []))
-    if mean_row:
-        rows.append(["**Mean of the zones**"] + [_fmt(_dict(item["results"]).get("fps_mean_of_zones")) for item in loaded]
-                    + (["-"] if lead_column else []))
-    return _table(header, rows)
-
-
-def _overall(item):
-    return _dict(_dict(item["results"]).get("overall"))
-
-
 def _capped_zones(loaded):
     """[set of zones per run] whose measured pass got a warning from cap.frame_interval_share: there the title's
     60 fps limit, not the runner, set the frame rate, so no lead is named in them."""
@@ -941,185 +1050,609 @@ def _capped_zones(loaded):
     return out
 
 
-def _compare_text(run_dirs):
-    loaded = [load_run(run_dir) for run_dir in run_dirs]
-    lines = ["# Comparison of %d run%s" % (len(loaded), "" if len(loaded) == 1 else "s"), ""]
-    if not loaded:
+def _number(value):
+    return value if _is_number(value) and value > 0 else None
+
+
+def _median(values):
+    """The median of the numbers among values (the mean of the middle two for an even count), None when none."""
+    numbers = sorted(value for value in values if _is_number(value))
+    if not numbers:
+        return None
+    middle = len(numbers) // 2
+    return numbers[middle] if len(numbers) % 2 else (numbers[middle - 1] + numbers[middle]) / 2.0
+
+
+def _spread(values):
+    """100 x (max - min) / median of the numbers among values; None with fewer than two."""
+    numbers = [value for value in values if _is_number(value)]
+    middle = _median(numbers)
+    if len(numbers) < 2 or not middle:
+        return None
+    return 100.0 * (max(numbers) - min(numbers)) / middle
+
+
+def _round(value, digits):
+    return round(value, digits) if _is_number(value) else None
+
+
+def _pass_words(passes):
+    numbers = sorted(passes, key=lambda item: (len(item), item))
+    if not numbers:
+        return ""
+    if len(numbers) == 1:
+        return " in pass %s" % numbers[0]
+    return " in passes %s and %s" % (", ".join(numbers[:-1]), numbers[-1])
+
+
+def _exclusion_reason(item, verdict):
+    """Why a run is left out of a comparison, in one line: the failed checks with their passes, else the first
+    reason of its verdict."""
+    failed = {}
+    for check in _dicts(_dict(item["checks"]).get("checks")):
+        if check.get("status") == "fail":
+            scope = str(check.get("scope") or "run")
+            passes = failed.setdefault(str(check.get("id")), [])
+            if scope.startswith("pass:") and scope[5:] not in passes:
+                passes.append(scope[5:])
+    if verdict["verdict"] == "not_checked":
+        return "not checked: checks.json is absent"
+    if failed:
+        return "invalid: " + "; ".join("%s failed%s" % (name, _pass_words(passes)) for name, passes in failed.items())
+    return "invalid: " + (verdict["reasons"][0] if verdict["reasons"] else "no reason recorded")
+
+
+def _run_entry(item):
+    run, results = _dict(item["run"]), _dict(item["results"])
+    verdict = validity(item["run"], item["results"], item["checks"])
+    build = build_of(run)
+    overall = _dict(results.get("overall"))
+    zones = []
+    for entry in _dicts(results.get("zones")):
+        if entry.get("zone") is None:
+            continue
+        zones.append({"zone": entry.get("zone"), "name": entry.get("name") or "", "fps": _number(entry.get("fps_mean")),
+                      "p50_ms": _number(entry.get("frametime_p50_ms")),
+                      "low_1pct_fps": _number(entry.get("low_1pct_fps"))})
+    job = _dict(run.get("job"))
+    return {
+        "id": _run_id(item), "runner": build["runner"], "build": build["key"], "build_label": build["label"],
+        "repeat": job.get("repeat") if isinstance(job.get("repeat"), int) else None,
+        "verdict": verdict["verdict"], "used": False,
+        "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")), "fps_pooled": _number(overall.get("fps_mean")),
+        "frametime_p50_ms": _number(overall.get("frametime_p50_ms")),
+        "low_1pct_fps": _number(overall.get("low_1pct_fps")), "zones": zones,
+        "_display": build["display"], "_created": str(run.get("created_utc") or ""), "_verdict": verdict,
+        "_key": comparability_key(item["run"], item["results"], item["checks"], item["dir"]),
+        "_capped": _capped_zones([item])[0], "_kelvaroq": is_kelvaroq_run(run), "_item": item,
+    }
+
+
+def _comparable(field, first, second):
+    """Whether two key values of a blocking field let the runs be ranked together."""
+    if first is None or second is None:
+        return True
+    if field == SETTINGS_FIELD and (str(first).startswith(NOT_PROVEN) or str(second).startswith(NOT_PROVEN)):
+        return True
+    return first == second
+
+
+def _blocking_differences(first, second):
+    return [field for field in BLOCKING_FIELDS + (SETTINGS_FIELD,)
+            if not _comparable(field, first.get(field), second.get(field))]
+
+
+def _distinct(values):
+    out = []
+    for value in values:
+        if value is not None and value not in out:
+            out.append(value)
+    return out
+
+
+def _aggregate(runner, key, runs):
+    """A build's figures: the medians of its used repeats (7.3.8 rule 3) and their spread (rule 4)."""
+    used = [entry for entry in runs if entry["used"]]
+    fps_runs = [entry["fps_mean_of_zones"] for entry in used]
+    zones = []
+    for number in sorted({zone["zone"] for entry in used for zone in entry["zones"]}, key=str):
+        found = [zone for entry in used for zone in entry["zones"] if zone["zone"] == number]
+        fps = [zone["fps"] for zone in found]
+        p50 = [zone["p50_ms"] for zone in found]
+        zones.append({"zone": number, "name": found[0]["name"], "fps": _median(fps), "p50_ms": _median(p50),
+                      "low_1pct_fps": _median([zone["low_1pct_fps"] for zone in found]),
+                      "spread_pct": _spread(fps), "p50_spread_pct": _spread(p50), "n": len(found)})
+    first = runs[0]
+    return {
+        "runner": runner, "build": key, "label": "%s %s" % (first["_display"], first["build_label"]),
+        "runs": [entry["id"] for entry in runs], "n_valid": sum(1 for entry in used
+                                                                if entry["verdict"] in ("valid", "valid_with_warnings")),
+        "n_used": len(used), "n_runs": len(runs),
+        "fps": _median(fps_runs), "fps_runs": fps_runs, "spread_pct": _spread(fps_runs),
+        "p50_ms": _median([entry["frametime_p50_ms"] for entry in used]),
+        "p50_spread_pct": _spread([entry["frametime_p50_ms"] for entry in used]),
+        "low_1pct_fps": _median([entry["low_1pct_fps"] for entry in used]),
+        "fps_pooled": _median([entry["fps_pooled"] for entry in used]),
+        "zones": zones,
+        "_display": first["_display"], "_kelvaroq": any(entry["_kelvaroq"] for entry in runs),
+        "_capped": sorted({zone for entry in used for zone in entry["_capped"]}, key=str),
+    }
+
+
+def _public_build(build):
+    out = {key: value for key, value in build.items() if not key.startswith("_")}
+    for name in ("spread_pct", "p50_spread_pct"):
+        out[name] = _round(out[name], 2)
+    out["zones"] = [dict(zone, spread_pct=_round(zone["spread_pct"], 2),
+                         p50_spread_pct=_round(zone["p50_spread_pct"], 2)) for zone in build["zones"]]
+    return out
+
+
+def _names(builds):
+    """How the lead names each build: the runner's display name, or with its build label when the selection holds
+    two builds of one runner."""
+    runners = [build["runner"] for build in builds]
+    return {(build["runner"], build["build"]): (build["_display"] if runners.count(build["runner"]) == 1
+                                                else build["label"]) for build in builds}
+
+
+def _noise_words(noise_mean, noise_median):
+    if noise_mean == NOISE_FPS_PERCENT and noise_median == NOISE_MEDIAN_PERCENT:
+        return "the %.0f %% noise rule" % NOISE_FPS_PERCENT
+    return "the noise of the repeats (%.1f %% in the mean, %.1f %% in the median)" % (noise_mean, noise_median)
+
+
+def _lead_between(first, second, name1, name2, zone=False):
+    """The 7.3.8 rule 5 between the first two builds (or one zone's figures of them): a dict with winner, margin,
+    p50 longer, both noises and the text."""
+    fps1, fps2 = first["fps"], second["fps"]
+    p1, p2 = first["p50_ms"], second["p50_ms"]
+    margin = 100.0 * (fps1 - fps2) / fps2
+    longer = 100.0 * (p2 - p1) / p1 if _is_number(p1) and _is_number(p2) and p1 > 0 else None
+    noise_mean = max([NOISE_FPS_PERCENT] + [value for value in (first["spread_pct"], second["spread_pct"])
+                                            if _is_number(value)])
+    noise_median = max([NOISE_MEDIAN_PERCENT] + [value for value in (first["p50_spread_pct"], second["p50_spread_pct"])
+                                                 if _is_number(value)])
+    where = "" if zone else " in the mean of zones"
+    winner = None
+    if margin < NOISE_FPS_PERCENT:
+        text = "no lead: %s and %s are %.1f %% apart%s, within the noise" % (name1, name2, margin, where)
+    elif longer is None:
+        text = ("no clear lead: %s has the higher mean (+%.1f %% over %s) but the median frame times are not known"
+                % (name1, margin, name2))
+    elif longer <= 0:
+        text = ("no clear lead: %s has the higher mean (+%.1f %% over %s) but not the shorter median frame time, so a "
+                "few long frames decide the mean" % (name1, margin, name2))
+    elif longer < NOISE_MEDIAN_PERCENT:
+        text = ("no clear lead: %s has the higher mean (+%.1f %% over %s) but %s's median frame time is only %.1f %% "
+                "longer, within the noise" % (name1, margin, name2, name2, longer))
+    elif margin < noise_mean or longer < noise_median:
+        parts = []
+        for entry, name in ((first, name1), (second, name2)):
+            if _is_number(entry["spread_pct"]) and entry["spread_pct"] > margin:
+                parts.append("repeats of %s spread %.1f %%" % (name, entry["spread_pct"]))
+        for entry, name in ((first, name1), (second, name2)):
+            if _is_number(entry["p50_spread_pct"]) and entry["p50_spread_pct"] > longer:
+                parts.append("repeats of %s spread %.1f %% in the median frame time" % (name, entry["p50_spread_pct"]))
+        text = "no lead: " + "; ".join(parts)
+    else:
+        winner = first
+        if zone:
+            text = "%s, +%.1f %% over %s" % (name1, margin, name2)
+        else:
+            text = ("%s leads %s by %.1f %% in the mean of zones; %s's median frame time is %.1f %% longer: beyond %s"
+                    % (name1, name2, margin, name2, longer, _noise_words(noise_mean, noise_median)))
+    return {"winner": winner, "margin_pct": _round(margin, 1), "p50_longer_pct": _round(longer, 1),
+            "noise_mean_pct": _round(noise_mean, 1), "noise_median_pct": _round(noise_median, 1), "text": text}
+
+
+def rank(entries, caveats=()):
+    """The 7.3.8 rules on per-build aggregates: {"ranking", "lead", "zone_leads"}.
+
+    entries: builds as compare_data gives them (runner, build, label, fps, spread_pct, p50_ms, p50_spread_pct,
+    n_used or n_valid, zones); the caller passes only builds that may be ranked together. caveats: sentences to
+    append to the lead (caveat fields that differ, 7.3.8 rule 6)."""
+    builds = []
+    for entry in entries:
+        build = dict(entry)
+        build.setdefault("_display", DISPLAY_NAMES.get(build.get("runner"), build.get("runner")))
+        build.setdefault("label", "%s %s" % (build["_display"], build.get("build")))
+        for name in ("spread_pct", "p50_spread_pct", "p50_ms"):
+            build.setdefault(name, None)
+        build.setdefault("zones", [])
+        build.setdefault("_capped", [])
+        if _is_number(build.get("fps")) and build["fps"] > 0:
+            builds.append(build)
+    builds.sort(key=lambda build: -build["fps"])
+    names = _names(builds)
+    ranking = []
+    for index, build in enumerate(builds):
+        ranking.append({"rank": index + 1, "runner": build["runner"], "build": build["build"], "label": build["label"],
+                        "fps": build["fps"], "delta_pct": _round(100.0 * (build["fps"] - builds[0]["fps"])
+                                                                 / builds[0]["fps"], 1)})
+    warnings = []
+    for build in builds[:2]:
+        if _is_number(build["spread_pct"]) and build["spread_pct"] > SPREAD_WARNING_PERCENT:
+            warnings.append("repeats of %s spread %.1f %%" % (names[(build["runner"], build["build"])],
+                                                             build["spread_pct"]))
+    single = [build for build in builds[:2] if build.get("n_used", build.get("n_valid", 1)) == 1] \
+        if len(builds) > 1 else []
+    if len(single) == 2:
+        warnings.append("one valid run each: the repeat spread is not known")
+    else:
+        warnings.extend("%s: one valid run: its spread is not known" % names[(build["runner"], build["build"])]
+                        for build in single)
+    caveats = list(caveats)
+    if len(builds) < 2:
+        text = ("no lead: only one build has figures, so there is nothing to rank it against" if builds
+                else "no lead: no build has figures")
+        return {"ranking": ranking, "zone_leads": [],
+                "lead": {"winner": None, "margin_pct": None, "p50_longer_pct": None, "noise_mean_pct": None,
+                         "noise_median_pct": None, "caveats": caveats, "warnings": warnings, "text": text}}
+    first, second = builds[0], builds[1]
+    name1, name2 = names[(first["runner"], first["build"])], names[(second["runner"], second["build"])]
+    held = [names[(build["runner"], build["build"])] for build in builds if build["_capped"]]
+    found = _lead_between(first, second, name1, name2)
+    if held:
+        found.update(winner=None, text="no lead: the title's 60 fps limit shaped part of the flight in %s "
+                                       "(check cap.frame_interval_share)" % ", ".join(held))
+    lead_record = {"winner": first["runner"] if found["winner"] else None, "winner_build": first["build"]
+                   if found["winner"] else None}
+    lead_record.update({key: found[key] for key in ("margin_pct", "p50_longer_pct", "noise_mean_pct",
+                                                    "noise_median_pct")})
+    lead_record.update(caveats=caveats, warnings=warnings,
+                       text=found["text"] + ("; caveat: %s" % "; ".join(caveats) if caveats else ""))
+    zone_leads = []
+    for zone in first["zones"]:
+        number = zone["zone"]
+        others = [next((item for item in build["zones"] if item["zone"] == number), None) for build in builds]
+        if any(item is None or not _is_number(item["fps"]) for item in others):
+            zone_leads.append({"zone": number, "winner": None,
+                               "text": "no lead: the zone was not flown in every ranked build"})
+            continue
+        capped = [names[(build["runner"], build["build"])] for build in builds if number in build["_capped"]]
+        if capped:
+            zone_leads.append({"zone": number, "winner": None,
+                               "text": "no lead: the title's 60 fps limit shaped this zone in %s" % ", ".join(capped)})
+            continue
+        order = sorted(range(len(builds)), key=lambda index: -others[index]["fps"])
+        top, runner_up = order[0], order[1]
+        result = _lead_between(others[top], others[runner_up], names[(builds[top]["runner"], builds[top]["build"])],
+                               names[(builds[runner_up]["runner"], builds[runner_up]["build"])], zone=True)
+        zone_leads.append({"zone": number, "winner": builds[top]["runner"] if result["winner"] else None,
+                           "text": result["text"]})
+    return {"ranking": ranking, "lead": lead_record, "zone_leads": zone_leads}
+
+
+def _compare(run_dirs, include_invalid=False):
+    """(compare_data dict, the run entries in selection order)."""
+    seen, loaded = set(), []
+    for run_dir in run_dirs:
+        normal = os.path.normcase(os.path.abspath(str(run_dir)))
+        if normal not in seen:
+            seen.add(normal)
+            loaded.append(load_run(run_dir))
+    entries = [_run_entry(item) for item in loaded]
+    excluded = []
+    for entry in entries:
+        valid = entry["verdict"] in ("valid", "valid_with_warnings")
+        if entry["fps_mean_of_zones"] is None:
+            excluded.append({"run": entry["id"], "reason": "no mean of zones: the run has no figures"
+                             if valid else _exclusion_reason(entry["_item"], entry["_verdict"])})
+        elif not valid and not include_invalid:
+            excluded.append({"run": entry["id"], "reason": _exclusion_reason(entry["_item"], entry["_verdict"])})
+        else:
+            entry["used"] = True
+    # Runs of one build are repeats: numbered by the job when it recorded them, else by their start.
+    groups = {}
+    for entry in entries:
+        groups.setdefault((entry["runner"], entry["build"]), []).append(entry)
+    for runs in groups.values():
+        ordered = sorted(runs, key=lambda entry: entry["_created"])
+        for index, entry in enumerate(ordered):
+            if entry["repeat"] is None:
+                entry["repeat"] = index + 1
+        used = [entry for entry in ordered if entry["used"]]
+        if len(used) > 1:
+            # A repeat whose blocking fields differ from its build's other repeats is left out with the field named.
+            best = max(used, key=lambda entry: sum(1 for other in used
+                                                   if not _blocking_differences(entry["_key"], other["_key"])))
+            for entry in used:
+                fields = _blocking_differences(best["_key"], entry["_key"])
+                if fields:
+                    entry["used"] = False
+                    excluded.append({"run": entry["id"], "reason": "its conditions differ from the other repeats of "
+                                                                   "its build: %s" % ", ".join(fields)})
+    builds = [_aggregate(runner, key, runs) for (runner, key), runs in groups.items()]
+    usable = [build for build in builds if build["n_used"]]
+    used_runs = [entry for entry in entries if entry["used"]]
+
+    def build_value(build, field):
+        values = _distinct([entry["_key"].get(field) for entry in used_runs
+                            if (entry["runner"], entry["build"]) == (build["runner"], build["build"])])
+        return values[0] if values else None
+
+    # Rule 6: builds whose blocking fields agree are ranked together; a field some builds do not record never
+    # blocks, and an unproven "game settings in force" is a caveat.
+    compared = [field for field in BLOCKING_FIELDS if all(build_value(build, field) is not None for build in usable)]
+    settings_values = [build_value(build, SETTINGS_FIELD) for build in usable]
+    if usable and all(value is not None and not str(value).startswith(NOT_PROVEN) for value in settings_values):
+        compared.append(SETTINGS_FIELD)
+    signature = {(build["runner"], build["build"]): tuple(build_value(build, field) for field in compared)
+                 for build in usable}
+    sets = {}
+    for build in usable:
+        sets.setdefault(signature[(build["runner"], build["build"])], []).append(build)
+    by_size = sorted(sets.values(), key=len, reverse=True)
+    not_ranked, ranked = [], []
+    if by_size and (len(by_size) == 1 or len(by_size[0]) > len(by_size[1])):
+        ranked = by_size[0]
+        reference = signature[(ranked[0]["runner"], ranked[0]["build"])]
+        for group in by_size[1:]:
+            for build in group:
+                own = signature[(build["runner"], build["build"])]
+                fields = [field for field, mine, theirs in zip(compared, own, reference) if mine != theirs]
+                reason = "not ranked: %s differ%s" % (_and(fields), "s" if len(fields) == 1 else "")
+                if build["_kelvaroq"]:
+                    reason += "; use the Kelvaroq parity job"
+                not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
+                                   "fields": fields, "reason": reason})
+    elif by_size:
+        fields = [field for index, field in enumerate(compared) if len({key[index] for key in sets}) > 1]
+        for build in usable:
+            not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
+                               "fields": fields, "reason": "not ranked: the builds differ in %s, and no group of "
+                                                           "builds with equal conditions is the largest" % _and(fields)})
+    for build in builds:
+        if not build["n_used"]:
+            not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
+                               "fields": [], "reason": "not ranked: none of its runs is usable (see excluded)"})
+
+    key = _key_summary(used_runs, ranked)
+    caveats = _caveats(key, ranked, used_runs)
+    result = rank(ranked, caveats)
+    if not ranked and len(usable) > 1:
+        fields = not_ranked[0]["fields"] if not_ranked else []
+        result["lead"]["text"] = ("no lead: the builds were not made under the same conditions (%s %s)"
+                                  % (_and(fields), "differs" if len(fields) == 1 else "differ") if fields
+                                  else "no lead: no group of builds was made under the same conditions")
+    if include_invalid and any(entry["verdict"] not in ("valid", "valid_with_warnings") for entry in used_runs):
+        result["lead"]["warnings"].insert(0, "invalid runs are included: this is no result")
+    runs = [{name: value for name, value in entry.items() if not name.startswith("_")} for entry in entries]
+    data = {
+        "schema": COMPARE_SCHEMA, "metric": COMPARE_METRIC, "include_invalid": bool(include_invalid),
+        "runs": runs, "builds": [_public_build(build) for build in builds], "key": key,
+        "ranking": result["ranking"], "lead": result["lead"], "zone_leads": result["zone_leads"],
+        "pooled": [{"build": build["build"], "runner": build["runner"], "fps": build["fps_pooled"]} for build in usable],
+        "not_ranked": not_ranked, "excluded": excluded,
+    }
+    return data, entries
+
+
+def _and(items):
+    items = list(items)
+    if len(items) < 2:
+        return "".join(items)
+    return "%s and %s" % (", ".join(items[:-1]), items[-1])
+
+
+def _key_summary(used_runs, ranked):
+    """The key block of compare_data: each field in its class, over the runs that are used."""
+    key = {"blocking": {"same": [], "different": []}, "caveat": {"same": [], "different": [], "not_recorded": []},
+           "information": [], "unknown": []}
+    for field in KEY_FIELDS:
+        values = [entry["_key"].get(field) for entry in used_runs]
+        recorded = _distinct(values)
+        if not used_runs or not recorded:
+            key["unknown"].append(field)
+            continue
+        missing = [entry["id"] for entry, value in zip(used_runs, values) if value is None]
+        kind = FIELD_CLASSES[field]
+        if field == SETTINGS_FIELD and any(str(value).startswith(NOT_PROVEN) for value in recorded):
+            kind = "caveat"
+        if missing and kind != "information":
+            key["caveat"]["not_recorded"].append([field, missing])
+        if kind == "information":
+            key["information"].append([field, recorded])
+        elif len(recorded) == 1:
+            key[kind]["same"].append([field, recorded[0]])
+        else:
+            key[kind]["different"].append([field, recorded])
+    return key
+
+
+def _caveats(key, ranked, used_runs):
+    """The sentences appended to the lead: Kelvaroq's own hook, plugin and warm-up, the caveat fields that differ
+    among the ranked builds and the fields some of their runs do not record."""
+    members = {(build["runner"], build["build"]) for build in ranked}
+    runs = [entry for entry in used_runs if (entry["runner"], entry["build"]) in members]
+    kelvaroq = any(build["_kelvaroq"] for build in ranked) and len(ranked) > 1
+    out = [KELVAROQ_CAVEAT] if kelvaroq else []
+    for field in CAVEAT_FIELDS + (SETTINGS_FIELD,):
+        if kelvaroq and field in KELVAROQ_OWN_FIELDS:
+            continue
+        values = _distinct(entry["_key"].get(field) for entry in runs)
+        if field == SETTINGS_FIELD:
+            if any(str(value).startswith(NOT_PROVEN) for value in values) and len(ranked) > 1:
+                out.append("game settings in force not proven in %s" % _and(sorted({
+                    entry["_display"] for entry in runs if str(entry["_key"].get(field)).startswith(NOT_PROVEN)})))
+            continue
+        if len(values) > 1:
+            out.append("%s differs (%s)" % (field, "; ".join(str(value) for value in values)))
+    if len(ranked) > 1:
+        for field in KEY_FIELDS:
+            missing = [entry for entry in runs if entry["_key"].get(field) is None]
+            if missing and len(missing) < len(runs) and FIELD_CLASSES[field] != "information":
+                out.append("%s not recorded in %d run%s" % (field, len(missing), "" if len(missing) == 1 else "s"))
+    return out
+
+
+def compare_data(run_dirs, include_invalid=False):
+    """The comparison of run folders as data (rbench-compare-1, design 7.3.8). Never raises on a missing or
+    damaged folder: such a run is listed under excluded."""
+    return _compare(list(run_dirs), include_invalid)[0]
+
+
+def run_summary(run_dir):
+    """One row of the run history: id, date, runner, build, preset, zones, label, verdict, mean of zones and the
+    check counts. Never raises; an unreadable folder gives a row whose fields are None."""
+    try:
+        item = load_run(run_dir)
+        run, results = _dict(item["run"]), _dict(item["results"])
+        verdict = validity(item["run"], item["results"], item["checks"])
+        grouped = _checks_by_status(item["checks"])
+        build = build_of(run)
+        route = _dict(run.get("route"))
+        created = run.get("created_utc") if isinstance(run.get("created_utc"), str) else None
+        return {
+            "id": _run_id(item), "schema": run.get("schema"), "created_utc": created,
+            "date": created[:10] if created else None, "runner": build["runner"] if run else None,
+            "runner_name": build["display"] if run else None, "build": build["key"] if run else None,
+            "build_label": build["label"] if run else None, "version": _dict(run.get("runner")).get("version"),
+            "preset": _dict(run.get("preset")).get("name"), "zones": _list(route.get("zones")),
+            "warm_lap": route.get("warm_lap"), "label": run.get("label") or "", "status": run.get("status"),
+            "verdict": verdict["verdict"], "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),
+            "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
+            "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
+            "job": _dict(run.get("job")).get("id"), "kelvaroq": is_kelvaroq_run(run),
+        }
+    except Exception as error:   # one damaged folder must not take the history down
+        return {"id": os.path.basename(os.path.normpath(str(run_dir))), "verdict": "invalid", "fps_mean_of_zones": None,
+                "problem": "%s: %s" % (type(error).__name__, error)}
+
+
+def _spread_words(value):
+    return "not known (one run)" if value is None else "%.2f %%" % value
+
+
+def _value_words(value):
+    if isinstance(value, list):
+        return "; ".join(str(item) for item in value)
+    return str(value)
+
+
+def _compare_markdown(data, entries):
+    lines = ["# Comparison of %d run%s" % (len(entries), "" if len(entries) == 1 else "s"), ""]
+    if not entries:
         lines.append("No run folder was given.")
         return "\n".join(lines) + "\n"
+    builds = data["builds"]
+    by_key = {(build["runner"], build["build"]): build for build in builds}
+    lead_record = data["lead"]
+    lines.extend(["## Result", "", "Lead: %s." % lead_record["text"], ""])
+    lines.extend("- Warning: %s." % warning for warning in lead_record["warnings"])
+    for item in data["zone_leads"]:
+        name = next((zone["name"] for build in builds for zone in build["zones"] if zone["zone"] == item["zone"]), "")
+        lines.append("- Zone %s: %s." % (("%s %s" % (item["zone"], name)).strip(), item["text"]))
+    for item in data["not_ranked"]:
+        lines.append("- %s: %s." % (item["label"], item["reason"]))
+    for item in data["excluded"]:
+        lines.append("- Left out, run %s: %s." % (item["run"], item["reason"]))
+    lines.extend(["", "The unit is the runner build: the repeats of a build are summed up by their median and never "
+                  "ranked against each other. The metric is the mean of the zones' frame rates (each zone the same "
+                  "weight).", "", NOISE_TEXT, ""])
+
+    lines.extend(["## Ranking", ""])
+    rows = []
+    ranked = set()
+    for item in data["ranking"]:
+        build = by_key[(item["runner"], item["build"])]
+        ranked.add((item["runner"], item["build"]))
+        rows.append([str(item["rank"]), build["label"], _fmt(build["fps"]), "%d of %d" % (build["n_used"], build["n_runs"]),
+                     _spread_words(build["spread_pct"]),
+                     "leader" if item["rank"] == 1 else "%+.1f %%" % item["delta_pct"],
+                     _fmt(build["p50_ms"]), _fmt(build["low_1pct_fps"]), _fmt(build["fps_pooled"])])
+    for build in builds:
+        if (build["runner"], build["build"]) not in ranked:
+            rows.append(["-", build["label"], _fmt(build["fps"]), "%d of %d" % (build["n_used"], build["n_runs"]),
+                         _spread_words(build["spread_pct"]), "not ranked",
+                         _fmt(build["p50_ms"]), _fmt(build["low_1pct_fps"]), _fmt(build["fps_pooled"])])
+    lines.extend(_table(["#", "Runner build", "Mean of zones (fps)", "Runs used", "Spread", "vs leader",
+                         "Median frame time (ms)", "1 % low (fps)", "Pooled fps (information)"], rows))
+    lines.append("")
+
+    numbers = []
+    for build in builds:
+        for zone in build["zones"]:
+            if (zone["zone"], zone["name"]) not in numbers:
+                numbers.append((zone["zone"], zone["name"]))
+    if numbers:
+        leads = {item["zone"]: item["text"] for item in data["zone_leads"]}
+        lines.extend(["## Zones", "", "Mean FPS of each zone, the median of the build's repeats; higher is better.", ""])
+        rows = []
+        for number, name in sorted(numbers, key=lambda pair: str(pair[0])):
+            cells = []
+            for build in builds:
+                zone = next((item for item in build["zones"] if item["zone"] == number), None)
+                cells.append(_fmt(zone["fps"]) if zone else "-")
+            rows.append([("%s %s" % (number, name)).strip()] + cells + [leads.get(number, "-")])
+        lines.extend(_table(["Zone"] + [build["label"] for build in builds] + ["Lead"], rows))
+        lines.append("")
+
+    key = data["key"]
+    lines.extend(["## Can these builds be compared?", ""])
+    for title, pairs in (("The same in every run (blocking)", key["blocking"]["same"]),
+                         ("Different (blocking: builds that differ are not ranked together)", key["blocking"]["different"]),
+                         ("The same in every run (caveat)", key["caveat"]["same"]),
+                         ("Different (caveat: named beside the lead, never a block)", key["caveat"]["different"]),
+                         ("Not recorded in some runs (caveat)", key["caveat"]["not_recorded"]),
+                         ("Information", key["information"])):
+        if pairs:
+            lines.append("- %s: %s." % (title, "; ".join("%s: %s" % (field, _value_words(value))
+                                                         for field, value in pairs)))
+    if key["unknown"]:
+        lines.append("- Not recorded in any run, so not compared: %s." % ", ".join(key["unknown"]))
+    lines.append("")
+
+    loaded = [entry["_item"] for entry in entries]
     labels = _columns(loaded)
-    verdicts = [validity(item["run"], item["results"], item["checks"]) for item in loaded]
-    keys = [comparability_key(item["run"], item["results"], item["checks"]) for item in loaded]
-    differences, unknown = key_differences(keys) if len(loaded) > 1 else ([], [])
-
-    lines.extend(_table([""] + labels, [
-        ["Run"] + [_run_id(item) for item in loaded],
-        ["Runner"] + [_runner_words(item["run"]) for item in loaded],
-        ["Date"] + [_date_words(item["run"]) for item in loaded],
-        ["Preset"] + [str(_dict(_dict(item["run"]).get("preset")).get("name") or "-") for item in loaded],
-        ["Route"] + [_route_words(item["run"]) for item in loaded],
-        ["Outcome"] + [str(_dict(item["run"]).get("status") or "-") for item in loaded],
-        ["Verdict"] + [VERDICT_WORDS[verdict["verdict"]] for verdict in verdicts],
-    ]))
-    lines.append("")
-
-    zone_rows = _zone_rows(loaded)
-    usable = [verdict["verdict"] in ("valid", "valid_with_warnings") for verdict in verdicts]
-    valid = [index for index, good in enumerate(usable) if good]
-    # A run that is not valid is not ranked, so only the valid runs have to agree in their conditions. When they
-    # do not all agree, the largest group of valid runs with one key is ranked (if one group is the largest) and
-    # the others are named with the fields in which they differ from it.
-    groups = []
-    for index in valid:
-        for group in groups:
-            if keys[group[0]] == keys[index]:
-                group.append(index)
-                break
-        else:
-            groups.append([index])
-    groups.sort(key=len, reverse=True)
-    ranked, apart = list(valid), []
-    obstacles = []
-    if len(loaded) < 2:
-        obstacles.append("there is only one run")
-    elif len(valid) < 2:
-        obstacles.append("fewer than two of the runs are valid")
-    elif len(groups) > 1:
-        if len(groups[0]) >= 2 and len(groups[0]) > len(groups[1]):
-            ranked = sorted(groups[0])
-            apart = [index for index in valid if index not in ranked]
-        else:
-            obstacles.append("the valid runs were not made under the same conditions (%s differ)"
-                             % ", ".join(field for field, _ in key_differences([keys[index] for index in valid])[0]))
-    may_rank = not obstacles
-    capped = _capped_zones(loaded)
-
-    excluded = [labels[index] for index, good in enumerate(usable) if not good]
-    excluded_apart = [labels[index] for index in apart]
-    # In the tables the columns of runs that are not ranked stand beside the lead: say so in the cell.
-    suffix = " (not ranked: %s)" % ", ".join(excluded + excluded_apart) if excluded + excluded_apart else ""
-    zone_leads, statements = [], []
-    for zone, name, entries in zone_rows:
-        label = ("%s %s" % (zone, name)).strip()
-        held = [labels[index] for index in ranked if zone in capped[index]]
-        if not may_rank:
-            zone_leads.append("-")
-        elif any(not isinstance(entries[index], dict) for index in ranked):
-            zone_leads.append("-")
-            statements.append("Zone %s: not flown in every valid run, so no lead is named." % label)
-        elif held:
-            zone_leads.append("-")
-            statements.append("Zone %s: no lead is named, because the title's 60 fps limit shaped this zone in %s "
-                              "(check cap.frame_interval_share): there the frame rate says little about the runner."
-                              % (label, ", ".join(held)))
-        else:
-            winner, text = lead({labels[index]: entries[index].get("fps_mean") for index in ranked},
-                                {labels[index]: entries[index].get("frametime_p50_ms") for index in ranked})
-            zone_leads.append(text + suffix)
-            statements.append("Zone %s: %s." % (label, ("fastest is " + text) if winner else text))
-    overall_lead = "-"
-    if may_rank:
-        same_zones = len({tuple(_list(_overall(loaded[index]).get("zones"))) for index in ranked}) == 1
-        held = ["%s (zone %s)" % (labels[index], ", ".join(str(zone) for zone in sorted(capped[index], key=str)))
-                for index in ranked if capped[index]]
-        if not same_zones or not all(verdicts[index]["complete"] for index in ranked):
-            statements.append("All zones: no overall lead is named, because not every valid run is complete "
-                              "with figures for the same zones.")
-        elif held:
-            statements.append("All zones: no overall lead is named, because the title's 60 fps limit shaped part of "
-                              "the flight in %s." % "; ".join(held))
-        else:
-            winner, text = lead(
-                {labels[index]: _overall(loaded[index]).get("fps_mean") for index in ranked},
-                {labels[index]: _overall(loaded[index]).get("frametime_p50_ms") for index in ranked})
-            overall_lead = text + suffix
-            statements.append("All zones (pooled): %s." % (("fastest is " + text) if winner else text))
-
-    lines.extend(["## Result", ""])
-    if may_rank:
-        if excluded:
-            lines.extend(["Not ranked, because the run is not valid: %s. The leads below are among the other runs only."
-                          % ", ".join(excluded), ""])
-        for index in apart:
-            fields = [field for field in KEY_FIELDS if keys[index].get(field) != keys[ranked[0]].get(field)]
-            lines.extend(["Not ranked, because it was not made under the same conditions as %s: %s (%s differ). "
-                          "The leads below are among the other runs only."
-                          % (", ".join(labels[item] for item in ranked), labels[index], ", ".join(fields)), ""])
-        lines.extend("- %s" % statement for statement in statements)
-    else:
-        lines.append("No runner is named fastest, because %s. The figures below are shown as they are."
-                     % "; and because ".join(obstacles))
-    lines.extend(["", NOISE_TEXT, ""])
-
-    lines.extend(["## Can these runs be compared?", ""])
-    if len(loaded) < 2:
-        lines.append("Only one run was given.")
-    elif not differences:
-        same = [field for field in KEY_FIELDS if field not in unknown]
-        lines.append("Yes: %s are the same in all runs." % ", ".join(same) if same
-                     else "It cannot be said: none of the conditions was recorded.")
-    else:
-        lines.extend(["**Not as equals.** These conditions differ between the runs:", ""])
-        for field, values in differences:
-            lines.append("- %s: %s" % (field, "; ".join(
-                "%s: %s" % (label, value if value is not None else "not recorded") for label, value in zip(labels, values))))
-        if may_rank and not key_differences([keys[index] for index in ranked])[0]:
-            lines.extend(["", "The runs that are ranked (%s) do not differ in any of these."
-                          % ", ".join(labels[index] for index in ranked)])
-    if unknown and len(loaded) >= 2:
-        lines.extend(["", "Not recorded in any of the runs, so not compared: %s." % ", ".join(unknown)])
-    lines.append("")
-
-    lines.extend(["## Frame rate", "", "Mean FPS of each zone (frames divided by the time they took); higher is better.", ""])
-    lines.extend(_group_table(("fps_mean",), 2, zone_rows, loaded, labels, (zone_leads, overall_lead), mean_row=True))
-    lines.extend(["", "## Lows", "",
-                  "1% low / 0.1% low: the frame rate over the slowest 1 % and 0.1 % of the frames; higher is better.", ""])
-    lines.extend(_group_table(("low_1pct_fps", "low_0_1pct_fps"), 2, zone_rows, loaded, labels))
-    lines.extend(["", "## Frame-time percentiles", "", "p50 / p95 / p99 / p99.9 of the frame time in ms; lower is better.", ""])
-    lines.extend(_group_table(("frametime_p50_ms", "frametime_p95_ms", "frametime_p99_ms", "frametime_p99_9_ms"),
-                              2, zone_rows, loaded, labels))
-    lines.extend(["", "## Stutter", "", "Frames longer than 100 ms / the longest frame in ms; lower is better.", ""])
-    lines.extend(_group_table(("frames_over_100ms", "worst_frame_ms"), 1, zone_rows, loaded, labels))
+    lines.extend(["## Runs", ""])
+    lines.extend(_table(["Run", "Column", "Runner build", "Repeat", "Verdict", "Used", "Mean of zones", "Pooled fps",
+                         "Median frame time (ms)", "1 % low"],
+                        [[entry["id"], label, "%s %s" % (entry["_display"], entry["build_label"]), str(entry["repeat"]),
+                          VERDICT_WORDS[entry["verdict"]], "yes" if entry["used"] else "no",
+                          _fmt(entry["fps_mean_of_zones"]), _fmt(entry["fps_pooled"]), _fmt(entry["frametime_p50_ms"]),
+                          _fmt(entry["low_1pct_fps"])] for entry, label in zip(entries, labels)]))
     lines.append("")
 
     modes = []
     for item in loaded:
         seen = set()
-        for entry in _list(_dict(item["results"]).get("zones")):
-            seen.update(str(mode) for mode in _list(_dict(_dict(entry).get("diagnostics")).get("present_modes")))
+        for zone in _list(_dict(item["results"]).get("zones")):
+            seen.update(str(mode) for mode in _list(_dict(_dict(zone).get("diagnostics")).get("present_modes")))
         modes.append("; ".join(sorted(seen)) or "-")
     title_rows, title_differing = _title_rows(loaded, labels)
     lines.extend(["## The game's own settings", "",
-                  "The settings the presets pin in the game itself (each runner puts them into every settings block "
-                  "the game applies), the game's start values, the game's settings file the run could load, and the "
-                  "settings profile container. 'unproven' means the run's files do not show the value.", ""])
+                  "The settings the presets pin in the game itself, the game's start values, the game's settings file "
+                  "the run could load, and the settings profile container. 'unproven' means the run's files do not "
+                  "show the value.", ""])
     lines.extend(_table([""] + labels, title_rows))
     if title_differing:
         lines.extend(["", "**These settings of the game differ between the runs:** %s." % ", ".join(title_differing)])
     if any(row[0] == "Applied by the title?" and "unknown" in row[1:] for row in title_rows):
-        lines.extend(["", "Whether the game applies the settings.xml in Kelvaroq's data folder is not known yet "
-                      "(docs\\first-runs.md says how to find out); the row above says what would then differ. Until "
-                      "then such a run is not ranked against the others (key field 'game settings in force')."])
+        lines.extend(["", "Whether the game applies the settings.xml in Kelvaroq's data folder is not known; the row "
+                      "above says what would then differ. Such a run is ranked with the caveat 'game settings in force "
+                      "not proven'."])
     lines.append("")
-
     lines.extend(["## How the frames reached the screen", ""])
     lines.extend(_table([""] + labels, [["Present mode"] + modes]))
     if len({mode for mode in modes if mode != "-"}) > 1:
         lines.extend(["", "The present mode differs between the runs. Frames that go through the desktop compositor "
                       "wait for it, which can change frame pacing; keep that in mind when reading the figures."])
     lines.append("")
-
     lines.extend(["## Validity of each run", ""])
-    for label, item, verdict in zip(labels, loaded, verdicts):
-        lines.append("- **%s** (%s): %s" % (label, _run_id(item), VERDICT_WORDS[verdict["verdict"]]))
+    for label, entry in zip(labels, entries):
+        verdict = entry["_verdict"]
+        lines.append("- **%s** (%s): %s" % (label, entry["id"], VERDICT_WORDS[verdict["verdict"]]))
         lines.extend("  - %s" % reason for reason in verdict["reasons"])
         lines.extend("  - Warning: %s" % warning for warning in verdict["warnings"])
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def compare(run_dirs):
-    """Markdown comparison of several run folders. Never raises on a missing or damaged folder."""
+def compare(run_dirs, include_invalid=False):
+    """Markdown rendering of compare_data (the CLI and exports). Never raises on a missing or damaged folder."""
     try:
-        return _compare_text(list(run_dirs))
+        data, entries = _compare(list(run_dirs), include_invalid)
+        return _compare_markdown(data, entries)
     except Exception as error:   # the caller prints or stores the text; a damaged folder must not take it down
         return "# Comparison\n\nThe comparison could not be made (%s: %s).\n" % (type(error).__name__, error)

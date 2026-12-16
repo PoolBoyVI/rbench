@@ -1,0 +1,144 @@
+{
+ "build": {
+  "exe_sha256": "0a0a0a0a0a0a",
+  "key": "rel-v1.0.0-0a0a0a0a",
+  "kind": "release",
+  "label": "v1.0.0 (release, exe 0a0a0a0a)"
+ },
+ "capture": {
+  "backend": "fake",
+  "tool": "PresentMon 2.6.1"
+ },
+ "created_utc": "2026-11-02T09:10:00Z",
+ "display_state": {
+  "end": {
+   "console_display": "on",
+   "lid": "open",
+   "monitor_power": "on",
+   "monitors": [
+    {
+     "height": 1080,
+     "internal": true,
+     "name": null,
+     "refresh_hz": 60.0,
+     "technology": "internal",
+     "width": 1920
+    }
+   ],
+   "reasons": {},
+   "shown": true,
+   "shown_reason": "the lid is open and the display is on",
+   "source": "windows",
+   "utc": "2026-11-02T09:00:00Z"
+  },
+  "start": {
+   "console_display": "on",
+   "lid": "open",
+   "monitor_power": "on",
+   "monitors": [
+    {
+     "height": 1080,
+     "internal": true,
+     "name": null,
+     "refresh_hz": 60.0,
+     "technology": "internal",
+     "width": 1920
+    }
+   ],
+   "reasons": {},
+   "shown": true,
+   "shown_reason": "the lid is open and the display is on",
+   "source": "windows",
+   "utc": "2026-11-02T09:00:00Z"
+  }
+ },
+ "env": {},
+ "failure": null,
+ "flags": [],
+ "hook_pack": {
+  "hook_sha256": "d0d0d0d0",
+  "kelvaroq_own": false,
+  "plugin_sha256": "e0e0e0e0",
+  "provider": "shvi",
+  "version": 1
+ },
+ "id": "20261102T091000Z-vodka-a",
+ "input": "keys",
+ "job": {
+  "id": "J20261102T090000Z",
+  "index": 1,
+  "of": 1,
+  "parity": null,
+  "repeat": 2
+ },
+ "label": "synthetic",
+ "machine": {
+  "display": "3840x2160@60",
+  "driver": "100.00",
+  "gpu": "Example GPU",
+  "gpu_vendor": "nvidia",
+  "on_battery": false,
+  "power_plan": "Balanced",
+  "quiet": true
+ },
+ "passes": [
+  {
+   "measured": true,
+   "name": "island-road",
+   "pass": 1,
+   "seconds": 60,
+   "zone": 1
+  },
+  {
+   "measured": true,
+   "name": "downtown",
+   "pass": 2,
+   "seconds": 60,
+   "zone": 2
+  }
+ ],
+ "preset": {
+  "name": "a",
+  "sha256": "pra"
+ },
+ "profile_container": {
+  "in_place": true,
+  "sha256": "c0c0c0c0c0c0",
+  "versions": [
+   "v8"
+  ]
+ },
+ "provider": "shvi",
+ "route": {
+  "fingerprint": "a1b2c3d4e5f60718",
+  "name": "virage-reference",
+  "sha256": "0123456789abcdef",
+  "warm_lap": true,
+  "zones": [
+   1,
+   2
+  ]
+ },
+ "runner": {
+  "display_name": "vodka",
+  "exe_name": "vodka.exe",
+  "exe_sha256": "0a0a0a0a0a0a",
+  "generic": false,
+  "integrity": "medium",
+  "name": "vodka",
+  "nvprofile": "set",
+  "prefix": "LARP",
+  "profile": "vodka",
+  "rights_setting": "standard",
+  "version": "v1.0.0"
+ },
+ "save": {
+  "kind": "kelvaroq-bundled",
+  "sha256": "5a7e00000001",
+  "snapshot": "S1"
+ },
+ "schema": "rbench-run-2",
+ "status": "complete",
+ "tool_version": "0.1.0",
+ "vendor": {}
+}
