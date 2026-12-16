@@ -1,0 +1,390 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""What a runner program is, read from its bytes: the program is never started.
+
+A runner rbench can fly (design 4.2) is a 64-bit Windows console program that
+
+- exports D3D12SDKVersion (the Direct3D 12 Agility runtime it asks for; 620 in the known runners) and usually
+  D3D12SDKPath (where that runtime sits, ".\D3D12\" relative to the program),
+- imports xinput1_4.dll statically (rbench's proxy beside the program is loaded first: that is how the flight hook
+  gets in),
+- reads its settings from environment variables with one prefix, found by the strings <P>_DATA_DIR, <P>_CACHE_DIR,
+  <P>_SHADER_REPLACE, <P>_DLSS_PATH, <P>_STREAMLINE_DIR and <P>_INPUT_SCRIPT,
+- and may carry a build id "<NAME>-BUILD-ID:<id>;" (a release build: <commit12>-<utc>; a local one: dev).
+
+The profile follows the 4.2 table: prefix LARP with build id VODKA or the name vodka.exe -> vodka; prefix KOVAK ->
+kovak; prefix YOTIKZ -> yotikz; any other prefix (or LARP with another name) -> larp-generic. A program without
+the export, without the static import or without a prefix is refused with the reason.
+
+    inspect(path) -> {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id,
+                      exe_name, profile, sha256, ...}
+
+Rust string literals are not NUL-terminated, so the text before "-BUILD-ID" runs into the literal before it
+("LIMITVODKA-BUILD-ID:dev;"): only a name that ends the run and is the program's own (its stem, its prefix or a
+known runner name) is kept. Stray prefix matches ("YLARP_DATA_DIR") are outvoted by the prefix with the most of
+the six variables. Standard library only.
+"""
+import hashlib
+import os
+import re
+import struct
+
+MACHINES = {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64", 0x1C4: "arm", 0x200: "ia64"}
+SUBSYSTEMS = {1: "native", 2: "gui", 3: "console", 9: "windows-ce", 10: "efi"}
+HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
+MIN_PREFIX_SUFFIXES = 4
+KNOWN_BUILD_NAMES = ("VODKA", "KOVAK", "YOTIKZ", "LARP")
+PROFILE_NAMES = ("vodka", "kovak", "yotikz", "larp-generic")
+VC_RUNTIME = re.compile(r"^(msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|concrt140|vccorlib140)\.dll$")
+MAX_BYTES = 1 << 30            # a runner is 15-30 MB; anything above 1 GiB is not read
+IMAGE_FILE_DLL = 0x2000
+PE32_PLUS = 0x20B
+PE32 = 0x10B
+
+_PREFIXED = re.compile(rb"(?<![A-Z0-9_])([A-Z][A-Z0-9]{1,15})_(%s)" % b"|".join(
+    suffix.encode("ascii") for suffix in HARNESS_SUFFIXES))
+_BUILD_ID = re.compile(rb"([A-Z0-9_]{0,32})-BUILD-ID:([\x21-\x3a\x3c-\x7e]{1,80});")
+_FEATURES = {
+    "execute_flag": (b"--execute",),
+    "console_flag": (b"series-x", b"series-s"),
+    "frame_capture": (b"--frame-capture",),
+    "kovak_env_file": (b"kovak.env",),
+    "pipeline_lists": (b"pipeline-lists",),
+    "nvprofile": (b"nvprofile",),
+}
+
+
+class NotAProgram(ValueError):
+    """The bytes are not a Windows program this reader understands."""
+
+
+# ---------------------------------------------------------------- the PE reader
+
+class PEImage:
+    """The parts of a PE image the detection needs: machine, kind, subsystem, sections, exports, imports.
+    Every read is bounds-checked; a damaged image raises NotAProgram."""
+
+    def __init__(self, data):
+        self.data = data
+        try:
+            self._parse()
+        except (struct.error, IndexError, ValueError) as error:
+            if isinstance(error, NotAProgram):
+                raise
+            raise NotAProgram("the file is damaged or not a Windows program (%s)" % error) from None
+
+    def _u16(self, offset):
+        return struct.unpack_from("<H", self.data, offset)[0]
+
+    def _u32(self, offset):
+        return struct.unpack_from("<I", self.data, offset)[0]
+
+    def _u64(self, offset):
+        return struct.unpack_from("<Q", self.data, offset)[0]
+
+    def _parse(self):
+        data = self.data
+        if len(data) < 0x40 or data[:2] != b"MZ":
+            raise NotAProgram("not a Windows program (no MZ header)")
+        pe = self._u32(0x3C)
+        if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+            raise NotAProgram("not a Windows program (no PE signature)")
+        self.machine = self._u16(pe + 4)
+        sections = self._u16(pe + 6)
+        optional_size = self._u16(pe + 20)
+        self.characteristics = self._u16(pe + 22)
+        optional = pe + 24
+        self.magic = self._u16(optional)
+        if self.magic == PE32_PLUS:
+            self.image_base = self._u64(optional + 24)
+            self.subsystem = self._u16(optional + 68)
+            count = self._u32(optional + 108)
+            directories = optional + 112
+        elif self.magic == PE32:
+            self.image_base = self._u32(optional + 28)
+            self.subsystem = self._u16(optional + 68)
+            count = self._u32(optional + 92)
+            directories = optional + 96
+        else:
+            raise NotAProgram("not a Windows program (unknown optional header 0x%x)" % self.magic)
+        self.directories = [(self._u32(directories + 8 * index), self._u32(directories + 8 * index + 4))
+                            for index in range(min(count, 16))]
+        self.sections = []
+        table = optional + optional_size
+        for index in range(min(sections, 96)):
+            entry = table + 40 * index
+            name = data[entry:entry + 8].rstrip(b"\0").decode("latin-1")
+            virtual_size, address, raw_size, raw_pointer = struct.unpack_from("<IIII", data, entry + 8)
+            self.sections.append((name, address, max(virtual_size, raw_size), raw_pointer, raw_size))
+
+    def offset(self, rva):
+        """The file offset of an RVA, or None when it is not backed by bytes of the file."""
+        for _name, address, size, pointer, raw_size in self.sections:
+            if address <= rva < address + size:
+                if rva - address >= raw_size:
+                    return None
+                at = pointer + rva - address
+                return at if at < len(self.data) else None
+        return None
+
+    def cstring(self, rva, limit=512):
+        at = self.offset(rva)
+        if at is None:
+            return None
+        end = self.data.find(b"\0", at, at + limit)
+        if end < 0:
+            return None
+        return self.data[at:end].decode("latin-1")
+
+    def directory(self, index):
+        return self.directories[index] if index < len(self.directories) else (0, 0)
+
+    def exports(self):
+        """{name: rva} of the exported names."""
+        rva, _size = self.directory(0)
+        if not rva:
+            return {}
+        at = self.offset(rva)
+        if at is None:
+            return {}
+        (_flags, _stamp, _major, _minor, _name, _base, functions, names, address_of_functions, address_of_names,
+         address_of_ordinals) = struct.unpack_from("<IIHHIIIIIII", self.data, at)
+        functions_at = self.offset(address_of_functions)
+        names_at = self.offset(address_of_names)
+        ordinals_at = self.offset(address_of_ordinals)
+        if None in (functions_at, names_at, ordinals_at):
+            return {}
+        found = {}
+        for index in range(min(names, 65536)):
+            name = self.cstring(self._u32(names_at + 4 * index))
+            ordinal = self._u16(ordinals_at + 2 * index)
+            if name is None or ordinal >= functions:
+                continue
+            found[name] = self._u32(functions_at + 4 * ordinal)
+        return found
+
+    def _descriptor_names(self, index, size, name_at):
+        rva, _size = self.directory(index)
+        names = []
+        if not rva:
+            return names
+        at = self.offset(rva)
+        while at is not None and at + size <= len(self.data) and len(names) < 4096:
+            name_rva = self._u32(at + name_at)
+            if not name_rva:
+                break
+            name = self.cstring(name_rva)
+            if name:
+                names.append(name)
+            at += size
+        return names
+
+    def imports(self):
+        """The DLLs imported statically (the import directory)."""
+        return self._descriptor_names(1, 20, 12)
+
+    def delay_imports(self):
+        """The DLLs imported on first use (the delay-load directory): the proxy does not get in through these."""
+        return self._descriptor_names(13, 32, 4)
+
+    def export_u32(self, exports, name):
+        rva = exports.get(name)
+        at = self.offset(rva) if rva else None
+        return self._u32(at) if at is not None and at + 4 <= len(self.data) else None
+
+    def export_string_pointer(self, exports, name):
+        """The text an exported char* points to (D3D12SDKPath)."""
+        rva = exports.get(name)
+        at = self.offset(rva) if rva else None
+        if at is None:
+            return None
+        pointer = self._u64(at) if self.magic == PE32_PLUS else self._u32(at)
+        if pointer < self.image_base:
+            return None
+        return self.cstring(pointer - self.image_base)
+
+
+# ---------------------------------------------------------------- strings
+
+def prefix_candidates(data, exe_stem=""):
+    """[(prefix, sorted suffixes, occurrences)] ranked: most of the six variables first; on a tie the program's own
+    name, then the most occurrences."""
+    found = {}
+    for match in _PREFIXED.finditer(data):
+        name = match.group(1).decode("ascii")
+        entry = found.setdefault(name, [set(), 0])
+        entry[0].add(match.group(2).decode("ascii"))
+        entry[1] += 1
+    stem = exe_stem.upper()
+    ranked = sorted(found.items(), key=lambda item: (-len(item[1][0]), item[0] != stem, -item[1][1], item[0]))
+    return [(name, sorted(suffixes), count) for name, (suffixes, count) in ranked]
+
+
+def build_ids(data, exe_stem="", prefix=None):
+    """["NAME:value", ...] of the "<NAME>-BUILD-ID:<value>;" strings. The name is kept only when the run of capitals
+    before "-BUILD-ID" ends with the program's stem, its prefix or a known runner name; else it is "?"."""
+    stem = exe_stem.upper()
+    names = [name for name in (stem, prefix or "") + KNOWN_BUILD_NAMES if name]
+    found = []
+    for match in _BUILD_ID.finditer(data):
+        run = match.group(1).decode("ascii")
+        name = next((candidate for candidate in sorted(names, key=len, reverse=True) if run.endswith(candidate)), "?")
+        text = "%s:%s" % (name, match.group(2).decode("ascii"))
+        if text not in found:
+            found.append(text)
+    order = {}
+    for index, name in enumerate([stem, prefix or ""] + list(KNOWN_BUILD_NAMES)):
+        order.setdefault(name, index)
+    found.sort(key=lambda text: order.get(text.split(":", 1)[0], 99))
+    return found
+
+
+def find_strings(path, words):
+    """{word: True/False}: whether each word occurs in the file's bytes (ASCII). For the generic profile's check of
+    preset keys against the program's own strings (design 4.2)."""
+    with open(path, "rb") as handle:
+        data = handle.read(MAX_BYTES)
+    return {word: word.encode("utf-8") in data for word in words}
+
+
+# ---------------------------------------------------------------- profile
+
+def profile_name(prefix, build_id=None, exe_name=None):
+    """The 4.2 table: vodka, kovak, yotikz or larp-generic (None without a prefix)."""
+    if not prefix:
+        return None
+    prefix = prefix.upper()
+    build_name = str(build_id or "").split(":", 1)[0].upper()
+    if prefix == "LARP" and (build_name == "VODKA" or str(exe_name or "").lower() == "vodka.exe"):
+        return "vodka"
+    if prefix == "KOVAK":
+        return "kovak"
+    if prefix == "YOTIKZ":
+        return "yotikz"
+    return "larp-generic"
+
+
+def _profile(result):
+    """runners.profile_for (WP-A) when this build has it, else the same table here."""
+    try:
+        from . import runners
+        choose = getattr(runners, "profile_for", None)
+        if choose is not None:
+            return choose(result).name
+    except (ImportError, ValueError, AttributeError, KeyError):
+        pass
+    return profile_name(result.get("prefix"), result.get("build_id"), result.get("exe_name"))
+
+
+# ---------------------------------------------------------------- the inspection
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def inspect_bytes(data, exe_name="program.exe"):
+    """inspect() on bytes already read; exe_name is the file name the program would have."""
+    stem = os.path.splitext(os.path.basename(exe_name))[0]
+    result = {"ok": False, "reason": None, "problems": [], "warnings": [], "exe_name": os.path.basename(exe_name),
+              "sha256": _sha256(data), "bytes": len(data), "machine": None, "subsystem": None, "is_dll": None,
+              "d3d12_sdk_version": None, "d3d12_sdk_path": None, "imports_xinput": False,
+              "xinput_delay_loaded": False, "imports": [], "vc_runtime": [], "prefix": None, "prefix_candidates": [],
+              "build_id": None, "build_ids": [], "features": {}, "profile": None, "family": None}
+    try:
+        image = PEImage(data)
+    except NotAProgram as error:
+        result["reason"] = "not a runner rbench can fly: %s" % error
+        result["problems"] = [str(error)]
+        return result
+    exports = image.exports()
+    imports = [name.lower() for name in image.imports()]
+    delayed = [name.lower() for name in image.delay_imports()]
+    result.update(
+        machine=MACHINES.get(image.machine, "0x%04x" % image.machine),
+        subsystem=SUBSYSTEMS.get(image.subsystem, str(image.subsystem)),
+        is_dll=bool(image.characteristics & IMAGE_FILE_DLL),
+        d3d12_sdk_version=image.export_u32(exports, "D3D12SDKVersion") if "D3D12SDKVersion" in exports else None,
+        d3d12_sdk_path=image.export_string_pointer(exports, "D3D12SDKPath") if "D3D12SDKPath" in exports else None,
+        imports_xinput="xinput1_4.dll" in imports,
+        xinput_delay_loaded="xinput1_4.dll" in delayed,
+        imports=sorted(set(imports)),
+        vc_runtime=sorted({name for name in imports if VC_RUNTIME.match(name)}),
+        exports=sorted(exports))
+    candidates = prefix_candidates(data, stem)
+    result["prefix_candidates"] = [{"prefix": name, "suffixes": suffixes, "count": count}
+                                   for name, suffixes, count in candidates[:5]]
+    if candidates and len(candidates[0][1]) >= MIN_PREFIX_SUFFIXES:
+        result["prefix"] = candidates[0][0]
+    ids = build_ids(data, stem, result["prefix"])
+    result["build_ids"] = ids
+    result["build_id"] = ids[0] if ids else None
+    result["features"] = {key: any(needle in data for needle in needles) for key, needles in _FEATURES.items()}
+    if result["prefix"]:
+        result["features"]["mods_loader"] = (result["prefix"] + "_MODS_DIR").encode("ascii") in data
+
+    problems = []
+    if image.magic != PE32_PLUS or image.machine != 0x8664:
+        problems.append("not a 64-bit x64 program (machine %s)" % result["machine"])
+    if result["is_dll"]:
+        problems.append("a DLL, not a program")
+    if result["d3d12_sdk_version"] is None:
+        problems.append("no D3D12SDKVersion export (a launcher or an installer, or not a runner of this family)")
+    if not result["imports_xinput"]:
+        problems.append("xinput1_4.dll is not a static import%s: rbench's flight hook cannot load" % (
+            " (only delay-loaded)" if result["xinput_delay_loaded"] else ""))
+    if not result["prefix"]:
+        problems.append("no environment prefix (<P>_DATA_DIR, <P>_CACHE_DIR, <P>_SHADER_REPLACE, ...)")
+    result["problems"] = problems
+    warnings = []
+    if result["subsystem"] != "console":
+        warnings.append("not a console program (subsystem %s)" % result["subsystem"])
+    if not result["features"].get("execute_flag"):
+        warnings.append("no --execute option found in the program")
+    if not result["build_id"]:
+        warnings.append("no build id in the program: type a version so results can name it")
+    if problems:
+        result["reason"] = "not a runner rbench can fly: %s" % "; ".join(problems)
+        result["warnings"] = warnings
+        return result
+    result["ok"] = True
+    result["family"] = "larp"
+    result["profile"] = _profile(result)
+    if result["profile"] == "larp-generic":
+        warnings.append("an unknown runner of the family: it runs with the generic profile (prefix %s), and its "
+                        "results are labelled \"generic profile\"" % result["prefix"])
+    result["warnings"] = warnings
+    return result
+
+
+def inspect(path):
+    """The detection of design 4.2 for the program at path, read as bytes (never started):
+    {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id, exe_name, profile,
+    sha256, bytes, problems, warnings, build_ids, prefix_candidates, imports, vc_runtime, d3d12_sdk_path, features,
+    family, is_dll}. ok is False with reason (a plain sentence) for anything rbench cannot fly."""
+    name = os.path.basename(path)
+    try:
+        size = os.path.getsize(path)
+        if size > MAX_BYTES:
+            return _refused(name, "the file is %d bytes long; a runner is far smaller" % size)
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        return _refused(name, "the file cannot be read: %s" % (error.strerror or error))
+    return inspect_bytes(data, name)
+
+
+def _refused(name, why):
+    return {"ok": False, "reason": "not a runner rbench can fly: %s" % why, "problems": [why], "warnings": [],
+            "exe_name": name, "sha256": None, "bytes": None, "machine": None, "subsystem": None, "is_dll": None,
+            "d3d12_sdk_version": None, "d3d12_sdk_path": None, "imports_xinput": False, "prefix": None,
+            "build_id": None, "build_ids": [], "features": {}, "profile": None, "family": None}
+
+
+def sdk_version_of_runtime(path):
+    """The D3D12SDKVersion a D3D12Core.dll exports (the Agility runtime declares the version it is), or None."""
+    try:
+        with open(path, "rb") as handle:
+            image = PEImage(handle.read(MAX_BYTES))
+    except (OSError, NotAProgram):
+        return None
+    return image.export_u32(image.exports(), "D3D12SDKVersion")

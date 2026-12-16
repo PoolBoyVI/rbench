@@ -1,0 +1,8 @@
+   Compiling constructed-shaders v0.1.0 (D:\src\example-runner\crates\shaders)
+error: failed to run custom build command for `constructed-shaders v0.1.0 (D:\src\example-runner\crates\shaders)`
+
+Caused by:
+  process didn't exit successfully: `D:\build\runners\example-runner\target\release\build\constructed-shaders-0000\build-script-build` (exit code: 101)
+  --- stderr
+  thread 'main' panicked at crates\shaders\build.rs:40:10:
+  dxc.exe could not be found: set DXC or install the Windows SDK

@@ -1,0 +1,913 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""Build a runner from its GitHub source with the user's own tools (design 4.1, way 3).
+
+    plan(cfg, repo, ref=None)            -> what would happen, before anything is downloaded: the commit, the package,
+                                            the toolchain, the missing tools and the exact commands
+    build(cfg, plan, progress, cancel)   -> {runner, build, added, label, warnings, log, seconds}
+    preflight(cfg, toolchain=None)       -> git, rustup/cargo, MSVC, dxc.exe, free disk (nothing is installed)
+    explain_failure(step, output, code)  -> (kind, plain sentence) for a failed command
+    running(cfg)                         -> runner ids with a source build in progress
+
+The ref is resolved to a commit first (the newest release tag by default, else the default branch head; a typed
+tag, branch or full commit), from the git refs advertisement (no API request). The package is the one whose
+build.rs exports D3D12SDKVersion (/EXPORT:D3D12SDKVersion), read from the commit's tree before the clone (one API
+request plus the files from GitHub's raw host) and again from the checkout. The commands, run in this order and
+shown to the user before:
+
+    git clone --filter=blob:none --no-checkout https://github.com/<o>/<r>.git <runner>\source
+    git -C <runner>\source checkout --force --detach <commit>       (then rev-parse HEAD must be <commit>)
+    rustup toolchain install <channel> --profile minimal --target x86_64-pc-windows-msvc     (only when missing)
+    cargo fetch --locked                                             (in <runner>\source; the network is cargo's)
+    cargo build --release --locked --offline -p <package> --target x86_64-pc-windows-msvc
+        CARGO_TARGET_DIR=<runner>\target, DXC=<dxc.exe>, RUSTFLAGS=-C target-cpu=x86-64-v3,
+        CARGO_PROFILE_RELEASE_LTO=fat, CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1, <NAME>_BUILD_ID=<commit12>-<utc>,
+        RUSTUP_AUTO_INSTALL=0, without inherited runner variables
+
+Every command runs unelevated in a Job object, so Cancel ends the whole tree (cargo, rustc, the linker). Output is
+streamed to the progress callback (line, compiled, total) and to <runner>\logs\build-<utc>.log, which is kept. A
+failure is explained in plain words (explain_failure) and nothing enters builds\ unless the program passed the
+detection, carries the build id that was set, and its payload is complete. Standard library only.
+"""
+import ctypes
+import ctypes.wintypes as wt
+import glob
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time
+import urllib.parse
+
+from . import fetch, github, inspect_exe, library, runners, winutil
+
+PLAN_SCHEMA = "app-source-plan-1"
+TARGET = "x86_64-pc-windows-msvc"
+FLAGS = {"rustflags": "-C target-cpu=x86-64-v3", "lto": "fat", "codegen_units": 1}
+MIN_FREE_BYTES = 5 << 30
+MIN_MSVC = (14, 28)
+LOG_TAIL_LINES = 50
+MAX_REPO_FILE = 4 << 20
+EXPORT_MARK = "/EXPORT:D3D12SDKVersion"
+BUILD_ID_ENV = re.compile(r"rerun-if-env-changed=([A-Z][A-Z0-9_]*_BUILD_ID)\b")
+COMPILING = re.compile(r"^\s*Compiling\s+\S+")
+FINISHED = re.compile(r"^\s*Finished\b")
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
+SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
+WINGET = {"git": "Git.Git", "rustup": "Rustlang.Rustup", "msvc": "Microsoft.VisualStudio.2022.BuildTools",
+          "dxc": "Microsoft.VisualStudio.2022.BuildTools"}
+INSTALLERS = {"git": "https://git-scm.com/download/win", "rustup": "https://rustup.rs/",
+              "msvc": "https://visualstudio.microsoft.com/visual-cpp-build-tools/",
+              "dxc": "https://developer.microsoft.com/windows/downloads/windows-sdk/"}
+CREATE_SUSPENDED = 0x00000004
+SKIP_FOLDERS = {".git", "target", "node_modules", ".github", "docs"}
+
+_lock = threading.RLock()
+_running = {}                      # runner id -> repo, builds of this process
+
+
+class SourceBuildError(library.LibraryError):
+    """A source build that failed or cannot start; str() is a plain sentence. kind names the cause, log the kept
+    log file, tail its last lines."""
+    code = "refused"
+
+    def __init__(self, message, kind="failed", log=None, tail=None, step=None):
+        super().__init__(message)
+        self.kind = kind
+        self.log = log
+        self.tail = list(tail or [])
+        self.step = step
+
+
+class NotReady(SourceBuildError):
+    """Tools are missing: needs names each with its installer."""
+
+    def __init__(self, message, needs):
+        super().__init__(message, kind="missing-tools")
+        self.needs = list(needs)
+
+
+# ---------------------------------------------------------------- running builds
+
+def _lock_file(cfg, runner_id):
+    return os.path.join(library.runner_dir(cfg, runner_id), "build.lock")
+
+
+def running(cfg):
+    """The runner ids with a source build in progress: in this process, or in another one whose build.lock names
+    a live process."""
+    with _lock:
+        found = set(_running)
+    root = library.runners_root(cfg)
+    for name in os.listdir(root) if os.path.isdir(root) else []:
+        path = os.path.join(root, name, "build.lock")
+        if name in found or not os.path.isfile(path):
+            continue
+        try:
+            pid = int(library.read_json(path).get("pid") or 0)
+        except (OSError, ValueError, TypeError):
+            continue
+        if pid and pid != os.getpid() and winutil.pid_alive(pid):
+            found.add(name)
+    return found
+
+
+# ---------------------------------------------------------------- the tools on this PC
+
+def _environ(env):
+    return dict(os.environ if env is None else env)
+
+
+def _which(name, env):
+    return shutil.which(name, path=env.get("PATH") or env.get("Path") or os.defpath)
+
+
+def _cargo_bin(env):
+    home = env.get("CARGO_HOME") or os.path.join(env.get("USERPROFILE") or os.path.expanduser("~"), ".cargo")
+    return os.path.join(home, "bin")
+
+
+def _rustup_home(env):
+    return env.get("RUSTUP_HOME") or os.path.join(env.get("USERPROFILE") or os.path.expanduser("~"), ".rustup")
+
+
+def find_tool(name, env):
+    """git, rustup or cargo: from PATH, else (rustup, cargo) rustup's default bin folder."""
+    found = _which(name, env)
+    if found:
+        return found
+    if name in ("rustup", "cargo"):
+        candidate = os.path.join(_cargo_bin(env), name + ".exe")
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def toolchain_installed(channel, env):
+    """Whether rustup has the toolchain (its folder under RUSTUP_HOME\\toolchains); nothing is run."""
+    if not channel:
+        return True
+    folder = os.path.join(_rustup_home(env), "toolchains")
+    names = os.listdir(folder) if os.path.isdir(folder) else []
+    wanted = ("%s-%s" % (channel, TARGET)).lower()
+    return any(name.lower() == wanted for name in names)
+
+
+def _version_tuple(text):
+    parts = re.findall(r"\d+", text)
+    return tuple(int(part) for part in parts[:3])
+
+
+def find_msvc(env, run_vswhere=True):
+    """{path, version} of the newest MSVC x64 toolset (link.exe), or None: vswhere with the VCTools component when
+    it is installed, else the Visual Studio folders under Program Files."""
+    roots = []
+    x86 = env.get("ProgramFiles(x86)") or env.get("PROGRAMFILES(X86)")
+    vswhere = os.path.join(x86, "Microsoft Visual Studio", "Installer", "vswhere.exe") if x86 else None
+    if run_vswhere and vswhere and os.path.isfile(vswhere):
+        try:
+            done = subprocess.run([vswhere, "-latest", "-products", "*", "-requires",
+                                   "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property",
+                                   "installationPath"], capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
+                                  creationflags=winutil.CREATE_NO_WINDOW)
+            roots += [line.strip() for line in done.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    for base in (env.get("ProgramFiles") or env.get("PROGRAMFILES"), x86):
+        if base:
+            roots += glob.glob(os.path.join(base, "Microsoft Visual Studio", "*", "*"))
+    best = None
+    for root in roots:
+        for link in glob.glob(os.path.join(root, "VC", "Tools", "MSVC", "*", "bin", "Hostx64", "x64", "link.exe")):
+            version = os.path.basename(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(link)))))
+            key = _version_tuple(version)
+            if best is None or key > best[0]:
+                best = (key, {"path": link, "version": version})
+    return best[1] if best else None
+
+
+def find_dxc(env):
+    """dxc.exe: the DXC variable, else the newest Windows Kits 10 bin\\<version>\\x64, else PATH (the order of
+    the runners' own build scripts)."""
+    named = env.get("DXC")
+    if named and os.path.isfile(named):
+        return named
+    x86 = env.get("ProgramFiles(x86)") or env.get("PROGRAMFILES(X86)")
+    if x86:
+        found = glob.glob(os.path.join(x86, "Windows Kits", "10", "bin", "*", "x64", "dxc.exe"))
+        if found:
+            found.sort(key=lambda path: _version_tuple(os.path.basename(os.path.dirname(os.path.dirname(path)))))
+            return found[-1]
+    return _which("dxc", env)
+
+
+def _free_bytes(folder):
+    probe = os.path.abspath(folder)
+    while not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free
+    except OSError:
+        return None
+
+
+def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
+    """What a source build needs on this PC, checked without installing or downloading anything:
+    {ok, items: [{name, ok, found, detail}], needs: [{name, detail, winget, url, blocking}], tools: {git, rustup,
+    cargo, dxc, link}, toolchain_installed, free_bytes}. A missing toolchain is a need but not blocking: the
+    build's own rustup command installs it (the user confirms the plan)."""
+    env = _environ(env)
+    items, needs = [], []
+    tools = {name: find_tool(name, env) for name in ("git", "rustup", "cargo")}
+
+    def item(name, ok, found, detail, blocking=True):
+        items.append({"name": name, "ok": bool(ok), "found": found, "detail": detail})
+        if not ok:
+            needs.append({"name": name, "detail": detail, "winget": WINGET.get(name), "url": INSTALLERS.get(name),
+                          "blocking": blocking})
+
+    item("git", tools["git"], tools["git"], "git is needed to download the source"
+         if not tools["git"] else "git found")
+    item("rustup", tools["rustup"] and tools["cargo"], tools["rustup"],
+         "Rust (rustup and cargo) is not installed" if not (tools["rustup"] and tools["cargo"]) else "rustup found")
+    msvc = find_msvc(env, run_vswhere)
+    if msvc and _version_tuple(msvc["version"])[:2] < MIN_MSVC:
+        item("msvc", False, msvc["path"], "the Microsoft C++ build tools %s are older than %d.%d"
+             % ((msvc["version"],) + MIN_MSVC))
+    else:
+        item("msvc", msvc, msvc["path"] if msvc else None,
+             "the Microsoft C++ build tools (x64, with link.exe) are not installed" if not msvc
+             else "MSVC %s" % msvc["version"])
+    dxc = find_dxc(env)
+    item("dxc", dxc, dxc, "the DirectX shader compiler (dxc.exe, part of the Windows SDK) was not found"
+         if not dxc else "dxc.exe found")
+    free = _free_bytes(library.library_dir(cfg))
+    item("disk", free is None or free >= MIN_FREE_BYTES, free,
+         "%.1f GB free on the library's drive; a build needs at least %d GB" % ((free or 0) / 1e9, MIN_FREE_BYTES >> 30)
+         if free is not None and free < MIN_FREE_BYTES else "enough free space")
+    installed = toolchain_installed(toolchain, env)
+    if toolchain:
+        items.append({"name": "toolchain", "ok": installed, "found": toolchain,
+                      "detail": "Rust %s is installed" % toolchain if installed else
+                      "Rust %s is not installed yet: the build installs it with rustup (about 250 MB)" % toolchain})
+        if not installed:
+            needs.append({"name": "toolchain", "detail": "Rust %s will be installed by rustup" % toolchain,
+                          "winget": None, "url": None, "blocking": False})
+    tools.update(dxc=dxc, link=msvc["path"] if msvc else None)
+    return {"ok": not any(need["blocking"] for need in needs), "items": items, "needs": needs, "tools": tools,
+            "toolchain_installed": installed, "free_bytes": free}
+
+
+# ---------------------------------------------------------------- reading the repository
+
+def resolve_ref(repo, ref=None):
+    """(ref name, kind: tag | branch | commit, commit sha) from the refs advertisement (no API request): the newest
+    release tag by default, else the default branch head."""
+    refs = github.ls_remote(repo)
+    if ref is None or str(ref).strip() == "":
+        tag = None
+        try:
+            tag = github.latest_tag(repo)
+        except github.GitHubError:
+            tag = None
+        if tag and tag in refs["tags"]:
+            return tag, "tag", refs["tags"][tag]
+        branch = refs.get("default_branch")
+        head = refs.get("head") or refs["branches"].get(branch or "")
+        if not head:
+            raise library.Refused("%s has no branch to build" % repo)
+        return branch or "HEAD", "branch", head
+    ref = str(ref).strip()
+    if ref in refs["tags"]:
+        return ref, "tag", refs["tags"][ref]
+    if ref in refs["branches"]:
+        return ref, "branch", refs["branches"][ref]
+    lowered = ref.lower()
+    if FULL_SHA.match(lowered):
+        return lowered, "commit", lowered
+    if SHORT_SHA.match(lowered):
+        tips = list(refs["tags"].values()) + list(refs["branches"].values())
+        known = {sha for sha in tips if sha.startswith(lowered)}
+        if len(known) == 1:
+            return lowered, "commit", known.pop()
+        raise library.Refused("give the commit in full (40 characters): %s is not the tip of a branch or tag" % ref)
+    raise library.Refused("%s has no branch or tag named %s" % (repo, ref))
+
+
+def _toml_string(text, section, key):
+    """The string value of key in [section] of a small TOML file (no full parser: the Cargo.toml lines rbench
+    needs)."""
+    current = None
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        header = re.match(r"^\[\[?\s*([A-Za-z0-9_.-]+)\s*\]\]?$", line)
+        if header:
+            current = header.group(1)
+            continue
+        if current == section:
+            match = re.match(r'^%s\s*=\s*["\']([^"\']+)["\']' % re.escape(key), line)
+            if match:
+                return match.group(1)
+    return None
+
+
+def analyse_sources(files):
+    """{package, bin, build_rs, build_id_env, toolchain, crates, problems} from the repository's files
+    ({relative path with forward slashes: text}): build.rs files, the Cargo.toml beside them, rust-toolchain(.toml)
+    and Cargo.lock."""
+    result = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
+              "crates": None, "problems": []}
+    exporting = sorted(path for path, text in files.items()
+                       if path.split("/")[-1] == "build.rs" and EXPORT_MARK in text)
+    if len(exporting) != 1:
+        result["problems"].append("no build.rs exports D3D12SDKVersion: this is not a runner of the family"
+                                  if not exporting else "several build.rs export D3D12SDKVersion (%s): rbench cannot "
+                                  "tell which program is the runner" % ", ".join(exporting))
+    else:
+        build_rs = exporting[0]
+        result["build_rs"] = build_rs
+        folder = build_rs.rsplit("/", 1)[0] if "/" in build_rs else ""
+        manifest = files.get((folder + "/" if folder else "") + "Cargo.toml")
+        if manifest is None:
+            result["problems"].append("no Cargo.toml beside %s" % build_rs)
+        else:
+            package = _toml_string(manifest, "package", "name")
+            result["package"] = package
+            result["bin"] = _toml_string(manifest, "bin", "name") or package
+            if not package:
+                result["problems"].append("the Cargo.toml beside %s names no package" % build_rs)
+        match = BUILD_ID_ENV.search(files[build_rs])
+        result["build_id_env"] = match.group(1) if match else None
+    for name in ("rust-toolchain.toml", "rust-toolchain"):
+        text = files.get(name)
+        if text is None:
+            continue
+        channel = _toml_string(text, "toolchain", "channel")
+        if channel is None and name == "rust-toolchain":
+            first = text.strip().splitlines()[0].strip() if text.strip() else ""
+            channel = first if re.match(r"^[A-Za-z0-9._-]+$", first) else None
+        result["toolchain"] = channel
+        break
+    lock = files.get("Cargo.lock")
+    if lock is not None:
+        result["crates"] = lock.count("[[package]]")
+    else:
+        result["problems"].append("the repository has no Cargo.lock: rbench builds only with --locked")
+    return result
+
+
+def _wanted(path):
+    name = path.split("/")[-1]
+    return name in ("build.rs", "Cargo.toml") or path in ("rust-toolchain.toml", "rust-toolchain", "Cargo.lock")
+
+
+def remote_files(repo, commit, cancel=None):
+    """The files analyse_sources needs, read at the commit before any clone: the tree from the API (one request),
+    each file from GitHub's raw host. Only build.rs files with a Cargo.toml beside them are read."""
+    client = github.client()
+    tree = client.get_json("/repos/%s/git/trees/%s?recursive=1" % (repo, commit), repo)
+    paths = [entry.get("path") for entry in tree.get("tree") or [] if entry.get("type") == "blob"]
+    paths = [path for path in paths if path and _wanted(path) and not any(
+        part in SKIP_FOLDERS for part in path.split("/")[:-1])]
+    folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in paths if path.endswith("build.rs")}
+    paths = [path for path in paths if not path.endswith("Cargo.toml") or (
+        path.rsplit("/", 1)[0] if "/" in path else "") in folders]
+    hosts = tuple(client.web_hosts()) + ("raw.githubusercontent.com",)
+    files = {}
+    for path in sorted(paths):
+        fetch.check_cancel(cancel)
+        url = "%s/%s/raw/%s/%s" % (client.web, repo, commit, urllib.parse.quote(path))
+        files[path] = fetch.get_bytes(url, hosts, max_bytes=MAX_REPO_FILE, timeout=client.timeout,
+                                      cancel=cancel).decode("utf-8", "replace")
+    return files
+
+
+def local_files(folder):
+    """The same files from a checkout."""
+    files = {}
+    for root, dirs, names in os.walk(folder):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_FOLDERS)
+        relative_root = os.path.relpath(root, folder).replace("\\", "/")
+        for name in names:
+            path = name if relative_root == "." else relative_root + "/" + name
+            if _wanted(path):
+                try:
+                    with open(os.path.join(root, name), "r", encoding="utf-8", errors="replace") as handle:
+                        files[path] = handle.read(MAX_REPO_FILE)
+                except OSError:
+                    continue
+    folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in files if path.endswith("build.rs")}
+    return {path: text for path, text in files.items() if not path.endswith("Cargo.toml") or (
+        path.rsplit("/", 1)[0] if "/" in path else "") in folders}
+
+
+# ---------------------------------------------------------------- the plan
+
+def flags_hash(flags, toolchain, package):
+    text = json.dumps({"flags": flags, "toolchain": toolchain, "package": package, "target": TARGET}, sort_keys=True)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
+
+
+def runner_for_repo(cfg, repo):
+    """The runner id a source build of repo goes to: the library's runner of that repository, an unfinished first
+    build's folder of the same repository, else a new id."""
+    existing = library.find_runner_by_repo(cfg, repo)
+    if existing:
+        return existing
+    root = library.runners_root(cfg)
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        pending = os.path.join(root, name, "pending.json")
+        if library.RUNNER_ID.match(name) and not os.path.isfile(os.path.join(root, name, "runner.json")) \
+                and os.path.isfile(pending):
+            try:
+                if str(library.read_json(pending).get("repo") or "").casefold() == repo.casefold():
+                    return name
+            except (OSError, ValueError):
+                continue
+    return library.new_runner_id(cfg, repo.split("/", 1)[1])
+
+
+def build_env(cfg, plan, base=None):
+    """The environment of the cargo commands: the user's, without inherited runner variables, plus the plan's."""
+    env = _environ(base)
+    for name in list(env):
+        if name.upper().startswith(runners.ENV_STRIP_PREFIXES) or name.upper().endswith("_BUILD_ID"):
+            del env[name]
+    bin_dir = _cargo_bin(env)
+    if os.path.isdir(bin_dir) and bin_dir.lower() not in (env.get("PATH") or "").lower():
+        env["PATH"] = bin_dir + os.pathsep + (env.get("PATH") or "")
+    env.update({
+        "CARGO_TARGET_DIR": plan["target_dir"],
+        "RUSTFLAGS": plan["flags"]["rustflags"],
+        "CARGO_PROFILE_RELEASE_LTO": plan["flags"]["lto"],
+        "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": str(plan["flags"]["codegen_units"]),
+        "RUSTUP_AUTO_INSTALL": "0",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "never",
+        "CARGO_TERM_COLOR": "never",
+        "CARGO_TERM_PROGRESS_WHEN": "never",
+    })
+    if plan.get("dxc"):
+        env["DXC"] = plan["dxc"]
+    if plan.get("build_id_env") and plan.get("build_id"):
+        env[plan["build_id_env"]] = plan["build_id"]
+    return env
+
+
+def commands(plan):
+    """The commands of a plan, in order: [{step, argv, cwd, network, text}]."""
+    source, git = plan["source_dir"], plan["tools"].get("git") or "git"
+    rustup, cargo = plan["tools"].get("rustup") or "rustup", plan["tools"].get("cargo") or "cargo"
+    steps = []
+    if plan.get("checkout_exists"):
+        steps.append(("fetch", [git, "-C", source, "fetch", "--filter=blob:none", "--tags", "--force", "origin"],
+                      None, True))
+    else:
+        steps.append(("clone", [git, "clone", "--filter=blob:none", "--no-checkout", plan["clone_url"], source],
+                      None, True))
+    steps.append(("checkout", [git, "-C", source, "checkout", "--force", "--detach", plan["commit"]], None, True))
+    steps.append(("verify", [git, "-C", source, "rev-parse", "HEAD"], None, False))
+    if plan.get("toolchain") and not plan.get("toolchain_installed"):
+        steps.append(("toolchain", [rustup, "toolchain", "install", plan["toolchain"], "--profile", "minimal",
+                                    "--target", TARGET], source, True))
+    steps.append(("fetch-crates", [cargo, "fetch", "--locked"], source, True))
+    steps.append(("build", [cargo, "build", "--release", "--locked", "--offline", "-p",
+                            plan.get("package") or "<package>", "--target", TARGET], source, False))
+    return [{"step": step, "argv": argv, "cwd": cwd, "network": network, "text": subprocess.list2cmdline(argv)}
+            for step, argv, cwd, network in steps]
+
+
+def env_text(plan):
+    """The variables the build sets, as shown in the confirm dialog."""
+    shown = {"CARGO_TARGET_DIR": plan["target_dir"], "RUSTFLAGS": plan["flags"]["rustflags"],
+             "CARGO_PROFILE_RELEASE_LTO": plan["flags"]["lto"],
+             "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": str(plan["flags"]["codegen_units"]), "RUSTUP_AUTO_INSTALL": "0"}
+    if plan.get("dxc"):
+        shown["DXC"] = plan["dxc"]
+    if plan.get("build_id_env"):
+        shown[plan["build_id_env"]] = "%s-<yyyyMMddHHmmss>" % plan["commit"][:12]
+    return shown
+
+
+def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
+    """What a source build of repo at ref would do, before anything is downloaded (POST /api/runners/source/plan):
+    {schema, repo, ref, ref_kind, commit, package, bin, build_id_env, toolchain, toolchain_installed, crates, flags,
+    flags_hash, key, runner, runner_exists, source_dir, target_dir, log_dir, clone_url, commands, env, needs,
+    preflight, ready, warnings, already}."""
+    repo = github.parse_repo(repo)
+    ref_name, ref_kind, commit = resolve_ref(repo, ref)
+    warnings = []
+    try:
+        found = analyse_sources(remote_files(repo, commit, cancel))
+    except github.GitHubError as error:
+        found = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
+                 "crates": None, "problems": []}
+        warnings.append("the repository's files could not be read before the download (%s): the package is found "
+                        "after the clone" % error)
+    except fetch.FetchError as error:
+        found = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
+                 "crates": None, "problems": []}
+        warnings.append("the repository's files could not be read before the download (%s): the package is found "
+                        "after the clone" % error)
+    if found["problems"]:
+        raise library.Refused("%s at %s cannot be built by rbench: %s" % (repo, ref_name, "; ".join(found["problems"])))
+    if found["build_rs"] and not found["build_id_env"]:
+        warnings.append("its build script sets no build id: results name the build by its commit only")
+    checks = preflight(cfg, found["toolchain"], env, run_vswhere)
+    runner_id = runner_for_repo(cfg, repo)
+    folder = os.path.join(library.runners_root(cfg), runner_id)
+    source = os.path.join(folder, "source")
+    fhash = flags_hash(FLAGS, found["toolchain"], found["package"])
+    key = "src-%s-%s" % (commit[:12], fhash)
+    result = {
+        "schema": PLAN_SCHEMA, "repo": repo, "ref": ref_name, "ref_kind": ref_kind, "commit": commit,
+        "package": found["package"], "bin": found["bin"], "build_rs": found["build_rs"],
+        "build_id_env": found["build_id_env"], "toolchain": found["toolchain"],
+        "toolchain_installed": checks["toolchain_installed"], "crates": found["crates"], "flags": dict(FLAGS),
+        "flags_hash": fhash, "key": key, "runner": runner_id,
+        "runner_exists": os.path.isfile(os.path.join(folder, "runner.json")),
+        "source_dir": source, "target_dir": os.path.join(folder, "target"), "log_dir": os.path.join(folder, "logs"),
+        "clone_url": "%s/%s.git" % (github.client().web, repo),
+        "checkout_exists": os.path.isdir(os.path.join(source, ".git")), "tools": checks["tools"],
+        "dxc": checks["tools"].get("dxc"), "needs": checks["needs"], "preflight": checks["items"],
+        "ready": checks["ok"], "warnings": warnings,
+        "already": os.path.isdir(os.path.join(folder, "builds", key)),
+        "notice": "Building runs this project's own build scripts on this PC with your rights; build only projects "
+                  "you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.",
+    }
+    result["commands"] = commands(result)
+    result["env"] = env_text(result)
+    return result
+
+
+# ---------------------------------------------------------------- running a command in a Job object
+
+_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.TerminateJobObject.argtypes = [wt.HANDLE, wt.UINT]
+_kernel32.TerminateJobObject.restype = wt.BOOL
+_ntdll = ctypes.WinDLL("ntdll")
+_ntdll.NtResumeProcess.argtypes = [wt.HANDLE]
+_ntdll.NtResumeProcess.restype = ctypes.c_long
+
+
+def run_command(argv, cwd, env, on_line, cancel=None, poll_s=0.1):
+    """Run argv in a Job object that ends the whole tree when cancelled or when this process dies; on_line(text)
+    gets each line of its output (stdout and stderr merged). Returns the exit code; fetch.Cancelled when cancel was
+    set (the tree is ended first)."""
+    fetch.check_cancel(cancel)
+    job = winutil.kill_on_close_job()
+    if job is None:
+        raise SourceBuildError("Windows refused a job object for the build, so it could not be stopped safely")
+    try:
+        try:
+            process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT,
+                                       creationflags=CREATE_SUSPENDED | winutil.CREATE_NO_WINDOW)
+        except OSError as error:
+            raise SourceBuildError("%s could not be started: %s" % (os.path.basename(argv[0]),
+                                                                     error.strerror or error), kind="not-started")
+        assigned = winutil.assign_to_job(job, process._handle)
+        _ntdll.NtResumeProcess(wt.HANDLE(int(process._handle)))
+        if not assigned:
+            process.kill()
+            process.wait()
+            raise SourceBuildError("the build could not be put into a job object, so it was stopped")
+
+        def reader():
+            for raw in iter(process.stdout.readline, b""):
+                on_line(raw.decode("utf-8", "replace").rstrip("\r\n"))
+            process.stdout.close()
+
+        thread = threading.Thread(target=reader, daemon=True)
+        thread.start()
+        while True:
+            try:
+                code = process.wait(poll_s)
+                break
+            except subprocess.TimeoutExpired:
+                if fetch.is_cancelled(cancel):
+                    _kernel32.TerminateJobObject(job, 1)
+                    try:
+                        process.wait(10)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    thread.join(5)
+                    raise fetch.Cancelled("cancelled")
+        thread.join(30)
+        return code
+    finally:
+        winutil.close_handle(job)
+
+
+# ---------------------------------------------------------------- failures in plain words
+
+def _channel(context):
+    return (context or {}).get("toolchain") or "<channel>"
+
+
+FAILURES = (
+    ("disk-full", re.compile(r"(?i)os error 112\b|not enough space on the disk|no space left on device"),
+     "The disk is full. Free at least 5 GB on the drive of the library folder, then build again."),
+    ("blocked", re.compile(r"(?i)os error (5|32|225)\b|access is denied|being used by another process|"
+                           r"contains a virus|potentially unwanted software"),
+     "A file was blocked while building (access denied, in use or removed), most likely by antivirus software. "
+     "Let the antivirus allow the library folder, or wait for its scan to finish, then build again."),
+    ("msvc", re.compile(r"(?i)linker `link\.exe` not found|link\.exe.{0,40}not found|msvc targets depend on the msvc "
+                        r"linker"),
+     "The Microsoft C++ build tools are missing (link.exe was not found). Install the Visual Studio 2022 Build Tools "
+     "with the C++ workload (winget install Microsoft.VisualStudio.2022.BuildTools), then build again."),
+    ("locked", re.compile(r"(?i)needs to be updated but --locked was passed|cannot update the lock file .* because "
+                          r"--locked was passed|--locked was passed to prevent this"),
+     "The project's Cargo.lock does not match its Cargo.toml at this commit, so the build was refused (--locked keeps "
+     "the dependencies exactly as published). Choose another tag or commit, or ask the project's authors."),
+    ("toolchain", re.compile(r"(?i)toolchain '[^']+' is not installed|toolchain .{1,60} is not installed|"
+                             r"rustup could not choose a version|no default toolchain is configured"),
+     "The Rust toolchain {channel} is not installed. Install it with: rustup toolchain install {channel} --profile "
+     "minimal --target x86_64-pc-windows-msvc, then build again."),
+    ("dxc", re.compile(r"(?i)dxc(\.exe)? (could not be found|was not found|not found)|could not find dxc|"
+                       r"failed to (run|spawn|execute|start) [^\n]{0,80}dxc"),
+     "The DirectX shader compiler (dxc.exe) was not found. Install the Windows SDK (part of the Visual Studio "
+     "Build Tools), or set DXC to the path of dxc.exe, then build again."),
+    ("shader", re.compile(r"(?i)panicked at [^\n]*build\.rs[^\n]*\n?[^\n]*shader|shader [^\n]{0,60}failed to compile|"
+                          r"failed to compile shader"),
+     "A shader of the project did not compile at this commit, so its build script stopped. This is a problem in the "
+     "project or in the Windows SDK's dxc.exe; choose another tag or commit, or update the Windows SDK."),
+    ("repo-missing", re.compile(r"(?i)repository not found|repository '[^']*' not found|authentication failed"),
+     "GitHub says the repository does not exist or is private, so its source could not be downloaded."),
+    ("commit-missing", re.compile(r"(?i)reference is not a tree|did not match any file\(s\) known to git|"
+                                  r"not our ref|unable to read tree|couldn't find remote ref|bad object|"
+                                  r"could not parse object"),
+     "The commit {commit} is no longer in the repository (deleted or force-pushed). Plan the build again."),
+    ("network", re.compile(r"(?i)could not resolve host|couldn't resolve host|failed to download|spurious network "
+                           r"error|failed to get .{1,80} as a dependency|operation timed out|timed out|"
+                           r"connection (refused|reset)|ssl connect error|unable to access 'http"),
+     "The network failed while downloading {what}. Check the internet connection, then build again."),
+    ("compile", re.compile(r"error\[E\d{4}\]|error: could not compile"),
+     "The project's code does not compile at this commit ({first}). This is a problem in the project, not on this "
+     "PC; choose another tag or commit. The last 50 lines of the log are below."),
+)
+WHAT = {"clone": "the source", "fetch": "the source", "checkout": "the source", "toolchain": "the Rust toolchain",
+        "fetch-crates": "the crates (cargo fetch)", "build": "the crates"}
+
+
+def explain_failure(step, output, code, context=None):
+    """(kind, plain sentence) for a failed command: step is the plan step (clone, checkout, toolchain,
+    fetch-crates, build, ...), output its text, code its exit code."""
+    text = output if isinstance(output, str) else "\n".join(output)
+    for kind, pattern, message in FAILURES:
+        if pattern.search(text):
+            first = ""
+            if kind == "compile":
+                match = re.search(r"^(error(\[E\d{4}\])?:[^\n]*)", text, re.M)
+                first = match.group(1).strip() if match else "error"
+            return kind, message.format(channel=_channel(context), commit=(context or {}).get("commit", "?")[:12],
+                                        what=WHAT.get(step, "files"), first=first)
+    return "failed", ("%s failed (exit code %s). The log has the details."
+                      % ({"clone": "Downloading the source", "fetch": "Updating the source",
+                          "checkout": "Checking out the commit", "verify": "Checking the commit",
+                          "toolchain": "Installing the Rust toolchain", "fetch-crates": "Downloading the crates",
+                          "build": "The build"}.get(step, step), code))
+
+
+# ---------------------------------------------------------------- the build
+
+class _Log:
+    def __init__(self, path):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        self.path = path
+        self.handle = open(path, "a", encoding="utf-8", newline="\n")
+        self.tail = []
+        self.lock = threading.Lock()
+
+    def write(self, line):
+        with self.lock:
+            self.handle.write(line + "\n")
+            self.handle.flush()
+            self.tail.append(line)
+            if len(self.tail) > 4 * LOG_TAIL_LINES:
+                del self.tail[:-2 * LOG_TAIL_LINES]
+
+    def close(self):
+        with self.lock:
+            self.handle.close()
+
+
+def _register(runner_id, repo):
+    with _lock:
+        if runner_id in _running:
+            raise library.Busy("a source build of %s is already running" % runner_id)
+        _running[runner_id] = repo
+
+
+def _unregister(runner_id):
+    with _lock:
+        _running.pop(runner_id, None)
+
+
+def _payload_dirs(plan, exe_path):
+    source, target = plan["source_dir"], plan["target_dir"]
+    shader = None
+    for candidate in (os.path.join(source, "target", library.SHADER_REPLACE),
+                      os.path.join(os.path.dirname(exe_path), library.SHADER_REPLACE),
+                      os.path.join(target, library.SHADER_REPLACE)):
+        if os.path.isdir(candidate):
+            shader = candidate
+            break
+    lists = os.path.join(source, library.PIPELINE_LISTS)
+    return shader, lists if os.path.isdir(lists) else None
+
+
+def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vswhere=True):
+    """Run a plan (from plan(), confirmed by the user) and add the result as build src-<commit12>-<flags6> of the
+    repository's runner. execute(argv, cwd, env, on_line, cancel) -> exit code runs one command (run_command, a
+    Job object, by default; tests replay recorded outputs). A failure raises SourceBuildError with a plain sentence,
+    the kept log and its last lines; Cancel raises fetch.Cancelled. Nothing enters builds\\ unless everything
+    passed."""
+    if not isinstance(plan, dict) or plan.get("schema") != PLAN_SCHEMA:
+        raise library.LibraryError("not a source build plan (make one with plan_source first)")
+    execute = execute or run_command
+    repo = github.parse_repo(plan["repo"])
+    commit = str(plan["commit"]).lower()
+    if not FULL_SHA.match(commit):
+        raise library.LibraryError("the plan names no full commit")
+    library.refuse_while_running(cfg, "Building a runner")
+    checks = preflight(cfg, plan.get("toolchain"), env, run_vswhere)
+    if not checks["ok"]:
+        missing = [need for need in checks["needs"] if need["blocking"]]
+        raise NotReady("tools are missing for a source build: %s" % "; ".join(
+            "%s (winget install %s)" % (need["detail"], need["winget"]) if need["winget"] else need["detail"]
+            for need in missing), missing)
+    runner_id = plan.get("runner") or runner_for_repo(cfg, repo)
+    library.check_runner_id(runner_id)
+    existing = library.find_runner_by_repo(cfg, repo)
+    if existing and existing != runner_id:
+        runner_id = existing
+    folder = library.runner_dir(cfg, runner_id)
+    work = dict(plan, runner=runner_id, commit=commit, source_dir=os.path.join(folder, "source"),
+                target_dir=os.path.join(folder, "target"), tools=checks["tools"], dxc=checks["tools"].get("dxc"),
+                toolchain_installed=checks["toolchain_installed"])
+    key = "src-%s-%s" % (commit[:12], flags_hash(FLAGS, work.get("toolchain"), work.get("package")))
+    if os.path.isdir(os.path.join(folder, "builds", key)) and work.get("package"):
+        build_record = library.get_build(cfg, runner_id, key)
+        return {"runner": runner_id, "build": key, "added": False, "label": build_record.get("label"),
+                "warnings": [], "log": None, "seconds": 0.0}
+    with library.activity("building %s" % repo):
+        _register(runner_id, repo)
+        try:
+            return _build(cfg, work, runner_id, folder, progress, cancel, execute, env)
+        finally:
+            _unregister(runner_id)
+
+
+def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
+    started = time.monotonic()
+    os.makedirs(folder, exist_ok=True)
+    if not os.path.isfile(os.path.join(folder, "runner.json")):
+        library.write_json(os.path.join(folder, "pending.json"), {"repo": work["repo"], "utc": winutil.utc_iso()})
+    lock_path = _lock_file(cfg, runner_id)
+    library.write_json(lock_path, {"pid": os.getpid(), "repo": work["repo"], "commit": work["commit"],
+                                   "started_utc": winutil.utc_iso()})
+    log = _Log(os.path.join(folder, "logs", "build-%s.log" % winutil.utc_stamp()))
+    stage = None
+    counter = {"compiled": 0}
+    work["build_id"] = "%s-%s" % (work["commit"][:12], time.strftime("%Y%m%d%H%M%S", time.gmtime()))
+    try:
+        log.write("rbench source build of %s at %s (%s)" % (work["repo"], work["ref"], work["commit"]))
+        work["checkout_exists"] = os.path.isdir(os.path.join(work["source_dir"], ".git"))
+
+        def run(step):
+            argv, cwd = step["argv"], step["cwd"]
+            env = build_env(cfg, work, base_env)
+            log.write("> %s" % subprocess.list2cmdline(argv))
+            _report(progress, line="> %s" % subprocess.list2cmdline(argv))
+            lines = []
+
+            def on_line(text):
+                lines.append(text)
+                log.write(text)
+                compiled = None
+                if step["step"] == "build" and COMPILING.match(text):
+                    counter["compiled"] += 1
+                    compiled = counter["compiled"]
+                _report(progress, line=text, compiled=compiled, total=work.get("crates") if compiled else None)
+
+            try:
+                code = execute(argv, cwd, env, on_line, cancel)
+            except fetch.Cancelled:
+                log.write("cancelled by the user")
+                raise
+            except SourceBuildError as error:
+                log.write(str(error))
+                raise SourceBuildError(str(error), kind=error.kind, log=log.path, tail=log.tail[-LOG_TAIL_LINES:],
+                                       step=step["step"])
+            fetch.check_cancel(cancel)
+            if code != 0:
+                kind, message = explain_failure(step["step"], lines, code, work)
+                log.write("failed: %s" % message)
+                raise SourceBuildError(message, kind=kind, log=log.path, tail=log.tail[-LOG_TAIL_LINES:],
+                                       step=step["step"])
+            return lines
+
+        for step in commands(work):
+            if step["step"] in ("fetch-crates", "build", "toolchain"):
+                continue
+            output = run(step)
+            if step["step"] == "verify":
+                head = next((line.strip().lower() for line in output if FULL_SHA.match(line.strip().lower())), None)
+                if head != work["commit"]:
+                    message = "The checkout is at %s instead of %s; nothing was built." % (head, work["commit"])
+                    log.write("failed: %s" % message)
+                    raise SourceBuildError(message, kind="commit-mismatch", log=log.path,
+                                           tail=log.tail[-LOG_TAIL_LINES:], step="verify")
+        found = analyse_sources(local_files(work["source_dir"]))
+        if found["problems"]:
+            message = "This commit cannot be built by rbench: %s." % "; ".join(found["problems"])
+            log.write("failed: %s" % message)
+            raise SourceBuildError(message, kind="not-a-runner", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        warnings = list(work.get("warnings") or [])
+        for name in ("package", "bin", "build_id_env", "toolchain"):
+            if work.get(name) and found[name] != work[name]:
+                warnings.append("the checkout names %s %s, the plan %s; the checkout is used"
+                                % (name, found[name], work[name]))
+            work[name] = found[name]
+        work["crates"] = found["crates"]
+        work["toolchain_installed"] = toolchain_installed(work["toolchain"], _environ(base_env))
+        key = "src-%s-%s" % (work["commit"][:12], flags_hash(FLAGS, work["toolchain"], work["package"]))
+        for step in commands(work):
+            if step["step"] in ("toolchain", "fetch-crates", "build"):
+                run(step)
+        exe_path = os.path.join(work["target_dir"], TARGET, "release", "%s.exe" % work["bin"])
+        if not os.path.isfile(exe_path):
+            message = "cargo finished, but %s.exe is not where it should be (%s)." % (work["bin"], exe_path)
+            log.write("failed: %s" % message)
+            raise SourceBuildError(message, kind="no-program", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        detection = inspect_exe.inspect(exe_path)
+        if not detection["ok"]:
+            log.write("failed: %s" % detection["reason"])
+            raise SourceBuildError("The program built is %s" % detection["reason"], kind="not-a-runner",
+                                   log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        if work.get("build_id_env"):
+            values = [text.split(":", 1)[1] for text in detection.get("build_ids") or []]
+            if work["build_id"] not in values:
+                message = ("The program built does not carry the build id that was set (%s); it is not the result "
+                           "of this build." % work["build_id"])
+                log.write("failed: %s" % message)
+                raise SourceBuildError(message, kind="build-id", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        shader, lists = _payload_dirs(work, exe_path)
+        payload_plan = library.plan_payload(exe_path, detection, shader_dir=shader, pipeline_dir=lists)
+        if payload_plan["problems"]:
+            message = "The program built cannot be used: %s." % "; ".join(payload_plan["problems"])
+            log.write("failed: %s" % message)
+            raise SourceBuildError(message, kind="payload", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        fetch.check_cancel(cancel)
+        stage = library.new_staging(cfg)
+        payload = os.path.join(stage, "payload")
+        library.copy_payload(payload_plan["items"], payload, cancel)
+        tree, shaders = library.payload_record(payload, detection["exe_name"])
+        seconds = round(time.monotonic() - started, 1)
+        source = {"kind": "source", "repo": work["repo"], "ref": work["ref"], "ref_kind": work.get("ref_kind"),
+                  "commit": work["commit"], "toolchain": work["toolchain"], "package": work["package"],
+                  "bin": work["bin"], "target": TARGET, "flags": dict(FLAGS),
+                  "flags_hash": key.rsplit("-", 1)[1], "build_id_env": work.get("build_id_env"),
+                  "build_id": work["build_id"] if work.get("build_id_env") else None, "seconds": seconds,
+                  "compiled": counter["compiled"], "log": os.path.basename(log.path)}
+        exe = library.exe_record(detection, detection["exe_name"])
+        warnings += list(detection.get("warnings") or []) + payload_plan["warnings"]
+        record = {"schema": library.BUILD_SCHEMA, "runner": None, "key": key, "label": library.build_label(source, exe),
+                  "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
+                  "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shaders,
+                  "runtimes": {"d3d12": payload_plan["d3d12"]}, "warnings": warnings, "added_utc": library._now()}
+        runner_source = {"kind": "github-source", "repo": work["repo"], "ref": work["ref"]}
+        fetch.check_cancel(cancel)
+        existing = os.path.isfile(os.path.join(folder, "runner.json"))
+        result = library.commit_build(cfg, runner_id if existing else None, runner_id, payload, record,
+                                      runner_source, detection, display_name=work["repo"].split("/", 1)[1],
+                                      new_id=None if existing else runner_id)
+        try:
+            os.remove(os.path.join(folder, "pending.json"))
+        except OSError:
+            pass
+        log.write("added build %s (%s) in %.0f s" % (result["build"], result.get("label"), seconds))
+        result.update(warnings=warnings, log=log.path, seconds=seconds)
+        return result
+    finally:
+        if stage:
+            library.remove_staging(cfg, stage)
+        log.close()
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
+
+
+def _report(progress, **fields):
+    if progress is not None:
+        progress(**{key: value for key, value in fields.items() if value is not None})
