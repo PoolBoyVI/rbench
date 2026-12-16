@@ -1,0 +1,43 @@
+{
+  "id": "golden-constructed",
+  "constructed": "a constructed run for the golden figures of tests/test_stats.py; no real run",
+  "runner": {
+    "name": "vodka",
+    "process_id": 4321
+  },
+  "qpc_hz": 10000000,
+  "passes": [
+    {
+      "pass": 1,
+      "zone": 1,
+      "name": "harbour",
+      "seconds": 1.0,
+      "measured": false
+    },
+    {
+      "pass": 2,
+      "zone": 1,
+      "name": "harbour",
+      "seconds": 2.0,
+      "measured": true
+    },
+    {
+      "pass": 3,
+      "zone": 2,
+      "name": "ridge",
+      "seconds": 12.5,
+      "measured": true
+    }
+  ],
+  "capture": {
+    "tool": "PresentMon 2.6.1",
+    "csv": "presentmon-frames.csv",
+    "csv_exists": true,
+    "capture_exit": 0,
+    "stop_exit": 0,
+    "events_lost": 0,
+    "buffers_lost": 0,
+    "realtime_buffers_lost": 0,
+    "stderr": ""
+  }
+}

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """The flight plugin's event file scenario.jsonl: reading it and cutting it into measured windows."""
 import json
 import os

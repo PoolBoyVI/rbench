@@ -1,6 +1,6 @@
-# CONSTRUCTED fixture, not the log of a real run: line formats of vodka v0.7.4 as its logs of 2026-12-14 have them, values as a run of preset b would give them.
+# CONSTRUCTED fixture, not the log of a real run: line formats of vodka v0.7.4 as its logs of 2026-12-14 have them, values as a run of preset b would give them. The game executable's hash, window size and pointers are made up.
 2026-12-15T06:15:00.200000Z  INFO vodka: vodka build build="VODKA-BUILD-ID:dev;"
-build          Series X 1.0.2.1 (b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93)
+build          Series X 1.0.2.1 (0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
 2026-12-15T06:15:00.410000Z  INFO larp_gpu::shader_replace: shader replacements: folder read folder=C:\bench\hosts\vodka-shvi\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
 2026-12-15T06:15:00.420000Z  INFO larp_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\vodka\dstorage entries=3717 mb=336 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
 mapped at      0x7ffeb1830000 (preferred 0x140000000)

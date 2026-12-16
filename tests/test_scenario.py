@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
@@ -10,6 +12,31 @@ import unittest
 from rbench import scenario
 
 HZ = 10_000_000
+REAL_DATA = "RBENCH_REAL_DATA"
+
+
+def real_data_files(accept, depth=6):
+    """Files under the folders named in RBENCH_REAL_DATA (separated by os.pathsep) that accept(path) takes."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root or not os.path.isdir(root):
+            continue
+        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+        for folder, dirs, files in os.walk(os.path.abspath(root)):
+            dirs.sort()
+            if folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+            found += [os.path.join(folder, name) for name in sorted(files) if accept(os.path.join(folder, name))]
+    return found
+
+
+def finished_event_file(path):
+    """A scenario.jsonl of a flight that ended in order: a finish/session event and no error event."""
+    if os.path.basename(path) != "scenario.jsonl":
+        return False
+    events, _problems = scenario.read_events_ex(path)
+    marks = scenario.session_marks(events)
+    return bool(events) and marks["finished_qpc"] is not None and marks["error"] is None
 
 
 def event(kind, name, ticks, hz=HZ):
@@ -199,30 +226,37 @@ class Windows(unittest.TestCase):
         events += pass_events(1, 200_000_000)
         self.assertEqual(len(scenario.windows(events, plan((1, "a", 3)))), 1)
 
-    def test_real_kelvaroq_event_files(self):
-        base = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq", "benchmarks")
-        expected = {   # window lengths in ticks of the two runs of 2026-12-15 (notes kelvaroq-bench.md, section 2.4)
-            "20261215-033835-88f10e6587484076a9aae1c3ec08b46d":
-                [600389870, 601414944, 600483324, 510481981, 460656476, 1720663997],
-            "20261215-035024-f98f3d59b4ba4a249c2903f4f588d4c8":
-                [600486175, 600400765, 600513330, 510545124, 460635760, 1720661019],
-        }
-        found = 0
-        for name, lengths in expected.items():
-            path = os.path.join(base, name, "scenario.jsonl")
-            if not os.path.isfile(path):
-                continue
-            found += 1
-            events, problems = scenario.read_events_ex(path)
-            self.assertEqual(problems, [])
-            self.assertEqual(len(events), 50)
-            windows = scenario.windows(events, [{"pass": n, "zone": n, "name": "", "seconds": 0, "measured": True}
-                                                for n in range(1, 7)])
-            self.assertEqual([w["end_qpc"] - w["start_qpc"] for w in windows], lengths)
-            self.assertTrue(all(w["qpc_hz"] == HZ and None not in w["checkpoints_qpc"] for w in windows))
-            self.assertIsNotNone(scenario.session_marks(events)["finished_qpc"])
-        if not found:
-            self.skipTest("the two Kelvaroq run folders are not on this PC")
+    def test_real_event_files(self):
+        """Opt-in: every finished event file under RBENCH_REAL_DATA cuts into complete, ordered windows."""
+        if not os.environ.get(REAL_DATA):
+            self.skipTest("set %s=<folder> to check the event files of real runs" % REAL_DATA)
+        paths = real_data_files(finished_event_file)
+        if not paths:
+            self.skipTest("no finished scenario.jsonl under %s" % REAL_DATA)
+        for index, path in enumerate(paths, 1):
+            with self.subTest(file=index):
+                events, problems = scenario.read_events_ex(path)
+                self.assertEqual(problems, [])
+                numbers = sorted({int(item["name"]) for item in events
+                                  if item.get("event") == "pass" and str(item.get("name", "")).isdigit()})
+                self.assertTrue(numbers, "a finished flight has passes")
+                passes = [{"pass": n, "zone": n, "name": "", "seconds": 0, "measured": True} for n in numbers]
+                status = scenario.pass_status(events, passes)
+                self.assertEqual([row["reason"] for row in status], [None] * len(numbers))
+                windows = scenario.windows(events, passes)
+                self.assertEqual([w["pass"] for w in windows], numbers)
+                hz = scenario.session_marks(events)["qpc_hz"]
+                self.assertTrue(hz and hz > 0)
+                previous_end = None
+                for window in windows:
+                    marks = [window["start_qpc"]] + window["checkpoints_qpc"] + [window["end_qpc"]]
+                    self.assertNotIn(None, marks)
+                    self.assertEqual(marks, sorted(marks))
+                    self.assertLess(window["start_qpc"], window["end_qpc"])
+                    self.assertEqual(window["qpc_hz"], hz)
+                    if previous_end is not None:
+                        self.assertGreater(window["start_qpc"], previous_end, "the passes follow each other")
+                    previous_end = window["end_qpc"]
 
 
 if __name__ == "__main__":

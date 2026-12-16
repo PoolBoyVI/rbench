@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# What tests/test_publishable.py lets pass, and why each item is public. One item per line:
+#
+#     kind | value | why it is public
+#
+# kinds:
+#   root    a placeholder folder that examples, fixtures and tests may use as a drive path (case-insensitive,
+#           whole folder names; everything below it is allowed). Never a folder of a real PC.
+#   user    a placeholder account name allowed in \Users\<name>
+#   sha256  a 64-hex value, with what it is the hash of (or that it is constructed)
+#   pins    a file (glob) whose 64-hex values are all download pins, each explained by its own entry there
+#   run-id  a run id in Kelvaroq's form (date-time-32 hex) that is constructed
+#
+# This file is owned by WP-K1 (design 7.2). A package that needs an entry asks K1 with the value and the reason.
+
+# ---- placeholder roots (neutral names; examples and constructed data only)
+root   | C:\work              | the neutral work folder of examples, fixtures and tests
+root   | C:\rbench-data       | the data folder the README proposes when the default one does not fit (design 9.6)
+root   | D:\cache             | neutral cache folder of the constructed runner logs
+root   | D:\src               | neutral source folder of the constructed runner logs
+root   | D:\build             | neutral build folder of the constructed runner logs
+root   | D:\data              | neutral data folder of the constructed runner logs
+root   | D:\Games             | neutral folder of a game in examples
+root   | C:\Windows           | the Windows folder (system files such as the driver store and system DLLs)
+root   | C:\Program Files     | the standard program folder (install examples)
+root   | C:\Program Files (x86) | the standard 32-bit program folder
+root   | C:\some folder       | a constructed folder with a space, for the path rules
+root   | C:\no such folder    | a constructed folder that does not exist, for error paths
+root   | C:\elsewhere         | a constructed folder outside the work folder, for error paths
+root   | D:\elsewhere         | a constructed folder on another drive, for error paths
+root   | C:\somewhere         | a constructed folder in short test texts
+root   | E:\elsewhere         | a constructed folder on another drive, for error paths
+
+# ---- placeholder accounts
+user   | someone              | the placeholder account of path examples
+user   | Public               | the Windows public profile
+user   | Default              | the Windows default profile
+user   | <user>               | written placeholder
+user   | <name>               | written placeholder
+
+# ---- values
+sha256 | 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986 | LICENSE: the verbatim GPL-3.0 text of the FSF
+sha256 | 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef | constructed: the game executable's hash in the constructed runner logs of tests/fixtures
+sha256 | 809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A | PresentMon-2.6.1-x64.exe, the public release file of PresentMon 2.6.1 (the download pin)
+sha256 | ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad | the SHA-256 of "abc", the FIPS 180-2 test vector
+
+# ---- pin files: every 64-hex value in them is the hash of a public download, explained by its own entry there
+pins   | packaging/pins.json  | the release build's download pins (name, version, source URL, sha256 of each public file)
+pins   | rbench/runtimes.json | the runtime download pins (name, version, source URL, sha256 of each public file)
+
+# ---- profile folders of the placeholder accounts above, as drive paths
+root   | C:\Users\someone     | the placeholder account's profile in path examples
+root   | C:\Users\Public      | the Windows public profile
+root   | C:\Users\Default     | the Windows default profile

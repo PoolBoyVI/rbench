@@ -1,5 +1,5 @@
-# CONSTRUCTED fixture, not the log of a real run: line formats of yotikz v2.7 as its logs of 2026-12-14 have them, values as a run of preset b would give them.
-build          unknown (b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93)
+# CONSTRUCTED fixture, not the log of a real run: line formats of yotikz v2.7 as its logs of 2026-12-14 have them, values as a run of preset b would give them. The game executable's hash, window size and pointers are made up.
+build          unknown (0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
 2026-12-15T06:15:00.410000Z  INFO yotikz_gpu::shader_replace: shader replacements: folder read folder=C:\bench\hosts\yotikz-shvi\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
 2026-12-15T06:15:00.420000Z  INFO yotikz_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\yotikz\dstorage entries=3717 mb=336 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
 mapped at      0x7ffeb1830000 (preferred 0x140000000)
@@ -34,7 +34,7 @@ settings       the title's first settings apply: ours put in: resolution 3840x21
 2026-12-15T06:15:05.340000Z  INFO yotikz_gpu::frame: frame interval: asked by the title interval=16.667ms
 2026-12-15T06:15:05.680000Z  INFO yotikz_gpu::reflex: Reflex: through Streamline; the update thread sleeps before each game tick as it says mode=Off
 2026-12-15T06:15:05.690000Z  INFO yotikz_gpu::frame: frame interval: asked by the title interval=16.667ms
-2026-12-15T06:15:05.760000Z  INFO yotikz_gpu::host: swap chain: presenting to a window width=2560 height=1600 format=28 tearing=true
+2026-12-15T06:15:05.760000Z  INFO yotikz_gpu::host: swap chain: presenting to a window width=1920 height=1200 format=28 tearing=true
 2026-12-15T06:15:09.570000Z  INFO yotikz_gpu::frame: frame interval: asked by the title interval=16.667ms
 2026-12-15T06:15:10.600000Z  INFO yotikz_gpu::rt: host ray tracing: the device's ray-tracing tier tier=1.2
 2026-12-15T06:15:10.800000Z  INFO yotikz_gpu::rt: host ray tracing: on, the triangles' positions are copied into a pool mb=512

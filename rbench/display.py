@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Whether the game's frames can be seen on a screen: the rules shared by the preflight, the run record, the
 checks, the analysis and the report.
 
@@ -84,7 +86,7 @@ def _value(raw, table, field, reasons):
 
 
 def monitor_words(monitor):
-    """internal panel 2560x1600@165 Hz, or hdmi display "Name" 3840x2160@60 Hz."""
+    """internal panel 1920x1200@120 Hz, or hdmi display "Name" 3840x2160@60 Hz."""
     if not isinstance(monitor, dict):
         return "a display"
     if monitor.get("internal"):
@@ -160,7 +162,7 @@ def make_state(lid_raw, console_raw, monitor_raw, monitors, reasons=None, source
 
 
 def describe(state):
-    """One line: lid open, display on, internal panel 2560x1600@165 Hz; frames can be seen."""
+    """One line: lid open, display on, internal panel 1920x1200@120 Hz; frames can be seen."""
     if not isinstance(state, dict):
         return "not recorded"
     parts = []

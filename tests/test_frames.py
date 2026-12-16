@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -12,8 +15,7 @@ HZ = 10_000_000
 HEADER = ",".join(frames.V1_HEADER)
 CHAIN_A = "0x0000000288DEA010"
 CHAIN_B = "0x00000002AAAA0000"
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REAL_CAPTURES = os.path.join(os.path.dirname(REPO), "scratch", "presentmon")
+REAL_DATA = "RBENCH_REAL_DATA"
 
 
 def line(qpc, between_ms, pid=4242, chain=CHAIN_A, app="vodka.exe", dropped=0, mode="Hardware: Independent Flip",
@@ -219,63 +221,137 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(len(self.read()["qpc"]), 3)
 
 
+def real_data_files(accept, depth=6):
+    """Files under the folders named in RBENCH_REAL_DATA (separated by os.pathsep) that accept(path) takes."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root or not os.path.isdir(root):
+            continue
+        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+        for folder, dirs, files in os.walk(os.path.abspath(root)):
+            dirs.sort()
+            if folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+            found += [os.path.join(folder, name) for name in sorted(files) if accept(os.path.join(folder, name))]
+    return found
+
+
+def first_line(path):
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as handle:
+            return handle.readline().rstrip("\r\n")
+    except OSError:
+        return ""
+
+
+def presentmon_files():
+    """{"v1": [...], "other": [...]}: the PresentMon capture files under RBENCH_REAL_DATA, told by their header
+    (the first column of every PresentMon mode is Application)."""
+    found = real_data_files(lambda path: path.lower().endswith(".csv") and first_line(path).startswith("Application,"))
+    v1 = [path for path in found if first_line(path).split(",") == frames.V1_HEADER]
+    return {"v1": v1, "other": [path for path in found if path not in v1]}
+
+
+def run_of(path):
+    """run.json of the run folder that holds a capture, or {}."""
+    try:
+        with open(os.path.join(os.path.dirname(path), "run.json"), encoding="utf-8-sig") as handle:
+            run = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return run if isinstance(run, dict) else {}
+
+
+def frequency_of(path):
+    run = run_of(path)
+    return run.get("qpc_hz") if isinstance(run.get("qpc_hz"), int) and run.get("qpc_hz") > 0 else frames.local_qpc_hz()
+
+
 class RealCaptures(unittest.TestCase):
-    """The captures the analysis phase left on this PC; row counts as stated in its notes."""
+    """Opt-in: RBENCH_REAL_DATA=<folder> with PresentMon capture files (any name; found by their header). The
+    checks hold for every capture, so no file name, row count or process id of one PC is written here."""
 
-    def capture(self, *parts):
-        path = os.path.join(REAL_CAPTURES, *parts)
-        if not os.path.isfile(path):
-            self.skipTest("%s is not on this PC" % path)
-        return path
+    _files = None
 
-    def check(self, parts, rows, application, process_id=None, chains=1):
-        data = frames.read_presentmon_csv(self.capture(*parts), process_id, HZ)
-        health = data["health"]
-        self.assertEqual(health["problems"], [], parts)
-        self.assertTrue(health["usable"])
-        self.assertEqual(health["rows"], rows)
-        self.assertEqual(len(data["qpc"]), rows)
-        self.assertEqual(health["applications"], [application])
-        self.assertEqual(health["swap_chains"], chains)
-        self.assertTrue(health["qpc_monotonic"] and health["ms_between_presents_consistent"])
-        self.assertLessEqual(health["ms_between_presents_worst_ms"], 0.001)
-        return data
+    def files(self, kind):
+        if not os.environ.get(REAL_DATA):
+            self.skipTest("set %s=<folder> to check real PresentMon captures" % REAL_DATA)
+        if RealCaptures._files is None:
+            RealCaptures._files = presentmon_files()
+        if not RealCaptures._files[kind]:
+            self.skipTest("no %s PresentMon capture under %s" % ("--v1_metrics" if kind == "v1" else "other-mode", REAL_DATA))
+        return RealCaptures._files[kind]
 
-    def test_test_program_captures(self):
-        self.check(("t13a-flip-v1-qpc.csv",), 720, "pmtest_present.exe")
-        self.check(("t13c-blt400-v1-qpc.csv",), 2389, "pmtest_present.exe")
-        data = self.check(("t12-stall-6s.csv",), 957, "pmtest_present.exe")
-        longest = max(b - a for a, b in zip(data["qpc"], data["qpc"][1:])) * 1000.0 / HZ
-        self.assertAlmostEqual(longest, 6019.4613, places=3)      # the deliberate stall is one long frame
+    def test_every_v1_capture_reads(self):
+        for index, path in enumerate(self.files("v1"), 1):
+            with self.subTest(capture=index):
+                data = frames.read_presentmon_csv(path, None, frequency_of(path))
+                health = data["health"]
+                self.assertTrue(health["header_ok"])
+                self.assertEqual(health["rows"], len(data["qpc"]))
+                self.assertLessEqual(health["rows"] + health["rows_other_swap_chains"], health["process_rows"])
+                self.assertLessEqual(health["process_rows"], health["rows_total"])
+                if health["usable"]:
+                    self.assertTrue(all(b > a for a, b in zip(data["qpc"], data["qpc"][1:])))
+                    self.assertEqual((health["first_qpc"], health["last_qpc"]), (data["qpc"][0], data["qpc"][-1]))
 
-    def test_runner_captures(self):
-        self.check(("t17-live-v1.csv",), 775, "kovak.exe")
-        self.check(("t19-w1-v1.csv",), 352, "vodka.exe", process_id=24404)
-        data = self.check(("wrapper-dryrun", "run-1", "presentmon-frames.csv"), 351, "yotikz.exe", process_id=22060)
-        self.assertEqual(data["chosen_swap_chain"], "0x0000000288DEA010")
-        self.assertEqual(sum(data["dropped"]), 1)
-        self.assertEqual(set(data["present_mode"]), {"Composed: Flip"})
+    def test_run_folder_captures(self):
+        found = 0
+        for index, path in enumerate(self.files("v1"), 1):
+            run = run_of(path)
+            runner = run.get("runner") if isinstance(run.get("runner"), dict) else {}
+            if not isinstance(runner.get("process_id"), int) or run.get("status") != "complete":
+                continue
+            found += 1
+            with self.subTest(capture=index):
+                data = frames.read_presentmon_csv(path, runner["process_id"], frequency_of(path))
+                health = data["health"]
+                self.assertTrue(health["usable"], health["problems"])
+                self.assertEqual(health["process_id"], runner["process_id"])
+                self.assertTrue(health["process_id_given"])
+                self.assertEqual(data["swap_chains"][data["chosen_swap_chain"]], max(data["swap_chains"].values()))
+        if not found:
+            self.skipTest("no capture of a complete rbench run (presentmon-frames.csv beside run.json) under %s" % REAL_DATA)
 
     def test_all_process_capture_is_cut_to_one_process(self):
-        data = frames.read_presentmon_csv(self.capture("t16-live-a-v1.csv"), 27396, HZ)
-        self.assertEqual(data["health"]["rows"], 435)
-        self.assertEqual(data["health"]["rows_total"], 685)
-        self.assertEqual(len(data["health"]["process_ids"]), 3)
-        self.assertEqual(sum(data["dropped"]), 424)               # a loading screen: flagged, and still counted
-        self.assertEqual(frames.read_presentmon_csv(self.capture("t16-live-a-v1.csv"), None, HZ)["health"]["process_id"], 27396)
+        found = 0
+        for index, path in enumerate(self.files("v1"), 1):
+            data = frames.read_presentmon_csv(path, None, frequency_of(path))
+            counts = data["health"]["process_ids"]
+            if len(counts) < 2:
+                continue
+            found += 1
+            with self.subTest(capture=index):
+                busiest = max(sorted(counts, key=int), key=lambda pid: counts[pid])
+                self.assertEqual(str(data["health"]["process_id"]), busiest)
+                again = frames.read_presentmon_csv(path, int(busiest), frequency_of(path))
+                self.assertEqual(again["health"]["process_rows"], counts[busiest])
+                self.assertEqual(again["qpc"], data["qpc"])
+                self.assertLess(again["health"]["process_rows"], again["health"]["rows_total"])
+        if not found:
+            self.skipTest("no capture of more than one process under %s" % REAL_DATA)
 
     def test_other_modes_are_refused(self):
-        for name in ("t13a-flip-qpc.csv", "t13a-flip-v2-qpc.csv", "t13b-flip-v1-default.csv", "t21-etwstatus-v1.csv",
-                     "t19-w2-default.csv"):
-            data = frames.read_presentmon_csv(self.capture(name), None, HZ)
-            self.assertFalse(data["health"]["header_ok"], name)
-            self.assertFalse(data["health"]["usable"], name)
+        for index, path in enumerate(self.files("other"), 1):
+            with self.subTest(capture=index):
+                data = frames.read_presentmon_csv(path, None, HZ)
+                self.assertFalse(data["health"]["header_ok"])
+                self.assertFalse(data["health"]["usable"])
 
-    def test_capture_with_rows_left_out_is_noticed(self):
-        # Made with --exclude_dropped: 1,398 presents are not in the file.
-        health = frames.read_presentmon_csv(self.capture("t13c-blt400-v1-excl-dropped.csv"), None, HZ)["health"]
-        self.assertFalse(health["ms_between_presents_consistent"])
-        self.assertGreater(health["ms_between_presents_bad_rows"], 500)
+    def test_between_presents_check_agrees_with_the_stamps(self):
+        # A capture made with --exclude_dropped, or one whose rows were lost, has gaps msBetweenPresents shows.
+        for index, path in enumerate(self.files("v1"), 1):
+            hz = frequency_of(path)
+            data = frames.read_presentmon_csv(path, None, hz)
+            health = data["health"]
+            if not health["qpc_monotonic"] or not data["qpc"]:
+                continue
+            with self.subTest(capture=index):
+                stamps, between = data["qpc"], data["ms_between_presents"]
+                bad = sum(1 for i in range(1, len(stamps))
+                          if abs(between[i] - (stamps[i] - stamps[i - 1]) * 1000.0 / hz) > frames.CONSISTENCY_TOLERANCE_MS)
+                self.assertEqual(health["ms_between_presents_bad_rows"], bad)
+                self.assertEqual(health["ms_between_presents_consistent"], bad == 0)
 
 
 if __name__ == "__main__":
