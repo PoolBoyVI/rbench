@@ -63,7 +63,8 @@ CODE_ADDRESS = re.compile(r"\b0x18[0-9A-Fa-f]{7}\b")
 ANALYSIS_WORDS = re.compile(r"(?i)\bdisassembl\w*|\bdecompil\w*")
 PROVENANCE = re.compile(r"(?i)REAL excerpt|(?<![\w.])(?:notes|briefs)[\\/][\w.-]+")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-EMAIL_ALLOWED = re.compile(r"(?i)(?:^|[.@])(?:noreply|no-reply)@|@users\.noreply\.github\.com$|@example\.(?:com|org|net)$")
+EMAIL_ALLOWED = re.compile(r"(?i)(?:^|[.@])(?:noreply|no-reply)@|@users\.noreply\.github\.com$|@example\.(?:com|org|net)$"
+                           r"|^git@github\.com$")  # the SSH clone address form, not a person's address
 GPU_MODEL = re.compile(r"\b(?:GeForce|Quadro|TITAN)\b[^\n,;]{0,12}?\d{3,4}|\b(?:RTX|GTX)\s?[A-Z]?\d{3,4}\b"
                        r"|\bRadeon\b[^\n,;]{0,8}?\d{3,4}|\bRX\s?\d{4}\b|\bArc\s[AB]\d{3}\b")
 KELVAROQ_RUN_ID = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{32}\b")
@@ -393,8 +394,9 @@ class Rules(unittest.TestCase):
         self.assertFalse(PROVENANCE.search("verdict_notes(run)"))
 
     def test_emails(self):
-        found = [m.group(0) for m in EMAIL.finditer("a@b.org 1+x@users.noreply.github.com noreply@github.com q@example.com")]
-        self.assertEqual([item for item in found if not EMAIL_ALLOWED.search(item)], ["a@b.org"])
+        found = [m.group(0) for m in EMAIL.finditer("a@b.org 1+x@users.noreply.github.com noreply@github.com q@example.com"
+                                                    " git@github.com:o/r.git agit@github.com")]
+        self.assertEqual([item for item in found if not EMAIL_ALLOWED.search(item)], ["a@b.org", "agit@github.com"])
 
     def test_hardware(self):
         for text in ("NVIDIA GeForce RTX 3070 Ti", "RTX 2060", "GTX1660", "AMD Radeon RX 6700 XT", "RX 5700",

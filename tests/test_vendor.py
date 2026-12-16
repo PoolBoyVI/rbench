@@ -459,8 +459,9 @@ class FakeInstallTests(unittest.TestCase):
         self.assertEqual(vendor.verify_vendor(self.cfg), [])
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(REAL_INSTALL, "kelvaroq-cli.exe")),
-                     "Kelvaroq is not installed on this PC")
+KELVAROQ_INSTALLED = os.path.isfile(os.path.join(REAL_INSTALL, "kelvaroq-cli.exe"))
+
+
 def configured_profile_source():
     """The player's data folder named by this PC's configuration (profile_container), or None."""
     try:
@@ -471,9 +472,10 @@ def configured_profile_source():
     return value if value and os.path.isdir(value) else None
 
 
-REAL_PROFILE = configured_profile_source()
+REAL_PROFILE = configured_profile_source() if KELVAROQ_INSTALLED else None
 
 
+@unittest.skipUnless(KELVAROQ_INSTALLED, "Kelvaroq is not installed on this PC")
 class RealInstallTests(unittest.TestCase):
     """Once for real: this PC's installation into a temporary folder, never into the work folder."""
 
