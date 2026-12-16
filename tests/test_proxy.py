@@ -10,8 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # environment and the command line, whether it is active. Small C fixtures (a
 # stand-in hook, a stand-in "real" XInput DLL, a native timing loop, a program
 # that imports xinput1_4.dll as the runners do) are built by the test into a
-# scratch folder: RBENCH_TEST_SCRATCH, else <work_dir>\scratch\build-proxy from
-# the configuration, else the user's temporary folder.
+# scratch folder: RBENCH_TEST_SCRATCH, else <work_dir>\scratch\build-proxy when
+# the configuration names a work_dir other than the data root, else the user's
+# temporary folder.
 #
 # The proxy is built first when proxy\build\xinput1_4.dll is missing or older
 # than its sources. Cases that need the compiler are skipped when the Visual
@@ -75,7 +76,13 @@ def scratch_root():
     if not path:
         try:
             from rbench.config import load_config
-            path = os.path.join(load_config()["work_dir"], "scratch", "build-proxy")
+            from rbench.paths import data_root
+            work = load_config()["work_dir"]
+            # Without a configured work_dir the configuration works in the data root (design 2.5), which never
+            # holds test scratch: the user's own data folder, and a fresh one in every clean-machine run.
+            if os.path.normcase(os.path.abspath(work)) == os.path.normcase(os.path.abspath(data_root())):
+                raise LookupError("work_dir is the data root")
+            path = os.path.join(work, "scratch", "build-proxy")
         except Exception:
             path = os.path.join(tempfile.gettempdir(), "rbench-test-proxy")
     path = os.path.join(os.path.abspath(path), "test-proxy")
