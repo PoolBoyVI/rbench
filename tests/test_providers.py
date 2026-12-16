@@ -8,7 +8,7 @@ import unittest
 import core_support
 from rbench import hosts, providers
 
-SHVI_READY = """[22:22:35.366] ScriptHook VI core, ABI 1.10. Runner C:\\hosts\\vodka-shvi\\vodka.exe; looking for the title on its command line
+SHVI_READY = """[22:22:35.366] ScriptHook VI core, ABI 1.10. Runner C:\\work\\hosts\\vodka-shvi\\vodka.exe; looking for the title on its command line
 [22:22:35.991] ScriptHook VI core, ABI 1.10. Host game_scarlett_master.exe 0.0.0.0 (runner start)
 [22:22:35.992] crash reports: not started: CreateProcess failed (2)
 [22:22:35.992] overlay: off (shvi\\overlay.off)
@@ -40,7 +40,7 @@ class HookStateTest(unittest.TestCase):
         self.assertEqual(providers.hook_state("shvi", self.log), "waiting")
         self.assertEqual(self.state(SHVI_READY.split("[22:22:37.513]")[0]), "waiting")
         self.assertEqual(self.state(SHVI_READY), "ready")
-        inert = self.state("title F:\\g.exe (build 1); waiting for the runner to map it\n"
+        inert = self.state("title D:\\Games\\g.exe (build 1); waiting for the runner to map it\n"
                            "title not found in memory after 600 s; staying inert\n")
         self.assertTrue(inert.startswith("inert: "), inert)
         self.assertIn("staying inert", inert)
