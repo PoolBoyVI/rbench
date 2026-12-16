@@ -1,4 +1,9 @@
-"""Kelvaroq as the fourth runner.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""Kelvaroq as an optional runner.
+
+Nothing of Kelvaroq is needed to install, set up or run rbench: when Kelvaroq is installed, detect()
+finds it by its files alone (nothing is started) and it can be run and compared like any runner.
 
 Kelvaroq needs no hook from us: it flies the route itself with
 `kelvaroq-cli bench`.  This module runs that command while our frame capture
@@ -36,17 +41,28 @@ bench-settings.json's "pure" (false: drawn, flag kelvaroq_panel_shown).  docs\\c
 measure without the panels only for an AI agent's job.
 
 Nothing is ever written into Kelvaroq's installation or data folders; they are
-only read.  The engine and the launcher are stopped only in the documented ways
-(`kelvaroq-cli stop`, Escape in the game); a process is ended by force only as
-the last resort, and only an engine that this run saw start.
+only read.  A run is stopped (stop_engines, the same steps for the harness's
+stop, the app's Stop and `rbench-cli stop`):
+
+  1. `kelvaroq-cli stop --json`, then a wait of 5 s;
+  2. WM_SYSCOMMAND / SC_CLOSE to every visible top-level window of each engine
+     process this run saw start (flag kelvaroq_window_closed), a wait of up to 20 s:
+     `stop` does not end a job started from the command line, and Escape in the
+     game does nothing, but closing the game's window ends the engine and the job;
+  3. as the last resort, TerminateProcess on those engines only (flag runner_killed);
+     kelvaroq-cli is ended only when it is our own child.
+
+Kelvaroq's launcher is never ended: it puts the player's files back when its job ends.
 """
 
 import ctypes
+import hashlib
 import json
 import os
 import queue
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -54,12 +70,30 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from . import datadir, vendor
+from . import datadir, winutil
 
 RUNNER_NAME = "kelvaroq"
 ENGINE_EXE = "kelvaroq-engine.exe"
+CLI_EXE = "kelvaroq-cli.exe"
+# The process name a stand-in run (fake mode, or the tests' kelvaroq.cli) watches and may close when the
+# configuration names none: no Kelvaroq process has it, so a stand-in never touches an engine the player runs.
+STAND_IN_ENGINE_EXE = "rbench-fake-engine.exe"
+# Kelvaroq's launcher and starters: never closed or ended here (the launcher puts the player's files back when
+# its job ends); kelvaroq-cli is ended only when it is our own child, by the run that started it.
+LAUNCHER_EXES = ("kelvaroq-desktop.exe", "kelvaroq.exe", "kelvaroq-cli.exe", "kelvaroq-watch.exe")
 FOREIGN_EXES = ("vodka.exe", "kovak.exe", "yotikz.exe", "larp.exe")
 CONSOLES = ("series-x", "series-s")
+# Kelvaroq's own default folders, each overridden by the settings kelvaroq.install_dir and kelvaroq.data_dir.
+DEFAULT_INSTALL = ("LOCALAPPDATA", ("Programs", "Kelvaroq"))
+DEFAULT_DATA = ("APPDATA", ("Kelvaroq",))
+NOT_FOUND = "Kelvaroq not found (optional)"
+# Below the installation: the engine, and the bundled benchmark save Kelvaroq flies with.
+ENGINE_RELATIVE = ("native", ENGINE_EXE)
+VIRAGE_RELATIVE = ("native", "benchmark", "virage")
+SAVE_HASH_METHOD = (
+    "SHA-256 of the UTF-8 text made of one line '<path>\\t<size>\\t<sha256>\\n' for every file under "
+    "save/, the path relative to save/ with forward slashes, the lines sorted by path"
+)
 
 # docs\cli.md, "Exit codes"
 EXIT_MEANING = {
@@ -92,7 +126,7 @@ IMPORT_OPTIONAL = ("graphics.json", "capabilities.json", "cli-marks.json", "benc
                    "data/7952987A/settings.ini", TITLE_SETTINGS_XML, "data/stalls.log")
 IMPORT_PATTERNS = (r"p\d+-flight-camera\.csv$", r"p\d+-path\.csv$")
 # The engine's stdout, which the launcher keeps in its data folder: the only place with the runners'
-# `settings ... options set` and `the title's first settings apply` lines (notes\title-settings.md 3.2).
+# `settings ... options set` and `the title's first settings apply` lines.
 # The next start renames session.log to session-previous.log, so both are taken when written during the run.
 SESSION_LOGS = ("session.log", "session-previous.log")
 STEP_FILES = ("results.json", "bench-settings.json", "bench-plan.json", "bench-time.json", "scenario.jsonl",
@@ -115,11 +149,16 @@ TIMING = {
     "load_expected_s": 66.0,
     "pass_expected_s": 15.2,
     "exit_expected_s": 17.0,
-    "stop_command_timeout_s": 30.0,
-    "stop_wait_s": 30.0,
-    "key_wait_s": 30.0,
+    # A stop (design 5): kelvaroq-cli stop and its time-out, the wait after it, the wait after the window close
+    # (an engine still running then is ended), the wait for an ended engine, and the wait for kelvaroq-cli
+    # to end by itself before our own child is ended.
+    "stop_command_timeout_s": 10.0,
+    "stop_wait_s": 5.0,
     "close_wait_s": 20.0,
-    "kill_wait_s": 30.0,
+    "kill_wait_s": 10.0,
+    "exit_wait_s": 30.0,
+    # How often a stop looks again for an engine window that had no close yet (one made after the first look).
+    "close_rescan_s": 1.0,
     "poll_s": 0.2,
     "process_poll_s": 2.0,
 }
@@ -248,74 +287,432 @@ def _foreground_pid():
     return owner.value or None
 
 
-def _post_escape(pid):
-    """Press and release Escape in every visible window of the process. Returns the number of windows."""
-    count = 0
+def _close_windows(pid, done=()):
+    """WM_SYSCOMMAND / SC_CLOSE (winutil.post_close) to every visible top-level window of the process that is not
+    in done. Returns the window handles the close was posted to."""
+    posted = []
     for handle in _windows_of(pid):
-        # WM_KEYDOWN / WM_KEYUP with the Escape scan code, as the keyboard would send them
-        _u32.PostMessageW(handle, 0x0100, 0x1B, 0x00010001)
-        _u32.PostMessageW(handle, 0x0101, 0x1B, 0xC0010001)
-        count += 1
-    return count
+        if handle in done:
+            continue
+        if winutil.post_close(handle):
+            posted.append(handle)
+    return posted
 
 
-def _post_close(pid):
-    """WM_SYSCOMMAND / SC_CLOSE to every visible window of the process. Returns the number of windows."""
-    count = 0
-    for handle in _windows_of(pid):
-        _u32.PostMessageW(handle, 0x0112, 0xF060, 0)
-        count += 1
-    return count
+def _start_time(pid):
+    """The process's creation time (FILETIME), or None when it cannot be read; with the id it names one process."""
+    if not _WINDOWS or not pid:
+        return None
+    try:
+        return winutil.process_start_time(pid)
+    except OSError:
+        return None
+
+
+def _pid_alive(pid):
+    if not _WINDOWS or not pid:
+        return False
+    try:
+        return winutil.pid_alive(pid)
+    except OSError:
+        return False
 
 
 def _terminate(pid):
-    if not _WINDOWS:
-        return False
-    handle = _k32.OpenProcess(0x0001, False, pid)
-    if not handle:
+    if not _WINDOWS or not pid:
         return False
     try:
-        return bool(_k32.TerminateProcess(handle, 1))
-    finally:
-        _k32.CloseHandle(handle)
+        return winutil.terminate_pid(pid)
+    except OSError:
+        return False
 
 
-# ---------------------------------------------------------------- configuration and preset
+# ---------------------------------------------------------------- where Kelvaroq is (files only)
+
+def _environ_upper(environ):
+    return {str(name).upper(): value for name, value in (os.environ if environ is None else environ).items()}
+
+
+def _folder_setting(cfg, key, default, environ=None):
+    """A folder from the settings (kelvaroq.<key>, %VARIABLES% expanded), else Kelvaroq's default; None when
+    neither can be known (the variable of the default is not set)."""
+    variables = _environ_upper(environ)
+    value = (cfg.get("kelvaroq") or {}).get(key)
+    if isinstance(value, str) and value.strip():
+        text = re.sub(r"%([^%]+)%", lambda match: variables.get(match.group(1).upper(), match.group(0)),
+                      value.strip())
+        return os.path.normpath(text)
+    base = variables.get(default[0])
+    if not base:
+        return None
+    return os.path.normpath(os.path.join(base, *default[1]))
+
+
+def install_folder(cfg, environ=None):
+    """Kelvaroq's installation folder: the setting kelvaroq.install_dir, else %LOCALAPPDATA%\\Programs\\Kelvaroq."""
+    return _folder_setting(cfg, "install_dir", DEFAULT_INSTALL, environ)
+
+
+def data_folder(cfg, environ=None):
+    """Kelvaroq's data folder: the setting kelvaroq.data_dir, else %APPDATA%\\Kelvaroq."""
+    return _folder_setting(cfg, "data_dir", DEFAULT_DATA, environ)
+
+
+def switched_off(cfg):
+    """True when the settings say "Kelvaroq: off" (kelvaroq.mode); the default is "auto"."""
+    return str((cfg.get("kelvaroq") or {}).get("mode") or "auto").strip().lower() == "off"
+
+
+def watched_exe(cfg):
+    """The process name a run of this configuration watches as Kelvaroq's engine, and closes on a stop."""
+    return _Context(cfg).watch_exe
+
 
 class _Context:
     """Where Kelvaroq is, for one configuration."""
 
-    def __init__(self, cfg):
+    def __init__(self, cfg, environ=None):
         section = cfg.get("kelvaroq") or {}
         self.fake = bool(cfg.get("fake"))
+        self.off = switched_off(cfg)
         self.game = str(section.get("game") or "1")
-        self.install_dir = os.path.normpath(section.get("install_dir") or "")
         self.engine_exe = str(section.get("engine_exe") or ENGINE_EXE)
         self.timeout_s = section.get("timeout_s")
         override = section.get("cli")
+        self.override = bool(override)
         self.stand_in = bool(override) or self.fake
+        # The process name watched, closed on a stop and, as the last resort, ended: a stand-in run without an
+        # engine name of its own watches a name no Kelvaroq process has.
+        self.watch_exe = str(section.get("engine_exe") or (STAND_IN_ENGINE_EXE if self.stand_in else ENGINE_EXE))
         if override:
+            self.install_dir = os.path.normpath(section.get("install_dir") or "")
             self.cli = [override] if isinstance(override, str) else [str(part) for part in override]
             self.data_dir = os.path.normpath(section.get("data_dir") or "")
         elif self.fake:
             # The offline stand-in never sees Kelvaroq's real folders.
+            self.install_dir = os.path.normpath(section.get("install_dir") or "")
             self.data_dir = os.path.join(os.path.normpath(cfg["work_dir"]), "fake", "kelvaroq-data")
             self.cli = [sys.executable, "-I", "-B", _FAKE_CLI, "--fake-data", self.data_dir,
                         "--fake-speed", os.environ.get("RBENCH_FAKE_SPEED", "20")]
         else:
-            self.cli = [os.path.join(self.install_dir, "kelvaroq-cli.exe")]
-            self.data_dir = os.path.normpath(section.get("data_dir") or "")
+            self.install_dir = install_folder(cfg, environ) or ""
+            self.cli = [os.path.join(self.install_dir, CLI_EXE)]
+            self.data_dir = data_folder(cfg, environ) or ""
         self.benchmarks_dir = os.path.join(self.data_dir, "benchmarks")
 
     def cli_problem(self):
+        if self.off:
+            return "Kelvaroq is switched off in the settings (kelvaroq.mode \"off\")"
         program = self.cli[0]
+        if self.fake and not self.override and not os.path.isfile(_FAKE_CLI):
+            return "the stand-in for kelvaroq-cli is missing: %s" % _FAKE_CLI
         if not os.path.isfile(program):
             if self.stand_in:
                 return "the stand-in for kelvaroq-cli is missing: %s" % program
-            return ("Kelvaroq is not installed: %s does not exist (configuration key kelvaroq.install_dir)"
-                    % program)
+            if not self.install_dir:
+                return NOT_FOUND + ": its installation folder is not known (settings kelvaroq.install_dir)"
+            return ("%s: %s does not exist (settings kelvaroq.install_dir)" % (NOT_FOUND, program))
         return None
 
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _tree_sha256(folder):
+    """SHA-256 of a folder by SAVE_HASH_METHOD (the same value for equal trees anywhere); None without files."""
+    entries = []
+    for base, _dirs, names in os.walk(folder):
+        for name in names:
+            full = os.path.join(base, name)
+            relative = os.path.relpath(full, folder).replace("\\", "/")
+            entries.append((relative, os.path.getsize(full), _file_sha256(full)))
+    if not entries:
+        return None
+    text = "".join("%s\t%d\t%s\n" % entry for entry in sorted(entries))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _product_version(exe_path):
+    """ProductVersion text of an executable's version resource, or None. Reads the file; starts nothing."""
+    if not _WINDOWS or not os.path.isfile(exe_path):
+        return None
+    try:
+        api = ctypes.WinDLL("version", use_last_error=True)
+        api.GetFileVersionInfoSizeW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)]
+        api.GetFileVersionInfoSizeW.restype = ctypes.c_uint32
+        api.GetFileVersionInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        api.GetFileVersionInfoW.restype = ctypes.c_int
+        api.VerQueryValueW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p,
+                                       ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint32)]
+        api.VerQueryValueW.restype = ctypes.c_int
+        size = api.GetFileVersionInfoSizeW(exe_path, None)
+        if not size:
+            return None
+        block = ctypes.create_string_buffer(size)
+        if not api.GetFileVersionInfoW(exe_path, 0, size, block):
+            return None
+        value = ctypes.c_void_p()
+        length = ctypes.c_uint32()
+        tables = []
+        if api.VerQueryValueW(block, "\\VarFileInfo\\Translation", ctypes.byref(value), ctypes.byref(length)) \
+                and length.value >= 4:
+            language, codepage = struct.unpack("<HH", ctypes.string_at(value.value, 4))
+            tables.append("%04x%04x" % (language, codepage))
+        tables += ["040904b0", "040904e4", "000004b0"]
+        for table in tables:
+            query = "\\StringFileInfo\\%s\\ProductVersion" % table
+            if api.VerQueryValueW(block, query, ctypes.byref(value), ctypes.byref(length)) and length.value:
+                text = ctypes.wstring_at(value.value, length.value).split("\0")[0].strip()
+                if text:
+                    return text
+    except (OSError, AttributeError, ValueError):
+        return None
+    return None
+
+
+def kelvaroq_version(install):
+    """(version, where it was read) of the installed Kelvaroq; (None, reason) when unknown. Reads files only."""
+    version = _product_version(os.path.join(install, "Kelvaroq.exe"))
+    if version:
+        return version, "Kelvaroq.exe product version"
+    notes = os.path.join(install, "RELEASE_NOTES.md")
+    try:
+        with open(notes, "r", encoding="utf-8", errors="replace") as handle:
+            for _ in range(20):
+                match = re.match(r"\s*#\s*Kelvaroq\s+(\S+)", handle.readline())
+                if match:
+                    return match.group(1), "RELEASE_NOTES.md heading"
+    except OSError:
+        pass
+    return None, "not found (no version resource in Kelvaroq.exe, no heading in RELEASE_NOTES.md)"
+
+
+def detect(cfg, environ=None):
+    """Is Kelvaroq installed, and where? Only files are read: nothing is started.
+
+    Returns {"installed", "mode", "reason", "stand_in", "version", "version_source", "install_dir", "cli",
+    "engine_exe", "data_dir", "bundled_save", "problems"}. installed is true when kelvaroq-cli.exe is in the
+    installation folder (settings kelvaroq.install_dir, else %LOCALAPPDATA%\\Programs\\Kelvaroq); reason says
+    in words why it is false ("Kelvaroq not found (optional)", or switched off in the settings). data_dir and
+    bundled_save (Kelvaroq's benchmark save, for save.import_kelvaroq_save) are None when absent; problems
+    lists what is missing of an installation that was found. environ replaces os.environ (tests).
+    """
+    info = {"installed": False, "mode": "off" if switched_off(cfg) else "auto", "reason": None, "stand_in": False,
+            "version": None, "version_source": None, "install_dir": None, "cli": None, "engine_exe": None,
+            "data_dir": None, "bundled_save": None, "problems": []}
+    if info["mode"] == "off":
+        info["reason"] = "Kelvaroq is switched off in the settings (kelvaroq.mode \"off\")"
+        return info
+    context = _Context(cfg, environ)
+    if context.stand_in:
+        problem = context.cli_problem()
+        info.update(stand_in=True, installed=problem is None, reason=problem,
+                    version="stand-in" if problem is None else None,
+                    version_source="the stand-in for kelvaroq-cli (fake mode or the tests' kelvaroq.cli)",
+                    cli=context.cli[0] if context.override else _FAKE_CLI,
+                    data_dir=context.data_dir or None, install_dir=context.install_dir or None)
+        return info
+    install = install_folder(cfg, environ)
+    info["install_dir"] = install
+    cli = os.path.join(install, CLI_EXE) if install else None
+    if not cli or not os.path.isfile(cli):
+        info["reason"] = NOT_FOUND
+        return info
+    info.update(installed=True, cli=cli)
+    info["version"], info["version_source"] = kelvaroq_version(install)
+    engine = os.path.join(install, *ENGINE_RELATIVE)
+    if os.path.isfile(engine):
+        info["engine_exe"] = engine
+    else:
+        info["problems"].append("Kelvaroq's engine is missing: %s" % engine)
+    data = data_folder(cfg, environ)
+    if data and os.path.isdir(data):
+        info["data_dir"] = data
+    else:
+        info["problems"].append("Kelvaroq's data folder is missing: %s (settings kelvaroq.data_dir)" % data)
+    save = os.path.join(install, *(VIRAGE_RELATIVE + ("save",)))
+    if os.path.isdir(save) and any(names for _base, _dirs, names in os.walk(save)):
+        info["bundled_save"] = save
+    return info
+
+
+def install_record(cfg):
+    """The hashes of the hook, the flight plugin and the benchmark save Kelvaroq flies with, computed from its
+    installation: {"hook_sha256", "plugin_sha256", "save_sha256"} (save by SAVE_HASH_METHOD), None where the
+    installation lacks the part. Read-only."""
+    record = {"hook_sha256": None, "plugin_sha256": None, "save_sha256": None}
+    install = install_folder(cfg)
+    if not install:
+        return record
+    virage = os.path.join(install, *VIRAGE_RELATIVE)
+    hook = os.path.join(virage, "shvi", "shvi_core.dll")
+    plugin = os.path.join(virage, "shvi", "scenarios", "benchmark_flyover.asi")
+    save = os.path.join(virage, "save")
+    try:
+        if os.path.isfile(hook):
+            record["hook_sha256"] = _file_sha256(hook)
+        if os.path.isfile(plugin):
+            record["plugin_sha256"] = _file_sha256(plugin)
+        if os.path.isdir(save):
+            record["save_sha256"] = _tree_sha256(save)
+    except OSError:
+        pass
+    return record
+
+
+# ---------------------------------------------------------------- stopping a run's engines
+
+def run_engines(info, processes=None):
+    """The engine processes of a run that run now: [{"pid", "started", "why"}].
+
+    info is what the run noted (the adapter's own record, or the run's lock for rbench-cli stop):
+      "kelvaroq_engine_exe"  the engine's process name (default kelvaroq-engine.exe);
+      "kelvaroq_engines"     [{"pid", "started"}] the engines the run saw start (start time as FILETIME);
+      "kelvaroq_cli_pid", "kelvaroq_cli_started"  the run's kelvaroq-cli: while that process still runs, every
+                             engine created after it started is the run's (Kelvaroq runs one engine at a time,
+                             and a run starts only when none runs).
+    Nothing else is ever named: not Kelvaroq's launcher or starters, not an engine the player started.
+    processes replaces list_processes() (tests).
+    """
+    info = info or {}
+    name = str(info.get("kelvaroq_engine_exe") or ENGINE_EXE).lower()
+    if name in LAUNCHER_EXES:
+        return []
+    listed = {}
+    for entry in info.get("kelvaroq_engines") or []:
+        if isinstance(entry, dict) and isinstance(entry.get("pid"), int) and entry["pid"] > 0:
+            started = entry.get("started")
+            listed[entry["pid"]] = started if isinstance(started, int) else None
+    cli_pid, cli_started = info.get("kelvaroq_cli_pid"), info.get("kelvaroq_cli_started")
+    cli_runs = (isinstance(cli_pid, int) and isinstance(cli_started, int) and _pid_alive(cli_pid)
+                and _start_time(cli_pid) == cli_started)
+    found = []
+    for pid, _parent, exe in (list_processes() if processes is None else processes):
+        if str(exe).lower() != name:
+            continue
+        started = _start_time(pid)
+        if pid in listed and (listed[pid] is None or started is None or started == listed[pid]):
+            found.append({"pid": pid, "started": listed[pid] if listed[pid] is not None else started,
+                          "why": "seen by the run"})
+        elif cli_runs and started is not None and started >= cli_started:
+            found.append({"pid": pid, "started": started,
+                          "why": "started after the run's kelvaroq-cli, which still runs"})
+    return found
+
+
+def _engine_runs(entry):
+    """True while the engine still runs (the same process: its start time, when it can be read)."""
+    if not _pid_alive(entry["pid"]):
+        return False
+    now = _start_time(entry["pid"])
+    return entry.get("started") is None or now is None or now == entry["started"]
+
+
+def _end_engine(entry, name):
+    """TerminateProcess on one engine of the run, after checking again that the process id still names it (its
+    file name and start time). Never anything else."""
+    current = [exe for pid, _parent, exe in list_processes() if pid == entry["pid"]]
+    if not current or current[0].lower() != name or current[0].lower() in LAUNCHER_EXES:
+        return False
+    if entry.get("started") is not None and _start_time(entry["pid"]) != entry["started"]:
+        return False
+    return _terminate(entry["pid"])
+
+
+def stop_engines(info, log, wait_s=20, tick=None, done=None, report=None):
+    """Steps 2 to 4 of a Kelvaroq stop (design 5) for the engines of one run (run_engines(info)).
+
+    WM_SYSCOMMAND / SC_CLOSE to every visible top-level window of each engine, a wait of up to wait_s seconds
+    for them to end (a window that appears meanwhile gets its close too), then, as the last resort,
+    TerminateProcess on those engines only. Escape is not sent: it did not end a job. Kelvaroq's launcher and
+    starters are never closed or ended.
+
+    log takes one line. tick(), when given, is called while waiting (the adapter reads kelvaroq-cli's output
+    there). done(), when given, must also be true before the wait ends early (the adapter: its kelvaroq-cli has
+    ended); it lets a stop wait for an engine that has not started yet. report, when a dict, receives
+    {"engines", "windows", "window_closed", "ended", "killed", "left", "seconds"}: window_closed is true when a
+    close was posted to at least one window (flag kelvaroq_window_closed), killed lists the engines ended by
+    force (flag runner_killed).
+
+    Returns what still runs of the run's engines: [{"pid", "started", "why"}].
+    """
+    report = report if isinstance(report, dict) else {}
+    report.update(engines=[], windows=0, window_closed=False, ended=[], killed=[], left=[], seconds=None)
+    info = info or {}
+    name = str(info.get("kelvaroq_engine_exe") or ENGINE_EXE).lower()
+    began = time.monotonic()
+    known = {}
+    posted = {}
+
+    def look():
+        for entry in run_engines(info):
+            if entry["pid"] not in known:
+                known[entry["pid"]] = entry
+                report["engines"].append(entry["pid"])
+        for pid, entry in known.items():
+            if not _engine_runs(entry):
+                continue
+            handles = _close_windows(pid, posted.setdefault(pid, set()))
+            if handles:
+                posted[pid].update(handles)
+                report["windows"] += len(handles)
+                report["window_closed"] = True
+                log("close sent to %d window(s) of the engine, process %d (WM_SYSCOMMAND/SC_CLOSE)"
+                    % (len(handles), pid))
+
+    def running():
+        return [entry for entry in known.values() if _engine_runs(entry)]
+
+    look()
+    if not known and done is None:
+        report["seconds"] = round(time.monotonic() - began, 1)
+        return []
+    if known and not report["window_closed"]:
+        log("the engine has no visible window yet: waiting for one to close")
+    end = began + max(0.0, float(wait_s))
+    next_look = time.monotonic() + TIMING["close_rescan_s"]
+    while True:
+        if tick is not None:
+            tick()
+        if not running() and (done is None or done()):
+            break
+        now = time.monotonic()
+        if now >= end:
+            break
+        if now >= next_look:
+            look()
+            next_look = now + TIMING["close_rescan_s"]
+        time.sleep(TIMING["poll_s"])
+    left = running()
+    if left:
+        for entry in left:
+            if _end_engine(entry, name):
+                report["killed"].append(entry["pid"])
+                log("the engine, process %d, did not end within %d s of the close: ended by force (last resort)"
+                    % (entry["pid"], round(float(wait_s))))
+            else:
+                log("WARNING the engine, process %d, could not be ended" % entry["pid"])
+        end = time.monotonic() + TIMING["kill_wait_s"]
+        while running() and time.monotonic() < end:
+            if tick is not None:
+                tick()
+            time.sleep(TIMING["poll_s"])
+        left = running()
+    still = {entry["pid"] for entry in left}
+    report["ended"] = [pid for pid in report["engines"] if pid not in still]
+    report["left"] = sorted(still)
+    report["seconds"] = round(time.monotonic() - began, 1)
+    for entry in left:
+        log("WARNING the engine, process %d, still runs" % entry["pid"])
+    return [dict(entry) for entry in left]
+
+
+# ---------------------------------------------------------------- configuration and preset
 
 def kelvaroq_block(preset):
     """console, profile and set of a preset's "kelvaroq" object, checked and normalised.
@@ -410,8 +807,7 @@ def profile_document(preset):
 
 def profile_save_command(cfg, name, path):
     """The command line the player runs once, in cmd.exe, to save a profile from its file."""
-    program = os.path.join(os.path.normpath((cfg.get("kelvaroq") or {}).get("install_dir") or ""),
-                           "kelvaroq-cli.exe")
+    program = os.path.join(install_folder(cfg) or "", CLI_EXE)
     return '"%s" profile save "%s" --from - < "%s"' % (program, name, path)
 
 
@@ -907,24 +1303,56 @@ def import_run(source_dir, run_dir, data_dir=None, started_unix=None):
     return result
 
 
+def _container_helpers():
+    """datadir's public find_containers and container_files (design 7.3.5); the older private names until the
+    public ones exist."""
+    find = getattr(datadir, "find_containers", None) or getattr(datadir, "_find_containers")
+    files = getattr(datadir, "container_files", None) or getattr(datadir, "_container_files")
+    return find, files
+
+
+def rbench_profile_sha256(cfg):
+    """The hash of rbench's own copy of the settings profile container, or None: the active profile snapshot
+    (save.active, design 7.3.5) once that module exists, else the older vendor copy (datadir.find_container).
+    Reads only; never fails a run."""
+    try:
+        from . import save
+    except ImportError:
+        save = None
+    if save is not None:
+        try:
+            profile = (save.active(cfg) or {}).get("profile")
+        except Exception:  # a broken snapshot record must not fail a Kelvaroq run
+            return None
+        return profile.get("sha256") if isinstance(profile, dict) else None
+    finder = getattr(datadir, "find_container", None)
+    if finder is None or not cfg.get("work_dir"):
+        return None
+    try:
+        return finder(cfg).get("sha256")
+    except Exception:  # the same: information only
+        return None
+
+
 def profile_container_record(game_dir, cfg):
-    """The settings profile container in a Kelvaroq run's data folder, hashed as rbench's vendor copy is
+    """The settings profile container in a Kelvaroq run's data folder, hashed as rbench's own copy is
     (datadir.digest), for run.json profile_container. Kelvaroq's folder is only read."""
+    find_containers, container_files = _container_helpers()
     title = os.path.join(game_dir, "data", "7952987A")
-    found = datadir._find_containers(title) if os.path.isdir(title) else []
-    vendor_found = datadir.find_container(cfg) if cfg.get("work_dir") else {"sha256": None}
+    found = find_containers(title) if os.path.isdir(title) else []
+    own_sha = rbench_profile_sha256(cfg)
     if len(found) != 1:
         return {"in_place": False, "source": "Kelvaroq's run folder",
                 "reason": "Kelvaroq's run folder holds %s settings profile container(s) under data\\7952987A"
-                % len(found), "vendor_sha256": vendor_found.get("sha256")}
+                % len(found), "vendor_sha256": own_sha}
     container = found[0]
-    files = datadir._container_files(container)
+    files = container_files(container)
     sha = datadir.digest(files)
     versions = sorted(name for name in os.listdir(container) if os.path.isdir(os.path.join(container, name)))
     return {"in_place": True, "source": "Kelvaroq's run folder", "name": os.path.basename(container),
             "container": os.path.relpath(container, title).replace("\\", "/"), "versions": versions,
-            "files": len(files), "sha256": sha, "vendor_sha256": vendor_found.get("sha256"),
-            "same_as_vendor": (sha == vendor_found.get("sha256")) if vendor_found.get("sha256") else None}
+            "files": len(files), "sha256": sha, "vendor_sha256": own_sha,
+            "same_as_vendor": (sha == own_sha) if own_sha else None}
 
 
 # ---------------------------------------------------------------- what Kelvaroq applied
@@ -1386,16 +1814,38 @@ def _pump(stream, sink):
 
 # ---------------------------------------------------------------- one run
 
+def record_parts(vendor_record, applied):
+    """The rbench-run-2 blocks a Kelvaroq run fills itself (design 7.3.3b): "hook_pack" (Kelvaroq's own hook and
+    plugin, kelvaroq_own true) and "save" (kind "kelvaroq-bundled" when Kelvaroq flew its bundled save; sha256
+    by SAVE_HASH_METHOD over the installation's save folder, the folder detect() calls bundled_save, so that a
+    snapshot of that folder hashed the same way has the same value; Kelvaroq's own hash beside it)."""
+    vendor_record = vendor_record or {}
+    applied = applied or {}
+    used = applied.get("save")
+    bundled = used in (None, "bundled")
+    return {
+        "hook_pack": {"version": None, "hook_sha256": vendor_record.get("hook_sha256"),
+                      "plugin_sha256": vendor_record.get("plugin_sha256"), "natives_sha256": None,
+                      "provider": RUNNER_NAME, "kelvaroq_own": True},
+        "save": {"kind": "kelvaroq-bundled" if bundled else "kelvaroq-%s" % used,
+                 "sha256": vendor_record.get("save_sha256") if bundled else None,
+                 "kelvaroq_sha256": applied.get("save_sha256"), "snapshot": None},
+    }
+
+
 class _Run:
     def __init__(self, cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None,
-                 on_started=None):
+                 on_started=None, on_engine=None):
         self.cfg = cfg
         # The harness's stop requests (bench.py stop's marker file, a closing console): a function that returns
         # (code, detail) or None. hurry() is true when Windows is about to end the process. on_started(pid) is
-        # told kelvaroq-cli's process id, so that the lock names it for bench.py stop.
+        # told kelvaroq-cli's process id, so that the lock names it for bench.py stop. on_engine(fields) is
+        # told the lock fields that name the engines this run saw start (for stop_engines from rbench-cli stop).
         self.should_abort = should_abort if should_abort is not None else (lambda: None)
         self.in_hurry = hurry if hurry is not None else (lambda: False)
         self.on_started = on_started
+        self.on_engine = on_engine
+        self.cli_started = None
         self.preset = preset or {}
         self.zones = zones
         self.warm = bool(warm)
@@ -1414,7 +1864,8 @@ class _Run:
                      "applied_vs_asked": [], "env_removed": [], "expected_s": None, "timeout_s": None,
                      "stream_lines": 0, "other_output": [], "warnings": [], "foreground": None,
                      "stand_in": self.context.stand_in, "route": None, "step_choice": None,
-                     "applied_file": None, "graphics": None, "title_settings_xml": None, "pure": None}
+                     "applied_file": None, "graphics": None, "title_settings_xml": None, "pure": None,
+                     "stop": None}
         self.capture_record = {}
         self.capture_started = False
         self.capture_stopped = False
@@ -1448,13 +1899,12 @@ class _Run:
                   "exe_sha256": None, "host_dir": context.install_dir or None, "process_id": process_id,
                   "applied": applied or {}, "kelvaroq": self.info}
         if not context.stand_in:
-            record["version"] = vendor.kelvaroq_version(context.install_dir)[0]
+            record["version"] = kelvaroq_version(context.install_dir)[0]
             build = _read_json(os.path.join(context.install_dir, "native", "build.json")) or {}
             if isinstance(build.get("revision"), str):
                 record["source_commit"] = build["revision"][:12]
             try:
-                record["exe_sha256"] = vendor.file_sha256(os.path.join(context.install_dir, "native",
-                                                                       context.engine_exe))
+                record["exe_sha256"] = _file_sha256(os.path.join(context.install_dir, "native", context.engine_exe))
             except OSError:
                 pass
         if applied:
@@ -1478,6 +1928,7 @@ class _Run:
         }
         if vendor_record:
             fields["vendor"] = vendor_record
+        fields.update(getattr(self, "record_parts", None) or {})
         if getattr(self, "profile_container", None) is not None:
             fields["profile_container"] = self.profile_container
         return fields
@@ -1526,16 +1977,18 @@ class _Run:
         """Note the engine's process and look for another runner. Returns the foreign process's name or None."""
         now = qpc()
         foreign = None
-        engine_name = self.context.engine_exe.lower()
+        engine_name = self.context.watch_exe.lower()
         alive = set()
         for pid, _parent, name in list_processes():
             lowered = name.lower()
             if lowered == engine_name and pid not in self.baseline_pids:
                 alive.add(pid)
                 if pid not in self.engines:
-                    self.engines[pid] = {"pid": pid, "first_seen_qpc": now, "last_seen_qpc": now}
+                    self.engines[pid] = {"pid": pid, "first_seen_qpc": now, "last_seen_qpc": now,
+                                         "started": _start_time(pid)}
                     self.say("engine process %d" % pid)
                     self.tell_capture(pid)
+                    self.tell_lock()
                 self.engines[pid]["last_seen_qpc"] = now
             elif lowered in FOREIGN_EXES and pid not in self.foreign_at_start:
                 foreign = name
@@ -1547,10 +2000,29 @@ class _Run:
                 self.foreground_lost += 1
         return foreign
 
+    def stop_info(self):
+        """What stop_engines needs to name this run's engines, and no other process (run_engines)."""
+        info = {"kelvaroq_engine_exe": self.context.watch_exe,
+                "kelvaroq_engines": [{"pid": entry["pid"], "started": entry.get("started")}
+                                     for entry in sorted(self.engines.values(), key=lambda e: e["first_seen_qpc"])]}
+        if self.process is not None and self.cli_started is not None:
+            info["kelvaroq_cli_pid"] = self.process.pid
+            info["kelvaroq_cli_started"] = self.cli_started
+        return info
+
+    def tell_lock(self):
+        if self.on_engine is None:
+            return
+        info = self.stop_info()
+        try:
+            self.on_engine({"kelvaroq_engine_exe": info["kelvaroq_engine_exe"],
+                            "kelvaroq_engines": info["kelvaroq_engines"]})
+        except Exception as error:  # the lock note helps rbench-cli stop; it is not a condition of the run
+            self.say("WARNING the engine's process id could not be noted in the lock: %s" % error)
+
     def live_engines(self):
-        engine_name = self.context.engine_exe.lower()
-        return [pid for pid, _parent, name in list_processes()
-                if name.lower() == engine_name and pid in self.engines]
+        """Process ids of this run's engines that still run."""
+        return [entry["pid"] for entry in run_engines(self.stop_info())]
 
     def tell_capture(self, pid):
         setter = getattr(self.capture, "set_process_id", None)
@@ -1576,11 +2048,14 @@ class _Run:
         return self.process.poll() is not None
 
     def stop_quickly(self, reason):
-        """The console is closing and Windows ends this process within seconds: Escape to the engine's windows
-        (the documented way to end a benchmark in the game) and Kelvaroq's own stop command, without waiting."""
-        self.say("stopping the benchmark at once (%s): Escape to the engine, kelvaroq-cli stop" % reason)
+        """The console is closing and Windows ends this process within seconds: close the engine's game window
+        (it ends the engine and Kelvaroq's job) and Kelvaroq's own stop command, without waiting."""
+        self.say("stopping the benchmark at once (%s): close to the engine's window, kelvaroq-cli stop" % reason)
+        windows = 0
         for pid in self.live_engines():
-            _post_escape(pid)
+            windows += len(_close_windows(pid))
+        if windows:
+            self.flag("kelvaroq_window_closed")
         try:
             subprocess.Popen(list(self.context.cli) + ["stop", "--json"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=clean_environment()[0],
@@ -1589,11 +2064,17 @@ class _Run:
             pass
 
     def stop(self, reason):
-        """End the benchmark: Kelvaroq's own stop command, Escape in the game, close, and force last."""
+        """End the benchmark (design 5): Kelvaroq's own stop command; then, while the job goes on, close the game
+        window of the engines this run saw start, and end those engines by force as the last resort; our own
+        kelvaroq-cli is ended last if it does not end by itself. Kelvaroq's launcher is never ended."""
         self.flag("kelvaroq_stop_requested")
         if self.in_hurry():
             self.stop_quickly(reason)
             return
+        try:
+            self.poll_processes()  # an engine that started since the last look is this run's too
+        except OSError:
+            pass
         self.say("stopping the benchmark (%s): kelvaroq-cli stop" % reason)
         try:
             code, objects, other, errors = _run_cli(self.context, ["stop", "--json"], TIMING["stop_command_timeout_s"])
@@ -1606,24 +2087,27 @@ class _Run:
             self.say("stop: " + str(error))
         except KeyboardInterrupt:
             self.say("interrupted again: next step")
-        if self.wait_gone(TIMING["stop_wait_s"]):
+        if self.wait_gone(TIMING["stop_wait_s"]) and not self.live_engines():
             return
-        pids = self.live_engines()
-        if pids:
-            windows = sum(_post_escape(pid) for pid in pids)
-            self.say("the command still runs: Escape sent to %d window(s) of the engine" % windows)
-            if windows and self.wait_gone(TIMING["key_wait_s"]):
-                return
-            windows = sum(_post_close(pid) for pid in self.live_engines())
-            self.say("the command still runs: close sent to %d window(s) of the engine" % windows)
-            if windows and self.wait_gone(TIMING["close_wait_s"]):
-                return
-            for pid in self.live_engines():
-                if _terminate(pid):
-                    self.flag("runner_killed")
-                    self.say("engine process %d ended by force" % pid)
-            if self.wait_gone(TIMING["kill_wait_s"]):
-                return
+        self.say("the job goes on: closing the game window of the engine")
+        report = {}
+
+        def tick():
+            self.drain()
+
+        try:
+            stop_engines(self.stop_info(), self.say, wait_s=TIMING["close_wait_s"], tick=tick,
+                         done=lambda: self.process.poll() is not None, report=report)
+        except KeyboardInterrupt:
+            self.say("interrupted again: next step")
+        self.info["stop"] = {key: report.get(key) for key in
+                             ("engines", "windows", "window_closed", "ended", "killed", "left", "seconds")}
+        if report.get("window_closed"):
+            self.flag("kelvaroq_window_closed")
+        if report.get("killed"):
+            self.flag("runner_killed")
+        if self.wait_gone(TIMING["exit_wait_s"]):
+            return
         if self.process.poll() is None:
             # Our own child, the small starter; Kelvaroq's launcher behind it is left to finish by itself.
             self.flag("kelvaroq_cli_killed")
@@ -1744,8 +2228,8 @@ class _Run:
         """Last line of defence: no child of ours and no capture of ours stays behind."""
         if self.process is not None and self.process.poll() is None:
             self.flag("kelvaroq_cli_killed")
-            self.log("kelvaroq: kelvaroq-cli ended by force; if the game still runs, press Escape in it "
-                     "or run 'kelvaroq-cli stop'")
+            self.log("kelvaroq: kelvaroq-cli ended by force; if the game still runs, close its window "
+                     "(or run 'rbench-cli stop')")
             try:
                 self.process.kill()
                 self.process.wait(timeout=10)
@@ -1761,7 +2245,7 @@ class _Run:
         env, removed = clean_environment()
         self.info["env_removed"] = removed
         before = _folder_names(context.benchmarks_dir)
-        engine_name = context.engine_exe.lower()
+        engine_name = context.watch_exe.lower()
         for pid, _parent, name in list_processes():
             if name.lower() == engine_name:
                 self.baseline_pids.add(pid)
@@ -1796,6 +2280,7 @@ class _Run:
         self.started_monotonic = time.monotonic()
         self.deadline = self.started_monotonic + estimate["timeout_s"]
         self.info["cli_process_id"] = self.process.pid
+        self.cli_started = _start_time(self.process.pid)
         if self.on_started is not None:
             try:
                 self.on_started(self.process.pid)
@@ -2030,7 +2515,7 @@ class _Run:
             xml = os.path.join(target, TITLE_SETTINGS_XML.replace("/", os.sep))
             if os.path.isfile(xml):
                 self.info["title_settings_xml"] = {"file": "kelvaroq/" + TITLE_SETTINGS_XML,
-                                                   "sha256": vendor.file_sha256(xml), "bytes": os.path.getsize(xml)}
+                                                   "sha256": _file_sha256(xml), "bytes": os.path.getsize(xml)}
             else:
                 self.say("Kelvaroq's run folder has no %s: the game's own settings of this run are unknown"
                          % TITLE_SETTINGS_XML)
@@ -2058,9 +2543,10 @@ class _Run:
             self.timeline["hook_ready"] = hook_ready_qpc(os.path.join(target, "shvi", "shvi.log"), self.pair,
                                                          self.timeline["runner_started"], self.hz)
             if not context.stand_in:
-                vendor_record = vendor.install_record(self.cfg)
+                vendor_record = install_record(self.cfg)
                 if applied.get("save_sha256"):
                     vendor_record["kelvaroq_save_sha256"] = applied["save_sha256"]
+                self.record_parts = record_parts(vendor_record, applied)
         else:
             self.timeline["runner_started"] = self.timeline["cli_started"]
             self.timeline["runner_exited"] = self.timeline["cli_exited"]
@@ -2111,7 +2597,8 @@ class _Run:
                     self.info["imported"].append("steps/step-%d/%s" % (number, name))
 
 
-def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None):
+def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None,
+                 on_engine=None):
     """Fly the route in Kelvaroq under our capture and import its run folder.
 
     capture is a presentmon.Capture (or FakeCapture) for kelvaroq-engine.exe, not started yet; this
@@ -2124,7 +2611,9 @@ def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=N
     should_abort() returns (code, detail) when the harness was asked to stop (bench.py stop, a closing
     console) and None otherwise; it is polled during the run and leads to the same stop as Ctrl+C.
     hurry() is true when Windows is about to end the process. on_started(pid) gets kelvaroq-cli's
-    process id as soon as it runs.
+    process id as soon as it runs. on_engine(fields), when given, gets the lock fields that name the engines the
+    run saw start ({"kelvaroq_engine_exe", "kelvaroq_engines"}) each time one more is seen, so that
+    `rbench-cli stop` can give stop_engines() the same engines.
     """
     return _Run(cfg, preset, zones, warm, run_dir, capture, log, should_abort=should_abort, hurry=hurry,
-                on_started=on_started).execute()
+                on_started=on_started, on_engine=on_engine).execute()

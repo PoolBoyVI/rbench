@@ -1,13 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Stand-in for kelvaroq-cli.exe, for tests and for offline runs ("fake": true).
 
 It answers `status`, `bench` and `stop` the way Kelvaroq's documentation (docs\\cli.md) and the
 dry runs describe, and for a `bench` it creates a synthetic Kelvaroq run folder with the files of a
 real one: bench-plan.json, bench-settings.json, bench-time.json, scenario.jsonl with real QPC
 stamps, presents.csv, frames.csv, results.json, the camera files, shvi\\shvi.log.  Every duration
-is divided by a speed factor.  It starts no engine and opens no window.
+is divided by a speed factor.  Without --fake-engine it starts no engine and opens no window.
 
     python -I fake_kelvaroq_cli.py --fake-data DIR [--fake-speed N] [--fake-mode MODE]
-                                   [--fake-status JSON] [--fake-profiles JSON] <command> ...
+                                   [--fake-status JSON] [--fake-profiles JSON]
+                                   [--fake-engine EXE [--fake-engine-close close|ignore]] <command> ...
+
+--fake-engine EXE plays a benchmark the way Kelvaroq's processes do: this command (the starter, the
+adapter's child) runs a second copy of itself as the launcher, a process of its own that plays the
+game and writes the run folder, and the launcher starts EXE (a copy of the Python interpreter under
+another name, made by the tests) running `engine`: the stand-in engine, a process with one visible
+top-level window (off screen, never activated).  The game ends early when the engine ends; the
+launcher then finishes the run as Kelvaroq does ("incomplete", exit code 5) and exits by itself,
+noting it in DIR\\cli\\launcher-exit.json.  The engine logs the window messages it gets to
+DIR\\engine\\messages.jsonl: Escape (WM_KEYDOWN 0x1B) is logged and does nothing, as in Kelvaroq's
+engine during a command line's benchmark; WM_SYSCOMMAND / SC_CLOSE closes the window and ends the
+engine (--fake-engine-close ignore: logged and ignored, an engine that must be ended by force).
+`engine` also ends on DIR\\engine\\quit.flag (the launcher's quit at the end of a complete game) and
+after --fake-engine-life seconds (default 120), so that no window stays behind a failed test.
 
 The keys of the `start`, `started`, `progress` and `game` lines are invented: Kelvaroq's schema
 does not list them.  The `plan`, `result` and `error` lines follow the schema and the dry runs seen
@@ -22,13 +38,16 @@ Modes: complete (default), error:<reason_id>, exit:<code>, usage, no-profile, no
 hidden-folder, hang, hang-hard, stop-after:<n>, fail-after:<n>, throwaway (a matrix begins with a
 throwaway game), step1-differs (a matrix's first reference applied another resolution), own-failed
 (every game flies all its passes, but Kelvaroq fails it itself: a freeze; the job still says done),
-step1-own-failed (only a matrix's first game is failed that way).
+step1-own-failed (only a matrix's first game is failed that way), ignore-stop (`stop` answers like
+Kelvaroq's but does not stop the job: Kelvaroq's stop does not end a job started from the command
+line; the call is noted in DIR\\cli\\stop-calls.txt).
 """
 
 import ctypes
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 import uuid
@@ -58,7 +77,7 @@ TITLE_OWN = {"resolution": "3840x2160", "frame_rate": "30", "scaling_mode": "1/1
              "decoration_resolution_shift": "0", "grass_lod": "1", "shadow_alpha_tinted_shadows": "on",
              "vehicle_hd_count": "2", "manual_mip_bias": "0"}
 PROFILE_CONTAINER = ("saves", "0009000000000001", "00000000-0000-0000-0000-00007952987a",
-                     "SettingsProfileSettings~00fa4e0000000000", "v1")
+                     "SettingsProfileSettings~0123456789abcdef", "v1")
 PROFILE_BASE = {"resolution": "3840x2160", "frame_rate": "60", "upscaler": "dlss", "upscaler_mode": "quality",
                 "upscaler_sharpening": "off", "frame_generation": "off", "frame_generator": "dlss", "reflex": "off",
                 "texture_detail": "full", "draw_distance": "100%", "crowd_density": "100%",
@@ -68,6 +87,14 @@ USAGE_LINE = "kelvaroq-cli <command> --help [--lang en|fr]"
 
 class Stopped(Exception):
     pass
+
+
+class EngineEnded(Stopped):
+    """The engine's process ended during the game (its window was closed, or it was ended)."""
+
+
+ENGINE_LIFE_S = 120.0
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def qpc():
@@ -177,12 +204,15 @@ class Game:
         self.status = "failed"
         self.failure = None
         self.origin = {}
+        self.engine = None
 
     def nap(self, nominal_seconds):
         end = time.monotonic() + nominal_seconds / self.speed
         while True:
             if self.mode != "hang-hard" and os.path.exists(self.options["stop_flag"]):
                 raise Stopped()
+            if self.engine is not None and self.engine.poll() is not None:
+                raise EngineEnded()
             left = end - time.monotonic()
             if left <= 0:
                 return
@@ -283,8 +313,40 @@ class Game:
                     yaw = math.degrees(math.atan2(-(end[0] - a[0]), end[1] - a[1]))
                 handle.write("%.3f,%.4f,%.4f,%.4f,0.00,%.2f,%.2f,0.00\n" % (t, point[0], point[1], point[2], yaw, yaw))
 
+    def start_engine(self):
+        """--fake-engine: start the stand-in engine and wait until its window exists."""
+        if not self.options.get("engine"):
+            return
+        paths = engine_paths(self.options)
+        os.makedirs(paths["folder"], exist_ok=True)
+        for key in ("ready", "quit", "exit"):
+            if os.path.exists(paths[key]):
+                os.remove(paths[key])
+        command = [self.options["engine"], os.path.abspath(__file__), "--fake-data", self.options["data"],
+                   "--fake-engine-close", self.options["engine_close"],
+                   "--fake-engine-life", str(self.options["engine_life"]), "engine"]
+        self.engine = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        end = time.monotonic() + 30.0
+        while not os.path.exists(paths["ready"]):
+            if self.engine.poll() is not None or time.monotonic() > end:
+                raise RuntimeError("the engine did not start (exit code %s)" % self.engine.poll())
+            time.sleep(0.02)
+
+    def end_engine(self):
+        """Ask the engine to quit (the launcher's quit event) and wait a little for it."""
+        if self.engine is None or self.engine.poll() is not None:
+            return
+        with open(engine_paths(self.options)["quit"], "w", encoding="utf-8") as handle:
+            handle.write("quit\n")
+        try:
+            self.engine.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
     def fly(self):
         """Play the game's time line. Returns normally at the end, raises Stopped when stopped."""
+        self.start_engine()
         self.start_qpc = qpc()
         engine_log = os.path.join(self.options["data"], "engine.log")
         append_line(engine_log, "%s  INFO scripted keys (KELVAROQ_KEYS, KELVAROQ_KEYS_FILE) keys=1 file=Some(\"%s\")"
@@ -405,7 +467,8 @@ class Game:
             handle.write("v=1 unix=%d pid=%d phase=before origin=unknown\norigin=other_quit code=0\n"
                          % (int(time.time()), os.getpid()))
         log = os.path.join(data, "launcher.log")
-        append_line(log, "%s Session: Asked the engine (process %d) to quit: quit event" % (utc_text(), os.getpid()))
+        engine_pid = self.engine.pid if self.engine is not None else os.getpid()
+        append_line(log, "%s Session: Asked the engine (process %d) to quit: quit event" % (utc_text(), engine_pid))
         append_line(log, "%s Benchmark run: %s" % (utc_text(), status))
         return zones, summary
 
@@ -419,10 +482,16 @@ class Game:
             status, failure, code = "complete", None, 0
             if self.mode in ("own-failed", "step1-own-failed"):
                 status, failure = "failed", {"kind": "freeze", "detail": "the picture froze for 6 s"}
+        except EngineEnded:
+            status, failure, code = "incomplete", {"kind": "exited", "detail": "the game was closed"}, 5
         except Stopped:
             status, failure, code = "incomplete", {"kind": "stop", "detail": "Run stopped before the end"}, 5
         except RuntimeError as error:
             status, failure, code = "failed", {"kind": str(error), "detail": "exit code 3"}, 1
+        finally:
+            self.end_engine()
+        if self.start_qpc is None:
+            self.start_qpc = qpc()
         zones, summary = self.finish(status, failure)
         return status, failure, code, zones, summary
 
@@ -468,6 +537,11 @@ def command_stop(options, _arguments):
         error_line("no job under way", "no_job")
         return 6
     os.makedirs(os.path.dirname(options["stop_flag"]), exist_ok=True)
+    if options["mode"] == "ignore-stop":
+        # Kelvaroq's stop answers, but a job started from the command line goes on.
+        append_line(os.path.join(options["data"], "cli", "stop-calls.txt"), "%s stop" % utc_text())
+        emit({"event": "result", "schema": 1, "command": "stop"})
+        return 0
     with open(options["stop_flag"], "w", encoding="utf-8") as handle:
         handle.write("stop\n")
     emit({"event": "result", "schema": 1, "command": "stop"})
@@ -552,7 +626,24 @@ def matrix_games(parsed, mode, base):
     return games
 
 
+def run_launcher(options, arguments):
+    """--fake-engine: the starter's part of a `bench`. The launcher is a process of its own that writes to the
+    same output; the starter waits for it and ends with its exit code."""
+    command = [sys.executable, "-I", "-B", os.path.abspath(__file__)] + options["fake_args"] + \
+        ["--fake-role", "launcher", "bench"] + list(arguments)
+    sys.stdout.flush()
+    finished = os.path.join(options["data"], "cli", "launcher-exit.json")
+    if os.path.exists(finished):
+        os.remove(finished)
+    launcher = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr,
+                                creationflags=NO_WINDOW)
+    write_json(os.path.join(options["data"], "cli", "launcher.json"), {"pid": launcher.pid})
+    return launcher.wait()
+
+
 def command_bench(options, arguments):
+    if options["engine"] and options["role"] != "launcher":
+        return run_launcher(options, arguments)
     mode = options["mode"]
     try:
         parsed = parse_bench(arguments)
@@ -703,8 +794,125 @@ def command_bench(options, arguments):
                 os.remove(path)
 
 
+# ---------------------------------------------------------------- the stand-in engine
+
+WM_DESTROY, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND, WM_TIMER = 0x0002, 0x0010, 0x0100, 0x0101, 0x0112, 0x0113
+SC_CLOSE = 0xF060
+
+
+def engine_paths(options):
+    folder = os.path.join(options["data"], "engine")
+    return {"folder": folder, "ready": os.path.join(folder, "ready.json"),
+            "messages": os.path.join(folder, "messages.jsonl"), "quit": os.path.join(folder, "quit.flag"),
+            "exit": os.path.join(folder, "exit.json")}
+
+
+def command_engine(options, _arguments):
+    """The stand-in engine: one visible top-level window, off screen and never activated, until it is closed
+    (see the module text). Writes ready.json (pid, hwnd) once the window exists and exit.json at the end."""
+    if os.name != "nt":
+        sys.stderr.write("fake kelvaroq-cli: engine: Windows only\n")
+        return 2
+    from ctypes import wintypes
+    paths = engine_paths(options)
+    os.makedirs(paths["folder"], exist_ok=True)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    lresult = ctypes.c_ssize_t
+    procedure_type = ctypes.WINFUNCTYPE(lresult, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+
+    class WindowClass(ctypes.Structure):
+        _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", procedure_type), ("cbClsExtra", ctypes.c_int),
+                    ("cbWndExtra", ctypes.c_int), ("hInstance", wintypes.HINSTANCE), ("hIcon", wintypes.HICON),
+                    ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HBRUSH),
+                    ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
+
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.DefWindowProcW.restype = lresult
+    user32.RegisterClassW.argtypes = [ctypes.POINTER(WindowClass)]
+    user32.RegisterClassW.restype = wintypes.ATOM
+    user32.CreateWindowExW.argtypes = [wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+                                       ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND,
+                                       wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.PostQuitMessage.argtypes = [ctypes.c_int]
+    user32.SetTimer.argtypes = [wintypes.HWND, ctypes.c_size_t, wintypes.UINT, ctypes.c_void_p]
+    user32.SetTimer.restype = ctypes.c_size_t
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = lresult
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+
+    ignore_close = options["engine_close"] == "ignore"
+    deadline = time.monotonic() + options["engine_life"]
+    state = {"how": None}
+
+    def note(kind, **fields):
+        line = dict({"utc": utc_text("%Y-%m-%dT%H:%M:%S.%fZ"), "message": kind}, **fields)
+        append_line(paths["messages"], json.dumps(line, separators=(",", ":")))
+
+    def end(hwnd, how):
+        state["how"] = state["how"] or how
+        user32.DestroyWindow(hwnd)
+
+    def procedure(hwnd, message, wparam, lparam):
+        if message in (WM_KEYDOWN, WM_KEYUP):
+            # Escape (0x1B) and every other key: noted, and nothing happens.
+            note("keydown" if message == WM_KEYDOWN else "keyup", key=int(wparam))
+            return 0
+        if message == WM_SYSCOMMAND:
+            command = int(wparam) & 0xFFF0
+            note("syscommand", command=command)
+            if command == SC_CLOSE and ignore_close:
+                return 0
+        elif message == WM_CLOSE:
+            note("close")
+            if not ignore_close:
+                end(hwnd, "window closed")
+            return 0
+        elif message == WM_TIMER:
+            if os.path.exists(paths["quit"]):
+                end(hwnd, "quit event")
+            elif time.monotonic() > deadline:
+                end(hwnd, "lifetime over")
+            return 0
+        elif message == WM_DESTROY:
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+    callback = procedure_type(procedure)
+    instance = kernel32.GetModuleHandleW(None)
+    window_class = WindowClass(lpfnWndProc=callback, hInstance=instance, lpszClassName="RbenchStandInEngine")
+    if not user32.RegisterClassW(ctypes.byref(window_class)):
+        sys.stderr.write("fake engine: RegisterClassW failed (%d)\n" % ctypes.get_last_error())
+        return 1
+    # WS_CAPTION | WS_SYSMENU like a game's window; WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE: no taskbar button, never
+    # activated; far off screen, shown without activation (SW_SHOWNOACTIVATE), so that nobody sees or uses it.
+    hwnd = user32.CreateWindowExW(0x00000080 | 0x08000000, "RbenchStandInEngine", "rbench stand-in engine",
+                                  0x00C00000 | 0x00080000, -32000, -32000, 160, 90, None, None, instance, None)
+    if not hwnd:
+        sys.stderr.write("fake engine: CreateWindowExW failed (%d)\n" % ctypes.get_last_error())
+        return 1
+    user32.ShowWindow(hwnd, 4)
+    user32.SetTimer(hwnd, 1, 100, None)
+    write_json(paths["ready"], {"pid": os.getpid(), "hwnd": hwnd})
+    message = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(message))
+        user32.DispatchMessageW(ctypes.byref(message))
+    write_json(paths["exit"], {"pid": os.getpid(), "how": state["how"] or "window destroyed", "utc": utc_text()})
+    return 0
+
+
 def main(argv):
-    options = {"data": None, "speed": 20.0, "mode": "complete", "status": {}, "profiles": None}
+    options = {"data": None, "speed": 20.0, "mode": "complete", "status": {}, "profiles": None, "engine": None,
+               "engine_close": "close", "engine_life": ENGINE_LIFE_S, "role": "starter", "fake_args": []}
     arguments = list(argv)
     while arguments and arguments[0].startswith("--fake-"):
         name = arguments.pop(0)
@@ -712,6 +920,8 @@ def main(argv):
             sys.stderr.write("fake kelvaroq-cli: %s needs a value\n" % name)
             return 2
         value = arguments.pop(0)
+        if name != "--fake-role":
+            options["fake_args"] += [name, value]
         if name == "--fake-data":
             options["data"] = os.path.normpath(value)
         elif name == "--fake-speed":
@@ -722,6 +932,17 @@ def main(argv):
             options["status"] = json.loads(value)
         elif name == "--fake-profiles":
             options["profiles"] = json.loads(value)
+        elif name == "--fake-engine":
+            options["engine"] = os.path.normpath(value)
+        elif name == "--fake-engine-close":
+            if value not in ("close", "ignore"):
+                sys.stderr.write("fake kelvaroq-cli: --fake-engine-close is close or ignore\n")
+                return 2
+            options["engine_close"] = value
+        elif name == "--fake-engine-life":
+            options["engine_life"] = max(1.0, float(value))
+        elif name == "--fake-role":
+            options["role"] = value
         else:
             sys.stderr.write("fake kelvaroq-cli: unknown option %s\n" % name)
             return 2
@@ -738,8 +959,19 @@ def main(argv):
         return command_status(options, rest)
     if command == "stop":
         return command_stop(options, rest)
+    if command == "bench" and options["role"] == "launcher":
+        code = None
+        try:
+            code = command_bench(options, rest)
+            return code
+        finally:
+            # Only a launcher that ends by itself writes this: one that was ended by force leaves none.
+            write_json(os.path.join(options["data"], "cli", "launcher-exit.json"),
+                       {"pid": os.getpid(), "code": code, "by_itself": True, "utc": utc_text()})
     if command == "bench":
         return command_bench(options, rest)
+    if command == "engine":
+        return command_engine(options, rest)
     print(USAGE_LINE)
     sys.stderr.write("kelvaroq: %s: not a command of this stand-in\n" % command)
     return 2

@@ -1,22 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""Tests of rbench.kelvaroq with the stand-in tests\\fake_kelvaroq_cli.py; nothing of Kelvaroq is needed.
+
+Opt-in tests with Kelvaroq's own files (skipped otherwise):
+  RBENCH_REAL_DATA=<folder>[;<folder>...]  folders searched for Kelvaroq run folders (found by their files), read only
+  RBENCH_REAL_KELVAROQ=1                   runs the installed kelvaroq-cli's dry runs (`bench ... --dry-run`, which
+                                           plays nothing); only when the player has said yes
+The stop tests that open the stand-in engine's window (off screen, never activated) skip while a runner or the
+game runs, so that a player is never disturbed.
+"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import ast
+import hashlib
 import json
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from rbench import kelvaroq
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
 FAKE_CLI = os.path.join(TESTS, "fake_kelvaroq_cli.py")
-REAL_INSTALL = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Kelvaroq")
-REAL_DATA = os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq")
+REAL_INSTALL = kelvaroq.install_folder({}) or ""
+REAL_DATA = kelvaroq.data_folder({}) or ""
 REAL_CLI = os.path.join(REAL_INSTALL, "kelvaroq-cli.exe")
+REAL_DATA_FOLDERS = [folder for folder in os.environ.get("RBENCH_REAL_DATA", "").split(os.pathsep) if folder.strip()]
+REAL_KELVAROQ = os.environ.get("RBENCH_REAL_KELVAROQ", "").strip() == "1"
 SPEED = "400"
+# What a player may be running; while one of them runs, no test opens a window.
+PLAYER_PROCESSES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe", "kelvaroq-engine.exe",
+                    "kelvaroq.exe")
+STAND_IN_ENGINE = "rbench-fake-engine.exe"
 
 # The kelvaroq blocks of presets a and b as the preset files had them when these tests were written.
 SET_A = {"resolution": "3840x2160", "frame_rate": "60", "frame_rate_cap": "60", "upscaler": "dlss",
@@ -75,20 +95,28 @@ class StubCapture:
         self.pids.append(pid)
 
 
-def fake_cfg(temp, mode="complete", profiles=None, status=None, timeout_s=None, cli=None):
-    """A configuration whose kelvaroq-cli is the stand-in tests\\fake_kelvaroq_cli.py."""
+def fake_cfg(temp, mode="complete", profiles=None, status=None, timeout_s=None, cli=None, speed=SPEED, engine=None,
+             engine_close=None):
+    """A configuration whose kelvaroq-cli is the stand-in tests\\fake_kelvaroq_cli.py. engine: the stand-in
+    engine's executable (make_engine_exe); the run then watches that process name."""
     data = os.path.join(temp, "kelvaroq-data")
     if cli is None:
-        cli = [sys.executable, "-I", "-B", FAKE_CLI, "--fake-data", data, "--fake-speed", SPEED, "--fake-mode", mode]
+        cli = [sys.executable, "-I", "-B", FAKE_CLI, "--fake-data", data, "--fake-speed", speed, "--fake-mode", mode]
         if profiles is not None:
             cli += ["--fake-profiles", json.dumps(profiles)]
         if status:
             cli += ["--fake-status", json.dumps(status)]
+        if engine:
+            cli += ["--fake-engine", engine, "--fake-engine-life", "90"]
+            if engine_close:
+                cli += ["--fake-engine-close", engine_close]
     cfg = {"work_dir": os.path.join(temp, "work"), "fake": False,
            "kelvaroq": {"install_dir": os.path.join(temp, "Programs", "Kelvaroq"), "data_dir": data, "game": "1",
                         "cli": cli}}
     if timeout_s:
         cfg["kelvaroq"]["timeout_s"] = timeout_s
+    if engine:
+        cfg["kelvaroq"]["engine_exe"] = os.path.basename(engine)
     return cfg
 
 
@@ -667,17 +695,609 @@ class ProbeTests(unittest.TestCase):
         self.assertIsNone(differs["differences"][0]["profile"])
 
 
+# ---------------------------------------------------------------- detection (files only)
+
+def write_file(path, data=b""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+    return path
+
+
+def fake_installation(root, notes_version="9.8.7-test.1", engine=True, save=True):
+    """A constructed Kelvaroq installation and data folder: placeholder files, no Kelvaroq bytes."""
+    install = os.path.join(root, "local", "Programs", "Kelvaroq")
+    write_file(os.path.join(install, "kelvaroq-cli.exe"), b"MZ constructed starter")
+    if notes_version:
+        write_file(os.path.join(install, "RELEASE_NOTES.md"), "# Kelvaroq %s\n\nConstructed notes.\n" % notes_version)
+    if engine:
+        write_file(os.path.join(install, "native", "kelvaroq-engine.exe"), b"MZ constructed engine")
+    if save:
+        write_file(os.path.join(install, "native", "benchmark", "virage", "save", "slot", "data.bin"), b"constructed save")
+    data = os.path.join(root, "roaming", "Kelvaroq")
+    os.makedirs(os.path.join(data, "benchmarks"), exist_ok=True)
+    return install, data
+
+
+class NothingStarted:
+    """Fails the test when anything tries to start a process through the adapter's subprocess module."""
+
+    def __init__(self, case):
+        self.case = case
+        self.patches = [mock.patch.object(kelvaroq.subprocess, "Popen", side_effect=self.refuse),
+                        mock.patch.object(kelvaroq.subprocess, "run", side_effect=self.refuse)]
+
+    def refuse(self, *args, **_kwargs):
+        self.case.fail("a process was started: %r" % (args[:1],))
+
+    def __enter__(self):
+        for patch in self.patches:
+            patch.start()
+        return self
+
+    def __exit__(self, *_exc):
+        for patch in self.patches:
+            patch.stop()
+        return False
+
+
+class DetectTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.mkdtemp(prefix="rbench-kelvaroq-detect-")
+        self.environ = {"LOCALAPPDATA": os.path.join(self.temp, "local"),
+                        "APPDATA": os.path.join(self.temp, "roaming")}
+
+    def tearDown(self):
+        shutil.rmtree(self.temp, ignore_errors=True)
+
+    def test_a_fake_installation_gives_version_and_paths_and_starts_nothing(self):
+        install, data = fake_installation(self.temp)
+        cfg = {"kelvaroq": {"mode": "auto", "install_dir": install, "data_dir": data}}
+        with NothingStarted(self):
+            info = kelvaroq.detect(cfg, environ={})
+        self.assertTrue(info["installed"], info)
+        self.assertIsNone(info["reason"])
+        self.assertFalse(info["stand_in"])
+        self.assertEqual((info["version"], info["version_source"]), ("9.8.7-test.1", "RELEASE_NOTES.md heading"))
+        self.assertEqual(info["install_dir"], install)
+        self.assertEqual(info["cli"], os.path.join(install, "kelvaroq-cli.exe"))
+        self.assertEqual(info["engine_exe"], os.path.join(install, "native", "kelvaroq-engine.exe"))
+        self.assertEqual(info["data_dir"], data)
+        self.assertEqual(info["bundled_save"], os.path.join(install, "native", "benchmark", "virage", "save"))
+        self.assertEqual(info["problems"], [])
+        json.dumps(info)
+
+    def test_the_default_folders_follow_localappdata_and_appdata(self):
+        install, data = fake_installation(self.temp)
+        for cfg in ({}, {"kelvaroq": {"mode": "auto", "install_dir": None, "data_dir": None}},
+                    {"kelvaroq": {"install_dir": "%LOCALAPPDATA%\\Programs\\Kelvaroq",
+                                  "data_dir": "%APPDATA%\\Kelvaroq"}}):
+            with self.subTest(cfg=cfg), NothingStarted(self):
+                info = kelvaroq.detect(cfg, environ=self.environ)
+                self.assertTrue(info["installed"], info)
+                self.assertEqual((info["install_dir"], info["data_dir"]), (install, data))
+
+    def test_none_installed_says_so_and_starts_nothing(self):
+        for environ, install in ((self.environ, os.path.join(self.temp, "local", "Programs", "Kelvaroq")),
+                                 ({}, None)):
+            with self.subTest(install=install), NothingStarted(self):
+                info = kelvaroq.detect({"kelvaroq": {"mode": "auto", "install_dir": None, "data_dir": None}},
+                                       environ=environ)
+                self.assertFalse(info["installed"])
+                self.assertEqual(info["reason"], "Kelvaroq not found (optional)")
+                self.assertEqual(info["install_dir"], install)
+                for key in ("version", "cli", "engine_exe", "data_dir", "bundled_save"):
+                    self.assertIsNone(info[key], key)
+
+    def test_an_installation_without_engine_save_or_data_folder_names_what_is_missing(self):
+        install, _data = fake_installation(self.temp, notes_version=None, engine=False, save=False)
+        info = kelvaroq.detect({"kelvaroq": {"install_dir": install,
+                                             "data_dir": os.path.join(self.temp, "no-data")}}, environ={})
+        self.assertTrue(info["installed"])
+        self.assertIsNone(info["version"])
+        self.assertIn("not found", info["version_source"])
+        self.assertIsNone(info["engine_exe"])
+        self.assertIsNone(info["data_dir"])
+        self.assertIsNone(info["bundled_save"])
+        self.assertEqual(len(info["problems"]), 2, info["problems"])
+
+    def test_the_version_resource_of_kelvaroq_exe_comes_first(self):
+        python = os.path.join(sys.base_prefix, "python.exe")
+        if os.name != "nt" or not os.path.isfile(python):
+            self.skipTest("needs Windows and the interpreter's python.exe (an executable with a version resource)")
+        install, _data = fake_installation(self.temp)
+        shutil.copyfile(python, os.path.join(install, "Kelvaroq.exe"))
+        with NothingStarted(self):
+            info = kelvaroq.detect({"kelvaroq": {"install_dir": install}}, environ={})
+        self.assertEqual(info["version_source"], "Kelvaroq.exe product version")
+        self.assertTrue(info["version"].startswith("%d.%d" % sys.version_info[:2]), info["version"])
+
+    def test_switched_off_reads_nothing(self):
+        install, data = fake_installation(self.temp)
+        cfg = {"kelvaroq": {"mode": "off", "install_dir": install, "data_dir": data}}
+        with NothingStarted(self), mock.patch.object(kelvaroq.os.path, "isfile", side_effect=AssertionError):
+            info = kelvaroq.detect(cfg, environ={})
+        self.assertFalse(info["installed"])
+        self.assertEqual(info["mode"], "off")
+        self.assertIn("switched off", info["reason"])
+        self.assertIn("switched off", kelvaroq._Context(cfg).cli_problem())
+
+    def test_the_stand_in_is_detected_as_such(self):
+        info = kelvaroq.detect(fake_cfg(self.temp))
+        self.assertTrue(info["installed"] and info["stand_in"], info)
+        info = kelvaroq.detect(fake_cfg(self.temp, cli=[os.path.join(self.temp, "nowhere.exe")]))
+        self.assertFalse(info["installed"])
+        self.assertIn("stand-in", info["reason"])
+        info = kelvaroq.detect({"work_dir": self.temp, "fake": True})
+        self.assertTrue(info["installed"] and info["stand_in"], info)
+        self.assertEqual(info["cli"], FAKE_CLI)
+
+    def test_a_stand_in_watches_a_process_name_no_kelvaroq_process_has(self):
+        self.assertEqual(kelvaroq.watched_exe(fake_cfg(self.temp)), STAND_IN_ENGINE)
+        self.assertEqual(kelvaroq.watched_exe({"work_dir": self.temp, "fake": True}), STAND_IN_ENGINE)
+        self.assertEqual(kelvaroq.watched_exe({"kelvaroq": {"install_dir": self.temp}}), "kelvaroq-engine.exe")
+
+    def test_install_record_hashes_the_installation_read_only(self):
+        install, _data = fake_installation(self.temp)
+        virage = os.path.join(install, "native", "benchmark", "virage")
+        write_file(os.path.join(virage, "shvi", "shvi_core.dll"), b"constructed hook")
+        before = sorted(os.walk(install))
+        record = kelvaroq.install_record({"kelvaroq": {"install_dir": install}})
+        self.assertEqual(sorted(os.walk(install)), before)
+        self.assertEqual(record["hook_sha256"], hashlib.sha256(b"constructed hook").hexdigest())
+        self.assertIsNone(record["plugin_sha256"])
+        line = "slot/data.bin\t%d\t%s\n" % (len(b"constructed save"), hashlib.sha256(b"constructed save").hexdigest())
+        self.assertEqual(record["save_sha256"], hashlib.sha256(line.encode("utf-8")).hexdigest())
+        parts = kelvaroq.record_parts(record, {"save": "bundled", "save_sha256": "f" * 8})
+        self.assertEqual(parts["save"]["kind"], "kelvaroq-bundled")
+        self.assertEqual(parts["save"]["sha256"], record["save_sha256"])
+        self.assertEqual(parts["save"]["kelvaroq_sha256"], "f" * 8)
+        self.assertTrue(parts["hook_pack"]["kelvaroq_own"])
+        self.assertEqual(parts["hook_pack"]["hook_sha256"], record["hook_sha256"])
+        self.assertEqual(kelvaroq.record_parts(record, {"save": "player"})["save"],
+                         {"kind": "kelvaroq-player", "sha256": None, "kelvaroq_sha256": None, "snapshot": None})
+
+
+class VendorFreeTests(unittest.TestCase):
+    def test_the_adapter_imports_nothing_from_vendor(self):
+        with open(kelvaroq.__file__, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        imported = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.ImportFrom):
+                imported.add(node.module or "")
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+        self.assertEqual({name for name in imported if name.split(".")[-1] == "vendor"}, set(), imported)
+        names = {node.value.id for node in ast.walk(ast.parse(source))
+                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)}
+        self.assertNotIn("vendor", names)
+
+    def test_the_adapter_works_where_vendor_cannot_be_imported(self):
+        script = ("import sys\n"
+                  "class Block:\n"
+                  "    def find_spec(self, name, path=None, target=None):\n"
+                  "        if name == 'rbench.vendor':\n"
+                  "            raise ImportError('vendor is blocked')\n"
+                  "sys.meta_path.insert(0, Block())\n"
+                  "sys.path.insert(0, sys.argv[1])\n"
+                  "from rbench import kelvaroq\n"
+                  "info = kelvaroq.detect({'kelvaroq': {'install_dir': sys.argv[2]}}, environ={})\n"
+                  "assert info['installed'] is False, info\n"
+                  "print('rbench.vendor' in sys.modules)\n")
+        done = subprocess.run([sys.executable, "-I", "-c", script, REPO, os.path.join(REPO, "no-such-folder")],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "False")
+
+
+# ---------------------------------------------------------------- stopping: the policy, on a table of processes
+
+class ProcessTable:
+    """A constructed table of processes and windows standing in for Windows, for run_engines and stop_engines."""
+
+    def __init__(self, entries, windows):
+        self.entries = {pid: dict(entry, pid=pid) for pid, entry in entries.items()}  # pid -> {name, started, alive}
+        self.windows = windows                                                  # pid -> [hwnd] or a function
+        self.posted = []
+        self.terminated = []
+        self.close_ends = set()                                                 # pids a close ends
+
+    def processes(self):
+        return [(pid, 0, entry["name"]) for pid, entry in self.entries.items() if entry["alive"]]
+
+    def start_time(self, pid):
+        entry = self.entries.get(pid)
+        return entry["started"] if entry and entry["alive"] else None
+
+    def alive(self, pid):
+        entry = self.entries.get(pid)
+        return bool(entry and entry["alive"])
+
+    def windows_of(self, pid):
+        found = self.windows.get(pid, [])
+        return list(found() if callable(found) else found)
+
+    def post_close(self, hwnd):
+        self.posted.append(hwnd)
+        for pid in list(self.close_ends):
+            if hwnd in self.windows_of(pid):
+                self.entries[pid]["alive"] = False
+        return True
+
+    def terminate(self, pid):
+        self.terminated.append(pid)
+        self.entries[pid]["alive"] = False
+        return True
+
+    def patches(self):
+        return [mock.patch.object(kelvaroq, "list_processes", self.processes),
+                mock.patch.object(kelvaroq, "_start_time", self.start_time),
+                mock.patch.object(kelvaroq, "_pid_alive", self.alive),
+                mock.patch.object(kelvaroq, "_windows_of", self.windows_of),
+                mock.patch.object(kelvaroq.winutil, "post_close", self.post_close),
+                mock.patch.object(kelvaroq, "_terminate", self.terminate),
+                mock.patch.dict(kelvaroq.TIMING, {"poll_s": 0.01, "close_rescan_s": 0.03, "kill_wait_s": 0.3})]
+
+
+class StopPolicyTests(unittest.TestCase):
+    """Who gets a close and who may be ended: only the engines the run saw start; never the launcher."""
+
+    CLI, LAUNCHER, ENGINE, OLD_ENGINE, STARTER, WATCH = 100, 200, 300, 400, 500, 600
+
+    def setUp(self):
+        self.table = ProcessTable(
+            {self.CLI: {"name": "kelvaroq-cli.exe", "started": 1000, "alive": True},
+             self.LAUNCHER: {"name": "kelvaroq-desktop.exe", "started": 1001, "alive": True},
+             self.ENGINE: {"name": "kelvaroq-engine.exe", "started": 1002, "alive": True},
+             self.OLD_ENGINE: {"name": "kelvaroq-engine.exe", "started": 900, "alive": True},
+             self.STARTER: {"name": "Kelvaroq.exe", "started": 950, "alive": True},
+             self.WATCH: {"name": "kelvaroq-watch.exe", "started": 1003, "alive": True}},
+            {self.CLI: [0x1001], self.LAUNCHER: [0x2001, 0x2002], self.ENGINE: [0x3001, 0x3002],
+             self.OLD_ENGINE: [0x4001], self.STARTER: [0x5001], self.WATCH: [0x6001]})
+        self.lines = []
+        for patch in self.table.patches():
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def listed(self, **more):
+        return dict({"kelvaroq_engines": [{"pid": self.ENGINE, "started": 1002}]}, **more)
+
+    def assert_others_untouched(self):
+        for pid in (self.CLI, self.LAUNCHER, self.OLD_ENGINE, self.STARTER, self.WATCH):
+            self.assertTrue(self.table.alive(pid), pid)
+            for hwnd in self.table.windows_of(pid):
+                self.assertNotIn(hwnd, self.table.posted)
+
+    def test_a_close_that_ends_the_engine_touches_nothing_else(self):
+        self.table.close_ends.add(self.ENGINE)
+        report = {}
+        left = kelvaroq.stop_engines(self.listed(), self.lines.append, wait_s=2, report=report)
+        self.assertEqual(left, [])
+        self.assertEqual(self.table.posted, [0x3001, 0x3002])
+        self.assertEqual(self.table.terminated, [])
+        self.assertTrue(report["window_closed"])
+        self.assertEqual((report["engines"], report["ended"], report["killed"], report["windows"]),
+                         ([self.ENGINE], [self.ENGINE], [], 2))
+        self.assertLess(report["seconds"], 1.5)
+        self.assert_others_untouched()
+
+    def test_an_engine_that_ignores_the_close_is_ended_and_nothing_else(self):
+        report = {}
+        left = kelvaroq.stop_engines(self.listed(), self.lines.append, wait_s=0.3, report=report)
+        self.assertEqual(left, [])
+        self.assertEqual(self.table.terminated, [self.ENGINE])
+        self.assertEqual(sorted(self.table.posted), [0x3001, 0x3002], "each window gets one close")
+        self.assertEqual(report["killed"], [self.ENGINE])
+        self.assertTrue(any("ended by force" in line for line in self.lines), self.lines)
+        self.assert_others_untouched()
+
+    def test_an_engine_started_after_the_runs_cli_counts_while_that_cli_runs(self):
+        info = {"kelvaroq_cli_pid": self.CLI, "kelvaroq_cli_started": 1000}
+        self.assertEqual([entry["pid"] for entry in kelvaroq.run_engines(info)], [self.ENGINE])
+        self.table.entries[self.CLI]["started"] = 999
+        self.assertEqual(kelvaroq.run_engines(info), [], "another process now has that id")
+        self.table.entries[self.CLI].update(started=1000, alive=False)
+        self.assertEqual(kelvaroq.run_engines(info), [], "the run's kelvaroq-cli has ended: nothing is the run's")
+
+    def test_nothing_is_touched_without_the_runs_engines(self):
+        for info in ({},
+                     {"kelvaroq_cli_pid": 12345, "kelvaroq_cli_started": 1000},
+                     {"kelvaroq_engines": [{"pid": self.ENGINE, "started": 777}]},
+                     self.listed(kelvaroq_engine_exe="kelvaroq-desktop.exe"),
+                     {"kelvaroq_engines": [{"pid": self.LAUNCHER, "started": 1001}],
+                      "kelvaroq_engine_exe": "Kelvaroq-Desktop.exe"},
+                     {"kelvaroq_engines": [{"pid": self.STARTER, "started": 950}], "kelvaroq_engine_exe": "Kelvaroq.exe"}):
+            with self.subTest(info=info):
+                self.assertEqual(kelvaroq.stop_engines(info, self.lines.append, wait_s=0.2), [])
+        self.assertEqual((self.table.posted, self.table.terminated), ([], []))
+
+    def test_a_window_made_after_the_first_look_gets_its_close(self):
+        looks = {"n": 0}
+
+        def late():
+            looks["n"] += 1
+            return [0x3001] if looks["n"] >= 3 else []
+
+        self.table.windows[self.ENGINE] = late
+        self.table.close_ends.add(self.ENGINE)
+        report = {}
+        kelvaroq.stop_engines(self.listed(), self.lines.append, wait_s=3, report=report)
+        self.assertEqual(self.table.posted, [0x3001])
+        self.assertEqual(self.table.terminated, [])
+        self.assertTrue(report["window_closed"])
+        self.assertTrue(any("no visible window yet" in line for line in self.lines), self.lines)
+
+    def test_a_stop_waits_for_done_even_before_an_engine_exists(self):
+        calls = {"n": 0}
+
+        def done():
+            calls["n"] += 1
+            return calls["n"] >= 5
+
+        report = {}
+        kelvaroq.stop_engines({"kelvaroq_cli_pid": 12345, "kelvaroq_cli_started": 1}, self.lines.append,
+                              wait_s=3, done=done, report=report)
+        self.assertGreaterEqual(calls["n"], 5)
+        self.assertLess(report["seconds"], 2.5)
+        self.assertEqual((report["engines"], self.table.posted, self.table.terminated), ([], [], []))
+
+    def test_escape_is_never_sent(self):
+        with open(kelvaroq.__file__, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        self.assertFalse(hasattr(kelvaroq, "_post_escape"))
+        for text in ("0x0100", "0x0101", "0x1B", "keybd_event", "SendInput", "VK_ESCAPE"):
+            self.assertNotIn(text, source)
+
+
+class RunStopTests(unittest.TestCase):
+    """The adapter's own stop, on the table of processes: the window close comes after kelvaroq-cli stop."""
+
+    def setUp(self):
+        self.temp = tempfile.mkdtemp(prefix="rbench-kelvaroq-runstop-")
+        self.addCleanup(shutil.rmtree, self.temp, True)
+
+    def test_a_stop_in_a_hurry_closes_the_window_and_sends_no_key(self):
+        table = ProcessTable({700: {"name": STAND_IN_ENGINE, "started": 5, "alive": True}}, {700: [0x7001]})
+        for patch in table.patches():
+            patch.start()
+            self.addCleanup(patch.stop)
+        run = kelvaroq._Run(fake_cfg(self.temp), preset(), [1], False, os.path.join(self.temp, "run"), None,
+                            lambda _line: None, hurry=lambda: True)
+        run.engines[700] = {"pid": 700, "first_seen_qpc": 1, "last_seen_qpc": 1, "started": 5}
+        with mock.patch.object(kelvaroq.subprocess, "Popen") as popen:
+            run.stop("console_closed")
+        self.assertEqual(table.posted, [0x7001])
+        self.assertIn("kelvaroq_window_closed", run.flags)
+        self.assertEqual(popen.call_args[0][0][-2:], ["stop", "--json"])
+        self.assertEqual(table.terminated, [])
+
+
+# ---------------------------------------------------------------- stopping: a stand-in engine with a real window
+
+def player_processes():
+    """The runners and games now running (lower-case names); nothing when the list cannot be read."""
+    try:
+        names = {name.lower() for _pid, _parent, name in kelvaroq.list_processes()}
+    except OSError:
+        return []
+    return sorted(names & set(PLAYER_PROCESSES))
+
+
+def make_engine_exe(folder):
+    """The stand-in engine's executable: a copy of this Python interpreter named rbench-fake-engine.exe, with its
+    DLLs and a ._pth file naming the standard library (a process name no Kelvaroq or runner process has).
+    Returns its path, or None when it cannot be made here."""
+    base = sys.base_prefix
+    python = os.path.join(base, "python.exe")
+    if os.name != "nt" or not os.path.isfile(python):
+        return None
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, STAND_IN_ENGINE)
+    shutil.copyfile(python, target)
+    for name in os.listdir(base):
+        lowered = name.lower()
+        if lowered.endswith(".dll") and (lowered.startswith("python") or lowered.startswith("vcruntime")):
+            shutil.copyfile(os.path.join(base, name), os.path.join(folder, name))
+    with open(os.path.join(folder, STAND_IN_ENGINE[:-4] + "._pth"), "w", encoding="utf-8") as handle:
+        handle.write("%s\n%s\n" % (os.path.join(base, "Lib"), os.path.join(base, "DLLs")))
+    try:
+        done = subprocess.run([target, "-c", "import ctypes, json, subprocess"], capture_output=True, timeout=60,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return target if done.returncode == 0 else None
+
+
+def read_lines(path):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    except OSError:
+        return []
+
+
+class EngineWindowTests(unittest.TestCase):
+    """The live fault, with stand-ins: kelvaroq-cli stop does not end the job, Escape does nothing, closing the
+    engine's game window (WM_SYSCOMMAND/SC_CLOSE) ends it. The window is off screen and never activated."""
+
+    @classmethod
+    def setUpClass(cls):
+        if os.name != "nt":
+            raise unittest.SkipTest("Windows windows and processes")
+        busy = player_processes()
+        if busy:
+            raise unittest.SkipTest("a runner or the game runs (%s): no window is opened while someone may play"
+                                    % ", ".join(busy))
+        cls.tools = tempfile.mkdtemp(prefix="rbench-kelvaroq-engine-")
+        cls.engine = make_engine_exe(cls.tools)
+        if cls.engine is None:
+            shutil.rmtree(cls.tools, ignore_errors=True)
+            raise unittest.SkipTest("the stand-in engine (a renamed copy of python.exe) cannot be made here")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tools, ignore_errors=True)
+
+    def setUp(self):
+        self.temp = tempfile.mkdtemp(prefix="rbench-kelvaroq-window-")
+        self.data = os.path.join(self.temp, "kelvaroq-data")
+        self.run_dir = os.path.join(self.temp, "runs", "20260101T120000Z-kelvaroq-a")
+        self.lines = []
+        self.started = []
+        self.addCleanup(shutil.rmtree, self.temp, True)
+        self.addCleanup(self.end_leftovers)
+
+    def end_leftovers(self):
+        """What of ours still runs after a failed test: the engines get their quit, then end."""
+        for data in (self.data, os.path.join(self.temp, "other-data")):
+            if os.path.isdir(os.path.join(data, "engine")):
+                write_file(os.path.join(data, "engine", "quit.flag"), b"quit\n")
+        for process in self.started:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        pids = []
+        for name in (self.engine_file("ready.json"), os.path.join(self.data, "cli", "launcher.json")):
+            try:
+                with open(name, "r", encoding="utf-8") as handle:
+                    pids.append((json.load(handle)["pid"], os.path.getmtime(name)))
+            except (OSError, ValueError, KeyError):
+                pass
+        ours = (STAND_IN_ENGINE, os.path.basename(sys.executable).lower())
+        for pid, written in pids:
+            started = kelvaroq._start_time(pid)
+            names = [exe.lower() for found, _parent, exe in kelvaroq.list_processes() if found == pid]
+            # The same process: its name, and a start before the file it wrote (an id may be used again).
+            if names and names[0] in ours and started is not None \
+                    and (started - 116444736000000000) / 1e7 <= written + 1:
+                end = time.monotonic() + 5
+                while kelvaroq._pid_alive(pid) and time.monotonic() < end:
+                    time.sleep(0.1)
+                if kelvaroq._pid_alive(pid):
+                    kelvaroq._terminate(pid)
+
+    def engine_file(self, name):
+        return os.path.join(self.data, "engine", name)
+
+    def stop_when_the_engine_runs(self, at):
+        def should_abort():
+            if not os.path.exists(self.engine_file("ready.json")):
+                return None
+            at.setdefault("ready", time.monotonic())
+            if time.monotonic() - at["ready"] < 0.5:
+                return None
+            at.setdefault("asked", time.monotonic())
+            return ("stop_requested", "rbench-cli stop was called")
+        return should_abort
+
+    def run_with_engine(self, engine_close=None, timing=None):
+        cfg = fake_cfg(self.temp, mode="ignore-stop", speed="2", engine=self.engine, engine_close=engine_close)
+        at = {}
+        engines = []
+        with mock.patch.dict(kelvaroq.TIMING, dict({"stop_wait_s": 1.0, "process_poll_s": 0.5}, **(timing or {}))):
+            result = kelvaroq.run_kelvaroq(cfg, preset(profile="rbench-a"), [1], False, self.run_dir, StubCapture(),
+                                           self.lines.append, should_abort=self.stop_when_the_engine_runs(at),
+                                           on_engine=engines.append)
+        self.assertIn("asked", at, "the stand-in engine never made its window: %s" % self.lines[-5:])
+        self.stop_seconds = time.monotonic() - at["asked"]
+        self.engines_noted = engines
+        return result
+
+    def assert_launcher_ended_by_itself(self):
+        with open(os.path.join(self.data, "cli", "launcher-exit.json"), "r", encoding="utf-8") as handle:
+            finished = json.load(handle)
+        self.assertTrue(finished["by_itself"])
+        self.assertEqual(finished["code"], 5)
+
+    def test_a_job_that_ignores_stop_ends_when_its_game_window_is_closed(self):
+        result = self.run_with_engine()
+        self.assertEqual((result["status"], result["failure"]["code"]), ("aborted", "stop_requested"),
+                         result["failure"])
+        flags = result["flags"]
+        self.assertIn("kelvaroq_stop_requested", flags)
+        self.assertIn("kelvaroq_window_closed", flags)
+        self.assertNotIn("runner_killed", flags)
+        self.assertNotIn("kelvaroq_cli_killed", flags)
+        info = result["runner"]["kelvaroq"]
+        self.assertEqual(info["exit_code"], 5, "the stand-in's own end after its game was closed")
+        self.assertEqual(info["stop_exit_code"], 0, "kelvaroq-cli stop answered, and the job went on")
+        self.assertTrue(info["stop"]["window_closed"])
+        self.assertEqual(info["stop"]["killed"], [])
+        self.assertEqual(len(info["stop"]["ended"]), 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.data, "cli", "stop-calls.txt")))
+        messages = read_lines(self.engine_file("messages.jsonl"))
+        self.assertIn(0xF060, [m.get("command") for m in messages if m["message"] == "syscommand"])
+        self.assertEqual([m for m in messages if m["message"] in ("keydown", "keyup")], [], "no Escape, no key")
+        with open(self.engine_file("exit.json"), "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["how"], "window closed")
+        self.assert_launcher_ended_by_itself()
+        self.assertLess(self.stop_seconds, 15.0)
+        noted = self.engines_noted[-1]
+        self.assertEqual(noted["kelvaroq_engine_exe"], STAND_IN_ENGINE)
+        self.assertEqual(len(noted["kelvaroq_engines"]), 1)
+        self.assertEqual(result["runner"]["process_id"], noted["kelvaroq_engines"][0]["pid"])
+
+    def test_an_engine_that_ignores_the_close_is_ended_and_the_launcher_is_not(self):
+        result = self.run_with_engine(engine_close="ignore", timing={"close_wait_s": 3.0})
+        self.assertEqual(result["status"], "aborted", result["failure"])
+        self.assertIn("kelvaroq_window_closed", result["flags"])
+        self.assertIn("runner_killed", result["flags"])
+        self.assertNotIn("kelvaroq_cli_killed", result["flags"])
+        self.assertEqual(len(result["runner"]["kelvaroq"]["stop"]["killed"]), 1)
+        self.assertFalse(os.path.exists(self.engine_file("exit.json")), "the engine was ended, it did not quit")
+        messages = read_lines(self.engine_file("messages.jsonl"))
+        self.assertTrue(any(m["message"] == "syscommand" for m in messages))
+        self.assertEqual([m for m in messages if m["message"] in ("keydown", "keyup")], [])
+        self.assert_launcher_ended_by_itself()
+
+    def start_engine(self, data):
+        process = subprocess.Popen([self.engine, FAKE_CLI, "--fake-data", data, "--fake-engine-life", "60", "engine"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.started.append(process)
+        ready = os.path.join(data, "engine", "ready.json")
+        end = time.monotonic() + 30
+        while not os.path.exists(ready):
+            self.assertIsNone(process.poll(), "the stand-in engine did not start")
+            self.assertLess(time.monotonic(), end, "the stand-in engine did not make its window")
+            time.sleep(0.05)
+        return process
+
+    def test_stop_engines_closes_the_engine_a_lock_names_and_no_other(self):
+        ours = self.start_engine(self.data)
+        other_data = os.path.join(self.temp, "other-data")
+        other = self.start_engine(other_data)
+        info = {"kelvaroq_engine_exe": STAND_IN_ENGINE,
+                "kelvaroq_engines": [{"pid": ours.pid, "started": kelvaroq._start_time(ours.pid)}]}
+        report = {}
+        left = kelvaroq.stop_engines(info, self.lines.append, wait_s=15, report=report)
+        self.assertEqual(left, [])
+        self.assertEqual(ours.wait(timeout=5), 0)
+        self.assertEqual((report["engines"], report["killed"]), ([ours.pid], []))
+        self.assertTrue(report["window_closed"])
+        self.assertIsNone(other.poll(), "an engine the lock does not name is never touched")
+        self.assertEqual(read_lines(os.path.join(other_data, "engine", "messages.jsonl")), [])
+        with open(self.engine_file("exit.json"), "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["how"], "window closed")
+
+
 # ---------------------------------------------------------------- real Kelvaroq files, read only
 
 def real_run_folders():
-    folder = os.path.join(REAL_DATA, "benchmarks")
-    try:
-        names = sorted(os.listdir(folder))
-    except OSError:
-        return []
-    return [os.path.join(folder, name) for name in names
-            if os.path.isfile(os.path.join(folder, name, "bench-plan.json"))
-            and os.path.isfile(os.path.join(folder, name, "scenario.jsonl"))]
+    """Kelvaroq run folders below the RBENCH_REAL_DATA folders, found by their files (never by name)."""
+    found = []
+    for root in REAL_DATA_FOLDERS:
+        base_depth = os.path.normpath(root).count(os.sep)
+        for folder, dirs, names in os.walk(root):
+            if os.path.normpath(folder).count(os.sep) - base_depth >= 4:
+                dirs[:] = []
+            if {"bench-plan.json", "scenario.jsonl", "results.json"} <= set(names):
+                found.append(folder)
+                dirs[:] = []
+    return sorted(set(found))
 
 
 def listing(folder):
@@ -689,7 +1309,7 @@ def listing(folder):
     return state
 
 
-@unittest.skipUnless(real_run_folders(), "no Kelvaroq run folder on this PC")
+@unittest.skipUnless(real_run_folders(), "opt-in: set RBENCH_REAL_DATA to folders that hold Kelvaroq run folders")
 class RealImportTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.mkdtemp(prefix="rbench-kelvaroq-real-")
@@ -729,14 +1349,18 @@ class RealImportTests(unittest.TestCase):
 
     def test_the_engine_log_of_a_run_is_found_by_its_folder_name(self):
         source = real_run_folders()[-1]
-        found = kelvaroq.find_engine_log(REAL_DATA, source, 0)
+        parent = os.path.dirname(source)
+        if os.path.basename(parent).lower() != "benchmarks":
+            self.skipTest("the run folder is not in a Kelvaroq data folder's benchmarks folder")
+        found = kelvaroq.find_engine_log(os.path.dirname(parent), source, 0)
         if found is None:
             self.skipTest("the engine log of %s has rotated away" % os.path.basename(source))
         with open(found, "rb") as handle:
             self.assertIn(os.path.basename(source).encode("ascii"), handle.read())
 
 
-@unittest.skipUnless(os.path.isfile(REAL_CLI), "Kelvaroq is not installed on this PC")
+@unittest.skipUnless(REAL_KELVAROQ and os.path.isfile(REAL_CLI),
+                     "opt-in: set RBENCH_REAL_KELVAROQ=1 with Kelvaroq installed (starts its kelvaroq-cli)")
 class RealDryRunTests(unittest.TestCase):
     """docs\\cli.md: `--dry-run` "prints the plan ... and plays nothing" (the matrix form). Reads only."""
 
