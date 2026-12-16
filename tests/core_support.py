@@ -191,19 +191,22 @@ def stub_capture_module():
         return StubCapture(cfg.get("presentmon_exe"), cfg.get("presentmon_sha256"), run_dir, process_name)
 
     capture.open = open_capture
+    capture.status = lambda cfg: {"backend": "fake" if cfg.get("fake") else "direct", "ready": True,
+                                  "detail": "stand-in capture", "leftover_session": False, "broker_running": False}
     return capture
 
 
 @contextlib.contextmanager
-def stub_modules(kelvaroq_result=None, without=(), capture=False, library=None):
+def stub_modules(kelvaroq_result=None, without=(), capture=True, library=None):
     """Stand-ins for the other owners' modules while the block runs. Yields the
     list of analysis calls, each (step, the run's status at that moment).
-    Modules named in without are made unimportable instead. capture: also stand
-    in for capture.py (capture.open); library: a stub library module (stub_library_module)."""
+    Modules named in without are made unimportable instead. capture: stand in
+    for capture.py (capture.open gives a StubCapture; WP-D's real module would
+    use the real presentmon, which is stubbed here); False: no capture.py at all,
+    as before WP-D. library: a stub library module (stub_library_module)."""
     calls = []
     modules = _stub_modules(calls, kelvaroq_result)
-    if capture:
-        modules["rbench.capture"] = stub_capture_module()
+    modules["rbench.capture"] = stub_capture_module() if capture else None
     if library is not None:
         modules["rbench.library"] = library
     for name in without:
@@ -317,15 +320,16 @@ def only_run_dir(work_dir):
 
 
 def run_fake(work_dir, runner="vodka", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
-             without=(), during=None, display="", library=None, capture=False, **arguments):
+             without=(), during=None, display="", library=None, capture=True, **arguments):
     """One harness run with the fake runner in work_dir. Returns a dict with
     "code", "run_dir" (None when no folder was made), "record", "output" and
     "calls" (the analysis steps the stand-ins saw). during(work_dir), when
     given, runs on a thread beside the harness. display names the stand-in
     display state (RBENCH_FAKE_DISPLAY, rbench.display.FAKE_VARIANTS).
-    library: a stub library module (stub_library_module()); capture: stand in
-    for capture.py too. Other arguments (build, emit, capture_factory, job, ...)
-    go to runone.run."""
+    library: a stub library module (stub_library_module()); capture: True
+    stands in for capture.py (capture.open), False runs without it (the
+    presentmon path of a build before WP-D). Other arguments (build, emit,
+    capture_factory, job, ...) go to runone.run."""
     import io
     import threading
     from rbench import runone

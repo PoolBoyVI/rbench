@@ -88,8 +88,12 @@ class PlayOnce(unittest.TestCase):
         watcher = emitter.subscribe()
 
         def cancel_when_started():
-            while watcher.get(timeout=60)["type"] != "runner_started":
-                pass
+            while True:
+                event = watcher.get(timeout=60)
+                if event["type"] == "runner_started":
+                    break
+            # Once its window is there, so that it is closed the orderly way (before, it would be ended by force).
+            core_support.wait_for(lambda: winutil.find_main_window(event["data"]["pid"]), 30)
             cancel.set()
 
         helper = threading.Thread(target=cancel_when_started, daemon=True)

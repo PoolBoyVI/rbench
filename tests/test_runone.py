@@ -176,6 +176,30 @@ class HarnessTest(unittest.TestCase):
         self.assertIn("(process %d)" % ours.pid, checks["processes"]["detail"])
         self.assertNotIn("(process %d)" % theirs.pid, checks["processes"]["detail"])
 
+    def test_real_preflight_asks_the_capture_module_when_there_is_one(self):
+        cfg = self.real_config()
+        with core_support.stub_modules(capture=True):
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "ok")
+            self.assertEqual(checks["presentmon"]["detail"], "backend direct: stand-in capture")
+            self.assertEqual(checks["elevated"]["state"], "ok")
+            sys.modules["rbench.capture"].status = lambda cfg: {"backend": "none", "ready": False,
+                                                                "detail": "the capture broker is not installed"}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "fail")
+            self.assertIn(checks["presentmon"], runone.refusals(checks.values()))
+            self.assertIn("not installed", checks["presentmon"]["detail"])
+            dry = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi", purpose="dry")}
+            self.assertEqual(dry["presentmon"]["state"], "warn")
+
+            def broken(cfg):
+                raise RuntimeError("no ETW")
+
+            sys.modules["rbench.capture"].status = broken
+            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            self.assertEqual(checks["presentmon"]["state"], "warn")
+            self.assertIn("RuntimeError: no ETW", checks["presentmon"]["detail"])
+
     def test_real_preflight_needs_the_profile_container(self):
         cfg = core_support.fake_config(self.work, fake=False)
         with core_support.stub_modules():

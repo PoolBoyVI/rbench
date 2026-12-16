@@ -49,7 +49,8 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(result["calls"], [("analyse", status), ("checks", status), ("report", status)])
 
     def test_complete(self):
-        result = self.run_fake(zones="4,5")
+        # Without capture.py (the presentmon path); the other outcomes go through capture.open's stand-in.
+        result = self.run_fake(zones="4,5", capture=False)
         record = result["record"]
         self.assertEqual(result["code"], 0, result["output"])
         self.assertEqual(record["status"], "complete")

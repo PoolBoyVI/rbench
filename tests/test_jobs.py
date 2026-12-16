@@ -49,6 +49,13 @@ class Requests(unittest.TestCase):
         self.assertEqual(jobs.normalize(self.cfg, {"runs": ["vodka"], "zones": [1, 3]})["zones"], "1,3")
         self.assertEqual(jobs.normalize(self.cfg, {"runs": ["vodka"]})["repeats"], 3)
 
+    def test_the_default_preset_follows_the_settings_then_the_graphics_vendor(self):
+        self.assertEqual(jobs.default_preset(dict(self.cfg, defaults={"preset": "b"})), "b")
+        with mock.patch.object(jobs.winutil, "gpu_info", create=True, return_value={"vendor": "nvidia"}):
+            self.assertEqual(jobs.default_preset(self.cfg), "a")
+        with mock.patch.object(jobs.winutil, "gpu_info", create=True, return_value={"vendor": "amd"}):
+            self.assertEqual(jobs.default_preset(self.cfg), "b")
+
     def test_wrong_requests(self):
         cases = [([], "a JSON object"), ({"runs": []}, "at least one runner"), ({"runs": ["vodka"], "colour": 1},
                                                                                   "unknown key"),

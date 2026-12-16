@@ -423,7 +423,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
         else:
             _check(checks, "game", "fail", "game_exe is not a file: %r" % game)
 
-    if optional_module("capture") is None:
+    capture = optional_module("capture")
+    if capture is None:
         exe = cfg["presentmon_exe"]
         if not os.path.isfile(exe):
             _check(checks, "presentmon", "fail", "PresentMon is missing: %s" % exe)
@@ -431,6 +432,16 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "presentmon", "fail", "PresentMon's SHA-256 is not the pinned one: %s" % exe)
         else:
             _check(checks, "presentmon", "ok", "%s, hash as pinned" % exe)
+    elif hasattr(capture, "status") and (runner is None or source or kelvaroq):
+        # capture.status (WP-D) starts nothing and asks for nothing: is a capture possible here, and how.
+        try:
+            found = capture.status(cfg) or {}
+        except Exception as error:                       # another owner's code: named, never a crash
+            _check(checks, "presentmon", "warn", "the frame capture cannot be checked: %s: %s" % (
+                type(error).__name__, error))
+        else:
+            detail = "backend %s: %s" % (found.get("backend", "?"), found.get("detail") or "")
+            _check(checks, "presentmon", "ok" if found.get("ready") else hard, detail.rstrip(": "))
 
     if runner is None or source:
         vendor_problems = _vendor_problems(cfg)

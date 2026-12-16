@@ -124,16 +124,14 @@ def default_preset(cfg):
         return preset
     from . import presets, runone
     vendor = None
-    if not (cfg or {}).get("fake"):
-        name = None
+    if getattr(winutil, "gpu_info", None) is not None:
+        vendor = runone.gpu_vendor({})                 # DXGI (WP-D): any vendor, no vendor tool
+    elif not (cfg or {}).get("fake"):
         try:
-            found = winutil.gpu_query()
-            name = (found or {}).get("gpu")
+            name = (winutil.gpu_query() or {}).get("gpu")
         except Exception:
             name = None
         vendor = runone.gpu_vendor({"gpu": name})
-    elif getattr(winutil, "gpu_info", None) is not None:
-        vendor = runone.gpu_vendor({})
     return presets.default_preset_name(vendor)
 
 
