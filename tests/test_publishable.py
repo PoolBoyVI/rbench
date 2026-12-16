@@ -143,15 +143,19 @@ def read_allow(path=ALLOW_FILE):
     return allowed
 
 
+MADE_UP_DRIVE_PATH = re.compile(r"[A-Za-z]:\\(?:\w(?:\\|(?![\w.~$\\-]))|(?![\w.~$\\-]))")
+
+
 def _plain_path(text):
     return text.replace("\\\\", "\\").replace("/", "\\")
 
 
 def path_is_allowed(path, roots):
     """A drive path (the text from its drive letter on) under one of the placeholder roots: case-insensitive, whole
-    folder names; a root may hold spaces. A bare drive ("C:\\") is allowed."""
+    folder names; a root may hold spaces. A bare drive ("C:\\") and a first folder of one character ("C:\\x\\...",
+    plainly made up) are allowed."""
     plain = _plain_path(path)
-    if re.match(r"[A-Za-z]:\\(?![\w.~$\\-])", plain):
+    if MADE_UP_DRIVE_PATH.match(plain):
         return True
     lowered = plain.lower()
     for root in roots:
@@ -364,6 +368,10 @@ class Rules(unittest.TestCase):
         self.assertTrue(path_is_allowed("C:/Program Files/q %X%", roots))
         self.assertTrue(path_is_allowed("C:\\ and", roots))
         self.assertTrue(path_is_allowed("C:\\work", roots))
+        self.assertTrue(path_is_allowed("C:\\x\\data and", roots))
+        self.assertTrue(path_is_allowed('D:\\\\d" b', roots))
+        self.assertFalse(path_is_allowed("C:\\xy\\data", roots))
+        self.assertFalse(path_is_allowed("C:\\x.exe", roots))
         self.assertFalse(path_is_allowed("C:\\workshop\\x", roots))
         self.assertFalse(path_is_allowed("C:\\Program Filesx\\y", roots))
         self.assertFalse(path_is_allowed("E:\\elsewhere\\z", roots))
