@@ -7,7 +7,8 @@ or a cancel.
 Installs replay constructed answers on the real host names (fetch's replay transport) with constructed files and
 pins of the same shape; nothing reaches the network. The graphics vendor is a stub of winutil.gpu_info (WP-D).
 One opt-in test downloads the real runtimes into a temporary folder: RBENCH_LIVE_RUNTIMES=1 (about 350 MB, only
-with the user's yes)."""
+with the user's yes). Another compares every pin with a runner's own get-runtimes script, read only:
+RBENCH_REAL_DATA=<folder>[;<folder>...] holding that script (any name ending in .ps1 or .txt; found by its content)."""
 import copy
 import hashlib
 import io
@@ -28,7 +29,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
 import github_fixtures as fx  # noqa: E402
-from rbench import fetch, runtimes, winutil  # noqa: E402
+from rbench import fetch, github, runtimes, winutil  # noqa: E402
 
 # Design 3.6-3.8 and 7.3.12 abbreviate the pins as first and last hex digits; the full values are in
 # rbench/runtimes.json (a pin file of tests/publishable-allow.txt). (item, file path): (first, last).
@@ -127,6 +128,15 @@ class RealPins(unittest.TestCase):
     def test_dlss_hosts_were_narrowed_to_what_github_serves(self):
         self.assertEqual(self.items["dlss"]["hosts"], ["github.com", "raw.githubusercontent.com"])
         self.assertEqual(self.items["d3d12"]["hosts"], ["api.nuget.org"])
+
+    def test_dlss_and_streamline_sizes_come_from_the_pins_without_a_request(self):
+        replay = fx.ReplayTransport()
+        previous = fetch.set_transport(replay)
+        self.addCleanup(fetch.set_transport, previous)
+        sizes = runtimes.download_sizes(["dlss", "streamline"])
+        self.assertEqual(sizes, {"dlss": {"bytes": 58956912 + 26620, "source": "pins", "detail": None},
+                                 "streamline": {"bytes": 276016170, "source": "pins", "detail": None}})
+        self.assertEqual(replay.asked, [])
 
     def test_the_pin_file_passes_its_own_rules_and_the_never_rules_bite(self):
         runtimes.check_pins(copy.deepcopy(self.pins))
@@ -476,6 +486,106 @@ class Signers(InstallBase):
             self.assertTrue(runtimes.verify_runtimes(self.cfg, pins, "nvidia")["d3d12"]["verified"])
 
 
+class BeforeTheYes(InstallBase):
+    """What setup step 3 shows before the user's yes: the DLSS licence text (read into memory, checked against its
+    pin) and each download's size (from the pins, else a HEAD request). Nothing is written."""
+
+    def assert_nothing_written(self):
+        self.assertFalse(os.path.exists(runtimes.library_dir(self.cfg)))
+        self.assertEqual(leftovers(self.root), [])
+
+    def methods_and_hosts(self):
+        return [(method, urllib.parse.urlsplit(url).hostname) for method, url, _h in self.replay.asked]
+
+    def test_the_dlss_licence_is_read_through_raw_and_checked(self):
+        found = runtimes.license_text("dlss", pins=self.pins)
+        self.assertEqual(found["texts"], {"LICENSE.txt": self.made.files["dlss"]["LICENSE.txt"].decode("utf-8")})
+        self.assertEqual(found["license"]["files"], ["LICENSE.txt"])
+        self.assertIn("checked against its pinned SHA-256", found["detail"])
+        self.assertEqual(self.methods_and_hosts(), [("GET", "github.com"), ("GET", "raw.githubusercontent.com")])
+        self.assert_nothing_written()
+
+    def test_a_licence_that_is_not_the_pinned_one_is_not_shown(self):
+        raw = "https://raw.githubusercontent.com/NVIDIA/DLSS/%s/LICENSE.txt" % DLSS_COMMIT
+        size = len(self.made.files["dlss"]["LICENSE.txt"])
+        self.replay.add(raw, 200, {"Content-Length": str(size)}, b"x" * size)
+        with self.assertRaises(runtimes.RuntimeVerifyError) as caught:
+            runtimes.license_text("dlss", pins=self.pins)
+        self.assertIn("LICENSE.txt", str(caught.exception))
+        self.replay.add(raw, 200, {}, b"x" * (size + 1))        # longer than its pinned size: not even read whole
+        with self.assertRaises(fetch.FetchError):
+            runtimes.license_text("dlss", pins=self.pins)
+        self.assert_nothing_written()
+
+    def test_a_licence_inside_the_archive_downloads_nothing(self):
+        d3d12 = runtimes.license_text("d3d12", pins=self.pins)
+        streamline = runtimes.license_text("streamline", pins=self.pins)
+        self.assertEqual((d3d12["texts"], streamline["texts"]), ({}, {}))
+        self.assertIn("LICENSE.txt, LICENSE-CODE.txt", d3d12["detail"])
+        self.assertIn("comes inside the download", d3d12["detail"])
+        self.assertIn("https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/license.txt", streamline["detail"])
+        self.assertEqual(self.replay.asked, [])
+
+    def test_a_licence_redirect_outside_the_items_hosts_is_refused(self):
+        self.replay.add(self.pins["items"]["dlss"]["base"] + "LICENSE.txt", 302,
+                        {"Location": "https://cdn.example.org/LICENSE.txt"})
+        with self.assertRaises(fetch.HostRefused):
+            runtimes.license_text("dlss", pins=self.pins)
+        self.assertNotIn("cdn.example.org", self.asked_hosts())
+
+    def test_unknown_runtimes_are_refused(self):
+        with self.assertRaises(ValueError):
+            runtimes.license_text("fsr", pins=self.pins)
+        with self.assertRaises(ValueError):
+            runtimes.download_sizes(["d3d12", "xess"], pins=self.pins)
+
+    def test_sizes_the_pins_carry_need_no_request(self):
+        sizes = runtimes.download_sizes(pins=self.pins)
+        dlss = sum(len(data) for data in self.made.files["dlss"].values())
+        self.assertEqual(sizes, {"d3d12": {"bytes": len(self.made.nupkg), "source": "pins", "detail": None},
+                                 "dlss": {"bytes": dlss, "source": "pins", "detail": None},
+                                 "streamline": {"bytes": len(self.made.streamline_zip), "source": "pins",
+                                                "detail": None}})
+        self.assertEqual(self.replay.asked, [])
+
+    def test_a_size_the_pins_lack_comes_from_a_head_request(self):
+        pins = copy.deepcopy(self.pins)
+        pins["items"]["d3d12"]["archive_bytes"] = None          # as in the real pins: NuGet's size is not pinned
+        pins["items"]["dlss"]["files"][0].pop("bytes")
+        sizes = runtimes.download_sizes(["d3d12", "dlss"], pins=pins)
+        self.assertEqual(sizes["d3d12"], {"bytes": len(self.made.nupkg), "source": "server", "detail": None})
+        self.assertEqual(sizes["dlss"], {"bytes": sum(len(data) for data in self.made.files["dlss"].values()),
+                                         "source": "server", "detail": None})
+        self.assertEqual(self.methods_and_hosts(), [("HEAD", "api.nuget.org"), ("HEAD", "github.com"),
+                                                    ("HEAD", "raw.githubusercontent.com")])
+        self.assert_nothing_written()
+
+    def test_a_failed_size_request_says_why_and_does_not_raise(self):
+        pins = copy.deepcopy(self.pins)
+        pins["items"]["d3d12"]["archive_bytes"] = None
+        url = pins["items"]["d3d12"]["url"]
+        for answer, words in (((404, {}, b""), "answered 404"),
+                              ((200, {}, b""), "does not say how large"),
+                              ((302, {"Location": "https://cdn.example.org/x.nupkg"}, b""), "refused")):
+            with self.subTest(words=words):
+                self.replay.add(url, *answer)
+                sizes = runtimes.download_sizes(["d3d12"], pins=pins)
+                self.assertEqual((sizes["d3d12"]["bytes"], sizes["d3d12"]["source"]), (None, None))
+                self.assertIn(words, sizes["d3d12"]["detail"])
+        self.assertNotIn("cdn.example.org", self.asked_hosts())
+
+    def test_cancel_stops_the_size_requests(self):
+        pins = copy.deepcopy(self.pins)
+        pins["items"]["d3d12"]["archive_bytes"] = None
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(fetch.Cancelled):
+            runtimes.download_sizes(pins=pins, cancel=cancel)
+        with self.assertRaises(fetch.Cancelled):
+            runtimes.license_text("dlss", pins=pins, cancel=cancel)
+        self.assertEqual(self.replay.asked, [])
+
+
 class Vendor(unittest.TestCase):
     """gpu_vendor() reads winutil.gpu_info() (WP-D). gpu_info is stubbed here, so the tests do not depend on this
     PC's graphics card."""
@@ -530,14 +640,120 @@ class Folders(unittest.TestCase):
         self.assertEqual(runtimes.runtimes_dir({"library_dir": folder}), os.path.join(folder, "runtimes"))
         self.assertEqual(runtimes.downloads_dir({"library_dir": folder}), os.path.join(folder, "downloads"))
 
-    def test_without_paths_module_the_data_root_rule(self):
-        try:
-            from rbench import paths  # noqa: F401
-            self.skipTest("rbench.paths (WP-A) exists: it decides")
-        except ImportError:
-            pass
+    def test_without_a_library_setting_the_data_root_rule(self):
+        # paths.py (design 7.3.1) decides: <work_dir or data root>\library; the GitHub answer cache sits in
+        # <data root>\cache\github (design 2.5). The data root comes from the RBENCH_DATA_ROOT override here.
         work = os.path.join(tempfile.gettempdir(), "rbench-test-root")
         self.assertEqual(runtimes.library_dir({"work_dir": work}), os.path.join(work, "library"))
+        root = tempfile.mkdtemp(prefix="rbench-runtimes-root-")
+        self.addCleanup(shutil.rmtree, root, True)
+        with mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": root}):
+            self.assertEqual(runtimes.library_dir({}), os.path.join(root, "library"))
+            self.assertEqual(github.Client().cache_dir, os.path.join(root, "cache", "github"))
+        self.assertEqual(os.listdir(root), [])             # naming the folders creates nothing
+
+
+# ---------------------------------------------------------------- the runners' own pins (opt-in, read only)
+
+REAL_DATA = "RBENCH_REAL_DATA"
+SCRIPT_BLOCK = re.compile(r"(?m)^[ \t]*([A-Za-z]\w*)[ \t]*=[ \t]*@\{[ \t]*\r?$")
+SCRIPT_FILE = re.compile(r"New-RuntimeFile\s+'([^']+)'\s+'([0-9A-Fa-f]{64})'(?:\s+'([^']+)')?")
+SCRIPT_VARIABLE = re.compile(r"(?m)^\$(\w+)[ \t]*=[ \t]*'([^']*)'")
+
+
+def runner_scripts(depth=6):
+    """[(path, text)]: the runners' get-runtimes scripts under the RBENCH_REAL_DATA folders (separated by
+    os.pathsep), told by their content; only .ps1 and .txt files of at most 256 KiB are read."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root.strip() or not os.path.isdir(root):
+            continue
+        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
+        for folder, dirs, files in os.walk(os.path.abspath(root)):
+            dirs.sort()
+            if folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                if not name.lower().endswith((".ps1", ".txt")):
+                    continue
+                try:
+                    if os.path.getsize(path) > 256 << 10:
+                        continue
+                    with open(path, encoding="utf-8-sig", errors="replace") as handle:
+                        text = handle.read()
+                except OSError:
+                    continue
+                if "function New-RuntimeFile" in text and "ArchiveSha256" in text:
+                    found.append((path, text))
+    return found
+
+
+def script_blocks(text):
+    """The runtime blocks of a get-runtimes script: [{name, signer, archive, archive_sha256, base, files}], files
+    as {(installed name, path in the archive or below the base, SHA-256 in upper case)}; $variables resolved."""
+    variables = dict(SCRIPT_VARIABLE.findall(text))
+    heads = list(SCRIPT_BLOCK.finditer(text))
+    blocks = []
+    for index, head in enumerate(heads):
+        chunk = text[head.end():heads[index + 1].start() if index + 1 < len(heads) else len(text)]
+
+        def value(key):
+            match = re.search(r"(?m)^[ \t]*%s[ \t]*=[ \t]*(?:'([^']*)'|\$(\w+))" % key, chunk)
+            if not match:
+                return None
+            return match.group(1) if match.group(1) is not None else variables.get(match.group(2))
+        files = {(name, source or name, sha256.upper()) for name, sha256, source in SCRIPT_FILE.findall(chunk)}
+        if files:
+            blocks.append({"name": head.group(1), "signer": value("Signer"), "archive": value("Archive"),
+                           "archive_sha256": (value("ArchiveSha256") or "").upper() or None,
+                           "base": value("Base"), "files": files})
+    return blocks
+
+
+class RunnerScript(unittest.TestCase):
+    """Opt-in (RBENCH_REAL_DATA): rbench/runtimes.json equals a runner's own get-runtimes script for every item it
+    pins (design 3.6-3.8: "full hashes as in the runners' script"): archive address and SHA-256, the DLSS base
+    address, the signer, and per file the installed name, the path in the archive or below the base and the full
+    SHA-256. The script is only read, never run."""
+
+    def test_parser_on_a_constructed_script(self):
+        text = ("$base = 'https://example.org/raw/abc'\n$runtimes = @{\n    One = @{\n        Signer = 'Example'\n"
+                "        Archive = 'https://example.org/one.zip'\n        ArchiveSha256 = '%s'\n        Files = @(\n"
+                "            (New-RuntimeFile 'a.dll' '%s' 'bin/a.dll')\n            (New-RuntimeFile 'b.txt' '%s')\n"
+                "        )\n    }\n    Two = @{\n        Base = $base\n        Files = @(\n"
+                "            (New-RuntimeFile 'c.dll' '%s' 'lib/c.dll')\n        )\n    }\n}\n"
+                "function New-RuntimeFile { }\n") % ("a" * 64, "b" * 64, "c" * 64, "d" * 64)
+        self.assertEqual(script_blocks(text), [
+            {"name": "One", "signer": "Example", "archive": "https://example.org/one.zip", "archive_sha256": "A" * 64,
+             "base": None, "files": {("a.dll", "bin/a.dll", "B" * 64), ("b.txt", "b.txt", "C" * 64)}},
+            {"name": "Two", "signer": None, "archive": None, "archive_sha256": None,
+             "base": "https://example.org/raw/abc", "files": {("c.dll", "lib/c.dll", "D" * 64)}}])
+
+    def test_pins_equal_the_runners_script(self):
+        scripts = runner_scripts()
+        if not scripts:
+            self.skipTest("opt-in: set RBENCH_REAL_DATA to a folder that holds a runner's get-runtimes script "
+                          "(read only)")
+        pins = runtimes.load_pins()
+        for path, text in scripts:
+            blocks = script_blocks(text)
+            for name, item in pins["items"].items():
+                with self.subTest(script=os.path.basename(path), item=name):
+                    if item.get("url"):
+                        same = [block for block in blocks if block["archive"] == item["url"]]
+                    else:
+                        base = item["base"].rstrip("/")
+                        same = [block for block in blocks if (block["base"] or "").rstrip("/") == base
+                                and not block["archive"]
+                                and any(source == entry["path"] for entry in item["files"]
+                                        for _n, source, _s in block["files"])]
+                    self.assertEqual(len(same), 1, "the script has no single block for %s" % name)
+                    block = same[0]
+                    self.assertEqual(block["signer"], item["signer"])
+                    self.assertEqual(block["archive_sha256"], (item.get("archive_sha256") or "").upper() or None)
+                    self.assertEqual(block["files"], {(entry["name"], entry["path"], entry["sha256"].upper())
+                                                      for entry in item["files"]})
 
 
 @unittest.skipUnless(os.environ.get("RBENCH_LIVE_RUNTIMES") == "1",

@@ -27,7 +27,7 @@
  },
  "streamline-release": {
   "recorded": false,
-  "basis": "GitHub sends release downloads to release-assets.githubusercontent.com with a signed query (seen for runner releases)",
+  "basis": "GitHub sends release downloads to release-assets.githubusercontent.com with a signed query (seen for runner releases); GitHub's API names this asset at the first address, with the pinned size and a digest equal to the pinned archive SHA-256 (the target's id and signature here are constructed)",
   "hops": [
    {
     "url": "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip",
