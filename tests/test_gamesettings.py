@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -13,7 +15,10 @@ from rbench import gamesettings, logcheck  # noqa: E402
 
 
 def smoke_runs_folder():
-    """The live smoke runs of 2026-12-14 under the configured work folder, if this PC has them."""
+    """The live smoke runs under the configured work folder; only with RBENCH_REAL_DATA=1 (opt-in to this PC's
+    data), else "" and the test that reads them skips."""
+    if os.environ.get("RBENCH_REAL_DATA") != "1":
+        return ""
     try:
         from rbench.config import load_config
         return os.path.join(load_config()["work_dir"], "smoke", "runs")
@@ -88,8 +93,14 @@ class SettingsXml(unittest.TestCase):
         with self.assertRaises(gamesettings.GameSettingsError):
             gamesettings.parse_settings_xml(b"<empty />")
 
-    def test_the_smoke_runs_reproduce_the_live_notes(self):
-        names = ("20261215T070643Z-vodka", "20261215T071116Z-kovak", "20261215T071559Z-yotikz")
+    def test_the_smoke_runs_differ_only_in_gamma(self):
+        # Opt-in (RBENCH_REAL_DATA=1): the three smoke runs of this PC's work folder, one per runner, oldest first.
+        if not SMOKE_RUNS or not os.path.isdir(SMOKE_RUNS):
+            self.skipTest("this PC's smoke runs are read only with RBENCH_REAL_DATA=1")
+        names = []
+        for runner in ("vodka", "kovak", "yotikz"):
+            found = sorted(name for name in os.listdir(SMOKE_RUNS) if name.endswith("-" + runner))
+            names.append(found[0] if found else runner)
         paths = [os.path.join(SMOKE_RUNS, name, *gamesettings.XML_PARTS) for name in names]
         if not all(os.path.isfile(path) for path in paths):
             self.skipTest("the smoke runs are not on this PC")
@@ -247,8 +258,8 @@ class RunFolders(unittest.TestCase):
 PINS = {"gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1", "shadow_alpha_tinted_shadows": "on",
         "vehicle_hd_count": "2", "manual_mip_bias": "0"}
 
-# CONSTRUCTED in the format of the title's settings.xml: the fields of Kelvaroq's profile file that differ from a
-# fresh Series X file (notes\live-smoke.md, the table of section 4), the rest as a Series X file has them.
+# CONSTRUCTED in the format of the title's settings.xml: a file written on Series S with made-up values in the fields
+# that change the work, the rest as a Series X file has them.
 SERIES_S_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <rage__fwSystemSettingsCollection>
   <graphics><gamma value="22" /><fsrQuality value="0" /></graphics>
@@ -281,18 +292,19 @@ class TitleChecks(unittest.TestCase):
         self.assertEqual(len(gamesettings.XML_KEYS), 50)
         for key, value in PINS.items():
             self.assertEqual(gamesettings.SERIES_X[key], value)
-        self.assertEqual(gamesettings.SERIES_S_DIFFERENT["grass_lod"], "0.8")
+        # Design 9.4: the table of Series S start values (taken from a private notes file) is gone.
+        self.assertFalse(hasattr(gamesettings, "SERIES_S_DIFFERENT"))
 
-    def test_start_values_series_x_and_series_s(self):
+    def test_start_values_against_series_x(self):
         record = {"logged": {"own": dict(gamesettings.SERIES_X), "own_complete": True}, "log_file": "runner.log"}
         status, observed, _evidence = gamesettings.check_console_preset(record, "series-x")
         self.assertEqual((status, observed[:44]), ("pass", "90 of 90 start values shown, each the Series"))
-        values = dict(gamesettings.SERIES_X, **gamesettings.SERIES_S_DIFFERENT)
+        values = dict(gamesettings.SERIES_X, grass_lod="0.8", vehicle_hd_count="0")
         record = {"logged": {"own": values, "own_complete": True}, "log_file": "runner.log"}
         status, observed, _evidence = gamesettings.check_console_preset(record, "series-x")
         self.assertEqual(status, "fail")
         self.assertIn("grass_lod=0.8 (Series X: 1)", observed)
-        self.assertIn("Series S start values", observed)
+        self.assertIn("2 start values differ from Series X", observed)
         self.assertEqual(gamesettings.check_console_preset({}, "series-x")[0], "unknown")
         self.assertEqual(gamesettings.check_console_preset(record, "series-s")[0], "unknown")
 

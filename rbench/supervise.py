@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Supervision of one runner through its flight.
 
 The supervisor follows three files as they grow: the runner's log (liveness
@@ -9,6 +11,11 @@ the polite way and ends it by force only when that fails.
 
 A scenario that waits writes nothing, so every step has its own timeout.
 Passes that wrote finish/flyover before a failure stay valid.
+
+Besides its lines, the supervisor sends typed events (events.py, design 7.3.4) through `emit` (by default the
+event() of the Progress it logs to): runner_log for the runner's marker lines, loading while the game is not in
+the world yet, world_reached at the anchor, and pass for every phase of every pass (started, teleport, warm-up,
+flight, quarter, half, three_quarters, finished, and failed when the run ends inside a pass).
 """
 import json
 import os
@@ -33,6 +40,8 @@ PASS_EVENTS = (
 _FLIGHT_STEP = 3
 _FINISH_STEP = 7
 _BEING_MADE = re.compile(r"\((\d+) being made\)")
+# The pass event phase of each step of PASS_EVENTS (design 7.3.4).
+PASS_PHASES = ("started", "teleport", "warm-up", "flight", "quarter", "half", "three_quarters", "finished")
 
 
 @dataclass(frozen=True)
@@ -140,8 +149,13 @@ class Supervisor:
     """One supervision. Create it right after the runner was started, then call run()."""
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
-                 foreign_names=(), build_names=(), should_abort=None, bring_to_front=True):
+                 foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
+                 foreign_folder=None):
         self.proc = proc
+        # Only a foreign process whose exe lies in this folder counts (fake mode: the work folder, so that the
+        # stand-in of one test run never ends the run of another beside it).
+        self.foreign_folder = foreign_folder
+        self.emit_to = emit if emit is not None else getattr(log, "event", None)
         self.passes = list(passes)
         self.provider = provider
         self.hook_log = hook_log
@@ -185,9 +199,24 @@ class Supervisor:
                       or self._step_phase(now))
             if result:
                 result.hwnd = self.hwnd
+                if result.code is not None and self.phase == "passes" and self.pass_index < len(self.passes):
+                    self._pass_event(self.passes[self.pass_index], "failed")
                 return result
             self._look_for_window(now)
             time.sleep(timing.poll_s)
+
+    def _emit(self, type, **data):
+        if self.emit_to is None:
+            return
+        try:
+            self.emit_to(type, **data)
+        except Exception:                               # a listener's failure is not the run's
+            pass
+
+    def _pass_event(self, entry, phase, flight_s=None):
+        self._emit("pass", **{"pass": entry["pass"], "zone": entry["zone"], "name": entry["name"], "phase": phase,
+                              "planned_s": entry["seconds"], "flight_s": flight_s,
+                              "measured": bool(entry.get("measured", True))})
 
     def _end(self, code, detail, aborted=False):
         self.outcome.code = code
@@ -222,6 +251,8 @@ class Supervisor:
             if repeat or index not in self.shown_markers:
                 self.shown_markers.add(index)
                 self.log("runner: %s%s" % (text, (" | " + line[:160]) if text.startswith("WARNING") else ""))
+                self._emit("runner_log", text=text, level="warning" if text.startswith("WARNING") else "info",
+                           line=line[:160])
         return None
 
     def _check_stall(self, now):
@@ -258,7 +289,8 @@ class Supervisor:
             name = process["name"].lower()
             if process["pid"] in ours or process["ppid"] in ours:
                 continue
-            if name in self.foreign_names:
+            if name in self.foreign_names and (self.foreign_folder is None or winutil.path_is_under(
+                    winutil.process_image(process["pid"]), self.foreign_folder)):
                 return self._end("foreign_process", "%s (process %d) appeared: someone started a game" % (
                     process["name"], process["pid"]), aborted=True)
             if name in self.build_names and process["pid"] not in self.known_builds:
@@ -349,6 +381,8 @@ class Supervisor:
                                  pass_label(self.passes[0]), timing.pass_transition_s * timing.speed))
             self.log("plugin anchored: the game is in the world (%d accept(s) sent)" % getattr(
                 self.input, "accepts", 0))
+            self._emit("world_reached", seconds=round((now - self.started) * timing.speed, 1),
+                       accepts=getattr(self.input, "accepts", None))
             return None
         if self.phase == "session":
             if (kind, name) != ("finish", "session"):
@@ -366,6 +400,9 @@ class Supervisor:
             want_names = (str(entry["pass"]),)
         if kind != want_kind or name not in want_names:
             return self._mismatch(kind, name, "%s/%s for %s" % (want_kind, "|".join(want_names), label))
+        if self.step != _FINISH_STEP:
+            # The setup step is "teleport" whether the player was moved or already stood there ("spawn").
+            self._pass_event(entry, PASS_PHASES[self.step])
         if self.step == 0:
             self.log("%s: started%s" % (label, "" if entry["measured"] else " (warm lap, not measured)"))
         elif self.step == 1:
@@ -382,6 +419,7 @@ class Supervisor:
         elif self.step == _FINISH_STEP:
             seconds = (ticks - self.flight_started_qpc) / float(winutil.qpc_hz()) if self.flight_started_qpc else 0
             self.log("%s: flight finished (%.2f s)" % (label, seconds))
+            self._pass_event(entry, "finished", round(seconds, 3))
             self._check_foreground(label + " flight end")
             self.outcome.finished_passes.append(entry["pass"])
             self.pass_index += 1
@@ -432,6 +470,9 @@ class Supervisor:
                 self.next_accept = max(self.next_accept + timing.accept_every_s, now)
             if now >= self.next_wait_note:
                 self.next_wait_note = now + timing.wait_note_s
+                self._emit("loading", seconds=round(elapsed * timing.speed, 1),
+                           deadline_s=round(timing.startup_timeout_s * timing.speed),
+                           accepts=getattr(self.input, "accepts", None), pipelines=self.being_made)
                 self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s, "
                          "%s accept(s) sent%s" % (
                              elapsed * timing.speed, timing.startup_timeout_s * timing.speed,

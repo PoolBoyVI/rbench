@@ -1,8 +1,17 @@
-"""LIVE-RUN.lock: the file that exists while a benchmark run is live.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""LIVE-RUN.lock: the file that exists while a benchmark run is live; LIVE-JOB.lock while a job is.
 
 Other tools on this PC look for the file before they start or rebuild a
 runner, so it is created before anything is started and removed on every
-exit path. A lock whose process is gone is stale and may be removed.
+exit path. A lock whose process is gone is stale and may be removed. Both
+files live in the data root (paths.data_root(), cfg["work_dir"]).
+
+LIVE-JOB.lock is held by the process that runs a job (jobs.py) from its
+first run to its last, so that no other run, job or "Play once" starts in
+the gaps between the job's runs. LIVE-RUN.stop asks the live run (and job)
+to stop: write_stop() writes it as JSON {"by", "force", "utc"}; a file of
+any other content (an older `bench.py stop`) counts as a plain stop.
 """
 import json
 import os
@@ -11,6 +20,7 @@ import time
 from . import winutil
 
 LOCK_NAME = "LIVE-RUN.lock"
+JOB_LOCK_NAME = "LIVE-JOB.lock"
 STOP_NAME = "LIVE-RUN.stop"
 _UNREADABLE_GRACE_S = 10.0
 _BUSY_RETRY_S = 3.0
@@ -51,6 +61,55 @@ def lock_path(work_dir):
 
 def stop_path(work_dir):
     return os.path.join(work_dir, STOP_NAME)
+
+
+def job_lock_path(work_dir):
+    return os.path.join(work_dir, JOB_LOCK_NAME)
+
+
+def write_stop(work_dir, by="user", force=False):
+    """Ask the live run (and job) to stop: write LIVE-RUN.stop. Returns what was written."""
+    record = {"by": by, "force": bool(force), "utc": winutil.utc_iso(), "pid": os.getpid()}
+    os.makedirs(work_dir, exist_ok=True)
+    temporary = stop_path(work_dir) + ".tmp-%d" % os.getpid()
+    with open(temporary, "w", encoding="utf-8") as handle:
+        json.dump(record, handle)
+    _retry_busy(lambda: os.replace(temporary, stop_path(work_dir)))
+    return record
+
+
+def read_stop(work_dir):
+    """The stop request: None when there is none, else {"by", "force", ...} (an unreadable or old-style file is
+    {"by": "user", "force": False})."""
+    path = stop_path(work_dir)
+    if not os.path.exists(path):
+        return None
+    found = read_lock(path)
+    if found is None:
+        return None
+    request = {"by": "user", "force": False}
+    request.update({key: value for key, value in (found or {}).items() if key in ("by", "force", "utc", "pid")})
+    request["force"] = bool(request.get("force"))
+    return request
+
+
+def clear_stop(work_dir):
+    try:
+        _retry_busy(lambda: os.remove(stop_path(work_dir)))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def busy(work_dir):
+    """What holds the data root now: {"what": "run" | "job", "info"} for a live LIVE-RUN.lock or LIVE-JOB.lock of
+    another process, else None (a stale lock does not count)."""
+    for what, path in (("job", job_lock_path(work_dir)), ("run", lock_path(work_dir))):
+        state, info = lock_state(path)
+        if state == "live" and (info or {}).get("pid") != os.getpid():
+            return {"what": what, "info": info or {}}
+    return None
 
 
 def read_lock(path):
@@ -128,8 +187,8 @@ def remove_stale(path, judged):
 
 
 class RunLock:
-    def __init__(self, work_dir):
-        self.path = lock_path(work_dir)
+    def __init__(self, work_dir, path=None):
+        self.path = path or lock_path(work_dir)
         self.info = None
 
     def acquire(self, info, notice=None, on_stale=None):
@@ -188,3 +247,10 @@ class RunLock:
             pass
         finally:
             self.info = None
+
+
+class JobLock(RunLock):
+    """LIVE-JOB.lock: the same rules as LIVE-RUN.lock."""
+
+    def __init__(self, work_dir):
+        RunLock.__init__(self, work_dir, job_lock_path(work_dir))

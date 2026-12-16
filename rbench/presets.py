@@ -1,10 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 r"""Presets: the rendering conditions of a run, stated once, and how each runner is put into them.
 
 A preset is presets\<name>.json. Its `notes` list documents every key in plain sentences.
-This module loads and validates the file, gives the environment variables a source runner
-needs for it, and knows which variables must not be set at all.
+This module loads and validates the file, gives the environment variables a runner needs
+for it, and knows which variables must not be set at all.
 
-What the harness has to do with a preset for a source runner:
+Everything here follows the runner's profile and prefix (runners.PROFILES), never its id: a
+`runner` argument is a RunnerDef, or a profile name (vodka, kovak, yotikz; larp-generic with
+`prefix=`). A preset's `runners.<profile>` block holds what differs for that profile; a
+larp-generic runner takes `runners.larp-generic` when the preset has it, else vodka's block.
+
+What the harness has to do with a preset for a runner of the family:
 
 1. write settings.ini with settings_ini.write_settings(preset, runner, path);
 2. add runner_env(preset, runner) to the runner's environment;
@@ -23,36 +30,19 @@ import json
 import os
 import re
 
-from rbench import settings_ini
+from rbench import paths, runners, settings_ini
 
 PREFIXES = {"vodka": "LARP", "kovak": "KOVAK", "yotikz": "YOTIKZ"}
 SOURCE_RUNNERS = ("vodka", "kovak", "yotikz")
+PROFILE_NAMES = SOURCE_RUNNERS + ("larp-generic",)
 RUNNERS = SOURCE_RUNNERS + ("kelvaroq",)
 CONSOLES = ("series-x", "series-s")
+# The preset a job uses when the settings name none (defaults.preset null): a (DLSS) on NVIDIA cards, b elsewhere.
+DEFAULT_PRESET = {"nvidia": "a"}
+FALLBACK_PRESET = "b"
 
 _HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
-
-# Variables that change what is rendered, how it is presented, or what the game simulates.
-# Names as they exist in vodka v0.7.4, Kovak v1.1.0 and yotikz v2.7; any of them may be set
-# only when the preset itself names it in its `env`.
-_COMMON_FORBIDDEN = (
-    "UPSCALER", "UPSCALER_SCALE", "FRAME_RATE", "FRAME_GENERATION", "FRAME_GENERATOR", "REFLEX",
-    "SHARPENING", "TEXTURE_DETAIL", "PERF_OVERLAY", "GAME_DIR",
-)
-_VODKA_KOVAK_FORBIDDEN = (
-    "ULTRAWIDE", "MODS_DIR", "NO_MODS", "SHARPENER", "DISPLAY_MODE", "HDR", "RR", "RT", "RT_FAST_TRACE",
-    "VSYNC", "NO_TEARING", "MIP_BIAS", "DRAW_SCALE", "CROWD_DENSITY", "TRAFFIC_DENSITY",
-    "BORDERLESS_STRETCH", "BORDERLESS_EXACT", "BORDERLESS_COMPOSED", "DEPTH_OF_FIELD", "VIGNETTE",
-    "AIM_VIGNETTE", "DARK_EDGES", "HEAT_HAZE", "FIRST_PERSON", "PANEL_SCALE", "WEATHER_FIX",
-    "FRAME_WARP_MAX_DEG",
-)
-_FORBIDDEN = {
-    "vodka": _COMMON_FORBIDDEN + _VODKA_KOVAK_FORBIDDEN + ("RAIN_FIX", "ADAPTIVE_MIP_LIMITS", "AMD_FAST_FP",
-                                                           "REPLAY_UNPACED"),
-    "kovak": _COMMON_FORBIDDEN + _VODKA_KOVAK_FORBIDDEN + ("PROFILE",),
-    "yotikz": _COMMON_FORBIDDEN + ("FRAME_CAP", "FAST_MATH", "RAY_TRACING", "HOST_MAX_WAVE", "SHADER_WAIT",
-                                   "D3D12_DRED"),
-}
+_FORBIDDEN = {name: runners.FORBIDDEN_SUFFIXES[name] for name in PROFILE_NAMES}
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -64,7 +54,12 @@ class PresetError(ValueError):
 
 
 def presets_dir():
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "presets")
+    return paths.presets_dir()
+
+
+def default_preset_name(gpu_vendor=None):
+    """The preset of a job whose request and settings name none: a on NVIDIA cards (it uses DLSS), b elsewhere."""
+    return DEFAULT_PRESET.get(str(gpu_vendor or "").lower(), FALLBACK_PRESET)
 
 
 def list_presets():
@@ -116,13 +111,14 @@ def validate(preset, name=None):
     for key in ("settings", "env", "expect"):
         if not _is_text_map(preset.get(key)):
             problems.append("`%s` must be an object" % key)
-    runners = preset.get("runners", {})
-    if not isinstance(runners, dict):
+    blocks = preset.get("runners", {})
+    if not isinstance(blocks, dict):
         problems.append("`runners` must be an object")
-        runners = {}
-    for runner, own in runners.items():
-        if runner not in SOURCE_RUNNERS:
-            problems.append("`runners.%s`: only %s have settings of their own here" % (runner, ", ".join(SOURCE_RUNNERS)))
+        blocks = {}
+    for runner, own in blocks.items():
+        if runner not in PROFILE_NAMES:
+            problems.append("`runners.%s`: only the profiles %s have settings of their own here"
+                            % (runner, ", ".join(PROFILE_NAMES)))
             continue
         if not isinstance(own, dict):
             problems.append("`runners.%s` must be an object" % runner)
@@ -150,10 +146,10 @@ def validate(preset, name=None):
             problems.append("`kelvaroq.expect` must be an object")
     if problems:
         raise PresetError("preset %s: %s" % (name or preset.get("name") or "?", "; ".join(problems)))
-    for runner in SOURCE_RUNNERS:
+    for runner in PROFILE_NAMES:
         try:
             settings_ini.runner_settings(preset, runner)
-            _suffix_env(preset, runner)
+            _suffix_env(preset, runner, _target(runner, "LARP")[1])
         except (settings_ini.SettingsError, PresetError) as error:
             problems.append(str(error))
     expect = preset["expect"]
@@ -167,9 +163,9 @@ def validate(preset, name=None):
         problems.append("`expect.frame_rate` must be a whole number of frames a second")
     if expect.get("console") != preset["console"]:
         problems.append("`expect.console` and `console` differ")
-    blocks = [("expect", expect), ("kelvaroq.expect", (preset.get("kelvaroq") or {}).get("expect") or {})]
-    blocks += [("runners.%s.expect" % runner, (own or {}).get("expect") or {}) for runner, own in runners.items()]
-    for where, block in blocks:
+    checked = [("expect", expect), ("kelvaroq.expect", (preset.get("kelvaroq") or {}).get("expect") or {})]
+    checked += [("runners.%s.expect" % runner, (own or {}).get("expect") or {}) for runner, own in blocks.items()]
+    for where, block in checked:
         problems.extend(_title_settings_problems(block.get("title_settings"), where))
     if problems:
         raise PresetError("preset %s: %s" % (name or preset.get("name") or "?", "; ".join(problems)))
@@ -189,13 +185,37 @@ def _title_settings_problems(block, where):
     return []
 
 
-def _need_source(runner):
-    if runner not in SOURCE_RUNNERS:
-        raise PresetError("%r is not a source runner (%s)" % (runner, ", ".join(SOURCE_RUNNERS)))
+def _target(runner, prefix=None):
+    """(profile, prefix) of a runner: a RunnerDef, or a profile name (larp-generic needs prefix=)."""
+    if isinstance(runner, runners.RunnerDef):
+        if runner.kind == "kelvaroq":
+            return "kelvaroq", None
+        return runner.profile.name, (prefix or runner.prefix)
+    if runner == "kelvaroq":
+        return "kelvaroq", None
+    if runner in PREFIXES:
+        return runner, (prefix or PREFIXES[runner])
+    if runner == "larp-generic":
+        if not prefix:
+            raise PresetError("a runner of the generic profile needs its environment prefix")
+        return runner, prefix
+    raise PresetError("%r is not a runner profile (%s)" % (runner, ", ".join(PROFILE_NAMES)))
 
 
-def _suffix_env(preset, runner):
-    own = (preset.get("runners") or {}).get(runner) or {}
+def _need_source(runner, prefix=None):
+    profile, prefix = _target(runner, prefix)
+    if profile == "kelvaroq":
+        raise PresetError("kelvaroq is not a runner of the family (%s)" % ", ".join(PROFILE_NAMES))
+    return profile, prefix
+
+
+def _block(preset, profile):
+    return settings_ini.preset_block(preset, profile)
+
+
+def _suffix_env(preset, runner, prefix=None):
+    profile, prefix = _need_source(runner, prefix)
+    own = _block(preset, profile)
     merged = {}
     for name, value in (preset.get("env") or {}).items():
         merged[name] = value
@@ -203,11 +223,11 @@ def _suffix_env(preset, runner):
         merged.pop(name, None)
     for name, value in (own.get("env") or {}).items():
         merged[name] = value
-    prefix = PREFIXES[runner]
+    family = tuple(p + "_" for p in list(PREFIXES.values()) + [prefix])
     for name, value in merged.items():
         if not _VARIABLE.match(name):
             raise PresetError("variable name %r: give it in capitals, without the runner's prefix" % name)
-        if name.startswith(tuple(p + "_" for p in PREFIXES.values())):
+        if name.startswith(family):
             raise PresetError("variable name %r: give it without the runner's prefix" % name)
         if name in _HARNESS_SUFFIXES:
             raise PresetError("%s_%s belongs to the harness, not to a preset" % (prefix, name))
@@ -216,26 +236,27 @@ def _suffix_env(preset, runner):
     return {name: str(value) for name, value in merged.items()}
 
 
-def runner_env(preset, runner):
-    """The preset's variables for a runner, with full names: {"LARP_RESOLUTION": "3840x2160", ...}.
+def runner_env(preset, runner, prefix=None):
+    """The preset's variables for a runner, with full names: {"LARP_RESOLUTION": "3840x2160", ...}; a generic
+    runner's with its own prefix ({"TEQUILA_RESOLUTION": ...}).
 
     Empty for kelvaroq, which takes its settings on the command line (kelvaroq_plan) and must
     be started without any KELVAROQ_* variable.
     """
-    if runner == "kelvaroq":
+    profile, prefix = _target(runner, prefix)
+    if profile == "kelvaroq":
         return {}
-    _need_source(runner)
-    prefix = PREFIXES[runner]
-    return {"%s_%s" % (prefix, name): value for name, value in _suffix_env(preset, runner).items()}
+    return {"%s_%s" % (prefix, name): value for name, value in _suffix_env(preset, runner, prefix).items()}
 
 
-def runner_expect(preset, runner):
-    """What the checks expect for this runner: the preset's `expect` with the runner's own differences."""
+def runner_expect(preset, runner, prefix=None):
+    """What the checks expect for this runner: the preset's `expect` with the profile's own differences."""
+    profile, _prefix = _target(runner, prefix or ("LARP" if runner == "larp-generic" else None))
     expect = dict(preset.get("expect") or {})
-    if runner == "kelvaroq":
+    if profile == "kelvaroq":
         own = (preset.get("kelvaroq") or {}).get("expect") or {}
     else:
-        own = ((preset.get("runners") or {}).get(runner) or {}).get("expect") or {}
+        own = _block(preset, profile).get("expect") or {}
     expect.update(own)
     return expect
 
@@ -250,24 +271,25 @@ def kelvaroq_plan(preset):
     }
 
 
-def forbidden_prefixes():
-    """Prefixes of inherited variables that must not reach a runner (specification 5.1, point 1)."""
-    return ("LARP_", "KOVAK_", "YOTIKZ_", "KELVAROQ_", "VICTORY_", "BENCHMARK_", "VISE_", "VKD3D_", "RBENCH_")
+def forbidden_prefixes(runner=None):
+    """Prefixes of inherited variables that must not reach a runner (specification 5.1, point 1); with a runner,
+    its own prefix as well."""
+    return runners.strip_prefixes(runner)
 
 
-def harness_variables(runner):
+def harness_variables(runner, prefix=None):
     """The variables with the runner's prefix that the harness itself sets (specification 5.1)."""
-    _need_source(runner)
-    return tuple("%s_%s" % (PREFIXES[runner], suffix) for suffix in _HARNESS_SUFFIXES)
+    _profile, prefix = _need_source(runner, prefix)
+    return tuple("%s_%s" % (prefix, suffix) for suffix in _HARNESS_SUFFIXES)
 
 
-def forbidden_variables(runner):
+def forbidden_variables(runner, prefix=None):
     """Variables of this runner that change the conditions and may be set only by the preset itself."""
-    _need_source(runner)
-    return tuple("%s_%s" % (PREFIXES[runner], suffix) for suffix in _FORBIDDEN[runner])
+    profile, prefix = _need_source(runner, prefix)
+    return tuple("%s_%s" % (prefix, suffix) for suffix in _FORBIDDEN[profile])
 
 
-def environment_findings(preset, runner, env):
+def environment_findings(preset, runner, env, prefix=None):
     """[(level, text)] for an environment block: level is "fail" or "warn".
 
     `env` may be the variables the harness set (the `env` of run.json) or a whole process
@@ -275,33 +297,34 @@ def environment_findings(preset, runner, env):
     changes the conditions is set. warn: any other variable with a runner's prefix, which
     the preset does not name.
     """
-    _need_source(runner)
-    prefix = PREFIXES[runner] + "_"
-    wanted = runner_env(preset, runner)
-    allowed = set(harness_variables(runner)) | set(wanted)
-    forbidden = set(forbidden_variables(runner))
+    profile, prefix = _need_source(runner, prefix)
+    own_prefix = prefix + "_"
+    wanted = runner_env(preset, runner, prefix)
+    allowed = set(harness_variables(runner, prefix)) | set(wanted)
+    forbidden = set(forbidden_variables(runner, prefix))
     findings = []
     for name, value in sorted(wanted.items()):
         if name not in env:
             findings.append(("fail", "%s is not set (the preset gives %s)" % (name, value)))
         elif str(env[name]) != value:
             findings.append(("fail", "%s is %s but the preset gives %s" % (name, env[name], value)))
-    family = tuple(p + "_" for p in PREFIXES.values()) + ("KELVAROQ_", "VICTORY_", "VKD3D_")
+    family = tuple(dict.fromkeys(tuple(p + "_" for p in PREFIXES.values()) + (own_prefix, "KELVAROQ_", "VICTORY_",
+                                                                                "VKD3D_")))
     for name in sorted(env):
         if name in allowed or not name.startswith(family):
             continue
         if name in forbidden:
             findings.append(("fail", "%s is set (%s): it changes the conditions and the preset does not name it"
                              % (name, env[name])))
-        elif name.startswith(prefix):
+        elif name.startswith(own_prefix):
             findings.append(("warn", "%s is set (%s): the preset does not name it" % (name, env[name])))
-        elif runner == "kovak" and name.startswith("LARP_"):
+        elif profile == "kovak" and name.startswith("LARP_"):
             findings.append(("fail", "%s is set (%s): Kovak reads LARP_ names as its own" % (name, env[name])))
         else:
             findings.append(("warn", "%s is set (%s): it belongs to another runner" % (name, env[name])))
     return findings
 
 
-def check_environment(preset, runner, env):
+def check_environment(preset, runner, env, prefix=None):
     """The problems of an environment block for this preset and runner, in words; empty when it is right."""
-    return [text for _level, text in environment_findings(preset, runner, env)]
+    return [text for _level, text in environment_findings(preset, runner, env, prefix)]
