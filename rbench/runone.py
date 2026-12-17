@@ -867,7 +867,8 @@ def fake_runner_path():
 
 def fake_command(cfg, definition, console, extra_args=("--execute",)):
     game = cfg.get("game_exe") or "game_scarlett_master.exe"
-    return [paths.python_exe(), "-I", fake_runner_path(), "run", game] + list(extra_args) + ["--console", console]
+    # -B: an installed app's folder holds only the image's files (no __pycache__ next to the package).
+    return [paths.python_exe(), "-I", "-B", fake_runner_path(), "run", game] + list(extra_args) + ["--console", console]
 
 
 def sync_host(cfg, definition, provider):

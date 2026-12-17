@@ -303,6 +303,10 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(checks["lock"]["state"], "warn")
         self.assertIn("[WARN] lock:", runone.format_check(checks["lock"]))
 
+    def test_the_fake_runner_writes_no_bytecode_into_the_app(self):
+        command = runone.fake_command(core_support.fake_config(self.work), runners.get("vodka"), "console.log")
+        self.assertEqual(command[1:4], ["-I", "-B", runone.fake_runner_path()])
+
     def test_a_fake_foreign_process_counts_only_from_the_work_folder(self):
         # Another fake run's stand-in (a test suite beside this one) must not refuse or end this run.
         cfg = core_support.fake_config(self.work)
