@@ -212,6 +212,28 @@ class Spawn(unittest.TestCase):
         winutil.close_handle(job)
         self.assertIsNotNone(process.wait(10))
 
+    def test_a_standard_rights_child_writes_in_its_folder_whoever_owns_it(self):
+        # Where what an administrator makes belongs to the Administrators group (Windows Server's default owner, the
+        # CI runner), the child (Administrators deny-only) is let into self.folder only by its entry for this user's
+        # SID. Without it, test_a_child_that_cannot_join_the_job_never_runs could not see a child that ran.
+        if not winutil.is_elevated():
+            self.skipTest("not elevated: the owner cannot be set to Administrators")
+        core_support.icacls(self.folder, "/setowner", "*" + winutil.ADMINISTRATORS_SID, "/Q")
+        self.assertEqual(winutil.folder_owner(self.folder), winutil.ADMINISTRATORS_SID)
+        marker = os.path.join(self.folder, "ran.txt")
+        errors = os.path.join(self.folder, "child.err")
+        with open(errors, "wb") as error_file:
+            process = elevate.spawn([sys.executable, "-I", "-c", "open(%r, 'w').write('ran')" % marker], None,
+                                    self.folder, rights="standard", job=self.job, stdin=subprocess.DEVNULL,
+                                    stdout=error_file, stderr=subprocess.STDOUT,
+                                    creationflags=winutil.CREATE_NO_WINDOW)
+        self.addCleanup(process.close)
+        code = process.wait(30)
+        with open(errors, encoding="utf-8", errors="replace") as handle:
+            self.assertEqual(code, 0, handle.read())
+        with open(marker, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "ran")
+
     def test_a_child_that_cannot_join_the_job_never_runs(self):
         marker = os.path.join(self.folder, "ran.txt")
         code = "open(%r, 'w').write('ran')" % marker

@@ -144,12 +144,13 @@ def pythonw():
     return None
 
 
-def run_filtered(test, code, timeout_s=30.0):
+def run_filtered(test, code, timeout_s=30.0, owner=None):
     """Run code (Python; it gets the repo folder and an output path in sys.argv) with a filtered administrator
     token, as an application started unelevated with UAC on gets it: runas /trustlevel:0x20000. Returns the
     JSON the code wrote to its output path; skips where that is impossible (not elevated, no runas, no
     pythonw.exe for a run without a window). The child works in a folder that names this user's SID
-    (core_support.temp_dir_for_this_user), so it is let in whoever owns the folder."""
+    (core_support.temp_dir_for_this_user), so it is let in whoever owns the folder; owner (a SID) is given the
+    folder before the child starts."""
     if not winutil.is_elevated():
         test.skipTest("this process is not elevated: there is no administrator token to filter")
     runas = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "runas.exe")
@@ -158,6 +159,9 @@ def run_filtered(test, code, timeout_s=30.0):
         test.skipTest("runas.exe or pythonw.exe is missing")
     folder = core_support.temp_dir_for_this_user("rbench-test-filtered-")
     test.addCleanup(shutil.rmtree, folder, True)
+    if owner is not None:
+        core_support.icacls(folder, "/setowner", "*" + owner, "/Q")
+        test.assertEqual(winutil.folder_owner(folder), owner)
     script, output = os.path.join(folder, "child.py"), os.path.join(folder, "out.json")
     with open(script, "w", encoding="utf-8") as handle:
         handle.write(code)
@@ -223,6 +227,14 @@ class TokenTest(unittest.TestCase):
         self.assertEqual(result["summary"]["administrators"], "deny_only")
         # runas /trustlevel filters the groups but leaves the integrity level where it was when UAC is off
         self.assertIn(result["summary"]["integrity"], ("medium", "high"))
+
+    def test_a_filtered_child_whose_folder_belongs_to_administrators(self):
+        # Where what an administrator makes belongs to the Administrators group (Windows Server's default owner, the
+        # CI runner), OWNER RIGHTS does not let the filtered child (Administrators deny-only) in: only the folder's
+        # entry for this user's SID does.
+        result = run_filtered(self, TOKEN_CHILD, owner=winutil.ADMINISTRATORS_SID)
+        self.assertIs(result["is_elevated"], False)
+        self.assertEqual(result["summary"]["administrators"], "deny_only")
 
 
 PRIVATE_CHILD = r"""
