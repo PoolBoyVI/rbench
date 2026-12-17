@@ -19,6 +19,7 @@ source plans, release downloads, source builds, runtime and VISE downloads, the 
 check) are simulated: they report progress, can be cancelled and change nothing. Everything local (the library,
 runs, compare, exports, settings, snapshots, data moves, Play once with the fake runner) is real.
 """
+import datetime
 import json
 import os
 import re
@@ -265,6 +266,7 @@ def _flag(value):
 def fake_releases(repo, include_pre=False):
     """GitHub's releases of a repository as list_releases answers them, constructed (fake mode)."""
     releases = [
+        {"tag": "v1.3.0-rc2", "name": "v1.3.0-rc2", "date": "2026-02-08T09:00:00Z", "prerelease": True},
         {"tag": "v1.3.0-rc1", "name": "v1.3.0-rc1", "date": "2026-02-01T09:00:00Z", "prerelease": True},
         {"tag": "v1.2.0", "name": "v1.2.0", "date": "2026-01-20T09:00:00Z", "prerelease": False},
         {"tag": "v1.1.0", "name": "v1.1.0", "date": "2026-01-05T09:00:00Z", "prerelease": False},
@@ -273,10 +275,19 @@ def fake_releases(repo, include_pre=False):
     for release in releases:
         if release["prerelease"] and not include_pre:
             continue
-        entries.append(dict(release, asset={"name": "runner-%s-windows-x64.zip" % release["tag"],
-                                            "size": 41943040, "checks": ["github-digest", "SHA256SUMS.txt"]},
-                            choices=[], reason=None, in_library=[], html_url="https://github.com/%s/releases/tag/%s"
-                            % (repo, release["tag"]), replaced=False, note=None))
+        entry = dict(release, asset={"name": "runner-%s-windows-x64.zip" % release["tag"], "size": 41943040,
+                                     "checks": ["github-digest", "SHA256SUMS.txt"]},
+                     choices=[], reason=None, in_library=[], html_url="https://github.com/%s/releases/tag/%s"
+                     % (repo, release["tag"]), replaced=False, note=None)
+        if release["tag"] == "v1.3.0-rc2":
+            # Two Windows builds of equal standing: the page lets the user pick one (sent as asset).
+            entry.update(asset=None, choices=[{"name": "runner-%s-windows-x64-%s.zip" % (release["tag"], flavour),
+                                               "size": 41943040, "checks": ["github-digest"]}
+                                              for flavour in ("avx2", "sse4")])
+        elif release["tag"] == "v1.3.0-rc1":
+            entry.update(asset=None, reason="this release has no Windows build (it offers runner-linux-x64.tar.gz "
+                                            "only); build it from source instead")
+        entries.append(entry)
     owner, _, name = repo.partition("/")
     return {"repo": repo, "repo_info": {"repo": repo, "owner": owner, "name": name,
                                         "description": "constructed repository (fake mode)",
@@ -288,19 +299,50 @@ def fake_releases(repo, include_pre=False):
             "runner": None, "releases": entries, "note": None, "fake": True}
 
 
+def app_update_checked_recently(cfg, now=None):
+    """True when the settings' updates.last_check_utc (events.utc_now's form) is less than UPDATE_CHECK_EVERY_S
+    old: the app's start then asks GitHub nothing (the check's own 24-hour memory ends with the process)."""
+    stamp = ((cfg or {}).get("updates") or {}).get("last_check_utc")
+    if not isinstance(stamp, str) or not stamp:
+        return False
+    try:
+        when = datetime.datetime.strptime(stamp.rstrip("Z").split(".")[0], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    age = (now - when).total_seconds()
+    return 0 <= age < UPDATE_CHECK_EVERY_S
+
+
+SOURCE_BUILD_NOTICE = ("Building runs this project's own build scripts on this PC with your rights; build only "
+                       "projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo "
+                       "from crates.io.")
+
+
 def fake_source_plan(repo, ref=None):
-    """A source plan as library.plan_source answers it, constructed (fake mode)."""
+    """A source plan as library.plan_source answers it (source_build.plan: commands as [{step, argv, cwd, network,
+    text}], env, notice), constructed (fake mode)."""
     commit = "0123456789abcdef0123456789abcdef01234567"
     name = repo.partition("/")[2] or "runner"
     package = re.sub(r"[^a-z0-9_-]", "", name.lower()) or "runner"
+    flags = {"rustflags": "-C target-cpu=x86-64-v3", "lto": "fat", "codegen_units": 1}
+    steps = [("clone", ["git", "clone", "--filter=blob:none", "--no-checkout",
+                        "https://github.com/%s.git" % repo, "source"], None, True),
+             ("checkout", ["git", "-C", "source", "checkout", "--force", "--detach", commit], None, True),
+             ("verify", ["git", "-C", "source", "rev-parse", "HEAD"], None, False),
+             ("fetch-crates", ["cargo", "fetch", "--locked"], "source", True),
+             ("build", ["cargo", "build", "--release", "--locked", "--offline", "-p", package, "--target",
+                        "x86_64-pc-windows-msvc"], "source", False)]
+    commands = [{"step": step, "argv": argv, "cwd": cwd, "network": network, "text": " ".join(argv)}
+                for step, argv, cwd, network in steps]
+    env = {"CARGO_TARGET_DIR": "target", "RUSTFLAGS": flags["rustflags"], "CARGO_PROFILE_RELEASE_LTO": flags["lto"],
+           "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": str(flags["codegen_units"]), "RUSTUP_AUTO_INSTALL": "0"}
     return {"schema": "rbench-source-plan-1", "repo": repo, "ref": ref or "v1.2.0", "ref_kind": "tag",
             "commit": commit, "package": package, "bin": package, "build_rs": "%s/build.rs" % package,
             "build_id_env": None, "toolchain": "1.90.0", "toolchain_installed": True, "crates": 250,
-            "flags": {"RUSTFLAGS": "-C target-cpu=x86-64-v3"}, "flags_hash": "abc123",
-            "key": "src-%s-abc123" % commit[:12], "runner": None, "runner_exists": False,
-            "commands": ["git clone --filter=blob:none https://github.com/%s.git source" % repo,
-                         "git checkout %s" % commit, "cargo fetch --locked",
-                         "cargo build --release --locked --offline -p %s" % package],
+            "flags": flags, "flags_hash": "abc123", "key": "src-%s-abc123" % commit[:12], "runner": None,
+            "runner_exists": False, "commands": commands, "env": env, "notice": SOURCE_BUILD_NOTICE,
             "needs": [], "preflight": [], "warnings": ["fake mode: nothing is cloned or built"], "ready": True,
             "already": False, "fake": True}
 
@@ -546,11 +588,10 @@ class Api:
                                                                          record.get("sharpen"))
                           if what == "profile" else "\"%s\" (%s)" % (record.get("title"), record.get("kind")))
                 add(what, title, "ok", detail)
-            elif problems:
-                add(what, title, "fail", "; ".join(problems))
             else:
-                add(what, title, "info" if fake else "todo", "not needed in fake mode" if fake else
-                    firstrun.PROFILE_HELP if what == "profile" else firstrun.SAVE_HELP)
+                # The setup's own verdict on the step (one source of truth: optional in fake mode there too).
+                state, detail = firstrun._step_snapshot(cfg, what)
+                add(what, title, "info" if state == "optional" else "fail" if problems else "todo", detail)
         return {"items": items, "ready": sum(1 for item in items if item["state"] in ("ok", "info")),
                 "of": len(items), "fake": fake}
 
@@ -1026,13 +1067,17 @@ class Api:
                 "in_app": bool(found.get("in_app"))}
 
     def check_app_update(self, force=False):
-        """updates.check (WP-J): never during a run, never in fake mode; the last answer otherwise."""
+        """updates.check (WP-J): never in fake mode and never during a run, also when forced (a run must not wait
+        for the network or share it): the last answer then, or one that says so."""
         if self.fake:
             self._update = {"available": False, "version": None, "notes_url": None, "installer": None,
                             "in_app": False, "detail": "fake mode: no update check"}
             return self._update
-        if self.busy() is not None and self._update is not None:
-            return self._update
+        if self.busy() is not None:
+            if self._update is not None:
+                return self._update
+            return {"available": False, "version": None, "notes_url": None, "installer": None, "in_app": False,
+                    "detail": "not during a run: check again when the benchmark or Play once has ended"}
         updates = _optional("updates")
         if updates is None or not hasattr(updates, "check"):
             self._update = {"available": False, "version": None, "notes_url": None, "installer": None,
@@ -1191,7 +1236,8 @@ class Api:
                 except Exception:
                     pass
                 try:
-                    self.check_app_update()
+                    if not app_update_checked_recently(self.cfg):
+                        self.check_app_update()
                 except Exception:
                     pass
 

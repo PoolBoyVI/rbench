@@ -41,20 +41,49 @@
 
   PANELS.welcome = async (ctx, box, info) => {
     const folderSlot = slot();
+    // A folder others may change is refused with what they may do; when rbench can give it the private permissions
+    // (only you, SYSTEM and Administrators), it asks, then tries again with make_private.
+    const choose = async path => {
+      try {
+        const result = await act("welcome", {action: "choose_data_dir", path});
+        draw(result);
+        RB.toast("good", `Data folder set to ${result.chosen}${result.made_private ? " (now private)" : ""}`);
+      } catch (error) {
+        const extra = (error && error.extra) || {};
+        if (extra.can_make_private) {
+          const yes = await RB.confirm("Make this folder private?",
+            "Other users of this PC can change this folder. rbench starts the runner programs kept in its data folder, so only you, SYSTEM and Administrators may change it.",
+            "Make private and use", {extra: h("div", null, (extra.access || []).map(text => RB.statusLine("warn", text)),
+              h("p", {class: "note mt8"}, "rbench replaces the folder's permissions: only you, SYSTEM and Administrators keep access, and everything inside takes them."))});
+          if (!yes) { folderSlot.append(RB.errorBox(error, "This folder cannot be used")); return; }
+          try {
+            const result = await act("welcome", {action: "choose_data_dir", path, make_private: true});
+            draw(result);
+            RB.toast("good", `Data folder set to ${result.chosen} (now private)`);
+          } catch (again) {
+            folderSlot.append(RB.errorBox(again, "This folder cannot be made private"));
+          }
+          return;
+        }
+        folderSlot.append(RB.errorBox(error, "This folder cannot be used"));
+      }
+    };
+    const makePrivate = (folder, path) => RB.action(`Make the ${folder} folder private`, async () => {
+      const yes = await RB.confirm(`Make ${path} private?`, "rbench replaces the folder's permissions: only you, SYSTEM and Administrators keep access, and everything inside takes them.", "Make private");
+      if (!yes) return;
+      try { draw(await act("welcome", {action: "make_private", folder})); RB.toast("good", `${path} is now private`); }
+      catch (error) { folderSlot.append(RB.errorBox(error, "This folder cannot be made private")); }
+    }, "small");
     const draw = data => fill(folderSlot,
-      data.ok ? RB.statusLine("good", "The data folder can be used", `${data.source === "default" ? "rbench's default folder" : "chosen folder"}: runs in ${data.runs_dir}, runner library in ${data.library_dir}. Plain ASCII, no spaces, short enough for the flight plugin.`)
-        : RB.statusLine("crit", "The data folder cannot be used", `${data.problem || "it breaks the path rule"}. ${data.proposal ? "A folder such as " + data.proposal + " works." : ""}`),
-      (data.folders || []).filter(f => (f.problems || []).length).map(f => RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "))),
+      data.ok ? RB.statusLine("good", "The data folder can be used", `${data.source === "default" ? "rbench's default folder" : "chosen folder"}: runs in ${data.runs_dir}, runner library in ${data.library_dir}. Plain ASCII, no spaces, short enough for the flight plugin${data.source === "default" ? "" : "; only you, SYSTEM and Administrators can change it"}.`)
+        : RB.statusLine("crit", "The data folder cannot be used", `${data.problem || "it breaks the path rule"}. ${data.proposal ? "A new folder such as " + data.proposal + " works." : ""}`),
+      (data.folders || []).filter(f => (f.problems || []).length).map(f => {
+        const offer = (data.private_offer || []).find(o => o.folder === f.folder);
+        return RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "), offer ? makePrivate(f.folder, offer.path) : null);
+      }),
       h("div", {class: "row mt6 mb10"}, RB.action("Choose another folder", async () => {
         const path = await RB.pickFolder("data_folder");
-        if (!path) return;
-        try {
-          const result = await act("welcome", {action: "choose_data_dir", path});
-          draw(result);
-          RB.toast("good", `Data folder set to ${result.chosen}`);
-        } catch (error) {
-          folderSlot.append(RB.errorBox(error, "This folder cannot be used"));
-        }
+        if (path) await choose(path);
       }, "ghost")));
     fill(box, panel(info.index, info.count, "Welcome to rbench",
       "rbench flies the same camera route through the same title in several runners, records every frame and tells you which one is faster, and whether the difference is larger than the noise.",
@@ -131,9 +160,13 @@
 
   PANELS.capture = async (ctx, box, info) => {
     const result = slot();
-    const show = data => fill(result, RB.statusLine(data.ready ? "good" : "crit", data.ready ? "Capture ready" : "Capture not ready",
-      [data.detail, data.presentmon ? `PresentMon ${data.presentmon.version || "?"}` : null,
-       data.leftover_session ? "a leftover capture session exists" : "no leftover capture session"].filter(Boolean).join(", ")));
+    // status answers {ready, presentmon, leftover_session}; the test (capture.check_now) {ok, hello: {presentmon}}.
+    const show = answer => {
+      const data = RB.captureResult(answer);
+      fill(result, RB.statusLine(data.ok ? "good" : "crit", data.ok ? (data.tested ? "Capture test passed" : "Capture ready") : (data.tested ? "Capture test failed" : "Capture not ready"),
+        [data.detail, data.presentmon ? `PresentMon ${data.presentmon.version || "?"}` : null,
+         data.leftover_session === undefined ? null : data.leftover_session ? "a leftover capture session exists" : "no leftover capture session"].filter(Boolean).join(", ")));
+    };
     fill(box, panel(info.index, info.count, "Frame capture",
       "rbench records frame times with PresentMon (bundled, signed by Intel). Recording needs administrator rights, so Windows asks once per rbench session. Only PresentMon runs with those rights.",
       h("div", {class: "row mt6 mb12"}, RB.action("Test capture", async () => {
@@ -363,7 +396,7 @@
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Setup"), h("div", {class: "sub"},
         data.setup_done ? "The setup is finished. Every step can be revisited from here." : "Shown on the first start. Every step can be revisited from here.")),
-        data.fake ? RB.badge("info", "fake mode: steps 2-4 are optional") : null),
+        data.fake ? RB.badge("info", "fake mode: steps 2-4, 6 and 7 are optional") : null),
       h("div", {class: "grid gsetup"}, h("section", {class: "card tight"}, list),
         h("div", null, step.state === "blocked" && step.detail ? h("div", {class: "banner warn mb12"}, RB.icon("warn", 18), h("div", {class: "t"}, step.detail)) : null,
           box,

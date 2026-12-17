@@ -28,13 +28,34 @@
       if (!answer.task) { RB.toast("info", "No folder was chosen"); return; }
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task, {kind: "move", title: `Moving the ${what} folder`, onDone: () => ctx.later(500, RB.render)}));
     });
+    // Explorer on one of rbench's folders (the window's host bridge; nothing opens in a plain browser session).
+    const open = (folder, label) => RB.action(label || "Open", async () => {
+      try { await RB.api.post("/api/setup/welcome", {action: "open_folder", folder}); }
+      catch (error) { RB.toast(error.code === "not_found" ? "info" : "crit", RB.errorText(error)); }
+    }, "ghost", {"aria-label": `Open the ${folder} folder`});
+    const sizes = paths.sizes || {};
+    const size = key => RB.num(sizes[key]) ? `, ${RB.bytes(sizes[key])}` : "";
+    const makePrivate = (folder, path) => RB.action("Make private", async () => {
+      const ok = await RB.confirm(`Make ${path} private?`, "rbench replaces the folder's permissions: only you, SYSTEM and Administrators keep access, and everything inside takes them.", "Make private");
+      if (!ok) return;
+      try {
+        await RB.api.post("/api/setup/welcome", {action: "make_private", folder});
+        RB.toast("good", `${path} is now private`);
+        RB.render();
+      } catch (error) { RB.toastError(error); }
+    }, "small");
     const rule = paths.ok ? RB.badge("good", "ok") : RB.badge("crit", "breaks the rule");
     return card("Folders",
-      row("Runs folder", paths.runs_dir || "-", h("div", {class: "row"}, move("runs"))),
-      row("Runner library", paths.library_dir || "-", move("library")),
-      row("Snapshots", paths.snapshots_dir || "-", null),
-      row("Path rule", paths.ok ? "plain ASCII, no spaces, at most 120 characters (the engine's and the flight plugin's rule)" : paths.problem || "", rule),
-      (paths.folders || []).filter(f => (f.problems || []).length).map(f => RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "))));
+      row("Data folder", `${paths.data_dir || "-"}${size("data")}`, open("data")),
+      row("Runs folder", `${paths.runs_dir || "-"}${size("runs")}`, h("div", {class: "row"}, open("runs"), move("runs"))),
+      row("Runner library", `${paths.library_dir || "-"}${size("library")}`, h("div", {class: "row"}, open("library"), move("library"))),
+      row("Snapshots", `${paths.snapshots_dir || "-"}${size("snapshots")}`, open("snapshots")),
+      row("Path rule", paths.ok ? "plain ASCII, no spaces, at most 120 characters (the engine's and the flight plugin's rule); a folder you chose can be changed only by you, SYSTEM and Administrators" : paths.problem || "", rule),
+      (paths.folders || []).filter(f => (f.problems || []).length).map(f => {
+        const offer = (paths.private_offer || []).find(o => o.folder === f.folder);
+        return RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "), offer ? makePrivate(f.folder, offer.path) : null);
+      }),
+      row("Setup", "the wizard's steps: data folder, game file, runtimes, capture, runners, profile and save", RB.button("Run setup again", () => RB.go("setup"), "ghost")));
   }
 
   function captureCard(settings, capture) {
@@ -47,8 +68,10 @@
       row("PresentMon", [pm.version, pm.signature ? `signature ${pm.signature}` : null, pm.sha256_ok === true ? "hash checked" : pm.sha256_ok === false ? "hash differs" : null].filter(Boolean).join(", ") || "-",
         RB.action("Test", async () => {
           try {
-            const answer = await RB.api.post("/api/capture/test");
-            fill(result, RB.statusLine(answer.ready ? "good" : "crit", answer.ready ? "Capture ready" : "Capture not ready", answer.detail));
+            // The test answers as capture.check_now: {ok, hello: {presentmon}, detail}.
+            const answer = RB.captureResult(await RB.api.post("/api/capture/test"));
+            fill(result, RB.statusLine(answer.ok ? "good" : "crit", answer.ok ? "Capture test passed" : "Capture test failed",
+              [answer.detail, answer.presentmon ? `PresentMon ${answer.presentmon.version || "?"}` : null].filter(Boolean).join(", ")));
           } catch (error) { fill(result, RB.errorBox(error, "The capture test failed")); }
         })),
       row("Leftover capture session", capture.leftover_session ? "a capture session of an earlier run is still open" : "none",
@@ -73,9 +96,10 @@
     const drawRuntimes = items => fill(rtSlot, h("div", {class: "check"}, h("div", {class: "t"}, h("div", null, "Runtimes"),
       h("div", {class: "mt4"}, runtimeLines(items))), h("div", {class: "row"},
       RB.action("Verify", async () => { drawRuntimes(await RB.api.post("/api/runtimes/verify")); RB.toast("good", "Runtimes checked"); }),
-      RB.action("Download again", async () => {
+      RB.action(Object.values(items || {}).some(item => item.needed && item.installed) ? "Download again" : "Download", async () => {
         const list = Object.entries(items || {}).filter(([, item]) => item.needed);
-        const ok = await RB.confirm("Download the runtimes again?", "rbench downloads them, checks each file's hash and signer and replaces the copies in its library.", "Download",
+        const again = list.some(([, item]) => item.installed);
+        const ok = await RB.confirm(again ? "Download the runtimes again?" : "Download the runtimes?", again ? "rbench downloads them, checks each file's hash and signer and replaces the copies in its library." : "rbench downloads them, checks each file's hash and signer and keeps them in its library.", "Download",
           {extra: h("div", null, list.map(([name, item]) => RB.statusLine("info", item.label || name, `${item.license ? "licence " + item.license.name : ""}${item.hosts ? ", from " + item.hosts.join(", ") : ""}`)),
             fake ? h("p", {class: "note"}, "Fake mode: the download is simulated.") : null)});
         if (!ok) return;
@@ -153,7 +177,7 @@
   RB.views.settings = async ctx => {
     const tasksSlot = slot("tasks");
     const [settings, paths, capture, hook, vise, runtimes, runners] = await Promise.all([
-      RB.api.get("/api/settings"), RB.api.post("/api/setup/welcome", {action: "check_paths"}), RB.api.get("/api/capture"),
+      RB.api.get("/api/settings"), RB.api.post("/api/setup/welcome", {action: "check_paths", sizes: true}), RB.api.get("/api/capture"),
       RB.api.get("/api/hook"), RB.api.get("/api/vise"), RB.api.get("/api/runtimes").catch(() => ({})), RB.loadRunners()]);
     if (!ctx.alive) return;
     const app = RB.data.app || {};

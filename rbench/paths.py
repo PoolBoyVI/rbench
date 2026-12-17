@@ -19,6 +19,9 @@ without a space and at most 120 characters long (route.check_run_dir states the 
 configured folders with sample names of the longest form; usable_data_paths falls back to the 8.3 short form of the
 data root when that passes, and otherwise names the folder and the rule (the setup wizard then asks for a folder,
 proposing propose_data_dir()).
+
+Access rule (design 2.5). A runs or library folder chosen in the settings must be changeable only by this user, SYSTEM
+and Administrators (access_problems): check_data_paths lists what such a folder lets others do among its problems.
 """
 import os
 import sys
@@ -195,15 +198,21 @@ def _samples(runs, library, snapshots):
 
 
 def check_data_paths(cfg):
-    """[{folder: runs/library/snapshots, path, problems: [...]}] for the configured folders, each tested with the
-    longest sample name it must hold (a run folder name, a host folder under the library)."""
+    """[{folder: runs/library/snapshots, path, problems: [...], access: [...]}] for the configured folders, each
+    tested with the longest sample name it must hold (a run folder name, a host folder under the library). A runs or
+    library folder chosen in the settings (runs_dir, library_dir) must also be changeable by nobody but this user,
+    SYSTEM and Administrators (access_problems); what it lets others do is in access and among the problems."""
     found = []
     for item in _samples(runs_dir(cfg), library_dir(cfg), snapshots_dir(cfg)):
         problems = check_path(item["sample"], item["kind"])
         if item["sample"] != item["path"]:
             problems = [text.replace(repr(item["sample"]), repr(item["sample"]) + " (a sample of the longest name "
                                      "the folder must hold)") for text in problems]
-        found.append({"folder": item["folder"], "path": item["path"], "problems": problems})
+        access = []
+        if (cfg or {}).get(item["folder"] + "_dir"):
+            access = access_problems(item["path"])
+        found.append({"folder": item["folder"], "path": item["path"], "problems": problems + access,
+                      "access": access})
     return found
 
 
@@ -282,3 +291,211 @@ def propose_data_dir(environ=None):
     environ = os.environ if environ is None else environ
     drive = (environ.get("SystemDrive") or "C:").rstrip("\\/")
     return drive + "\\rbench-data"
+
+
+# ---------------------------------------------------------------- who may change a data folder
+
+# A data folder outside the user's profile must be changeable by nobody but this user, SYSTEM and Administrators
+# (design 2.5): the library holds the runner programs and DLLs rbench starts (also with administrator rights, through
+# "Apply NVIDIA profile"), the runs folder the results. A folder made in a drive's root or with Explorer's "New
+# folder" takes the drive's permissions, which let every signed-in user (Authenticated Users) change it, and another
+# user may have made the proposed <system drive>\rbench-data before this one did.
+SID_SYSTEM = "S-1-5-18"
+SID_ADMINISTRATORS = "S-1-5-32-544"
+SID_TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+SID_CREATOR_OWNER = "S-1-3-0"            # becomes whoever makes an item inside (who must hold the right to)
+SID_OWNER_RIGHTS = "S-1-3-4"             # limits the owner, who is checked by itself
+# App packages and their capabilities (S-1-15-2-..., S-1-15-3-...): such an entry grants nothing by itself; an app
+# container process needs its user's own access as well.
+APP_PACKAGE_SID_PREFIX = "S-1-15-"
+# Rights by which someone could change what is in a folder: add a file or a folder, write data, extended attributes
+# or attributes (a reparse point), delete a child or the folder, change its permissions or its owner, and the
+# generic rights that hold them (as the capture broker counts them, broker.loose_access).
+CHANGE_RIGHTS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# Rights on the folder above by which someone could delete the folder or put another one in its place.
+REPLACE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+DELETE = 0x10000
+ALLOWED_ACE_TYPES = (0x0, 0x9)           # ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_CALLBACK_ACE: mask, then the SID
+DENIED_ACE_TYPES = (0x1, 0x6, 0xA, 0xC)
+OBJECT_INHERIT_ACE, CONTAINER_INHERIT_ACE, INHERIT_ONLY_ACE, INHERITED_ACE = 0x1, 0x2, 0x8, 0x10
+_names = {}
+
+
+def access_findings(info, parent=None, user_sid=None, root=False, parent_root=False):
+    """Who other than this user (user_sid), SYSTEM and Administrators may change a folder, from read_access answers
+    of the folder (info) and of the folder above (parent, or None): {owner: the owner's SID when it is someone else
+    (else None), writers: [SIDs that may change the folder or what is made in it], movers: [SIDs that may delete,
+    rename or replace what is in the folder (a folder made in it included)], replacers: [SIDs that may delete or
+    replace the folder through the folder above]}. Entries that pass only to what is made inside count for writers
+    (a file made there carries them); a folder without an access list (everyone may do everything) gives
+    "everyone", an allowing entry of another layout "an entry of type N". The right to delete a drive's root folder
+    (root, parent_root) is not counted: a root cannot be deleted or renamed. Pure: tests give constructed
+    entries."""
+    trusted = {SID_SYSTEM, SID_ADMINISTRATORS} | ({user_sid} if user_sid else set())
+
+    def scan(entries, rights, inheritable):
+        if entries is None:
+            return ["everyone"]
+        found = []
+        for kind, flags, mask, sid in entries:
+            if kind in DENIED_ACE_TYPES:
+                continue
+            if flags & INHERIT_ONLY_ACE and not (inheritable and flags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)):
+                continue
+            if kind not in ALLOWED_ACE_TYPES:
+                name = "an entry of type %d" % kind
+            elif not mask & rights or sid in trusted or sid in (SID_CREATOR_OWNER, SID_OWNER_RIGHTS) or \
+                    (sid or "").startswith(APP_PACKAGE_SID_PREFIX):
+                continue
+            else:
+                name = sid or "an unreadable SID"
+            if name not in found:
+                found.append(name)
+        return found
+
+    owner = info.get("owner")
+    return {"owner": None if owner in trusted or owner == SID_TRUSTED_INSTALLER else (owner or "an unknown owner"),
+            "writers": scan(info.get("entries"), CHANGE_RIGHTS, True),
+            "movers": scan(info.get("entries"), REPLACE_RIGHTS & ~(DELETE if root else 0), False),
+            "replacers": scan(parent.get("entries"), REPLACE_RIGHTS & ~(DELETE if parent_root else 0), False)
+            if parent is not None else []}
+
+
+def read_access(path):
+    """{owner: SID, entries: [(ace type, ace flags, access mask, SID)] or None (no access list)} of a file or folder,
+    read with GetNamedSecurityInfoW. Windows only; raises OSError when the permissions cannot be read."""
+    import ctypes
+    import ctypes.wintypes as wt
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.GetNamedSecurityInfoW.argtypes = [wt.LPCWSTR, ctypes.c_int, wt.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                                               ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                               ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetNamedSecurityInfoW.restype = wt.DWORD
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetAce.restype = wt.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.LPWSTR)]
+    advapi32.ConvertSidToStringSidW.restype = wt.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    def sid_text(sid):
+        text = wt.LPWSTR()
+        if not sid or not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            return None
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(text)
+
+    owner, dacl, descriptor = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+    code = advapi32.GetNamedSecurityInfoW(path, 1, 0x1 | 0x4, ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                          ctypes.byref(descriptor))     # SE_FILE_OBJECT; OWNER and DACL
+    if code != 0:
+        raise OSError(code, "the permissions of %s cannot be read" % path)
+    try:
+        if not dacl.value:
+            return {"owner": sid_text(owner.value), "entries": None}
+        count = ctypes.cast(dacl.value + 4, ctypes.POINTER(wt.WORD))[0]      # ACL: revision, -, size, count
+        entries = []
+        for index in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl.value, index, ctypes.byref(ace)):
+                raise OSError(ctypes.get_last_error(), "the permissions of %s cannot be read" % path)
+            header = ctypes.cast(ace.value, ctypes.POINTER(ctypes.c_ubyte))
+            kind, flags = header[0], header[1]
+            mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wt.DWORD))[0]
+            sid = sid_text(ace.value + 8) if kind in ALLOWED_ACE_TYPES else None
+            entries.append((kind, flags, mask, sid))
+        return {"owner": sid_text(owner.value), "entries": entries}
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def account_name(sid):
+    """DOMAIN\\name of a SID for the messages (LookupAccountSidW), else the SID itself."""
+    if sid in _names:
+        return _names[sid]
+    name = sid
+    if sys.platform == "win32" and isinstance(sid, str) and sid.startswith("S-"):
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            advapi32.ConvertStringSidToSidW.argtypes = [wt.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+            advapi32.LookupAccountSidW.argtypes = [wt.LPCWSTR, ctypes.c_void_p, wt.LPWSTR, ctypes.POINTER(wt.DWORD),
+                                                   wt.LPWSTR, ctypes.POINTER(wt.DWORD), ctypes.POINTER(ctypes.c_int)]
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            binary = ctypes.c_void_p()
+            if advapi32.ConvertStringSidToSidW(sid, ctypes.byref(binary)):
+                try:
+                    user, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+                    size_user, size_domain, use = wt.DWORD(256), wt.DWORD(256), ctypes.c_int()
+                    if advapi32.LookupAccountSidW(None, binary, user, ctypes.byref(size_user), domain,
+                                                  ctypes.byref(size_domain), ctypes.byref(use)) and user.value:
+                        name = "%s\\%s" % (domain.value, user.value) if domain.value else user.value
+                finally:
+                    kernel32.LocalFree(binary)
+        except (OSError, AttributeError, ValueError):
+            name = sid
+    _names[sid] = name
+    return name
+
+
+def current_user_sid():
+    """The SID of the user this process runs as (Windows), else None."""
+    if sys.platform != "win32":
+        return None
+    from . import pipe
+    return pipe.user_sid()
+
+
+def access_check(path, user_sid=None):
+    """Who other than this user, SYSTEM and Administrators may change folder path: {path, target (path, or the
+    nearest folder above that exists when path does not: a folder made there takes its permissions), exists, owner,
+    writers, movers, replacers (access_findings of target), problems: sentences (empty: nobody), fixable: True when
+    giving target the private permissions would end every problem (nobody else may replace it from above)}.
+    Windows only: elsewhere nothing is found."""
+    path = os.path.normpath(os.path.abspath(path))
+    result = {"path": path, "target": path, "exists": os.path.exists(path), "owner": None, "writers": [],
+              "movers": [], "replacers": [], "problems": [], "fixable": True}
+    if sys.platform != "win32":
+        return result
+    target = path
+    while not os.path.exists(target):
+        above = os.path.dirname(target)
+        if above == target:
+            return result
+        target = above
+    above = os.path.dirname(target)
+    result["target"] = target
+    try:
+        user_sid = user_sid or current_user_sid()
+        found = access_findings(read_access(target), read_access(above) if above != target else None, user_sid,
+                                root=above == target, parent_root=os.path.dirname(above) == above)
+    except OSError as error:
+        text = "the permissions of %s cannot be read (%s)" % (target, error.strerror or error)
+        result.update(problems=[text], fixable=False, error=text)
+        return result
+    result.update(found)
+    problems = result["problems"]
+    if found["owner"]:
+        problems.append("%s is owned by %s, not by you, Administrators or SYSTEM" % (target,
+                                                                                    account_name(found["owner"])))
+    if found["writers"]:
+        problems.append("%s lets %s add, change or delete what is in it" % (
+            target, ", ".join(account_name(sid) for sid in found["writers"])))
+    if found["replacers"]:
+        problems.append("the folder above it, %s, lets %s delete or replace it" % (
+            above, ", ".join(account_name(sid) for sid in found["replacers"])))
+        result["fixable"] = False
+    if problems and target != path:
+        problems.insert(0, "%s does not exist yet and would take the permissions of %s" % (path, target))
+    return result
+
+
+def access_problems(path, user_sid=None):
+    """access_check's sentences: who other than this user, SYSTEM and Administrators may change folder path (empty:
+    nobody)."""
+    return access_check(path, user_sid)["problems"]
