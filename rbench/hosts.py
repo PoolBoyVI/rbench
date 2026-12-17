@@ -18,6 +18,7 @@ when forced, and it never writes outside the runner's hosts folder.
 
     sync_host(cfg, runner_id, build_key, provider, force=False) -> record (+ copied_now, version, dlss_dir, ...)
     host_status(cfg, runner_id, build_key, provider)            -> {state, detail, host_dir, record, starts}
+    host_dirs(cfg)                                              -> every host folder (library and old form)
 
 A runner of an old configuration file (bench.py --config with runners.<name>.exe) still works through the
 three-argument form sync_host(cfg, name, provider) / host_status(cfg, name, provider): its host is
@@ -29,14 +30,13 @@ import os
 import shutil
 import subprocess
 
-from . import config, fileio, runners, winutil
+from . import config, fileio, paths, runners, winutil
 
 RECORD_NAME = ".rbench-host.json"
 RECORD_SCHEMA = "rbench-host-1"
 SHADER_REPLACE = "shader-replace"
 D3D12_FOLDER = "D3D12"
 D3D12_CORE = "D3D12Core.dll"
-HOST_DIR_MAX = 150
 
 
 class HostError(Exception):
@@ -149,25 +149,27 @@ def host_dir(cfg, runner_id, build_key, provider=None):
 
 
 def _path_problems(folder):
-    """The path rules of a host folder (design 2.5): plain ASCII, no space, at most 150 characters
-    (paths.check_path of WP-A when this build has it, else the same rule here)."""
-    try:
-        from . import paths
-        check = getattr(paths, "check_path", None)
-        if check is not None:
-            return list(check(folder, "host"))
-    except ImportError:
-        pass
-    problems = []
-    if not folder.isascii():
-        problems.append("the path is not plain ASCII (the flight plugin reads it with ANSI functions): %r" % folder)
-    if " " in folder:
-        problems.append("the path contains a space (PresentMon and the runners are only known to work without): %r"
-                        % folder)
-    if len(folder) > HOST_DIR_MAX:
-        problems.append("the path is %d characters long (a runner's host folder path may be at most %d): %r"
-                        % (len(folder), HOST_DIR_MAX, folder))
-    return problems
+    """The path rules of a host folder (design 2.5, paths.check_path): plain ASCII, no space, at most 150
+    characters."""
+    return paths.check_path(folder, "host")
+
+
+def host_dirs(cfg):
+    """Every host folder there is: the library builds' (<library>\\runners\\<id>\\hosts\\<key>-<provider>) and those
+    of runners of an old configuration file (<work_dir>\\hosts\\<name>-<provider>). For clean-ups that must reach
+    every host, such as taking a provider's leftover files out after a crash."""
+    library = _library()
+    found = []
+    roots = [config.hosts_dir(cfg)] if (cfg or {}).get("work_dir") else []
+    roots += [library.hosts_dir(cfg, runner_id) for runner_id in library.runner_ids(cfg)]
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for name in sorted(os.listdir(root)):
+            folder = os.path.join(root, name)
+            if os.path.isdir(folder) and not os.path.islink(folder):
+                found.append(folder)
+    return found
 
 
 def d3d12_runtime_dir(cfg):

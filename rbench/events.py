@@ -5,8 +5,8 @@ r"""Typed progress events of jobs, runs and library tasks, and the line printer 
 Envelope (one JSON object per line in jobs\<job>\events.jsonl, and the `data:` of an SSE message whose `event:` is
 `type` and whose `id:` is `seq`):
 
-    {"v": 1, "seq": 57, "utc": "2026-12-16T00:07:28.512Z", "t": 58.8, "job": "J20261216T000629Z",
-     "run": "20261216T000629Z-vodka-a", "type": "world_reached", "data": {"seconds": 58.8, "accepts": 10}}
+    {"v": 1, "seq": 57, "utc": "2026-01-01T00:00:58.800Z", "t": 58.8, "job": "J20260101T000000Z",
+     "run": "20260101T000000Z-vodka-a", "type": "world_reached", "data": {"seconds": 58.8, "accepts": 10}}
 
 `seq` counts up by one per event of an Emitter, so a reloaded page resumes with Last-Event-ID (replay); `t` is
 seconds since the Emitter was made. The types and their data are those of design 7.3.4 (EVENT_TYPES).
@@ -35,7 +35,7 @@ REPLAY_LIMIT = 50000
 
 
 def utc_now():
-    """The time as the envelope gives it: 2026-12-16T00:07:28.512Z."""
+    """The time as the envelope gives it: 2026-01-01T00:00:58.800Z."""
     now = datetime.datetime.now(datetime.timezone.utc)
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000)
 

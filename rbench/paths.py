@@ -29,7 +29,7 @@ APP_FOLDER = "rbench"
 PATH_RULES = {"ascii": True, "space": False, "run_dir_max": 120, "host_dir_max": 150}
 # Sample names of the longest form a folder must hold (2.5): a run folder <stamp>-<runner id, 24>-<preset, 12>,
 # and a host folder <build key>-<provider> under library\runners\<runner id, 24>\hosts.
-SAMPLE_RUN_NAME = "20261216T000629Z-" + "r" * 24 + "-" + "p" * 12
+SAMPLE_RUN_NAME = "20260101T000000Z-" + "r" * 24 + "-" + "p" * 12
 SAMPLE_BUILD_KEY = "rel-" + "t" * 19 + "-" + "a" * 8
 SAMPLE_HOST_PARTS = ("runners", "r" * 24, "hosts", SAMPLE_BUILD_KEY + "-shvi")
 RULE_WORDS = {
