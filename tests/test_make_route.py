@@ -13,6 +13,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import tomllib
 import unittest
 from unittest import mock
@@ -335,6 +336,18 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(json.loads(printed.getvalue())["generated_utc"], STAMP)
         self.assertEqual(hashlib.sha256(printed.getvalue().encode("utf-8")).hexdigest(),
                          hashlib.sha256(mr.route_text(from_fixture()).encode("utf-8")).hexdigest())
+
+    def test_print_to_a_real_standard_output_keeps_the_line_ends(self):
+        # The tool as a user runs it: its standard output bytes are the committed file's (LF, no CR added).
+        with open(route.route_path(runners.ROUTE_NAME), "rb") as handle:
+            committed = handle.read()
+        stamp = json.loads(committed.decode("utf-8"))["generated_utc"]
+        done = subprocess.run([sys.executable, "-I", os.path.join(REPO, "tools", "make_route.py"), "--source", FIXTURE,
+                               "--commit", COMMIT, "--plugin-lines", PLUGIN_LINES, "--generated-utc", stamp,
+                               "--print"], capture_output=True, timeout=120, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        self.assertNotIn(b"\r", done.stdout)
+        self.assertEqual(done.stdout, committed)
 
 
 if __name__ == "__main__":

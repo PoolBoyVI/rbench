@@ -244,15 +244,38 @@ def unstage(provider, cfg, host, run_dir):
         _unstage_vise(host["host_dir"], run_dir)
 
 
+def _host_folders(cfg, problems):
+    """Every host folder there is: hosts.host_dirs (WP-E2) when the module has it, else the same rule here: the
+    hosts of an old configuration file (<work_dir>\\hosts\\<name>-<provider>) and the library builds' hosts
+    (<library>\\runners\\<id>\\hosts\\<key>-<provider>). A library that cannot be read is added to problems."""
+    lister = getattr(hosts, "host_dirs", None)
+    if lister is not None:
+        try:
+            return list(lister(cfg))
+        except Exception as error:       # another owner's module: report it, clean what can be reached
+            problems.append("the host folders could not be listed: %s" % error)
+    roots = [config.hosts_dir(cfg)] if (cfg or {}).get("work_dir") else []
+    try:
+        from . import library
+        roots += [library.hosts_dir(cfg, runner_id) for runner_id in library.runner_ids(cfg)]
+    except Exception as error:           # an unreadable library must not stop the clean-up of the other hosts
+        problems.append("the runner library could not be read: %s" % error)
+    found = []
+    for root in dict.fromkeys(roots):
+        if not os.path.isdir(root):
+            continue
+        for name in sorted(os.listdir(root)):
+            folder = os.path.join(root, name)
+            if os.path.isdir(folder) and not os.path.islink(folder):
+                found.append(folder)
+    return found
+
+
 def unstage_leftovers(cfg):
-    """Emergency clean-up without a run: take VISE's files out of every host
-    that still has a staging record. Returns the problems as sentences."""
+    """Emergency clean-up without a run: take VISE's files out of every host folder (library builds' hosts and
+    those of an old configuration file) that still has a staging record. Returns the problems as sentences."""
     problems = []
-    root = config.hosts_dir(cfg)
-    if not os.path.isdir(root):
-        return problems
-    for name in sorted(os.listdir(root)):
-        folder = os.path.join(root, name)
+    for folder in _host_folders(cfg, problems):
         record_path = os.path.join(folder, STAGED_RECORD)
         if not os.path.isfile(record_path):
             continue
