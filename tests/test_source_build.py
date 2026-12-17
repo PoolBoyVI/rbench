@@ -246,7 +246,7 @@ class Plans(ServerBase):
         git, cargo = (os.path.join(self.tools, name) for name in ("git.exe", "cargo.exe"))
         texts = [step["text"] for step in plan["commands"]]
         self.assertEqual([text.lower() for text in texts], [text.lower() for text in [
-            subprocess.list2cmdline([git, "clone", "--filter=blob:none", "--no-checkout",
+            subprocess.list2cmdline([git, "clone", "--filter=blob:none", "--no-checkout", "--",
                                      "%s/%s.git" % (self.server.base, REPO), source]),
             subprocess.list2cmdline([git, "-C", source, "checkout", "--force", "--detach", TAG_COMMIT]),
             subprocess.list2cmdline([git, "-C", source, "rev-parse", "HEAD"]),
@@ -582,6 +582,114 @@ class Builds(ServerBase):
         child.kill()
         child.wait()
         self.assertEqual(source_build.running(self.cfg), set())
+
+
+class ForgedPlans(ServerBase):
+    """POST /api/runners passes the page's plan on as it is: build() runs only rbench's own commands with its own
+    flags, whatever the plan says (design 4.1: git only from GitHub, the commands shown are the commands run). The
+    commands are replayed, never run."""
+
+    def setUp(self):
+        super().setUp()
+        self.commit = TAG_COMMIT
+        self.plan_ = self.plan()
+
+    def run_build(self, replay):
+        return source_build.build(self.cfg, self.plan_, execute=replay, env=self.env, run_vswhere=False)
+
+    def runner_folder(self):
+        return os.path.join(self.lib, "runners", "example-runner")
+
+    def forged(self, **fields):
+        plan = json.loads(json.dumps(self.plan_))
+        plan.update(fields)
+        return plan
+
+    def test_clone_address_flags_runner_folders_and_tools_come_from_rbench(self):
+        other = os.path.join(self.lib, "runners", "other")
+        library.write_json(os.path.join(other, "runner.json"), {
+            "schema": library.RUNNER_SCHEMA, "display_name": "other",
+            "source": {"kind": "github-release", "repo": "example-owner/other"}})
+        self.plan_ = self.forged(
+            clone_url="--upload-pack=notepad.exe", runner="other",
+            flags={"rustflags": "-C linker=notepad.exe", "lto": "off", "codegen_units": 99},
+            tools={"git": "notepad.exe", "cargo": "notepad.exe", "rustup": "notepad.exe"},
+            source_dir=os.path.join(self.root, "elsewhere"), target_dir=os.path.join(self.root, "elsewhere-target"),
+            dxc="notepad.exe", commands=[{"step": "clone", "argv": ["notepad.exe"]}])
+        genuine = self.plan()
+        replay = Replay(self)
+        result = self.run_build(replay)
+        self.assertEqual([call[1] for call in replay.calls], [step["argv"] for step in genuine["commands"]])
+        clone = replay.calls[0][1]
+        self.assertEqual(clone[1:6], ["clone", "--filter=blob:none", "--no-checkout", "--",
+                                      "%s/%s.git" % (self.server.base, REPO)])
+        self.assertEqual(clone[6], os.path.join(self.runner_folder(), "source"))
+        for _step, argv, cwd, env in replay.calls:
+            self.assertFalse(any("notepad" in part.lower() for part in argv), argv)
+            self.assertNotIn("notepad", (cwd or "").lower())
+            self.assertEqual(env["RUSTFLAGS"], source_build.FLAGS["rustflags"])
+            self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "fat")
+            self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
+            self.assertEqual(env["CARGO_TARGET_DIR"], os.path.join(self.runner_folder(), "target"))
+            self.assertIn("10.0.26100.0", env["DXC"])
+        self.assertEqual(result["runner"], "example-runner")
+        self.assertEqual(result["build"], genuine["key"])
+        source = library.get_build(self.cfg, "example-runner", result["build"])["source"]
+        self.assertEqual(source["flags"], source_build.FLAGS)
+        self.assertEqual(library.list_builds(self.cfg, "other"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "elsewhere")))
+
+    def test_fields_rbench_never_makes_are_refused_before_anything_runs(self):
+        cases = {
+            "build_id_env": ["RUSTC_WRAPPER", "GIT_SSH_COMMAND", "x_BUILD_ID", "A_BUILD_ID=1", 7],
+            "package": ["--config=build.rustc-wrapper='x'", "larp vodka", "-p", ""],
+            "bin": ["../vodka", "vodka.exe /c"],
+            "toolchain": ["--force", "1.98.1 extra", "+nightly"],
+            "ref": ["v0.7.6 --upload-pack=x", "", "line\nbreak", 5],
+            "ref_kind": ["remote"],
+            "commit": [TAG_COMMIT[:12], "z" * 40, None],
+            "crates": ["six", -1, True],
+            "warnings": ["one sentence", [1, 2]],
+        }
+        for name, values in cases.items():
+            for value in values:
+                with self.subTest(field=name, value=value):
+                    replay = Replay(self)
+                    with self.assertRaises(library.LibraryError) as caught:
+                        source_build.build(self.cfg, self.forged(**{name: value}), execute=replay, env=self.env,
+                                           run_vswhere=False)
+                    self.assertIn("plan", str(caught.exception))
+                    self.assertEqual(replay.calls, [])
+                    self.assertFalse(os.path.exists(self.runner_folder()))
+        with self.assertRaises(github.BadRepo):
+            source_build.build(self.cfg, self.forged(repo="https://example.com/example-owner/example-runner"),
+                               execute=Replay(self), env=self.env, run_vswhere=False)
+        commit_ref = self.forged(ref=("1" if TAG_COMMIT.startswith("0") else "0") * 7, ref_kind="commit")
+        with self.assertRaises(library.LibraryError) as caught:
+            source_build.build(self.cfg, commit_ref, execute=Replay(self), env=self.env, run_vswhere=False)
+        self.assertIn("is not its commit", str(caught.exception))
+
+    def test_the_checked_plan(self):
+        checked = source_build.checked_plan(self.forged(clone_url="--upload-pack=x", flags={"rustflags": "-C x"},
+                                                        warnings=["w" * 900] * 30))
+        self.assertEqual(checked["clone_url"], "%s/%s.git" % (self.server.base, REPO))
+        self.assertEqual(checked["flags"], source_build.FLAGS)
+        self.assertEqual((checked["repo"], checked["commit"], checked["ref"], checked["ref_kind"]),
+                         (REPO, TAG_COMMIT, "v0.7.6", "tag"))
+        self.assertEqual((checked["package"], checked["bin"], checked["toolchain"], checked["build_id_env"]),
+                         ("larp", "vodka", "1.98.1", "VODKA_BUILD_ID"))
+        self.assertEqual(len(checked["warnings"]), source_build.MAX_WARNINGS)
+        self.assertTrue(all(len(text) == source_build.MAX_WARNING for text in checked["warnings"]))
+        self.assertNotIn("runner", checked)
+        self.assertNotIn("tools", checked)
+        upper = source_build.checked_plan(self.forged(commit=TAG_COMMIT.upper()))
+        self.assertEqual(upper["commit"], TAG_COMMIT)
+
+    def test_build_env_sets_only_a_build_id_variable(self):
+        work = dict(self.plan_, build_id="0123456789ab-20260101000000", build_id_env="GIT_SSH_COMMAND")
+        self.assertNotIn("GIT_SSH_COMMAND", source_build.build_env(self.cfg, work, self.env))
+        work["build_id_env"] = "VODKA_BUILD_ID"
+        self.assertEqual(source_build.build_env(self.cfg, work, self.env)["VODKA_BUILD_ID"], work["build_id"])
 
 
 class Explain(unittest.TestCase):

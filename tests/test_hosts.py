@@ -318,6 +318,48 @@ class LibraryHostTest(unittest.TestCase):
             with open(payload_exe, "wb") as handle:
                 handle.write(original)
 
+    def test_payload_problem_checks_every_file_by_the_records_tree_hash(self):
+        self.assertIsNone(hosts.payload_problem(self.cfg, self.runner, self.key))
+        payload = library.payload_dir(self.cfg, self.runner, self.key)
+        planted = os.path.join(payload, "xinput1_4.dll")
+        shader = os.path.join(payload, "shader-replace", "constructed-a.bin")
+        try:
+            write(planted, b"MZ planted")
+            self.assertIn("changed since it was added", hosts.payload_problem(self.cfg, self.runner, self.key))
+            os.remove(planted)
+            self.assertIsNone(hosts.payload_problem(self.cfg, self.runner, self.key))
+            with open(shader, "ab") as handle:
+                handle.write(b"x")
+            self.assertIn("changed since it was added", hosts.payload_problem(self.cfg, self.runner, self.key))
+        finally:
+            if os.path.exists(planted):
+                os.remove(planted)
+            write(shader, self.payload_before[os.path.join("shader-replace", "constructed-a.bin")])
+        self.assertIsNone(hosts.payload_problem(self.cfg, self.runner, self.key))
+
+    def test_host_problem_finds_added_missing_and_changed_files(self):
+        self.assertIn("no host", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        record = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        folder = record["host_dir"]
+        self.assertIsNone(hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        hosts.note_start(folder, "run-a")             # the record changes with every start: not a difference
+        self.assertIsNone(hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        write(os.path.join(folder, "D3D12", "d3d12SDKLayers.dll"), b"MZ planted")
+        self.assertIn("not part of build", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        self.assertIn("D3D12/d3d12SDKLayers.dll", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        # sync_host alone keeps such a host (it checks the program and the runtime's core only): force copies it.
+        self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
+        hosts.sync_host(self.cfg, self.runner, self.key, "shvi", force=True)
+        self.assertIsNone(hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        os.remove(os.path.join(folder, "SDL3.dll"))
+        self.assertIn("lacks files", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        hosts.sync_host(self.cfg, self.runner, self.key, "shvi", force=True)
+        write(os.path.join(folder, "vcruntime140.dll"), b"MZ replaced")
+        self.assertIn("vcruntime140.dll", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+        hosts.sync_host(self.cfg, self.runner, self.key, "shvi", force=True)
+        write(os.path.join(folder, "D3D12", "D3D12Core.dll"), b"MZ replaced core")
+        self.assertIn("differ", hosts.host_problem(self.cfg, self.runner, self.key, "shvi"))
+
 
 if __name__ == "__main__":
     unittest.main()

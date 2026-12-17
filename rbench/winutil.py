@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""ctypes helpers for Windows: clocks, processes, tokens, windows, power, machine, graphics card and display state.
+"""ctypes helpers for Windows: clocks, processes, tokens, private folders, windows, power, machine, graphics card and
+display state.
 
 Everything here is read-only towards the system except the functions whose
-name says otherwise (post_close, terminate_pid, set_foreground, keep_awake).
+name says otherwise (post_close, terminate_pid, set_foreground, keep_awake,
+make_private_folder, protect_private_folder, set_folder_dacl).
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -260,6 +262,287 @@ def is_elevated():
             kernel32.CloseHandle(token)
     except (OSError, ValueError):
         return False
+
+
+# ---------------------------------------------------------------- private folders (design 2.5)
+
+SYSTEM_SID = "S-1-5-18"
+TRUSTED_INSTALLER_SID = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+# OWNER RIGHTS stands for the owner (checked on its own); an entry for CREATOR OWNER on a folder itself grants nobody
+# anything (it only shapes what is made inside).
+_OWNER_STAND_INS = ("S-1-3-4", "S-1-3-0")
+# SIDs that only narrow what a token may do: an app container's package and capability SIDs and the RESTRICTED and
+# WRITE RESTRICTED SIDs are checked in a second pass after the user's own SIDs, so their entries let no other account
+# in.
+_NARROWING_SIDS = ("S-1-15-2-", "S-1-15-3-")
+_RESTRICTING_SIDS = ("S-1-5-12", "S-1-5-33")
+# This user, SYSTEM and Administrators, full control, passed on to everything made inside; nothing inherited from
+# the parent (protected).
+PRIVATE_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)"
+# Rights by which someone could change what is in a folder: add files or folders, write data, extended attributes or
+# attributes (a reparse point), delete it or its children, change its permissions or owner, and the generic rights
+# that include them.
+FOLDER_WRITE_RIGHTS = 0x2 | 0x4 | 0x10 | 0x40 | 0x100 | 0x10000 | 0x40000 | 0x80000 | 0x10000000 | 0x40000000
+# Rights on a folder on the way by which someone could put another folder in its place or in its child's place:
+# delete or rename its children, delete or rename it, change its permissions or owner, all rights.
+FOLDER_REPLACE_RIGHTS = 0x40 | 0x10000 | 0x40000 | 0x80000 | 0x10000000
+_DELETE = 0x10000
+_TOKEN_USER = 1
+_SE_FILE_OBJECT = 1
+_OWNER_SECURITY_INFORMATION = 0x1
+_DACL_SECURITY_INFORMATION = 0x4
+_SDDL_REVISION_1 = 1
+_INHERIT_ONLY_ACE = 0x08
+_ALLOWED_ACE_TYPES = (0x0, 0x9)            # ACCESS_ALLOWED_ACE, ACCESS_ALLOWED_CALLBACK_ACE: mask, then the SID
+_DENIED_ACE_TYPES = (0x1, 0x6, 0xA, 0xC)
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+_INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+_ERROR_ALREADY_EXISTS = 183
+
+
+class _SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wt.BOOL)]
+
+
+advapi32.GetNamedSecurityInfoW.argtypes = [wt.LPCWSTR, ctypes.c_int, wt.DWORD, ctypes.POINTER(ctypes.c_void_p),
+                                           ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+advapi32.GetNamedSecurityInfoW.restype = wt.DWORD
+advapi32.GetAce.argtypes = [ctypes.c_void_p, wt.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+advapi32.GetAce.restype = wt.BOOL
+advapi32.SetFileSecurityW.argtypes = [wt.LPCWSTR, wt.DWORD, ctypes.c_void_p]
+advapi32.SetFileSecurityW.restype = wt.BOOL
+advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+    wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wt.BOOL
+advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+    ctypes.c_void_p, wt.DWORD, wt.DWORD, ctypes.POINTER(wt.LPWSTR), ctypes.c_void_p]
+advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = wt.BOOL
+advapi32.LookupAccountSidW.argtypes = [wt.LPCWSTR, ctypes.c_void_p, wt.LPWSTR, ctypes.POINTER(wt.DWORD), wt.LPWSTR,
+                                       ctypes.POINTER(wt.DWORD), ctypes.POINTER(wt.DWORD)]
+advapi32.LookupAccountSidW.restype = wt.BOOL
+kernel32.CreateDirectoryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p]
+kernel32.CreateDirectoryW.restype = wt.BOOL
+kernel32.GetFileAttributesW.argtypes = [wt.LPCWSTR]
+kernel32.GetFileAttributesW.restype = wt.DWORD
+
+_user_sid = None
+
+
+def current_user_sid():
+    """The string SID of the user this process runs as (TokenUser)."""
+    global _user_sid
+    if _user_sid is None:
+        token = wt.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+            raise OSError(ctypes.get_last_error(), "OpenProcessToken failed")
+        try:
+            buffer = _token_information(token, _TOKEN_USER)
+            text = sid_to_string(_SID_AND_ATTRIBUTES.from_buffer(buffer).Sid) if buffer is not None else None
+        finally:
+            kernel32.CloseHandle(token)
+        if not text:
+            raise OSError(ctypes.get_last_error(), "the user of this process cannot be read")
+        _user_sid = text
+    return _user_sid
+
+
+def trusted_sids(user_sid=None):
+    """Who may own and change rbench's data folders: this user, SYSTEM, Administrators and TrustedInstaller."""
+    return frozenset((user_sid or current_user_sid(), SYSTEM_SID, ADMINISTRATORS_SID, TRUSTED_INSTALLER_SID)
+                     + _OWNER_STAND_INS)
+
+
+def account_name(sid_text):
+    """DOMAIN\\name of a SID as this PC names it, else the SID itself."""
+    try:
+        sid = sid_from_string(sid_text)
+    except (OSError, TypeError, ValueError):
+        return str(sid_text)
+    name, domain = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(256)
+    name_size, domain_size, use = wt.DWORD(256), wt.DWORD(256), wt.DWORD()
+    if not advapi32.LookupAccountSidW(None, sid, name, ctypes.byref(name_size), domain, ctypes.byref(domain_size),
+                                      ctypes.byref(use)) or not name.value:
+        return sid_text
+    return "%s\\%s" % (domain.value, name.value) if domain.value else name.value
+
+
+def _private_descriptor(user_sid=None):
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PRIVATE_SDDL % (user_sid or current_user_sid()), _SDDL_REVISION_1, ctypes.byref(descriptor), None):
+        raise OSError(ctypes.get_last_error(), "the private access list could not be made")
+    return descriptor
+
+
+def make_private_folder(path, user_sid=None):
+    """Create the folder path with a protected access list: this user, SYSTEM and Administrators only, passed on to
+    everything made inside (PRIVATE_SDDL). Missing parents are made as usual (os.makedirs). A folder that exists is
+    left as it is. Returns True when it was made here."""
+    path = os.path.abspath(path)
+    if os.path.isdir(path):
+        return False
+    parent = os.path.dirname(path)
+    if parent and parent != path and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+    descriptor = _private_descriptor(user_sid)
+    try:
+        attributes = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), descriptor, False)
+        if not kernel32.CreateDirectoryW(path, ctypes.byref(attributes)):
+            error = ctypes.get_last_error()
+            if error != _ERROR_ALREADY_EXISTS:
+                raise OSError(error, "the folder could not be made", path)
+            return False
+    finally:
+        kernel32.LocalFree(descriptor)
+    return True
+
+
+def folder_dacl(path):
+    """The access list of path in SDDL form ("D:..."), to give it back later with set_folder_dacl."""
+    descriptor = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    code = advapi32.GetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None,
+                                          ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if code != 0:
+        raise OSError(code, "the permissions of %s cannot be read" % path)
+    try:
+        text = wt.LPWSTR()
+        if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor, _SDDL_REVISION_1, _DACL_SECURITY_INFORMATION, ctypes.byref(text), None):
+            raise OSError(ctypes.get_last_error(), "the permissions of %s cannot be written down" % path)
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def set_folder_dacl(path, sddl):
+    """Give path the access list sddl ("D:..."). Only path itself changes: what is inside keeps its own list (no walk
+    through the folder, which could meet a link)."""
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, _SDDL_REVISION_1,
+                                                                         ctypes.byref(descriptor), None):
+        raise OSError(ctypes.get_last_error(), "the access list %r cannot be read" % sddl)
+    try:
+        if not advapi32.SetFileSecurityW(path, _DACL_SECURITY_INFORMATION, descriptor):
+            raise OSError(ctypes.get_last_error(), "the permissions of %s could not be set" % path)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def protect_private_folder(path, user_sid=None):
+    """Give the folder path the private access list of make_private_folder (nothing inherited). Only path itself
+    changes (set_folder_dacl)."""
+    set_folder_dacl(path, PRIVATE_SDDL % (user_sid or current_user_sid()))
+
+
+def folder_owner(path):
+    """The SID string of the owner of path; None when it has none (a drive without permissions, such as FAT32 or
+    exFAT). OSError when it cannot be read."""
+    descriptor = ctypes.c_void_p()
+    owner = ctypes.c_void_p()
+    code = advapi32.GetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _OWNER_SECURITY_INFORMATION, ctypes.byref(owner),
+                                          None, None, None, ctypes.byref(descriptor))
+    if code != 0:
+        raise OSError(code, "the owner of %s cannot be read" % path)
+    try:
+        return sid_to_string(owner) if owner.value else None
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def folder_access(path, rights, trusted=None):
+    """Who other than trusted (default trusted_sids()) holds any of rights on path itself: SID strings. Entries that
+    only pass to what is made inside do not count, nor entries for SIDs that only narrow a token (app container
+    package and capability SIDs, RESTRICTED, WRITE RESTRICTED); a folder without an access list (all rights for
+    everyone) gives ["everyone"], an allowing entry rbench does not read "an entry of type N". OSError when the list
+    cannot be read."""
+    trusted = trusted_sids() if trusted is None else trusted
+    descriptor = ctypes.c_void_p()
+    dacl = ctypes.c_void_p()
+    code = advapi32.GetNamedSecurityInfoW(path, _SE_FILE_OBJECT, _DACL_SECURITY_INFORMATION, None, None,
+                                          ctypes.byref(dacl), None, ctypes.byref(descriptor))
+    if code != 0:
+        raise OSError(code, "the permissions of %s cannot be read" % path)
+    try:
+        if not dacl.value:
+            return ["everyone"]
+        count = ctypes.cast(dacl.value + 4, ctypes.POINTER(wt.WORD))[0]       # ACL: revision, -, size, count
+        found = []
+        for index in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, index, ctypes.byref(ace)):
+                raise OSError(ctypes.get_last_error(), "the permissions of %s cannot be read" % path)
+            header = ctypes.cast(ace, ctypes.POINTER(ctypes.c_ubyte))
+            kind, flags = header[0], header[1]
+            if kind in _DENIED_ACE_TYPES or flags & _INHERIT_ONLY_ACE:
+                continue
+            if kind not in _ALLOWED_ACE_TYPES:
+                found.append("an entry of type %d" % kind)
+                continue
+            mask = ctypes.cast(ace.value + 4, ctypes.POINTER(wt.DWORD))[0]
+            sid = sid_to_string(ctypes.c_void_p(ace.value + 8)) or "an unreadable SID"
+            if sid.startswith(_NARROWING_SIDS) or sid in _RESTRICTING_SIDS:
+                continue
+            if mask & rights and sid not in trusted and sid not in found:
+                found.append(sid)
+        return found
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def is_reparse_point(path):
+    """True when path is a junction, a symbolic link or another reparse point (a mounted folder)."""
+    attributes = kernel32.GetFileAttributesW(path)
+    return attributes != _INVALID_FILE_ATTRIBUTES and bool(attributes & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _names(sids):
+    return ", ".join(sid if sid == "everyone" or sid.startswith("an ") else account_name(sid) for sid in sids)
+
+
+def private_path_problems(path, leaf_rights=FOLDER_WRITE_RIGHTS, trusted=None):
+    """Why someone other than trusted (this user, SYSTEM, Administrators, TrustedInstaller) could change what is in
+    the folder path or put another folder in its place, one plain sentence each ([] when nobody can). Every folder
+    that exists from the drive down to path is checked: it must be no junction or link, belong to the trusted, and
+    give nobody else a right to delete, rename or re-permission it or its children (FOLDER_REPLACE_RIGHTS; a drive
+    root cannot be renamed, so its delete right does not count). path itself, when it exists, must give nobody else
+    leaf_rights (default: any write right; 0 checks only its kind and owner)."""
+    trusted = trusted_sids() if trusted is None else trusted
+    path = os.path.abspath(path)
+    chain = [path]
+    while os.path.dirname(chain[-1]) != chain[-1]:
+        chain.append(os.path.dirname(chain[-1]))
+    problems = []
+    for folder in reversed(chain):
+        if not os.path.lexists(folder):
+            break
+        if is_reparse_point(folder):
+            problems.append("%s is a junction or a link, so it can be pointed elsewhere" % folder)
+            continue
+        root = os.path.dirname(folder) == folder
+        rights = leaf_rights if folder == path else FOLDER_REPLACE_RIGHTS & ~(_DELETE if root else 0)
+        try:
+            owner = folder_owner(folder)
+            others = folder_access(folder, rights, trusted) if rights else []
+        except OSError as error:
+            problems.append("the permissions of %s cannot be read (%s)" % (folder, error.strerror or error))
+            continue
+        if owner is None:
+            problems.append("%s has no owner and no permissions (a drive formatted as FAT32 or exFAT, for example)"
+                            % folder)
+            continue
+        if owner not in trusted:
+            problems.append("%s belongs to %s" % (folder, account_name(owner)))
+        if others and folder == path:
+            problems.append("%s lets %s change what is in it" % (folder, _names(others)))
+        elif others:
+            problems.append("%s lets %s delete, rename or change the permissions of it or of what is in it"
+                            % (folder, _names(others)))
+    return problems
 
 
 # ---------------------------------------------------------------- processes
