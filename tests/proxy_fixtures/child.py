@@ -233,7 +233,14 @@ def run(plan):
             stamp = write_keys("ab", arguments[0])
             result = {"qpc": stamp, "ms": milliseconds(stamp)}
         elif name == "write":
-            stamp = write_keys("wb", arguments[0])
+            # The file written anew in place: the new text over the old from the start, then cut to its
+            # length. Opening it with "wb" would first empty it, and a poll of the proxy in that moment
+            # sees a shorter file instead of a rewritten one (seen on a busy PC).
+            data = arguments[0].encode("utf-8")
+            with open(keys_path, "r+b") as file:
+                file.write(data)
+                file.truncate(len(data))
+            stamp = qpc()
             result = {"qpc": stamp, "ms": milliseconds(stamp)}
         elif name == "replace":
             # Another file under the same name: the old one is moved away, a new one written.
