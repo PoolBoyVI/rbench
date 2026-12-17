@@ -143,7 +143,10 @@ class Rules(unittest.TestCase):
         self.assertNotIn(" ", found)
         self.assertTrue(found.endswith("\\rbench"))
         self.assertTrue(os.path.isdir(os.path.dirname(found)))
-        self.assertIsNone(paths.short_form(folder), "a path that already passes has no other form")
+        self.assertTrue(os.path.samefile(os.path.dirname(found), spaced), "the short form names the same folder")
+        # A folder already in its short form has no other one. (The temp folder itself may have one: on a volume
+        # that makes 8.3 names, its long "rb-..." part gets a short name too; this test only runs on such a volume.)
+        self.assertIsNone(paths.short_form(os.path.dirname(found)), "a folder in its short form has no other form")
 
     def test_the_proposed_folder(self):
         other = paths.propose_data_dir({"SystemDrive": "E:"})

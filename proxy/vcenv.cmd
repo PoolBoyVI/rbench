@@ -37,7 +37,7 @@ set "RB_VCVARS="
 exit /b 0
 
 :missing
-echo vcenv.cmd: no Visual Studio with the C++ x64 compiler found 1>&2
+echo vcenv.cmd: no Visual Studio with the C++ x64 compiler found (the Visual Studio 2022 Build Tools or newer) 1>&2
 exit /b 1
 
 :broken

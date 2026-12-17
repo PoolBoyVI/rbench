@@ -1081,8 +1081,8 @@ class Launchers(unittest.TestCase):
                                    cls.exe_dir], capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
             output = (done.stdout + done.stderr).decode("utf-8", "replace")
             if done.returncode != 0:
-                if "no Visual Studio 2022 Build Tools" in output:
-                    raise unittest.SkipTest("no Visual Studio 2022 Build Tools with the C++ x64 compiler")
+                if "no Visual Studio " in output:     # build.cmd found no compiler: skip, not fail
+                    raise unittest.SkipTest("no Visual Studio with the C++ x64 compiler")
                 raise AssertionError("build.cmd failed:\n" + output[-3000:])
             cls.install = os.path.join(cls.root, "install")
             cls.make_install(cls.install)

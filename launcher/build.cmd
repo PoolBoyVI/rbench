@@ -14,8 +14,8 @@ rem                version as the embeddable runtime that goes into <install>\ru
 rem                runtime\python3XY.dll of that version).
 rem <out folder>   where the programs go; default launcher\build.
 rem
-rem Needs Visual Studio 2022 (the Build Tools or any edition) with the C++ x64 tools: found with vswhere (version
-rem 17.x only, as proxy\vcenv.cmd) unless cl.exe for x64 is on the PATH.
+rem Needs Visual Studio (the Build Tools or any edition) with the C++ x64 tools: found with vswhere, 2022 (17.x)
+rem first, else the newest installed version, as proxy\vcenv.cmd; unless cl.exe for x64 is on the PATH.
 rem The version resource is rbench\__init__.py's __version__. No PDB, reproducible (/Brepro).
 rem Exit code 0 when the three programs were built.
 
@@ -80,8 +80,9 @@ if not defined RB_PF86 set "RB_PF86=%ProgramFiles%"
 set "RB_VSWHERE=%RB_PF86%\Microsoft Visual Studio\Installer\vswhere.exe"
 set "RB_VCVARS="
 if not exist "%RB_VSWHERE%" goto no_compiler
-rem Visual Studio 2022 (version 17.x) only, as proxy\vcenv.cmd: the compiler the release is built and tested with.
+rem Visual Studio 2022 (version 17.x) first, as proxy\vcenv.cmd; then any newer version (GitHub's windows-2025 image).
 for /f "usebackq delims=" %%I in (`call "%RB_VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "RB_VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
+if not defined RB_VCVARS for /f "usebackq delims=" %%I in (`call "%RB_VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "RB_VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
 if not defined RB_VCVARS goto no_compiler
 if not exist "%RB_VCVARS%" goto no_compiler
 rem vcvars64.bat looks for vswhere.exe on the PATH and complains when it is not there.
@@ -108,7 +109,7 @@ exit /b 1
 echo build.cmd: no __version__ in "%RB_ROOT%\rbench\__init__.py" 1>&2
 exit /b 1
 :no_compiler
-echo build.cmd: no Visual Studio 2022 Build Tools with the C++ x64 compiler found 1>&2
+echo build.cmd: no Visual Studio with the C++ x64 compiler found (the Visual Studio 2022 Build Tools or newer) 1>&2
 exit /b 1
 :failed_rc
 echo build.cmd: rc failed for %1 1>&2

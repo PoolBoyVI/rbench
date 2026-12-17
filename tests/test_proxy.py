@@ -169,7 +169,7 @@ def run_script(script, *arguments):
                           encoding="mbcs", errors="replace", creationflags=CREATE_NO_WINDOW)
     output = done.stdout + done.stderr
     if done.returncode != 0:
-        if "no Visual Studio 2022 Build Tools" in output:
+        if "no Visual Studio " in output:             # vcenv.cmd found no compiler: skip, not fail
             raise ToolsMissing(output.strip())
         raise RuntimeError("%s failed (exit code %d):\n%s" % (script, done.returncode, output))
     return output

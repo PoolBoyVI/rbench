@@ -310,7 +310,7 @@ step. In a clone of this repository, with Python 3.12 or later:
 
 A real run from a checkout needs a console started as administrator (the capture helper accepts only the installed
 launchers), the hook pack unpacked into `hookpack\`, and rbench's controller proxy built with `proxy\build.cmd`
-(Visual Studio 2022 Build Tools). The launchers are built with `launcher\build.cmd`, the install image with
+(Visual Studio 2022 Build Tools or newer). The launchers are built with `launcher\build.cmd`, the install image with
 `tools\build_dist.py` and the installer with Inno Setup from `installer\rbench.iss`; `.github/workflows/release.yml`
 is the exact recipe of a release. The hook pack (script-hook core, native table, flight plugin) is built in its own
 repository, and its releases hold its complete source.

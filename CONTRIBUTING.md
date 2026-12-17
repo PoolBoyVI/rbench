@@ -49,7 +49,8 @@ A hit of the private list is reported by its line number, never by its text.
 - **Window** (`rbench/web/`): plain HTML, CSS and JavaScript, no framework, no build step, no external address, no
   inline script or style (the page runs under a strict content security policy), and values go into the page with
   `textContent`, never as HTML. Every API path the page calls must exist in `rbench/api.py`'s `ROUTES`.
-- **C** (`launcher/`, `proxy/`): built with the Visual Studio 2022 Build Tools (found by vswhere), reproducible
+- **C** (`launcher/`, `proxy/`): built with the Visual Studio 2022 Build Tools, or a newer Visual Studio with the C++
+  x64 tools (found by vswhere), reproducible
   (`/Brepro`, no build paths in the binaries).
 - Plain words in messages: say what happened, what it means and what to do, without jargon.
 
