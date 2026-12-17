@@ -21,7 +21,6 @@ folder ("v8/0"), sorted.
 When no profile snapshot is active, an older setup's copy of the container in
 <work_dir>\\vendor\\profile is still used (with its manifest when there is one).
 """
-import importlib
 import json
 import os
 import shutil
@@ -86,8 +85,8 @@ def _normalise(relative):
 
 def _recorded_files(cfg):
     """What an older setup recorded about the container in vendor\\profile: {normalised path: {"size",
-    "sha256"}}, read loosely from vendor.load_manifest (when the module still has it) or
-    vendor\\profile\\manifest.json: a "profile" section with "files", or entries of "files" under "profile/"."""
+    "sha256"}}, read loosely from vendor\\profile\\manifest.json: a "profile" section with "files", or entries of
+    "files" under "profile/"."""
     recorded = {}
 
     def take(files):
@@ -98,29 +97,20 @@ def _recorded_files(cfg):
             if key and isinstance(entry, dict):
                 recorded[key] = entry
 
-    manifests = []
-    try:
-        vendor = importlib.import_module(".vendor", __package__)    # sys.modules' entry (tests replace it)
-        loader = getattr(vendor, "load_manifest", None)
-        if loader is not None:
-            manifests.append(loader(cfg))
-    except Exception:
-        pass
     try:
         with open(os.path.join(profile_root(cfg), "manifest.json"), "r", encoding="utf-8") as handle:
-            manifests.append(json.load(handle))
+            manifest = json.load(handle)
     except (OSError, ValueError):
-        pass
-    for manifest in manifests:
-        if not isinstance(manifest, dict):
-            continue
-        section = manifest.get("profile") or manifest.get("profile_container")
-        if isinstance(section, dict):
-            take(section.get("files"))
-        files = manifest.get("files")
-        if isinstance(files, dict):
-            take({name: entry for name, entry in files.items()
-                  if str(name).replace("\\", "/").startswith("profile/")})
+        return recorded
+    if not isinstance(manifest, dict):
+        return recorded
+    section = manifest.get("profile") or manifest.get("profile_container")
+    if isinstance(section, dict):
+        take(section.get("files"))
+    files = manifest.get("files")
+    if isinstance(files, dict):
+        take({name: entry for name, entry in files.items()
+              if str(name).replace("\\", "/").startswith("profile/")})
     return recorded
 
 

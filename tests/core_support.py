@@ -153,16 +153,6 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
     vendor.verify_vendor = lambda cfg: []
     vendor.setup_vendor = lambda cfg, force=False: {"files": []}
 
-    def load_manifest(cfg):
-        try:
-            with open(os.path.join(cfg["work_dir"], "vendor", "kelvaroq", "manifest.json"), "r",
-                      encoding="utf-8") as handle:
-                return json.load(handle)
-        except (OSError, ValueError):
-            return None
-
-    vendor.load_manifest = load_manifest
-
     # WP-E1's runtimes: what this PC needs counts as installed and verified, so that no test depends on this PC's
     # graphics vendor or on runtimes in its data folder. A test may replace runtimes.answer.
     runtimes = types.ModuleType("rbench.runtimes")
@@ -409,8 +399,8 @@ PROFILE_CONTAINER = "SettingsProfileSettings~fedcba9876543210"
 def make_profile_vendor(work_dir, manifest=True, layout="vendor", name=None):
     """A settings profile container in work_dir\\vendor\\profile, as setup leaves
     it: the vendor layout (7952987A\\saves\\<user>\\<save>\\<container>) and,
-    with manifest, the vendor manifest's "profile" section. Returns
-    (container folder, the container's hash)."""
+    with manifest, a "profile" section in vendor\\profile\\manifest.json (the
+    file datadir reads). Returns (container folder, the container's hash)."""
     import hashlib
     name = name or PROFILE_CONTAINER
     root = os.path.join(work_dir, "vendor", "profile")
@@ -432,9 +422,7 @@ def make_profile_vendor(work_dir, manifest=True, layout="vendor", name=None):
         entries.append("%s\t%d\t%s\n" % (rel, len(data), digest))
     tree = hashlib.sha256("".join(sorted(entries)).encode("utf-8")).hexdigest()
     if manifest:
-        folder = os.path.join(work_dir, "vendor", "kelvaroq")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as handle:
+        with open(os.path.join(root, "manifest.json"), "w", encoding="utf-8") as handle:
             json.dump({"schema": "rbench-vendor-1", "files": {}, "profile": {
                 "container": relative, "sha256": tree, "files": files}}, handle, indent=1)
     return container, tree
