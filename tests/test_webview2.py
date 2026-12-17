@@ -32,6 +32,11 @@ def game_or_runner_running():
         return False
 
 
+def page_address(url):
+    """The address without its fragment: the UI keeps its screen there (#/setup, #/home)."""
+    return url.split("#", 1)[0]
+
+
 def read_png(data):
     """(width, height, colour type, rows of bytes) of a PNG made by png_bytes; checks every chunk's CRC."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
@@ -382,9 +387,9 @@ class LiveWebView(unittest.TestCase):
 
     def test_the_page_loads_from_its_origin_with_the_http_only_cookie(self):
         facts = self.evaluate("({href: location.href, cookie: document.cookie, title: document.title})")
-        self.assertEqual(facts["href"], self.server.origin + "/")
+        self.assertEqual(page_address(facts["href"]), self.server.origin + "/")
         self.assertNotIn("rbench_session", facts["cookie"])
-        self.assertEqual(self.window.call(self.window.source), self.server.origin + "/")
+        self.assertEqual(page_address(self.window.call(self.window.source)), self.server.origin + "/")
         self.assertFalse(any("k=" in line for line in self.lines), self.lines)
 
     def test_the_settings_read_back_as_set(self):
@@ -416,7 +421,7 @@ class LiveWebView(unittest.TestCase):
         self.evaluate("location.href = %s; true" % json.dumps(away))
         self.assertTrue(core_support.wait_for(lambda: ("navigation", away) in self.blocked, 10))
         time.sleep(0.3)
-        self.assertEqual(self.window.call(self.window.source), self.server.origin + "/")
+        self.assertEqual(page_address(self.window.call(self.window.source)), self.server.origin + "/")
         frame = "https://example.com/frame"
         self.evaluate("(() => { const f = document.createElement('iframe'); f.src = %s; "
                       "document.body.appendChild(f); return true; })()" % json.dumps(frame))

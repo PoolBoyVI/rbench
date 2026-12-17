@@ -767,7 +767,9 @@ class SelfTest:
         self.wait_for(lambda: window.evaluate("document.readyState") == "complete", 20)
         facts = window.evaluate(self.FACTS)
         self.facts["page"] = facts
-        self.check("page_origin", facts["href"] == origin + "/", href=facts["href"], title=facts["title"])
+        # The UI keeps its screen in the fragment (#/setup, #/home): the address before it is the origin's "/".
+        self.check("page_origin", facts["href"].split("#", 1)[0] == origin + "/", href=facts["href"],
+                   title=facts["title"])
         self.check("cookie_http_only", not facts["cookie_visible"])
         # The event stream: a probe of its own in the page, then an event from the engine's emitter.
         window.evaluate(self.PROBE)
