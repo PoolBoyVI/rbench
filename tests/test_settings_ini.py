@@ -138,17 +138,66 @@ def options_in_source(path):
     return out
 
 
-def source_dir(runner):
-    """The runner's source folder from this PC's configuration; only with RBENCH_REAL_DATA=1 (opt-in to this PC's
-    files), None when it is not configured or not there."""
-    if os.environ.get("RBENCH_REAL_DATA") != "1":
-        return None
-    try:
-        from rbench import config
-        folder = ((config.load_config().get("runners") or {}).get(runner) or {}).get("source_dir")
-    except Exception:
-        return None
-    return folder if folder and os.path.isfile(os.path.join(folder, *SOURCE_TABLES[runner])) else None
+REAL_DATA = "RBENCH_REAL_DATA"
+SKIP_DIRS = {".git", "target", "node_modules", "__pycache__"}
+_REAL_FOLDERS = None
+
+
+def real_data_folders(depth=3):
+    """Folders at most `depth` levels below the folders named in RBENCH_REAL_DATA (separated by os.pathsep): the
+    opt-in to this PC's files, as in the other test files. Without it nothing is read."""
+    global _REAL_FOLDERS
+    if _REAL_FOLDERS is None:
+        _REAL_FOLDERS = []
+        for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+            if not root.strip() or not os.path.isdir(root):
+                continue
+            root = os.path.abspath(root)
+            top = root.rstrip(os.sep).count(os.sep)
+            for folder, dirs, _files in os.walk(root):
+                dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+                if folder.count(os.sep) - top >= depth:
+                    dirs[:] = []
+                _REAL_FOLDERS.append(folder)
+    return _REAL_FOLDERS
+
+
+# A runner's tree told apart from another fork of its family by the build id its program carries (design 4.2: vodka
+# is prefix LARP with build id VODKA); Kovak and yotikz have trees and prefixes of their own.
+BUILD_ID_MARKERS = {"vodka": "VODKA-BUILD-ID:"}
+
+
+def _read_text(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        return handle.read()
+
+
+def _carries(folder, marker):
+    """True when a Rust file of the tree's programs (apps\\) holds marker."""
+    for parent, dirs, files in os.walk(os.path.join(folder, "apps")):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
+        if any(name.endswith(".rs") and marker in _read_text(os.path.join(parent, name)) for name in sorted(files)):
+            return True
+    return False
+
+
+def source_dirs(runner):
+    """The runner's source checkouts below the RBENCH_REAL_DATA folders, found by their content: the settings table
+    at its place in the runner's tree, with variables of the runner's own prefix and, where the family shares the
+    prefix, the runner's own build id. Never by a folder's name."""
+    found = []
+    marker = 'env: Some("%s_' % presets.PREFIXES[runner]
+    for folder in real_data_folders():
+        path = os.path.join(folder, *SOURCE_TABLES[runner])
+        if not os.path.isfile(path):
+            continue
+        text = _read_text(path)
+        if "pub const SETTINGS: &[Setting]" not in text or marker not in text:
+            continue
+        if runner in BUILD_ID_MARKERS and not _carries(folder, BUILD_ID_MARKERS[runner]):
+            continue
+        found.append(folder)
+    return found
 
 
 class WrittenFiles(unittest.TestCase):
@@ -292,24 +341,26 @@ class Tables(unittest.TestCase):
         self.assertEqual(strays, [9, 10])
 
     def test_tables_match_the_runners_sources(self):
+        # Opt-in (RBENCH_REAL_DATA=<folder>[;<folder>...]): the source checkouts of the versions the tables follow.
         checked = 0
         for runner in settings_ini.RUNNERS:
-            folder = source_dir(runner)
-            if not folder:
-                continue
-            checked += 1
-            with self.subTest(runner=runner):
-                found = options_in_source(os.path.join(folder, *SOURCE_TABLES[runner]))
-                table = settings_ini.options(runner)
-                self.assertEqual([item[0] for item in found], list(table))
-                prefix = presets.PREFIXES[runner] + "_"
-                for key, page, env, values in found:
-                    option = table[key]
-                    self.assertEqual(option.values, tuple(values), key)
-                    self.assertEqual(option.section, page, key)
-                    self.assertEqual(option.env, env[len(prefix):] if env else None, key)
+            for folder in source_dirs(runner):
+                checked += 1
+                with self.subTest(runner=runner, folder=folder):
+                    self.check_source_table(runner, folder)
         if not checked:
-            self.skipTest("no runner source folder is read (RBENCH_REAL_DATA=1 and runners.<name>.source_dir)")
+            self.skipTest("opt-in: set RBENCH_REAL_DATA to folders that hold the runners' source checkouts")
+
+    def check_source_table(self, runner, folder):
+        found = options_in_source(os.path.join(folder, *SOURCE_TABLES[runner]))
+        table = settings_ini.options(runner)
+        self.assertEqual([item[0] for item in found], list(table))
+        prefix = presets.PREFIXES[runner] + "_"
+        for key, page, env, values in found:
+            option = table[key]
+            self.assertEqual(option.values, tuple(values), key)
+            self.assertEqual(option.section, page, key)
+            self.assertEqual(option.env, env[len(prefix):] if env else None, key)
 
 
 TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA", "tequila.exe",

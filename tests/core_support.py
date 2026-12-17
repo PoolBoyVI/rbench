@@ -402,9 +402,8 @@ def file_contains(path, text):
         return False
 
 
-# The container name make_profile_vendor uses. test_datadir.py (WP-B) compares with this literal; it changes to an
-# invented id together with that file (request to WP-B: use core_support.PROFILE_CONTAINER there).
-PROFILE_CONTAINER = "SettingsProfileSettings~0b4e25fca06268d0"
+# The container name make_profile_vendor uses: an invented id (design 9.3: no real container id in the tree).
+PROFILE_CONTAINER = "SettingsProfileSettings~fedcba9876543210"
 
 
 def make_profile_vendor(work_dir, manifest=True, layout="vendor", name=None):

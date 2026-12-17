@@ -1,32 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hashlib
 import json
 import shutil
+import subprocess
 import tempfile
+import types
 import unittest
+import zipfile
+from unittest import mock
 
+import rbench
 from rbench import vendor
 
-REAL_INSTALL = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Kelvaroq")
+HERE = os.path.dirname(os.path.abspath(__file__))
+# vendor._pinned_hook_pack as written (the test cases patch it out: their pack is not the release's).
+ORIGINAL_PINNED = vendor._pinned_hook_pack
 
-THIRD_PARTY = """# Composants tiers
+# A constructed hook pack in the shape the hook-pack CI writes (design 7.3.6, WP-C): every file of the pack is
+# listed, the three files a run stages among them. Every byte is made up.
+PACK_FILES = {
+    "shvi_core.dll": b"MZ constructed core " * 64,
+    "natives/1794606036.json": b'{"natives": {"0x0000000000000001": "CONSTRUCTED"}}\n',
+    "plugins/benchmark_flyover.asi": b"MZ constructed flight plugin " * 48,
+    "LICENSES/ScriptHookVI-GPL-3.0.txt": b"constructed licence text one\n",
+    "LICENSES/VIrage-MIT.txt": b"constructed licence text two\n",
+    "NOTICE.md": b"# Constructed notice\n",
+}
+COMMIT_A = "0123456789abcdef0123456789abcdef01234567"
+COMMIT_B = "89abcdef0123456789abcdef0123456789abcdef"
 
-| Composant | Licence | Texte |
-|---|---|---|
-| Kelvaroq | GPL-3.0-or-later | `licenses/GPL-3.0.txt` |
-| Greffons du benchmark VIrage, modifies par le studio (`native/benchmark/virage`) | MIT | `licenses/VIrage-MIT.txt` |
-| ScriptHook VI (`native/benchmark/virage/shvi`) | GPL-3.0 | `licenses/ScriptHookVI-GPL-3.0.txt` |
-| MinHook, dans ScriptHook VI | BSD-2-Clause | `licenses/ScriptHookVI-MinHook-BSD-2-Clause.txt` |
-| Zydis et Zycore, dans ScriptHook VI | MIT | `licenses/ScriptHookVI-Zydis-MIT.txt`, `licenses/ScriptHookVI-Zycore-MIT.txt` |
-| Base des natives de ScriptHook VI | CC BY 4.0 | `licenses/ScriptHookVI-Natives-CC-BY-4.0.txt` |
-| MFG Unlocker (`native/mfg-unlocker`) | MIT | `licenses/MFG-Unlocker-MIT.txt` |
-"""
 
-LICENSE_NAMES = ("GPL-3.0.txt", "VIrage-MIT.txt", "ScriptHookVI-GPL-3.0.txt",
-                 "ScriptHookVI-MinHook-BSD-2-Clause.txt", "ScriptHookVI-Zydis-MIT.txt",
-                 "ScriptHookVI-Zycore-MIT.txt", "ScriptHookVI-Natives-CC-BY-4.0.txt", "MFG-Unlocker-MIT.txt")
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def write(path, data):
@@ -35,522 +45,393 @@ def write(path, data):
         handle.write(data if isinstance(data, bytes) else data.encode("utf-8"))
 
 
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
+def pack_manifest(files=None, **changes):
+    files = PACK_FILES if files is None else files
+    manifest = {
+        "schema": "rbench-hookpack-1", "version": 3,
+        "shvi": {"commit": COMMIT_A, "abi": "1.10", "source": "fork snapshot",
+                 "deps": {"minhook": COMMIT_B, "imgui": COMMIT_A, "zycore": COMMIT_B, "zydis": COMMIT_A}},
+        "plugin": {"project": "VIrage", "commit": COMMIT_B, "file": "plugins/benchmark_flyover.asi"},
+        "natives": {"file": "natives/1794606036.json", "entries": 1, "required_present": 1},
+        "toolchain": {"runner_image": "local build (not windows-2022)", "vcvars_ver": "14.44",
+                      "cl_version": "19.44.0", "generator": "Visual Studio 17 2022",
+                      "flags": ["/Brepro"], "core_flags": ["/O2", "/Brepro"]},
+        "files": {name: {"sha256": sha(data), "bytes": len(data)} for name, data in files.items()},
+        "source_zip": {"name": "hook-pack-3-source.zip", "sha256": "0" * 64},
+    }
+    manifest.update(changes)
+    return manifest
 
 
-def tree_state(folder):
-    """{relative path: (size, modification time, sha256)} of a folder."""
-    state = {}
-    for base, _dirs, names in os.walk(folder):
-        for name in names:
-            full = os.path.join(base, name)
-            with open(full, "rb") as handle:
-                digest = sha(handle.read())
-            state[os.path.relpath(full, folder)] = (os.path.getsize(full), os.stat(full).st_mtime_ns, digest)
-    return state
+def listing(entries):
+    """hook-pack.json text whose "files" are the given entries."""
+    manifest = pack_manifest()
+    manifest["files"] = entries
+    return json.dumps(manifest)
 
 
-def make_install(root):
-    """A small tree shaped like the Kelvaroq installation."""
-    virage = os.path.join(root, "native", "benchmark", "virage")
-    write(os.path.join(virage, "shvi", "shvi_core.dll"), b"MZ hook " * 100)
-    write(os.path.join(virage, "shvi", "natives", "1794606036.json"), '{"natives": []}')
-    write(os.path.join(virage, "shvi", "revision.txt"), "abcdef0123456789\nfeedface\n")
-    write(os.path.join(virage, "shvi", "scenarios", "benchmark_flyover.asi"), b"MZ flyover " * 50)
-    write(os.path.join(virage, "shvi", "scenarios", "benchmark_aircraft.asi"), b"MZ other scenario")
-    write(os.path.join(virage, "shvi", "plugins", "hello_engine.asi"), b"MZ hello")
-    write(os.path.join(virage, "save", "7952987A", "saves", "0009", "Player", "v44", "0"), b"save zero " * 20)
-    write(os.path.join(virage, "save", "7952987A", "saves", "0009", "Player", "v44", "manifest"), b"manifest")
-    write(os.path.join(virage, "tracks.json"), json.dumps({
-        "format": "kelvaroq-virage-tracks", "virage_commit": "c0ffee",
-        "routes": [{"name": "virage-reference", "track_sha256": "5ca1ab1e", "zones": []}]}))
-    write(os.path.join(root, "native", "build.json"), json.dumps({"revision": "0123456789abcdef0123"}))
-    write(os.path.join(root, "native", "kelvaroq-engine.exe"), b"MZ engine")
-    write(os.path.join(root, "THIRD_PARTY.md"), THIRD_PARTY)
-    write(os.path.join(root, "RELEASE_NOTES.md"), "# Kelvaroq 9.9.9-test.1\n\nnotes\n")
-    for name in LICENSE_NAMES:
-        write(os.path.join(root, "licenses", name), "text of " + name)
-    return root
+def make_hook_pack(folder, files=None, manifest=None):
+    """A constructed hook pack in folder; returns the folder."""
+    files = PACK_FILES if files is None else files
+    for name, data in files.items():
+        write(os.path.join(folder, *name.split("/")), data)
+    write(os.path.join(folder, "hook-pack.json"), json.dumps(manifest or pack_manifest(files), indent=1))
+    return folder
 
 
-PROFILE_HOME = ("0009000000000001", "00000000-0000-0000-0000-00007952987a")
-PROFILE_NAME = "SettingsProfileSettings~0b4e25fca06268d0"
+def no_pins():
+    """No release pins (a checkout before WP-J's pins, or tests independent of them)."""
+    return mock.patch.object(vendor, "_pinned_hook_pack", return_value=None)
 
 
-def make_profile_source(root, version="v8", home=PROFILE_HOME, marker=b""):
-    """A player's data folder: a played game's saves with the settings profile container."""
-    saves = os.path.join(root, "7952987A", "saves", *home)
-    container = os.path.join(saves, PROFILE_NAME)
-    write(os.path.join(container, version, "0"), b"profile zero " * 10 + marker)
-    write(os.path.join(container, version, "1"), b"profile one " * 10 + marker)
-    write(os.path.join(container, version, "manifest"), b"profile manifest" + marker)
-    write(os.path.join(saves, "Player~333dc56ddffd8ea0", "v69", "0"), b"the player's own progress")
-    write(os.path.join(root, "7952987A", "settings.ini"), "[picture]\n")
-    write(os.path.join(root, "7952987A", "storage", "settings", "settings.xml"), "<settings/>")
-    return container
-
-
-class FakeInstallTests(unittest.TestCase):
+class Case(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.mkdtemp(prefix="rbench-vendor-")
-        self.install = make_install(os.path.join(self.temp, "Programs", "Kelvaroq"))
-        self.work = os.path.join(self.temp, "work")
-        os.makedirs(self.work)
-        self.player_data = os.path.join(self.temp, "vodka-data")
-        self.container = make_profile_source(self.player_data)
-        self.cfg = {"work_dir": self.work, "profile_container": self.player_data,
-                    "kelvaroq": {"install_dir": self.install, "data_dir": os.path.join(self.temp, "data"), "game": "1"}}
-        self.root = os.path.join(self.work, "vendor", "kelvaroq")
-        self.profile_root = os.path.join(self.work, "vendor", "profile")
+        self.work = tempfile.mkdtemp(prefix="rb-vendor-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.pack = make_hook_pack(os.path.join(self.work, "hookpack"))
+        self.cfg = {"work_dir": self.work, "hook_pack_dir": self.pack}
+        patcher = no_pins()
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def tearDown(self):
-        shutil.rmtree(self.temp, ignore_errors=True)
+    def change_one_byte(self, name):
+        path = os.path.join(self.pack, *name.split("/"))
+        with open(path, "r+b") as handle:
+            first = handle.read(1)
+            handle.seek(0)
+            handle.write(bytes([first[0] ^ 1]))
 
-    def vendor_file(self, relative):
-        return os.path.join(self.root, relative.replace("/", os.sep))
 
-    def test_setup_copies_the_three_parts_with_a_manifest(self):
-        before = tree_state(self.install)
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(tree_state(self.install), before, "the installation must only be read")
-        self.assertEqual(manifest["action"], "created")
-        self.assertEqual(manifest["schema"], "rbench-vendor-1")
-        self.assertEqual(manifest["kelvaroq"]["version"], "9.9.9-test.1")
-        self.assertEqual(manifest["kelvaroq"]["engine_revision"], "0123456789abcdef0123")
-        self.assertEqual(manifest["kelvaroq"]["hook_revision"], "abcdef0123456789")
-        self.assertEqual(manifest["kelvaroq"]["virage_commit"], "c0ffee")
-        self.assertEqual(manifest["kelvaroq"]["track_sha256"], "5ca1ab1e")
-        files = manifest["files"]
-        expected = {
-            "hook/shvi_core.dll", "hook/natives/1794606036.json", "hook/revision.txt",
-            "plugins/benchmark_flyover.asi",
-            "save/7952987A/saves/0009/Player/v44/0", "save/7952987A/saves/0009/Player/v44/manifest",
-            "licenses/THIRD_PARTY.md", "licenses/VIrage-MIT.txt", "licenses/ScriptHookVI-GPL-3.0.txt",
-            "licenses/ScriptHookVI-MinHook-BSD-2-Clause.txt", "licenses/ScriptHookVI-Zydis-MIT.txt",
-            "licenses/ScriptHookVI-Zycore-MIT.txt", "licenses/ScriptHookVI-Natives-CC-BY-4.0.txt",
-        }
-        self.assertEqual(set(files), expected)
-        on_disk = {name.replace(os.sep, "/") for name in tree_state(self.root)}
-        self.assertEqual(on_disk, expected | {"manifest.json"})
-        for relative, entry in files.items():
-            with open(self.vendor_file(relative), "rb") as handle:
-                data = handle.read()
-            self.assertEqual(entry["size"], len(data), relative)
-            self.assertEqual(entry["sha256"], sha(data), relative)
-            with open(os.path.join(self.install, entry["source"].replace("/", os.sep)), "rb") as handle:
-                self.assertEqual(handle.read(), data, relative)
-        self.assertEqual(files["plugins/benchmark_flyover.asi"]["source"],
-                         "native/benchmark/virage/shvi/scenarios/benchmark_flyover.asi")
-        self.assertEqual(manifest["hook_sha256"], sha(b"MZ hook " * 100))
-        self.assertEqual(manifest["plugin_sha256"], sha(b"MZ flyover " * 50))
-        with open(os.path.join(self.root, "manifest.json"), "r", encoding="utf-8") as handle:
-            stored = json.load(handle)
-        for key in ("action", "changed", "vise_action", "profile_action", "profile_problem", "install_present"):
-            self.assertNotIn(key, stored)
-            manifest.pop(key)
-        self.assertEqual(stored, manifest)
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
+class HookPackTest(Case):
+    def test_a_fixture_pack_verifies(self):
+        result = vendor.verify_hook_pack(self.cfg)
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(result["version"], 3)
+        self.assertEqual(result["folder"], self.pack)
+        self.assertEqual(sorted(result["files"]), sorted(PACK_FILES))
+        for name, data in PACK_FILES.items():
+            self.assertEqual(result["files"][name], {"sha256": sha(data), "bytes": len(data), "ok": True})
+        self.assertEqual(result["commits"], {"shvi": COMMIT_A, "plugin": COMMIT_B})
+        self.assertFalse(result["pinned"])
 
-    def test_manifest_names_origin_and_licence_of_each_part(self):
-        files = vendor.setup_vendor(self.cfg)["files"]
-        hook = files["hook/shvi_core.dll"]
-        self.assertEqual(hook["license"], "GPL-3.0")
-        self.assertIn("ScriptHook VI", hook["component"])
-        self.assertEqual(hook["license_files"], [
-            "licenses/ScriptHookVI-GPL-3.0.txt", "licenses/ScriptHookVI-MinHook-BSD-2-Clause.txt",
-            "licenses/ScriptHookVI-Zydis-MIT.txt", "licenses/ScriptHookVI-Zycore-MIT.txt"])
-        natives = files["hook/natives/1794606036.json"]
-        self.assertEqual(natives["license"], "CC BY 4.0")
-        self.assertEqual(natives["license_files"], ["licenses/ScriptHookVI-Natives-CC-BY-4.0.txt"])
-        plugin = files["plugins/benchmark_flyover.asi"]
-        self.assertEqual(plugin["license"], "MIT")
-        self.assertIn("VIrage", plugin["component"])
-        self.assertEqual(plugin["license_files"], ["licenses/VIrage-MIT.txt"])
-        save = files["save/7952987A/saves/0009/Player/v44/0"]
-        self.assertIsNone(save["license"])
-        self.assertIn("no licence", save["license_note"])
-        for name in files:
-            for listed in files[name].get("license_files") or []:
-                self.assertIn(listed, files, "a licence text named for %s was not copied" % name)
+    def test_one_changed_byte_names_the_file(self):
+        for name in ("shvi_core.dll", "natives/1794606036.json", "LICENSES/VIrage-MIT.txt", "NOTICE.md"):
+            with self.subTest(name=name):
+                self.change_one_byte(name)
+                result = vendor.verify_hook_pack(self.cfg)
+                self.assertFalse(result["ok"])
+                self.assertEqual(len(result["problems"]), 1, result["problems"])
+                self.assertTrue(result["problems"][0].startswith(name + ": "), result["problems"])
+                self.assertIn("sha256 differs", result["problems"][0])
+                self.assertFalse(result["files"][name]["ok"])
+                self.change_one_byte(name)                                  # back to the original
+        self.assertTrue(vendor.verify_hook_pack(self.cfg)["ok"])
 
-    def test_save_hash_is_reproducible_from_the_manifest(self):
-        manifest = vendor.setup_vendor(self.cfg)
-        lines = sorted("%s\t%d\t%s\n" % (name[len("save/"):], entry["size"], entry["sha256"])
-                       for name, entry in manifest["files"].items() if name.startswith("save/"))
-        self.assertEqual(manifest["save_sha256"], sha("".join(lines).encode("utf-8")))
-        self.assertEqual(manifest["save_sha256"], vendor.tree_sha256(os.path.join(self.root, "save")))
-        self.assertEqual(vendor.run_record(self.cfg), vendor.install_record(self.cfg))
-        self.assertEqual(vendor.run_record(self.cfg)["save_sha256"], manifest["save_sha256"])
-
-    def test_second_setup_keeps_an_intact_copy(self):
-        vendor.setup_vendor(self.cfg)
-        before = tree_state(self.root)
-        again = vendor.setup_vendor(self.cfg)
-        self.assertEqual(again["action"], "kept")
-        self.assertEqual(again["changed"], [])
-        self.assertEqual(tree_state(self.root), before)
-
-    def test_force_copies_again(self):
-        vendor.setup_vendor(self.cfg)
-        self.assertEqual(vendor.setup_vendor(self.cfg, force=True)["action"], "updated")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_verify_reports_changed_missing_and_stray_files_in_words(self):
-        vendor.setup_vendor(self.cfg)
-        write(self.vendor_file("hook/shvi_core.dll"), b"tampered")
-        os.remove(self.vendor_file("plugins/benchmark_flyover.asi"))
-        write(self.vendor_file("hook/shvi.log"), b"a log the hook left")
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 3, problems)
-        changed = [p for p in problems if p.startswith("changed: ")]
-        missing = [p for p in problems if p.startswith("missing: ")]
-        stray = [p for p in problems if p.startswith("not in the manifest: ")]
-        self.assertEqual(len(changed), 1)
-        self.assertIn(self.vendor_file("hook/shvi_core.dll"), changed[0])
-        self.assertIn(sha(b"tampered"), changed[0])
-        self.assertIn(sha(b"MZ hook " * 100), changed[0])
-        self.assertEqual(len(missing), 1)
-        self.assertIn(self.vendor_file("plugins/benchmark_flyover.asi"), missing[0])
-        self.assertEqual(len(stray), 1)
-        self.assertIn(self.vendor_file("hook/shvi.log"), stray[0])
-        repaired = vendor.setup_vendor(self.cfg)
-        self.assertEqual(repaired["action"], "updated")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        self.assertFalse(os.path.exists(self.vendor_file("hook/shvi.log")))
-
-    def test_an_updated_installation_is_copied_again(self):
-        first = vendor.setup_vendor(self.cfg)
-        plugin = os.path.join(self.install, "native", "benchmark", "virage", "shvi", "scenarios",
-                              "benchmark_flyover.asi")
-        write(plugin, b"MZ flyover, next version")
-        second = vendor.setup_vendor(self.cfg)
-        self.assertEqual(second["action"], "updated")
-        self.assertEqual(second["changed"], ["plugins/benchmark_flyover.asi"])
-        self.assertEqual(second["plugin_sha256"], sha(b"MZ flyover, next version"))
-        self.assertNotEqual(second["plugin_sha256"], first["plugin_sha256"])
-        self.assertEqual(second["hook_sha256"], first["hook_sha256"])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_no_installation_is_said_clearly(self):
-        shutil.rmtree(self.install)
-        with self.assertRaises(vendor.VendorError) as caught:
-            vendor.setup_vendor(self.cfg)
-        text = str(caught.exception)
-        self.assertIn("not installed", text)
-        self.assertIn(self.install, text)
-        self.assertIn("cannot fly", text)
-        self.assertIn("analyse and compare", text)
-        self.assertFalse(os.path.exists(os.path.join(self.work, "vendor", "kelvaroq")))
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("not set up", problems[0])
-        self.assertIn("cannot fly", problems[0])
-        self.assertEqual(vendor.run_record(self.cfg), {})
-
-    def test_an_intact_copy_survives_the_installation(self):
-        vendor.setup_vendor(self.cfg)
-        shutil.rmtree(self.install)
-        kept = vendor.setup_vendor(self.cfg)
-        self.assertEqual(kept["action"], "kept")
-        self.assertFalse(kept["install_present"])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        with self.assertRaises(vendor.VendorError):
-            vendor.setup_vendor(self.cfg, force=True)
-        self.assertEqual(vendor.verify_vendor(self.cfg), [], "a refused forced copy must leave the old one")
-
-    def test_an_installation_without_the_plugin_is_refused(self):
-        os.remove(os.path.join(self.install, "native", "benchmark", "virage", "shvi", "scenarios",
-                               "benchmark_flyover.asi"))
-        with self.assertRaises(vendor.VendorError) as caught:
-            vendor.setup_vendor(self.cfg)
-        self.assertIn("benchmark_flyover.asi", str(caught.exception))
-        self.assertFalse(os.path.exists(self.root))
-        leftovers = [name for name in os.listdir(os.path.join(self.work)) if name != "vendor"]
-        self.assertEqual(leftovers, [])
-
-    def test_missing_licence_text_is_a_warning_not_a_failure(self):
-        os.remove(os.path.join(self.install, "licenses", "VIrage-MIT.txt"))
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(len(manifest["warnings"]), 1)
-        self.assertIn("licenses/VIrage-MIT.txt", manifest["warnings"][0])
-        self.assertNotIn("licenses/VIrage-MIT.txt", manifest["files"])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_vendor_folder_inside_kelvaroq_is_refused(self):
-        cfg = {"work_dir": os.path.join(self.install, "native"), "kelvaroq": dict(self.cfg["kelvaroq"])}
-        before = tree_state(self.install)
-        with self.assertRaises(vendor.VendorError):
-            vendor.setup_vendor(cfg)
-        self.assertEqual(tree_state(self.install), before)
-
-    def test_vise_runtime_is_copied_when_it_exists(self):
-        first = vendor.setup_vendor(self.cfg)
-        self.assertIsNone(first["vise"])
-        self.assertEqual(first["vise_action"], "absent")
-        runtime = os.path.join(self.work, "vise", "runtime")
-        write(os.path.join(runtime, "vise_core.dll"), b"MZ vise core")
-        write(os.path.join(runtime, "xinput1_4.dll"), b"MZ vise proxy")
-        write(os.path.join(runtime, "profiles", "1.0.2.1.json"), "{}")
-        source_before = tree_state(runtime)
-        second = vendor.setup_vendor(self.cfg)
-        self.assertEqual(second["action"], "kept")
-        self.assertEqual(second["vise_action"], "created")
-        self.assertEqual(set(second["vise"]["files"]), {"vise_core.dll", "xinput1_4.dll", "profiles/1.0.2.1.json"})
-        self.assertEqual(second["vise"]["files"]["vise_core.dll"]["sha256"], sha(b"MZ vise core"))
-        self.assertEqual(tree_state(runtime), source_before)
-        copy = os.path.join(self.work, "vendor", "vise")
-        self.assertEqual({k: v[2] for k, v in tree_state(copy).items()},
-                         {k: v[2] for k, v in source_before.items()})
-        self.assertEqual(vendor.load_manifest(self.cfg)["vise"], second["vise"])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        self.assertEqual(vendor.setup_vendor(self.cfg)["vise_action"], "kept")
-        write(os.path.join(copy, "vise_core.dll"), b"changed")
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 1)
-        self.assertIn(os.path.join(copy, "vise_core.dll"), problems[0])
-        self.assertEqual(vendor.setup_vendor(self.cfg)["vise_action"], "updated")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    # -- the settings profile container (briefs\build\01-continue.md, section 3.1)
-
-    def profile_file(self, version, name):
-        return os.path.join(self.profile_root, "7952987A", "saves", *PROFILE_HOME, PROFILE_NAME, version, name)
-
-    def test_profile_container_is_copied_with_its_hashes(self):
-        source_before = tree_state(self.player_data)
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(tree_state(self.player_data), source_before, "the player's data must only be read")
-        self.assertEqual(manifest["profile_action"], "created")
-        self.assertIsNone(manifest["profile_problem"])
-        profile = manifest["profile"]
-        destination = "7952987A/saves/%s/%s/%s" % (PROFILE_HOME + (PROFILE_NAME,))
-        self.assertEqual(profile["container"], destination)
-        self.assertEqual(os.path.normcase(profile["source"]), os.path.normcase(self.container))
-        self.assertEqual(os.path.normcase(profile["configured"]), os.path.normcase(self.player_data))
-        self.assertTrue(profile["configured_explicitly"])
-        expected = {destination + "/v8/" + name: data for name, data in (
-            ("0", b"profile zero " * 10), ("1", b"profile one " * 10), ("manifest", b"profile manifest"))}
-        self.assertEqual(set(profile["files"]), set(expected))
-        for rel, data in expected.items():
-            self.assertEqual(profile["files"][rel], {"size": len(data), "sha256": sha(data)})
-        on_disk = {name.replace(os.sep, "/") for name in tree_state(self.profile_root)}
-        self.assertEqual(on_disk, set(expected), "only the container, not the player's progress or settings")
-        lines = sorted("v8/%s\t%d\t%s\n" % (name, len(data), sha(data)) for name, data in (
-            ("0", b"profile zero " * 10), ("1", b"profile one " * 10), ("manifest", b"profile manifest")))
-        self.assertEqual(profile["sha256"], sha("".join(lines).encode("utf-8")))
-        self.assertEqual(profile["sha256"], vendor.tree_sha256(self.container))
-        self.assertEqual(vendor.load_manifest(self.cfg)["profile"], profile)
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        again = vendor.setup_vendor(self.cfg)
-        self.assertEqual(again["profile_action"], "kept")
-        self.assertEqual(again["profile"], profile)
-
-    def test_profile_container_is_found_by_its_name_in_any_version_folder(self):
-        other = os.path.join(self.temp, "kovak-data")
-        container = make_profile_source(other, version="v9")
-        places = [other, os.path.join(other, "7952987A"), os.path.join(other, "7952987A", "saves"),
-                  os.path.join(other, "7952987A", "saves", PROFILE_HOME[0]), container]
-        for place in places:
-            found, destination = vendor.find_profile_container(place)
-            self.assertEqual(os.path.normcase(found), os.path.normcase(container), place)
-            self.assertEqual(destination, "7952987A/saves/%s/%s/%s" % (PROFILE_HOME + (PROFILE_NAME,)))
-        self.cfg["profile_container"] = container
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(sorted(name.rsplit("/", 2)[-2] for name in manifest["profile"]["files"]), ["v9"] * 3)
-        self.assertTrue(os.path.isfile(self.profile_file("v9", "manifest")))
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_missing_profile_container_is_said_by_setup_and_verify_in_words(self):
-        self.cfg["profile_container"] = os.path.join(self.temp, "never-played")
-        os.makedirs(os.path.join(self.temp, "never-played", "7952987A", "saves"))
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(manifest["action"], "created", "the hook, plugin and save are set up all the same")
-        self.assertIsNone(manifest["profile"])
-        self.assertEqual(manifest["profile_action"], "absent")
-        text = manifest["profile_problem"]
-        self.assertIn("no settings profile container", text)
-        self.assertIn("never-played", text)
-        self.assertIn("first-run setup", text)
-        self.assertFalse(os.path.exists(self.profile_root))
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertIn("settings profile container is not set up", problems[0])
-        self.assertIn("profile_container", problems[0])
-        self.cfg["profile_container"] = self.player_data
-        self.assertEqual(vendor.setup_vendor(self.cfg)["profile_action"], "created")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_an_unset_profile_source_is_reported_not_guessed(self):
-        # Review finding S10: an empty profile_container used to mean a folder of the PC the tool was built on.
-        cfg = dict(self.cfg)
-        del cfg["profile_container"]
-        self.assertEqual(vendor.profile_source(cfg), (None, False))
-        manifest = vendor.setup_vendor(cfg)
-        self.assertIsNone(manifest.get("profile"))
-        self.assertIn("profile_container is not set", manifest["profile_problem"])
-        cfg["profile_container"] = "relative\\folder"
-        with self.assertRaises(vendor.VendorError):
-            vendor.profile_source(cfg)
-
-    def test_changed_profile_copy_is_reported_and_repaired(self):
-        vendor.setup_vendor(self.cfg)
-        write(self.profile_file("v8", "1"), b"the game wrote here")
-        write(self.profile_file("v9", "0"), b"a stray version")
-        problems = vendor.verify_vendor(self.cfg)
+    def test_a_changed_size_or_a_missing_file_names_it(self):
+        write(os.path.join(self.pack, "plugins", "benchmark_flyover.asi"), b"MZ short")
+        os.remove(os.path.join(self.pack, "LICENSES", "ScriptHookVI-GPL-3.0.txt"))
+        problems = vendor.verify_hook_pack(self.cfg)["problems"]
         self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(any(p.startswith("changed: ") and self.profile_file("v8", "1") in p for p in problems))
-        self.assertTrue(any(p.startswith("not in the manifest: ") and "vendor\\profile" in p for p in problems))
-        self.assertEqual(vendor.setup_vendor(self.cfg)["profile_action"], "updated")
+        self.assertTrue(problems[0].startswith("LICENSES/ScriptHookVI-GPL-3.0.txt: the file is missing"), problems)
+        self.assertTrue(problems[1].startswith("plugins/benchmark_flyover.asi: 8 bytes"), problems)
+
+    def test_files_beside_the_listed_ones_do_not_matter(self):
+        write(os.path.join(self.pack, "README.txt"), "a note")
+        self.assertTrue(vendor.verify_hook_pack(self.cfg)["ok"])
+
+    def test_the_three_staged_files_must_be_listed(self):
+        files = {name: data for name, data in PACK_FILES.items() if name != "natives/1794606036.json"}
+        make_hook_pack(self.pack, files, pack_manifest(files))
+        problems = vendor.verify_hook_pack(self.cfg)["problems"]
+        self.assertEqual(problems, ["natives/1794606036.json: hook-pack.json does not list the file a run needs"])
+
+    def test_a_missing_pack_says_where_it_belongs(self):
+        self.cfg["hook_pack_dir"] = os.path.join(self.work, "nothing")
+        result = vendor.verify_hook_pack(self.cfg)
+        self.assertFalse(result["ok"])
+        self.assertIn("the hook pack is missing", result["problems"][0])
+        self.assertIn("RBENCH_HOOK_PACK", result["problems"][0])
+
+    def test_broken_records_are_refused(self):
+        cases = [
+            ("not json", "cannot be read"),
+            (json.dumps({"schema": "other", "version": 1}), "not a hook-pack record"),
+            (json.dumps(pack_manifest(version=0)), "version must be"),
+            (json.dumps(pack_manifest(files={})), "lists no files"),
+            (listing({"../x.dll": {"sha256": "0" * 64, "bytes": 1}}), "plain relative"),
+            (listing({"a\\b.dll": {"sha256": "0" * 64, "bytes": 1}}), "plain relative"),
+            (listing({"x.dll": {"sha256": "abc", "bytes": 1}}), "64 hex digits"),
+            (listing({"x.dll": {"sha256": "0" * 64, "bytes": -1}}), "64 hex digits"),
+            (json.dumps(pack_manifest(plugin={"file": "plugins/other.asi"})), "rbench stages"),
+        ]
+        for text, expected in cases:
+            with self.subTest(expected=expected):
+                write(os.path.join(self.pack, "hook-pack.json"), text)
+                with self.assertRaises(vendor.HookPackError) as caught:
+                    vendor.read_hook_pack_manifest(self.pack)
+                self.assertIn(expected, str(caught.exception))
+                self.assertFalse(vendor.verify_hook_pack(self.cfg)["ok"])
+
+    def test_the_release_pins_are_compared_when_there(self):
+        pinned = {"version": 3, "files": {name: {"sha256": sha(data)} for name, data in PACK_FILES.items()}}
+        with mock.patch.object(vendor, "_pinned_hook_pack", return_value=pinned):
+            result = vendor.verify_hook_pack(self.cfg)
+            self.assertTrue(result["ok"], result["problems"])
+            self.assertTrue(result["pinned"])
+            # A pack rebuilt with other bytes verifies against its own record, but not against the release.
+            files = dict(PACK_FILES, **{"shvi_core.dll": b"MZ another build " * 64})
+            make_hook_pack(self.pack, files, pack_manifest(files, version=4))
+            problems = vendor.verify_hook_pack(self.cfg)["problems"]
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("version 4", problems[0])
+        self.assertTrue(problems[1].startswith("shvi_core.dll: differs from the file this rbench release pinned"))
+
+    def test_pins_from_the_pins_module(self):
+        files = {name: sha(data) for name, data in PACK_FILES.items()}
+        fake = types.ModuleType("rbench.pins")
+        fake.load = lambda: {"hook_pack": {"version": 3, "files": files}}
+        broken = types.ModuleType("rbench.pins")
+        broken.load = lambda: (_ for _ in ()).throw(ValueError("unreadable pins"))
+        for module, expected in ((fake, {"version": 3, "files": files}), (broken, None)):
+            with mock.patch.dict(sys.modules, {"rbench.pins": module}), \
+                    mock.patch.object(rbench, "pins", module, create=True):
+                self.assertEqual(ORIGINAL_PINNED(), expected)
+
+    def test_keys_rbench_does_not_read_are_accepted(self):
+        manifest = pack_manifest(built_utc="2026-12-01T00:00:00Z", ci={"run": 7, "image": "local"})
+        manifest["toolchain"]["core_flags"] = ["/O2", "/GL-", "/Brepro"]
+        manifest["shvi"]["deps"]["extra"] = COMMIT_B
+        make_hook_pack(self.pack, manifest=manifest)
+        result = vendor.verify_hook_pack(self.cfg)
+        self.assertTrue(result["ok"], result["problems"])
+        self.assertEqual(vendor.read_hook_pack_manifest(self.pack)["toolchain"]["runner_image"],
+                         "local build (not windows-2022)")
+
+    def test_where_the_pack_is_looked_for(self):
+        app = os.path.dirname(os.path.dirname(os.path.abspath(vendor.__file__)))
+        launcher = os.path.join(self.work, "install", "rbench.exe")
+        given = os.path.join(self.work, "given")
+        self.assertEqual(vendor.hook_pack_dir({"hook_pack_dir": given}, environ={"RBENCH_HOOK_PACK": "x"}), given)
+        self.assertEqual(vendor.hook_pack_dir({}, environ={"RBENCH_HOOK_PACK": given, "RBENCH_LAUNCHER": launcher}),
+                         given)
+        self.assertEqual(vendor.hook_pack_dir({}, environ={"RBENCH_LAUNCHER": launcher}),
+                         os.path.join(self.work, "install", "hookpack"))
+        self.assertEqual(vendor.hook_pack_dir({}, environ={}), os.path.join(app, "hookpack"))
+        # With WP-A's paths module: its install_root and app_root decide.
+        paths = types.ModuleType("rbench.paths")
+        paths.install_root = lambda environ=None: os.path.join(self.work, "from-paths")
+        paths.app_root = lambda: app
+        paths.vendor_dir = lambda cfg: os.path.join(self.work, "data-root", "vendor")
+        with mock.patch.dict(sys.modules, {"rbench.paths": paths}), \
+                mock.patch.object(rbench, "paths", paths, create=True):
+            self.assertEqual(vendor.hook_pack_dir({}, environ={}), os.path.join(self.work, "from-paths", "hookpack"))
+            self.assertEqual(vendor.vise_dir({"work_dir": self.work}, "0.6.2"),
+                             os.path.join(self.work, "data-root", "vendor", "vise", "0.6.2"))
+        files = vendor.hook_pack_files(self.cfg)
+        self.assertEqual(files, {"hook": os.path.join(self.pack, "shvi_core.dll"),
+                                 "natives": os.path.join(self.pack, "natives", "1794606036.json"),
+                                 "plugin": os.path.join(self.pack, "plugins", "benchmark_flyover.asi"),
+                                 "manifest": os.path.join(self.pack, "hook-pack.json")})
+
+
+class RunRecordTest(Case):
+    def test_run_record_of_a_verified_pack(self):
+        record = vendor.run_record(self.cfg)
+        self.assertEqual(record, {"hook_pack": 3, "hook_sha256": sha(PACK_FILES["shvi_core.dll"]),
+                                  "plugin_sha256": sha(PACK_FILES["plugins/benchmark_flyover.asi"]),
+                                  "natives_sha256": sha(PACK_FILES["natives/1794606036.json"]),
+                                  "provider": "shvi"})
+
+    def test_run_record_with_vise(self):
+        folder = vendor.vise_dir(self.cfg, "0.6.2")
+        write(os.path.join(folder, "vise_core.dll"), b"MZ vise core")
+        with mock.patch.object(vendor, "vise_pin", return_value=dict(vendor.VISE_PIN)):
+            record = vendor.run_record(self.cfg, provider="vise")
+        self.assertEqual(record["provider"], "vise")
+        self.assertEqual(record["hook_sha256"], sha(b"MZ vise core"))
+        self.assertIsNone(record["natives_sha256"])
+        self.assertEqual(record["plugin_sha256"], sha(PACK_FILES["plugins/benchmark_flyover.asi"]))
+
+    def test_run_record_refuses_a_broken_pack(self):
+        self.change_one_byte("plugins/benchmark_flyover.asi")
+        with self.assertRaises(vendor.HookPackError) as caught:
+            vendor.run_record(self.cfg)
+        self.assertIn("plugins/benchmark_flyover.asi", str(caught.exception))
+
+    def test_the_older_entry_points(self):
         self.assertEqual(vendor.verify_vendor(self.cfg), [])
-
-    def test_updated_profile_source_is_copied_again_and_a_lost_source_keeps_the_copy(self):
-        first = vendor.setup_vendor(self.cfg)["profile"]
-        make_profile_source(self.player_data, marker=b" after a change of settings")
-        second = vendor.setup_vendor(self.cfg)
-        self.assertEqual(second["profile_action"], "updated")
-        self.assertNotEqual(second["profile"]["sha256"], first["sha256"])
-        shutil.rmtree(self.player_data)
-        third = vendor.setup_vendor(self.cfg)
-        self.assertEqual(third["profile_action"], "kept")
-        self.assertIn("does not exist", third["profile_problem"])
-        self.assertEqual(third["profile"], second["profile"])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        write(self.profile_file("v8", "0"), b"damaged while the source is gone")
-        fourth = vendor.setup_vendor(self.cfg)
-        self.assertEqual(fourth["profile_action"], "damaged")
-        self.assertEqual(fourth["profile"], second["profile"], "the record stays, so the damage stays visible")
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 1, problems)
-        self.assertTrue(problems[0].startswith("changed: "))
-
-    def test_several_containers_are_refused_unless_one_is_beside_the_save(self):
-        make_profile_source(self.player_data, home=("0009000000000002", "other-id"))
+        result = vendor.setup_vendor(self.cfg, force=True)
+        self.assertEqual(result["files"], sorted(PACK_FILES))
+        self.assertEqual(result["version"], 3)
+        self.change_one_byte("shvi_core.dll")
+        self.assertEqual(len(vendor.verify_vendor(self.cfg)), 1)
         with self.assertRaises(vendor.VendorError) as caught:
-            vendor.find_profile_container(self.player_data)
-        self.assertIn("several", str(caught.exception))
-        save = os.path.join(self.temp, "save")
-        write(os.path.join(save, "7952987A", "saves", "0009000000000002", "other-id", "Player~1", "v1", "0"), b"x")
-        found, destination = vendor.find_profile_container(self.player_data, save)
-        self.assertIn("0009000000000002/other-id/", destination)
-
-    def test_container_outside_a_data_folder_is_refused(self):
-        loose = os.path.join(self.temp, PROFILE_NAME)
-        write(os.path.join(loose, "v8", "0"), b"zero")
-        with self.assertRaises(vendor.VendorError) as caught:
-            vendor.find_profile_container(loose)
-        self.assertIn("cannot tell where it belongs", str(caught.exception))
-
-    def test_vendor_folder_inside_the_player_data_is_refused(self):
-        cfg = dict(self.cfg, work_dir=os.path.join(self.player_data, "bench"))
-        before = tree_state(self.player_data)
-        with self.assertRaises(vendor.VendorError) as caught:
-            vendor.setup_vendor(cfg)
-        self.assertIn("profile_container", str(caught.exception))
-        self.assertEqual(tree_state(self.player_data), before)
-
-    def test_unreadable_manifest_is_reported(self):
-        vendor.setup_vendor(self.cfg)
-        write(os.path.join(self.root, "manifest.json"), "{ not json")
-        problems = vendor.verify_vendor(self.cfg)
-        self.assertEqual(len(problems), 1)
-        self.assertIn("cannot be read", problems[0])
-        self.assertEqual(vendor.setup_vendor(self.cfg)["action"], "created")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
+            vendor.setup_vendor(self.cfg)
+        self.assertIn("shvi_core.dll", str(caught.exception))
 
 
-KELVAROQ_INSTALLED = os.path.isfile(os.path.join(REAL_INSTALL, "kelvaroq-cli.exe"))
+# ---------------------------------------------------------------- VISE
+
+BUNDLE_TOP = "VISE-Runner-Bundle-0.6.2-windows-x64/"
+BUNDLE_FILES = {
+    "xinput1_4.dll": b"MZ constructed proxy " * 32,
+    "vise_core.dll": b"MZ constructed vise core " * 64,
+    "ViceHook.dll": b"MZ constructed bridge",
+    "vise.ini": b"[vise]\nenable_overlay = true\n",
+    "profiles/1.0.2.1.json": b'{"constructed": "profile"}\n',
+    "profiles/natives.1.0.2.1.json": b'{"constructed": "natives"}\n',
+    "licenses/VISE.txt": b"constructed VISE licence\n",
+    "licenses/vicehook.txt": b"constructed bridge licence\n",
+    "licenses/Luau.txt": b"constructed Luau licence\n",
+    "plugins/example.lua": b"-- constructed\n",
+}
 
 
-def configured_profile_source():
-    """The player's data folder named by this PC's configuration (profile_container), or None."""
-    try:
-        from rbench.config import load_config
-        value = load_config().get("profile_container")
-    except Exception:
-        return None
-    return value if value and os.path.isdir(value) else None
+def make_bundle(path, files=None, sums=None):
+    files = BUNDLE_FILES if files is None else files
+    sums = {name: sha(data) for name, data in files.items()} if sums is None else sums
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(BUNDLE_TOP + name, data)
+        archive.writestr(BUNDLE_TOP + "SHA256SUMS.txt",
+                         "".join("%s  %s\n" % (value, name) for name, value in sorted(sums.items())))
+    with open(path, "rb") as handle:
+        return sha(handle.read())
 
 
-REAL_PROFILE = configured_profile_source() if KELVAROQ_INSTALLED else None
-
-
-@unittest.skipUnless(KELVAROQ_INSTALLED, "Kelvaroq is not installed on this PC")
-class RealInstallTests(unittest.TestCase):
-    """Once for real: this PC's installation into a temporary folder, never into the work folder."""
-
+class ViseTest(Case):
     def setUp(self):
-        self.temp = tempfile.mkdtemp(prefix="rbench-vendor-real-")
-        self.cfg = {"work_dir": self.temp,
-                    "kelvaroq": {"install_dir": REAL_INSTALL,
-                                 "data_dir": os.path.join(os.environ.get("APPDATA", ""), "Kelvaroq"), "game": "1"}}
-        if REAL_PROFILE:
-            self.cfg["profile_container"] = REAL_PROFILE
-        else:
-            self.cfg["profile_container"] = os.path.join(self.temp, "player-data")
-            make_profile_source(self.cfg["profile_container"])
+        super().setUp()
+        self.zip = os.path.join(self.work, "source", "bundle.zip")
+        self.calls = []
 
-    def tearDown(self):
-        shutil.rmtree(self.temp, ignore_errors=True)
+    def pin(self, zip_sha):
+        return mock.patch.object(vendor, "vise_pin", return_value={
+            "version": "0.6.2", "url": "https://github.com/example/VISE/releases/download/v0.6.2/bundle.zip",
+            "sha256": zip_sha, "bytes": os.path.getsize(self.zip)})
 
-    def listing(self):
-        state = {}
-        for part in (os.path.join("native", "benchmark"), "licenses"):
-            for base, _dirs, names in os.walk(os.path.join(REAL_INSTALL, part)):
-                for name in names:
-                    full = os.path.join(base, name)
-                    info = os.stat(full)
-                    state[full] = (info.st_size, info.st_mtime_ns)
-        for name in ("THIRD_PARTY.md", "RELEASE_NOTES.md", "Kelvaroq.exe"):
-            info = os.stat(os.path.join(REAL_INSTALL, name))
-            state[name] = (info.st_size, info.st_mtime_ns)
-        return state
+    def download(self, url, dest_dir, **options):
+        """Stands in for fetch.download: copies the constructed zip (no network in tests)."""
+        self.calls.append((url, options))
+        target = os.path.join(dest_dir, "bundle.zip")
+        shutil.copyfile(self.zip, target)
+        return {"path": target, "sha256": options.get("expected_sha256"), "bytes": os.path.getsize(target)}
 
-    def test_real_installation(self):
-        before = self.listing()
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(self.listing(), before, "the installation must not change")
-        self.assertEqual(manifest["action"], "created")
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
-        virage = os.path.join(REAL_INSTALL, "native", "benchmark", "virage")
-        self.assertEqual(manifest["hook_sha256"], vendor.file_sha256(os.path.join(virage, "shvi", "shvi_core.dll")))
-        self.assertEqual(manifest["plugin_sha256"],
-                         vendor.file_sha256(os.path.join(virage, "shvi", "scenarios", "benchmark_flyover.asi")))
-        self.assertEqual(manifest["save_sha256"], vendor.tree_sha256(os.path.join(virage, "save")))
-        self.assertEqual(vendor.run_record(self.cfg), vendor.install_record(self.cfg))
-        self.assertRegex(manifest["kelvaroq"]["version"] or "", r"^\d+\.\d+")
-        self.assertRegex(manifest["kelvaroq"]["hook_revision"] or "", r"^[0-9a-f]{40}$")
-        self.assertRegex(manifest["kelvaroq"]["engine_revision"] or "", r"^[0-9a-f]{40}$")
-        files = manifest["files"]
-        self.assertIn("GPL-3.0", files["hook/shvi_core.dll"]["license"])
-        self.assertEqual(files["plugins/benchmark_flyover.asi"]["license"], "MIT")
-        self.assertTrue(any(name.startswith("hook/natives/") and name.endswith(".json") for name in files))
-        self.assertTrue(any(name.startswith("save/7952987A/") for name in files))
-        self.assertIn("licenses/ScriptHookVI-GPL-3.0.txt", files)
-        self.assertIn("licenses/VIrage-MIT.txt", files)
-        self.assertEqual(manifest["warnings"], [])
-        only_these = ("hook/", "plugins/", "save/", "licenses/")
-        self.assertTrue(all(name.startswith(only_these) for name in files))
-        self.assertEqual([name for name in files if name.startswith("plugins/")], ["plugins/benchmark_flyover.asi"])
-        self.assertEqual(vendor.setup_vendor(self.cfg)["action"], "kept")
+    def test_install_from_a_constructed_bundle(self):
+        with self.pin(make_bundle(self.zip)):
+            status = vendor.install_vise(self.cfg, download=self.download)
+            self.assertEqual(vendor.vise_status(self.cfg)["verified"], True)
+        self.assertTrue(status["verified"], status["problems"])
+        folder = os.path.join(self.work, "vendor", "vise", "0.6.2")
+        self.assertEqual(status["dir"], folder)
+        kept = sorted(os.path.relpath(os.path.join(base, name), folder).replace("\\", "/")
+                      for base, _, names in os.walk(folder) for name in names)
+        self.assertEqual(kept, sorted(list(vendor.VISE_KEPT) + ["SHA256SUMS.txt", "vise.ini", "rbench-vise.json"]))
+        for name in vendor.VISE_KEPT:
+            with open(os.path.join(folder, *name.split("/")), "rb") as handle:
+                self.assertEqual(handle.read(), BUNDLE_FILES[name], name)
+        with open(os.path.join(folder, "vise.ini"), "r", encoding="utf-8") as handle:
+            ini = handle.read()
+        self.assertIn("enable_overlay = false", ini)
+        self.assertIn("enable_save_blob = false", ini)
+        self.assertEqual(len(self.calls), 1)
+        url, options = self.calls[0]
+        self.assertTrue(url.startswith("https://github.com/"))
+        self.assertIn("github.com", options["allowed_hosts"])
+        self.assertEqual(os.listdir(os.path.join(self.work, "vendor", "vise")), ["0.6.2"])
 
-    @unittest.skipUnless(REAL_PROFILE, "no player data folder configured (profile_container in config.local.json)")
-    def test_real_profile_container(self):
-        """The settings profile container from the player's own data folder, read only, into a temporary folder."""
-        container, destination = vendor.find_profile_container(REAL_PROFILE)
-        self.assertTrue(os.path.basename(container).startswith(vendor.PROFILE_PREFIX))
-        before = tree_state(container)
-        manifest = vendor.setup_vendor(self.cfg)
-        self.assertEqual(tree_state(container), before, "the player's data must not change")
-        profile = manifest["profile"]
-        self.assertEqual(profile["container"], destination)
-        self.assertTrue(destination.startswith("7952987A/saves/"))
-        self.assertEqual(profile["sha256"], vendor.tree_sha256(container))
-        self.assertEqual({name[len(destination) + 1:].replace("/", os.sep) for name in profile["files"]},
-                         set(before))
-        for name, entry in profile["files"].items():
-            self.assertEqual(entry["sha256"], before[name[len(destination) + 1:].replace("/", os.sep)][2])
-        self.assertEqual(vendor.verify_vendor(self.cfg), [])
+    def test_a_file_that_differs_from_the_bundles_sums_is_refused(self):
+        sums = {name: sha(data) for name, data in BUNDLE_FILES.items()}
+        sums["vise_core.dll"] = sha(b"another core")
+        with self.pin(make_bundle(self.zip, sums=sums)):
+            with self.assertRaises(vendor.VendorError) as caught:
+                vendor.install_vise(self.cfg, download=self.download)
+            self.assertFalse(vendor.vise_status(self.cfg)["installed"])
+        self.assertIn("vise_core.dll", str(caught.exception))
+        self.assertEqual(os.listdir(os.path.join(self.work, "vendor", "vise")), [])
+
+    def test_a_download_that_differs_from_the_pin_is_refused(self):
+        make_bundle(self.zip)
+        with self.pin("0" * 64):
+            with self.assertRaises(vendor.VendorError):
+                vendor.install_vise(self.cfg, download=self.download)
+        self.assertEqual(os.listdir(os.path.join(self.work, "vendor", "vise")), [])
+        with mock.patch.object(vendor, "vise_pin", return_value={"version": "0.6.2", "url": "x", "sha256": ""}):
+            with self.assertRaises(vendor.VendorError):
+                vendor.install_vise(self.cfg, download=self.download)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_status_finds_a_changed_file_and_a_reinstall_repairs_it(self):
+        with self.pin(make_bundle(self.zip)):
+            self.assertFalse(vendor.vise_status(self.cfg)["installed"])
+            vendor.install_vise(self.cfg, download=self.download)
+            folder = vendor.vise_dir(self.cfg)
+            write(os.path.join(folder, "vise.ini"), "[vise]\nenable_overlay = true\n")
+            status = vendor.vise_status(self.cfg)
+            self.assertFalse(status["verified"])
+            self.assertEqual(status["problems"], ["VISE's vise.ini differs from the bundle's SHA256SUMS.txt"])
+            self.assertTrue(vendor.install_vise(self.cfg, download=self.download)["verified"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.work, "vendor", "vise"))), ["0.6.2"])
+
+    def test_status_without_an_install_says_so(self):
+        with self.pin(make_bundle(self.zip)):
+            status = vendor.vise_status(self.cfg)
+        self.assertEqual((status["installed"], status["verified"], status["version"]), (False, False, "0.6.2"))
+        self.assertEqual(status["dir"], os.path.join(self.work, "vendor", "vise", "0.6.2"))
+        self.assertIn("VISE 0.6.2 is not installed", status["problems"][0])
+
+    def test_the_packaging_pins_have_the_last_word(self):
+        pinned = {"version": "0.6.3", "url": "https://github.com/example/VISE/b.zip", "sha256": "1" * 64}
+        fake = types.ModuleType("rbench.pins")
+        fake.load = lambda: {"vise": pinned}
+        with mock.patch.dict(sys.modules, {"rbench.pins": fake}), mock.patch.object(rbench, "pins", fake, create=True):
+            pin = vendor.vise_pin()
+        self.assertEqual(pin, dict(vendor.VISE_PIN, **pinned))
+        fake.load = lambda: {"vise": {"version": "0.6.3", "url": None, "sha256": None}}
+        with mock.patch.dict(sys.modules, {"rbench.pins": fake}), mock.patch.object(rbench, "pins", fake, create=True):
+            self.assertEqual(vendor.vise_pin(), vendor.VISE_PIN)
+
+    def test_the_pin(self):
+        pin = vendor.VISE_PIN
+        self.assertEqual(pin["version"], "0.6.2")
+        self.assertTrue(pin["url"].startswith("https://github.com/letilav0/VISE/releases/download/v0.6.2/"))
+        self.assertRegex(pin["sha256"], "^[0-9a-f]{64}$")
+        self.assertGreater(pin["bytes"], 0)
+        self.assertEqual(vendor._parse_sums("%s  a/b.txt\n%s *c.dll\n\nnoise\n" % ("A" * 64, "b" * 64)),
+                         {"a/b.txt": "a" * 64, "c.dll": "b" * 64})
+        self.assertEqual(vendor._bundle_prefix([BUNDLE_TOP + "x", BUNDLE_TOP + "y/z"]), BUNDLE_TOP)
+        self.assertEqual(vendor._bundle_prefix(["x", "y/z"]), "")
+
+
+class WithoutKelvaroqTest(unittest.TestCase):
+    def test_nothing_of_kelvaroq_is_left(self):
+        for name in ("kelvaroq_version", "install_record", "load_manifest", "kelvaroq_vendor_dir", "install_dir",
+                     "find_profile_container", "SAVE_HASH_METHOD"):
+            self.assertFalse(hasattr(vendor, name), name)
+        with open(vendor.__file__, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        self.assertNotIn('"kelvaroq"', source)
+        self.assertNotIn("vendor\\\\kelvaroq", source)
+
+    def test_this_file_imports_on_a_pc_without_kelvaroq(self):
+        empty = tempfile.mkdtemp(prefix="rb-nokv-")
+        self.addCleanup(shutil.rmtree, empty, True)
+        env = {key: value for key, value in os.environ.items() if not key.startswith("RBENCH_")}
+        env.update({"LOCALAPPDATA": empty, "APPDATA": empty, "USERPROFILE": empty})
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import test_vendor; print('imported')"
+        done = subprocess.run([sys.executable, "-I", "-c", code, HERE], env=env, capture_output=True, text=True,
+                              timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("imported", done.stdout)
+
+
+@unittest.skipUnless(os.path.isfile(os.path.join(vendor.hook_pack_dir({}, environ={}), "hook-pack.json")),
+                     "no hook pack beside this checkout (hookpack\\hook-pack.json; it comes with the installer)")
+class RealHookPackTest(unittest.TestCase):
+    def test_the_hook_pack_beside_rbench(self):
+        result = vendor.verify_hook_pack({})
+        self.assertTrue(result["ok"], result["problems"])
 
 
 if __name__ == "__main__":

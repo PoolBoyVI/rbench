@@ -8,6 +8,8 @@
     status(cfg)                                     {backend, ready, detail, presentmon, leftover_session, ...}
     ensure_broker(owner_hwnd=None, timeout_s=120)   the app session's broker (one prompt), its hello answer
     cleanup_leftovers(cfg)                          end a trace session or PresentMon a crash left behind
+    check_now(cfg, owner_hwnd=None, timeout_s=120)  "Test now" (wizard step 4, POST /api/capture/test): hello by
+                                                    the chosen backend, then the clean-up
     shutdown()                                      say bye to the broker when the app exits
 
 Backends:
@@ -21,6 +23,7 @@ Backends:
   otherwise no capture: "the capture needs an elevated console or the installed rbench".
 Every record carries "backend"; a broker's also "broker_version".
 """
+import ctypes
 import os
 import re
 import shutil
@@ -475,13 +478,30 @@ class BrokerSession:
 
 _session = None
 _session_lock = threading.Lock()
+_owner_hwnd = None              # the last window a prompt was asked for (kept for a later start of the broker)
+
+
+def _is_window(hwnd):
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.IsWindow.argtypes = [ctypes.c_void_p]
+        return bool(hwnd) and bool(user32.IsWindow(ctypes.c_void_p(int(hwnd))))
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 def ensure_broker(owner_hwnd=None, timeout_s=120.0):
     """The hello answer of this app session's broker; starts it (one administrator prompt) when none runs.
-    Raises ElevationDeclined (the prompt was declined), BrokerError (not installed, did not start or join)."""
-    global _session
+    owner_hwnd: the app window the prompt belongs to; without one, the last window given here is used while it
+    still exists (a broker that left after its idle time is started again by the next capture, which knows no
+    window). Raises ElevationDeclined (the prompt was declined), BrokerError (not installed, did not start or
+    join)."""
+    global _session, _owner_hwnd
     with _session_lock:
+        if owner_hwnd:
+            _owner_hwnd = owner_hwnd
+        elif _is_window(_owner_hwnd):
+            owner_hwnd = _owner_hwnd
         if _session is not None and _session.alive():
             return dict(_session.hello)
         if _session is not None:
@@ -614,4 +634,68 @@ def cleanup_leftovers(cfg):
     found = reply.get("found") or {}
     result.update(ok=True, found={"processes": found.get("processes"), "session": found.get("session")},
                   detail="cleaned up" if found.get("processes") or found.get("session") else "nothing was left")
+    return result
+
+
+def _hello_shape(broker_version, elevated, described):
+    return {"broker": broker_version, "elevated": elevated,
+            "presentmon": {key: (described or {}).get(key) for key in ("version", "sha256_ok", "signature")}}
+
+
+def check_now(cfg, owner_hwnd=None, timeout_s=120.0):
+    """What "Test now" of the setup wizard (step 4) and POST /api/capture/test run (design 3.13, 7.3.9): make sure
+    frames can be captured now with the chosen backend, then clear what a crashed capture left.
+    {"backend", "ok", "hello": {"broker", "elevated", "presentmon": {"version", "sha256_ok", "signature"}} or None,
+     "cleanup": cleanup_leftovers' answer or None, "detail"}.
+    - broker: starts this app session's broker (its one administrator prompt, owned by owner_hwnd) and gives its
+      hello; a declined prompt raises ElevationDeclined (the API answers elevation_declined); a broker that does
+      not start or join is ok false with the reason;
+    - direct: the same hello from this process (its elevation, the PresentMon file's hash and signature; broker
+      None); only the clean-up starts anything (PresentMon's own stop command for our session);
+    - fake: ok, nothing is measured; none: ok false, "needs an elevated console or the installed rbench".
+    Refused (ok false, nothing touched) while a capture of this process runs."""
+    backend, why = choose_backend(cfg)
+    result = {"backend": backend, "ok": False, "hello": None, "cleanup": None, "detail": why}
+    if capturing():
+        result["detail"] = "a capture is running; nothing was touched"
+        return result
+    if backend == "fake":
+        result.update(ok=True, hello=_hello_shape(None, None, {"version": presentmon.VERSION, "sha256_ok": None,
+                                                               "signature": "not used"}),
+                      cleanup=cleanup_leftovers(cfg), detail="fake mode: synthetic frames, nothing is measured")
+        return result
+    if backend == "none":
+        result["detail"] = NEEDS
+        return result
+    if backend == "direct":
+        exe = presentmon_exe(cfg)
+        if exe is None:
+            result["detail"] = "PresentMon %s is not found" % presentmon.VERSION
+            return result
+        described = presentmon.Tool(exe).describe()
+        hello = result["hello"] = _hello_shape(None, winutil.is_elevated(), described)
+        if not hello["elevated"]:
+            result["detail"] = "backend direct needs an elevated process; " + NEEDS
+            return result
+        if not described["sha256_ok"] or described["signature"] != "valid":
+            result["detail"] = "PresentMon failed its check: %s" % described["detail"]
+            return result
+    else:
+        try:
+            answer = ensure_broker(owner_hwnd, timeout_s)
+        except BrokerError as error:
+            result["detail"] = "the capture broker could not be used: %s" % error
+            return result
+        hello = result["hello"] = _hello_shape(answer.get("broker"), answer.get("elevated"), answer.get("presentmon"))
+        described = hello["presentmon"]
+        if not hello["elevated"] or not described["sha256_ok"] or described["signature"] != "valid":
+            result["detail"] = "the capture broker runs but cannot capture: elevated %s, PresentMon %s" % (
+                hello["elevated"], (answer.get("presentmon") or {}).get("detail") or described)
+            return result
+    cleaned = result["cleanup"] = cleanup_leftovers(cfg)
+    result["ok"] = bool(cleaned["ok"])
+    result["detail"] = ("PresentMon %s can capture (backend %s, hash and signature ok); clean-up: %s"
+                        % (presentmon.VERSION, backend, cleaned["detail"]) if cleaned["ok"]
+                        else "PresentMon %s passed its check, but the clean-up failed: %s"
+                        % (presentmon.VERSION, cleaned["detail"]))
     return result

@@ -158,12 +158,22 @@ class ZoneFigures(unittest.TestCase):
         self.assertEqual(f["frametimes_ms"], [100.0, 100.0001, 99.9999])
         self.assertEqual(f["frames_over_100ms"], 1)
 
+    def test_1pct_low_divides_by_the_mean_first(self):
+        values = sorted([10.0] * 297 + [21.0, 95.375, 120.5])    # k = ceil(3.0) = 3; the three sum to 236.875 exactly
+        self.assertEqual(stats.low_1pct_fps(values), 1000.0 / (236.875 / 3))
+        self.assertNotEqual(stats.low_1pct_fps(values), 1000.0 * 3 / 236.875)    # the other order: one bit off
+        self.assertEqual(stats.frame_figures(values)["low_1pct_fps"], stats.low_1pct_fps(values))
+
     def test_other_counter_frequency(self):
         hz = 3_579_545
         presents = [0, 35_795, 71_591, 143_182]
         f = stats.zone_figures(presents, 0, 143_182, hz)
         self.assertEqual(f["frametimes_ms"], [35_795 * 1000.0 / hz, 35_796 * 1000.0 / hz, 71_591 * 1000.0 / hz])
-        self.assertEqual(f["displayed_fps"], 4 / (143_182 / hz))
+        # The window's seconds are whole nanoseconds between the marks: 40_000_055.87 ns counts as 40_000_055.
+        self.assertEqual(stats.qpc_to_ns(143_182, hz), 40_000_055)
+        self.assertEqual(f["window_ns"], 40_000_055)
+        self.assertEqual(f["displayed_fps"], 4 / (40_000_055 / 1e9))
+        self.assertNotEqual(f["displayed_fps"], 4 / (143_182 / hz))
 
     def test_bad_window_is_an_error(self):
         with self.assertRaises(ValueError):
@@ -186,7 +196,9 @@ class Pooled(unittest.TestCase):
         self.assertEqual(pooled["worst_frame_ms"], 100.0)
         self.assertEqual(pooled["frames_over_100ms"], 0)
         self.assertEqual(pooled["presents"], 8)
-        self.assertEqual(pooled["displayed_fps"], 8 / (3_000_000 / HZ))    # all presents over the sum of the windows
+        # All presents over the windows' seconds summed in zone order: 0.1 + 0.2 is not 0.3 in doubles.
+        self.assertEqual(pooled["displayed_fps"], 8 / (0.1 + 0.2))
+        self.assertNotEqual(pooled["displayed_fps"], 8 / (3_000_000 / HZ))
         self.assertEqual(stats.mean_of_zones([a, b]), (40.0 + 1000.0 * 2 / 150.0) / 2)
         # The pooled mean weights by time, the mean of zones does not.
         self.assertNotEqual(pooled["fps_mean"], stats.mean_of_zones([a, b]))

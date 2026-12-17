@@ -10,23 +10,57 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import gamesettings, logcheck  # noqa: E402
+from rbench import gamesettings, logcheck, runners  # noqa: E402
+
+REAL_DATA = "RBENCH_REAL_DATA"
+# The data-folder variable of a run's env.json names the runner (runs of a harness without run.json).
+PREFIX_PROFILES = {"LARP": "vodka", "KOVAK": "kovak", "YOTIKZ": "yotikz"}
 
 
-
-def smoke_runs_folder():
-    """The live smoke runs under the configured work folder; only with RBENCH_REAL_DATA=1 (opt-in to this PC's
-    data), else "" and the test that reads them skips."""
-    if os.environ.get("RBENCH_REAL_DATA") != "1":
-        return ""
+def _load_json(path):
     try:
-        from rbench.config import load_config
-        return os.path.join(load_config()["work_dir"], "smoke", "runs")
-    except Exception:
-        return ""
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
 
 
-SMOKE_RUNS = smoke_runs_folder()
+def profile_of_folder(run_dir):
+    """The runner profile of a run folder, from its content: run.json (runners.profile_of_run), else the
+    <PREFIX>_DATA_DIR variable of its env.json; None when neither says."""
+    run = _load_json(os.path.join(run_dir, "run.json"))
+    if isinstance(run, dict):
+        profile, _prefix = runners.profile_of_run(run)
+        if profile:
+            return profile
+    env = _load_json(os.path.join(run_dir, "env.json"))
+    if isinstance(env, dict):
+        for name in sorted(env):
+            if name.upper().endswith("_DATA_DIR") and name.upper()[:-len("_DATA_DIR")] in PREFIX_PROFILES:
+                return PREFIX_PROFILES[name.upper()[:-len("_DATA_DIR")]]
+    return None
+
+
+def real_settings_files(depth=5):
+    """[(run folder, profile, settings.xml)] below the folders named in RBENCH_REAL_DATA (separated by
+    os.pathsep; the opt-in to this PC's files, as in the other test files): run folders found by their content,
+    the title's settings.xml at <run>\\data\\7952987A\\storage\\settings\\settings.xml. Never by a folder's name."""
+    found = []
+    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
+        if not root.strip() or not os.path.isdir(root):
+            continue
+        root = os.path.abspath(root)
+        top = root.rstrip(os.sep).count(os.sep)
+        for folder, dirs, _files in os.walk(root):
+            dirs.sort()
+            path = os.path.join(folder, *gamesettings.XML_PARTS)
+            if os.path.isfile(path):
+                found.append((folder, profile_of_folder(folder), path))
+                dirs[:] = []
+            elif folder.count(os.sep) - top >= depth:
+                dirs[:] = []
+    return found
+
 
 # CONSTRUCTED in the format of the title's storage\settings\settings.xml (a fresh Series X profile of the
 # smoke runs), shortened to the fields the tests need.
@@ -93,22 +127,33 @@ class SettingsXml(unittest.TestCase):
         with self.assertRaises(gamesettings.GameSettingsError):
             gamesettings.parse_settings_xml(b"<empty />")
 
-    def test_the_smoke_runs_differ_only_in_gamma(self):
-        # Opt-in (RBENCH_REAL_DATA=1): the three smoke runs of this PC's work folder, one per runner, oldest first.
-        if not SMOKE_RUNS or not os.path.isdir(SMOKE_RUNS):
-            self.skipTest("this PC's smoke runs are read only with RBENCH_REAL_DATA=1")
-        names = []
-        for runner in ("vodka", "kovak", "yotikz"):
-            found = sorted(name for name in os.listdir(SMOKE_RUNS) if name.endswith("-" + runner))
-            names.append(found[0] if found else runner)
-        paths = [os.path.join(SMOKE_RUNS, name, *gamesettings.XML_PARTS) for name in names]
-        if not all(os.path.isfile(path) for path in paths):
-            self.skipTest("the smoke runs are not on this PC")
-        gammas = [gamesettings.read_settings_xml(path)["graphics/gamma"] for path in paths]
-        self.assertEqual(gammas, ["23", "15", "19"])
-        records = {name: {"xml": gamesettings.read_settings_xml(path)} for name, path in zip(names, paths)}
-        rows = gamesettings.differences(records)
-        self.assertEqual([row["field"] for row in rows], ["graphics/gamma"])
+    def test_real_settings_files_and_their_differences(self):
+        # Opt-in (RBENCH_REAL_DATA=<folder>[;<folder>...]): every title settings.xml of a real run folder parses,
+        # and differences() between the oldest file of each runner names only fields whose values differ.
+        found = real_settings_files()
+        if not found:
+            self.skipTest("opt-in: set RBENCH_REAL_DATA to folders that hold run folders with the title's settings.xml")
+        oldest = {}
+        for run_dir, profile, path in found:
+            with self.subTest(run=run_dir):
+                fields = gamesettings.read_settings_xml(path)
+                self.assertIn("graphics/gamma", fields)
+            if profile in runners.NAMED_PROFILES:
+                stamp = os.path.getmtime(path)
+                if profile not in oldest or stamp < oldest[profile][0]:
+                    oldest[profile] = (stamp, path)
+        if len(oldest) < 2:
+            return
+        records = {profile: {"xml": gamesettings.read_settings_xml(path)} for profile, (_stamp, path) in oldest.items()}
+        differing = set()
+        for name in set().union(*(record["xml"] for record in records.values())):
+            shown = [record["xml"][name] for record in records.values() if name in record["xml"]]
+            if len(set(shown)) > 1:
+                differing.add(name)
+        for row in gamesettings.differences(records):
+            self.assertEqual(row["source"], "settings.xml")
+            self.assertIn(row["field"], differing)
+            self.assertEqual(set(row["values"]), set(records))
 
 
 class LoggedValues(unittest.TestCase):
@@ -383,11 +428,11 @@ class TitleChecks(unittest.TestCase):
         os.makedirs(os.path.join(folder, "kelvaroq"))
         with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as handle:
             json.dump({"runner": {"name": "kelvaroq", "kelvaroq": {"run_folder": "step-1",
-                                                                   "job_folder": "sweep-20261215-1"}}}, handle)
+                                                                   "job_folder": "sweep-20200102-1"}}}, handle)
 
         def write(name, step, lod):
             with open(os.path.join(folder, "kelvaroq", name), "w", encoding="utf-8") as handle:
-                handle.write("settings       C:\\K\\benchmarks\\sweep-20261215-1\\%s\\data\\7952987A\\settings.ini: 1 of "
+                handle.write("settings       C:\\K\\benchmarks\\sweep-20200102-1\\%s\\data\\7952987A\\settings.ini: 1 of "
                              "101 options set: grass_lod=%s\n" % (step, lod))
                 handle.write("settings       the title's first settings apply: ours put in: grass_lod %s (the "
                              "title's 1)\n" % lod)

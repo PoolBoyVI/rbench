@@ -6,6 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import io
 import json
+import shutil
 import time
 import unittest
 from unittest import mock
@@ -13,6 +14,7 @@ from unittest import mock
 import core_support
 from rbench import display, hosts, lock, route, runners, runone, winutil
 
+SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
@@ -58,6 +60,27 @@ class EnvironmentTest(unittest.TestCase):
         self.assertFalse([name for name in full if name.upper().startswith("LARP_")])
         self.assertEqual(own["KOVAK_DATA_DIR"], "D:\\data\\runs\\r\\data")
 
+    def test_dlss_and_streamline_come_from_the_shared_runtime_folders_of_a_library_host(self):
+        definition = runners.get("vodka")
+        host = {"host_dir": "D:\\data\\library\\runners\\vodka\\hosts\\exe-0123456789ab-shvi",
+                "dlss_dir": "D:\\data\\library\\runtimes\\dlss\\310.1.0",
+                "streamline_dir": "D:\\data\\library\\runtimes\\streamline\\2.7.2"}
+        full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka", host["host_dir"],
+                                     {}, {}, {}, runtime_dirs=host)
+        self.assertEqual(own["LARP_DLSS_PATH"], host["dlss_dir"])
+        self.assertEqual(own["LARP_STREAMLINE_DIR"], host["streamline_dir"])
+        self.assertEqual(own["LARP_SHADER_REPLACE"], host["host_dir"] + "\\shader-replace")
+        _full, played = runone.play_env(BASE_ENV, definition, "D:\\data\\play\\data", "D:\\cache\\vodka",
+                                        host["host_dir"], runtime_dirs=host)
+        self.assertEqual(played["LARP_DLSS_PATH"], host["dlss_dir"])
+        self.assertEqual(played["LARP_STREAMLINE_DIR"], host["streamline_dir"])
+        # Not needed or not installed (None), or a host record without them: the folders beside the host's exe.
+        for record in ({"dlss_dir": None, "streamline_dir": None}, {}, None):
+            _full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka",
+                                          host["host_dir"], {}, {}, {}, runtime_dirs=record)
+            self.assertEqual(own["LARP_DLSS_PATH"], host["host_dir"] + "\\dlss")
+            self.assertEqual(own["LARP_STREAMLINE_DIR"], host["host_dir"] + "\\streamline")
+
     def test_forbidden_variables_are_refused(self):
         for preset_env in ({"LARP_MODS_DIR": "x"}, {"LARP_NO_MODS": "1"}):
             with self.assertRaises(runone.EnvError):
@@ -74,14 +97,17 @@ class EnvironmentTest(unittest.TestCase):
         folder = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, folder)
         data = route.load_route(runners.ROUTE_NAME)
-        plugin = route.plugin_env(data, route.plan_passes(data, None, True), folder)
+        # A run from a save snapshot: runone passes save=True, which adds BENCHMARK_STABLE_SECONDS (WP-B).
+        plugin = route.plugin_env(data, route.plan_passes(data, None, True), folder, save=True)
         full, own = self.build(plugin=plugin)
         self.assertEqual(own["BENCHMARK_PASS_COUNT"], "12")
         self.assertEqual(own["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"], "300")
+        self.assertEqual(own["BENCHMARK_STABLE_SECONDS"], "12")
         for name in runners.FORBIDDEN_VARIABLES:
             self.assertNotIn(name, full)
         self.assertFalse([name for name in own if name.startswith("BENCHMARK_") and not name.startswith(
-            ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT"))])
+            ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT",
+             "BENCHMARK_STABLE_SECONDS"))])
 
     def test_removed_variables(self):
         self.assertIn("LARP_DATA_DIR", runone.removed_variables(BASE_ENV))
@@ -95,6 +121,127 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(runone.final_status(2, 0, False), "failed")
         self.assertEqual(runone.final_status(2, 2, True), "aborted")
         self.assertEqual(runone.EXIT_CODES, {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5})
+
+
+class ForceAfterStopTest(unittest.TestCase):
+    """A Force stop that follows a normal Stop reaches the run (design 2.3: Force stop ends the runner at once):
+    while a stop is under way the stop file is read again, at most once a second, and force: true sets hurry."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.lines = []
+        self.run = runone._Run({"work_dir": self.work, "fake": True}, self.lines.append)
+
+    def look_now(self):
+        self.run.next_stop_look = 0.0
+
+    def test_a_normal_stop_then_a_forced_one(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.assertEqual(self.run.should_abort()[0], "stop_requested")
+        self.assertFalse(self.run.hurried(), "a normal stop does not hurry")
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.assertTrue(self.run.hurried())
+        self.assertTrue(self.run.hurry)
+        self.assertIn("a forced stop was requested: no more waiting", self.lines)
+        self.assertEqual(self.run.should_abort()[0], "stop_requested", "the first reason is kept")
+
+    def test_should_abort_also_sees_the_forced_stop(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.run.should_abort()
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.run.should_abort()
+        self.assertTrue(self.run.hurry)
+
+    def test_the_file_is_read_at_most_once_a_second(self):
+        lock.write_stop(self.work, by="user", force=False)
+        self.run.should_abort()
+        lock.write_stop(self.work, by="user", force=True)
+        reads = []
+        real = lock.read_stop
+        with mock.patch.object(lock, "read_stop", side_effect=lambda work: reads.append(work) or real(work)):
+            for _ in range(20):
+                self.run.hurried()
+                self.run.should_abort()
+        self.assertEqual(reads, [], "read within the second after the first look")
+        self.assertFalse(self.run.hurry)
+
+    def test_no_stop_requested_no_file_read_by_hurried(self):
+        with mock.patch.object(lock, "read_stop", side_effect=AssertionError("no stop under way")):
+            self.assertFalse(self.run.hurried())
+        self.assertIsNone(self.run.abort)
+
+    def test_ctrl_c_then_a_forced_stop_from_another_console(self):
+        self.run.abort = ("user_abort", "stopped by the user (Ctrl+C)")
+        self.assertFalse(self.run.hurried(), "no stop file: no hurry")
+        lock.write_stop(self.work, by="user", force=True)
+        self.look_now()
+        self.assertTrue(self.run.hurried())
+
+
+class RecordBlocksTest(unittest.TestCase):
+    """Fields of rbench-run-2 that come from another owner's record (design 7.3.3b)."""
+
+    def definition(self, nvprofile=None, build=None):
+        record = {"id": "my-vodka", "nvprofile": nvprofile} if nvprofile is not None else {"id": "my-vodka"}
+        return runners.RunnerDef("my-vodka", "vodka (my fork)", runners.PROFILES["vodka"], "LARP", "vodka.exe", 600,
+                                 150, "exe-0123456789ab", "library", build or {}, record)
+
+    def test_nvprofile_is_what_the_library_recorded_for_the_build(self):
+        # library.apply_nvprofile (WP-E2) keeps runner.json nvprofile[<build key>] = {state, code, utc}.
+        for state, vendor, expected in (("set", "nvidia", "set"), ("set", "amd", "set"),
+                                        ("nothing_to_do", "nvidia", "set"), ("nothing_to_do", "amd", "unknown"),
+                                        ("nothing_to_do", None, "unknown"), ("failed", "nvidia", "unset"),
+                                        ("needs_admin", "nvidia", "unset"), ("declined", "nvidia", "unknown"),
+                                        ("timeout", "nvidia", "unknown"), ("unavailable", "nvidia", "unknown"),
+                                        ("something new", "nvidia", "unknown")):
+            with self.subTest(state=state, vendor=vendor):
+                entry = {"exe-0123456789ab": {"state": state, "code": 0, "utc": "2026-12-16T00:00:00Z"}}
+                self.assertEqual(runone.nvprofile_state(self.definition(entry), vendor), expected)
+        other_build = {"exe-ba9876543210": {"state": "set", "code": 0, "utc": "2026-12-16T00:00:00Z"}}
+        self.assertEqual(runone.nvprofile_state(self.definition(other_build), "nvidia"), "unknown")
+        self.assertEqual(runone.nvprofile_state(self.definition(), "nvidia"), "unknown")
+        self.assertEqual(runone.nvprofile_state(self.definition(build={"nvprofile": "unset"}), "nvidia"), "unset")
+        self.assertEqual(runone.nvprofile_state(runners.get("vodka"), "nvidia"), "unknown")
+        block = runone.runner_block({"advanced": {"runner_rights": "inherit"}},
+                                    self.definition({"exe-0123456789ab": {"state": "set"}}), None, "nvidia")
+        self.assertEqual((block["nvprofile"], block["rights_setting"], block["display_name"]),
+                         ("set", "inherit", "vodka (my fork)"))
+
+    def test_the_hook_pack_record_is_the_one_of_the_runs_provider(self):
+        # vendor.run_record(cfg, provider) (WP-B) records VISE's own core and natives for a VISE run.
+        asked = []
+
+        def run_record(cfg, provider="shvi"):
+            asked.append(provider)
+            return {"hook_pack": 1, "hook_sha256": "%s-core" % provider, "plugin_sha256": "plugin",
+                    "natives_sha256": "%s-natives" % provider, "provider": provider}
+
+        vendor = mock.Mock(spec=["run_record"], run_record=run_record)
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        run_dir, host_dir = os.path.join(work, "run"), os.path.join(work, "host")
+        for path in (os.path.join(run_dir, "shvi", "shvi_core.dll"),
+                     os.path.join(run_dir, "shvi", "plugins", runone.providers.PLUGIN_NAME),
+                     os.path.join(host_dir, "vise_core.dll"),
+                     os.path.join(host_dir, "plugins", runone.providers.PLUGIN_NAME)):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(b"constructed")
+        lines = []
+        run = mock.Mock(cfg={"work_dir": work}, fake=False, log=lines.append)
+        with mock.patch.dict(sys.modules, {"rbench.vendor": vendor, "rbench.save": None}):
+            for provider in ("shvi", "vise"):
+                _vendor, hook_pack, save = runone._hook_pack_block(run, provider, {"host_dir": host_dir}, run_dir,
+                                                                   {"save_sha256": None})
+                self.assertEqual((hook_pack["provider"], hook_pack["hook_sha256"], hook_pack["natives_sha256"],
+                                  hook_pack["version"]),
+                                 (provider, "%s-core" % provider, "%s-natives" % provider, 1))
+                self.assertEqual(save["kind"], "own")
+        self.assertEqual(asked, ["shvi", "vise"])
+        self.assertEqual(lines, [])
 
 
 class HarnessTest(unittest.TestCase):
@@ -272,6 +419,27 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(core_support.run_fake(self.work, dry_run=True, settings_xml=xml + ".none")["code"],
                          runone.EXIT_USAGE)
 
+    def test_a_run_from_a_save_snapshot(self):
+        # WP-B: with an active save the plugin waits BENCHMARK_STABLE_SECONDS=12, and run.json's save block names
+        # the snapshot datadir.prepare copied; without one neither appears.
+        from rbench import save
+        cfg = core_support.fake_config(self.work)
+        data = os.path.join(self.work, "user-data")
+        shutil.copytree(SAVE_FIXTURE, data)
+        snapshot = save.snapshot_save(cfg, data, "SARC0001~2222222222222222")
+        save.set_active(cfg, "save", snapshot["id"], persist=False)
+        result = core_support.run_fake(self.work, dry_run=True, cfg=cfg)
+        self.assertEqual(result["code"], 0, result["output"])
+        record = result["record"]
+        self.assertEqual(record["env"].get("BENCHMARK_STABLE_SECONDS"), "12")
+        self.assertEqual((record["save"]["snapshot"], record["save"]["kind"], record["save"]["sha256"]),
+                         (snapshot["id"], "own", snapshot["sha256"]))
+        self.assertEqual(record["save"]["title"], snapshot["title"])
+        plain = core_support.run_fake(self.work, dry_run=True)
+        self.assertEqual(plain["code"], 0, plain["output"])
+        self.assertNotIn("BENCHMARK_STABLE_SECONDS", plain["record"]["env"])
+        self.assertIsNone(plain["record"]["save"]["snapshot"])
+
     def test_dry_run_starts_nothing(self):
         result = core_support.run_fake(self.work, dry_run=True)
         self.assertEqual(result["code"], 0, result["output"])
@@ -306,6 +474,19 @@ class HarnessTest(unittest.TestCase):
         self.assertIsNone(record["runner"]["process_id"])
         self.assertIs(record["display_state"]["end"]["shown"], True)       # recorded whatever ended the run
         self.assertEqual(core_support.StubCapture.instances[-1].calls, ["start", "abort"])
+        self.assert_clean()
+
+    def test_a_capture_that_does_not_stop_keeps_its_backend(self):
+        # run.json capture.backend is what WP-R's capture.backend check reads, failed stop or not.
+        core_support.StubCapture.reset()
+        with mock.patch.object(core_support.StubCapture, "fail_stop", True):
+            with mock.patch.object(core_support.StubCapture, "reset", classmethod(lambda cls: None)):
+                result = core_support.run_fake(self.work, zones="1")
+        record = result["record"]
+        self.assertIn("capture_failed", record["flags"])
+        self.assertEqual(record["capture"]["backend"], "fake")
+        self.assertIn("capture stop failed (stub)", record["capture"]["error"])
+        self.assertEqual(core_support.StubCapture.instances[-1].calls[-2:], ["stop", "abort"])
         self.assert_clean()
 
     def test_a_failure_while_preparing_is_recorded(self):

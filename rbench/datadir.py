@@ -1,20 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """The data folder of one run: a fresh copy of the benchmark save, and the
 game's settings profile container beside it.
 
-Without the container the game shows its first-run setup (terms, brightness
-and more), and the harness's accept presses would click through it blindly.
-With it the setup does not appear (live tests, continuation notes section 2).
-setup copies the container from the user's own data folder into
-<work_dir>\\vendor\\profile; runs copy it from there. It is the user's own data:
-it never enters the repository.
+Both come from the user's snapshots (rbench.save, design 3.9 and 3.10): the
+settings' save.active and profile.active. Without the container the game shows
+its first-run setup (terms, brightness), and the harness's accept presses would
+click through it blindly. They are the user's own data: they never enter the
+repository.
 
-    <work_dir>\\vendor\\profile\\[7952987A\\saves\\<user>\\<save>\\]SettingsProfileSettings~<id>\\<version>\\...
-    <run>\\data\\7952987A\\saves\\<user>\\<save>\\SettingsProfileSettings~<id>\\<version>\\...
+    <data>\\snapshots\\saves\\<id>\\7952987A\\saves\\<user>\\<scid>\\{SARC000N~..., Player~...}
+    <data>\\snapshots\\profiles\\<id>\\SettingsProfileSettings~<id>\\<version>\\...
+    <run>\\data\\7952987A\\saves\\<user>\\<scid>\\SettingsProfileSettings~<id>\\<version>\\...
 
-The container's hash is the vendor manifest's: SHA-256 over the lines
+The save's hash is rbench's tree hash of the copied 7952987A folder (equal to
+the snapshot's); the container's hash is digest(): SHA-256 over the lines
 "<path>\\t<size>\\t<sha256>\\n" of its files, paths relative to the container
 folder ("v8/0"), sorted.
+
+When no profile snapshot is active, an older setup's copy of the container in
+<work_dir>\\vendor\\profile is still used (with its manifest when there is one).
 """
+import importlib
 import json
 import os
 import shutil
@@ -32,21 +39,20 @@ class DataError(Exception):
     pass
 
 
-def save_source(cfg):
-    return os.path.join(config.vendor_dir(cfg), "kelvaroq", "save", runners.TITLE_ID)
-
-
 def profile_root(cfg):
+    """An older setup's copy of the container: <work_dir>\\vendor\\profile (read when no snapshot is active)."""
     return os.path.join(config.vendor_dir(cfg), "profile")
 
 
-def _find_containers(root):
+def find_containers(root):
+    """Every SettingsProfileSettings~ folder below root (not inside one another), sorted."""
     found = []
     base_depth = root.rstrip("\\/").count(os.sep)
     for folder, dirs, _ in os.walk(root):
         if folder.count(os.sep) - base_depth >= _SEARCH_DEPTH:
             dirs[:] = []
             continue
+        dirs.sort()
         for name in list(dirs):
             if name.startswith(CONTAINER_PREFIX):
                 found.append(os.path.join(folder, name))
@@ -54,7 +60,7 @@ def _find_containers(root):
     return sorted(found)
 
 
-def _container_files(container):
+def container_files(container):
     """{path from the container's name on, with forward slashes: (size, sha256)}."""
     parent = os.path.dirname(container)
     files = {}
@@ -66,6 +72,11 @@ def _container_files(container):
     return files
 
 
+# The older private names, which other modules and tests still call.
+_find_containers = find_containers
+_container_files = container_files
+
+
 def _normalise(relative):
     """A recorded path reduced to the part from the container's name on, or None."""
     text = str(relative).replace("\\", "/")
@@ -74,10 +85,9 @@ def _normalise(relative):
 
 
 def _recorded_files(cfg):
-    """What the vendor manifests say about the container: {normalised path:
-    {"size", "sha256"}}. The kelvaroq owner's vendor module records it; its
-    exact shape is read loosely: a "profile" section with "files", entries of
-    the main "files" under "profile/", or a manifest.json in vendor\\profile."""
+    """What an older setup recorded about the container in vendor\\profile: {normalised path: {"size",
+    "sha256"}}, read loosely from vendor.load_manifest (when the module still has it) or
+    vendor\\profile\\manifest.json: a "profile" section with "files", or entries of "files" under "profile/"."""
     recorded = {}
 
     def take(files):
@@ -90,8 +100,10 @@ def _recorded_files(cfg):
 
     manifests = []
     try:
-        from . import vendor
-        manifests.append(vendor.load_manifest(cfg))
+        vendor = importlib.import_module(".vendor", __package__)    # sys.modules' entry (tests replace it)
+        loader = getattr(vendor, "load_manifest", None)
+        if loader is not None:
+            manifests.append(loader(cfg))
     except Exception:
         pass
     try:
@@ -127,52 +139,104 @@ def _below_title(container, root):
     return None
 
 
+def _versions(container):
+    """Version folders, oldest first by number (v2 before v10)."""
+    names = [name for name in os.listdir(container) if os.path.isdir(os.path.join(container, name))]
+    return sorted(names, key=lambda name: (int(name[1:]) if name[:1] == "v" and name[1:].isdigit() else -1, name))
+
+
+def _active(cfg):
+    """save.active(cfg), or ({}, problem) when it cannot be read."""
+    try:
+        from . import save
+    except ImportError:
+        return {}, None
+    try:
+        return save.active(cfg) or {}, None
+    except Exception as error:          # SaveError: an active id names a missing or broken snapshot
+        return {}, str(error)
+
+
+def _empty_result():
+    return {"state": "missing", "detail": "", "dir": None, "name": None, "container": None, "versions": [],
+            "files": 0, "sha256": None, "manifest_match": None, "snapshot": None}
+
+
+def _snapshot_container(record):
+    result = _empty_result()
+    result["snapshot"] = record.get("id")
+    container = os.path.join(record["dir"], str(record.get("container") or ""))
+    if not record.get("container") or not os.path.isdir(container):
+        result.update(state="bad", detail="the profile snapshot %s lacks its container" % record.get("id"))
+        return result
+    versions = _versions(container)
+    files = container_files(container)
+    result.update(dir=container, name=os.path.basename(container), versions=versions, files=len(files))
+    if not versions or not files or not os.path.isfile(os.path.join(container, versions[-1], "manifest")):
+        result.update(state="bad", detail="the profile snapshot %s holds no complete version folder"
+                      % record.get("id"))
+        return result
+    result["sha256"] = digest(files)
+    if result["sha256"] != record.get("sha256"):
+        result.update(state="bad", manifest_match=False,
+                      detail="the profile snapshot %s was changed after it was taken" % record.get("id"))
+        return result
+    result.update(state="ok", manifest_match=True, detail="profile snapshot %s: %s, %s, %d files" % (
+        record.get("id"), result["name"], "/".join(versions), len(files)))
+    return result
+
+
 def find_container(cfg):
-    """The settings profile container in the vendor folder:
-    {"state": "ok" | "unlisted" | "missing" | "bad", "detail", "dir", "name",
-    "container", "versions", "files", "sha256", "manifest_match"}. Reads only."""
+    """The settings profile container a run copies: the active profile snapshot (settings profile.active), else an
+    older setup's copy in vendor\\profile. {"state": "ok" | "unlisted" | "missing" | "bad", "detail", "dir",
+    "name", "container", "versions", "files", "sha256", "manifest_match", "snapshot"}. Reads only."""
+    snapshots, problem = _active(cfg)
+    if problem:
+        result = _empty_result()
+        result.update(state="bad", detail=problem)
+        return result
+    if snapshots.get("profile"):
+        return _snapshot_container(snapshots["profile"])
     root = profile_root(cfg)
-    result = {"state": "missing", "detail": "", "dir": None, "name": None, "container": None, "versions": [],
-              "files": 0, "sha256": None, "manifest_match": None}
-    containers = _find_containers(root) if os.path.isdir(root) else []
+    result = _empty_result()
+    containers = find_containers(root) if os.path.isdir(root) else []
     if not containers:
-        result["detail"] = ("no %s* folder in %s (run: bench.py setup; the container comes from the user's own "
-                            "data folder, configuration key profile_container)" % (CONTAINER_PREFIX, root))
+        result["detail"] = ("no settings profile is chosen: take a snapshot of the profile in rbench's setup "
+                            "(the game's %s* folder in a runner's data folder)" % CONTAINER_PREFIX)
         return result
     if len(containers) > 1:
         result.update(state="bad", detail="more than one profile container in %s: %s" % (
             root, ", ".join(os.path.basename(path) for path in containers)))
         return result
     container = containers[0]
-    versions = sorted(name for name in os.listdir(container) if os.path.isdir(os.path.join(container, name)))
-    files = _container_files(container)
+    versions = _versions(container)
+    files = container_files(container)
     result.update(dir=container, name=os.path.basename(container), versions=versions, files=len(files),
                   container=_below_title(container, root))
     if not versions or not files:
         result.update(state="bad", detail="the profile container %s holds no version folder with files" % container)
         return result
-    newest = max(versions, key=lambda name: (len(name), name))
-    if not os.path.isfile(os.path.join(container, newest, "manifest")):
+    if not os.path.isfile(os.path.join(container, versions[-1], "manifest")):
         result.update(state="bad", detail="the profile container's newest version %s has no manifest file"
-                      % os.path.join(container, newest))
+                      % os.path.join(container, versions[-1]))
         return result
     result["sha256"] = digest(files)
     recorded = _recorded_files(cfg)
     if not recorded:
-        result.update(state="unlisted", detail="%s (%d files) is not listed in a vendor manifest" % (
+        result.update(state="unlisted", detail="%s (%d files) is not listed in a manifest" % (
             container, len(files)))
         return result
-    current = {path: {"size": size, "sha256": digest} for path, (size, digest) in files.items()}
+    current = {path: {"size": size, "sha256": sha} for path, (size, sha) in files.items()}
     differ = sorted(path for path in set(recorded) | set(current)
                     if path not in recorded or path not in current
                     or recorded[path].get("size") != current[path]["size"]
                     or str(recorded[path].get("sha256", "")).lower() != current[path]["sha256"])
     if differ:
         result.update(state="bad", manifest_match=False,
-                      detail="the profile container differs from the vendor manifest: %s (run: bench.py setup)"
+                      detail="the profile container differs from its manifest: %s (take a new profile snapshot)"
                       % ", ".join(differ))
         return result
-    result.update(state="ok", manifest_match=True, detail="%s, %s, %d files, as in the vendor manifest" % (
+    result.update(state="ok", manifest_match=True, detail="%s, %s, %d files, as in its manifest" % (
         container, "/".join(versions), len(files)))
     return result
 
@@ -182,37 +246,53 @@ def user_dir(title_dir):
     saves = os.path.join(title_dir, "saves")
     found = []
     if os.path.isdir(saves):
-        for first in os.listdir(saves):
+        for first in sorted(os.listdir(saves)):
             level = os.path.join(saves, first)
             if os.path.isdir(level):
-                found += [os.path.join(level, second) for second in os.listdir(level)
+                found += [os.path.join(level, second) for second in sorted(os.listdir(level))
                           if os.path.isdir(os.path.join(level, second))]
     return found[0] if len(found) == 1 else os.path.join(saves, SAVE_USER_DIR)
 
 
-def prepare(cfg, run_dir, fake=False):
-    """Make <run>\\data\\7952987A: the benchmark save, then the profile container.
+def _put_save(record, title, data):
+    """Copy a save snapshot's 7952987A tree to the run and check the copy against the snapshot's sha256."""
+    source = os.path.join(record["dir"], runners.TITLE_ID)
+    if not os.path.isdir(source):
+        raise DataError("the save snapshot %s lacks its %s folder" % (record.get("id"), runners.TITLE_ID))
+    shutil.copytree(source, title)
+    # Hashed as copied, before the container, the settings file or the game touch the folder.
+    copied = hosts.tree_sha256(data)
+    if copied != record.get("sha256"):
+        raise DataError("the copy of the save snapshot %s differs from its record (the snapshot was changed after "
+                        "it was taken; take it again)" % record.get("id"))
+    return copied
 
-    Returns {"save_sha256", "profile"} for run.json. profile is the container's
-    record with "in_place" true, or {"in_place": false, "reason"} when no
-    container could be put in place (only a fake run goes on without one;
-    preflight refuses a real run first). Raises DataError when the save is
-    missing in a real run."""
+
+def prepare(cfg, run_dir, fake=False):
+    """Make <run>\\data\\7952987A: the active save snapshot, then the profile container.
+
+    Returns {"save_sha256", "save", "profile"} for run.json. save is {"snapshot", "kind", "title"} of the save
+    used, or None. profile is the container's record with "in_place" true, or {"in_place": false, "reason"} when
+    no container could be put in place (only a fake run goes on without one; preflight refuses a real run first).
+    Raises DataError when a real run has no usable save."""
     data = os.path.join(run_dir, "data")
     title = os.path.join(data, runners.TITLE_ID)
+    snapshots, problem = _active(cfg)
+    if problem:
+        raise DataError(problem)
+    record = snapshots.get("save")
     save_sha256 = None
-    if fake and not os.path.isdir(save_source(cfg)):
+    used = None
+    if record:
+        save_sha256 = _put_save(record, title, data)
+        used = {"snapshot": record.get("id"), "kind": record.get("kind"), "title": record.get("title")}
+    elif fake:
         os.makedirs(os.path.join(title, "saves"))
     else:
-        if not os.path.isdir(save_source(cfg)):
-            raise DataError("the benchmark save is missing: %s (run: bench.py setup)" % save_source(cfg))
-        shutil.copytree(save_source(cfg), title)
-        # Hashed as copied, before the container, the settings file or the game touch the folder;
-        # the same method as the vendor manifest's save hash.
-        save_sha256 = hosts.tree_sha256(data)
+        raise DataError("no benchmark save is chosen: take a snapshot of a manual save in rbench's setup")
     found = find_container(cfg)
     if found["state"] not in ("ok", "unlisted"):
-        return {"save_sha256": save_sha256, "profile": {"in_place": False, "reason": found["detail"]}}
+        return {"save_sha256": save_sha256, "save": used, "profile": {"in_place": False, "reason": found["detail"]}}
     if found["container"]:
         target = os.path.join(title, found["container"].replace("/", os.sep))
     else:
@@ -221,10 +301,10 @@ def prepare(cfg, run_dir, fake=False):
         raise DataError("the benchmark save already holds a profile container: %s" % target)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     shutil.copytree(found["dir"], target)
-    copied = digest(_container_files(target))
+    copied = digest(container_files(target))
     if copied != found["sha256"]:
         raise DataError("the copied profile container differs from %s" % found["dir"])
-    return {"save_sha256": save_sha256, "profile": {
+    return {"save_sha256": save_sha256, "save": used, "profile": {
         "in_place": True, "container": os.path.relpath(target, title).replace("\\", "/"),
         "name": found["name"], "versions": found["versions"], "files": found["files"], "sha256": copied,
-        "manifest_match": found["manifest_match"], "source": found["dir"]}}
+        "manifest_match": found["manifest_match"], "source": found["dir"], "snapshot": found["snapshot"]}}

@@ -81,6 +81,29 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("open the lid (or connect a screen)", out.getvalue())
         self.assertIn("result: a run would be refused", out.getvalue())
 
+    def test_doctor_asks_vendor_whether_vise_is_verified(self):
+        # VISE is installed only on request (WP-B); the doctor reports vendor.vise_status, which checks every file.
+        from rbench import vendor
+        cfg = dict(self.cfg, fake=False)
+        machine = {"gpu": "constructed card", "driver": "1.0", "display": "1920x1080@60", "on_battery": False,
+                   "power_plan": "Balanced", "quiet": True, "cpu_load_percent": 0, "gpu_utilization_percent": 0}
+        folder = os.path.join(self.work, "vendor", "vise", "0.6.2")
+        cases = (({"verified": False, "dir": folder, "problems": ["VISE 0.6.2 is not installed (%s)" % folder]},
+                  "[WARN] vise: the fallback provider's runtime is not ready: VISE 0.6.2 is not installed (%s)"
+                  % folder),
+                 ({"verified": True, "dir": folder, "problems": []},
+                  "[ok  ] vise: the fallback provider's runtime is verified in %s" % folder),
+                 (RuntimeError("broken"),
+                  "[WARN] vise: the fallback provider's runtime is not ready: its status cannot be read: "
+                  "RuntimeError: broken"))
+        for status, line in cases:
+            out = io.StringIO()
+            with unittest.mock.patch.object(runone, "preflight", return_value=[]), \
+                    unittest.mock.patch.object(winutil, "machine_state", return_value=machine), \
+                    unittest.mock.patch.object(vendor, "vise_status", side_effect=[status]):
+                self.assertEqual(cli.cmd_doctor(cfg, out), 0)
+            self.assertIn(line, out.getvalue())
+
     def test_setup_does_nothing_in_a_fake_configuration(self):
         code, text = self.main("--config", self.cfg_path, "setup")
         self.assertEqual(code, 0)
@@ -205,10 +228,12 @@ class CommandLineTest(unittest.TestCase):
         harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
         harness.wait()
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
-            # The stand-in engine's name: the real stop_engines looks only for engines of that name.
+            # The stand-in engine's name: the real stop_engines looks only for engines of that name. A name of this
+            # test's own, so that the stop never closes a stand-in engine of another suite running at the same time.
             json.dump({"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
                        "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
-                       "kelvaroq_engine_exe": "rbench-fake-engine.exe", "kelvaroq_engines": []}, handle)
+                       "kelvaroq_engine_exe": "rbench-cli-test-engine-%d.exe" % os.getpid(),
+                       "kelvaroq_engines": []}, handle)
         out = io.StringIO()
         saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
         cli.KELVAROQ_STOP_WAIT_FAKE_S = 1.0
@@ -219,7 +244,9 @@ class CommandLineTest(unittest.TestCase):
         text = out.getvalue()
         self.assertEqual(code, 1, text)
         self.assertIn("still running: kelvaroq-cli of the run, process %d" % stand_in.pid, text)
-        self.assertIn("Press Escape in the game's window", text)
+        self.assertIn("close the game's window (its job ends with it)", text)
+        self.assertIn("never Kelvaroq's launcher", text)
+        self.assertNotIn("Escape", text, "Escape does not end Kelvaroq's job (design 5)")
         self.assertIn("NOT everything could be cleaned up", text)
         self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
         self.assertEqual(runone.read_run(run_dir)["status"], "aborted")

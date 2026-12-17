@@ -257,29 +257,37 @@ def capture(options):
 
 
 def broker_child(config_path):
-    """Run rbench's broker (broker.run) with FakeTool, as a test's stand-in for rbench-capture.exe."""
+    """Run rbench's broker (broker.run) with FakeTool, as a test's stand-in for rbench-capture.exe. With
+    "real_exe" in the config it runs the real PresentMon instead (presentmon.Tool with the pinned hash) and
+    checks the staging and log folders as the installed broker does (opt-in tests, elevated only)."""
     with open(config_path, encoding="utf-8") as handle:
         config = json.load(handle)
     if REPO not in sys.path:
         sys.path.insert(0, REPO)
-    from rbench import broker
-    tool = FakeTool(config["state"], config.get("target_pid"), config.get("modes", ""), config.get("fps", 60.0))
+    from rbench import broker, presentmon
+    if config.get("real_exe"):
+        tool = presentmon.Tool(config["real_exe"], presentmon.PINNED_SHA256)
+    else:
+        tool = FakeTool(config["state"], config.get("target_pid"), config.get("modes", ""),
+                        config.get("fps", 60.0))
     return broker.run(config["argv"], config["install_dir"], tool, config["staging_root"], config.get("log"),
-                      idle_s=config.get("idle_s", broker.IDLE_EXIT_S), check_owner=False,
+                      idle_s=config.get("idle_s", broker.IDLE_EXIT_S), check_owner=bool(config.get("real_exe")),
                       window=config.get("window", True),
                       parents=tuple(config.get("parents") or broker.ALLOWED_PARENTS))
 
 
 def broker_launcher(state, staging_root, log=None, install_dir=None, parents=None, target_pid=None, modes="",
-                    idle_s=None, python=None, window=True):
-    """A launch(exe, args, owner_hwnd) for capture.BrokerSession that starts broker_child() unelevated and
-    hidden. Without install_dir the test interpreter itself is the accepted parent. The started processes
-    are in launch.processes; launch.configs holds the config files."""
+                    idle_s=None, python=None, window=True, real_exe=None):
+    """A launch(exe, args, owner_hwnd) for capture.BrokerSession that starts broker_child() hidden, with this
+    process's rights (unelevated in the stand-in tests). Without install_dir the test interpreter itself is the
+    accepted parent. real_exe: the real PresentMon instead of the stand-in (opt-in tests; it needs an elevated
+    test process). The started processes are in launch.processes; launch.configs holds the config files."""
     if install_dir is None:
         install_dir = os.path.dirname(os.path.abspath(sys.executable))
         parents = parents or [os.path.basename(sys.executable)]
     base = {"state": state, "staging_root": staging_root, "log": log, "install_dir": install_dir,
-            "parents": parents, "target_pid": target_pid, "modes": modes, "window": window}
+            "parents": parents, "target_pid": target_pid, "modes": modes, "window": window,
+            "real_exe": os.path.abspath(real_exe) if real_exe else None}
     if idle_s is not None:
         base["idle_s"] = idle_s
 

@@ -49,7 +49,7 @@ TIMELINE_KEYS = ("capture_started", "runner_started", "hook_ready", "first_event
 OTHER_MODULES = {
     "presets": "checks", "settings_ini": "checks", "checks_api": "checks",
     "presentmon": "measure", "analyse": "measure", "report": "measure",
-    "vendor": "kelvaroq", "kelvaroq": "kelvaroq",
+    "vendor": "B", "kelvaroq": "kelvaroq",
     "capture": "D", "elevate": "D", "save": "B", "library": "E2",
 }
 PRESENTMON_VERSION = "2.6.1"
@@ -163,22 +163,33 @@ def _unique(items):
 
 # ---------------------------------------------------------------- the environment
 
+def runtime_folders(host_dir, runtime_dirs=None):
+    """(DLSS folder, Streamline folder) of a run: the shared runtime folders of the host record (dlss_dir and
+    streamline_dir of hosts.sync_host for a library build, design 4.3) when it names them, else the folders beside
+    the host's exe (a runner of an old configuration file copies them there)."""
+    runtime_dirs = runtime_dirs or {}
+    return (runtime_dirs.get("dlss_dir") or os.path.join(host_dir, "dlss"),
+            runtime_dirs.get("streamline_dir") or os.path.join(host_dir, "streamline"))
+
+
 def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin_env, provider_env,
-              extra_env=None):
+              extra_env=None, runtime_dirs=None):
     """The environment of the runner process (specification 5.1).
 
     Returns (full environment, the variables the harness set). Inherited
     variables of any runner (the runner's own prefix included), of Kelvaroq,
     of the plugin, of VISE and of this tool are removed first: nothing may
-    leak into a runner's cache identity."""
+    leak into a runner's cache identity. runtime_dirs: the host record (its
+    dlss_dir and streamline_dir, see runtime_folders)."""
     strip = runners.strip_prefixes(runner)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
+    dlss_dir, streamline_dir = runtime_folders(host_dir, runtime_dirs)
     own = {
         runner.var("DATA_DIR"): os.path.join(run_dir, "data"),
         runner.var("CACHE_DIR"): cache_dir,
         runner.var("SHADER_REPLACE"): os.path.join(host_dir, hosts.SHADER_REPLACE),
-        runner.var("DLSS_PATH"): os.path.join(host_dir, "dlss"),
-        runner.var("STREAMLINE_DIR"): os.path.join(host_dir, "streamline"),
+        runner.var("DLSS_PATH"): dlss_dir,
+        runner.var("STREAMLINE_DIR"): streamline_dir,
     }
     for name, value in preset_env.items():
         if name in own:
@@ -729,10 +740,32 @@ class _Run:
                     if request.get("force"):
                         self.hurry = True
                     self.say_stop(by, bool(request.get("force")))
-        elif self.abort is not None and not self.stop_said:
-            self.say_stop({"user_abort": "console", "console_closed": "console"}.get(self.abort[0], "user"),
-                          self.hurry)
+        else:
+            self.look_for_force()
+            if not self.stop_said:
+                self.say_stop({"user_abort": "console", "console_closed": "console"}.get(self.abort[0], "user"),
+                              self.hurry)
         return self.abort
+
+    def look_for_force(self):
+        """A Force stop that follows a normal Stop (design 2.3): while a stop is under way, LIVE-RUN.stop is read
+        again at most once a second, and a request with force: true sets hurry (the runner is ended at once)."""
+        if self.hurry or self.abort is None:
+            return
+        now = time.perf_counter()
+        if now < self.next_stop_look:
+            return
+        self.next_stop_look = now + 1.0
+        request = lock.read_stop(self.cfg["work_dir"])
+        if request is not None and request.get("force"):
+            self.hurry = True
+            self.log("a forced stop was requested: no more waiting")
+
+    def hurried(self):
+        """The hurry callable for the waits of a stop (supervise.stop_runner, Kelvaroq's adapter): true once the
+        console closes, a second Ctrl+C comes or a forced stop is requested, also after a normal Stop."""
+        self.look_for_force()
+        return self.hurry
 
     def say_stop(self, by, force):
         if not self.stop_said:
@@ -866,15 +899,33 @@ def gpu_vendor(machine):
     return "other"
 
 
-def runner_block(cfg, definition, host):
-    """The run.json runner block (rbench-run-2)."""
-    build = definition.build or {}
-    nvprofile = build.get("nvprofile")
+# What "Apply NVIDIA profile" (library.apply_nvprofile, WP-E2) last recorded for a build, in runner.json
+# nvprofile[<build key>].state, as run.json runner.nvprofile says it (design 7.3.3b: set, unset or unknown).
+# "nothing_to_do" is the runner's answer when the profile is already set or there is no NVIDIA driver: set on an
+# NVIDIA card, not known on another. A declined prompt, a time-out or no elevation module changed nothing that is
+# known. Without a record the runner's own log line decides (WP-R's check reads it first).
+NVPROFILE_STATES = {"set": "set", "failed": "unset", "needs_admin": "unset", "unset": "unset"}
+
+
+def nvprofile_state(definition, vendor=None):
+    """set, unset or unknown: the runner build's NVIDIA profile as the library recorded it."""
+    recorded = (definition.record or {}).get("nvprofile")
+    entry = recorded.get(definition.build_key) if isinstance(recorded, dict) and definition.build_key else None
+    state = entry.get("state") if isinstance(entry, dict) else entry
+    if state is None:
+        state = (definition.build or {}).get("nvprofile")
+    if state == "nothing_to_do":
+        return "set" if vendor == "nvidia" else "unknown"
+    return NVPROFILE_STATES.get(state, "unknown") if isinstance(state, str) else "unknown"
+
+
+def runner_block(cfg, definition, host, vendor=None):
+    """The run.json runner block (rbench-run-2); vendor: the graphics vendor (machine.gpu_vendor)."""
     return {"name": definition.name, "display_name": definition.display_name,
             "profile": definition.profile.name, "prefix": definition.prefix, "generic": definition.profile.generic,
             "exe_name": definition.exe_name, "integrity": None,
             "rights_setting": (cfg.get("advanced") or {}).get("runner_rights", "standard"),
-            "nvprofile": nvprofile if nvprofile in ("unset", "set") else "unknown",
+            "nvprofile": nvprofile_state(definition, vendor),
             "version": (host or {}).get("version"), "source_commit": (host or {}).get("source_commit"),
             "exe_sha256": (host or {}).get("exe_sha256"), "host_dir": (host or {}).get("host_dir"),
             "process_id": None}
@@ -943,7 +994,8 @@ def _hook_pack_block(run, provider, host, run_dir, data):
         try:
             record = getattr(module("vendor"), "run_record", None)
             if record is not None:
-                given = record(cfg) or {}
+                # The provider's own files: VISE's core and natives are not the hook pack's (WP-B).
+                given = (record(cfg, provider=provider) if _accepts(record, "provider") else record(cfg)) or {}
                 hook_pack.update({key: value for key, value in given.items() if key != "hook_pack"})
                 if "hook_pack" in given:
                     hook_pack["version"] = given["hook_pack"]
@@ -960,6 +1012,10 @@ def _hook_pack_block(run, provider, host, run_dir, data):
                              "sha256": active.get("sha256") or save["sha256"]})
         except Exception as error:                      # another owner's code: record what is known
             run.log("WARNING the active save cannot be read: %s: %s" % (type(error).__name__, error))
+    used = data.get("save")
+    if isinstance(used, dict):
+        # What datadir.prepare actually copied into the run has the last word.
+        save.update({key: used[key] for key in ("snapshot", "kind", "title") if used.get(key) is not None})
     return vendor, hook_pack, save
 
 
@@ -1000,7 +1056,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     log("run folder %s" % run_dir)
     run.lock.update(run_id=run_id, run_dir=run_dir, provider=provider, host_dir=host["host_dir"])
     # The record exists from here on, so that a failure while preparing is recorded too.
-    run.record = _base_record(run_id, label, runner_block(cfg, definition, host), preset, route_data, zones, warm,
+    block = runner_block(cfg, definition, host, (machine or {}).get("gpu_vendor") or gpu_vendor(machine))
+    run.record = _base_record(run_id, label, block, preset, route_data, zones, warm,
                               provider, input_method, passes, machine, run.display_start,
                               runners.build_record(definition, host.get("exe_sha256")), job)
     if run.fake:
@@ -1049,7 +1106,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         run.flags.append("settings_xml_given")
         log("WARNING an experiment: %s put into the data folder as storage\\settings\\settings.xml"
             % run.settings_xml)
-    plugin_env = route.plugin_env(route_data, passes, run_dir)
+    # With a save the plugin waits BENCHMARK_STABLE_SECONDS for the character to settle (design 7.4, WP-B).
+    plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")))
 
     run.staged = True                   # set first: clean-up undoes a staging that was cut short
     staged = providers.stage(provider, cfg, host, run_dir, input_method)
@@ -1069,7 +1127,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     presets = module("presets")
     preset_env = dict(presets.runner_env(preset, definition))
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
-                                  plugin_env, staged["env"], extra)
+                                  plugin_env, staged["env"], extra, runtime_dirs=host)
     findings = getattr(presets, "environment_findings", None)
     if findings is not None:
         # The presets module knows which variables change the conditions; the
@@ -1173,10 +1231,10 @@ def _stop_capture(run):
             run.record["capture"] = dict(run.record.get("capture") or {}, aborted=True)
         run.flags.append("capture_aborted")
         return
+    backend = (run.record.get("capture") or {}).get("backend")
     try:
         record = run.capture.stop()
         run.capture_stopped = True
-        backend = (run.record.get("capture") or {}).get("backend")
         run.record["capture"] = dict(record) if isinstance(record, dict) else {"record": record}
         if backend:
             run.record["capture"].setdefault("backend", backend)
@@ -1196,6 +1254,8 @@ def _stop_capture(run):
         run.log("WARNING the capture did not stop cleanly: %s: %s" % (type(error).__name__, error))
         run.flags.append("capture_failed")
         run.record["capture"] = {"error": "%s: %s" % (type(error).__name__, error)}
+        if backend:
+            run.record["capture"]["backend"] = backend
         run.capture.abort()
         run.capture_stopped = True
 
@@ -1206,7 +1266,7 @@ def _close_runner(run, settle):
         return
     if run.proc.poll() is None:
         result = supervise.stop_runner(run.proc, run.hwnd, run.timing, run.log, settle=settle,
-                                       hurry=lambda: run.hurry)
+                                       hurry=run.hurried)
         if result["how"] == "killed":
             run.flags.append("runner_killed")
         how = {"already": "ended"}.get(result["how"], result["how"])
@@ -1346,7 +1406,7 @@ def _fly_kelvaroq(run, preset, zones, warm):
 
     extra = {"on_engine": engines} if _accepts(adapter.run_kelvaroq, "on_engine") else {}
     result = adapter.run_kelvaroq(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
-                                  should_abort=run.should_abort, hurry=lambda: run.hurry, on_started=started,
+                                  should_abort=run.should_abort, hurry=run.hurried, on_started=started,
                                   **extra)
     _merge_kelvaroq(run.record, result)
     capture = run.record.get("capture")
@@ -1812,14 +1872,16 @@ def play_folder(cfg, runner_id):
     raise OSError("cannot create a new play folder in %s" % root)
 
 
-def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None):
+def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None, runtime_dirs=None):
     """The environment of a normal start: the family's variables stripped as for a run, then only the runner's
-    folders (data, cache, DLSS and Streamline beside the host); no preset, plugin or provider variable."""
+    folders (data, cache, DLSS and Streamline as for a run, see runtime_folders); no preset, plugin or provider
+    variable."""
     strip = runners.strip_prefixes(definition)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
+    dlss_dir, streamline_dir = runtime_folders(host_dir, runtime_dirs)
     own = {definition.var("DATA_DIR"): data_dir, definition.var("CACHE_DIR"): cache_dir,
-           definition.var("DLSS_PATH"): os.path.join(host_dir, "dlss"),
-           definition.var("STREAMLINE_DIR"): os.path.join(host_dir, "streamline")}
+           definition.var("DLSS_PATH"): dlss_dir,
+           definition.var("STREAMLINE_DIR"): streamline_dir}
     own.update(extra or {})
     full.update(own)
     return full, own
@@ -1899,7 +1961,8 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
                      "RBENCH_FAKE_PLAY_SAVE": "1" if purpose == "save" else "0"}
             if os.environ.get("RBENCH_FAKE_PLAY_S"):
                 extra["RBENCH_FAKE_PLAY_S"] = os.environ["RBENCH_FAKE_PLAY_S"]
-        full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra)
+        full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra,
+                                     runtime_dirs=host)
         if fake:
             command = fake_command(cfg, definition, runners.CONSOLE)
         else:

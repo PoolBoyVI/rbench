@@ -2,10 +2,13 @@
 # Copyright (C) 2026 The rbench contributors
 """Frame figures with Kelvaroq's exact definitions.
 
-Every rule here was determined on Kelvaroq's own run folders and reproduces
-its results.json bit for bit. The order of the floating-point operations is
-part of the definition: the frame times are sorted first and summed left to
-right, and the rank is ceil(p * n) computed in double arithmetic.
+Every rule here was determined on Kelvaroq's own run folders and checked
+against its published source (launcher Benchmark.cs, Summarize and rate); it
+reproduces its results.json bit for bit. The order of the floating-point
+operations is part of the definition: the frame times are sorted first and
+summed left to right, the rank is ceil(p * n) computed in double arithmetic,
+the 1 % low divides the sum by k before dividing 1000 by it, and a window's
+seconds come from whole nanoseconds of its two marks.
 """
 import bisect
 import math
@@ -35,12 +38,32 @@ def nearest_rank(sorted_values, p):
 
 
 def low_fps(sorted_values, fraction):
-    """Frame rate over the slowest ceil(n * fraction) frame times of an ascending list."""
+    """Frame rate over the slowest ceil(n * fraction) frame times of an ascending list, as 1000 * k / sum.
+
+    This is the 0.1 % low. The 1 % low takes the mean first: see low_1pct_fps.
+    """
     n = len(sorted_values)
     if n == 0:
         raise ValueError("low_fps of an empty list")
     k = max(1, int(math.ceil(n * fraction)))
     return 1000.0 * k / naive_sum(sorted_values[n - k:])
+
+
+def low_1pct_fps(sorted_values):
+    """1 % low: 1000 / (sum / k) over the slowest k = ceil(n * 0.01) frame times of an ascending list.
+
+    Kelvaroq divides by the mean of the slowest frames, which can differ from 1000 * k / sum in the last bit.
+    """
+    n = len(sorted_values)
+    if n == 0:
+        raise ValueError("low_1pct_fps of an empty list")
+    k = max(1, int(math.ceil(n * 0.01)))
+    return 1000.0 / (naive_sum(sorted_values[n - k:]) / k)
+
+
+def qpc_to_ns(ticks, qpc_hz):
+    """Whole nanoseconds of a QPC stamp, rounded toward zero (stamps are not negative)."""
+    return ticks * 1000000000 // qpc_hz
 
 
 def frame_figures(frametimes_ms):
@@ -56,7 +79,7 @@ def frame_figures(frametimes_ms):
     return {
         "samples": n,
         "fps_mean": 1000.0 * n / naive_sum(ordered),
-        "low_1pct_fps": low_fps(ordered, 0.01),
+        "low_1pct_fps": low_1pct_fps(ordered),
         "low_0_1pct_fps": low_fps(ordered, 0.001),
         "frametime_p50_ms": nearest_rank(ordered, 0.5),
         "frametime_p95_ms": nearest_rank(ordered, 0.95),
@@ -82,9 +105,12 @@ def zone_figures(present_qpc, start_qpc, end_qpc, qpc_hz):
     to the previous present inside the window, so the first present of the
     window has none: the interval that straddles the start mark is not counted.
 
+    displayed_fps is the presents over the window's seconds, taken as whole
+    nanoseconds between the two marks (window_ns / 1e9).
+
     Besides the figures the result carries what pooled_figures needs
-    (frametimes_ms, presents, window_ticks, qpc_hz) and the index range of the
-    window in present_qpc (first_index, end_index).
+    (frametimes_ms, presents, window_ticks, window_ns, qpc_hz) and the index
+    range of the window in present_qpc (first_index, end_index).
     """
     if qpc_hz <= 0:
         raise ValueError("qpc_hz must be positive")
@@ -94,11 +120,13 @@ def zone_figures(present_qpc, start_qpc, end_qpc, qpc_hz):
     lo, hi = window_bounds(present_qpc, start_qpc, end_qpc)
     frametimes = [(present_qpc[i] - present_qpc[i - 1]) * 1000.0 / qpc_hz for i in range(lo + 1, hi)]
     presents = hi - lo
+    window_ns = qpc_to_ns(end_qpc, qpc_hz) - qpc_to_ns(start_qpc, qpc_hz)
     figures = frame_figures(frametimes)
-    figures["displayed_fps"] = presents / (window_ticks / qpc_hz)
+    figures["displayed_fps"] = presents / (window_ns / 1e9) if window_ns > 0 else None
     figures.update({
         "presents": presents,
         "window_ticks": window_ticks,
+        "window_ns": window_ns,
         "window_s": window_ticks / qpc_hz,
         "qpc_hz": qpc_hz,
         "first_index": lo,
@@ -111,23 +139,26 @@ def zone_figures(present_qpc, start_qpc, end_qpc, qpc_hz):
 def pooled_figures(zones):
     """Run figures: the same formulas on the frame times of all given zones pooled into one list.
 
-    zones are results of zone_figures. displayed_fps is all presents over the sum of the windows.
+    zones are results of zone_figures. displayed_fps is all presents over the
+    windows' seconds, each window's window_ns / 1e9 summed in zone order.
     """
     pooled = []
     presents = 0
     window_ticks = 0
+    seconds = 0.0
     qpc_hz = None
     for zone in zones:
         pooled.extend(zone["frametimes_ms"])
         presents += zone["presents"]
         window_ticks += zone["window_ticks"]
+        seconds += zone["window_ns"] / 1e9
         if qpc_hz is None:
             qpc_hz = zone["qpc_hz"]
         elif qpc_hz != zone["qpc_hz"]:
             raise ValueError("zones with different qpc_hz cannot be pooled")
     figures = frame_figures(pooled)
-    if zones and window_ticks > 0:
-        figures["displayed_fps"] = presents / (window_ticks / qpc_hz)
+    if zones and window_ticks > 0 and seconds > 0:
+        figures["displayed_fps"] = presents / seconds
         figures["window_s"] = window_ticks / qpc_hz
     else:
         figures["displayed_fps"] = None
