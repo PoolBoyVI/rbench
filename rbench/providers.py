@@ -19,7 +19,7 @@ import os
 import re
 import shutil
 
-from . import config, hosts, vendor
+from . import config, hosts, paths, vendor
 
 PLUGIN_NAME = "benchmark_flyover.asi"
 PROXY_NAME = "xinput1_4.dll"
@@ -48,6 +48,11 @@ class ProviderError(Exception):
 
 
 def proxy_build_path():
+    """The proxy DLL a run puts beside the host: <install>\\proxy\\xinput1_4.dll in an installed rbench (design 2.5,
+    where the image puts it), else <app root>\\proxy\\build\\xinput1_4.dll of a checkout (proxy\\build.cmd)."""
+    install = paths.install_root()
+    if install is not None:
+        return os.path.join(install, "proxy", PROXY_NAME)
     return os.path.join(config.repo_dir(), "proxy", "build", PROXY_NAME)
 
 

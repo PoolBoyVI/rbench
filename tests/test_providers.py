@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import hosts, providers, vendor
+from rbench import hosts, paths, providers, vendor
 from test_vendor import PACK_FILES, make_hook_pack, no_pins
 
 SHVI_READY = """[22:22:35.366] ScriptHook VI core, ABI 1.10. Runner C:\\work\\hosts\\vodka-shvi\\vodka.exe; looking for the title on its command line
@@ -29,6 +29,16 @@ def write(path, data=b"x"):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as handle:
         handle.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+
+class ProxyPathTest(unittest.TestCase):
+    def test_a_checkout_and_an_installed_rbench(self):
+        with mock.patch.dict(os.environ, {paths.LAUNCHER_ENV: ""}):
+            self.assertEqual(providers.proxy_build_path(),
+                             os.path.join(paths.app_root(), "proxy", "build", providers.PROXY_NAME))
+        install = os.path.join("C:\\some folder", "rbench")
+        with mock.patch.dict(os.environ, {paths.LAUNCHER_ENV: os.path.join(install, "rbench.exe")}):
+            self.assertEqual(providers.proxy_build_path(), os.path.join(install, "proxy", providers.PROXY_NAME))
 
 
 class HookStateTest(unittest.TestCase):
