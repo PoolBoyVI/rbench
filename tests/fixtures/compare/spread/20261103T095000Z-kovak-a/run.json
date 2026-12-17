@@ -133,7 +133,7 @@
   "version": "v2.0.0"
  },
  "save": {
-  "kind": "kelvaroq-bundled",
+  "kind": "own",
   "sha256": "5a7e00000001",
   "snapshot": "S1"
  },

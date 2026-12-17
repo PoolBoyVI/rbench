@@ -10,8 +10,10 @@ files live in the data root (paths.data_root(), cfg["work_dir"]).
 LIVE-JOB.lock is held by the process that runs a job (jobs.py) from its
 first run to its last, so that no other run, job or "Play once" starts in
 the gaps between the job's runs. LIVE-RUN.stop asks the live run (and job)
-to stop: write_stop() writes it as JSON {"by", "force", "utc"}; a file of
-any other content (an older `bench.py stop`) counts as a plain stop.
+to stop: write_stop() writes it as JSON {"by", "force", "utc", "origin"}
+(origin, when known, says where the stop was asked: "rbench-cli stop", the
+app); a file of any other content (an older `bench.py stop`) counts as a
+plain stop.
 """
 import json
 import os
@@ -67,9 +69,12 @@ def job_lock_path(work_dir):
     return os.path.join(work_dir, JOB_LOCK_NAME)
 
 
-def write_stop(work_dir, by="user", force=False):
-    """Ask the live run (and job) to stop: write LIVE-RUN.stop. Returns what was written."""
+def write_stop(work_dir, by="user", force=False, origin=None):
+    """Ask the live run (and job) to stop: write LIVE-RUN.stop. origin: where the stop was asked, in words
+    ("rbench-cli stop"), for the run's record; None when not said. Returns what was written."""
     record = {"by": by, "force": bool(force), "utc": winutil.utc_iso(), "pid": os.getpid()}
+    if origin:
+        record["origin"] = str(origin)
     os.makedirs(work_dir, exist_ok=True)
     temporary = stop_path(work_dir) + ".tmp-%d" % os.getpid()
     with open(temporary, "w", encoding="utf-8") as handle:
@@ -79,8 +84,8 @@ def write_stop(work_dir, by="user", force=False):
 
 
 def read_stop(work_dir):
-    """The stop request: None when there is none, else {"by", "force", ...} (an unreadable or old-style file is
-    {"by": "user", "force": False})."""
+    """The stop request: None when there is none, else {"by", "force", ...} with "utc", "pid" and "origin" when
+    written (an unreadable or old-style file is {"by": "user", "force": False})."""
     path = stop_path(work_dir)
     if not os.path.exists(path):
         return None
@@ -88,7 +93,8 @@ def read_stop(work_dir):
     if found is None:
         return None
     request = {"by": "user", "force": False}
-    request.update({key: value for key, value in (found or {}).items() if key in ("by", "force", "utc", "pid")})
+    request.update({key: value for key, value in (found or {}).items()
+                    if key in ("by", "force", "utc", "pid", "origin")})
     request["force"] = bool(request.get("force"))
     return request
 

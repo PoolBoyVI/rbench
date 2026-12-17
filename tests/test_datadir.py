@@ -166,6 +166,30 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(record["snapshot"], profile["id"])
         json.dumps(result)
 
+    def test_prepare_copies_a_named_save_snapshot_and_leaves_the_active_one(self):
+        # A Kelvaroq parity job (review contracts-1): every library run copies the snapshot of Kelvaroq's bundled
+        # save, named per run; save.active stays the user's own.
+        own = self.save()
+        self.profile()
+        bundled = os.path.join(self.work, "kelvaroq-save")
+        shutil.copytree(os.path.join(DATA, "7952987A"), os.path.join(bundled, "7952987A"))
+        # Kelvaroq's bundled save holds Player~ and slots, no settings profile (the run adds the active one).
+        shutil.rmtree(os.path.join(bundled, "7952987A", "saves", *USER_DIR.split("/"), PROFILE))
+        imported = save.import_kelvaroq_save(self.cfg, {"bundled_save": bundled})
+        run_dir = self.run_dir()
+        result = datadir.prepare(self.cfg, run_dir, save_snapshot=imported["id"])
+        self.assertEqual(result["save"]["kind"], "kelvaroq-bundled")
+        self.assertEqual(result["save"]["snapshot"], imported["id"])
+        self.assertEqual(result["save_sha256"], imported["sha256"])
+        self.assertNotEqual(result["save_sha256"], own["sha256"])
+        self.assertTrue(result["profile"]["in_place"])
+        self.assertEqual(self.cfg["save"]["active"], own["id"])
+        # An unknown or broken id is refused, never replaced by the active save.
+        for wrong in ("kelvaroq-000000000000", "not an id"):
+            with self.subTest(wrong=wrong), self.assertRaises(datadir.DataError):
+                datadir.prepare(self.cfg, os.path.join(self.work, "runs", "r-" + wrong[:3]), fake=True,
+                                save_snapshot=wrong)
+
     def test_flat_vendor_layout_goes_beside_the_saves_containers(self):
         self.save()
         container, _ = self.legacy(manifest=False, layout="flat")

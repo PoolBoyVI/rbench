@@ -70,8 +70,69 @@ def list_presets():
     return sorted(name[:-5] for name in os.listdir(folder) if name.endswith(".json") and _NAME.match(name[:-5]))
 
 
+# What makes two runs' presets the same conditions is the run-relevant content, not the bytes of the file: a reworded
+# note or title must not stop a run from ranking against the next one. content_sha256 is the SHA-256 of the preset
+# as canonical JSON (keys sorted, no spaces, UTF-8) without its title and without every `notes` list.
+CONTENT_LEFT_OUT = ("title", "notes")
+RECORD_KEYS = ("sha256", "content_sha256")
+# The preset files of earlier releases (file SHA-256 -> (name, content_sha256)). A run of rbench 0.1.0 (main) or of
+# the app branch before content_sha256 records only the file's hash; this table says which content it ran with.
+# Each of these files differs from today's only in its notes or title.
+PREVIOUS_FILES = {
+    "6fafc9e66dc29ee38b83675682c56b4be686be677eeda81bb59ef7eeeb147f45":
+        ("a", "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28"),
+    "14d72390549f8efbb346ab188239cfafed9194e5c734111514a345f026f4e610":
+        ("b", "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9"),
+    "12dcfb03657e6a554eb1610ab0dc262f9ddf4b9e406ac0bb81ede5278738542b":
+        ("a-taa1", "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02"),
+    "e74056a80859e1b647e37f6c6bb4366c58f9798b09dfc117f2257d75a1663944":
+        ("a", "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28"),
+    "c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886":
+        ("b", "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9"),
+    "605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46":
+        ("a-taa1", "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02"),
+}
+
+
+def _run_relevant(value, top=True):
+    if isinstance(value, dict):
+        return {key: _run_relevant(item, False) for key, item in value.items()
+                if key != "notes" and not (top and key in CONTENT_LEFT_OUT + RECORD_KEYS)}
+    if isinstance(value, list):
+        return [_run_relevant(item, False) for item in value]
+    return value
+
+
+def content_sha256(preset):
+    """The SHA-256 of what a preset sets (everything but its title and notes), the same for every wording."""
+    text = json.dumps(_run_relevant(preset), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def recorded_content(record, current=None):
+    """The content_sha256 a run's preset block (run.json `preset`) ran with, or None when it cannot be known.
+
+    record holds name, sha256 and, from this release on, content_sha256. An older record is matched by its file
+    hash: a preset file of an earlier release (PREVIOUS_FILES) or the file as it is now (current, a loaded preset).
+    """
+    record = record if isinstance(record, dict) else {}
+    content = record.get("content_sha256")
+    if isinstance(content, str) and content:
+        return content.lower()
+    digest = str(record.get("sha256") or "").lower()
+    if not digest:
+        return None
+    previous = PREVIOUS_FILES.get(digest)
+    if previous is not None and previous[0] == record.get("name"):
+        return previous[1]
+    if isinstance(current, dict) and str(current.get("sha256") or "").lower() == digest:
+        return current.get("content_sha256") or content_sha256(current)
+    return None
+
+
 def load_preset(name):
-    """The preset presets\\<name>.json as a dict, validated, with the file's `sha256` added."""
+    """The preset presets\\<name>.json as a dict, validated, with the file's `sha256` and the `content_sha256` of
+    what it sets (content_sha256()) added."""
     if not isinstance(name, str) or not _NAME.match(name):
         raise PresetError("%r is not a preset name (lower-case letters, digits, - and _)" % (name,))
     path = os.path.join(presets_dir(), name + ".json")
@@ -87,6 +148,7 @@ def load_preset(name):
         raise PresetError("preset %r is not valid JSON: %s" % (name, error)) from None
     validate(preset, name)
     preset["sha256"] = hashlib.sha256(raw).hexdigest()
+    preset["content_sha256"] = content_sha256(preset)
     return preset
 
 

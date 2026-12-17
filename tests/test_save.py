@@ -59,6 +59,21 @@ class FixtureTest(unittest.TestCase):
         for name in files_of(DATA):
             self.assertTrue(filecmp.cmp(os.path.join(work, name), os.path.join(DATA, name), shallow=False), name)
 
+    def test_the_package_writer_writes_the_fixture_layout(self):
+        # save.write_container (used by fake mode's stand-ins) writes byte for byte what the fixture builder does.
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        folder = os.path.join(work, "7952987A", *save.CONSTRUCTED_USER)
+        for container, version, title, seconds, payload in build_save.CONTAINERS:
+            save.write_container(os.path.join(folder, container), version, title, seconds, payload)
+        self.assertEqual(files_of(work), files_of(DATA))
+        for name in files_of(DATA):
+            self.assertTrue(filecmp.cmp(os.path.join(work, name), os.path.join(DATA, name), shallow=False), name)
+        self.assertEqual(save.profile_payload(0, 1.0), build_save.profile_payload(0, 1.0))
+        self.assertEqual(save.CONSTRUCTED_USER, ("saves",) + USER)
+        with self.assertRaises(save.SaveError):
+            save.write_container(os.path.join(work, "not-a-container"), "v1", "x", 1793000000, b"")
+
     def test_payload_keys_are_jenkins_hashes_of_the_names(self):
         expected = {"camera": "$0x25584db6", "accessibility": "$0xcb20b040", "motionBlurStrength": "$0xcb0db478",
                     "display": "$0x17d82a47", "sharpenIntensity": "$0xbfa89537", "versionMajor": "$0x1141d443",

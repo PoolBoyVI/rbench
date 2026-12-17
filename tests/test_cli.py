@@ -57,6 +57,26 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("[skip] profile:", text)
         self.assertEqual(sorted(os.listdir(self.work)), before)
 
+    def test_the_doctor_does_not_warn_about_an_absent_or_switched_off_kelvaroq(self):
+        # Review KF-5: Kelvaroq is optional (design 5): "not found (optional)" is a note, "off" says nothing.
+        from rbench import kelvaroq
+        empty = os.path.join(self.work, "no-kelvaroq")
+        os.makedirs(empty)
+        for mode, expected in (("auto", "[note] kelvaroq: Kelvaroq not found (optional)"), ("off", None)):
+            with self.subTest(mode=mode):
+                cfg = dict(self.cfg, fake=False, kelvaroq={"install_dir": empty, "data_dir": empty, "game": "1",
+                                                           "mode": mode})
+                out = io.StringIO()
+                with core_support.stub_modules(), \
+                        unittest.mock.patch.dict(sys.modules, {"rbench.kelvaroq": kelvaroq}), \
+                        unittest.mock.patch.object(winutil, "display_state",
+                                                   return_value=display.fake_state("open")):
+                    cli.cmd_doctor(cfg, out)
+                lines = [line for line in out.getvalue().splitlines() if "] kelvaroq:" in line]
+                self.assertEqual(lines, [expected] if expected else [], out.getvalue())
+                checks = runone.preflight(cfg, None, None, purpose="doctor")
+                self.assertNotIn("kelvaroq", [check["id"] for check in runone.refusals(checks)])
+
     def test_doctor_names_the_display(self):
         # "fake": true: a stand-in, never this PC's lid; a fake configuration only reports a dark screen.
         code, text = self.main("--config", self.cfg_path, "doctor")
@@ -322,6 +342,8 @@ class CommandLineTest(unittest.TestCase):
         record = result["record"]
         self.assertEqual(record["status"], "aborted")
         self.assertEqual(record["failure"]["code"], "stop_requested")
+        # The record says where the stop came from, never the old command name (review contracts-4).
+        self.assertEqual(record["failure"]["detail"], "a stop was requested by the user (rbench-cli stop)")
         self.assertEqual(result["code"], 5)
         self.assertFalse(core_support.lock_exists(self.work))
         self.assertEqual(core_support.fake_runner_processes(result["run_dir"]), [])
@@ -365,7 +387,22 @@ class JobsAndRunnersTest(unittest.TestCase):
         for word in ("larp-generic (generic)", "TEQUILA", "v1.0.0 (release, exe 01234567)", "library"):
             self.assertIn(word, tequila)
         self.assertTrue(any(line.startswith("vodka ") and "fake build" in line for line in lines), text)
-        self.assertTrue(any(line.startswith("kelvaroq") for line in lines), text)
+        # Fake mode: the packaged stand-in for kelvaroq-cli is there.
+        self.assertTrue(any(line.startswith("kelvaroq") and "Kelvaroq stand-in" in line for line in lines), text)
+
+    def test_runners_says_when_kelvaroq_is_absent_or_switched_off(self):
+        # Review KF-6: the command line says what the app's Runners screen says (api._kelvaroq_entry).
+        empty = os.path.join(self.work, "no-kelvaroq")
+        os.makedirs(empty)
+        for mode, expected in (("auto", "not found (optional)"), ("off", "switched off")):
+            with self.subTest(mode=mode):
+                cfg = {"work_dir": self.work, "fake": False, "runners": {},
+                       "kelvaroq": {"install_dir": empty, "data_dir": empty, "game": "1", "mode": mode}}
+                out = io.StringIO()
+                self.assertEqual(cli.cmd_runners(cfg, out), 0)
+                row = next(line for line in out.getvalue().splitlines() if line.startswith("kelvaroq"))
+                self.assertEqual(row.split()[-3:-1] if mode == "off" else row.split()[-4:-1],
+                                 expected.split(), row)
 
     def test_job_two_runners_two_repeats_interleaved(self):
         # Acceptance (WP-A): the job completes from rbench-cli job.

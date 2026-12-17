@@ -15,10 +15,17 @@ Rules (each one test):
   provenance  no "REAL excerpt" marker and no reference to private notes or briefs
   emails      no e-mail address except no-reply and example addresses
   hardware    no graphics card model (GeForce/RTX/GTX/Radeon RX/Arc with a model number)
-  run ids     no run id in Kelvaroq's form (date-time-32 hex digits) unless listed in the allow file
+  run ids     no run id in Kelvaroq's form (date-time-32 hex digits) unless listed in the allow file, in a file or
+              in a file's path
   spdx        every source file names SPDX-License-Identifier: GPL-3.0-or-later in its first lines
+  png         no PNG text or Exif chunk (tEXt, iTXt, zTXt, eXIf): a screenshot tool may write the PC, the user or
+              the time into them
   license     LICENSE is the verbatim GPL-3.0 text (always enforced)
-  private     the maintainer's private deny list, when RBENCH_PRIVATE_DENYLIST is set
+  private     the maintainer's private deny list, when RBENCH_PRIVATE_DENYLIST is set, in files and in file paths
+
+A binary file is read as its strings: every run of 4 or more printable ASCII characters and every run of 4 or
+more UTF-16LE characters, one per line (a hit's line number is then the number of the string); a PNG's compressed
+image data (IDAT) is left out, its bytes are noise. Every rule above reads those strings as it reads a text file.
 
 Mode: the rules report their hits (on stderr) and pass, so that work packages are not blocked by each other's
 unfinished files, until the marker file tests/publishable-enforce.txt exists or RBENCH_PUBLISHABLE_ENFORCE=1 is
@@ -36,6 +43,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOW_FILE = os.path.join(ROOT, "tests", "publishable-allow.txt")
@@ -68,6 +76,10 @@ EMAIL_ALLOWED = re.compile(r"(?i)(?:^|[.@])(?:noreply|no-reply)@|@users\.noreply
 GPU_MODEL = re.compile(r"\b(?:GeForce|Quadro|TITAN)\b[^\n,;]{0,12}?\d{3,4}|\b(?:RTX|GTX)\s?[A-Z]?\d{3,4}\b"
                        r"|\bRadeon\b[^\n,;]{0,8}?\d{3,4}|\bRX\s?\d{4}\b|\bArc\s[AB]\d{3}\b")
 KELVAROQ_RUN_ID = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{32}\b")
+ASCII_RUN = re.compile(rb"[\t\x20-\x7e]{4,}")
+UTF16_RUN = re.compile(rb"(?:[\t\x20-\x7e]\x00){4,}")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_METADATA = (b"tEXt", b"iTXt", b"zTXt", b"eXIf")
 
 
 # ---------------------------------------------------------------- the files
@@ -96,23 +108,65 @@ def decode(data):
     return data.decode("utf-8", "replace")
 
 
+def png_chunks(data):
+    """[(type, body)] of a PNG's chunks, in order; [] when data is not a PNG. A cut-off chunk ends the list."""
+    if not data.startswith(PNG_SIGNATURE):
+        return []
+    chunks, at = [], len(PNG_SIGNATURE)
+    while at + 8 <= len(data):
+        length = int.from_bytes(data[at:at + 4], "big")
+        kind = data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + length]
+        chunks.append((kind, body))
+        if kind == b"IEND" or len(body) < length:
+            break
+        at += 12 + length
+    return chunks
+
+
+def binary_strings(data):
+    """The strings of a binary file, one per line: runs of 4 or more printable ASCII characters, then runs of 4 or
+    more UTF-16LE characters. A PNG's compressed image data is left out."""
+    if data.startswith(PNG_SIGNATURE):
+        data = b"\0".join(kind + b"\0" + body for kind, body in png_chunks(data) if kind != b"IDAT")
+    runs = [match.group(0).decode("ascii") for match in ASCII_RUN.finditer(data)]
+    runs += [match.group(0).decode("utf-16-le") for match in UTF16_RUN.finditer(data)]
+    return "\n".join(runs)
+
+
+def png_metadata(data):
+    """The names of the text and Exif chunks of a PNG (none for any other file)."""
+    return [kind.decode("ascii", "replace") for kind, _body in png_chunks(data) if kind in PNG_METADATA]
+
+
 _TEXTS = None
+_PNG = None
 
 
 def texts():
-    """[(name, text)] of every text file, read once."""
-    global _TEXTS
+    """[(name, text)] of every file, read once: a text file's text, a binary file's strings (binary_strings)."""
+    global _TEXTS, _PNG
     if _TEXTS is None:
-        _TEXTS = []
+        _TEXTS, _PNG = [], []
         for name in repository_files():
             try:
                 with open(os.path.join(ROOT, name), "rb") as handle:
-                    text = decode(handle.read())
+                    data = handle.read()
             except OSError:
                 continue
-            if text is not None:
-                _TEXTS.append((name, text))
+            text = decode(data)
+            if text is None:
+                text = binary_strings(data)
+                found = png_metadata(data)
+                if found:
+                    _PNG.append((name, found))
+            _TEXTS.append((name, text))
     return _TEXTS
+
+
+def png_hits():
+    texts()
+    return [(name, 1, "PNG chunk %s (text or Exif metadata)" % kind) for name, kinds in _PNG for kind in kinds]
 
 
 def matches(name, patterns):
@@ -228,8 +282,18 @@ def hits_emails():
     return found
 
 
-def hits_run_ids(allowed):
-    return [hit for hit in hits_regex(KELVAROQ_RUN_ID, skip=(SELF, ALLOW)) if hit[2].lower() not in allowed["run-id"]]
+def path_hits(pattern, files=None):
+    """Matches of pattern in the paths of the files (line 0: the path itself)."""
+    return [(name, 0, "in the file's path: %s" % match.group(0)[:80])
+            for name, _text in (texts() if files is None else files) for match in pattern.finditer(name)]
+
+
+def hits_run_ids(allowed, files=None):
+    found = [hit for hit in hits_regex(KELVAROQ_RUN_ID, skip=(SELF, ALLOW))] if files is None else [
+        (name, line_of(text, match.start()), match.group(0)) for name, text in files
+        for match in KELVAROQ_RUN_ID.finditer(text)]
+    found += [(name, line, text) for name, line, text in path_hits(KELVAROQ_RUN_ID, files)]
+    return [hit for hit in found if KELVAROQ_RUN_ID.search(hit[2]).group(0).lower() not in allowed["run-id"]]
 
 
 def hits_spdx():
@@ -243,17 +307,19 @@ def hits_spdx():
     return found
 
 
-def hits_private(path):
-    """Hits of the maintainer's deny list, named by entry number only."""
+def hits_private(path, files=None):
+    """Hits of the maintainer's deny list in the files and in their paths, named by entry number only."""
     with open(path, encoding="utf-8") as handle:
         literals = [line.rstrip("\r\n") for line in handle if line.strip() and not line.startswith("#")]
     found = []
-    for name, text in texts():
-        lowered = text.lower()
+    for name, text in (texts() if files is None else files):
+        lowered, path_lowered = text.lower(), name.lower()
         for index, literal in enumerate(literals, 1):
             at = lowered.find(literal.lower())
             if at >= 0:
                 found.append((name, line_of(text, at), "private deny-list entry %d" % index))
+            if literal.lower() in path_lowered:
+                found.append((name, 0, "private deny-list entry %d in the file's path" % index))
     return found
 
 
@@ -290,6 +356,7 @@ RULES = [
     ("hardware", "graphics card models", lambda a: hits_regex(GPU_MODEL)),
     ("run ids", "run ids in Kelvaroq's form (allow file, kind run-id)", lambda a: hits_run_ids(a)),
     ("spdx", "source files without the SPDX line", lambda a: hits_spdx()),
+    ("png", "PNG text or Exif chunks", lambda a: png_hits()),
 ]
 
 
@@ -337,6 +404,9 @@ class Publishable(unittest.TestCase):
 
     def test_spdx(self):
         self.check("spdx")
+
+    def test_png_metadata(self):
+        self.check("png")
 
     def test_license_is_the_verbatim_gpl3_text(self):
         self.assertIsNone(license_problem())
@@ -408,6 +478,56 @@ class Rules(unittest.TestCase):
     def test_run_ids(self):
         self.assertTrue(KELVAROQ_RUN_ID.search("runs\\20260101-000000-" + "0" * 32))
         self.assertFalse(KELVAROQ_RUN_ID.search("20261215T061500Z-vodka-a"))
+
+    def test_binary_files_are_read_as_their_strings(self):
+        # Review KF-3: a binary file is no hiding place; its ASCII and UTF-16LE strings of 4 or more characters are
+        # read by every rule.
+        data = (b"\x00\x01abc\x00" + b"C:\\Users\\kim\\x" + b"\x00\xff" + "D:\\data\\y".encode("utf-16-le")
+                + b"\x00\x00" + "abc".encode("utf-16-le") + b"\x02\x03")
+        self.assertIsNone(decode(data))
+        strings = binary_strings(data).split("\n")
+        self.assertEqual(strings, ["C:\\Users\\kim\\x", "D:\\data\\y"])
+        self.assertEqual([m.group(1) for m in USER_DIR.finditer("\n".join(strings))], ["kim"])
+
+    @staticmethod
+    def png(*chunks):
+        def chunk(kind, body):
+            return (len(body).to_bytes(4, "big") + kind + body
+                    + (zlib.crc32(kind + body) & 0xFFFFFFFF).to_bytes(4, "big"))
+        header = (1).to_bytes(4, "big") * 2 + bytes([8, 0, 0, 0, 0])
+        return PNG_SIGNATURE + chunk(b"IHDR", header) + b"".join(chunk(kind, body) for kind, body in chunks) \
+            + chunk(b"IEND", b"")
+
+    def test_png_text_and_exif_chunks_are_refused(self):
+        plain = self.png((b"IDAT", zlib.compress(b"\x00\x00")))
+        self.assertEqual(png_metadata(plain), [])
+        self.assertEqual([kind for kind, _body in png_chunks(plain)], [b"IHDR", b"IDAT", b"IEND"])
+        tagged = self.png((b"tEXt", b"Software\x00a tool"), (b"IDAT", zlib.compress(b"\x00\x00")),
+                          (b"iTXt", b"Comment\x00\x00\x00\x00\x00text"),
+                          (b"zTXt", b"Author\x00\x00" + zlib.compress(b"x")), (b"eXIf", b"MM\x00*"))
+        self.assertEqual(png_metadata(tagged), ["tEXt", "iTXt", "zTXt", "eXIf"])
+        self.assertIn("Software", binary_strings(tagged))
+        # The compressed image data is not read as strings (its bytes are noise); every other chunk is.
+        noisy = self.png((b"IDAT", b"C:\\Users\\zz\\random bytes"), (b"iCCP", b"C:\\Users\\kim\\icc\x00\x00"))
+        self.assertEqual([m.group(1) for m in USER_DIR.finditer(binary_strings(noisy))], ["kim"])
+        self.assertEqual(png_metadata(b"not a png"), [])
+
+    def test_file_paths_are_read_by_the_run_id_and_private_rules(self):
+        folder = tempfile.mkdtemp(prefix="rbench-deny-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        deny = os.path.join(folder, "deny.txt")
+        with open(deny, "w", encoding="utf-8") as handle:
+            handle.write("# a comment\nsecret-name\n")
+        files = [("tests/fixtures/Secret-Name/run.json", "{}"), ("docs/plain.md", "nothing"),
+                 ("docs/inside.md", "a secret-name here")]
+        self.assertEqual(hits_private(deny, files),
+                         [("tests/fixtures/Secret-Name/run.json", 0, "private deny-list entry 1 in the file's path"),
+                          ("docs/inside.md", 1, "private deny-list entry 1")])
+        run_id = "20260101-000000-" + "0" * 32
+        files = [("tests/fixtures/%s/result.json" % run_id, "{}"), ("docs/a.md", "x")]
+        self.assertEqual(hits_run_ids({"run-id": {}}, files),
+                         [("tests/fixtures/%s/result.json" % run_id, 0, "in the file's path: %s" % run_id)])
+        self.assertEqual(hits_run_ids({"run-id": {run_id: "a test value"}}, files), [])
 
     def test_allow_file_lines(self):
         folder = tempfile.mkdtemp(prefix="rbench-allow-")

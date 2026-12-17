@@ -24,7 +24,8 @@ Environment:
   RBENCH_FAKE_SPEED     every duration is divided by this factor (default 20)
   RBENCH_FAKE_FAIL      one of: hook_inert, hook_timeout, startup_timeout,
                         scenario_error, exit, stall, scenario_timeout, mismatch,
-                        no_session (empty: a good run)
+                        no_session (empty: a good run); no_save: a Play once for a save
+                        quits without saving (no slot is written)
   RBENCH_FAKE_HOOK_LOG  where to write the hook's log (default: shvi.log beside
                         the DLL named by RBENCH_HOOK_DLL)
   RBENCH_FAKE_MAX_S     the process ends itself after this many real seconds
@@ -156,7 +157,7 @@ STEM = NAME if NAME in PROFILE_CRATES else CRATE
 
 # The repository, for the option tables and the title's start values the real runners print from.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from rbench import gamesettings, settings_ini  # noqa: E402
+from rbench import gamesettings, save, settings_ini  # noqa: E402
 
 
 # ------------------------------------------------------------------ the window
@@ -696,17 +697,11 @@ def startup_lines(game_exe, console):
 
 
 # Constructed names of what a player's first start leaves in the data folder (no real profile or save id).
-PLAY_USER_DIR = ("7952987A", "saves", "0009000000000001", "00000000-0000-0000-0000-00007952987a")
+PLAY_USER_DIR = ("7952987A",) + save.CONSTRUCTED_USER
 PLAY_CONTAINER = "SettingsProfileSettings~0123456789abcdef"   # an invented id
-PLAY_SLOT = "SaveGame~0000000000000001"
-
-
-def write_tree(folder, files):
-    for relative, data in files.items():
-        path = os.path.join(folder, *relative.split("/"))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as handle:
-            handle.write(data)
+PLAY_SLOT = "SARC0001~00000000000000a1"                       # a manual save slot, invented id
+PLAY_PLAYER = "Player~00000000000000b1"                       # the player container beside it, invented id
+PLAY_SLOT_TITLE = "Free Roam - Day 1"
 
 
 def play(data_dir):
@@ -715,13 +710,21 @@ def play(data_dir):
     The files are constructed stand-ins in the folders a title uses; they carry no real data."""
     user = os.path.join(data_dir, *PLAY_USER_DIR)
     sleep_until(MENU_S + PLAY_S * 0.4)
-    write_tree(os.path.join(user, PLAY_CONTAINER), {"v8/0": b"constructed profile blob\n" * 8,
-                                                    "v8/manifest": b"constructed manifest\n"})
+    # In the game's container layout (save.write_container), so that rbench's setup accepts them as it accepts a
+    # real title's: the profile with the two values rbench reads, a manual slot with a title, its Player~.
+    now = int(time.time())
+    save.write_container(os.path.join(user, PLAY_CONTAINER), "v8", "Settings", now, save.profile_payload(0, 1.0))
     stage("settings       the title saved its settings profile (fake: %s)" % PLAY_CONTAINER)
-    if PLAY_SAVE:
+    if PLAY_SAVE and FAIL == "no_save":
+        stage("save           the player quit without saving (fake: RBENCH_FAKE_FAIL=no_save)")
+    elif PLAY_SAVE:
         sleep_until(MENU_S + PLAY_S * 0.7)
-        write_tree(os.path.join(user, PLAY_SLOT), {"slot": b"ASAV constructed save slot\n"})
-        stage("save           a manual save was written (fake: %s)" % PLAY_SLOT)
+        now = int(time.time())
+        save.write_container(os.path.join(user, PLAY_SLOT), "v1", PLAY_SLOT_TITLE, now,
+                             b"constructed save slot\n" * 16)
+        save.write_container(os.path.join(user, PLAY_PLAYER), "v1", "Player", now,
+                             b"constructed player record\n" * 12)
+        stage("save           a manual save was written (fake: %s, %s)" % (PLAY_SLOT, PLAY_SLOT_TITLE))
     sleep_until(MENU_S + PLAY_S)
     state["closing"] = True                     # the player quits the game
 

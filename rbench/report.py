@@ -352,11 +352,28 @@ def _load_preset(name):
     return loaded
 
 
+def _safe_preset_name(name):
+    return isinstance(name, str) and bool(name) and name.replace("-", "").replace("_", "").isalnum()
+
+
+def _preset_content(preset, loaded=None):
+    """The content_sha256 a run's preset block ran with (presets.recorded_content), or None when not known."""
+    try:
+        from rbench import presets
+    except Exception:
+        return None
+    if loaded is None and _safe_preset_name(preset.get("name")):
+        loaded = _load_preset(preset["name"])
+    if isinstance(loaded, dict) and not loaded.get("content_sha256"):
+        loaded = dict(loaded, content_sha256=presets.content_sha256(loaded))
+    return presets.recorded_content(preset, loaded)
+
+
 def _preset_words(run):
     """(text, note): the preset in words, from the preset file when it can be read."""
     preset = _dict(_dict(run).get("preset"))
     name = preset.get("name")
-    if not isinstance(name, str) or not name or not name.replace("-", "").replace("_", "").isalnum():
+    if not _safe_preset_name(name):
         return ("not recorded" if not name else str(name)), None
     loaded = _load_preset(name)
     if loaded is None:
@@ -368,6 +385,10 @@ def _preset_words(run):
     recorded = str(preset.get("sha256") or "").lower()
     current = str(loaded.get("sha256") or "").lower()
     if recorded and current and recorded != current:
+        content = _preset_content(preset, loaded)
+        if content and content == _preset_content({"name": name, "sha256": current}, loaded):
+            return text, ("the preset file's notes or title have changed since this run, not what it sets; the words "
+                          "above describe today's file")
         return text, "the preset file has changed since this run; the words above describe today's file"
     return text, None
 
@@ -838,6 +859,14 @@ def comparability_key(run, results, checks=None, run_dir=None):
             return None
         return "%s (sha256 %s)" % (name or "no name", str(digest)[:12] if digest else "not recorded")
 
+    def preset_key():
+        # What the preset sets, not the bytes of its file (review contracts-2): a run made with an earlier wording
+        # of the same preset ranks against a new one. A file hash rbench cannot place stays as it is.
+        content = _preset_content(preset)
+        if content:
+            return "%s (content sha256 %s)" % (preset.get("name") or "no name", content[:12])
+        return named(preset.get("name"), preset.get("sha256"))
+
     fingerprint = route_fingerprint(run, run_dir)
     # The zone set is the zones that have figures (a run that ended early flew fewer), else the planned ones.
     zones = []
@@ -863,7 +892,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
     return {
         "route": "%s (fingerprint %s)" % (route.get("name") or "no name", fingerprint[:12]) if fingerprint else None,
         "zones": ", ".join(str(zone) for zone in zones) if zones else None,
-        "preset": named(preset.get("name"), preset.get("sha256")),
+        "preset": preset_key(),
         "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
         "save": str(save_sha)[:12] if save_sha else None,
         "profile container": _container_words(run),

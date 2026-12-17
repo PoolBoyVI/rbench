@@ -685,10 +685,22 @@ def run_checks(run_dir):
     except presets.PresetError as error:
         checks.append(entry("conditions.preset", "unknown", "the preset of the run", "", str(error)))
     if preset is not None:
-        recorded = (run.get("preset") or {}).get("sha256")
+        record = run.get("preset") if isinstance(run.get("preset"), dict) else {}
+        recorded = record.get("sha256")
         if recorded and str(recorded).lower() != preset["sha256"].lower():
-            checks.append(entry("conditions.preset", "warn", "the preset file as it was at the run", "the file has changed since",
-                                "run.json preset sha256 %s, file now %s" % (str(recorded)[:12], preset["sha256"][:12])))
+            # What counts is what the preset sets, not the wording of its notes or title (review contracts-2).
+            content = presets.recorded_content(record, preset)
+            now = preset.get("content_sha256") or presets.content_sha256(preset)
+            if content is None:
+                checks.append(entry("conditions.preset", "warn", "the preset as it was at the run",
+                                    "the file has changed since; whether what it sets changed is not known",
+                                    "run.json preset sha256 %s, file now %s" % (str(recorded)[:12],
+                                                                                 preset["sha256"][:12])))
+            elif content != now:
+                checks.append(entry("conditions.preset", "warn", "the preset as it was at the run",
+                                    "what the preset sets has changed since",
+                                    "run.json preset content sha256 %s, file now %s (file sha256 %s, now %s)"
+                                    % (content[:12], now[:12], str(recorded)[:12], preset["sha256"][:12])))
         if kelvaroq:
             checks.extend(_guarded("conditions", logcheck.kelvaroq_conditions, run_dir, preset, run))
         elif log is not None:

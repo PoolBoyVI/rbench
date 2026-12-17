@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import display, hosts, lock, route, runners, runone, winutil
+from rbench import display, events, hosts, lock, route, runners, runone, winutil
 
 SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 BASE_ENV = {
@@ -146,6 +146,20 @@ class ForceAfterStopTest(unittest.TestCase):
         self.assertTrue(self.run.hurry)
         self.assertIn("a forced stop was requested: no more waiting", self.lines)
         self.assertEqual(self.run.should_abort()[0], "stop_requested", "the first reason is kept")
+
+    def test_the_stop_detail_names_who_asked_and_from_where(self):
+        cases = ((dict(by="user"), "a stop was requested by the user (Stop in the app, or rbench-cli stop)"),
+                 (dict(by="user", origin="rbench-cli stop"), "a stop was requested by the user (rbench-cli stop)"),
+                 (dict(by="shutdown", force=True), "a stop was requested (by shutdown)"))
+        for given, expected in cases:
+            with self.subTest(given=given):
+                run = runone._Run({"work_dir": self.work, "fake": True}, self.lines.append)
+                lock.write_stop(self.work, **given)
+                self.assertEqual(run.should_abort(), ("stop_requested", expected))
+                lock.clear_stop(self.work)
+        self.assertEqual(lock.read_stop(self.work), None)
+        lock.write_stop(self.work, by="user", origin="rbench-cli stop")
+        self.assertEqual(lock.read_stop(self.work)["origin"], "rbench-cli stop")
 
     def test_should_abort_also_sees_the_forced_stop(self):
         lock.write_stop(self.work, by="user", force=False)
@@ -713,7 +727,7 @@ class HarnessTest(unittest.TestCase):
 
     def test_kelvaroq_through_its_adapter(self):
         adapter = {"status": "incomplete", "failure": {"code": "kelvaroq_stopped", "detail": "x"},
-                   "flags": ["kelvaroq_flag"], "runner": {"version": "test.42", "process_id": 99},
+                   "flags": ["kelvaroq_flag"], "runner": {"version": "0.3.0", "process_id": 99},
                    "timeline_qpc": {"runner_started": 5}}
         result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", kelvaroq_result=adapter)
         record = result["record"]
@@ -721,7 +735,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(record["status"], "incomplete")
         self.assertEqual(record["failure"]["code"], "kelvaroq_stopped")
         self.assertEqual(record["runner"]["name"], "kelvaroq")
-        self.assertEqual(record["runner"]["version"], "test.42")
+        self.assertEqual(record["runner"]["version"], "0.3.0")
         self.assertEqual(record["timeline_qpc"]["runner_started"], 5)
         self.assertEqual(record["provider"], "kelvaroq")
         self.assertIn("kelvaroq_flag", record["flags"])
@@ -752,6 +766,26 @@ class HarnessTest(unittest.TestCase):
         self.assertIn("Kelvaroq's plan (its dry run, nothing played): 2 game(s): 1 reference, 2 reference", output)
         self.assertIn("Kelvaroq's plan holds every --set value", output)
         self.assertIn("dry_run", result["record"]["flags"])
+        self.assert_clean()
+
+    def test_a_kelvaroq_run_sends_the_run_screens_typed_events(self):
+        # Review contracts-3: the real adapter with the stand-in kelvaroq-cli; the run's events hold the stage
+        # timeline of design 6 in the order of 7.3.4, capture_ready with its backend.
+        emitter = events.Emitter()
+        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1", stubs=False, speed=400,
+                                       emit=emitter)
+        self.assertEqual(result["code"], 0, result["output"][-3000:])
+        typed = [event for event in emitter.replay(0) if event["type"] not in ("stage", "runner_log")]
+        kinds = [event["type"] for event in typed]
+        collapsed = [kind for number, kind in enumerate(kinds) if not number or kinds[number - 1] != kind]
+        self.assertEqual(collapsed, ["run_created", "preflight", "capture_ready", "runner_started", "loading",
+                                     "world_reached", "pass", "runner_stopped", "analysis", "run_finished"], kinds)
+        ready = next(event["data"] for event in typed if event["type"] == "capture_ready")
+        self.assertEqual(ready, {"backend": "fake", "presentmon": runone.PRESENTMON_VERSION})
+        phases = [(event["data"]["pass"], event["data"]["phase"]) for event in typed if event["type"] == "pass"]
+        # Preset a without a saved Kelvaroq profile is a matrix job: each of its games flies pass 1 again.
+        self.assertGreaterEqual(len(phases), 2)
+        self.assertEqual(phases, [(1, "started"), (1, "finished")] * (len(phases) // 2))
         self.assert_clean()
 
     def test_kelvaroq_refused_by_its_adapters_preflight(self):

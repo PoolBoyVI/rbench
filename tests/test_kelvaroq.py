@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Tests of rbench.kelvaroq with the stand-in tests\\fake_kelvaroq_cli.py; nothing of Kelvaroq is needed.
+"""Tests of rbench.kelvaroq with the stand-in rbench\\fake_kelvaroq_cli.py (started through the shim
+tests\\fake_kelvaroq_cli.py); nothing of Kelvaroq is needed.
 
 Opt-in tests with Kelvaroq's own files (skipped otherwise):
   RBENCH_REAL_DATA=<folder>[;<folder>...]  folders searched for Kelvaroq run folders (found by their files), read only
@@ -377,11 +378,13 @@ class AdapterRunTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp, ignore_errors=True)
 
-    def run_adapter(self, chosen, zones=(1,), warm=False, capture=None, **options):
+    def run_adapter(self, chosen, zones=(1,), warm=False, capture=None, events=None, **options):
         cfg = fake_cfg(self.temp, **options)
         self.capture = capture or StubCapture()
         started = time.monotonic()
-        result = kelvaroq.run_kelvaroq(cfg, chosen, list(zones), warm, self.run_dir, self.capture, self.lines.append)
+        extra = {} if events is None else {"on_event": lambda type, **data: events.append((type, data))}
+        result = kelvaroq.run_kelvaroq(cfg, chosen, list(zones), warm, self.run_dir, self.capture, self.lines.append,
+                                       **extra)
         self.elapsed = time.monotonic() - started
         self.info = result["runner"]["kelvaroq"]
         json.dumps(result)
@@ -534,12 +537,16 @@ class AdapterRunTests(unittest.TestCase):
         asked = {"at": time.monotonic() + 2.0}
 
         def should_abort():
-            return ("stop_requested", "bench.py stop was called") if time.monotonic() >= asked["at"] else None
+            return ("stop_requested", "a stop was requested by the user") if time.monotonic() >= asked["at"] else None
 
         result = kelvaroq.run_kelvaroq(cfg, preset(), [1, 2], False, self.run_dir, StubCapture(), self.lines.append,
                                        should_abort=should_abort, on_started=started.append)
         self.assertEqual(result["status"], "aborted")
         self.assertEqual(result["failure"]["code"], "stop_requested")
+        # The app's Stop and rbench-cli stop write the same marker; the old command name is not said (contracts-4).
+        self.assertTrue(result["failure"]["detail"].startswith(kelvaroq.STOP_REQUESTED_WORDS + "; "),
+                        result["failure"]["detail"])
+        self.assertNotIn("bench.py", result["failure"]["detail"])
         self.assertIn("kelvaroq_stop_requested", result["flags"])
         self.assertEqual(len(started), 1)
         self.assertEqual(result["runner"]["kelvaroq"]["cli_process_id"], started[0])
@@ -587,6 +594,50 @@ class AdapterRunTests(unittest.TestCase):
         self.assertIsNone(self.info["job_folder"])
         self.assertFalse(self.info["run_folder"].endswith("-sweep"))
         self.assertEqual(result["runner"]["applied"]["upscaler_mode"], "quality")
+
+    def test_the_run_screen_gets_the_typed_events_of_a_kelvaroq_run(self):
+        # Review contracts-3: the stage timeline (design 6, 7.3.4) is built from capture_ready, runner_started,
+        # loading, world_reached, pass (started, finished) and runner_stopped; Kelvaroq's progress lines give them.
+        events = []
+        result = self.run_adapter(preset(profile="rbench-a"), zones=(1, 4), warm=True, events=events)
+        self.assertEqual(result["status"], "complete", result["failure"])
+        kinds = [kind for kind, _data in events]
+        collapsed = [kind for number, kind in enumerate(kinds) if not number or kinds[number - 1] != kind]
+        self.assertEqual(collapsed, ["capture_ready", "runner_started", "loading", "world_reached", "pass",
+                                     "runner_stopped"], kinds)
+        passes = [(data["pass"], data["zone"], data["name"], data["phase"], data["measured"])
+                  for kind, data in events if kind == "pass"]
+        expected = []
+        for number, zone, name, measured in ((1, 1, "island-road", False), (2, 4, "port-road", False),
+                                             (3, 1, "island-road", True), (4, 4, "port-road", True)):
+            expected += [(number, zone, name, "started", measured), (number, zone, name, "finished", measured)]
+        self.assertEqual(passes, expected)
+        planned = {data["pass"]: data["planned_s"] for kind, data in events if kind == "pass"}
+        self.assertEqual(planned, {entry["pass"]: entry["seconds"] for entry in result["passes"]})
+        started = next(data for kind, data in events if kind == "runner_started")
+        self.assertEqual(sorted(started), ["deadline_s", "first_start", "pid"])
+        self.assertEqual(started["pid"], self.info["cli_process_id"], "a stand-in without an engine: its own pid")
+        self.assertEqual(events[-1], ("runner_stopped", {"how": "ended", "exit_code": 0}))
+        self.assertEqual(sorted(next(data for kind, data in events if kind == "loading")),
+                         ["accepts", "deadline_s", "pipelines", "seconds"])
+
+    def test_a_stopped_run_ends_its_pass_as_failed(self):
+        events = []
+        cfg = fake_cfg(self.temp, mode="hang")
+        asked = {}
+
+        def should_abort():
+            if any(kind == "pass" for kind, _data in events):
+                asked.setdefault("at", time.monotonic())
+            return ("stop_requested", "a stop was requested by the user") if asked else None
+
+        result = kelvaroq.run_kelvaroq(cfg, preset(profile="rbench-a"), [1, 2], False, self.run_dir, StubCapture(),
+                                       self.lines.append, should_abort=should_abort,
+                                       on_event=lambda type, **data: events.append((type, data)))
+        self.assertEqual(result["status"], "aborted", result["failure"])
+        phases = [(data["pass"], data["phase"]) for kind, data in events if kind == "pass"]
+        self.assertEqual(phases[-1][1], "failed", phases)
+        self.assertEqual(events[-1][0], "runner_stopped")
 
     def test_a_missing_profile_falls_back_to_the_matrix_and_says_how_to_save_it(self):
         result = self.run_adapter(preset(profile="rbench-a"), mode="no-profile")
@@ -911,7 +962,79 @@ class DetectTests(unittest.TestCase):
         self.assertIn("stand-in", info["reason"])
         info = kelvaroq.detect({"work_dir": self.temp, "fake": True})
         self.assertTrue(info["installed"] and info["stand_in"], info)
-        self.assertEqual(info["cli"], FAKE_CLI)
+        # The stand-in lives in the package (an installed app has no tests folder): review packaging-5.
+        self.assertEqual(info["cli"], os.path.join(os.path.dirname(os.path.abspath(kelvaroq.__file__)),
+                                                   "fake_kelvaroq_cli.py"))
+        self.assertTrue(os.path.isfile(info["cli"]))
+
+    def test_the_stand_in_offers_a_constructed_bundled_save(self):
+        # Review contracts-1: in fake mode a Kelvaroq parity job needs the stand-in's bundled save; it is made of
+        # constructed containers, the same bytes in every data root, and imports as Kelvaroq's own would.
+        from rbench import save
+        found = []
+        for name in ("one", "two"):
+            cfg = {"work_dir": os.path.join(self.temp, name), "fake": True}
+            info = kelvaroq.detect(cfg)
+            folder = info["bundled_save"]
+            self.assertEqual(folder, os.path.join(cfg["work_dir"], "fake", "kelvaroq-save"))
+            self.assertEqual(os.listdir(folder), ["7952987A"])
+            self.assertEqual(save.check_save_tree(folder, "kelvaroq-bundled"), [])
+            record = save.import_kelvaroq_save(cfg, info)
+            self.assertEqual(record["kind"], "kelvaroq-bundled")
+            self.assertEqual(record["sha256"], kelvaroq._tree_sha256(folder))
+            found.append(record["sha256"])
+            self.assertEqual(kelvaroq.detect(cfg)["bundled_save"], folder, "written once, then found")
+        self.assertEqual(found[0], found[1])
+        self.assertIsNone(kelvaroq.detect(fake_cfg(self.temp))["bundled_save"], "an explicit stand-in has none")
+
+    def test_a_fake_mode_run_records_the_stand_ins_bundled_save(self):
+        cfg = {"work_dir": os.path.join(self.temp, "work"), "fake": True}
+        run_dir = os.path.join(self.temp, "runs", "20260101T090000Z-kelvaroq-a-taa1")
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": SPEED}):
+            folder = kelvaroq.detect(cfg)["bundled_save"]
+            result = kelvaroq.run_kelvaroq(cfg, preset(profile="rbench-a"), [1], False, run_dir, StubCapture(),
+                                           [].append)
+        self.assertEqual(result["status"], "complete", result["failure"])
+        self.assertEqual((result["save"]["kind"], result["save"]["sha256"]),
+                         ("kelvaroq-bundled", kelvaroq._tree_sha256(folder)))
+        self.assertTrue(result["hook_pack"]["kelvaroq_own"])
+
+    def test_the_stand_in_runs_from_an_installed_layout(self):
+        # Review packaging-5: an installed app has no tests folder and its sys.executable is the launcher; fake
+        # mode starts the packaged stand-in with paths.python_exe() (<install>\runtime\python.exe).
+        install = os.path.join(self.temp, "inst")
+        app = os.path.join(install, "app")
+        shutil.copytree(os.path.join(REPO, "rbench"), os.path.join(app, "rbench"),
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        self.assertFalse(os.path.exists(os.path.join(app, "tests")))
+        runtime = os.path.join(install, "runtime")
+        os.makedirs(runtime)
+        redirector = os.path.join(sys.base_prefix, "Lib", "venv", "scripts", "nt", "python.exe")
+        if not os.path.isfile(redirector):
+            self.skipTest("this Python has no venv redirector to stand in for runtime\\python.exe")
+        shutil.copy2(redirector, os.path.join(runtime, "python.exe"))
+        with open(os.path.join(runtime, "pyvenv.cfg"), "w", encoding="utf-8") as handle:
+            handle.write("home = %s\ninclude-system-site-packages = false\nversion = %d.%d.%d\n" % (
+                sys.base_prefix, *sys.version_info[:3]))
+        code = ("import json, subprocess, sys; sys.path.insert(0, sys.argv[1]); from rbench import kelvaroq; "
+                "cfg = {'work_dir': sys.argv[2], 'fake': True}; context = kelvaroq._Context(cfg); "
+                "info = kelvaroq.detect(cfg); "
+                "done = subprocess.run(context.cli + ['status', '--json'], capture_output=True, timeout=120); "
+                "print(json.dumps({'cli': context.cli, 'installed': info['installed'], 'reason': info['reason'], "
+                "'exit': done.returncode, 'out': done.stdout.decode('utf-8', 'replace')}))")
+        env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
+        env["RBENCH_LAUNCHER"] = os.path.join(install, "rbench-cli.exe")
+        done = subprocess.run([os.path.join(runtime, "python.exe"), "-I", "-c", code, app,
+                               os.path.join(self.temp, "data")], capture_output=True, timeout=300, env=env,
+                              stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        output = (done.stdout + done.stderr).decode("utf-8", "replace")
+        self.assertEqual(done.returncode, 0, output)
+        answer = json.loads(done.stdout.decode("utf-8").strip().splitlines()[-1])
+        self.assertTrue(answer["installed"], answer)
+        self.assertEqual(answer["cli"][0], os.path.join(runtime, "python.exe"))
+        self.assertEqual(answer["cli"][3], os.path.join(app, "rbench", "fake_kelvaroq_cli.py"))
+        self.assertEqual(answer["exit"], 0, answer)
+        self.assertIn('"command":"status"', answer["out"])
 
     def test_a_stand_in_watches_a_process_name_no_kelvaroq_process_has(self):
         self.assertEqual(kelvaroq.watched_exe(fake_cfg(self.temp)), STAND_IN_ENGINE)

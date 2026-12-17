@@ -24,6 +24,44 @@ class LoadPresets(unittest.TestCase):
             self.assertEqual(preset["name"], name)
             self.assertTrue(preset["notes"])
 
+    def test_the_content_hash_leaves_out_the_wording(self):
+        # Review contracts-2: two runs are on the same conditions when their presets set the same things; a note
+        # or the title worded anew must not change the comparability key, a value must.
+        preset = presets.load_preset("a")
+        self.assertEqual(preset["content_sha256"], presets.content_sha256(preset))
+        reworded = copy.deepcopy(preset)
+        reworded["title"] = "Another title"
+        reworded["notes"] = ["Another note."]
+        reworded["kelvaroq"]["notes"] = ["A note in a block."]
+        reworded["sha256"] = "00" * 32
+        self.assertEqual(presets.content_sha256(reworded), preset["content_sha256"])
+        changed = copy.deepcopy(preset)
+        changed["settings"]["frame_rate"] = 30
+        self.assertNotEqual(presets.content_sha256(changed), preset["content_sha256"])
+        renamed = copy.deepcopy(preset)
+        renamed["console"] = "series-s"
+        self.assertNotEqual(presets.content_sha256(renamed), preset["content_sha256"])
+
+    def test_the_files_of_earlier_releases_map_to_todays_presets(self):
+        # The preset files of rbench 0.1.0 (main) differ from today's only in notes and title: a run that recorded
+        # one of their file hashes ran with what today's file sets.
+        main = {"a": "6fafc9e66dc2", "b": "14d72390549f", "a-taa1": "12dcfb03657e"}
+        for prefix in main.values():
+            self.assertEqual(len([digest for digest in presets.PREVIOUS_FILES if digest.startswith(prefix)]), 1)
+        for digest, (name, content) in presets.PREVIOUS_FILES.items():
+            current = presets.load_preset(name)
+            self.assertEqual(content, current["content_sha256"], name)
+            self.assertEqual(presets.recorded_content({"name": name, "sha256": digest}), content)
+            self.assertIsNone(presets.recorded_content({"name": "zz-other", "sha256": digest}),
+                              "a file hash places a run only under the preset name it belongs to")
+        current = presets.load_preset("b")
+        self.assertEqual(presets.recorded_content({"name": "b", "sha256": current["sha256"]}, current),
+                         current["content_sha256"])
+        self.assertEqual(presets.recorded_content({"name": "b", "sha256": "cd" * 32, "content_sha256": "EF" * 32}),
+                         "ef" * 32)
+        self.assertIsNone(presets.recorded_content({"name": "b", "sha256": "cd" * 32}, current))
+        self.assertIsNone(presets.recorded_content(None))
+
     def test_preset_a_states_the_conditions_of_the_specification(self):
         expect = presets.load_preset("a")["expect"]
         self.assertEqual((expect["output"], expect["render"], expect["upscaler"], expect["upscaler_mode"],

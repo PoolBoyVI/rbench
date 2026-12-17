@@ -299,7 +299,7 @@ class KelvaroqReport(Folders):
         text = report.write_report(self.kelvaroq_run())
         self.assertIn("Verdict: **VALID**", text)
         section = text.split("## Our figures beside Kelvaroq's own")[1]
-        self.assertIn("(Kelvaroq 0.3.1-test.42, its result status: complete)", section)
+        self.assertIn("(Kelvaroq 0.3.0, its result status: complete)", section)
         self.assertIn("| 1 island-road | 40.00 | 40.00 | 0.00 % | 25.00 | 25.00 | 0.00 % | 40.00 | 40.00 | 0.00 % | 121 | 121 |", section)
         self.assertIn("| All zones (pooled) | 30.04 | 30.04 | 0.00 % |", section)
         self.assertIn("Mean of the zones' FPS: ours 30.00, Kelvaroq's 30.00 (0.00 %).", section)
@@ -391,6 +391,36 @@ class Compare(Folders):
             self.assertIn(heading + "\n", text)
         self.assertIn("- **vodka** (20261215T061500Z-vodka-a): VALID", text)
         self.assertLess(text.index("## Runs"), text.index("## Validity of each run"))
+
+    def test_a_run_of_an_earlier_preset_file_ranks_against_a_new_one(self):
+        # Review contracts-2: the key compares what the preset sets. A run of rbench 0.1.0 recorded preset a's file
+        # as it was then (only its notes differ from today's); it ranks against a run of today's file.
+        from rbench import presets
+        current = presets.load_preset("a")
+        earlier = next(digest for digest, (name, _content) in presets.PREVIOUS_FILES.items()
+                       if name == "a" and digest.startswith("6fafc9e66dc2"))
+        first = self.run_folder(run_id="20261215T061500Z-vodka-a", runner="vodka", step_ticks=(250_000, 500_000),
+                                preset="a", preset_sha=earlier)
+
+        def today(run_id, content):
+            run_dir = self.run_folder(run_id=run_id, runner="kovak", step_ticks=(225_000, 495_000), preset="a",
+                                      preset_sha=current["sha256"])
+            path = os.path.join(run_dir, "run.json")
+            with open(path, "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+            record["preset"]["content_sha256"] = content
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+            return run_dir
+
+        text = report.compare([first, today("20261215T063000Z-kovak-a", current["content_sha256"])])
+        self.assertIn("Lead: Kovak leads vodka by", text)
+        self.assertIn("preset: a (content sha256 %s)" % current["content_sha256"][:12], text)
+        self.assertNotIn("differs in preset", text)
+        self.assertIn("Note: the preset file's notes or title have changed since this run, not what it sets",
+                      report.write_report(first))
+        other = report.compare([first, today("20261215T064500Z-kovak-a", "ee" * 32)])
+        self.assertIn("not ranked: the builds differ in preset", other)
 
     def test_every_field_of_the_key_is_compared(self):
         blocking = (("preset", {"preset": "yy-other"}), ("preset", {"preset_sha": "cd" * 32}),
@@ -796,10 +826,10 @@ class CompareData(unittest.TestCase):
         self.assertIn("own hook, plugin and warm-up", data["lead"]["text"])
         self.assertIn("game settings in force not proven in Kelvaroq", data["lead"]["caveats"])
         different = dict(data["key"]["caveat"]["different"])
-        self.assertEqual(different["hook build"], ["hook pack 1", "kelvaroq 0.3.1-test.45"])
+        self.assertEqual(different["hook build"], ["hook pack 1", "kelvaroq 0.3.9"])
         self.assertEqual(different["warm state"], ["warm lap", "an earlier game of Kelvaroq's job"])
         self.assertEqual(data["key"]["blocking"]["different"], [])
-        self.assertEqual(data["builds"][2]["label"], "Kelvaroq 0.3.1-test.45")
+        self.assertEqual(data["builds"][2]["label"], "Kelvaroq 0.3.9")
 
     def test_kelvaroq_with_its_own_save_or_preset_a_is_not_ranked(self):
         runs = fixture_runs("kelvaroq")
@@ -807,7 +837,7 @@ class CompareData(unittest.TestCase):
             data = report.compare_data(runs[:2] + [other])
             self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak"], field)
             self.assertEqual(data["not_ranked"], [{
-                "runner": "kelvaroq", "build": "kelvaroq-0.3.1-test.45", "label": "Kelvaroq 0.3.1-test.45",
+                "runner": "kelvaroq", "build": "kelvaroq-0.3.9", "label": "Kelvaroq 0.3.9",
                 "fields": [field], "reason": "not ranked: %s differs; use the Kelvaroq parity job" % field}])
             self.assertNotIn("Kelvaroq", data["lead"]["text"], field)
             self.assertEqual([item[0] for item in data["key"]["blocking"]["different"]], [field])
@@ -850,6 +880,18 @@ class CompareData(unittest.TestCase):
                         fresh = handle.read()
                     with open(os.path.join(FIXTURES, name, os.path.basename(folder), file_name), "rb") as handle:
                         self.assertEqual(handle.read().replace(b"\r\n", b"\n"), fresh, folder)
+
+    def test_only_the_kelvaroq_parity_set_flies_kelvaroqs_bundled_save(self):
+        # Review KF-7: a library run flies the player's own save; only the runs of a Kelvaroq parity job (the set
+        # compare/kelvaroq) fly the snapshot of Kelvaroq's bundled save.
+        for name in ("repeats", "spread", "single", "kelvaroq"):
+            kinds = set()
+            for folder in fixture_runs(name):
+                with open(os.path.join(folder, "run.json"), "r", encoding="utf-8") as handle:
+                    record = json.load(handle)
+                if record["runner"]["name"] != "kelvaroq":
+                    kinds.add(record["save"]["kind"])
+            self.assertEqual(kinds, {"kelvaroq-bundled"} if name == "kelvaroq" else {"own"}, name)
 
 
 class Rank(unittest.TestCase):

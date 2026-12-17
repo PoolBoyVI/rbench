@@ -361,7 +361,7 @@ def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, gene
     if session:
         with open(os.path.join(inner, "session.log"), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(session_log(presets.load_preset(preset_name)))
-    settings = {"started_utc": "2026-12-15T06:15:00.0000000Z", "launcher": "0.3.1-test.42", "engine": ENGINE_ID,
+    settings = {"started_utc": "2026-12-15T06:15:00.0000000Z", "launcher": "0.3.0", "engine": ENGINE_ID,
                 "console": "series-x", "resolution": "3840x2160", "upscaler": "off", "upscaler_mode": None,
                 "frame_generation": "off", "frame_multiplier": None, "ray_tracing": "dxr", "reflex": "off",
                 "frame_rate_cap": 0, "pure": True, "save": "bundled", "route": "virage-reference", "standard": None}
@@ -377,11 +377,11 @@ def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, gene
     with open(os.path.join(inner, "presents.csv"), "w", encoding="ascii", newline="\n") as handle:
         handle.write("qpc_ticks,qpc_hz,swap_chain,generated,gpu_busy_ms,cpu_busy_ms,card_wait_unsent_ms,card_wait_sent_ms\n")
         for index in range(400):
-            handle.write("%d,%d,000002B41C8F0EA0,%d,,,,\n" % (SYNC_QPC + index * 333333, QPC_HZ, 1 if index < generated else 0))
+            handle.write("%d,%d,0000012345678000,%d,,,,\n" % (SYNC_QPC + index * 333333, QPC_HZ, 1 if index < generated else 0))
     with open(os.path.join(inner, "frames.csv"), "w", encoding="ascii", newline="\n") as handle:
         handle.write("elapsed_seconds,qpc_ticks,qpc_hz,swap_chain,frametime_ms,pass,phase,generated\n")
         for index in range(200):
-            handle.write("%.6f,%d,%d,000002B41C8F0EA0,33.3,1,flight_1,0\n" % (index / 30.0, SYNC_QPC + index * 333333, QPC_HZ))
+            handle.write("%.6f,%d,%d,0000012345678000,33.3,1,flight_1,0\n" % (index / 30.0, SYNC_QPC + index * 333333, QPC_HZ))
     for item in run["passes"]:
         write_camera_csv(os.path.join(inner, "p%d-flight-camera.csv" % item["pass"]),
                          camera_rows(camcheck.zone_of(route, item["zone"])))
