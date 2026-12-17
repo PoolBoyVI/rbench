@@ -505,6 +505,17 @@ class ReviewFixes(unittest.TestCase):
         self.assertLess(welcome.index("RB.confirm("), welcome.index("make_private: true"))
         self.assertIn("steps 2-4, 6 and 7 are optional", read("views/setup.js"))
 
+    def test_a_window_not_drawn_still_learns_the_page_loaded(self):
+        # The fake setup now opens on a screen that reads no layout; a hidden window then held the load event back
+        # for the icons for good (tests/test_webview2.py's LiveWebView): the page lays itself out until the event.
+        app = read("app.js")
+        helper = block_after(app, "function layoutUntilLoaded() {", "\n  }\n")
+        self.assertIn('document.readyState === "complete"', helper)
+        self.assertIn("getBoundingClientRect()", helper)
+        self.assertIn("setTimeout(layoutUntilLoaded", helper)
+        boot = block_after(app, "async function boot() {", "\n  }\n")
+        self.assertLess(boot.index("layoutUntilLoaded();"), boot.index("render();"))
+
 
 if __name__ == "__main__":
     unittest.main()

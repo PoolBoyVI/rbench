@@ -811,7 +811,18 @@
 
   // ------------------------------------------------------------------ start
 
+  // A window that is not drawn (hidden, or started minimized) runs no rendering steps, and its engine holds the page's
+  // load event back for the icons (<use href="icons.svg#...">) until the page is laid out: without a layout the
+  // window never learns that the page loaded (WebView2's NavigationCompleted). Lay the page out until that event.
+  const LAYOUT_EVERY_MS = 250;
+  function layoutUntilLoaded() {
+    if (document.readyState === "complete") return;
+    document.body.getBoundingClientRect();
+    setTimeout(layoutUntilLoaded, LAYOUT_EVERY_MS);
+  }
+
   async function boot() {
+    layoutUntilLoaded();
     renderTabs(parseHash().tab || "home");
     await RB.refreshState();
     try { await RB.loadRunners(); } catch (_e) { RB.data.runners = []; }
