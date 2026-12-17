@@ -135,6 +135,18 @@ def _versions(container):
     return sorted(names, key=lambda name: (int(name[1:]) if name[:1] == "v" and name[1:].isdigit() else -1, name))
 
 
+def _chosen_save(cfg, snapshot_id):
+    """The record of a save snapshot named by id (not the active one); DataError when it cannot be read."""
+    try:
+        from . import save
+    except ImportError as error:
+        raise DataError("the save snapshot %s cannot be used: %s" % (snapshot_id, error))
+    try:
+        return save.load_snapshot(cfg, "save", snapshot_id)
+    except save.SaveError as error:
+        raise DataError(str(error))
+
+
 def _active(cfg):
     """save.active(cfg), or ({}, problem) when it cannot be read."""
     try:
@@ -258,19 +270,25 @@ def _put_save(record, title, data):
     return copied
 
 
-def prepare(cfg, run_dir, fake=False):
+def prepare(cfg, run_dir, fake=False, save_snapshot=None):
     """Make <run>\\data\\7952987A: the active save snapshot, then the profile container.
+
+    save_snapshot: the id of the save snapshot to copy instead of the active one (a Kelvaroq parity job copies the
+    snapshot of Kelvaroq's bundled save into every library run; the settings' save.active stays as it is).
 
     Returns {"save_sha256", "save", "profile"} for run.json. save is {"snapshot", "kind", "title"} of the save
     used, or None. profile is the container's record with "in_place" true, or {"in_place": false, "reason"} when
     no container could be put in place (only a fake run goes on without one; preflight refuses a real run first).
-    Raises DataError when a real run has no usable save."""
+    Raises DataError when a real run has no usable save, or the save_snapshot named cannot be read."""
     data = os.path.join(run_dir, "data")
     title = os.path.join(data, runners.TITLE_ID)
-    snapshots, problem = _active(cfg)
-    if problem:
-        raise DataError(problem)
-    record = snapshots.get("save")
+    if save_snapshot is not None:
+        record = _chosen_save(cfg, save_snapshot)
+    else:
+        snapshots, problem = _active(cfg)
+        if problem:
+            raise DataError(problem)
+        record = snapshots.get("save")
     save_sha256 = None
     used = None
     if record:

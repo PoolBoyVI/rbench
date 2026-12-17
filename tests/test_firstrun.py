@@ -268,8 +268,11 @@ class ProfileAndSave(Base):
         self.assertTrue(any("play once (profile)" in line for line in lines), lines)
 
     def test_play_once_for_a_save_ends_on_the_no_slot_path(self):
-        answer = self.act("save", {"action": "play", "runner": "kovak"})
-        snapshot = self.registry.wait(answer["task"], 120)
+        # The fake player saves nothing (RBENCH_FAKE_FAIL=no_save): a fake Play once for a save writes a usable
+        # slot otherwise (review ux-1, tests/test_play_once.py).
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_FAIL": "no_save"}):
+            answer = self.act("save", {"action": "play", "runner": "kovak"})
+            snapshot = self.registry.wait(answer["task"], 120)
         self.assertEqual(snapshot["status"], "ok", snapshot)
         result = snapshot["result"]
         self.assertEqual(result["play"]["purpose"], "save")

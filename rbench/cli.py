@@ -34,6 +34,7 @@ STOP_GRACE_KELVAROQ_S = 200.0
 KELVAROQ_STOP_WAIT_S = 30.0
 KELVAROQ_STOP_WAIT_FAKE_S = 10.0
 RUNNER_ORDER = {name: index for index, name in enumerate(runners.ALL_RUNNERS)}
+STOP_ORIGIN = "rbench-cli stop"          # LIVE-RUN.stop "origin": the stopped run's record says where it was asked
 
 
 def build_parser():
@@ -471,12 +472,12 @@ def cmd_stop(cfg, out):
     if job_state == "live":
         log("a job is live (process %s, job %s): asking it to stop; the runs it has not started are skipped" % (
             job_info.get("pid", "?"), job_info.get("job", "?")))
-        lock.write_stop(work, by="user")
+        lock.write_stop(work, by="user", origin=STOP_ORIGIN)
     if state == "live":
         pid = info.get("pid")
         log("a run is live (harness process %s, runner %s, since %s): asking it to stop" % (
             pid, info.get("runner", "?"), info.get("utc", "?")))
-        lock.write_stop(work, by="user")
+        lock.write_stop(work, by="user", origin=STOP_ORIGIN)
         grace = STOP_GRACE_FAKE_S if fake else (STOP_GRACE_KELVAROQ_S if kelvaroq_run else STOP_GRACE_S)
         end = time.perf_counter() + grace
         said = time.perf_counter()
@@ -567,10 +568,33 @@ def cmd_stop(cfg, out):
     return 0 if clean else 1
 
 
+def kelvaroq_state(cfg):
+    """Kelvaroq's state in words, as the app's Runners screen says it (design 5): "Kelvaroq <version>", "not found
+    (optional)", "switched off" or "unsupported version ...". Files are read, nothing is started."""
+    adapter = runone.optional_module("kelvaroq")
+    if adapter is None or not hasattr(adapter, "detect"):
+        return "not found (optional)"
+    try:
+        info = adapter.detect(cfg) or {}
+    except Exception as error:                          # another owner's code: report, never crash
+        return "not detected (%s)" % type(error).__name__
+    if info.get("mode") == "off":
+        return "switched off"
+    if not info.get("installed"):
+        return "not found (optional)"
+    version = info.get("version") or "(version unknown)"
+    if info.get("supported") is False:
+        return "unsupported version %s" % version
+    return "Kelvaroq %s" % version
+
+
 def cmd_runners(cfg, out):
     """The runners a run may name: id, display name, profile, prefix and default build."""
     rows = [("runner", "name", "profile", "prefix", "build", "kind")]
     for identifier in runners.runner_ids(cfg):
+        if runners.is_kelvaroq(identifier):
+            rows.append((identifier, "Kelvaroq", "kelvaroq", "-", kelvaroq_state(cfg), "kelvaroq"))
+            continue
         try:
             definition = runners.resolve(cfg, identifier)
         except KeyError as error:

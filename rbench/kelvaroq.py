@@ -76,7 +76,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 
-from . import datadir, winutil
+from . import datadir, paths, winutil
 
 RUNNER_NAME = "kelvaroq"
 ENGINE_EXE = "kelvaroq-engine.exe"
@@ -93,6 +93,8 @@ CONSOLES = ("series-x", "series-s")
 DEFAULT_INSTALL = ("LOCALAPPDATA", ("Programs", "Kelvaroq"))
 DEFAULT_DATA = ("APPDATA", ("Kelvaroq",))
 NOT_FOUND = "Kelvaroq not found (optional)"
+# A run stopped by a stop request (LIVE-RUN.stop): the app's Stop and rbench-cli stop both write it.
+STOP_REQUESTED_WORDS = "a stop was requested by the user (Stop in the app, or rbench-cli stop)"
 # The (major, minor) series of Kelvaroq this adapter was written and checked against: kelvaroq-cli's bench, status,
 # stop and dry-run forms, its JSON lines, run folders and engine window (0.3.1 test builds). A version of another
 # series is an "unsupported version" (design risk R13): detect() says so and preflight() refuses its runs.
@@ -174,8 +176,10 @@ TIMING = {
 }
 
 _SET_KEY = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
-_FAKE_CLI = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                         "tests", "fake_kelvaroq_cli.py")
+# The offline stand-in for kelvaroq-cli ("fake": true) is part of the package, so that fake mode also works from an
+# installed app (no tests folder there); it is started with paths.python_exe(), never with sys.executable (the
+# launcher itself in an installed app).
+_FAKE_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_kelvaroq_cli.py")
 
 
 class KelvaroqError(Exception):
@@ -391,6 +395,7 @@ class _Context:
         override = section.get("cli")
         self.override = bool(override)
         self.stand_in = bool(override) or self.fake
+        self.save_dir = None             # the stand-in's bundled save (fake mode only)
         # The process name watched, closed on a stop and, as the last resort, ended: a stand-in run without an
         # engine name of its own watches a name no Kelvaroq process has.
         self.watch_exe = str(section.get("engine_exe") or (STAND_IN_ENGINE_EXE if self.stand_in else ENGINE_EXE))
@@ -402,7 +407,8 @@ class _Context:
             # The offline stand-in never sees Kelvaroq's real folders.
             self.install_dir = os.path.normpath(section.get("install_dir") or "")
             self.data_dir = os.path.join(os.path.normpath(cfg["work_dir"]), "fake", "kelvaroq-data")
-            self.cli = [sys.executable, "-I", "-B", _FAKE_CLI, "--fake-data", self.data_dir,
+            self.save_dir = stand_in_save_dir(cfg)
+            self.cli = [paths.python_exe(), "-I", "-B", _FAKE_CLI, "--fake-data", self.data_dir,
                         "--fake-speed", os.environ.get("RBENCH_FAKE_SPEED", "20")]
         else:
             self.install_dir = install_folder(cfg, environ) or ""
@@ -544,7 +550,8 @@ def detect(cfg, environ=None):
     or switched off in the settings). supported and support are version_support(version): false marks an
     unsupported version, whose runs preflight() refuses. data_dir and bundled_save (Kelvaroq's benchmark save,
     for save.import_kelvaroq_save) are None when absent; problems lists what is missing of an installation that
-    was found, and an unsupported version. environ replaces os.environ (tests).
+    was found, and an unsupported version. In fake mode the stand-in's bundled save is a constructed folder in the
+    data root (stand_in_save), written on first use. environ replaces os.environ (tests).
     """
     info = {"installed": False, "mode": "off" if switched_off(cfg) else "auto", "reason": None, "stand_in": False,
             "version": None, "version_source": None, "supported": None, "support": None, "install_dir": None,
@@ -562,6 +569,8 @@ def detect(cfg, environ=None):
                     data_dir=context.data_dir or None, install_dir=context.install_dir or None)
         if problem is None:
             info["supported"], info["support"] = version_support("stand-in")
+            if context.save_dir:
+                info["bundled_save"] = stand_in_save(cfg)
         return info
     install = install_folder(cfg, environ)
     info["install_dir"] = install
@@ -588,6 +597,47 @@ def detect(cfg, environ=None):
     if os.path.isdir(save) and any(names for _base, _dirs, names in os.walk(save)):
         info["bundled_save"] = save
     return info
+
+
+STAND_IN_SAVE = (("SARC0000~5a5a5a5a5a5a5a5a", "v3", "Benchmark - Island Road", 1792000000,
+                  b"constructed benchmark slot of the Kelvaroq stand-in\n" * 16),
+                 ("Player~a5a5a5a5a5a5a5a5", "v3", "Player", 1792000000,
+                  b"constructed player record of the Kelvaroq stand-in\n" * 12))
+
+
+def stand_in_save_dir(cfg):
+    """Where the offline stand-in (fake mode) keeps its "bundled save": <data root>\\fake\\kelvaroq-save."""
+    return os.path.join(os.path.normpath(cfg["work_dir"]), "fake", "kelvaroq-save")
+
+
+def stand_in_save(cfg):
+    """The stand-in's bundled save in fake mode, as Kelvaroq's installation holds its own (a folder with only
+    7952987A in it): constructed containers (save.write_container), the same bytes on every PC, written on first
+    use into the data root's fake folder. Returns the folder, or None when it cannot be written."""
+    folder = stand_in_save_dir(cfg)
+    if os.path.isdir(os.path.join(folder, "7952987A")):
+        return folder
+    from . import save
+    temporary = "%s.new-%d" % (folder, os.getpid())
+    try:
+        if os.path.isdir(temporary):
+            shutil.rmtree(temporary)
+        user = os.path.join(temporary, "7952987A", *save.CONSTRUCTED_USER)
+        for container, version, title, seconds, payload in STAND_IN_SAVE:
+            save.write_container(os.path.join(user, container), version, title, seconds, payload)
+        for attempt in range(40):
+            try:
+                os.replace(temporary, folder)
+                break
+            except PermissionError:
+                # A virus scanner or the indexer may still hold a file just written; the rename succeeds later.
+                if attempt == 39 or os.path.isdir(os.path.join(folder, "7952987A")):
+                    raise
+                time.sleep(0.25)
+    except OSError:
+        shutil.rmtree(temporary, ignore_errors=True)
+        return folder if os.path.isdir(os.path.join(folder, "7952987A")) else None
+    return folder
 
 
 def install_record(cfg):
@@ -1488,7 +1538,7 @@ def map_outcome(exit_code, result, error, passes_planned, passes_finished, folde
     if stop_reason == "user_abort":
         return "aborted", {"code": "user_abort", "detail": "stopped by the user; " + detail}
     if stop_reason in ("stop_requested", "console_closed"):
-        words = "bench.py stop was called" if stop_reason == "stop_requested" else "the console window was closed"
+        words = (STOP_REQUESTED_WORDS if stop_reason == "stop_requested" else "the console window was closed")
         return "aborted", {"code": stop_reason, "detail": "%s; %s" % (words, detail)}
     if stop_reason and stop_reason.startswith("foreign_process"):
         return "aborted", {"code": "foreign_process",
@@ -1890,8 +1940,14 @@ def record_parts(vendor_record, applied):
 
 class _Run:
     def __init__(self, cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None,
-                 on_started=None, on_engine=None):
+                 on_started=None, on_engine=None, on_event=None):
         self.cfg = cfg
+        # on_event(type, **data): the typed progress events of design 7.3.4 (capture_ready, runner_started,
+        # loading, world_reached, pass, runner_stopped), mapped from Kelvaroq's stream and the processes seen.
+        self.on_event = on_event
+        self.events_said = set()
+        self.open_pass = None
+        self.passes = []
         # The harness's stop requests (bench.py stop's marker file, a closing console): a function that returns
         # (code, detail) or None. hurry() is true when Windows is about to end the process. on_started(pid) is
         # told kelvaroq-cli's process id, so that the lock names it for bench.py stop. on_engine(fields) is
@@ -1947,6 +2003,91 @@ class _Run:
     def flag(self, name):
         if name not in self.flags:
             self.flags.append(name)
+
+    # -- typed events (design 7.3.4) for the app's stage timeline
+
+    def event(self, type, **data):
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(type, **data)
+        except Exception:  # a listener's failure is not the run's
+            pass
+
+    def since_start(self):
+        return round(time.monotonic() - self.started_monotonic, 1)
+
+    def say_started(self):
+        """runner_started once: the engine's process id when one was seen, else kelvaroq-cli's (a stand-in
+        without an engine)."""
+        if "runner_started" in self.events_said or "runner_stopped" in self.events_said:
+            return
+        if not self.engines:
+            self.poll_processes()
+        engines = sorted(self.engines.values(), key=lambda entry: entry["first_seen_qpc"])
+        pid = engines[0]["pid"] if engines else (self.process.pid if self.process is not None else None)
+        self.events_said.add("runner_started")
+        self.event("runner_started", pid=pid, first_start=None,
+                   deadline_s=round(self.deadline - self.started_monotonic) if self.deadline else None)
+
+    def planned_pass(self, number, zone):
+        for entry in getattr(self, "passes", None) or []:
+            if entry.get("pass") == number and (zone is None or entry.get("zone") == zone):
+                return entry
+        return {}
+
+    def end_pass(self, phase):
+        """The pass under way ends (phase finished or failed)."""
+        current, self.open_pass = self.open_pass, None
+        if current is None:
+            return
+        self.event("pass", **{"pass": current["pass"], "zone": current["zone"], "name": current["name"],
+                              "phase": phase, "planned_s": current["planned_s"],
+                              "flight_s": round(time.monotonic() - current["at"], 1), "measured": current["measured"]})
+
+    def on_progress(self, event):
+        """Kelvaroq's progress lines (stage loading, warmup or flight with pass and zone, results) as typed events.
+        Their keys are not in Kelvaroq's published schema: a line without them is only logged."""
+        stage = event.get("stage")
+        if stage == "loading":
+            self.say_started()
+            if "world_reached" not in self.events_said:
+                self.event("loading", seconds=self.since_start(),
+                           deadline_s=round(self.deadline - self.started_monotonic) if self.deadline else None,
+                           accepts=None, pipelines=None)
+        elif stage in ("warmup", "flight"):
+            self.say_started()
+            if "world_reached" not in self.events_said:
+                self.events_said.add("world_reached")
+                self.event("world_reached", seconds=self.since_start(), accepts=None)
+            number = event.get("pass")
+            zone = event.get("zone")
+            if not isinstance(number, int) or isinstance(number, bool):
+                return
+            if self.open_pass is not None and self.open_pass["pass"] == number:
+                return
+            self.end_pass("finished")
+            planned = self.planned_pass(number, zone if isinstance(zone, int) else None)
+            name = event.get("part") if isinstance(event.get("part"), str) else planned.get("name")
+            self.open_pass = {"pass": number, "zone": zone if isinstance(zone, int) else planned.get("zone"),
+                              "name": name, "planned_s": planned.get("seconds"), "at": time.monotonic(),
+                              "measured": stage == "flight"}
+            self.event("pass", **{"pass": number, "zone": self.open_pass["zone"], "name": name, "phase": "started",
+                                  "planned_s": self.open_pass["planned_s"], "flight_s": None,
+                                  "measured": stage == "flight"})
+        elif stage == "results":
+            self.end_pass("finished")
+
+    def say_stopped(self, exit_code, stop_reason):
+        """The pass under way and the engine's end: runner_stopped {how: ended, closed or killed}."""
+        self.end_pass("failed" if stop_reason or exit_code not in (0, None) else "finished")
+        said = "runner_started" in self.events_said
+        self.events_said.add("runner_stopped")
+        if not said:
+            return
+        how = "killed" if ("runner_killed" in self.flags or "kelvaroq_cli_killed" in self.flags) else (
+            "closed" if "kelvaroq_window_closed" in self.flags else "ended")
+        self.event("runner_stopped", how=how, exit_code=exit_code)
 
     def runner_record(self, applied=None, process_id=None):
         context = self.context
@@ -2012,6 +2153,8 @@ class _Run:
             self.say(describe_event(event))
             if event.get("event") == "plan":
                 self.on_plan(event)
+            elif event.get("event") == "progress":
+                self.on_progress(event)
 
     def on_plan(self, plan):
         games = [game for game in plan.get("games") or [] if isinstance(game, dict)]
@@ -2044,6 +2187,8 @@ class _Run:
                     self.say("engine process %d" % pid)
                     self.tell_capture(pid)
                     self.tell_lock()
+                    if self.process is not None:
+                        self.say_started()
                 self.engines[pid]["last_seen_qpc"] = now
             elif lowered in FOREIGN_EXES and pid not in self.foreign_at_start:
                 foreign = name
@@ -2253,6 +2398,7 @@ class _Run:
             self.say(note)
         command = build_command(self.cfg, self.preset, self.zones, self.warm, self.route)
         passes = plan_passes(self.cfg, self.preset, self.zones, self.warm, self.route)
+        self.passes = passes
         if self.route == "matrix":
             self.flag("kelvaroq_matrix_job")
             self.say("a matrix job plays the base at least twice (a reference opens and closes it), and a "
@@ -2329,6 +2475,7 @@ class _Run:
                 return self.answer("failed", {"code": "capture_failed", "detail": detail}, passes, command)
             self.capture_started = True
             self.timeline["capture_started"] = qpc()
+            self.event("capture_ready")
 
         self.raw_log = open(os.path.join(self.run_dir, "kelvaroq-cli.jsonl"), "ab")
         stderr_path = os.path.join(self.run_dir, "kelvaroq-cli.stderr.txt")
@@ -2394,6 +2541,7 @@ class _Run:
         self.timeline["cli_exited"] = qpc()
         if hurry:
             # Windows ends this process in a moment: no import, the capture aborted, a record of what is known.
+            self.say_stopped(exit_code, stop_reason)
             self.abort_capture()
             self.capture_stopped = True
             self.capture_record = {"aborted": True}
@@ -2402,6 +2550,7 @@ class _Run:
             return self.answer(status, failure, passes, command)
         reader.join(timeout=5)
         self.drain()
+        self.say_stopped(exit_code, stop_reason)
         if not reader.is_alive():
             # The pipe is at its end; while a grandchild still holds it open, closing could block.
             try:
@@ -2613,6 +2762,11 @@ class _Run:
                 if applied.get("save_sha256"):
                     vendor_record["kelvaroq_save_sha256"] = applied["save_sha256"]
                 self.record_parts = record_parts(vendor_record, applied)
+            elif context.save_dir and os.path.isdir(context.save_dir):
+                # Fake mode: the stand-in "flies" its constructed bundled save, hashed as an installation's is,
+                # so that a parity job's library runs (which copy a snapshot of it) record the same save.
+                self.record_parts = record_parts({"hook_sha256": None, "plugin_sha256": None,
+                                                  "save_sha256": _tree_sha256(context.save_dir)}, applied)
         else:
             self.timeline["runner_started"] = self.timeline["cli_started"]
             self.timeline["runner_exited"] = self.timeline["cli_exited"]
@@ -2664,7 +2818,7 @@ class _Run:
 
 
 def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None,
-                 on_engine=None):
+                 on_engine=None, on_event=None):
     """Fly the route in Kelvaroq under our capture and import its run folder.
 
     capture is a presentmon.Capture (or FakeCapture) for kelvaroq-engine.exe, not started yet; this
@@ -2679,7 +2833,10 @@ def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=N
     hurry() is true when Windows is about to end the process. on_started(pid) gets kelvaroq-cli's
     process id as soon as it runs. on_engine(fields), when given, gets the lock fields that name the engines the
     run saw start ({"kelvaroq_engine_exe", "kelvaroq_engines"}) each time one more is seen, so that
-    `rbench-cli stop` can give stop_engines() the same engines.
+    `rbench-cli stop` can give stop_engines() the same engines. on_event(type, **data), when given, gets the
+    typed events of design 7.3.4 that the app's stage timeline is built from: capture_ready (data filled in by
+    the caller), runner_started, loading, world_reached, pass (phase started, then finished or failed) and
+    runner_stopped, mapped from Kelvaroq's progress lines and the engine processes seen.
     """
     return _Run(cfg, preset, zones, warm, run_dir, capture, log, should_abort=should_abort, hurry=hurry,
-                on_started=on_started, on_engine=on_engine).execute()
+                on_started=on_started, on_engine=on_engine, on_event=on_event).execute()

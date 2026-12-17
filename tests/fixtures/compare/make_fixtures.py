@@ -34,8 +34,11 @@ BUILDS = {
 ZONE_NAMES = {1: "island-road", 2: "downtown"}
 
 
-def run_record(run_id, build, preset="a", save=SAVE, kelvaroq=False, repeat=None, created=None, warm=True):
-    """run.json of a synthetic rbench-run-2 run."""
+def run_record(run_id, build, preset="a", save=SAVE, kelvaroq=False, repeat=None, created=None, warm=True,
+               parity=False):
+    """run.json of a synthetic rbench-run-2 run. parity: a library run of a Kelvaroq parity job, which flies the
+    snapshot of Kelvaroq's bundled save (save kind kelvaroq-bundled); every other library run flies the player's
+    own benchmark save (kind own)."""
     record = {
         "schema": "rbench-run-2", "tool_version": "0.1.0", "id": run_id,
         "created_utc": created or "%s-%s-%sT%s:%s:%sZ" % (run_id[:4], run_id[4:6], run_id[6:8], run_id[9:11],
@@ -54,7 +57,7 @@ def run_record(run_id, build, preset="a", save=SAVE, kelvaroq=False, repeat=None
         "capture": {"backend": "fake", "tool": "PresentMon 2.6.1"},
     }
     if kelvaroq:
-        record["runner"] = {"name": "kelvaroq", "exe_name": "kelvaroq-engine.exe", "version": "0.3.1-test.45",
+        record["runner"] = {"name": "kelvaroq", "exe_name": "kelvaroq-engine.exe", "version": "0.3.9",
                             "source_commit": "0a1b2c3d4e5f", "kelvaroq": {"pure": True}}
         record["build"] = {"key": None, "kind": "kelvaroq", "label": "Kelvaroq"}
         record["hook_pack"] = {"kelvaroq_own": True}
@@ -71,7 +74,8 @@ def run_record(run_id, build, preset="a", save=SAVE, kelvaroq=False, repeat=None
         record["build"] = {"key": item["key"], "kind": "release", "label": item["label"], "exe_sha256": item["exe"]}
         record["hook_pack"] = {"version": 1, "provider": "shvi", "kelvaroq_own": False, "hook_sha256": "d0d0d0d0",
                                "plugin_sha256": "e0e0e0e0"}
-        record["save"] = {"kind": "kelvaroq-bundled" if save == SAVE else "own", "sha256": save, "snapshot": "S1"}
+        record["save"] = {"kind": "kelvaroq-bundled" if parity and save == SAVE else "own", "sha256": save,
+                          "snapshot": "S1"}
     return record
 
 
@@ -177,7 +181,7 @@ def write(target=HERE):
             kelvaroq = options.get("kelvaroq", False)
             write_json(os.path.join(folder, "run.json"),
                        run_record(run_id, build, options.get("preset", "a"), options.get("save", SAVE), kelvaroq,
-                                  options.get("repeat")))
+                                  options.get("repeat"), parity=name == "kelvaroq"))
             write_json(os.path.join(folder, "results.json"), results_record(run_id, zones, p50_zones, mean, p50))
             write_json(os.path.join(folder, "checks.json"),
                        checks_record(run_id, options.get("failed", ()), kelvaroq))

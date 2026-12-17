@@ -302,6 +302,56 @@ def read_profile(container):
     return result
 
 
+# ---------------------------------------------------------------- constructed containers (fake mode)
+
+CONSTRUCTED_USER = ("saves", "0009000000000001", "00000000-0000-0000-0000-00007952987a")
+_CONSTRUCTED_PAYLOAD_AT = 0x170
+_CONSTRUCTED_KINDS = {"SARC": 1, PROFILE: 2, PLAYER: 3}
+
+
+def profile_payload(motion_blur=0, sharpen=1.0):
+    """A constructed settings-profile payload: only the keys rbench reads (read_profile)."""
+    root = {key_of("versionMajor"): 6, key_of("versionMinor"): 0,
+            key_of("camera"): {key_of("accessibility"): {key_of("motionBlurStrength"): motion_blur}},
+            key_of("display"): {key_of("sharpenIntensity"): sharpen}}
+    return (json.dumps({key_of("root"): root}, indent=4).replace("\n", "\r\n")).encode("utf-8") + b"\x00\x00"
+
+
+def write_container(container_dir, version, title, seconds, payload):
+    """Write one version of a container in the game's layout, from constructed values: "0" (ASAV, format
+    version 2, the payload at PAYLOAD_OFFSET_AT's offset), "1" (the header: Unix time at HEADER_TIME_AT, the
+    title as UTF-16 at HEADER_TITLE_AT) and "manifest" (the container's name twice, then the blob names). For
+    the stand-ins of fake mode (the fake runner's Play once, the Kelvaroq stand-in's bundled save) and tests:
+    check_container accepts what it writes. Returns the version folder."""
+    parts = container_name(container_dir)
+    if parts is None:
+        raise SaveError("%s is not a container folder (<name>~<16 hex digits>)" % container_dir)
+    prefix = parts[0]
+    head = bytearray(_CONSTRUCTED_PAYLOAD_AT)
+    head[0:4] = MAGIC
+    kind = _CONSTRUCTED_KINDS["SARC"] if SLOT.match(prefix) else _CONSTRUCTED_KINDS.get(prefix, 0)
+    struct.pack_into("<IIII", head, 4, FORMAT_VERSION, kind, 0, 0)
+    struct.pack_into("<I", head, PAYLOAD_OFFSET_AT, _CONSTRUCTED_PAYLOAD_AT)
+    struct.pack_into("<I", head, 0x20, int(seconds))
+    shown = title.encode("utf-16-le")[:250]
+    head[40:40 + len(shown)] = shown
+    named = prefix.encode("ascii")[:60]
+    head[296:296 + len(named)] = named
+    data = bytes(head) + payload
+    header = bytearray(296)
+    struct.pack_into("<IIQI", header, 0, 6, len(data), 0x0102030405060708, int(seconds))
+    text = title.encode("utf-16-le")[:2 * (HEADER_TITLE_CHARS - 1)]
+    header[HEADER_TITLE_AT:HEADER_TITLE_AT + len(text)] = text
+    manifest = b"".join(struct.pack("<I", len(name)) + name.encode("ascii")
+                        for name in (prefix, prefix, "Save Game Data", "Save Game Header"))
+    target = os.path.join(container_dir, version)
+    os.makedirs(target, exist_ok=True)
+    for name, content in (("0", data), ("1", bytes(header)), ("manifest", manifest)):
+        with open(os.path.join(target, name), "wb") as handle:
+            handle.write(content)
+    return target
+
+
 # ---------------------------------------------------------------- where the user's data is
 
 def snapshots_dir(cfg):
@@ -558,6 +608,23 @@ def import_kelvaroq_save(cfg, kelvaroq_info):
                 "created_utc": _utc_now(), "sha256": copied, "hash_method": HASH_METHOD}
 
     return _store(cfg, "save", fill, "kelvaroq")
+
+
+def kelvaroq_snapshot(cfg, kelvaroq_info, take=True):
+    """The snapshot of Kelvaroq's bundled save that a Kelvaroq parity job copies into every library run (design 5):
+    an intact snapshot of kind "kelvaroq-bundled" whose sha256 equals the bundled folder's hash, else (take) a new
+    one from import_kelvaroq_save. The settings' save.active is not changed. Returns the record, or None when
+    take is false and none exists yet; SaveError when Kelvaroq's bundled save is not there or not usable."""
+    folder = (kelvaroq_info or {}).get("bundled_save")
+    if not folder or not os.path.isdir(folder):
+        raise SaveError("Kelvaroq's bundled save was not found (Kelvaroq is optional; its save is only offered "
+                        "when it is installed)")
+    wanted = _kelvaroq_hash(folder)
+    for record in list_snapshots(cfg, "save"):
+        if record.get("kind") == "kelvaroq-bundled" and record.get("sha256") == wanted \
+                and not verify_snapshot(record):
+            return record
+    return import_kelvaroq_save(cfg, kelvaroq_info) if take else None
 
 
 def _kelvaroq_hash(folder):

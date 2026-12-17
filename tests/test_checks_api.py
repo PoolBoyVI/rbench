@@ -242,6 +242,26 @@ class SourceRuns(RunFolder):
         self.assertIn("runner_exited", found["run.passes"]["evidence"])
         self.assertEqual(found["conditions.preset"]["status"], "warn")
 
+    def test_an_earlier_wording_of_the_preset_is_not_a_changed_preset(self):
+        # Review contracts-2: conditions.preset compares what the preset sets, not the bytes of its file.
+        earlier = next(digest for digest, (name, _content) in presets.PREVIOUS_FILES.items() if name == "a")
+        current = presets.load_preset("a")
+        cases = (({"sha256": earlier}, None),
+                 ({"sha256": "cd" * 32, "content_sha256": current["content_sha256"]}, None),
+                 ({"sha256": "cd" * 32, "content_sha256": "ee" * 32}, "what the preset sets has changed since"),
+                 ({"sha256": "cd" * 32}, "whether what it sets changed is not known"))
+        for index, (recorded, found) in enumerate(cases):
+            folder = self.folder("run%d" % index)
+            run = cs.make_run(folder, "vodka", "a")
+            run["preset"] = dict({"name": "a"}, **recorded)
+            cs.write_json(os.path.join(folder, "run.json"), run)
+            entries = cs.by_id(checks_api.run_checks(folder)["checks"])
+            if found is None:
+                self.assertNotIn("conditions.preset", entries, recorded)
+            else:
+                self.assertEqual(entries["conditions.preset"]["status"], "warn")
+                self.assertIn(found, entries["conditions.preset"]["observed"])
+
     def test_a_warm_lap_camera_failure_only_warns(self):
         folder = self.folder()
         passes = cs.default_passes()

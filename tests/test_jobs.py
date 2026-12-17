@@ -239,6 +239,78 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(record["request"]["label"], "two by two")
         self.assert_clean()
 
+    def bundled_save(self):
+        """A constructed folder in the shape of Kelvaroq's bundled save (only 7952987A: a slot and Player~)."""
+        from rbench import save
+        folder = os.path.join(self.work, "kelvaroq-install", "save")
+        user = os.path.join(folder, "7952987A", *save.CONSTRUCTED_USER)
+        save.write_container(os.path.join(user, "SARC0000~0000000000000c01"), "v2", "Bundled - Day 1", 1792000000,
+                             b"constructed bundled slot\n" * 10)
+        save.write_container(os.path.join(user, "Player~0000000000000c02"), "v4", "Player", 1792000000,
+                             b"constructed bundled player\n" * 10)
+        return folder
+
+    @staticmethod
+    def parity_stubs(detected):
+        """Inside stub_modules: the stand-in presets know a-taa1, and the stand-in kelvaroq detects `detected`."""
+        presets, kelvaroq = sys.modules["rbench.presets"], sys.modules["rbench.kelvaroq"]
+        plain = presets.load_preset
+        presets.load_preset = lambda name: dict(plain("a"), name=name) if name == jobs.PARITY_PRESET else plain(name)
+        kelvaroq.detect = lambda cfg: dict(detected)
+
+    def test_a_kelvaroq_parity_job_flies_the_bundled_save_in_every_library_run(self):
+        # Review contracts-1: the library runs of a parity job copy the snapshot of Kelvaroq's bundled save and
+        # record it (save.kind kelvaroq-bundled with its sha256); the settings' save.active stays unchanged.
+        from rbench import save
+        folder = self.bundled_save()
+        request = {"runs": ["kelvaroq", "vodka"], "zones": "6", "repeats": 1, "warm": False,
+                   "kelvaroq_parity": True}
+        self.assertIsNone(save.active(self.cfg)["save"])
+        out = io.StringIO()
+        with core_support.stub_modules(capture=True):
+            self.parity_stubs({"installed": True, "bundled_save": folder})
+            checked = jobs.plan(self.cfg, request)
+            self.assertTrue(checked["ok"], checked["problems"])
+            parity = checked["parity"]
+            self.assertEqual((parity["preset"], parity["save"]), ("a-taa1", "kelvaroq-bundled"))
+            self.assertTrue(parity["snapshot"].startswith("kelvaroq-"), parity)
+            self.assertEqual(parity["sha256"], save.kelvaroq_snapshot(self.cfg, {"bundled_save": folder})["sha256"])
+            self.assertEqual(len(save.list_snapshots(self.cfg, "save")), 1, "imported once, then found again")
+            code = jobs.run_job_blocking(self.cfg, request, events.Emitter(), out=out)
+        self.assertEqual(code, jobs.EXIT_COMPLETE, out.getvalue()[-4000:])
+        self.assertEqual(len(save.list_snapshots(self.cfg, "save")), 1)
+        job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
+        record = jobs.read_record(self.cfg, job_id)
+        vodka = runone.read_run(os.path.join(self.work, "runs", record["runs"][1]["run_id"]))
+        self.assertEqual(vodka["runner"]["name"], "vodka")
+        self.assertEqual(vodka["job"]["parity"], "kelvaroq")
+        self.assertEqual(vodka["preset"]["name"], "a-taa1")
+        self.assertEqual((vodka["save"]["kind"], vodka["save"]["snapshot"], vodka["save"]["sha256"]),
+                         ("kelvaroq-bundled", parity["snapshot"], parity["sha256"]))
+        copied = os.path.join(self.work, "runs", vodka["id"], "data", "7952987A", *save.CONSTRUCTED_USER)
+        self.assertEqual(sorted(os.listdir(copied)), ["Player~0000000000000c02", "SARC0000~0000000000000c01"])
+        self.assertIsNone(save.active(self.cfg)["save"], "the parity job does not change the active save")
+        self.assert_clean()
+
+    def test_a_parity_job_without_kelvaroqs_bundled_save_is_refused(self):
+        request = {"runs": ["kelvaroq", "vodka"], "zones": "6", "repeats": 1, "warm": False,
+                   "kelvaroq_parity": True}
+        for detected, words in (({"installed": True, "bundled_save": None}, "bundled save was not found"),
+                                ({"installed": False, "reason": "Kelvaroq not found (optional)"},
+                                 "Kelvaroq not found (optional)")):
+            with self.subTest(detected=detected), core_support.stub_modules(capture=True):
+                self.parity_stubs(detected)
+                checked = jobs.plan(self.cfg, request)
+                self.assertFalse(checked["ok"])
+                self.assertIsNone(checked["parity"]["snapshot"])
+                self.assertTrue(any(problem.startswith("kelvaroq: parity save: ") and words in problem
+                                    for problem in checked["problems"]), checked["problems"])
+                emitter = events.Emitter()
+                self.assertEqual(jobs.run_job_blocking(self.cfg, request, emitter, out=io.StringIO()),
+                                 jobs.EXIT_REFUSED)
+        self.assertFalse(os.path.isdir(os.path.join(self.work, "runs")))
+        self.assertFalse(os.path.isdir(os.path.join(self.work, "jobs")))
+
     def test_a_stop_marker_mid_run_aborts_it_and_skips_the_rest(self):
         # Acceptance (WP-A): run aborted, remaining runs skipped, job_finished{status: "stopped"}.
         emitter = events.Emitter()
@@ -305,6 +377,11 @@ class FakeJobs(unittest.TestCase):
         record = jobs.read_record(self.cfg, job_id)
         self.assertEqual(record["stop"]["force"], True)
         self.assertEqual([item["status"] for item in record["runs"]], ["aborted", "skipped"])
+        run = runone.read_run(os.path.join(self.work, "runs", record["runs"][0]["run_id"]))
+        # The app's Stop (by "user", no origin): the record does not name the old command (review contracts-4).
+        self.assertEqual(run["failure"]["detail"],
+                         "a stop was requested by the user (Stop in the app, or rbench-cli stop)")
+        self.assertNotIn("bench.py", run["failure"]["detail"])
         self.assert_clean()
 
     def test_a_job_is_refused_while_a_run_holds_the_lock(self):

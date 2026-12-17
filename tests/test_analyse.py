@@ -201,7 +201,7 @@ def add_kelvaroq_files(run_dir, info, engine_offset=3000, drop_engine_rows=0, re
         with open(os.path.join(folder, "presents.csv"), "w", encoding="utf-8", newline="") as handle:
             handle.write("qpc_ticks,qpc_hz,swap_chain,generated,gpu_busy_ms,cpu_busy_ms,card_wait_unsent_ms,card_wait_sent_ms\r\n")
             for stamp in stamps:
-                handle.write("%d,%d,000002B41C8F0EA0,0,1.0,1.0,0.0,0.0\r\n" % (stamp, HZ))
+                handle.write("%d,%d,0000012345678000,0,1.0,1.0,0.0,0.0\r\n" % (stamp, HZ))
     if results:
         zones = []
         pooled_times = []
@@ -225,7 +225,7 @@ def add_kelvaroq_files(run_dir, info, engine_offset=3000, drop_engine_rows=0, re
                    "frametime_p50_ms": 25.0, "frametime_p95_ms": 50.0, "frametime_p99_ms": 50.0, "frametime_p99_9_ms": 50.0,
                    "frames_over_100ms": 0, "worst_frame_ms": 50.0, "low_1pct_fps": 20.0, "low_0_1pct_fps": 20.0,
                    "displayed_fps": rows / (ticks / HZ), "generated_fps": 0}
-        own = {"format": "kelvaroq-virage-results", "version": 2, "launcher": "0.3.1-test.42", "status": "complete",
+        own = {"format": "kelvaroq-virage-results", "version": 2, "launcher": "0.3.0", "status": "complete",
                "failure": None, "frame_source": "engine presents (generated frames left out of frame times)",
                "summary": summary, "fps_mean_of_zones": (zones[0]["fps_mean"] + zones[1]["fps_mean"]) / 2, "zones": zones}
         if tweak:
@@ -638,7 +638,7 @@ class KelvaroqShapedRun(RunFolder):
         self.assertEqual(results["capture_health"]["applications"], ["kelvaroq-engine.exe"])
 
         own = results["kelvaroq_own"]
-        self.assertEqual((own["launcher"], own["status"]), ("0.3.1-test.42", "complete"))
+        self.assertEqual((own["launcher"], own["status"]), ("0.3.0", "complete"))
         self.assertEqual(len(own["zones"]), 2)
         first = own["zones"][0]
         self.assertEqual((first["pass"], first["zone"], first["name"]), (1, 1, "island-road"))
@@ -654,7 +654,7 @@ class KelvaroqShapedRun(RunFolder):
 
         cross = results["cross_check"]
         self.assertTrue(cross["agree"])
-        self.assertEqual(cross["swap_chain"], "000002B41C8F0EA0")
+        self.assertEqual(cross["swap_chain"], "0000012345678000")
         one = cross["zones"][0]
         # The engine stamps 0.3 ms after PresentMon; the present on the start mark therefore falls out of neither window.
         self.assertEqual((one["presentmon_presents"], one["kelvaroq_presents"], one["matched"]), (122, 122, 122))

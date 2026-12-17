@@ -520,11 +520,39 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "yotikz-crashed-list", "warn", "%s exists: yotikz never makes the pipelines "
                    "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
 
-    if runner is None or kelvaroq:
+    if kelvaroq:
         cli = os.path.join(cfg["kelvaroq"]["install_dir"], runners.KELVAROQ_CLI_EXE)
-        state = "ok" if os.path.isfile(cli) else ("fail" if runner else "warn")
-        _check(checks, "kelvaroq", state, cli if os.path.isfile(cli) else "Kelvaroq's command line is missing: %s" % cli)
+        _check(checks, "kelvaroq", "ok" if os.path.isfile(cli) else "fail",
+               cli if os.path.isfile(cli) else "Kelvaroq's command line is missing: %s" % cli)
+    elif runner is None:
+        _optional_kelvaroq_check(checks, cfg)
     return checks
+
+
+def _optional_kelvaroq_check(checks, cfg):
+    """The doctor's line for Kelvaroq, an optional runner (design 5): nothing when it is switched off, a note when
+    it is not installed, a warning only for an installation rbench cannot drive. Files are read, nothing is
+    started (kelvaroq.detect)."""
+    adapter = optional_module("kelvaroq")
+    if adapter is None or not hasattr(adapter, "detect"):
+        return
+    try:
+        info = adapter.detect(cfg) or {}
+    except Exception as error:                          # another owner's code: report, never crash
+        _check(checks, "kelvaroq", "note", "Kelvaroq (optional) could not be detected: %s: %s" % (
+            type(error).__name__, error))
+        return
+    if info.get("mode") == "off":
+        return
+    if not info.get("installed"):
+        _check(checks, "kelvaroq", "note", getattr(adapter, "NOT_FOUND", "Kelvaroq not found (optional)"))
+        return
+    problems = [str(text) for text in info.get("problems") or []]
+    version = info.get("version") or "version unknown"
+    if problems:
+        _check(checks, "kelvaroq", "warn", "Kelvaroq %s (optional): %s" % (version, "; ".join(problems)))
+    else:
+        _check(checks, "kelvaroq", "ok", "Kelvaroq %s (optional): %s" % (version, info.get("cli")))
 
 
 def _all_runners(cfg):
@@ -690,6 +718,21 @@ def result_line(run_dir):
 
 # ---------------------------------------------------------------- one run
 
+USER_STOP_ORIGINS = "Stop in the app, or rbench-cli stop"
+
+
+def stop_request_words(request):
+    """The failure detail of a run stopped by a stop request (LIVE-RUN.stop): who asked, and from where when the
+    marker says so (its "origin", e.g. "rbench-cli stop"); the app's Stop and rbench-cli stop both ask as "user"."""
+    request = request or {}
+    by = request.get("by") or "user"
+    if by == "user":
+        origin = request.get("origin")
+        return "a stop was requested by the user (%s)" % (origin if isinstance(origin, str) and origin
+                                                          else USER_STOP_ORIGINS)
+    return "a stop was requested (by %s)" % by
+
+
 class _Run:
     """Everything one run holds, so that clean-up can undo it from any point."""
 
@@ -726,6 +769,7 @@ class _Run:
         self.lock_taken = 0.0
         self.display_start = None
         self.display_end = None
+        self.save_snapshot = None   # a save snapshot id that replaces the active one for this run (parity job)
 
     def should_abort(self):
         if self.abort is None:
@@ -735,8 +779,7 @@ class _Run:
                 request = lock.read_stop(self.cfg["work_dir"])
                 if request is not None:
                     by = request.get("by") or "user"
-                    self.abort = ("stop_requested", "a stop was requested (%s)" % (
-                        "bench.py stop was called" if by == "user" else "by %s" % by))
+                    self.abort = ("stop_requested", stop_request_words(request))
                     if request.get("force"):
                         self.hurry = True
                     self.say_stop(by, bool(request.get("force")))
@@ -950,7 +993,8 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "label": label or "",
         "runner": runner_block,
         "build": build_block or {"key": None, "kind": None, "label": None},
-        "preset": {"name": preset.get("name"), "sha256": preset.get("sha256")},
+        "preset": {"name": preset.get("name"), "sha256": preset.get("sha256"),
+                   "content_sha256": preset.get("content_sha256")},
         "route": {"name": route_data["name"], "sha256": route_data["sha256"], "fingerprint": fingerprint,
                   "zones": list(zones), "warm_lap": bool(warm)},
         "provider": provider,
@@ -1015,8 +1059,11 @@ def _hook_pack_block(run, provider, host, run_dir, data):
             run.log("WARNING the active save cannot be read: %s: %s" % (type(error).__name__, error))
     used = data.get("save")
     if isinstance(used, dict):
-        # What datadir.prepare actually copied into the run has the last word.
+        # What datadir.prepare actually copied into the run has the last word: the snapshot, and the hash of the
+        # copy (a parity job's run copies another snapshot than the active one).
         save.update({key: used[key] for key in ("snapshot", "kind", "title") if used.get(key) is not None})
+        if data.get("save_sha256"):
+            save["sha256"] = data["save_sha256"]
     return vendor, hook_pack, save
 
 
@@ -1071,7 +1118,13 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
 
     # A fresh copy of the benchmark save and the settings profile container:
     # every run starts from the same point, and no first-run setup appears.
-    data = datadir.prepare(cfg, run_dir, fake=run.fake)
+    chosen = getattr(run, "save_snapshot", None)
+    if chosen:
+        log("benchmark save: the snapshot %s for this run (the job's choice; the active save is not changed)"
+            % chosen)
+        data = datadir.prepare(cfg, run_dir, fake=run.fake, save_snapshot=chosen)
+    else:
+        data = datadir.prepare(cfg, run_dir, fake=run.fake)
     profile = data["profile"]
     run.record["profile_container"] = profile
     if profile["in_place"]:
@@ -1405,7 +1458,16 @@ def _fly_kelvaroq(run, preset, zones, warm):
         # the lock to kelvaroq.stop_engines, which closes these and no other process.
         run.lock.update(**fields)
 
+    def typed(type, **data):
+        # The adapter's typed events (design 7.3.4) for the Run screen's stage timeline; the capture's backend is
+        # known here.
+        if type == "capture_ready":
+            data = dict(data, backend=capture_backend(run, run.capture), presentmon=PRESENTMON_VERSION)
+        run.event(type, **data)
+
     extra = {"on_engine": engines} if _accepts(adapter.run_kelvaroq, "on_engine") else {}
+    if _accepts(adapter.run_kelvaroq, "on_event"):
+        extra["on_event"] = typed
     result = adapter.run_kelvaroq(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
                                   should_abort=run.should_abort, hurry=run.hurried, on_started=started,
                                   **extra)
@@ -1502,7 +1564,7 @@ def _finish_record(run, status, failure):
 
 def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, input_method=None, label="",
         dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None,
-        build=None, emit=None, capture_factory=None, job=None):
+        build=None, emit=None, capture_factory=None, job=None, save_snapshot=None):
     """bench.py run: one benchmark run. Returns the command's exit code:
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
@@ -1511,12 +1573,14 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     its default build). emit: an events.Emitter or a function(type, run=None, **data) that receives the typed
     events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
     configured one. job: {id, index, of, repeat, parity} when the run is part of a job (run.json job block).
+    save_snapshot: the id of the save snapshot a library run copies instead of the active one (a Kelvaroq parity
+    job passes the snapshot of Kelvaroq's bundled save; the settings' save.active is not changed).
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
     try:
         return _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
-                    install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job)
+                    install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job, save_snapshot)
     finally:
         log.detach()
 
@@ -1620,7 +1684,8 @@ def _finished_event(log, status, code, run_dir=None):
 
 
 def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
-         install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None):
+         install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None,
+         save_snapshot=None):
     definition = None
     try:
         if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
@@ -1712,6 +1777,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state = _Run(cfg, log)
     state.definition = definition
     state.capture_factory = capture_factory
+    state.save_snapshot = save_snapshot if source else None
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None
     state.display_start = next((check.get("display_state") for check in checks if check["id"] == "display"), None)
@@ -1960,8 +2026,9 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
             extra = {"RBENCH_FAKE_PLAY": "1", "RBENCH_FAKE_SPEED": "%g" % fake_speed(),
                      "RBENCH_FAKE_PROFILE": definition.profile.name, "RBENCH_FAKE_PREFIX": definition.prefix,
                      "RBENCH_FAKE_PLAY_SAVE": "1" if purpose == "save" else "0"}
-            if os.environ.get("RBENCH_FAKE_PLAY_S"):
-                extra["RBENCH_FAKE_PLAY_S"] = os.environ["RBENCH_FAKE_PLAY_S"]
+            for name in ("RBENCH_FAKE_PLAY_S", "RBENCH_FAKE_FAIL"):     # FAIL no_save: the player saves nothing
+                if os.environ.get(name):
+                    extra[name] = os.environ[name]
         full_env, own_env = play_env(os.environ, definition, data_dir, cache_dir, host["host_dir"], extra,
                                      runtime_dirs=host)
         if fake:

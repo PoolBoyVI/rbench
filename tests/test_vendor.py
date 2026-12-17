@@ -214,6 +214,24 @@ class HookPackTest(Case):
                 self.assertFalse(result["pinned"], entry)
                 self.assertTrue(result["ok"], result["problems"])      # version 1 against the pack's 3: no pin
 
+    def test_the_bundled_record_of_a_local_image_is_no_pin(self):
+        # build_dist --local writes the pack's own file list with "pinned": false and no "pending" key; a release
+        # image writes "pinned": true, which still pins.
+        files = {name: {"sha256": sha(data), "bytes": len(data)} for name, data in PACK_FILES.items()}
+        local = {"version": 3, "files": files, "toolchain": None, "source_zip": None, "url": None, "sha256": None,
+                 "source": None, "pinned": False}
+        release = dict(local, pinned=True, sha256="0" * 64)
+        for entry, expected in ((local, None), (release, release)):
+            fake = types.ModuleType("rbench.pins")
+            fake.load = lambda entry=entry: {"hook_pack": entry}
+            with mock.patch.dict(sys.modules, {"rbench.pins": fake}), \
+                    mock.patch.object(rbench, "pins", fake, create=True):
+                self.assertEqual(ORIGINAL_PINNED(), expected)
+                with mock.patch.object(vendor, "_pinned_hook_pack", ORIGINAL_PINNED):
+                    result = vendor.verify_hook_pack(self.cfg)
+            self.assertTrue(result["ok"], result["problems"])
+            self.assertEqual(result["pinned"], expected is not None)
+
     def test_keys_rbench_does_not_read_are_accepted(self):
         manifest = pack_manifest(built_utc="2026-12-01T00:00:00Z", ci={"run": 7, "image": "local"})
         manifest["toolchain"]["core_flags"] = ["/O2", "/GL-", "/Brepro"]

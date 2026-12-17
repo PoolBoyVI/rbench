@@ -79,7 +79,46 @@ class PlayOnce(unittest.TestCase):
         self.assertEqual(second["play_id"], first["play_id"])
         user = os.path.join(first["data_dir"], *fake_runner.PLAY_USER_DIR)
         self.assertTrue(os.path.isdir(os.path.join(user, fake_runner.PLAY_CONTAINER)))
-        self.assertTrue(os.path.isfile(os.path.join(user, fake_runner.PLAY_SLOT, "slot")))
+        for container in (fake_runner.PLAY_SLOT, fake_runner.PLAY_PLAYER):
+            for blob in ("0", "1", "manifest"):
+                self.assertTrue(os.path.isfile(os.path.join(user, container, "v1", blob)), (container, blob))
+        self.assert_clean()
+
+    def test_setup_accepts_what_a_fake_play_once_made(self):
+        # Review ux-1: the setup wizard's steps 6 and 7 can be done in fake mode: the profile and the save a fake
+        # Play once writes are the game's container layout, which rbench's own checks accept.
+        from rbench import firstrun, save
+        with core_support.stub_modules():
+            first = runone.play_once(self.cfg, "vodka", purpose="profile", out=io.StringIO())
+            data_dir = first["data_dir"]
+            self.assertEqual(firstrun.scan_slots(self.cfg, [data_dir])["usable"], False)
+            profile = firstrun.act(self.cfg, "profile", {"action": "use", "path": data_dir}, None)["snapshot"]
+            self.assertEqual((profile["motion_blur"], profile["sharpen"], profile["version"]), (0, 1.0, "v8"))
+            runone.play_once(self.cfg, "vodka", purpose="save", data_dir=data_dir, out=io.StringIO())
+            found = firstrun.scan_slots(self.cfg, [data_dir])
+            self.assertTrue(found["usable"], found)
+            self.assertEqual([(slot["container"], slot["title"], slot["autosave"], slot["problems"])
+                              for slot in found["slots"]],
+                             [(fake_runner.PLAY_SLOT, fake_runner.PLAY_SLOT_TITLE, False, [])])
+            chosen = firstrun.act(self.cfg, "save", {"action": "use", "folder": data_dir,
+                                                     "container": fake_runner.PLAY_SLOT}, None)["snapshot"]
+        self.assertEqual((chosen["kind"], chosen["title"]), ("own", fake_runner.PLAY_SLOT_TITLE))
+        active = save.active(self.cfg)
+        self.assertEqual((active["save"]["id"], active["profile"]["id"]), (chosen["id"], profile["id"]))
+        states = {step["id"]: step["state"] for step in firstrun.steps(self.cfg)}
+        self.assertEqual((states["profile"], states["save"]), ("done", "done"), states)
+        self.assert_clean()
+
+    def test_a_save_play_without_a_save_leaves_no_slot(self):
+        # The wizard's no-slot path stays reachable in fake mode: RBENCH_FAKE_FAIL=no_save, the player quits
+        # without saving.
+        from rbench import firstrun
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_FAIL": "no_save"}), core_support.stub_modules():
+            played = runone.play_once(self.cfg, "vodka", purpose="save", out=io.StringIO())
+        user = os.path.join(played["data_dir"], *fake_runner.PLAY_USER_DIR)
+        self.assertTrue(os.path.isdir(os.path.join(user, fake_runner.PLAY_CONTAINER)))
+        self.assertFalse(os.path.exists(os.path.join(user, fake_runner.PLAY_SLOT)))
+        self.assertEqual(firstrun.scan_slots(self.cfg, [played["data_dir"]])["slots"], [])
         self.assert_clean()
 
     def test_cancel_closes_the_runner(self):

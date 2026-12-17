@@ -12,7 +12,9 @@ A job request (POST /api/jobs, `rbench-cli job <file>`), schema rbench-job-1:
 Keys that are left out take the settings' defaults (settings.json `defaults`); a preset of null takes the preset by
 graphics vendor (a on NVIDIA, b elsewhere). "interleaved" runs repeat 1 of every runner, then repeat 2, ...;
 "grouped" every repeat of one runner, then the next. kelvaroq_parity (only with Kelvaroq in the job) runs every
-library runner with preset a-taa1 and Kelvaroq's bundled save, so that the comparison with Kelvaroq is fair.
+library runner with preset a-taa1 and Kelvaroq's bundled save, so that the comparison with Kelvaroq is fair: plan()
+finds (or imports once, save.kelvaroq_snapshot) the snapshot of that save and refuses the job without it, and every
+library run copies it (runone.run save_snapshot); the settings' save.active is not changed.
 
 plan() checks a request and answers with the run order, the preflight of each runner and an estimate:
 
@@ -258,6 +260,35 @@ def pass_seconds(route_data, zone_list):
     return sum(float(route_data["zones"][number - 1]["duration_s"]) + WARMUP_S + TELEPORT_S for number in chosen)
 
 
+# ---------------------------------------------------------------- the Kelvaroq parity save
+
+def parity_save(cfg, take=True):
+    """The save of a Kelvaroq parity job: the snapshot of Kelvaroq's bundled save, which every library run of the
+    job copies (save.kelvaroq_snapshot: an existing one, else imported when take). The settings' save.active is not
+    changed. Returns (record or None, problem or None): record None and no problem when take is false and the
+    folder was not imported yet."""
+    from . import runone
+    adapter = runone.optional_module("kelvaroq")
+    save = runone.optional_module("save")
+    if adapter is None or save is None:
+        return None, ("this build of rbench cannot read Kelvaroq's bundled save (the kelvaroq or save module is "
+                      "missing)")
+    try:
+        info = adapter.detect(cfg) or {}
+    except Exception as error:                          # another owner's code: a refusal in words, never a crash
+        return None, "Kelvaroq could not be detected: %s: %s" % (type(error).__name__, error)
+    if not info.get("installed"):
+        return None, "Kelvaroq is not available (%s); the parity job flies its bundled save in every runner" % (
+            info.get("reason") or "not installed")
+    if not info.get("bundled_save"):
+        return None, ("Kelvaroq's bundled save was not found in its installation; the parity job copies it into "
+                      "every library runner")
+    try:
+        return save.kelvaroq_snapshot(cfg, info, take=take), None
+    except Exception as error:                          # SaveError, OSError: the job is refused, said in words
+        return None, "Kelvaroq's bundled save cannot be used: %s" % error
+
+
 # ---------------------------------------------------------------- the plan
 
 def _order(runs, repeats, order):
@@ -314,6 +345,16 @@ def plan(cfg, request, preflight=True):
                         "input": None if kelvaroq else wanted["input"], "first_start": bool(first),
                         "estimate_s": round(estimate)})
     checks, problems = [], []
+    parity = None
+    if wanted["kelvaroq_parity"]:
+        # Every library run of the job copies the snapshot of Kelvaroq's bundled save (imported once, here); a job
+        # without it is refused, never flown from the user's own save (design 5.1).
+        record, problem = parity_save(cfg, take=preflight)
+        parity = {"preset": PARITY_PRESET, "save": "kelvaroq-bundled",
+                  "snapshot": (record or {}).get("id"), "sha256": (record or {}).get("sha256"),
+                  "title": (record or {}).get("title")}
+        if problem:
+            problems.append("kelvaroq: parity save: %s" % problem)
     if preflight:
         done = set()
         for definition in definitions:
@@ -328,8 +369,7 @@ def plan(cfg, request, preflight=True):
                          for check in runone.refusals(found)]
     return {"schema": PLAN_SCHEMA, "request": wanted, "preset": preset_name, "preset_title": preset.get("title"),
             "runs": planned, "estimate_s": round(total), "preflight": checks, "ok": not problems,
-            "problems": problems,
-            "parity": {"preset": PARITY_PRESET, "save": "kelvaroq-bundled"} if wanted["kelvaroq_parity"] else None}
+            "problems": problems, "parity": parity}
 
 
 # ---------------------------------------------------------------- running a job
@@ -385,10 +425,11 @@ def current():
                 "estimate_left_s": max(0, round(left)) if job["status"] == "running" else 0}
 
 
-def request_stop(cfg, force=False, by="user"):
+def request_stop(cfg, force=False, by="user", origin=None):
     """Stop the live job and run: the stop marker for the live run (any process), and this process's job skips the
-    rest. force: the runner is ended at once (no settle, short close wait). Returns {"stopping", "job", "force"}."""
-    lock.write_stop(cfg["work_dir"], by=by, force=force)
+    rest. force: the runner is ended at once (no settle, short close wait). origin: where the stop was asked, in
+    words, for the run's record (lock.write_stop). Returns {"stopping", "job", "force"}."""
+    lock.write_stop(cfg["work_dir"], by=by, force=force, origin=origin)
     with _state_lock:
         job = _current if _current is not None and _current["status"] == "running" else None
         if job is not None:
@@ -461,6 +502,7 @@ def _execute(cfg, job):
     checked = job["plan"]
     request = job["request"]
     parity = "kelvaroq" if request["kelvaroq_parity"] else None
+    parity_snapshot = (checked.get("parity") or {}).get("snapshot") if parity else None
     status, code = "complete", EXIT_COMPLETE
     try:
         emitter.emit("job_started", runs=[{"index": item["index"], "runner": item["runner"], "build": item["build"],
@@ -483,7 +525,8 @@ def _execute(cfg, job):
                                 input_method=None if kelvaroq else item["input"], label=request["label"],
                                 out=job["out"], build=None if kelvaroq else item["build"], emit=emitter,
                                 job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"],
-                                     "parity": parity})
+                                     "parity": parity},
+                                **({"save_snapshot": parity_snapshot} if parity_snapshot and not kelvaroq else {}))
             run_id = _latest_run_of(cfg, job["id"], item["index"])
             entry.update(run_id=run_id, exit_code=result,
                          status={0: "complete", 1: "failed", 2: "refused", 3: "incomplete", 4: "refused",
