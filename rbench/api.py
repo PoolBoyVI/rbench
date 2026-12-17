@@ -1,0 +1,1223 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""The app's local HTTP API (design 7.3.9): every route the page may call, and what each one does.
+
+ROUTES is the contract: one entry per row of the design's table (method, path pattern, handler). server.py serves
+them on 127.0.0.1 (security, static files, the event stream); this module only answers: Api.handle(method, path,
+query, body) -> Response. The page may call nothing else (WP-H checks its calls against ROUTES).
+
+Long actions answer {"task": id} at once and report through the task_* events (tasks.py); every task can be
+cancelled (POST /api/tasks/<id>/cancel). A job is started with POST /api/jobs and followed on GET /api/events.
+
+Errors are {"error": {"code", "message", ...}} with the status of their code:
+
+    busy 409   not_found 404   refused 403   invalid 400   elevation_declined 403   internal 500
+
+Fake mode (cfg["fake"], tools/dev_server.py --fake): runs use the fake runner, the capture is synthetic, and the
+actions that would reach the network, start a toolchain or ask for administrator rights (GitHub releases and
+source plans, release downloads, source builds, runtime and VISE downloads, the NVIDIA profile, the app's update
+check) are simulated: they report progress, can be cancelled and change nothing. Everything local (the library,
+runs, compare, exports, settings, snapshots, data moves, Play once with the fake runner) is real.
+"""
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+
+from . import __version__, config, events, hostbridge, paths, tasks
+
+LICENCE = "GPL-3.0-or-later"
+ERROR_STATUS = {"busy": 409, "not_found": 404, "refused": 403, "invalid": 400, "elevation_declined": 403,
+                "internal": 500}
+MAX_BODY_BYTES = 1024 * 1024
+GPU_TTL_S = 300.0
+CAPTURE_TTL_S = 10.0
+UPDATE_CHECK_EVERY_S = 24 * 3600
+RUNNER_UPDATE_EVERY_S = 6 * 3600
+# Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
+HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile")
+VALID_VERDICTS = ("valid", "valid_with_warnings")
+# The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
+ABOUT_COMPONENTS = (
+    ("python_embed", "CPython (embeddable)", "PSF-2.0"),
+    ("webview2_nuget", "WebView2 loader", "Microsoft WebView2 SDK licence"),
+    ("webview2_bootstrapper", "WebView2 Evergreen bootstrapper (installer only)", "Microsoft WebView2 distribution terms"),
+    ("presentmon", "PresentMon", "MIT"),
+    ("hook_pack", "Hook pack (ScriptHook VI, MinHook, Dear ImGui, Zydis, Zycore, VIrage flight plugin)",
+     "GPL-3.0-or-later, BSD-2-Clause, MIT, CC BY 4.0 (native names)"),
+    ("vise", "VISE (downloaded on request)", "MIT"),
+)
+
+# ---------------------------------------------------------------- the contract (design 7.3.9)
+
+ROUTES = (
+    ("GET", "/api/state", "state"),
+    ("GET", "/api/setup", "setup_steps"),
+    ("POST", "/api/setup/<step>", "setup_act"),
+    ("GET", "/api/readiness", "readiness"),
+    ("GET", "/api/runners", "runners_list"),
+    ("POST", "/api/runners/inspect", "runners_inspect"),
+    ("POST", "/api/runners", "runners_add"),
+    ("GET", "/api/github/releases", "github_releases"),
+    ("POST", "/api/github/source-plan", "github_source_plan"),
+    ("POST", "/api/runners/<id>/update", "runner_update"),
+    ("PUT", "/api/runners/<id>", "runner_put"),
+    ("DELETE", "/api/runners/<id>/builds/<key>", "runner_remove_build"),
+    ("DELETE", "/api/runners/<id>", "runner_remove"),
+    ("POST", "/api/runners/<id>/open-folder", "runner_open_folder"),
+    ("POST", "/api/runners/<id>/clear-cache", "runner_clear_cache"),
+    ("POST", "/api/runners/<id>/builds/<key>/nvprofile", "runner_nvprofile"),
+    ("POST", "/api/runners/<id>/play", "runner_play"),
+    ("GET", "/api/tasks", "tasks_list"),
+    ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
+    ("GET", "/api/kelvaroq", "kelvaroq"),
+    ("POST", "/api/jobs/plan", "jobs_plan"),
+    ("POST", "/api/jobs", "jobs_start"),
+    ("GET", "/api/jobs/current", "jobs_current"),
+    ("POST", "/api/jobs/current/stop", "jobs_stop"),
+    ("GET", "/api/events", "events"),
+    ("GET", "/api/runs", "runs_list"),
+    ("GET", "/api/runs/<id>", "run_detail"),
+    ("GET", "/api/runs/<id>/checks", "run_checks"),
+    ("GET", "/api/runs/<id>/frames", "run_frames"),
+    ("GET", "/api/runs/<id>/histogram", "run_histogram"),
+    ("GET", "/api/runs/<id>/report.md", "run_report"),
+    ("PUT", "/api/runs/<id>", "run_label"),
+    ("POST", "/api/runs/<id>/open-folder", "run_open_folder"),
+    ("POST", "/api/runs/<id>/export", "run_export"),
+    ("POST", "/api/compare", "compare"),
+    ("POST", "/api/compare/export", "compare_export"),
+    ("GET", "/api/settings", "settings_get"),
+    ("PUT", "/api/settings", "settings_put"),
+    ("POST", "/api/data/move", "data_move"),
+    ("GET", "/api/runtimes", "runtimes_status"),
+    ("POST", "/api/runtimes/install", "runtimes_install"),
+    ("POST", "/api/runtimes/verify", "runtimes_verify"),
+    ("GET", "/api/hook", "hook"),
+    ("POST", "/api/hook/verify", "hook_verify"),
+    ("GET", "/api/vise", "vise"),
+    ("POST", "/api/vise/install", "vise_install"),
+    ("POST", "/api/dialog/file", "dialog_file"),
+    ("POST", "/api/dialog/folder", "dialog_folder"),
+    ("GET", "/api/update", "update"),
+    ("POST", "/api/update/install", "update_install"),
+    ("GET", "/api/capture", "capture_status"),
+    ("POST", "/api/capture/test", "capture_test"),
+    ("POST", "/api/capture/cleanup", "capture_cleanup"),
+    ("POST", "/api/logs/open", "logs_open"),
+    ("GET", "/api/diagnostics", "diagnostics"),
+    ("GET", "/api/about", "about"),
+    ("POST", "/api/about/open", "about_open"),
+)
+# Served by server.py itself (a stream, not one answer).
+STREAM_ROUTES = ("events",)
+
+
+def _compile(pattern):
+    parts = []
+    for piece in re.split(r"(<[a-z]+>)", pattern):
+        if piece.startswith("<") and piece.endswith(">"):
+            parts.append("(?P<%s>[^/]+)" % piece[1:-1])
+        else:
+            parts.append(re.escape(piece))
+    return re.compile("^" + "".join(parts) + "$")
+
+
+_COMPILED = [(method, _compile(pattern), pattern, name) for method, pattern, name in ROUTES]
+
+
+def match(method, path):
+    """(route name, parameters, pattern) for a request, or raises ApiError (404 unknown path, 400 wrong method)."""
+    allowed = []
+    for route_method, rx, pattern, name in _COMPILED:
+        found = rx.match(path)
+        if found is None:
+            continue
+        if route_method == method:
+            return name, {key: urllib.parse.unquote(value) for key, value in found.groupdict().items()}, pattern
+        allowed.append(route_method)
+    if allowed:
+        raise ApiError("invalid", "%s is not allowed on %s (allowed: %s)" % (method, path, ", ".join(sorted(
+            set(allowed)))), status=405, allow=sorted(set(allowed)))
+    raise ApiError("not_found", "no such route: %s %s" % (method, path))
+
+
+# ---------------------------------------------------------------- answers and errors
+
+class ApiError(Exception):
+    """An answer that is an error: code (busy, not_found, refused, invalid, elevation_declined, internal), a plain
+    sentence, and extra fields for the page (a plan, a URL, ...)."""
+
+    def __init__(self, code, message, status=None, **extra):
+        Exception.__init__(self, message)
+        self.code = code
+        self.message = message
+        self.status = status or ERROR_STATUS.get(code, 500)
+        self.extra = extra
+
+    def body(self):
+        error = {"code": self.code, "message": self.message}
+        error.update({key: value for key, value in self.extra.items() if key != "allow"})
+        return {"error": error}
+
+
+class Response:
+    """What a route answers: a status, a JSON-able value (or text with content_type), extra headers."""
+
+    def __init__(self, data, status=200, content_type="application/json; charset=utf-8", headers=None):
+        self.data = data
+        self.status = status
+        self.content_type = content_type
+        self.headers = dict(headers or {})
+
+    def payload(self):
+        if isinstance(self.data, (bytes, bytearray)):
+            return bytes(self.data)
+        if self.content_type.startswith("application/json"):
+            return (json.dumps(self.data, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+        return str(self.data).encode("utf-8")
+
+
+def _module(name):
+    import importlib
+    return importlib.import_module("rbench." + name)
+
+
+def _optional(name):
+    """A module of another package that may not be part of this build yet (J's pins, updates), or None."""
+    try:
+        return _module(name)
+    except ImportError:
+        return None
+
+
+def translate(error):
+    """The ApiError for an engine exception (each package's errors carry their own plain sentence)."""
+    if isinstance(error, ApiError):
+        return error
+    name = type(error).__name__
+    names = {cls.__name__ for cls in type(error).__mro__}
+    code = getattr(error, "code", None)
+    if "SetupError" in names or "LibraryError" in names:
+        extra = dict(getattr(error, "extra", {}) or {})
+        if "Ambiguous" in names:
+            extra["choices"] = getattr(error, "choices", [])
+        return ApiError(code if code in ERROR_STATUS else "invalid", str(error), **extra)
+    if "ElevationDeclined" in names:
+        return ApiError("elevation_declined", "the administrator prompt was declined")
+    if name == "Busy":
+        return ApiError("busy", str(error))
+    if name == "Refused":
+        plan = getattr(error, "plan", None)
+        return ApiError("refused", str(error), **({"plan": plan} if plan is not None else {}))
+    if name in ("UsageError", "ConfigError", "BadRepo", "LabelError", "PinError", "ValueError", "PathError"):
+        message = str(error)
+        if name == "LabelError" and "still being written" in message:
+            return ApiError("busy", message)
+        if name == "ConfigError" and "old form" in message:
+            return ApiError("refused", message)
+        return ApiError("invalid", message)
+    if name in ("SeriesError", "UnknownRunner", "UnknownBuild", "NotFound") or isinstance(error, KeyError):
+        text = error.args[0] if isinstance(error, KeyError) and error.args else str(error)
+        return ApiError("not_found", str(text))
+    if name == "RateLimited":
+        return ApiError("busy", str(error), reset_utc=getattr(error, "reset_utc", None))
+    if "GitHubError" in names or "FetchError" in names:
+        return ApiError("refused", str(error))
+    if name in ("PlayRefused", "SaveError", "VendorError", "HookPackError"):
+        return ApiError("refused", str(error))
+    return ApiError("internal", "%s: %s" % (name, error))
+
+
+def _need_dict(body, what="the request"):
+    if body is None:
+        return {}
+    if not isinstance(body, dict):
+        raise ApiError("invalid", "%s must be a JSON object" % what)
+    return body
+
+
+def _text(body, key, required=True):
+    value = body.get(key)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ApiError("invalid", "%s must be given as text" % key)
+    return value.strip()
+
+
+def _flag(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# ---------------------------------------------------------------- fake mode stand-ins
+
+def fake_releases(repo, include_pre=False):
+    """GitHub's releases of a repository as list_releases answers them, constructed (fake mode)."""
+    releases = [
+        {"tag": "v1.3.0-rc1", "name": "v1.3.0-rc1", "date": "2026-02-01T09:00:00Z", "prerelease": True},
+        {"tag": "v1.2.0", "name": "v1.2.0", "date": "2026-01-20T09:00:00Z", "prerelease": False},
+        {"tag": "v1.1.0", "name": "v1.1.0", "date": "2026-01-05T09:00:00Z", "prerelease": False},
+    ]
+    entries = []
+    for release in releases:
+        if release["prerelease"] and not include_pre:
+            continue
+        entries.append(dict(release, asset={"name": "runner-%s-windows-x64.zip" % release["tag"],
+                                            "size": 41943040, "checks": ["github-digest", "SHA256SUMS.txt"]},
+                            choices=[], reason=None, in_library=[], html_url="https://github.com/%s/releases/tag/%s"
+                            % (repo, release["tag"]), replaced=False, note=None))
+    owner, _, name = repo.partition("/")
+    return {"repo": repo, "repo_info": {"repo": repo, "owner": owner, "name": name,
+                                        "description": "constructed repository (fake mode)",
+                                        "html_url": "https://github.com/%s" % repo, "default_branch": "main",
+                                        "license": "GPL-3.0", "license_name": "GNU General Public License v3.0",
+                                        "archived": False, "disabled": False, "private": False, "fork": False,
+                                        "created_utc": "2025-06-01T00:00:00Z", "pushed_utc": "2026-02-01T09:00:00Z",
+                                        "stars": 0},
+            "runner": None, "releases": entries, "note": None, "fake": True}
+
+
+def fake_source_plan(repo, ref=None):
+    """A source plan as library.plan_source answers it, constructed (fake mode)."""
+    commit = "0123456789abcdef0123456789abcdef01234567"
+    name = repo.partition("/")[2] or "runner"
+    package = re.sub(r"[^a-z0-9_-]", "", name.lower()) or "runner"
+    return {"schema": "rbench-source-plan-1", "repo": repo, "ref": ref or "v1.2.0", "ref_kind": "tag",
+            "commit": commit, "package": package, "bin": package, "build_rs": "%s/build.rs" % package,
+            "build_id_env": None, "toolchain": "1.90.0", "toolchain_installed": True, "crates": 250,
+            "flags": {"RUSTFLAGS": "-C target-cpu=x86-64-v3"}, "flags_hash": "abc123",
+            "key": "src-%s-abc123" % commit[:12], "runner": None, "runner_exists": False,
+            "commands": ["git clone --filter=blob:none https://github.com/%s.git source" % repo,
+                         "git checkout %s" % commit, "cargo fetch --locked",
+                         "cargo build --release --locked --offline -p %s" % package],
+            "needs": [], "preflight": [], "warnings": ["fake mode: nothing is cloned or built"], "ready": True,
+            "already": False, "fake": True}
+
+
+# ---------------------------------------------------------------- the API
+
+class Api:
+    """The routes of one app session: the configuration (cfg, changed in place by Settings), the event stream,
+    the host bridge and the task registry."""
+
+    def __init__(self, cfg, emitter=None, bridge=None, registry=None):
+        self.cfg = cfg
+        self.emitter = emitter if emitter is not None else events.Emitter()
+        self.bridge = bridge if bridge is not None else hostbridge.NullBridge()
+        self.registry = registry if registry is not None else tasks.registry()
+        self.registry.configure(self.emitter)
+        self.lock = threading.RLock()
+        self._cache = {}
+        self._update = None
+        self._started = False
+        self.startup_cleanup = None
+        self.on_internal = None              # f(method, path, error): the server logs the traceback
+        self.out = None                      # where a job prints its lines (None: sys.stdout, if any)
+
+    @property
+    def fake(self):
+        return bool(self.cfg.get("fake"))
+
+    # ------------------------------------------------------------ dispatch
+
+    def handle(self, method, path, query=None, body=None):
+        """Answer one request: a Response (errors included; never raises)."""
+        try:
+            name, params, _pattern = match(method, path)
+            if name in STREAM_ROUTES:
+                raise ApiError("invalid", "%s is a stream: the server serves it" % path)
+            handler = getattr(self, name)
+            result = handler(params, query or {}, body)
+            return result if isinstance(result, Response) else Response(result)
+        except Exception as error:                  # every failure is an answer
+            failure = translate(error)
+            headers = {"Allow": ", ".join(failure.extra["allow"])} if "allow" in failure.extra else None
+            if failure.code == "internal" and self.on_internal is not None:
+                try:
+                    self.on_internal(method, path, error)
+                except Exception:
+                    pass
+            return Response(failure.body(), failure.status, headers=headers)
+
+    @staticmethod
+    def query_value(query, name, default=None):
+        values = (query or {}).get(name)
+        if isinstance(values, list):
+            return values[0] if values else default
+        return values if values is not None else default
+
+    # ------------------------------------------------------------ shared checks
+
+    def _job_running(self):
+        jobs = _module("jobs")
+        current = jobs.current()
+        return current if current is not None and current.get("status") == "running" else None
+
+    def busy(self):
+        """{job, run, index, of} while a job runs here, {job, run, pid, what} while another process holds the data
+        root, {play: runner} while Play once runs; else None."""
+        current = self._job_running()
+        if current is not None:
+            return {"job": current["job"], "run": current.get("run"), "index": current.get("index"),
+                    "of": current.get("of")}
+        lock = _module("lock")
+        work = self.cfg.get("work_dir") or paths.data_root()
+        held = lock.busy(work)
+        if held is not None:
+            info = held["info"]
+            return {"job": info.get("job"), "run": info.get("run_id") or info.get("run"), "pid": info.get("pid"),
+                    "what": held["what"]}
+        state, info = lock.lock_state(lock.lock_path(work))
+        if state == "live":
+            info = info or {}
+            if info.get("play"):
+                return {"job": None, "run": None, "play": info.get("runner"), "what": "play"}
+            return {"job": None, "run": info.get("run_id"), "pid": info.get("pid"), "what": "run"}
+        return None
+
+    def _refuse_during_job(self, what):
+        busy = self.busy()
+        if busy is not None:
+            raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
+                what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
+
+    def _refuse_during_tasks(self, what):
+        live = self.registry.running(kinds=HEAVY_TASKS)
+        if live:
+            raise ApiError("busy", "%s waits until the %s task %s has finished or is cancelled" % (
+                what, live[0]["kind"], live[0]["id"]))
+
+    def _start(self, kind, fn, *args, runner=None, **kwargs):
+        return {"task": self.registry.start_task(kind, fn, *args, runner=runner, **kwargs)}
+
+    def _cached(self, key, ttl_s, compute):
+        now = time.monotonic()
+        with self.lock:
+            hit = self._cache.get(key)
+            if hit is not None and now - hit[0] < ttl_s:
+                return hit[1]
+        value = compute()
+        with self.lock:
+            self._cache[key] = (now, value)
+        return value
+
+    def forget(self, *keys):
+        with self.lock:
+            for key in keys or list(self._cache):
+                self._cache.pop(key, None)
+
+    def gpu(self):
+        def compute():
+            try:
+                info = _module("winutil").gpu_info()
+            except Exception as error:
+                info = {"vendor": "other", "error": str(error)}
+            vendor = info.get("vendor") if not info.get("error") else "unknown"
+            return {"vendor": vendor, "name": info.get("name"), "driver": info.get("driver"),
+                    "verified": vendor == "nvidia", "error": info.get("error")}
+        return self._cached("gpu", GPU_TTL_S, compute)
+
+    def capture_state(self, fresh=False):
+        if fresh:
+            self.forget("capture")
+        return self._cached("capture", CAPTURE_TTL_S, lambda: _module("capture").status(self.cfg))
+
+    def _runs_dir(self):
+        return paths.runs_dir(self.cfg)
+
+    def _run_dir(self, run_id):
+        folder = _module("report").find_run(self._runs_dir(), run_id)
+        if folder is None:
+            raise ApiError("not_found", "no run %r" % run_id)
+        return folder
+
+    def _library_runner(self, runner_id):
+        library = _module("library")
+        if not library.RUNNER_ID.match(runner_id or ""):
+            raise ApiError("not_found", "no runner %r in the library" % runner_id)
+        return library.get_runner(self.cfg, runner_id)
+
+    # ------------------------------------------------------------ app state, setup, readiness
+
+    def state(self, params, query, body):
+        capture = self.capture_state()
+        problems = []
+        for folder in paths.check_data_paths(self.cfg):
+            problems += ["%s: %s" % (paths.FOLDER_WORDS.get(folder["folder"], folder["folder"]), text)
+                         for text in folder["problems"]]
+        gpu = self.gpu()
+        return {"version": __version__, "setup_done": bool(self.cfg.get("setup_done")), "fake": self.fake,
+                "busy": self.busy(), "update": self._update_summary(),
+                "capture": {"backend": capture.get("backend"), "ready": bool(capture.get("ready")),
+                            "detail": capture.get("detail"), "leftover_session": capture.get("leftover_session")},
+                "gpu": {"vendor": gpu["vendor"], "name": gpu["name"], "verified": gpu["verified"]},
+                "paths": {"ok": not problems, "problems": problems},
+                "tasks_running": len(self.registry.running())}
+
+    def setup_steps(self, params, query, body):
+        firstrun = _module("firstrun")
+        return {"steps": firstrun.steps(self.cfg), "setup_done": bool(self.cfg.get("setup_done")),
+                "fake": self.fake}
+
+    def setup_act(self, params, query, body):
+        firstrun = _module("firstrun")
+        body = _need_dict(body)
+        with self.lock:
+            result = firstrun.act(self.cfg, params["step"], body, self.emitter, bridge=self.bridge,
+                                  registry=self.registry)
+        if params["step"] == "capture":
+            self.forget("capture")
+        return result
+
+    def readiness(self, params, query, body):
+        firstrun = _module("firstrun")
+        cfg = self.cfg
+        fake = self.fake
+        items = []
+
+        def add(identifier, title, state, detail):
+            items.append({"id": identifier, "title": title, "state": state, "detail": detail})
+
+        checked = firstrun.check_paths(cfg)
+        add("data_folder", "Data folder", "ok" if checked["ok"] else "fail",
+            "plain ASCII, no spaces, short enough for the flight plugin (%s)" % checked["source"] if checked["ok"]
+            else checked["problem"])
+        game = cfg.get("game_exe") or ""
+        if not game:
+            add("game", "Game file", "info" if fake else "todo",
+                "not needed in fake mode" if fake else "pick %s in the setup" % firstrun.GAME_EXE_NAME)
+        else:
+            result = firstrun.check_game(game)
+            add("game", "Game file", "ok" if result["ok"] else "fail",
+                "image build stamp and size match" if result["ok"] else "; ".join(result["problems"]))
+        gpu = self.gpu()
+        if gpu["vendor"] == "nvidia":
+            add("gpu", "Graphics card", "ok", "%s, driver %s (verified vendor; default preset a)" % (
+                gpu["name"], gpu["driver"]))
+        else:
+            add("gpu", "Graphics card", "warn", "%s: graphics vendor not verified with rbench; default preset b%s" % (
+                gpu["name"] or "not identified", " (%s)" % gpu["error"] if gpu.get("error") else ""))
+        try:
+            status = _module("runtimes").runtimes_status(cfg)
+            needed = {name: item for name, item in status.items() if item["needed"]}
+            missing = [item.get("label") or name for name, item in needed.items() if not item["installed"]]
+            unverified = [item.get("label") or name for name, item in needed.items()
+                          if item["installed"] and not item["verified"]]
+            if fake:
+                add("runtimes", "Runtimes", "info", "not needed in fake mode")
+            elif missing:
+                add("runtimes", "Runtimes", "todo", "to download: %s" % ", ".join(missing))
+            elif unverified:
+                add("runtimes", "Runtimes", "warn", "not verified: %s" % ", ".join(unverified))
+            else:
+                add("runtimes", "Runtimes", "ok", ", ".join("%s %s" % (item.get("label") or name, item["version"])
+                                                              for name, item in needed.items()) + ", verified")
+        except Exception as error:
+            add("runtimes", "Runtimes", "fail", "cannot be checked: %s" % error)
+        try:
+            hook = _module("vendor").verify_hook_pack(cfg)
+            if hook["ok"]:
+                add("hook", "Flight hook", "ok", "hook pack %s verified" % hook.get("version"))
+            else:
+                add("hook", "Flight hook", "info" if fake else "fail", "; ".join(hook["problems"]) or "not verified")
+        except Exception as error:
+            add("hook", "Flight hook", "info" if fake else "fail", "cannot be checked: %s" % error)
+        capture = self.capture_state()
+        if capture.get("leftover_session"):
+            add("capture", "Frame capture", "warn", "a capture session was left behind: clean it up in Settings")
+        else:
+            add("capture", "Frame capture", "ok" if capture.get("ready") else "todo", capture.get("detail"))
+        for what, title in (("profile", "Title profile"), ("save", "Benchmark save")):
+            record, problems = firstrun._active(cfg, what)
+            if record is not None and not problems:
+                detail = ("snapshot %s, motion blur %s, sharpening %s" % (record.get("version"),
+                                                                         record.get("motion_blur"),
+                                                                         record.get("sharpen"))
+                          if what == "profile" else "\"%s\" (%s)" % (record.get("title"), record.get("kind")))
+                add(what, title, "ok", detail)
+            elif problems:
+                add(what, title, "fail", "; ".join(problems))
+            else:
+                add(what, title, "info" if fake else "todo", "not needed in fake mode" if fake else
+                    firstrun.PROFILE_HELP if what == "profile" else firstrun.SAVE_HELP)
+        return {"items": items, "ready": sum(1 for item in items if item["state"] in ("ok", "info")),
+                "of": len(items), "fake": fake}
+
+    # ------------------------------------------------------------ runners
+
+    def _kelvaroq_entry(self):
+        library = _module("library")
+        try:
+            info = _module("kelvaroq").detect(self.cfg)
+        except Exception as error:
+            info = {"installed": False, "reason": "Kelvaroq could not be detected: %s" % error}
+        if info.get("installed") and info.get("supported") is False:
+            state, detail = "unsupported version", info.get("support")
+        elif info.get("installed"):
+            state, detail = "detected", info.get("support")
+        elif info.get("mode") == "off":
+            state, detail = "switched off", info.get("reason")
+        else:
+            state, detail = "not found (optional)", info.get("reason")
+        version = info.get("version")
+        builds = [{"key": None, "label": "Kelvaroq %s" % (version or "(version unknown)"), "exe_sha256": None,
+                   "added_utc": None, "kind": "kelvaroq", "version": version}] if info.get("installed") else []
+        return {"id": "kelvaroq", "display_name": "Kelvaroq", "name": "Kelvaroq", "kind": "kelvaroq",
+                "profile": "kelvaroq", "color": library.KELVAROQ_COLOR, "source": {"kind": "kelvaroq"},
+                "builds": builds, "default_build": None, "update": None, "cache_bytes": None, "nvprofile": {},
+                "installed": bool(info.get("installed")), "version": version, "supported": info.get("supported"),
+                "support": info.get("support"), "state": state, "detail": detail,
+                "problems": list(info.get("problems") or []), "stand_in": bool(info.get("stand_in")),
+                "bundled_save": bool(info.get("bundled_save"))}
+
+    def runners_list(self, params, query, body):
+        library = _module("library")
+        runners = _module("runners")
+        found = []
+        for entry in library.list_runners(self.cfg):
+            item = dict(entry)
+            item["kind"] = "library"
+            found.append(item)
+        known = {item["id"] for item in found}
+        for name in runners.runner_ids(self.cfg):
+            if name in known or runners.is_kelvaroq(name):
+                continue
+            try:
+                definition = runners.resolve(self.cfg, name)
+            except KeyError:
+                continue
+            profile = definition.profile.name
+            found.append({"id": name, "display_name": definition.display_name, "name": definition.display_name,
+                          "kind": definition.kind, "profile": profile,
+                          "color": library.PROFILE_COLORS.get(profile), "source": {"kind": definition.kind},
+                          "builds": [{"key": definition.build_key, "label": runners.build_label(definition),
+                                      "kind": definition.kind, "exe_sha256": None, "added_utc": None}],
+                          "default_build": definition.build_key, "update": None, "cache_bytes": None,
+                          "nvprofile": {}})
+        found.append(self._kelvaroq_entry())
+        return found
+
+    def runners_inspect(self, params, query, body):
+        body = _need_dict(body)
+        path = _text(body, "path")
+        if not os.path.isabs(path):
+            raise ApiError("invalid", "path must be the program's full path")
+        shader = body.get("shader_dir")
+        return _module("library").inspect_program(self.cfg, path, shader_dir=shader if isinstance(shader, str) and
+                                                  shader else None)
+
+    def runners_add(self, params, query, body):
+        library = _module("library")
+        body = _need_dict(body)
+        kind = body.get("kind")
+        self._refuse_during_job("Adding a runner")
+        if kind == "picked":
+            path = _text(body, "path")
+            name = body.get("display_name") if isinstance(body.get("display_name"), str) else None
+            shader = body.get("shader_dir") if isinstance(body.get("shader_dir"), str) and body.get("shader_dir") \
+                else None
+            if not os.path.isabs(path) or not os.path.isfile(path):
+                raise ApiError("invalid", "path must name the runner's program (.exe)")
+            return self._start("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader)
+        if kind == "release":
+            repo = _module("github").parse_repo(_text(body, "repo"))
+            tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
+            asset = body.get("asset") if isinstance(body.get("asset"), str) and body.get("asset") else None
+            if self.fake:
+                return self._start("download", tasks.simulated(
+                    what="the release %s %s" % (repo, tag or "(newest)"),
+                    result={"runner": None, "build": "rel-%s-0123abcd" % (tag or "v1.2.0"), "repo": repo}))
+            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset)
+        if kind == "source":
+            plan = body.get("plan")
+            if not isinstance(plan, dict) or not plan.get("repo"):
+                raise ApiError("invalid", "plan must be the answer of POST /api/github/source-plan")
+            if self.fake or plan.get("fake"):
+                return self._start("build", tasks.simulated(what="the source build of %s" % plan.get("repo"),
+                                                            compiled=True, result={"build": plan.get("key"),
+                                                                                   "runner": plan.get("runner")}))
+            return self._start("build", library.add_source, self.cfg, plan)
+        raise ApiError("invalid", "kind must be picked, release or source")
+
+    def github_releases(self, params, query, body):
+        github = _module("github")
+        repo = github.parse_repo(self.query_value(query, "repo") or "")
+        pre = _flag(self.query_value(query, "pre"))
+        if self.fake:
+            return fake_releases(repo, pre)
+        return _module("library").list_releases(self.cfg, repo, include_pre=pre)
+
+    def github_source_plan(self, params, query, body):
+        body = _need_dict(body)
+        repo = _module("github").parse_repo(_text(body, "repo"))
+        ref = body.get("ref") if isinstance(body.get("ref"), str) and body.get("ref") else None
+        if self.fake:
+            return fake_source_plan(repo, ref)
+        return _module("library").plan_source(self.cfg, repo, ref)
+
+    def runner_update(self, params, query, body):
+        library = _module("library")
+        body = _need_dict(body)
+        runner_id = params["id"]
+        record = self._library_runner(runner_id)
+        kind = body.get("kind") or "release"
+        self._refuse_during_job("Updating a runner")
+        source = record.get("source") or {}
+        repo = source.get("repo")
+        if kind == "picked":
+            original = source.get("original_path")
+            if not original or not os.path.isfile(original):
+                raise ApiError("not_found", "the program this runner was picked from is no longer there")
+            return self._start("unpack", library.add_picked, self.cfg, original, runner_id=runner_id,
+                               runner=runner_id)
+        if kind not in ("release", "rebuild"):
+            raise ApiError("invalid", "kind must be release, rebuild or picked")
+        if not repo:
+            raise ApiError("refused", "this runner has no GitHub repository (it was picked from a folder): add the "
+                           "changed program as a new build")
+        if self.fake:
+            return self._start("download" if kind == "release" else "build", tasks.simulated(
+                what="the %s of %s" % ("newest release" if kind == "release" else "rebuild", repo),
+                compiled=kind == "rebuild", result={"runner": runner_id}), runner=runner_id)
+        if kind == "release":
+            tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
+            return self._start("download", library.add_release, self.cfg, repo, tag=tag, runner_id=runner_id,
+                               runner=runner_id)
+        ref = body.get("ref") if isinstance(body.get("ref"), str) and body.get("ref") else None
+        if ref is None:
+            built = [build for build in library.list_builds(self.cfg, runner_id)
+                     if (build.get("source") or {}).get("kind") == "source"]
+            ref = (built[0].get("source") or {}).get("ref") if built else None
+        cfg = self.cfg
+
+        def rebuild(progress=None, cancel=None):
+            plan = library.plan_source(cfg, repo, ref)
+            return library.add_source(cfg, plan, progress=progress, cancel=cancel)
+
+        return self._start("build", rebuild, runner=runner_id)
+
+    def _runner_entry(self, runner_id):
+        for entry in _module("library").list_runners(self.cfg):
+            if entry["id"] == runner_id:
+                return dict(entry, kind="library")
+        raise ApiError("not_found", "no runner %r in the library" % runner_id)
+
+    def runner_put(self, params, query, body):
+        body = _need_dict(body)
+        self._library_runner(params["id"])
+        name = body.get("display_name")
+        default = body.get("default_build")
+        if name is not None and not isinstance(name, str):
+            raise ApiError("invalid", "display_name must be text")
+        if default is not None and not isinstance(default, str):
+            raise ApiError("invalid", "default_build must be a build key")
+        _module("library").rename_runner(self.cfg, params["id"], display_name=name, default_build=default)
+        return self._runner_entry(params["id"])
+
+    def runner_remove_build(self, params, query, body):
+        self._library_runner(params["id"])
+        _module("library").remove_build(self.cfg, params["id"], params["key"])
+        return {}
+
+    def runner_remove(self, params, query, body):
+        self._library_runner(params["id"])
+        _module("library").remove_runner(self.cfg, params["id"])
+        return {}
+
+    def runner_open_folder(self, params, query, body):
+        self._library_runner(params["id"])
+        self.bridge.open_path(_module("library").runner_dir(self.cfg, params["id"]))
+        return {}
+
+    def runner_clear_cache(self, params, query, body):
+        self._library_runner(params["id"])
+        result = _module("library").clear_cache(self.cfg, params["id"])
+        return {"bytes_freed": result.get("bytes_freed", 0)}
+
+    def runner_nvprofile(self, params, query, body):
+        library = _module("library")
+        self._library_runner(params["id"])
+        library.get_build(self.cfg, params["id"], params["key"])
+        self._refuse_during_job("Setting the NVIDIA profile")
+        if self.fake:
+            state, text = library.nvprofile_text(3)
+            return {"code": 3, "state": state, "text": text, "simulated": True}
+        return library.apply_nvprofile(self.cfg, params["id"], params["key"], owner_hwnd=self._owner())
+
+    def runner_play(self, params, query, body):
+        firstrun = _module("firstrun")
+        body = _need_dict(body)
+        purpose = body.get("purpose") or "profile"
+        if purpose not in ("profile", "save"):
+            raise ApiError("invalid", "purpose must be profile or save")
+        data_dir = body.get("data_dir")
+        if data_dir is not None and (not isinstance(data_dir, str) or not os.path.isabs(data_dir)):
+            raise ApiError("invalid", "data_dir must be a full path or null")
+        runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
+        return firstrun.start_play(self.cfg, runner, build, purpose, self.emitter, self.registry, data_dir=data_dir)
+
+    def _owner(self):
+        try:
+            return int(self.bridge.window_handle() or 0)
+        except Exception:
+            return 0
+
+    # ------------------------------------------------------------ tasks, Kelvaroq, jobs
+
+    def tasks_list(self, params, query, body):
+        return self.registry.list_tasks()
+
+    def task_cancel(self, params, query, body):
+        found = self.registry.get(params["id"])
+        if found is None:
+            raise ApiError("not_found", "no task %r" % params["id"])
+        return {"cancelled": self.registry.cancel_task(params["id"]), "status": found["status"]}
+
+    def kelvaroq(self, params, query, body):
+        return _module("kelvaroq").detect(self.cfg)
+
+    def jobs_plan(self, params, query, body):
+        return _module("jobs").plan(self.cfg, _need_dict(body, "a job request"))
+
+    def jobs_start(self, params, query, body):
+        jobs = _module("jobs")
+        request = _need_dict(body, "a job request")
+        current = self._job_running()
+        if current is not None:
+            raise ApiError("busy", "job %s is running: one job at a time" % current["job"], job=current["job"])
+        self._refuse_during_tasks("A benchmark")
+        return {"job": jobs.start(self.cfg, request, self.emitter, owner_hwnd=self._owner(), out=self.out)}
+
+    def jobs_current(self, params, query, body):
+        return _module("jobs").current()
+
+    def jobs_stop(self, params, query, body):
+        body = _need_dict(body)
+        return _module("jobs").request_stop(self.cfg, force=_flag(body.get("force")), by="user")
+
+    def events(self, params, query, body):           # served by server.py (a stream)
+        raise ApiError("invalid", "the event stream is served by the server")
+
+    # ------------------------------------------------------------ runs and comparisons
+
+    def runs_list(self, params, query, body):
+        limit = self.query_value(query, "limit")
+        if limit not in (None, ""):
+            try:
+                limit = max(0, int(limit))
+            except ValueError:
+                raise ApiError("invalid", "limit must be a whole number")
+        else:
+            limit = None
+        value = lambda name: self.query_value(query, name) or None            # noqa: E731
+        return _module("report").list_runs(self._runs_dir(), runner=value("runner"), preset=value("preset"),
+                                           verdict=value("verdict"), q=value("q"), limit=limit)
+
+    def run_detail(self, params, query, body):
+        return _module("report").run_detail(self._run_dir(params["id"]))
+
+    def run_checks(self, params, query, body):
+        folder = self._run_dir(params["id"])
+        path = os.path.join(folder, "checks.json")
+        try:
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                return json.load(handle)
+        except FileNotFoundError:
+            raise ApiError("not_found", "the run %s has no checks yet" % params["id"])
+        except (OSError, ValueError) as error:
+            raise ApiError("internal", "the checks of %s cannot be read: %s" % (params["id"], error))
+
+    def run_frames(self, params, query, body):
+        zone = self.query_value(query, "zone")
+        if zone in (None, ""):
+            raise ApiError("invalid", "zone is required (?zone=1)")
+        buckets = self.query_value(query, "buckets") or 1200
+        return _module("series").frame_buckets(self._run_dir(params["id"]), zone, buckets)
+
+    def run_histogram(self, params, query, body):
+        zone = self.query_value(query, "zone") or None
+        bin_ms = self.query_value(query, "bin_ms") or 1
+        max_ms = self.query_value(query, "max_ms") or 80
+        return _module("series").histogram(self._run_dir(params["id"]), zone, bin_ms, max_ms)
+
+    def run_report(self, params, query, body):
+        folder = self._run_dir(params["id"])
+        path = os.path.join(folder, "report.md")
+        try:
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                text = handle.read()
+        except FileNotFoundError:
+            raise ApiError("not_found", "the run %s has no report yet" % params["id"])
+        return Response(text, content_type="text/markdown; charset=utf-8")
+
+    def run_label(self, params, query, body):
+        body = _need_dict(body)
+        if "label" not in body:
+            raise ApiError("invalid", "label is required")
+        return _module("report").set_label(self._run_dir(params["id"]), body["label"])
+
+    def run_open_folder(self, params, query, body):
+        self.bridge.open_path(self._run_dir(params["id"]))
+        return {}
+
+    def _export_dest(self, body):
+        dest = body.get("dest")
+        if dest is not None:
+            if not isinstance(dest, str) or not os.path.isabs(dest):
+                raise ApiError("invalid", "dest must be a full path")
+            return dest
+        return self.bridge.pick_folder(hostbridge.FOLDER_PURPOSES["export"])
+
+    def run_export(self, params, query, body):
+        body = _need_dict(body)
+        folder = self._run_dir(params["id"])
+        fmt = body.get("fmt") or "md"
+        if fmt not in _module("export").FORMATS:
+            raise ApiError("invalid", "fmt must be md, csv or json")
+        dest = self._export_dest(body)
+        if not dest:
+            return {"path": None}
+        return {"path": _module("export").export_run(folder, dest, fmt)}
+
+    def _compare_dirs(self, body):
+        ids = body.get("runs")
+        if ids in (None, []):
+            return self.latest_valid_per_runner()
+        if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+            raise ApiError("invalid", "runs must be a list of run ids")
+        return [(run_id, self._run_dir(run_id)) for run_id in dict.fromkeys(ids)]
+
+    def latest_valid_per_runner(self):
+        """[(run id, folder)] of the newest valid run of each runner (the Compare screen's default)."""
+        report = _module("report")
+        chosen, seen = [], set()
+        for row in report.list_runs(self._runs_dir()):
+            if row.get("verdict") not in VALID_VERDICTS or row.get("runner") in seen:
+                continue
+            seen.add(row.get("runner"))
+            chosen.append((row["id"], report.find_run(self._runs_dir(), row["id"])))
+        return [item for item in chosen if item[1]]
+
+    def compare(self, params, query, body):
+        body = _need_dict(body)
+        picked = self._compare_dirs(body)
+        data = _module("report").compare_data([folder for _id, folder in picked],
+                                              include_invalid=_flag(body.get("include_invalid")))
+        if isinstance(data, dict):
+            data = dict(data, picked=[run_id for run_id, _folder in picked])
+        return data
+
+    def compare_export(self, params, query, body):
+        body = _need_dict(body)
+        fmt = body.get("fmt") or "md"
+        export = _module("export")
+        if fmt not in export.FORMATS:
+            raise ApiError("invalid", "fmt must be md, csv or json")
+        picked = self._compare_dirs(body)
+        if not picked:
+            raise ApiError("invalid", "there is no run to compare")
+        dest = self._export_dest(body)
+        if not dest:
+            return {"path": None}
+        return {"path": export.export_compare([folder for _id, folder in picked], dest, fmt,
+                                              include_invalid=_flag(body.get("include_invalid")))}
+
+    # ------------------------------------------------------------ settings and data
+
+    def settings_get(self, params, query, body):
+        return config.settings_of(self.cfg)
+
+    def settings_put(self, params, query, body):
+        body = _need_dict(body, "a settings change")
+        moved = [key for key in ("runs_dir", "library_dir") if key in body]
+        if moved:
+            raise ApiError("refused", "%s cannot be changed here: Settings > Change folder moves the data "
+                           "(POST /api/data/move), and the setup wizard chooses a new data folder"
+                           % " and ".join(moved))
+        with self.lock:
+            config.save_cfg_settings(self.cfg, body)
+        self.forget()
+        return config.settings_of(self.cfg)
+
+    def data_move(self, params, query, body):
+        body = _need_dict(body)
+        what = body.get("what")
+        if what not in ("library", "runs"):
+            raise ApiError("invalid", "what must be library or runs")
+        self._refuse_during_job("Moving a data folder")
+        self._refuse_during_tasks("Moving a data folder")
+        dest = body.get("dest")
+        if dest is None:
+            dest = self.bridge.pick_folder(hostbridge.FOLDER_PURPOSES["move_" + what])
+            if not dest:
+                return {"task": None, "path": None}
+        if not isinstance(dest, str) or not os.path.isabs(dest):
+            raise ApiError("invalid", "dest must be a full path")
+        return self._start("move", _module("library").move_data, self.cfg, what, dest)
+
+    def runtimes_status(self, params, query, body):
+        return _module("runtimes").runtimes_status(self.cfg)
+
+    def runtimes_install(self, params, query, body):
+        body = _need_dict(body)
+        names = body.get("names") or None
+        if names is not None and (not isinstance(names, list) or not all(isinstance(name, str) for name in names)):
+            raise ApiError("invalid", "names must be a list of runtime names")
+        self._refuse_during_job("Downloading runtimes")
+        if self.fake:
+            return self._start("runtimes", tasks.simulated(what="runtimes %s" % ", ".join(names or ["(needed)"]),
+                                                           result={"names": names or []}))
+        return self._start("runtimes", _module("runtimes").install_runtimes, self.cfg, names)
+
+    def runtimes_verify(self, params, query, body):
+        return _module("runtimes").verify_runtimes(self.cfg)
+
+    def hook(self, params, query, body):
+        return _module("vendor").verify_hook_pack(self.cfg)
+
+    def hook_verify(self, params, query, body):
+        return _module("vendor").verify_hook_pack(self.cfg)
+
+    def vise(self, params, query, body):
+        return _module("vendor").vise_status(self.cfg)
+
+    def vise_install(self, params, query, body):
+        self._refuse_during_job("Downloading VISE")
+        if self.fake:
+            return self._start("vise", tasks.simulated(what="the VISE download"))
+        return self._start("vise", _module("vendor").install_vise, self.cfg)
+
+    def dialog_file(self, params, query, body):
+        body = _need_dict(body)
+        purpose = body.get("purpose")
+        if purpose not in hostbridge.FILE_PURPOSES:
+            raise ApiError("invalid", "purpose must be one of %s" % ", ".join(sorted(hostbridge.FILE_PURPOSES)))
+        title, filters = hostbridge.FILE_PURPOSES[purpose]
+        path = self.bridge.pick_file(title, filters)
+        return {"path": path or None, "purpose": purpose}
+
+    def dialog_folder(self, params, query, body):
+        body = _need_dict(body)
+        purpose = body.get("purpose")
+        if purpose not in hostbridge.FOLDER_PURPOSES:
+            raise ApiError("invalid", "purpose must be one of %s" % ", ".join(sorted(hostbridge.FOLDER_PURPOSES)))
+        path = self.bridge.pick_folder(hostbridge.FOLDER_PURPOSES[purpose])
+        return {"path": path or None, "purpose": purpose}
+
+    # ------------------------------------------------------------ the app's own update (WP-J)
+
+    def _update_summary(self):
+        found = self._update
+        if not found:
+            return None
+        return {"available": bool(found.get("available")), "version": found.get("version"),
+                "in_app": bool(found.get("in_app"))}
+
+    def check_app_update(self, force=False):
+        """updates.check (WP-J): never during a run, never in fake mode; the last answer otherwise."""
+        if self.fake:
+            self._update = {"available": False, "version": None, "notes_url": None, "installer": None,
+                            "in_app": False, "detail": "fake mode: no update check"}
+            return self._update
+        if self.busy() is not None and self._update is not None:
+            return self._update
+        updates = _optional("updates")
+        if updates is None or not hasattr(updates, "check"):
+            self._update = {"available": False, "version": None, "notes_url": None, "installer": None,
+                            "in_app": False, "detail": "the update check is not part of this build"}
+            return self._update
+        try:
+            self._update = dict(updates.check(__version__, force=force))
+        except Exception as error:
+            return {"available": False, "version": None, "notes_url": None, "installer": None, "in_app": False,
+                    "error": str(error)}
+        try:
+            settings = {"updates": {"last_check_utc": events.utc_now()}}
+            if self.cfg.get("_settings_path"):
+                config.save_cfg_settings(self.cfg, settings)
+        except Exception:
+            pass
+        return self._update
+
+    def update(self, params, query, body):
+        force = _flag(self.query_value(query, "force"))
+        if self._update is not None and not force:
+            return self._update
+        if not ((self.cfg.get("updates") or {}).get("check", True)) and not force:
+            return {"available": False, "version": None, "notes_url": None, "installer": None, "in_app": False,
+                    "detail": "the update check is switched off in the settings"}
+        return self.check_app_update(force=force)
+
+    def update_install(self, params, query, body):
+        found = self._update or self.check_app_update()
+        if not found.get("available"):
+            raise ApiError("refused", "no update is available", status=409)
+        if not found.get("in_app"):
+            raise ApiError("refused", "this release is installed from its release page: open it, download the "
+                           "installer and check its SHA-256", status=409, url=found.get("notes_url"))
+        self._refuse_during_job("Installing an update")
+        updates = _optional("updates")
+        return self._start("download", updates.install_update, found)
+
+    # ------------------------------------------------------------ capture, logs, diagnostics, about
+
+    def capture_status(self, params, query, body):
+        return self.capture_state(fresh=True)
+
+    def capture_test(self, params, query, body):
+        self._refuse_during_job("The capture test")
+        try:
+            return _module("capture").check_now(self.cfg, self._owner())
+        finally:
+            self.forget("capture")
+
+    def capture_cleanup(self, params, query, body):
+        self._refuse_during_job("The capture clean-up")
+        try:
+            return _module("capture").cleanup_leftovers(self.cfg)
+        finally:
+            self.forget("capture")
+
+    def logs_open(self, params, query, body):
+        folder = paths.logs_dir(self.cfg)
+        os.makedirs(folder, exist_ok=True)
+        self.bridge.open_path(folder)
+        return {}
+
+    def diagnostics(self, params, query, body):
+        return {"text": _module("export").diagnostics(self.cfg)}
+
+    def _install_or_app_file(self, name):
+        for root in (paths.install_root(), paths.app_root()):
+            if root and os.path.isfile(os.path.join(root, name)):
+                return os.path.join(root, name)
+        return None
+
+    def source_url(self):
+        """Where the corresponding source is: the first https://github.com/ address in SOURCE.txt of the
+        installation, else the pins' (WP-J) source entry; None when neither names one."""
+        path = self._install_or_app_file("SOURCE.txt")
+        if path:
+            try:
+                with open(path, "r", encoding="utf-8-sig") as handle:
+                    for word in handle.read().split():
+                        if hostbridge.allowed_url(word):
+                            return word
+            except OSError:
+                pass
+        pins = self._pins()
+        url = (pins.get("source") or {}).get("url") if isinstance(pins.get("source"), dict) else pins.get("source")
+        return url if hostbridge.allowed_url(url) else None
+
+    def _pins(self):
+        module = _optional("pins")
+        if module is None or not hasattr(module, "load"):
+            return {}
+        try:
+            found = module.load()
+        except Exception:
+            return {}
+        return found if isinstance(found, dict) else {}
+
+    def about(self, params, query, body):
+        pins = self._pins()
+        components = []
+        for key, name, licence in ABOUT_COMPONENTS:
+            pin = pins.get(key) if isinstance(pins.get(key), dict) else {}
+            components.append({"id": key, "component": name, "version": pin.get("version"), "licence": licence,
+                               "source": pin.get("source") or pin.get("url")})
+        return {"version": __version__, "licence": LICENCE, "source_url": self.source_url(),
+                "components": components, "pins": bool(pins),
+                "documents": {"licence": bool(self._install_or_app_file("LICENSE")),
+                              "notices": bool(self._install_or_app_file("NOTICE.md"))},
+                "warranty": "rbench comes with ABSOLUTELY NO WARRANTY; it is free software under the GNU General "
+                            "Public License, version 3 or later."}
+
+    def about_open(self, params, query, body):
+        body = _need_dict(body)
+        doc = body.get("doc")
+        if doc == "source":
+            url = self.source_url()
+            if not url:
+                raise ApiError("not_found", "this build does not name where its source is")
+            self.bridge.open_url(url)
+            return {}
+        name = {"licence": "LICENSE", "notices": "NOTICE.md"}.get(doc)
+        if name is None:
+            raise ApiError("invalid", "doc must be licence, notices or source")
+        path = self._install_or_app_file(name)
+        if path is None:
+            raise ApiError("not_found", "%s is not part of this build" % name)
+        self.bridge.open_path(path)
+        return {}
+
+    # ------------------------------------------------------------ the app session
+
+    def startup(self, background=True, cleanup=True, check_updates=True):
+        """What the app does once at its start (design 2.1, 4.5, 8.5): end a capture session a crash or a logoff
+        left behind (capture.cleanup_leftovers; only where that asks for nothing: fake and direct backends, the
+        broker's clean-up waits for the user because it needs the administrator prompt), and, unless switched
+        off or in fake mode, the runner and app update checks (never during a run). In a thread when background."""
+        if self._started:
+            return None
+        self._started = True
+
+        def work():
+            if cleanup:
+                try:
+                    capture = _module("capture")
+                    backend = capture.choose_backend(self.cfg)[0]
+                    if backend in ("fake", "direct"):
+                        self.startup_cleanup = capture.cleanup_leftovers(self.cfg)
+                except Exception as error:
+                    self.startup_cleanup = {"ok": False, "detail": "%s: %s" % (type(error).__name__, error)}
+                self.forget("capture")
+            if check_updates and not self.fake and (self.cfg.get("updates") or {}).get("check", True) \
+                    and self.busy() is None:
+                try:
+                    _module("library").check_updates(self.cfg, max_age_s=RUNNER_UPDATE_EVERY_S)
+                except Exception:
+                    pass
+                try:
+                    self.check_app_update()
+                except Exception:
+                    pass
+
+        self.startup_cleanup = None
+        if not background:
+            work()
+            return None
+        thread = threading.Thread(target=work, name="rbench-startup", daemon=True)
+        thread.start()
+        return thread
+
+    def shutdown(self, timeout_s=5.0):
+        """The app's exit: cancel the tasks (up to timeout_s) and say bye to the capture broker."""
+        left = self.registry.cancel_all(timeout_s)
+        try:
+            capture = _optional("capture")
+            if capture is not None and hasattr(capture, "shutdown"):
+                capture.shutdown()
+        except Exception:
+            pass
+        return left
+
+    def close_question(self):
+        """What the window asks on close (design 2.1): {busy, text}; busy is True while a job or a task runs."""
+        busy = self.busy()
+        live = self.registry.running(kinds=HEAVY_TASKS)
+        if busy is not None:
+            return {"busy": True, "text": "Stop the run and close?"}
+        if live:
+            return {"busy": True, "text": "Cancel the %s task and close?" % live[0]["kind"]}
+        return {"busy": False, "text": None}
+
+
+def route_table():
+    """[(method, pattern)] of ROUTES (what WP-H checks its calls against)."""
+    return [(method, pattern) for method, pattern, _name in ROUTES]
