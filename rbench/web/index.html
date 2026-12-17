@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (C) 2026 The rbench contributors -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>rbench</title>
+<link rel="icon" href="icons.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+<script src="charts.js" defer></script>
+<script src="views/home.js" defer></script>
+<script src="views/setup.js" defer></script>
+<script src="views/runners.js" defer></script>
+<script src="views/run.js" defer></script>
+<script src="views/results.js" defer></script>
+<script src="views/compare.js" defer></script>
+<script src="views/settings.js" defer></script>
+<script src="views/about.js" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><svg width="26" height="26" aria-hidden="true" focusable="false"><use href="icons.svg#brand"></use></svg><span>rbench</span></div>
+  <nav class="tabs" role="tablist" aria-label="Screens" id="tabs"></nav>
+  <span class="tag warn" id="modeTag" hidden>fake mode</span>
+  <span class="pill" id="statusPill" role="status" aria-live="polite">Starting</span>
+</header>
+<div class="top-banner" id="topBanner" hidden></div>
+<main id="main" tabindex="-1"><p class="loading">Loading rbench...</p></main>
+<footer id="footer">rbench: measure and compare runner builds on your PC. No telemetry; the network is used only when you ask.</footer>
+<div class="modal-back" id="modalBack"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="tip" id="tip" role="tooltip"></div>
+<noscript>rbench's window needs JavaScript.</noscript>
+</body>
+</html>

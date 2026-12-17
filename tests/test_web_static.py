@@ -1,0 +1,425 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""rbench/web (WP-H), read as files: every file is there with its SPDX header; index.html has no inline script, no
+style element or attribute and no event-handler attribute (the server's CSP refuses them); the scripts never put text
+into the page as HTML (innerHTML, insertAdjacentHTML, document.write, ...) and never set a style attribute; no file
+loads anything from outside the app (the only addresses are the SVG namespace and GitHub links the window opens in
+the default browser); every API call and the event stream use a path of api.ROUTES with the right method; the icon
+sprite is well-formed and holds every icon the code uses; every tab has its screen and the tabs take arrow keys;
+every chart card has a table view and a legend helper. No browser is started."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import html.parser
+import re
+import unittest
+import xml.etree.ElementTree as ET
+
+from rbench import api
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WEB = os.path.join(ROOT, "rbench", "web")
+VIEWS = ("home", "setup", "runners", "run", "results", "compare", "settings", "about")
+FILES = ["index.html", "app.css", "app.js", "charts.js", "icons.svg"] + ["views/%s.js" % name for name in VIEWS]
+SVG_NS = "http://www.w3.org/2000/svg"
+ALLOWED_URL_PREFIXES = (SVG_NS, "https://github.com/")
+METHODS = {"get": "GET", "text": "GET", "post": "POST", "put": "PUT", "del": "DELETE"}
+SINKS = (r"\.innerHTML\b", r"\.outerHTML\b", r"\binsertAdjacentHTML\b", r"\bdocument\.write(ln)?\b", r"\beval\s*\(",
+         r"\bnew\s+Function\b", r"\bsetAttribute\s*\(\s*['\"`]style['\"`]", r"\.cssText\b", r"\bsrcdoc\b",
+         r"javascript:", r"\bcreateContextualFragment\b", r"\bDOMParser\b", r"\.setHTML(Unsafe)?\b",
+         r"\bsetTimeout\s*\(\s*['\"`]", r"\bsetInterval\s*\(\s*['\"`]", r"\bimportScripts\b", r"\bimport\s*\(")
+NETWORK = (r"\bXMLHttpRequest\b", r"\bWebSocket\b", r"\bsendBeacon\b", r"\bnavigator\.serviceWorker\b",
+           r"\bwindow\.open\s*\(", r"\blocation\.(href|assign|replace)\s*\(?\s*=?\s*['\"`]https?:")
+
+
+def read(name):
+    with open(os.path.join(WEB, *name.split("/")), "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def js_files():
+    return [name for name in FILES if name.endswith(".js")]
+
+
+# ---------------------------------------------------------------- a small JavaScript scanner
+
+def scan_js(text):
+    """(code, literals): the source with comments blanked (same length, line breaks kept) and the string literals
+    [(start, end, quote, body)] with their positions in it. Template literals keep their ${...} parts as written;
+    strings inside a ${...} part are literals of their own. Regular-expression literals must not hold quotes or
+    backticks (the rbench scripts' do not)."""
+    out = list(text)
+    literals = []
+    i, n = 0, len(text)
+    depth = []                      # brace depth of each open ${...} of a template literal
+    template_start = []             # start index of the template literal each ${...} belongs to
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    def read_template(start, i):
+        """From just after ` or a closing } of ${...}; returns (index after the end or after '${', done)."""
+        while i < n:
+            c = text[i]
+            if c == "\\":
+                i += 2
+                continue
+            if c == "`":
+                return i + 1, True
+            if c == "$" and i + 1 < n and text[i + 1] == "{":
+                return i + 2, False
+            i += 1
+        raise ValueError("unterminated template literal at %d" % start)
+
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            end = text.find("\n", i)
+            end = n if end < 0 else end
+            blank(i, end)
+            i = end
+        elif c == "/" and nxt == "*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("unterminated comment at %d" % i)
+            blank(i, end + 2)
+            i = end + 2
+        elif c in "'\"":
+            j = i + 1
+            while j < n and text[j] != c:
+                if text[j] == "\\":
+                    j += 1
+                if text[j] == "\n":
+                    raise ValueError("line break in a string at %d" % i)
+                j += 1
+            literals.append((i, j + 1, c, text[i + 1:j]))
+            i = j + 1
+        elif c == "`":
+            j, done = read_template(i, i + 1)
+            if done:
+                literals.append((i, j, "`", text[i + 1:j - 1]))
+            else:
+                template_start.append(i)
+                depth.append(0)
+            i = j
+        elif c == "{" and depth:
+            depth[-1] += 1
+            i += 1
+        elif c == "}" and depth:
+            if depth[-1] == 0:
+                depth.pop()
+                j, done = read_template(template_start[-1], i + 1)
+                if done:
+                    start = template_start.pop()
+                    literals.append((start, j, "`", text[start + 1:j - 1]))
+                else:
+                    depth.append(0)
+                i = j
+            else:
+                depth[-1] -= 1
+                i += 1
+        else:
+            i += 1
+    if depth:
+        raise ValueError("unterminated template literal")
+    literals.sort()
+    # Literals inside a template's ${...} are listed too; the outer template's span covers them.
+    return "".join(out), literals
+
+
+def literal_at(literals, index):
+    """The literal that starts at index (after spaces), else None."""
+    for literal in literals:
+        if literal[0] == index:
+            return literal
+    return None
+
+
+def route_regexes():
+    table = []
+    for method, pattern in api.route_table():
+        regex = "^" + re.sub(r"<[a-z_]+>", "[^/]+", re.escape(pattern).replace(r"\<", "<").replace(r"\>", ">")) + "$"
+        table.append((method, pattern, re.compile(regex)))
+    return table
+
+
+def path_of(literal):
+    """The path a literal names: the query cut off, each ${...} a whole segment (as "X")."""
+    quote, body = literal[2], literal[3]
+    if quote == "`":
+        parts = re.split(r"(\$\{(?:[^{}]|\{[^{}]*\})*\})", body)
+        path = ""
+        for part in parts:
+            if part.startswith("${"):
+                path += "\x00"
+            else:
+                path += part
+    else:
+        path = body
+    path = path.split("?", 1)[0]
+    for segment in path.split("/"):
+        if "\x00" in segment and segment != "\x00":
+            raise AssertionError("a ${...} part must be a whole path segment: %r" % body)
+    return path.replace("\x00", "X")
+
+
+class Files(unittest.TestCase):
+    def test_every_file_is_there(self):
+        for name in FILES:
+            self.assertTrue(os.path.isfile(os.path.join(WEB, *name.split("/"))), name)
+
+    def test_no_file_besides_the_known_ones(self):
+        found = []
+        for folder, _dirs, names in os.walk(WEB):
+            for name in names:
+                found.append(os.path.relpath(os.path.join(folder, name), WEB).replace(os.sep, "/"))
+        self.assertEqual(sorted(found), sorted(FILES))
+
+    def test_spdx_header_in_the_first_lines(self):
+        for name in FILES:
+            head = read(name).splitlines()[:5]
+            self.assertTrue(any("SPDX-License-Identifier: GPL-3.0-or-later" in line for line in head), name)
+
+    def test_every_view_is_loaded_and_registered(self):
+        index = read("index.html")
+        app = read("app.js")
+        for name in VIEWS:
+            self.assertIn('src="views/%s.js"' % name, index)
+            self.assertIn('RB.views.%s = ' % name, read("views/%s.js" % name))
+            self.assertIn('["%s", ' % name, app)
+
+
+class IndexHtml(unittest.TestCase):
+    class Parser(html.parser.HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.tags = []
+            self.script_open = False
+            self.script_text = []
+
+        def handle_starttag(self, tag, attrs):
+            self.tags.append((tag, dict(attrs)))
+            if tag == "script":
+                self.script_open = True
+
+        def handle_endtag(self, tag):
+            if tag == "script":
+                self.script_open = False
+
+        def handle_data(self, data):
+            if self.script_open:
+                self.script_text.append(data)
+
+    def parsed(self):
+        parser = self.Parser()
+        parser.feed(read("index.html"))
+        return parser
+
+    def test_no_inline_script(self):
+        parser = self.parsed()
+        scripts = [attrs for tag, attrs in parser.tags if tag == "script"]
+        self.assertTrue(scripts)
+        for attrs in scripts:
+            self.assertTrue(attrs.get("src"), "every script is a file")
+            self.assertNotIn("type", attrs)
+        self.assertEqual("".join(parser.script_text).strip(), "")
+
+    def test_no_style_element_or_attribute_and_no_handlers(self):
+        parser = self.parsed()
+        for tag, attrs in parser.tags:
+            self.assertNotEqual(tag, "style")
+            self.assertNotIn("style", attrs, tag)
+            for name in attrs:
+                self.assertFalse(name.lower().startswith("on"), "%s %s" % (tag, name))
+        self.assertNotRegex(read("index.html").lower(), r"<\s*style|javascript:")
+
+    def test_every_script_and_link_is_a_local_file(self):
+        for tag, attrs in self.parsed().tags:
+            for key in ("src", "href"):
+                value = attrs.get(key)
+                if value is None:
+                    continue
+                if tag == "use":
+                    self.assertTrue(value.startswith("icons.svg#"), value)
+                    continue
+                self.assertNotRegex(value, r"^[a-z]+:|^//", value)
+                self.assertTrue(os.path.isfile(os.path.join(WEB, *value.split("#")[0].split("/"))), value)
+
+    def test_every_script_file_is_loaded(self):
+        sources = [attrs["src"] for tag, attrs in self.parsed().tags if tag == "script"]
+        self.assertEqual(sorted(sources), sorted(js_files()))
+        self.assertEqual(sources[0], "app.js")
+        self.assertEqual(sources[1], "charts.js")
+
+    def test_tabs_and_status_landmarks(self):
+        tags = self.parsed().tags
+        self.assertIn(("nav", {"class": "tabs", "role": "tablist", "aria-label": "Screens", "id": "tabs"}), tags)
+        self.assertTrue(any(tag == "main" for tag, _attrs in tags))
+        self.assertTrue(any(attrs.get("id") == "statusPill" and attrs.get("role") == "status" for _tag, attrs in tags))
+
+
+class Scripts(unittest.TestCase):
+    def test_scanner_reads_every_script(self):
+        for name in js_files():
+            code, literals = scan_js(read(name))
+            self.assertEqual(len(code), len(read(name)), name)
+            self.assertTrue(literals, name)
+
+    def test_scanner_on_a_constructed_source(self):
+        code, literals = scan_js("a = `x/${b(\"q\")}/y`; // innerHTML\n/* '/api/x' */ c(\"/api/state\");")
+        self.assertNotIn("innerHTML", code)
+        self.assertNotIn("/api/x", code)
+        self.assertEqual([body for _s, _e, _q, body in literals], ['x/${b("q")}/y', "q", "/api/state"])
+
+    def test_no_html_sinks_and_no_style_attribute(self):
+        for name in js_files():
+            code, _literals = scan_js(read(name))
+            for pattern in SINKS:
+                self.assertIsNone(re.search(pattern, code), "%s: %s" % (name, pattern))
+
+    def test_no_other_network_than_the_api(self):
+        for name in js_files():
+            code, _literals = scan_js(read(name))
+            for pattern in NETWORK:
+                self.assertIsNone(re.search(pattern, code), "%s: %s" % (name, pattern))
+            fetches = re.findall(r"\bfetch\s*\(", code)
+            self.assertEqual(len(fetches), 1 if name == "app.js" else 0, name)
+
+    def test_api_calls_use_routes_with_their_method(self):
+        routes = route_regexes()
+        used = set()
+        for name in js_files():
+            code, literals = scan_js(read(name))
+            covered = []
+            for match in re.finditer(r"\bRB\.api\.(\w+)\(\s*", code):
+                self.assertIn(match.group(1), METHODS, "%s: RB.api.%s" % (name, match.group(1)))
+                literal = literal_at(literals, match.end())
+                self.assertIsNotNone(literal, "%s: the path of RB.api.%s must be written out (%r)" % (
+                    name, match.group(1), code[match.end():match.end() + 60]))
+                method = METHODS[match.group(1)]
+                path = path_of(literal)
+                found = [pattern for m, pattern, regex in routes if m == method and regex.match(path)]
+                self.assertTrue(found, "%s: %s %s is not in api.ROUTES" % (name, method, literal[3]))
+                used.add((method, found[0]))
+                covered.append((literal[0], literal[1]))
+            for match in re.finditer(r"\bnew\s+EventSource\s*\(", code):
+                end = code.index(";", match.end())
+                inside = [lit for lit in literals if match.end() <= lit[0] < end]
+                self.assertTrue(inside, name)
+                for literal in inside:
+                    self.assertEqual(path_of(literal), "/api/events", literal[3])
+                    covered.append((literal[0], literal[1]))
+                used.add(("GET", "/api/events"))
+            # No other API address anywhere in the code (a stray one would escape this check).
+            for literal in literals:
+                if "/api/" in literal[3] and not any(a <= literal[0] < b for a, b in covered):
+                    self.fail("%s: an API path outside RB.api / EventSource: %r" % (name, literal[3]))
+            outside = code
+            for a, b in covered:
+                outside = outside[:a] + " " * (b - a) + outside[b:]
+            self.assertNotIn("/api/", outside, name)
+        self.assertGreaterEqual(len(used), 40, "the page uses most of the API: %d routes" % len(used))
+        self.assertIn(("POST", "/api/tasks/<id>/cancel"), used)
+        self.assertIn(("POST", "/api/jobs/plan"), used)
+        self.assertIn(("POST", "/api/compare/export"), used)
+        self.assertIn(("POST", "/api/runners/<id>/play"), used)
+
+    def test_the_client_sends_the_header_and_json(self):
+        code, _literals = scan_js(read("app.js"))
+        self.assertIn('init.headers["X-Rbench"] = "1"', code)
+        self.assertIn('init.headers["Content-Type"] = "application/json"', code)
+        self.assertIn("JSON.stringify(body)", code)
+        self.assertIn('credentials: "same-origin"', code)
+
+    def test_every_event_type_is_listened_to(self):
+        code = read("app.js")
+        for name in ("job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
+                     "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
+                     "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
+                     "task_finished"):
+            self.assertIn('"%s"' % name, code)
+
+    def test_tabs_take_arrow_keys(self):
+        code = read("app.js")
+        for key in ("ArrowRight", "ArrowLeft", "Home", "End"):
+            self.assertIn('"%s"' % key, code)
+        self.assertIn('role: "tab"', code)
+        self.assertIn('"aria-selected"', code)
+
+    def test_charts_have_a_table_view_a_legend_and_a_tooltip(self):
+        charts = read("charts.js")
+        self.assertIn('[["chart", "Chart"], ["table", "Table"]]', charts)
+        self.assertIn("charts.legend = ", charts)
+        self.assertIn("RB.showTip", charts)
+        self.assertIn('if (!tableEl) throw new Error("a chart needs its table view");', charts)
+        cards = 0
+        for name in js_files():
+            if not name.startswith("views/"):
+                continue
+            code, _literals = scan_js(read(name))
+            for match in re.finditer(r"RB\.charts\.card\(", code):
+                cards += 1
+                near = code[max(0, match.start() - 700):match.end() + 900]
+                self.assertRegex(near, r"RB\.(charts\.(table|linesTable|histogramTable)|rankTable)\(", name)
+        self.assertGreaterEqual(cards, 6)
+
+    def test_only_allowed_addresses(self):
+        for name in FILES:
+            text = read(name)
+            for match in re.finditer(r"(?i)\b(?:https?|ftp|wss?)://[^\s'\"`)<>]*", text):
+                self.assertTrue(match.group(0).startswith(ALLOWED_URL_PREFIXES), "%s: %s" % (name, match.group(0)))
+            self.assertNotRegex(text, r"(?<![:\w])//[a-z0-9.-]+\.[a-z]{2,}/", name)
+
+    def test_github_links_are_checked_before_use(self):
+        code = read("app.js")
+        self.assertIn('url.startsWith("https://github.com/")', code)
+        self.assertIn('rel: "noopener noreferrer"', code)
+
+
+class Css(unittest.TestCase):
+    def test_no_imports_or_remote_resources(self):
+        css = read("app.css")
+        self.assertNotIn("@import", css)
+        self.assertNotRegex(css, r"url\s*\(")
+        self.assertNotRegex(css, r"(?i)expression\s*\(|behavior\s*:")
+
+    def test_runner_colours_are_not_hard_coded_in_css(self):
+        css = read("app.css").lower()
+        for colour in ("#338ced", "#e76624", "#00a888", "#d28e05"):
+            self.assertNotIn(colour, css)
+
+    def test_focus_ring(self):
+        self.assertIn(":focus-visible{outline:2px solid var(--focus)", read("app.css"))
+
+
+class Icons(unittest.TestCase):
+    def test_sprite_is_well_formed_and_holds_the_icons(self):
+        root = ET.fromstring(read("icons.svg"))
+        self.assertEqual(root.tag, "{%s}svg" % SVG_NS)
+        ids = {element.get("id") for element in root.iter("{%s}symbol" % SVG_NS)}
+        self.assertTrue({"brand", "i-good", "i-warn", "i-crit", "i-info", "i-todo", "i-busy", "i-stop"} <= ids, ids)
+        for element in root.iter():
+            self.assertNotEqual(element.tag, "{%s}script" % SVG_NS)
+            for key, value in element.attrib.items():
+                self.assertFalse(key.lower().startswith("on"), key)
+                if key.endswith("href"):
+                    self.assertTrue(value.startswith("#"), value)
+
+    def test_every_icon_the_code_names_exists(self):
+        root = ET.fromstring(read("icons.svg"))
+        ids = {element.get("id") for element in root.iter("{%s}symbol" % SVG_NS)}
+        app = read("app.js")
+        block = re.search(r"const ICON_OF = \{(.*?)\};", app, re.S).group(1)
+        for name in set(re.findall(r':\s*"([a-z]+)"', block)):
+            self.assertIn("i-" + name, ids)
+        for name in FILES:
+            # A name built in code (icons.svg#i-${...}) is covered by ICON_OF above.
+            for ref in re.findall(r"icons\.svg#([A-Za-z0-9_-]+)(?![-\w]|\$\{)", read(name)):
+                self.assertIn(ref, ids, name)
+
+
+if __name__ == "__main__":
+    unittest.main()
