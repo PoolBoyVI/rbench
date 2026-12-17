@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* Test fixture: stands in for the system xinput1_4.dll under the test build
    of the proxy, so that "a real controller is there" can be tested on a PC
    without one. The test sets the controller's state through fake_set and

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* rbench XInput proxy: the worker thread. It opens the log, loads the real
    DLL, starts the hook, then follows the keys file and plays its lines on
    the virtual controller. */

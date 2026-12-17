@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* Test fixture: calls a get-state function in a tight native loop, so that
    the cost of one call can be measured without the cost of calling from
    Python. It has no shvi_core_start export, which also makes it the test's

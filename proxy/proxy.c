@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* rbench XInput proxy: DllMain, the exports, the real DLL, the merge of the
    virtual controller into what the real DLL reports. */
 #include "proxy.h"

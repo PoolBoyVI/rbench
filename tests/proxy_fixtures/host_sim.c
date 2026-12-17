@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* Test fixture: a console program that imports xinput1_4.dll through its
    import table, as the runners do, and polls controller 0 every 8 ms. With
    the proxy DLL beside it, Windows loads the proxy at process start; that is

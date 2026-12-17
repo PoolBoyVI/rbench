@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# rbench's release (design 8.3), for a tag v<MAJOR.MINOR.PATCH> equal to rbench/__init__.py's __version__:
+#   1. the ci workflow (tests on 3.12 and 3.14, publishable check, proxy and launchers);
+#   2. tools/fetch_pinned.py: the pinned inputs, each verified against packaging/pins.json (sha256; PresentMon and the
+#      WebView2 bootstrapper also by Authenticode signer); a pending pin stops the release here;
+#   3. launchers and proxy, tools/build_dist.py -> the install image and install-manifest.json;
+#   4. smoke tests of the image; ISCC; silent install, the image check, --selftest from Program Files, the capture
+#      folders' permissions, silent uninstall; an install with the WebView2 Runtime forced "missing" and the
+#      bootstrapper's offline failure ends with the documented message, not a failure;
+#   5. optional signing (only when the repository has a signing certificate configured);
+#   6. SHA256SUMS.txt, rbench-latest.json, rbench-<version>-source.zip (git archive), the hook pack's source zip;
+#   7. a separate job with contents: write makes a DRAFT release; a maintainer reads and publishes it.
+# Every action is pinned by commit; the token is read-only except in the release job.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: ci
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # "true" only when the repository holds a signing certificate (design 8.6); then pins.signing.publisher
+      # must name the certificate's subject, and the signed setup is checked against it.
+      SIGN: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+    steps:
+      - name: Line ends as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.14 (builds the launchers for the pinned runtime's python314.dll)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Tag, version, pins
+        env:
+          TAG: ${{ github.ref_name }}
+          PROJECT: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          $version = python -I tools/build_dist.py --print version
+          if ($env:TAG -ne "v$version") { throw "tag $env:TAG is not v$version (rbench/__init__.py)" }
+          python -I tools/build_dist.py --check-release $env:PROJECT
+          if ($LASTEXITCODE) { throw 'the pins do not fit this release' }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Pinned inputs (download and verify)
+        run: |
+          python -I tools/fetch_pinned.py --out "$env:RUNNER_TEMP\fetched"
+          if ($LASTEXITCODE) { throw 'a pinned input is pending or failed its check' }
+
+      - name: Launchers and proxy
+        run: |
+          & .\launcher\build.cmd "$env:pythonLocation" "$env:RUNNER_TEMP\launcher"
+          if ($LASTEXITCODE) { throw 'the launcher build failed' }
+          & .\proxy\build.cmd /out "$env:RUNNER_TEMP\proxy"
+          if ($LASTEXITCODE) { throw 'the proxy build failed' }
+
+      - name: Sign the launchers (only with a signing certificate)
+        if: env.SIGN == 'true'
+        env:
+          PFX: ${{ secrets.SIGNING_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          foreach ($name in 'rbench.exe', 'rbench-cli.exe', 'rbench-capture.exe') {
+            & $signtool.FullName sign /fd sha256 /td sha256 /tr $env:TIMESTAMP_URL /f $pfx /p $env:PFX_PASSWORD "$env:RUNNER_TEMP\launcher\$name"
+            if ($LASTEXITCODE) { throw "signing $name failed" }
+          }
+
+      - name: Assemble the install image
+        run: |
+          python -I tools/build_dist.py --out "$env:RUNNER_TEMP\dist\rbench" --fetched "$env:RUNNER_TEMP\fetched" `
+            --launchers "$env:RUNNER_TEMP\launcher" --proxy "$env:RUNNER_TEMP\proxy\xinput1_4.dll"
+          if ($LASTEXITCODE) { throw 'build_dist failed' }
+          python -I tools/build_dist.py --verify "$env:RUNNER_TEMP\dist\rbench"
+          if ($LASTEXITCODE) { throw 'the image does not match its install-manifest.json' }
+
+      - name: Smoke tests of the image
+        run: |
+          $dist = "$env:RUNNER_TEMP\dist\rbench"
+          $env:RBENCH_DATA_ROOT = "$env:RUNNER_TEMP\smoke-data"
+          New-Item -ItemType Directory -Force $env:RBENCH_DATA_ROOT | Out-Null    # doctor checks it exists
+          & "$dist\rbench-cli.exe" --fake doctor
+          if ($LASTEXITCODE) { throw "rbench-cli --fake doctor ended with $LASTEXITCODE" }
+          $test = Start-Process "$dist\rbench.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\smoke-selftest.json" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\smoke-selftest.json"
+          # 3: no WebView2 Runtime on the image yet; the installed self-test below must pass.
+          if ($test.ExitCode -notin 0, 3) { throw "rbench.exe --selftest ended with $($test.ExitCode)" }
+
+      - name: Installer
+        env:
+          PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
+          TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $have = (Get-Item $iscc).VersionInfo.ProductVersion
+          $want = python -I tools/build_dist.py --print inno_setup
+          if (-not $have.StartsWith($want)) { throw "ISCC is $have, packaging/pins.json names Inno Setup $want" }
+          $project = python -I tools/build_dist.py --print project
+          $arguments = @('/Qp', '/DRelease', "/DDist=$env:RUNNER_TEMP\dist\rbench", "/DOutputDir=$env:RUNNER_TEMP\release",
+                         "/DProjectUrl=$project")
+          if ($env:SIGN -eq 'true') {
+            $arguments += '/DSignTool=rbench'
+            $arguments += "/Srbench=`"$env:SIGNTOOL`" sign /fd sha256 /td sha256 /tr $env:TIMESTAMP_URL /f `"$env:RUNNER_TEMP\signing.pfx`" /p $env:PFX_PASSWORD `$f"
+          }
+          & $iscc @arguments installer\rbench.iss
+          if ($LASTEXITCODE) { throw 'ISCC failed' }
+          $setup = "$env:RUNNER_TEMP\release\rbench-$env:VERSION-setup.exe"
+          if (-not (Test-Path $setup)) { throw "no $setup" }
+          "SETUP=$setup" >> $env:GITHUB_ENV
+
+      - name: Signed setup matches the pinned publisher (only with a signing certificate)
+        if: env.SIGN == 'true'
+        run: |
+          python -I tools/build_dist.py --check-signed $env:SETUP
+          if ($LASTEXITCODE) { throw 'the setup is not signed by the pinned publisher' }
+
+      - name: Install with the WebView2 Runtime forced missing and no network for its bootstrapper
+        # /WEBVIEW2=offline: the check says "missing" and the bootstrapper's offline failure is taken without
+        # starting it (a hosted runner cannot be taken offline for one program). Setup must succeed and log the
+        # documented message.
+        run: |
+          $log = "$env:RUNNER_TEMP\install-offline.log"
+          $run = Start-Process $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/WEBVIEW2=offline', "/LOG=$log" -Wait -PassThru
+          if ($run.ExitCode) { Get-Content $log; throw "setup ended with $($run.ExitCode)" }
+          $message = 'rbench needs the Microsoft Edge WebView2 Runtime. Install it from Microsoft''s WebView2 page (Evergreen Standalone Installer works offline), or start rbench with --browser to use your web browser.'
+          if (-not (Select-String -Path $log -SimpleMatch $message -Quiet)) { Get-Content $log; throw 'the documented message is not in the setup log' }
+          if (-not (Test-Path "$env:ProgramFiles\rbench\rbench.exe")) { throw 'rbench is not installed' }
+
+      - name: Silent install (over the first), image check, self-test from Program Files, capture folders
+        run: |
+          $log = "$env:RUNNER_TEMP\install.log"
+          $run = Start-Process $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait -PassThru
+          if ($run.ExitCode) { Get-Content $log; throw "setup ended with $($run.ExitCode)" }
+          Select-String -Path $log -Pattern 'WebView2|protected ' | ForEach-Object Line
+          $app = "$env:ProgramFiles\rbench"
+          python -I tools/build_dist.py --verify $app
+          if ($LASTEXITCODE) { throw 'the installed files do not match install-manifest.json' }
+          $env:RBENCH_DATA_ROOT = "$env:RUNNER_TEMP\installed-data"
+          $test = Start-Process "$app\rbench.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\installed-selftest.json" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\installed-selftest.json"
+          if ($test.ExitCode) { throw "rbench.exe --selftest from Program Files ended with $($test.ExitCode)" }
+          python -I tools/build_dist.py --check-capture-folders
+          if ($LASTEXITCODE) { throw 'the capture folders are not protected as the broker requires' }
+
+      - name: Silent uninstall
+        run: |
+          $app = "$env:ProgramFiles\rbench"
+          $data = Join-Path $env:LOCALAPPDATA 'rbench'
+          New-Item -ItemType Directory -Force $data | Out-Null
+          Set-Content -Path "$data\kept.txt" -Value 'per-user data must survive a silent uninstall'
+          $run = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\uninstall.log" -Wait -PassThru
+          if ($run.ExitCode) { throw "uninstall ended with $($run.ExitCode)" }
+          # The uninstaller runs on from a copy in the temporary folder: wait until it is done.
+          for ($i = 0; $i -lt 120 -and (Test-Path "$app\unins000.exe"); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 2
+          if (Test-Path "$app\rbench.exe") { throw 'Program Files\rbench is still there' }
+          if (Test-Path "$env:ProgramData\rbench") { throw 'ProgramData\rbench is still there' }
+          if (-not (Test-Path "$data\kept.txt")) { throw 'the silent uninstall deleted the per-user data' }
+
+      - name: Release files
+        run: |
+          $release = "$env:RUNNER_TEMP\release"
+          git archive --format=zip --prefix="rbench-$env:VERSION/" -o "$release\rbench-$env:VERSION-source.zip" $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'git archive failed' }
+          $info = Get-Content "$env:RUNNER_TEMP\dist\rbench-setup\build-info.json" | ConvertFrom-Json
+          if (-not $info.hook_pack_source_zip) { throw 'the hook pack source zip was not fetched (pins hook_pack.source_zip)' }
+          Copy-Item $info.hook_pack_source_zip $release
+          python -I tools/build_dist.py --release-files $release --setup $env:SETUP
+          if ($LASTEXITCODE) { throw 'the release files could not be written' }
+          Get-ChildItem $release | Format-Table Name, Length
+          Get-Content "$release\SHA256SUMS.txt"
+
+      - name: Upload the release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-logs
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*selftest.json
+            ${{ runner.temp }}/fetched/fetched.json
+            ${{ runner.temp }}/dist/rbench-setup/build-info.json
+          if-no-files-found: ignore
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          {
+            echo "rbench ${version}."
+            echo
+            echo "Install: rbench-${version}-setup.exe (Windows 10/11 x64, asks for administrator rights)."
+            echo "Built by ${RUN_URL} from pinned, verified inputs (packaging/pins.json)."
+            echo "The corresponding source: rbench-${version}-source.zip and the hook pack's source zip."
+            echo "Check the files against SHA256SUMS.txt:"
+            echo
+            echo '```'
+            cat release/SHA256SUMS.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "rbench ${version}" --notes-file notes.md release/*
