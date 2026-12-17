@@ -1,9 +1,27 @@
-# local configuration: paths of one PC
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# Build output, local configuration and inputs that never belong in the repository (tests/test_publishable.py
+# checks every file git would add, so anything a local build or run leaves must be ignored here).
+
+# local configuration of the old command-line form: paths of one PC
 config.local.json
 
-# build output of the proxy DLL
+# build output of the proxy DLL (proxy\build.cmd) and of the launchers (launcher\build.cmd: exes, .obj/.res,
+# the generated rbench_version.h)
 proxy/build/
+launcher/build/
+
+# a local install image and the release build's working folders (tools\build_dist.py, tools\fetch_pinned.py)
+/dist/
+/build/
+
+# the hook pack unpacked beside the package for runs from a checkout (rbench\vendor.py): built and released by the
+# hook pack's own repository, never committed here
+/hookpack/
 
 # Python
 __pycache__/
 *.pyc
+/.venv/
+/venv/

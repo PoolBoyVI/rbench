@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+name: Runner support
+description: A runner cannot be added, does not start, or is not recognised.
+labels: [runner]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        rbench can support runners that are open source with a public repository. Replace folder paths and user
+        names in what you paste, and never attach the runner's program or the game's files.
+  - type: input
+    id: repo
+    attributes:
+      label: Source repository or release page
+      placeholder: https://github.com/<owner>/<repo>
+    validations:
+      required: true
+  - type: input
+    id: license
+    attributes:
+      label: The runner's licence
+      placeholder: GPL-3.0-or-later
+  - type: input
+    id: version
+    attributes:
+      label: Runner version or commit, and rbench version
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you added it
+      options: [picked its .exe, a GitHub release, built from source]
+    validations:
+      required: true
+  - type: textarea
+    id: start
+    attributes:
+      label: How the runner is started by hand
+      description: Its command line, its environment-variable prefix (the part before _DATA_DIR, for example) and where it writes its log.
+  - type: textarea
+    id: shown
+    attributes:
+      label: What rbench showed
+      description: The detection result, the message, or the lines of the run's harness.log and runner.log that matter, with paths replaced.
+      render: text

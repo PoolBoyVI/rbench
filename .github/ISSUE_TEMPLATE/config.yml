@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+# Every issue uses a form, so that nobody is asked for their paths or files by accident. Questions and shared
+# results belong in the repository's Discussions; vulnerabilities in a private report (SECURITY.md).
+blank_issues_enabled: false
