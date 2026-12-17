@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# rbench's checks (design 8.3): every test file alone on Python 3.12 and 3.14, the publishable check, and an MSVC
+# job that builds the proxy and the launchers (vswhere finds the toolset) and runs the proxy's tests. The release
+# workflow calls this one first. Every action is pinned by commit; the token is read-only.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (Python ${{ matrix.python }})
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Line ends as committed
+        # Windows images check out with core.autocrlf=true; the tests compare fixtures byte for byte.
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Tests (each file alone, as on a clean PC)
+        run: |
+          $env:RBENCH_TEST_SCRATCH = "$env:RUNNER_TEMP\rbench-test"
+          python -VV
+          python -I tools/run_tests.py --clean-machine --quiet --out "$env:RUNNER_TEMP\test-logs"
+          if ($LASTEXITCODE) { throw 'tests failed' }
+
+      - name: Publishable check
+        run: |
+          python -I tests/test_publishable.py
+          if ($LASTEXITCODE) { throw 'the publishable check failed' }
+
+      - name: Upload the test logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: test-logs-${{ matrix.python }}
+          path: ${{ runner.temp }}/test-logs
+          if-no-files-found: ignore
+
+  msvc:
+    name: proxy and launchers (MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Line ends as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.14 (the launchers link against its python314.lib)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Build the proxy (temporary folder, twice: reproducible)
+        run: |
+          foreach ($folder in 'proxy-a', 'proxy b') {
+            & .\proxy\build.cmd /out "$env:RUNNER_TEMP\$folder"
+            if ($LASTEXITCODE) { throw "the proxy build in $folder failed" }
+          }
+          $a = (Get-FileHash "$env:RUNNER_TEMP\proxy-a\xinput1_4.dll").Hash
+          $b = (Get-FileHash "$env:RUNNER_TEMP\proxy b\xinput1_4.dll").Hash
+          Write-Host "proxy sha256 $a"
+          if ($a -ne $b) { throw 'the two proxy builds differ' }
+
+      - name: Build the launchers
+        run: |
+          & .\launcher\build.cmd "$env:pythonLocation" "$env:RUNNER_TEMP\launcher"
+          if ($LASTEXITCODE) { throw 'the launcher build failed' }
+          Get-ChildItem "$env:RUNNER_TEMP\launcher" | Format-Table Name, Length
+
+      - name: Proxy tests
+        run: |
+          $env:RBENCH_TEST_SCRATCH = "$env:RUNNER_TEMP\rbench-test"
+          python -I tests/test_proxy.py
+          if ($LASTEXITCODE) { throw 'test_proxy failed' }
+
+      - name: Upload the build folders
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: msvc-logs
+          path: |
+            ${{ runner.temp }}/proxy-a
+            ${{ runner.temp }}/launcher
+            ${{ runner.temp }}/rbench-test
+          if-no-files-found: ignore

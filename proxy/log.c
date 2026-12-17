@@ -1,9 +1,12 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* rbench XInput proxy: the log file.
    Every line is built in a buffer on the caller's stack and written with one
    WriteFile to a handle opened for appending, so lines from several threads
    never mix and no lock is needed (a lock could be left held by a thread that
    the exiting process has already ended). */
 #include "proxy.h"
+#include "proxy_version.h"
 
 enum { LOG_UNTRIED, LOG_OPENING, LOG_OPEN, LOG_NONE };
 
@@ -215,7 +218,8 @@ void rb_log_open(int at_detach)
     GetModuleFileNameW(rb_self, module, RB_PATH_MAX);
     module[RB_PATH_MAX - 1] = 0;
     rb_line_wstr(&line, module);
-    rb_line_str(&line, " build=\"" __DATE__ " " __TIME__ "\"");
+    /* The release, not a date: the build is reproducible (build.cmd, /Brepro). */
+    rb_line_str(&line, " build=\"" RB_VERSION_TEXT "\"");
 #ifdef RBENCH_PROXY_TEST
     rb_line_str(&line, " TEST-BUILD");
 #endif

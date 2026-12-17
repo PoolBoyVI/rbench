@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Child process of tests/test_proxy.py.
 
 Started as: python -I child.py <plan.json> [run] [--execute]

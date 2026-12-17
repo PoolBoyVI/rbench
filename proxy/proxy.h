@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* rbench XInput proxy: shared declarations. */
 #ifndef RBENCH_PROXY_H
 #define RBENCH_PROXY_H

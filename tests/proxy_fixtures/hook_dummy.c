@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 The rbench contributors */
 /* Test fixture: stands in for the script hook that the proxy starts.
    Each entry point appends one line to the file named by RBENCH_TEST_MARKER:
    "<name> thread=<id>". */

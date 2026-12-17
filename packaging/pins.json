@@ -1,0 +1,104 @@
+{
+  "schema": "rbench-pins-1",
+  "about": "The release build's inputs (design 3, 7.3.6, 8.1). tools/fetch_pinned.py downloads each fetched entry from its url, only through the hosts it lists, and checks bytes, sha256 and the Authenticode signer; tools/build_dist.py bundles them and writes the run-time part to app/bundled.json. An entry with 'pending' is refused until a maintainer fills in its sha256 from a verified download (tools/fetch_pinned.py --record <entry>) and removes 'pending'.",
+  "python_embed": {
+    "name": "CPython embeddable package (Windows, x64)",
+    "version": "3.14.10",
+    "url": "https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+    "hosts": ["www.python.org"],
+    "file": "python-3.14.10-embed-amd64.zip",
+    "bytes": 12619664,
+    "sha256": null,
+    "licence": "PSF-2.0 (LICENSE.txt in the package, with the licences of the libraries it bundles)",
+    "source": "https://github.com/python/cpython/tree/v3.14.10",
+    "pending": "sha256 not recorded yet: the zip is not on the maintainers' PC; record it from one verified CI download and python.org's release page"
+  },
+  "webview2_nuget": {
+    "name": "Microsoft.Web.WebView2 NuGet package (WebView2Loader.dll, x64)",
+    "version": "1.0.3856.49",
+    "url": "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.3856.49/microsoft.web.webview2.1.0.3856.49.nupkg",
+    "hosts": ["api.nuget.org"],
+    "file": "microsoft.web.webview2.1.0.3856.49.nupkg",
+    "bytes": null,
+    "sha256": null,
+    "files": {
+      "runtimes/win-x64/native/WebView2Loader.dll": {
+        "sha256": "eb5335edeaa6f2122c044e82aab2351dc8c9b4e0fe5e578c71922fb61be285e7",
+        "bytes": 161864,
+        "signer": "Microsoft Corporation"
+      }
+    },
+    "licence_file": "LICENSE.txt",
+    "licence": "Microsoft WebView2 SDK licence (BSD-3-Clause style)",
+    "source": "https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.3856.49",
+    "pending": "sha256 and bytes of the package not recorded yet; the loader's own hash comes from a Microsoft-signed copy of version 1.0.3856.49, and the licence file's name inside the package is to be checked at the first CI download"
+  },
+  "webview2_bootstrapper": {
+    "name": "Microsoft Edge WebView2 Evergreen bootstrapper (inside the installer, run only when the runtime is missing)",
+    "version": null,
+    "url": "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+    "hosts": ["go.microsoft.com"],
+    "file": "MicrosoftEdgeWebview2Setup.exe",
+    "bytes": null,
+    "sha256": null,
+    "signer": "Microsoft Corporation",
+    "fetched_utc": null,
+    "licence": "Microsoft WebView2 distribution terms",
+    "terms_file": "installer/licenses/WebView2-distribution.txt",
+    "source": "https://developer.microsoft.com/microsoft-edge/webview2/",
+    "pending": "the evergreen link serves a file that changes over time: record the file CI verified (sha256, bytes, fetched_utc) with --record, add the redirect host the record names to hosts, and record the distribution terms in installer/licenses/WebView2-distribution.txt"
+  },
+  "presentmon": {
+    "name": "PresentMon",
+    "version": "2.6.1",
+    "url": "https://github.com/GameTechDev/PresentMon/releases/download/v2.6.1/PresentMon-2.6.1-x64.exe",
+    "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+    "file": "PresentMon-2.6.1-x64.exe",
+    "bytes": 980320,
+    "sha256": "809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a",
+    "signer": "Intel Corporation",
+    "licence": "MIT",
+    "licence_file": "LICENSES/PresentMon-MIT.txt",
+    "source": "https://github.com/GameTechDev/PresentMon/tree/v2.6.1"
+  },
+  "hook_pack": {
+    "name": "rbench hook pack (ScriptHook VI core, natives table, VIrage flight plugin)",
+    "version": 1,
+    "repo": null,
+    "url": null,
+    "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+    "file": "hook-pack-1.zip",
+    "bytes": null,
+    "sha256": null,
+    "files": null,
+    "toolchain": null,
+    "source_zip": {"file": "hook-pack-1-source.zip", "url": null, "sha256": null},
+    "licence": "GPL-3.0-or-later, BSD-2-Clause, MIT, CC BY 4.0 (LICENSES/ and NOTICE.md inside the pack)",
+    "source": null,
+    "pending": "waits for the first green CI build of tag hook-pack-1 in the hook-pack repository: take the zip's sha256 from that release's SHA256SUMS.txt and files and toolchain from its hook-pack.json (a local build's zip hash differs: its hook-pack.json names another runner image)"
+  },
+  "inno_setup": {
+    "name": "Inno Setup (ISCC.exe of the build image)",
+    "version": "6.7.1",
+    "sha256": null,
+    "pending": "the sha256 of ISCC.exe on the windows-2025 image is recorded from the first release run (the workflow prints it)"
+  },
+  "vise": {
+    "name": "VISE Runner Bundle (downloaded on request, not bundled)",
+    "version": "0.6.2",
+    "url": "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip",
+    "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+    "bytes": 6045432,
+    "sha256": "55b56d9967b983a8c5e0f09a433e051b9914887eb33e6e427603b5f421fc5cb2",
+    "licence": "MIT",
+    "source": "https://github.com/letilav0/VISE"
+  },
+  "signing": {
+    "publisher": null,
+    "about": "null while the releases are unsigned: the app's Update then only opens the release page (design 8.5)"
+  },
+  "source": {
+    "url": null,
+    "about": "the project's https://github.com/<owner>/<repo> page: where the corresponding source and the releases are; null until the publishing decision (design 9.1)"
+  }
+}

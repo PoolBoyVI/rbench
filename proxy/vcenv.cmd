@@ -1,6 +1,12 @@
 @echo off
-rem Puts the x64 compiler of the Visual Studio 2022 Build Tools on the PATH
-rem of the calling script. Exit code 1 when no compiler is found.
+rem SPDX-License-Identifier: GPL-3.0-or-later
+rem Copyright (C) 2026 The rbench contributors
+rem
+rem Puts the x64 compiler of Visual Studio 2022 (the Build Tools or any edition with the C++ x64 tools) on the
+rem PATH of the calling script. The installation is found with vswhere, the Visual Studio installer's own locator
+rem (always in "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer"), never by a fixed folder, so the same script
+rem works on a developer's PC and on GitHub's windows-2025 image (Enterprise edition).
+rem Exit code 1 when no compiler is found.
 rem No setlocal: the caller needs the environment this script sets.
 rem No parenthesised blocks: "Program Files (x86)" would end them early.
 
@@ -10,19 +16,15 @@ if not errorlevel 1 if /i "%VSCMD_ARG_TGT_ARCH%"=="x64" exit /b 0
 set "RB_PF86=%ProgramFiles(x86)%"
 if not defined RB_PF86 set "RB_PF86=%ProgramFiles%"
 set "RB_VSWHERE=%RB_PF86%\Microsoft Visual Studio\Installer\vswhere.exe"
-set "RB_VCVARS=%RB_PF86%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if exist "%RB_VCVARS%" goto found
-
-rem Not in the usual place: ask the Visual Studio installer.
 set "RB_VCVARS="
 if not exist "%RB_VSWHERE%" goto missing
-for /f "usebackq delims=" %%I in (`call "%RB_VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "RB_VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
+rem Visual Studio 2022 (version 17.x) only: the compiler the release is built and tested with.
+for /f "usebackq delims=" %%I in (`call "%RB_VSWHERE%" -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "RB_VCVARS=%%I\VC\Auxiliary\Build\vcvars64.bat"
 if not defined RB_VCVARS goto missing
 if not exist "%RB_VCVARS%" goto missing
 
-:found
 rem vcvars64.bat looks for vswhere.exe on the PATH and complains when it is not there.
-if exist "%RB_VSWHERE%" set "PATH=%PATH%;%RB_PF86%\Microsoft Visual Studio\Installer"
+set "PATH=%PATH%;%RB_PF86%\Microsoft Visual Studio\Installer"
 call "%RB_VCVARS%" >nul
 if errorlevel 1 goto broken
 where cl.exe >nul 2>nul

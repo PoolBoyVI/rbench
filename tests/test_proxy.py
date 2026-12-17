@@ -1,7 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Tests of the proxy DLL (proxy\build\xinput1_4.dll).
+# Tests of the proxy DLL (the sources in proxy\, built by proxy\build.cmd).
 #
 # Run alone: python -I tests\test_proxy.py
 #
@@ -9,14 +11,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # the DLL by full path, because the DLL decides at load time, from the
 # environment and the command line, whether it is active. Small C fixtures (a
 # stand-in hook, a stand-in "real" XInput DLL, a native timing loop, a program
-# that imports xinput1_4.dll as the runners do) are built by the test into a
-# scratch folder: RBENCH_TEST_SCRATCH, else <work_dir>\scratch\build-proxy when
-# the configuration names a work_dir other than the data root, else the user's
-# temporary folder.
+# that imports xinput1_4.dll as the runners do) are built by the test.
 #
-# The proxy is built first when proxy\build\xinput1_4.dll is missing or older
-# than its sources. Cases that need the compiler are skipped when the Visual
-# Studio Build Tools are not installed.
+# Everything this file writes goes into one scratch folder: RBENCH_TEST_SCRATCH
+# when it is set, else the user's temporary folder (rbench-test-proxy). The
+# proxy under test is built there too ('proxy\build.cmd /out <scratch>\proxy'),
+# from the same sources and with the same switches as the DLL a checkout or a
+# release uses; the repository is never written. Each kind of build is redone
+# when its sources are newer. Cases that need the compiler are skipped when
+# Visual Studio 2022 with the C++ x64 tools is not installed.
 
 import ctypes
 import json
@@ -30,7 +33,6 @@ import unittest
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROXY_DIR = os.path.join(REPO, "proxy")
-PROXY_DLL = os.path.join(PROXY_DIR, "build", "xinput1_4.dll")
 FIXTURE_DIR = os.path.join(REPO, "tests", "proxy_fixtures")
 CHILD = os.path.join(FIXTURE_DIR, "child.py")
 
@@ -72,25 +74,16 @@ def system_controller_present():
 
 
 def scratch_root():
-    path = os.environ.get("RBENCH_TEST_SCRATCH")
-    if not path:
-        try:
-            from rbench.config import load_config
-            from rbench.paths import data_root
-            work = load_config()["work_dir"]
-            # Without a configured work_dir the configuration works in the data root (design 2.5), which never
-            # holds test scratch: the user's own data folder, and a fresh one in every clean-machine run.
-            if os.path.normcase(os.path.abspath(work)) == os.path.normcase(os.path.abspath(data_root())):
-                raise LookupError("work_dir is the data root")
-            path = os.path.join(work, "scratch", "build-proxy")
-        except Exception:
-            path = os.path.join(tempfile.gettempdir(), "rbench-test-proxy")
+    """The folder for everything this file writes: RBENCH_TEST_SCRATCH, else the temporary folder."""
+    path = os.environ.get("RBENCH_TEST_SCRATCH") or os.path.join(tempfile.gettempdir(), "rbench-test-proxy")
     path = os.path.join(os.path.abspath(path), "test-proxy")
     os.makedirs(path, exist_ok=True)
     return path
 
 
 SCRATCH = scratch_root()
+# The proxy under test: the normal build, made into the scratch folder (never proxy\build of the repository).
+PROXY_DLL = os.path.join(SCRATCH, "proxy", "xinput1_4.dll")
 # The cases of this run get a folder of their own: two runs of this file at the same time (or one that failed
 # and left its folders behind) must not share keys files and logs. The built fixtures above stay shared: they
 # are rebuilt only when their sources are newer.
@@ -184,18 +177,36 @@ def is_fresh(outputs, source_time):
     return all(os.path.exists(path) and os.path.getmtime(path) >= source_time for path in outputs)
 
 
+# What the proxy's build depends on: its sources and scripts, and the version it takes from rbench\__init__.py.
 PROXY_SOURCES = (".c", ".h", ".def", ".rc", ".cmd")
+VERSION_FILE = os.path.join(REPO, "rbench", "__init__.py")
+
+
+def proxy_sources_time():
+    return max(newest(PROXY_DIR, PROXY_SOURCES), os.path.getmtime(VERSION_FILE))
+
+
+def release_version():
+    with open(VERSION_FILE, encoding="utf-8") as file:
+        return re.search(r'^__version__\s*=\s*"([^"]+)"', file.read(), re.M).group(1)
+
+
+_proxy = None
 
 
 def ensure_proxy():
-    if is_fresh([PROXY_DLL], newest(PROXY_DIR, PROXY_SOURCES)):
-        return
-    try:
-        run_script(os.path.join(PROXY_DIR, "build.cmd"))
-    except ToolsMissing:
-        if not os.path.exists(PROXY_DLL):
-            raise
-        sys.stderr.write("test_proxy: proxy\\build\\xinput1_4.dll is older than its sources and cannot be rebuilt here\n")
+    """Builds the proxy under test into the scratch folder when it is missing or older than its sources."""
+    global _proxy
+    if _proxy is None:
+        try:
+            if not is_fresh([PROXY_DLL], proxy_sources_time()):
+                run_script(os.path.join(PROXY_DIR, "build.cmd"), "/out", os.path.dirname(PROXY_DLL))
+            _proxy = PROXY_DLL
+        except ToolsMissing as missing:
+            _proxy = missing
+    if isinstance(_proxy, ToolsMissing):
+        raise unittest.SkipTest("needs the C compiler to build the proxy: %s" % _proxy)
+    return _proxy
 
 
 _fixtures = None
@@ -231,8 +242,8 @@ def proxy_test_build():
         folder = os.path.join(SCRATCH, "testbuild")
         path = os.path.join(folder, "xinput1_4.dll")
         try:
-            if not is_fresh([path], newest(PROXY_DIR, PROXY_SOURCES)):
-                run_script(os.path.join(PROXY_DIR, "build.cmd"), "/test", folder)
+            if not is_fresh([path], proxy_sources_time()):
+                run_script(os.path.join(PROXY_DIR, "build.cmd"), "/test", "/out", folder)
             _test_build = path
         except ToolsMissing as missing:
             _test_build = missing
@@ -408,7 +419,8 @@ class ActiveWithoutKeys(ProxyCase):
         header = lines[0][1]
         self.assertTrue(header.startswith("proxy active: pid=%d exe=" % out["pid"]), header)
         self.assertIn(" exe=" + out["exe"].lower() + " dll=" + PROXY_DLL.lower() + " build=", header.lower())
-        self.assertRegex(header, r' build="[A-Z][a-z]{2} [ \d]\d \d{4} \d\d:\d\d:\d\d" ')
+        # The release's version, not a date: the build is reproducible.
+        self.assertIn(' build="%s" ' % release_version(), header)
         self.assertIn(" qpc_hz=%d " % out["qpc_hz"], header)
         self.assertTrue(header.endswith("virtual_controller=0"), header)
         self.assertNotIn("TEST-BUILD", header)
@@ -583,7 +595,9 @@ class Keys(ProxyCase):
             ["append", "Backspace 0.050 0.200\n" * 40], ["watch", 0.5],
         ])
         results = out["results"]
-        self.assertEqual([change["buttons"] for change in results[2]], [0, BUTTON_A, 0], results[2])
+        # On a busy PC (the whole suite at once) the child may begin to watch after the press began, so the
+        # watch can open with A already down.
+        self.assertIn([change["buttons"] for change in results[2]], ([0, BUTTON_A, 0], [BUTTON_A, 0]), results[2])
         # The 32 presses that were taken overlap into one. On a busy PC the child may begin to watch after the
         # press began (its delay is 0.2 s), so the watch can open with B already down.
         self.assertIn([change["buttons"] for change in results[4]], ([0, BUTTON_B, 0], [BUTTON_B, 0]), results[4])

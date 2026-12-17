@@ -1,3 +1,5 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; Copyright (C) 2026 The rbench contributors
 ; The export table of the system xinput1_4.dll: same names, same ordinals,
 ; and the same exports without a name. tests\test_proxy.py compares the two.
 LIBRARY xinput1_4

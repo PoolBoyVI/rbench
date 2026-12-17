@@ -1,0 +1,9 @@
+PENDING: the distribution terms of the Microsoft Edge WebView2 Evergreen bootstrapper (MicrosoftEdgeWebview2Setup.exe)
+are to be recorded here, verbatim, from Microsoft's WebView2 download page, by the maintainer who records the
+bootstrapper's pin (packaging/pins.json "webview2_bootstrapper", tools/fetch_pinned.py --record).
+
+While this file starts with the word PENDING, tools/build_dist.py refuses to bundle the bootstrapper (every bundled
+part needs its licence text, design 8.1), so no release installer can be built.
+
+The bootstrapper is carried inside rbench's installer only: it is not installed, and it runs only when the WebView2
+Runtime is missing, to install Microsoft's runtime from Microsoft.
