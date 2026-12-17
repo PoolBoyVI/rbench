@@ -84,7 +84,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Build the proxy (temporary folder, twice: reproducible)
+      - name: Build the proxy twice in temporary folders (reproducible)
         run: |
           foreach ($folder in 'proxy-a', 'proxy b') {
             & .\proxy\build.cmd /out "$env:RUNNER_TEMP\$folder"
