@@ -340,21 +340,21 @@ class RealLibrary(unittest.TestCase):
     def test_my_vodka_and_tequila_from_the_library(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
         import pe_builder
-        from rbench import library, runners
+        from rbench import elevate, library, runners, winutil
         pe_builder.install_d3d12_runtime(library.library_dir(self.cfg))
         vodka = self.add(library, pe_builder, "my-vodka", "vodka.exe", "LARP", extra=[b"nvprofile"])
         tequila = self.add(library, pe_builder, "tequila", "tequila.exe", "TEQUILA",
                            build_id=b"TEQUILA-BUILD-ID:dev;")
-        # "Apply NVIDIA profile" of the vodka build, with a stand-in for WP-D's elevation: nothing is started.
-        started = []
-        elevate = mock.Mock(spec=["ElevationDeclined", "run_elevated", "wait_handle", "close_handle"],
-                            ElevationDeclined=type("ElevationDeclined", (Exception,), {}),
-                            run_elevated=lambda exe, args, owner_hwnd=None: started.append(
-                                (os.path.basename(exe), list(args))) or 7,
-                            wait_handle=lambda handle, timeout_s: 0, close_handle=lambda handle: None)
-        with mock.patch.dict(sys.modules, {"rbench.elevate": elevate}):
+        # "Apply NVIDIA profile" of the vodka build, with stand-ins for WP-D's elevation: nothing is started. The
+        # library calls elevate and winutil through their modules, so the stand-ins replace those functions there.
+        started, closed = [], []
+        with mock.patch.object(elevate, "run_elevated", lambda exe, args, owner_hwnd=None: started.append(
+                    (os.path.basename(exe), list(args))) or 7), \
+                mock.patch.object(elevate, "wait_handle", lambda handle, timeout_s: 0), \
+                mock.patch.object(winutil, "close_handle", closed.append):
             self.assertEqual(library.apply_nvprofile(self.cfg, vodka["runner"], vodka["build"])["state"], "set")
         self.assertEqual(started, [("vodka.exe", ["nvprofile"])])
+        self.assertEqual(closed, [7])
 
         emitter = events.Emitter()
         out = io.StringIO()
