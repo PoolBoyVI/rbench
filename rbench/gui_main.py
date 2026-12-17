@@ -48,7 +48,7 @@ import threading
 import time
 import traceback
 
-from . import __version__, config, events, host_dialogs, hostbridge, jobs, paths, server, webview2
+from . import __version__, config, events, host_dialogs, hostbridge, jobs, paths, server, updates, webview2
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_NO_WEBVIEW2 = 0, 1, 2, 3
 APP_LOG = "app.log"
@@ -460,6 +460,7 @@ class App:
 
     def finish(self, timeout_s=5.0):
         """Cancel the tasks, say bye to the broker and end the server (once)."""
+        updates.set_exit_hook(None)
         with self._finish_lock:
             if self.finished or self.server is None:
                 self.finished = True
@@ -487,6 +488,7 @@ class App:
             window.set_prop(webview2.INSTANCE_PROP, self.instance_value)
         self.bridge.attach(window)
         self.window = window
+        updates.set_exit_hook(self.exit_for_update)
         return window
 
     def make_webview_window(self, runtime, **window_options):
@@ -591,6 +593,14 @@ class App:
             self._stop_close_timer(window)
             self.log("closing: the run still had not stopped after %.0f s" % elapsed)
             window.destroy()
+
+    def exit_for_update(self):
+        """updates.install_update started the verified installer (design 8.5): the window goes and the app ends, so
+        the installer finds no rbench to close. Called on the update task's thread."""
+        window = self.window
+        self.log("the rbench installer started: the app ends")
+        if window is not None and window.alive:
+            window.post(window.destroy)
 
     def on_end_session(self, window, ending, lparam):
         self.end_session.end(window, ending, lparam)

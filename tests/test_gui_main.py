@@ -30,7 +30,7 @@ import zipfile
 from unittest import mock
 
 import core_support
-from rbench import gui_main, host_dialogs, hostbridge, jobs, lock, paths, tasks, webview2
+from rbench import gui_main, host_dialogs, hostbridge, jobs, lock, paths, tasks, updates, webview2
 
 WINDOWS = sys.platform == "win32"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -502,6 +502,18 @@ class Closing(DataRoot):
         self.assertTrue(core_support.wait_for(
             lambda: app.server.api.registry.get(task_id)["status"] in ("cancelled", "failed"), 10))
         self.assertEqual(app.server.api.registry.get(task_id)["status"], "cancelled")
+
+    def test_a_started_update_installer_ends_the_app_without_a_question(self):
+        self.addCleanup(updates.set_exit_hook, None)
+        app, window = self.make(FakeJobs(running=False))
+        self.assertEqual(updates._exit_hook, app.exit_for_update)
+        caller = threading.Thread(target=updates._exit_hook)        # install_update calls it on its task's thread
+        caller.start()
+        caller.join(5)
+        self.assertTrue(self.pump_until(window, lambda: not window.alive, 5))
+        self.assertEqual(self.bridge.questions, [])
+        app.finish()
+        self.assertIsNone(updates._exit_hook)
 
 
 # ---------------------------------------------------------------- a PC without the WebView2 Runtime
