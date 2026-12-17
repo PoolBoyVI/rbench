@@ -1,0 +1,828 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""api.py: the contract of design 7.3.9 (api.ROUTES equals the design's table, and every row answers its documented
+shape in fake mode), the error codes, a job against tasks (409), cancelling a fake download, build and data move,
+and the Kelvaroq card. Everything runs in a temporary data root with constructed runs and runners; LOCALAPPDATA and
+APPDATA point into it; no window, Explorer or browser opens (the bridge only records)."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import http.client
+import io
+import json
+import shutil
+import threading
+import types
+import unittest
+import urllib.parse
+from unittest import mock
+
+import core_support
+from rbench import api, config, events, hostbridge, jobs, paths, server, tasks
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(TESTS, "fixtures", "pe"))
+import pe_builder  # noqa: E402
+
+FIXTURE_RUN_SETS = (os.path.join(TESTS, "fixtures", "compare", "repeats"),
+                    os.path.join(TESTS, "fixtures", "compare", "single"),
+                    os.path.join(TESTS, "fixtures", "series"))
+SERIES_RUN = "20261107T090000Z-vodka-a"
+VODKA_RUN = "20261102T090000Z-vodka-a"
+KOVAK_RUN = "20261102T093000Z-kovak-a"
+
+# Design 7.3.9, row by row (method, path). api.ROUTES must be exactly this table.
+DESIGN_TABLE = [
+    ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
+    ("GET", "/api/runners"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
+    ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("POST", "/api/runners/<id>/update"),
+    ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
+    ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
+    ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
+    ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"), ("GET", "/api/kelvaroq"),
+    ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
+    ("POST", "/api/jobs/current/stop"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
+    ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
+    ("GET", "/api/runs/<id>/report.md"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
+    ("POST", "/api/runs/<id>/export"), ("POST", "/api/compare"), ("POST", "/api/compare/export"),
+    ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/data/move"), ("GET", "/api/runtimes"),
+    ("POST", "/api/runtimes/install"), ("POST", "/api/runtimes/verify"), ("GET", "/api/hook"),
+    ("POST", "/api/hook/verify"), ("GET", "/api/vise"), ("POST", "/api/vise/install"),
+    ("POST", "/api/dialog/file"), ("POST", "/api/dialog/folder"), ("GET", "/api/update"),
+    ("POST", "/api/update/install"), ("GET", "/api/capture"), ("POST", "/api/capture/test"),
+    ("POST", "/api/capture/cleanup"), ("POST", "/api/logs/open"), ("GET", "/api/diagnostics"),
+    ("GET", "/api/about"), ("POST", "/api/about/open"),
+]
+
+
+class FakeTrash:
+    """Stands in for the Recycle Bin: moves each item into a folder of the test."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.items = []
+        os.makedirs(folder, exist_ok=True)
+
+    def __call__(self, path):
+        shutil.move(path, os.path.join(self.folder, "%03d-%s" % (len(self.items), os.path.basename(path))))
+        self.items.append(path)
+        return True
+
+
+class Env:
+    """A fake-mode app session over a temporary data root: settings.json there, constructed runs, two picked
+    runners from constructed programs (never started), a recording bridge."""
+
+    def __init__(self, test):
+        self.root = core_support.temp_dir()
+        test.addCleanup(core_support.remove_dir, self.root)
+        self.work = os.path.join(self.root, "data")
+        os.makedirs(self.work)
+        environ = {"RBENCH_DATA_ROOT": self.work, "LOCALAPPDATA": os.path.join(self.root, "profile", "Local"),
+                   "APPDATA": os.path.join(self.root, "profile", "Roaming"), "RBENCH_FAKE_SPEED": "40",
+                   "RBENCH_FAKE_FAIL": "", "RBENCH_FAKE_DISPLAY": "", "RBENCH_FAKE_TASK_S": "0.2"}
+        for name in ("LOCALAPPDATA", "APPDATA"):
+            os.makedirs(environ[name])
+        patcher = mock.patch.dict(os.environ, environ)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+        os.environ.pop("RBENCH_CONFIG", None)
+        cfg = config.load_config(environ=os.environ)
+        cfg["fake"] = True
+        cfg["kelvaroq"] = dict(cfg["kelvaroq"], install_dir=os.path.join(self.root, "kelvaroq"),
+                               data_dir=os.path.join(self.root, "kelvaroq-data"))
+        self.cfg = cfg
+        from rbench import library
+        self.library = library
+        self.trash = FakeTrash(os.path.join(self.root, "trash"))
+        trash = mock.patch.object(library, "trash", self.trash)
+        trash.start()
+        test.addCleanup(trash.stop)
+        self.export_dir = os.path.join(self.root, "exports")
+        os.makedirs(self.export_dir)
+        self.bridge = hostbridge.ShellBridge(open_things=False)
+        self.bridge.answer("folder", self.export_dir)
+        self.emitter = events.Emitter()
+        self.registry = tasks.Registry(self.emitter)
+        self.api = api.Api(cfg, emitter=self.emitter, bridge=self.bridge, registry=self.registry)
+        self.api.out = io.StringIO()
+        test.addCleanup(self.registry.cancel_all, 30)
+
+    def copy_runs(self):
+        runs = paths.runs_dir(self.cfg)
+        os.makedirs(runs, exist_ok=True)
+        from rbench import report
+        for folder in FIXTURE_RUN_SETS:
+            for name in sorted(os.listdir(folder)):
+                if os.path.isfile(os.path.join(folder, name, "run.json")):
+                    shutil.copytree(os.path.join(folder, name), os.path.join(runs, name))
+                    report.write_report(os.path.join(runs, name))
+        return runs
+
+    def add_runner(self, folder, exe_name="vodka.exe", prefix="LARP", **options):
+        exe = pe_builder.write_runner_folder(os.path.join(self.root, "src", folder), exe_name=exe_name,
+                                             prefix=prefix, **options)
+        return self.library.add_picked(self.cfg, exe), exe
+
+    def call(self, method, path, body=None, query=None):
+        response = self.api.handle(method, path, query or {}, body)
+        return response.status, response.data, response
+
+    def wait_task(self, task_id, timeout_s=120):
+        return self.registry.wait(task_id, timeout_s)
+
+
+def keys(test, value, *names):
+    test.assertIsInstance(value, dict, value)
+    missing = [name for name in names if name not in value]
+    test.assertEqual(missing, [], "missing keys %s in %s" % (missing, sorted(value)))
+
+
+def error_code(test, data, code):
+    test.assertIsInstance(data, dict)
+    test.assertEqual(set(data), {"error"})
+    test.assertEqual(data["error"]["code"], code, data)
+    test.assertIsInstance(data["error"]["message"], str)
+
+
+def http_session(url):
+    """(connection factory, cookie) after the one-time start address."""
+    parts = urllib.parse.urlsplit(url)
+    connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)
+    connection.request("GET", "/?" + parts.query)
+    response = connection.getresponse()
+    response.read()
+    cookie = response.getheader("Set-Cookie").split(";")[0]
+    connection.close()
+    return (lambda: http.client.HTTPConnection(parts.hostname, parts.port, timeout=30)), cookie, parts
+
+
+class Contract(unittest.TestCase):
+    """Every row of 7.3.9, generated from api.ROUTES: no route without a case, no case without a route."""
+
+    def test_routes_equal_the_design_table(self):
+        self.assertEqual(api.route_table(), DESIGN_TABLE)
+        self.assertEqual(len(set(api.route_table())), len(DESIGN_TABLE))
+        for method, pattern, name in api.ROUTES:
+            self.assertTrue(callable(getattr(api.Api, name)), name)
+
+    def test_every_route_answers_its_documented_shape(self):
+        env = Env(self)
+        env.copy_runs()
+        added, exe = env.add_runner("my-vodka")
+        self.runner, self.build = added["runner"], added["build"]
+        spare, _ = env.add_runner("tequila", exe_name="tequila.exe", prefix="TEQUILA",
+                                  build_id=b"TEQUILA-BUILD-ID:dev;")
+        self.spare, self.spare_build = spare["runner"], spare["build"]
+        # The spare runner's record says it came from a release (constructed), so that its update is a download.
+        record_path = os.path.join(env.library.runner_dir(env.cfg, self.spare), "runner.json")
+        with open(record_path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        record["source"] = {"kind": "release", "repo": "example/tequila"}
+        with open(record_path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        self.env, self.exe = env, exe
+        done = set()
+        for method, pattern, name in api.ROUTES:
+            case = getattr(self, "case_" + name, None)
+            with self.subTest(route="%s %s" % (method, pattern)):
+                self.assertIsNotNone(case, "no contract case for %s %s" % (method, pattern))
+                case()
+                done.add(name)
+        self.assertEqual(done, {name for _method, _pattern, name in api.ROUTES})
+        self.assertEqual(env.registry.running(), [], "every task of the contract has ended")
+
+    # ------------------------------------------------------------ the cases, one per route (ROUTES order)
+
+    def ok(self, method, path, body=None, query=None, status=200):
+        code, data, response = self.env.call(method, path, body, query)
+        self.assertEqual(code, status, data)
+        return data
+
+    def task_ends(self, data, status="ok"):
+        keys(self, data, "task")
+        snapshot = self.env.wait_task(data["task"])
+        self.assertEqual(snapshot["status"], status, snapshot)
+        return snapshot
+
+    def case_state(self):
+        data = self.ok("GET", "/api/state")
+        keys(self, data, "version", "setup_done", "busy", "update", "capture", "gpu", "paths")
+        keys(self, data["capture"], "backend", "ready")
+        keys(self, data["gpu"], "vendor", "name", "verified")
+        keys(self, data["paths"], "ok", "problems")
+        self.assertIsNone(data["busy"])
+        self.assertEqual(data["capture"]["backend"], "fake")
+
+    def case_setup_steps(self):
+        data = self.ok("GET", "/api/setup")
+        keys(self, data, "steps")
+        self.assertEqual([step["id"] for step in data["steps"]], ["welcome", "game", "runtimes", "capture",
+                                                                   "runner", "profile", "save", "flight_check",
+                                                                   "done"])
+        for step in data["steps"]:
+            keys(self, step, "id", "title", "state", "detail")
+
+    def case_setup_act(self):
+        data = self.ok("POST", "/api/setup/welcome", {"action": "check_paths"})
+        keys(self, data, "ok", "folders", "proposal")
+        code, data, _ = self.env.call("POST", "/api/setup/welcome", {"action": "choose_data_dir",
+                                                                     "path": "C:\\some folder\\rbench"})
+        self.assertEqual(code, 400)
+        error_code(self, data, "invalid")
+        self.assertEqual(self.env.call("POST", "/api/setup/nothing", {})[0], 404)
+
+    def case_readiness(self):
+        data = self.ok("GET", "/api/readiness")
+        keys(self, data, "items")
+        self.assertEqual([item["id"] for item in data["items"]], ["data_folder", "game", "gpu", "runtimes", "hook",
+                                                                   "capture", "profile", "save"])
+        for item in data["items"]:
+            keys(self, item, "id", "title", "state", "detail")
+
+    def case_runners_list(self):
+        data = self.ok("GET", "/api/runners")
+        self.assertIsInstance(data, list)
+        by_id = {item["id"]: item for item in data}
+        for item in data:
+            keys(self, item, "id", "display_name", "kind", "profile", "color", "source", "builds", "default_build",
+                 "update", "cache_bytes", "nvprofile")
+            for build in item["builds"]:
+                keys(self, build, "key", "label", "exe_sha256", "added_utc")
+        self.assertEqual(by_id[self.runner]["kind"], "library")
+        self.assertEqual(by_id[self.runner]["builds"][0]["key"], self.build)
+        self.assertEqual(by_id["kelvaroq"]["kind"], "kelvaroq")
+        self.assertEqual(by_id["vodka"]["kind"], "fake")
+
+    def case_runners_inspect(self):
+        data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})
+        keys(self, data, "ok")
+        self.assertTrue(data["ok"])
+        self.assertEqual(self.env.call("POST", "/api/runners/inspect", {"path": "relative.exe"})[0], 400)
+
+    def case_runners_add(self):
+        again = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", "kovak-fork"),
+                                               exe_name="kovak.exe", prefix="LARP")
+        snapshot = self.task_ends(self.ok("POST", "/api/runners", {"kind": "picked", "path": again,
+                                                                    "display_name": "kovak fork"}))
+        self.assertEqual(snapshot["kind"], "unpack")
+        self.assertTrue(snapshot["result"]["runner"])
+        release = self.task_ends(self.ok("POST", "/api/runners", {"kind": "release", "repo": "example/runner",
+                                                                   "tag": "v1.2.0"}))
+        self.assertTrue(release["result"]["simulated"])
+        plan = self.ok("POST", "/api/github/source-plan", {"repo": "example/runner"})
+        built = self.task_ends(self.ok("POST", "/api/runners", {"kind": "source", "plan": plan}))
+        self.assertEqual(built["kind"], "build")
+        self.assertEqual(self.env.call("POST", "/api/runners", {"kind": "copied"})[0], 400)
+
+    def case_github_releases(self):
+        data = self.ok("GET", "/api/github/releases", query={"repo": ["example/runner"], "pre": ["0"]})
+        keys(self, data, "repo_info", "releases")
+        self.assertTrue(data["releases"])
+        for release in data["releases"]:
+            keys(self, release, "tag", "date", "prerelease", "asset")
+            keys(self, release["asset"], "name", "size", "checks")
+            self.assertFalse(release["prerelease"])
+        with_pre = self.ok("GET", "/api/github/releases", query={"repo": ["example/runner"], "pre": ["1"]})
+        self.assertTrue(any(release["prerelease"] for release in with_pre["releases"]))
+        self.assertEqual(self.env.call("GET", "/api/github/releases", query={"repo": ["not a repo"]})[0], 400)
+
+    def case_github_source_plan(self):
+        data = self.ok("POST", "/api/github/source-plan", {"repo": "example/runner", "ref": "v1.2.0"})
+        keys(self, data, "repo", "ref", "commit", "key", "commands", "ready")
+        self.assertEqual(data["ref"], "v1.2.0")
+
+    def case_runner_update(self):
+        snapshot = self.task_ends(self.ok("POST", "/api/runners/%s/update" % self.spare, {"kind": "release"}))
+        self.assertEqual((snapshot["kind"], snapshot["runner"]), ("download", self.spare))
+        code, data, _ = self.env.call("POST", "/api/runners/%s/update" % self.runner, {"kind": "release"})
+        self.assertEqual(code, 403, data)
+        error_code(self, data, "refused")
+        self.assertEqual(self.env.call("POST", "/api/runners/no-such/update", {"kind": "release"})[0], 404)
+
+    def case_runner_put(self):
+        data = self.ok("PUT", "/api/runners/%s" % self.runner, {"display_name": "Vodka (mine)"})
+        keys(self, data, "id", "display_name", "builds", "default_build")
+        self.assertEqual(data["display_name"], "Vodka (mine)")
+        self.assertEqual(self.env.call("PUT", "/api/runners/%s" % self.runner, {"display_name": 3})[0], 400)
+
+    def case_runner_remove_build(self):
+        self.assertEqual(self.ok("DELETE", "/api/runners/%s/builds/%s" % (self.spare, self.spare_build)), {})
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s/builds/%s" % (self.spare, self.spare_build))[0],
+                         404)
+
+    def case_runner_remove(self):
+        self.assertEqual(self.ok("DELETE", "/api/runners/%s" % self.spare), {})
+        self.assertNotIn(self.spare, [item["id"] for item in self.ok("GET", "/api/runners")])
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s" % self.spare)[0], 404)
+
+    def case_runner_open_folder(self):
+        self.assertEqual(self.ok("POST", "/api/runners/%s/open-folder" % self.runner), {})
+        self.assertEqual(self.env.bridge.calls[-1], ("open_path", self.env.library.runner_dir(self.env.cfg,
+                                                                                               self.runner)))
+
+    def case_runner_clear_cache(self):
+        data = self.ok("POST", "/api/runners/%s/clear-cache" % self.runner)
+        self.assertEqual(set(data), {"bytes_freed"})
+
+    def case_runner_nvprofile(self):
+        data = self.ok("POST", "/api/runners/%s/builds/%s/nvprofile" % (self.runner, self.build))
+        keys(self, data, "code", "text")
+        self.assertEqual(self.env.call("POST", "/api/runners/%s/builds/none/nvprofile" % self.runner)[0], 404)
+
+    def case_runner_play(self):
+        data = self.ok("POST", "/api/runners/vodka/play", {"build": None, "purpose": "profile", "data_dir": None})
+        snapshot = self.task_ends(data)
+        self.assertEqual(snapshot["kind"], "play")
+        self.assertEqual(snapshot["result"]["play"]["purpose"], "profile")
+        self.assertEqual(self.env.call("POST", "/api/runners/vodka/play", {"purpose": "race"})[0], 400)
+
+    def case_tasks_list(self):
+        data = self.ok("GET", "/api/tasks")
+        self.assertIsInstance(data, list)
+        self.assertTrue(data)
+        for item in data:
+            keys(self, item, "id", "kind", "runner", "status", "progress")
+
+    def case_task_cancel(self):
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"}):
+            started = self.ok("POST", "/api/vise/install")
+        data = self.ok("POST", "/api/tasks/%s/cancel" % started["task"])
+        keys(self, data, "cancelled")
+        self.assertTrue(data["cancelled"])
+        self.assertEqual(self.env.wait_task(started["task"])["status"], "cancelled")
+        self.assertFalse(self.ok("POST", "/api/tasks/%s/cancel" % started["task"])["cancelled"])
+        self.assertEqual(self.env.call("POST", "/api/tasks/T000000000000/cancel")[0], 404)
+
+    def case_kelvaroq(self):
+        data = self.ok("GET", "/api/kelvaroq")
+        keys(self, data, "installed", "version", "supported", "support", "reason")
+
+    def case_jobs_plan(self):
+        data = self.ok("POST", "/api/jobs/plan", {"runs": ["vodka"], "preset": "a", "zones": "1"})
+        keys(self, data, "schema", "request", "runs")
+        self.assertEqual(data["schema"], "rbench-plan-1")
+        code, data, _ = self.env.call("POST", "/api/jobs/plan", {"runs": []})
+        self.assertEqual(code, 400)
+        error_code(self, data, "invalid")
+
+    def case_jobs_start(self):
+        watcher = self.env.emitter.subscribe()
+        self.addCleanup(self.env.emitter.unsubscribe, watcher)
+        request = {"runs": ["kovak"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        with core_support.stub_modules(capture=True):
+            data = self.ok("POST", "/api/jobs", request)
+            self.assertEqual(set(data), {"job"})
+            try:
+                while watcher.get(timeout=120)["type"] != "runner_started":
+                    pass
+                code, busy, _ = self.env.call("POST", "/api/jobs", request)
+                self.assertEqual(code, 409)
+                error_code(self, busy, "busy")
+                current = self.ok("GET", "/api/jobs/current")
+                keys(self, current, "job", "status", "plan", "index", "of", "run", "estimate_left_s")
+                self.assertEqual((current["job"], current["status"]), (data["job"], "running"))
+                self.assertEqual(self.ok("GET", "/api/state")["busy"]["job"], data["job"])
+                stopped = self.ok("POST", "/api/jobs/current/stop", {"force": True})
+                self.assertEqual(stopped, {"stopping": True, "job": data["job"], "force": True})
+            finally:
+                jobs.request_stop(self.env.cfg, force=True)
+                self.assertTrue(jobs.wait(120))
+        self.job = data["job"]
+
+    def case_jobs_current(self):
+        data = self.ok("GET", "/api/jobs/current")
+        self.assertEqual((data["job"], data["status"]), (self.job, "stopped"))
+
+    def case_jobs_stop(self):
+        pass                                        # answered during the job (case_jobs_start)
+
+    def case_events(self):
+        httpd = server.AppServer(self.env.api, web_dir=None, log_dir=os.path.join(self.env.root, "logs"),
+                                 heartbeat_s=0.5, poll_s=0.1)
+        url = httpd.start()
+        self.addCleanup(httpd.stop)
+        connect, cookie, _parts = http_session(url)
+        last = self.env.emitter.seq
+        self.env.emitter.emit("stage", text="after the last event the page saw")
+        connection = connect()
+        connection.request("GET", "/api/events", headers={"Cookie": cookie, "Last-Event-ID": str(last)})
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.getheader("Content-Type").startswith("text/event-stream"))
+        lines = []
+        while "" not in lines[1:] or not any(line.startswith("data:") for line in lines):
+            lines.append(response.fp.readline().decode("utf-8").rstrip("\n"))
+        connection.close()
+        record = {line.split(":", 1)[0]: line.split(":", 1)[1].strip() for line in lines if ":" in line
+                  and not line.startswith(":")}
+        self.assertEqual(record["id"], str(last + 1))
+        self.assertEqual(record["event"], "stage")
+        envelope = json.loads(record["data"])
+        keys(self, envelope, "v", "seq", "utc", "t", "job", "run", "type", "data")
+        httpd.stop()
+
+    def case_runs_list(self):
+        data = self.ok("GET", "/api/runs")
+        self.assertIsInstance(data, list)
+        self.assertIn(VODKA_RUN, [row["id"] for row in data])
+        for row in data:
+            keys(self, row, "id", "runner", "verdict", "label", "created_utc")
+        only = self.ok("GET", "/api/runs", query={"runner": ["kovak"], "limit": ["2"]})
+        self.assertEqual(len(only), 2)
+        self.assertEqual({row["runner"] for row in only}, {"kovak"})
+        self.assertEqual(self.env.call("GET", "/api/runs", query={"limit": ["many"]})[0], 400)
+
+    def case_run_detail(self):
+        data = self.ok("GET", "/api/runs/%s" % VODKA_RUN)
+        keys(self, data, "schema", "summary")
+        self.assertEqual(data["summary"]["id"], VODKA_RUN)
+        for wrong in ("20991231T000000Z-none-a", "..", "a%5C..%5Cb"):
+            self.assertEqual(self.env.call("GET", "/api/runs/%s" % wrong)[0], 404, wrong)
+
+    def case_run_checks(self):
+        data = self.ok("GET", "/api/runs/%s/checks" % VODKA_RUN)
+        keys(self, data, "verdict")
+
+    def case_run_frames(self):
+        data = self.ok("GET", "/api/runs/%s/frames" % SERIES_RUN, query={"zone": ["1"], "buckets": ["100"]})
+        keys(self, data, "schema", "zone", "buckets", "frames")
+        self.assertEqual(data["schema"], "rbench-frames-1")
+        self.assertEqual(self.env.call("GET", "/api/runs/%s/frames" % SERIES_RUN)[0], 400)
+
+    def case_run_histogram(self):
+        data = self.ok("GET", "/api/runs/%s/histogram" % SERIES_RUN, query={"bin_ms": ["2"]})
+        keys(self, data, "schema", "bin_ms", "counts")
+        self.assertEqual(data["schema"], "rbench-histogram-1")
+
+    def case_run_report(self):
+        code, text, response = self.env.call("GET", "/api/runs/%s/report.md" % VODKA_RUN)
+        self.assertEqual(code, 200)
+        self.assertTrue(response.content_type.startswith("text/markdown"))
+        self.assertIn(VODKA_RUN, text)
+
+    def case_run_label(self):
+        data = self.ok("PUT", "/api/runs/%s" % VODKA_RUN, {"label": "before the driver update"})
+        self.assertIn("before the driver update", json.dumps(data))
+        self.assertEqual(self.env.call("PUT", "/api/runs/%s" % VODKA_RUN, {})[0], 400)
+
+    def case_run_open_folder(self):
+        self.assertEqual(self.ok("POST", "/api/runs/%s/open-folder" % VODKA_RUN), {})
+        self.assertEqual(self.env.bridge.calls[-1][0], "open_path")
+
+    def case_run_export(self):
+        data = self.ok("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "csv"})
+        self.assertEqual(set(data), {"path"})
+        self.assertTrue(os.path.isfile(data["path"]))
+        self.assertTrue(data["path"].startswith(self.env.export_dir))
+        self.env.bridge.answer("folder", None)
+        try:
+            self.assertEqual(self.ok("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "md"}), {"path": None})
+        finally:
+            self.env.bridge.answer("folder", self.env.export_dir)
+        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "pdf"})[0], 400)
+
+    def case_compare(self):
+        data = self.ok("POST", "/api/compare", {"runs": [VODKA_RUN, KOVAK_RUN], "include_invalid": False})
+        keys(self, data, "schema", "runs")
+        self.assertEqual(data["schema"], "rbench-compare-1")
+        latest = self.ok("POST", "/api/compare", {})
+        self.assertTrue(latest["picked"])
+
+    def case_compare_export(self):
+        data = self.ok("POST", "/api/compare/export", {"runs": [VODKA_RUN, KOVAK_RUN], "include_invalid": False,
+                                                       "fmt": "md"})
+        self.assertTrue(os.path.isfile(data["path"]))
+
+    def case_settings_get(self):
+        data = self.ok("GET", "/api/settings")
+        keys(self, data, "schema", "setup_done", "defaults", "updates", "capture")
+
+    def case_settings_put(self):
+        data = self.ok("PUT", "/api/settings", {"updates": {"check": False}})
+        self.assertFalse(data["updates"]["check"])
+        with open(os.path.join(self.env.work, "settings.json"), encoding="utf-8") as handle:
+            self.assertFalse(json.load(handle)["updates"]["check"])
+        code, refused, _ = self.env.call("PUT", "/api/settings", {"runs_dir": self.env.root})
+        self.assertEqual(code, 403)
+        error_code(self, refused, "refused")
+        self.assertEqual(self.env.call("PUT", "/api/settings", {"colour": "red"})[0], 400)
+
+    def case_data_move(self):
+        dest = os.path.join(self.env.root, "moved-runs")
+        snapshot = self.task_ends(self.ok("POST", "/api/data/move", {"what": "runs", "dest": dest}))
+        self.assertEqual(snapshot["kind"], "move")
+        self.assertEqual(os.path.normcase(paths.runs_dir(self.env.cfg)), os.path.normcase(dest))
+        self.assertIn(VODKA_RUN, [row["id"] for row in self.ok("GET", "/api/runs")])
+        self.assertEqual(self.env.call("POST", "/api/data/move", {"what": "everything"})[0], 400)
+
+    def case_runtimes_status(self):
+        data = self.ok("GET", "/api/runtimes")
+        self.assertIn("d3d12", data)
+        keys(self, data["d3d12"], "needed", "installed", "verified", "version")
+
+    def case_runtimes_install(self):
+        snapshot = self.task_ends(self.ok("POST", "/api/runtimes/install", {"names": ["d3d12"]}))
+        self.assertEqual(snapshot["kind"], "runtimes")
+
+    def case_runtimes_verify(self):
+        self.assertIsInstance(self.ok("POST", "/api/runtimes/verify"), dict)
+
+    def case_hook(self):
+        keys(self, self.ok("GET", "/api/hook"), "ok", "problems")
+
+    def case_hook_verify(self):
+        keys(self, self.ok("POST", "/api/hook/verify"), "ok", "problems")
+
+    def case_vise(self):
+        keys(self, self.ok("GET", "/api/vise"), "installed", "verified", "version")
+
+    def case_vise_install(self):
+        self.assertEqual(self.task_ends(self.ok("POST", "/api/vise/install"))["kind"], "vise")
+
+    def case_dialog_file(self):
+        self.assertEqual(self.ok("POST", "/api/dialog/file", {"purpose": "runner_exe"})["path"], None)
+        self.env.bridge.answer("file", self.exe)
+        self.assertEqual(self.ok("POST", "/api/dialog/file", {"purpose": "game_exe"})["path"], self.exe)
+        self.assertEqual(self.env.call("POST", "/api/dialog/file", {"purpose": "anything"})[0], 400)
+
+    def case_dialog_folder(self):
+        self.assertEqual(self.ok("POST", "/api/dialog/folder", {"purpose": "data_dir"})["path"],
+                         self.env.export_dir)
+
+    def case_update(self):
+        keys(self, self.ok("GET", "/api/update"), "available", "version", "notes_url", "installer", "in_app")
+
+    def case_update_install(self):
+        code, data, _ = self.env.call("POST", "/api/update/install")
+        self.assertEqual(code, 409)
+        error_code(self, data, "refused")
+
+    def case_capture_status(self):
+        keys(self, self.ok("GET", "/api/capture"), "backend", "ready", "detail", "leftover_session")
+
+    def case_capture_test(self):
+        data = self.ok("POST", "/api/capture/test")
+        keys(self, data, "backend", "ok", "hello", "cleanup", "detail")
+        self.assertTrue(data["ok"])
+
+    def case_capture_cleanup(self):
+        keys(self, self.ok("POST", "/api/capture/cleanup"), "backend", "ok", "found", "detail")
+
+    def case_logs_open(self):
+        self.assertEqual(self.ok("POST", "/api/logs/open"), {})
+        self.assertEqual(self.env.bridge.calls[-1], ("open_path", paths.logs_dir(self.env.cfg)))
+
+    def case_diagnostics(self):
+        data = self.ok("GET", "/api/diagnostics")
+        self.assertEqual(set(data), {"text"})
+        self.assertIn("rbench", data["text"])
+
+    def case_about(self):
+        data = self.ok("GET", "/api/about")
+        keys(self, data, "version", "components", "licence")
+        self.assertEqual(data["licence"], "GPL-3.0-or-later")
+        for item in data["components"]:
+            keys(self, item, "component", "version", "licence")
+
+    def case_about_open(self):
+        self.assertEqual(self.ok("POST", "/api/about/open", {"doc": "licence"}), {})
+        self.assertEqual(self.env.bridge.calls[-1], ("open_path", os.path.join(paths.app_root(), "LICENSE")))
+        self.assertEqual(self.env.call("POST", "/api/about/open", {"doc": "eula"})[0], 400)
+
+
+class Errors(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_unknown_routes_and_methods(self):
+        code, data, _ = self.env.call("GET", "/api/nothing")
+        self.assertEqual(code, 404)
+        error_code(self, data, "not_found")
+        code, data, response = self.env.call("DELETE", "/api/state")
+        self.assertEqual(code, 405)
+        self.assertEqual(response.headers["Allow"], "GET")
+        code, data, _ = self.env.call("POST", "/api/jobs/plan", ["not", "an", "object"])
+        self.assertEqual(code, 400)
+
+    def test_the_engine_errors_map_to_the_codes_of_the_table(self):
+        from rbench import capture, github, library, report, series
+        cases = [(library.LibraryError("x"), 400, "invalid"), (library.Refused("x"), 403, "refused"),
+                 (library.Busy("x"), 409, "busy"), (library.UnknownRunner("no runner"), 404, "not_found"),
+                 (jobs.UsageError("x"), 400, "invalid"), (jobs.Busy("x"), 409, "busy"),
+                 (capture.ElevationDeclined("x"), 403, "elevation_declined"),
+                 (config.ConfigError("x"), 400, "invalid"), (report.LabelError("x"), 400, "invalid"),
+                 (series.SeriesError("x"), 404, "not_found"), (github.BadRepo("x"), 400, "invalid"),
+                 (KeyError("no build"), 404, "not_found"), (ZeroDivisionError("x"), 500, "internal")]
+        for error, status, code in cases:
+            with self.subTest(error=type(error).__name__):
+                found = api.translate(error)
+                self.assertEqual((found.status, found.code), (status, code))
+        refused = api.translate(jobs.Refused("preflight failed", {"ok": False}))
+        self.assertEqual((refused.status, refused.body()["error"]["plan"]), (403, {"ok": False}))
+        ambiguous = api.translate(library.Ambiguous("which one", ["a.exe", "b.exe"]))
+        self.assertEqual(ambiguous.body()["error"]["choices"], ["a.exe", "b.exe"])
+
+    def test_an_internal_error_is_an_answer_and_is_logged(self):
+        logged = []
+        self.env.api.on_internal = lambda method, path, error: logged.append((method, path, type(error).__name__))
+        with mock.patch.object(api.Api, "kelvaroq", side_effect=ZeroDivisionError("boom")):
+            code, data, _ = self.env.call("GET", "/api/kelvaroq")
+        self.assertEqual(code, 500)
+        error_code(self, data, "internal")
+        self.assertEqual(logged, [("GET", "/api/kelvaroq", "ZeroDivisionError")])
+
+    def test_old_form_configuration_settings_are_refused(self):
+        self.env.cfg["_settings_path"] = None
+        code, data, _ = self.env.call("PUT", "/api/settings", {"updates": {"check": False}})
+        self.assertEqual(code, 403)
+        error_code(self, data, "refused")
+
+
+class JobsAndTasks(unittest.TestCase):
+    """One job at a time, and no download, build or move beside it (design 2.1)."""
+
+    def setUp(self):
+        self.env = Env(self)
+
+    def test_a_job_refuses_a_second_job_and_heavy_tasks(self):
+        watcher = self.env.emitter.subscribe()
+        self.addCleanup(self.env.emitter.unsubscribe, watcher)
+        request = {"runs": ["yotikz"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        with core_support.stub_modules(capture=True):
+            code, data, _ = self.env.call("POST", "/api/jobs", request)
+            self.assertEqual(code, 200, data)
+            try:
+                while watcher.get(timeout=120)["type"] != "runner_started":
+                    pass
+                for method, path, body in (("POST", "/api/jobs", request),
+                                           ("POST", "/api/runtimes/install", {"names": ["d3d12"]}),
+                                           ("POST", "/api/vise/install", None),
+                                           ("POST", "/api/data/move", {"what": "runs",
+                                                                       "dest": os.path.join(self.env.root, "x")}),
+                                           ("POST", "/api/runners/vodka/play", {"purpose": "save"}),
+                                           ("POST", "/api/runners", {"kind": "release", "repo": "example/r"})):
+                    with self.subTest(path=path):
+                        code, answer, _ = self.env.call(method, path, body)
+                        self.assertEqual(code, 409, answer)
+                        error_code(self, answer, "busy")
+                closing = self.env.api.close_question()
+                self.assertEqual(closing, {"busy": True, "text": "Stop the run and close?"})
+            finally:
+                jobs.request_stop(self.env.cfg, force=True)
+                self.assertTrue(jobs.wait(120))
+        self.assertEqual(self.env.api.close_question()["busy"], False)
+        self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
+
+    def test_a_job_waits_for_a_download(self):
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"}):
+            started = self.env.call("POST", "/api/runtimes/install", {"names": ["d3d12"]})[1]
+        code, data, _ = self.env.call("POST", "/api/jobs", {"runs": ["vodka"], "preset": "a", "zones": "1"})
+        self.assertEqual(code, 409)
+        self.assertIn(started["task"], data["error"]["message"])
+        self.assertEqual(self.env.api.close_question()["text"], "Cancel the runtimes task and close?")
+        self.assertEqual(self.env.api.shutdown(10), [])
+        self.assertEqual(self.env.registry.get(started["task"])["status"], "cancelled")
+
+
+class Cancel(unittest.TestCase):
+    """POST /api/tasks/<id>/cancel ends a fake download, a fake build and a data move with
+    task_finished {cancelled}."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.patch = mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"})
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def cancel(self, task_id):
+        code, data, _ = self.env.call("POST", "/api/tasks/%s/cancel" % task_id)
+        self.assertEqual((code, data["cancelled"]), (200, True))
+        snapshot = self.env.wait_task(task_id, 30)
+        self.assertEqual(snapshot["status"], "cancelled")
+        finished = [event["data"] for event in self.env.emitter.replay(0) if event["type"] == "task_finished"
+                    and event["data"]["task"] == task_id]
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0]["status"], "cancelled")
+        return snapshot
+
+    def test_a_fake_download(self):
+        data = self.env.call("POST", "/api/runners", {"kind": "release", "repo": "example/runner"})[1]
+        self.assertEqual(self.cancel(data["task"])["kind"], "download")
+
+    def test_a_fake_build(self):
+        plan = self.env.call("POST", "/api/github/source-plan", {"repo": "example/runner"})[1]
+        data = self.env.call("POST", "/api/runners", {"kind": "source", "plan": plan})[1]
+        self.assertEqual(self.cancel(data["task"])["kind"], "build")
+
+    def test_a_data_move(self):
+        runs = self.env.copy_runs()
+        dest = os.path.join(self.env.root, "new-runs")
+        reached, go = threading.Event(), threading.Event()
+        real_report = self.env.library._report
+
+        def gated(progress, **fields):
+            real_report(progress, **fields)
+            reached.set()
+            go.wait(30)
+
+        with mock.patch.object(self.env.library, "_report", gated):
+            data = self.env.call("POST", "/api/data/move", {"what": "runs", "dest": dest})[1]
+            self.assertTrue(reached.wait(30), "the move copied its first block")
+            code, answer, _ = self.env.call("POST", "/api/tasks/%s/cancel" % data["task"])
+            self.assertTrue(answer["cancelled"])
+            go.set()
+            snapshot = self.cancel_finished(data["task"])
+        self.assertEqual(snapshot["kind"], "move")
+        self.assertFalse(os.path.exists(dest), "a cancelled move removes its copy")
+        self.assertEqual(os.path.normcase(paths.runs_dir(self.env.cfg)), os.path.normcase(runs))
+        self.assertIn(VODKA_RUN, os.listdir(runs))
+        self.assertEqual(self.env.trash.items, [])
+
+    def cancel_finished(self, task_id):
+        snapshot = self.env.wait_task(task_id, 30)
+        self.assertEqual(snapshot["status"], "cancelled", snapshot)
+        finished = [event["data"] for event in self.env.emitter.replay(0) if event["type"] == "task_finished"
+                    and event["data"]["task"] == task_id]
+        self.assertEqual([item["status"] for item in finished], ["cancelled"])
+        return snapshot
+
+
+class Kelvaroq(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+
+    def card(self, detected):
+        from rbench import kelvaroq
+        with mock.patch.object(kelvaroq, "detect", return_value=detected):
+            return [item for item in self.env.call("GET", "/api/runners")[1] if item["id"] == "kelvaroq"][0]
+
+    def test_an_unsupported_version_shows_its_words(self):
+        card = self.card({"installed": True, "version": "9.9.9", "supported": False,
+                          "support": "Kelvaroq 9.9.9 is newer than the versions rbench was checked with",
+                          "bundled_save": True, "problems": []})
+        self.assertEqual(card["state"], "unsupported version")
+        self.assertEqual(card["detail"], "Kelvaroq 9.9.9 is newer than the versions rbench was checked with")
+        self.assertIs(card["supported"], False)
+        self.assertEqual(card["builds"][0]["label"], "Kelvaroq 9.9.9")
+
+    def test_supported_unknown_and_missing(self):
+        self.assertEqual(self.card({"installed": True, "version": "1.0.0", "supported": None,
+                                    "support": "not checked"})["state"], "detected")
+        missing = self.card({"installed": False, "reason": "not installed"})
+        self.assertEqual((missing["state"], missing["builds"]), ("not found (optional)", []))
+        self.assertEqual(self.card({"installed": False, "mode": "off", "reason": "off"})["state"], "switched off")
+
+
+class UpdatesAndStartup(unittest.TestCase):
+    def setUp(self):
+        self.env = Env(self)
+        self.env.cfg["fake"] = False               # the update check is skipped in fake mode
+
+    def stub_updates(self, answer):
+        module = types.ModuleType("rbench.updates")
+        module.check = lambda version, force=False: dict(answer)
+        module.install_update = lambda found, progress=None, cancel=None: {"message": "installer started"}
+        return mock.patch.dict(sys.modules, {"rbench.updates": module})
+
+    def test_an_update_from_the_release_page_is_409_with_its_url(self):
+        url = "https://github.com/example/rbench/releases/tag/v0.2.0"
+        with self.stub_updates({"available": True, "version": "0.2.0", "notes_url": url, "installer": None,
+                                "in_app": False}):
+            self.assertTrue(self.env.call("GET", "/api/update")[1]["available"])
+            code, data, _ = self.env.call("POST", "/api/update/install")
+        self.assertEqual(code, 409)
+        self.assertEqual(data["error"]["url"], url)
+        self.assertEqual(self.env.call("GET", "/api/state")[1]["update"], {"available": True, "version": "0.2.0",
+                                                                            "in_app": False})
+
+    def test_an_in_app_update_is_a_task(self):
+        with self.stub_updates({"available": True, "version": "0.2.0", "notes_url": None, "installer": {},
+                                "in_app": True}):
+            code, data, _ = self.env.call("POST", "/api/update/install")
+            self.assertEqual(code, 200, data)
+            self.assertEqual(self.env.wait_task(data["task"])["status"], "ok")
+
+    def test_without_the_update_module(self):
+        with mock.patch.dict(sys.modules, {"rbench.updates": None}):
+            data = self.env.call("GET", "/api/update")[1]
+        self.assertFalse(data["available"])
+
+    def test_startup_cleans_up_only_without_a_prompt(self):
+        from rbench import capture
+        self.env.cfg["fake"] = True
+        calls = []
+        with mock.patch.object(capture, "cleanup_leftovers", lambda cfg: calls.append(1) or {"ok": True}):
+            with mock.patch.object(capture, "choose_backend", return_value=("broker", "test")):
+                self.env.api.startup(background=False, check_updates=False)
+            self.assertEqual(calls, [], "the broker's clean-up needs the administrator prompt: not at start")
+            fresh = api.Api(self.env.cfg, emitter=self.env.emitter, bridge=self.env.bridge,
+                            registry=self.env.registry)
+            fresh.startup(background=False, check_updates=False)
+        self.assertEqual(calls, [1])
+        self.assertEqual(fresh.startup_cleanup, {"ok": True})
+
+
+if __name__ == "__main__":
+    unittest.main()

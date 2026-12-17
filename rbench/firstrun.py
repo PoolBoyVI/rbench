@@ -1,0 +1,857 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""The first-run setup wizard's backend (design 3.13, 7.3.11).
+
+    STEPS = ("welcome", "game", "runtimes", "capture", "runner", "profile", "save", "flight_check", "done")
+    steps(cfg) -> [{id, title, state: done/todo/optional/blocked, detail, required, skip}]
+    act(cfg, step, payload, emitter, bridge=None, registry=None) -> dict
+
+Actions by step (payload {"action": ..., ...}; the first action named is the default):
+
+    welcome       check_paths | choose_data_dir {path}           paths.check_data_paths / usable_data_paths (A)
+    game          check {path} | set {path}                      the game file: x64 PE, build stamp, image size
+    runtimes      status | download {names} | cancel {task}      runtimes (E1), by the graphics vendor
+    capture       status | test                                  capture.status / check_now (D)
+    runner        status                                         library (E2), kelvaroq.detect (F)
+    profile       scan | use {path} | play {runner, build}       save.find_profile_containers, play_once (A),
+                                                                 save.snapshot_profile (B)
+    save          scan | use {folder, container} | play {runner, build, data_dir} | kelvaroq
+                                                                 save.* (B), play_once(purpose="save")
+    flight_check  status | run {runner, build} | skip            a zone-1 job labelled "setup check" (A)
+    done          finish | reset                                 settings.setup_done
+
+Long actions (downloads, Play once) answer {"task": id} and report through the task registry (tasks.py); the
+flight check answers {"job": id}. A step that cannot do what was asked raises SetupError, whose .code is the API's
+error code (invalid, busy, refused, not_found, elevation_declined).
+
+Settings are written with config.save_cfg_settings (the settings.json the configuration came from); a
+configuration dict made by hand (tests, a configuration file of the old form) changes in memory only.
+"""
+import copy
+import ctypes
+import os
+import struct
+import sys
+import threading
+
+from . import config, paths, tasks
+
+STEPS = ("welcome", "game", "runtimes", "capture", "runner", "profile", "save", "flight_check", "done")
+TITLES = {"welcome": "Welcome and data folder", "game": "Game file", "runtimes": "Runtimes", "capture": "Frame capture",
+          "runner": "First runner", "profile": "Title profile", "save": "Benchmark save",
+          "flight_check": "Flight check", "done": "Done"}
+REQUIRED = ("welcome", "game", "runtimes", "capture", "runner", "profile", "save")
+SKIPPABLE = ("flight_check",)
+# Not needed for a fake-mode setup (no game, no capture, no downloads).
+FAKE_OPTIONAL = ("game", "runtimes", "capture")
+
+# The game file rbench supports (design 3.12): its PE header's build stamp and image size.
+GAME_EXE_NAME = "game_scarlett_master.exe"
+GAME_TIME_DATE_STAMP = 0x6AF783D4
+GAME_SIZE_OF_IMAGE = 184995840
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
+IMAGE_FILE_DLL = 0x2000
+
+FLIGHT_LABEL = "setup check"
+FLIGHT_ZONES = "1"
+SAVE_HELP = ("rbench needs a manual save made in free roam, outside a mission. If you have none, use \"Play once "
+             "to make a save\": rbench starts the runner normally (no benchmark), you play until free roam, save "
+             "manually in the pause menu and quit; the new slot is then listed here.")
+PROFILE_HELP = ("No settings profile was found. Use \"Play once\": rbench starts the runner normally in a fresh "
+                "folder, you accept the terms, set the brightness and quit; rbench then keeps a copy of the profile.")
+# Owner-only access for a data folder rbench makes (design 2.5): this user, SYSTEM and Administrators.
+PRIVATE_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)"
+
+_session_lock = threading.Lock()
+_session = {}                          # per data root: {"capture": last check_now answer}
+
+
+class SetupError(Exception):
+    """A setup action that cannot be done; .code is the API's error code."""
+
+    def __init__(self, code, message, **extra):
+        Exception.__init__(self, message)
+        self.code = code
+        self.extra = extra
+
+
+def _module(name):
+    import importlib
+    return importlib.import_module("rbench." + name)
+
+
+def _state(cfg):
+    key = os.path.normcase(os.path.abspath((cfg or {}).get("work_dir") or paths.data_root()))
+    with _session_lock:
+        return _session.setdefault(key, {})
+
+
+def reset_session():
+    """Forget what this process saw (tests)."""
+    with _session_lock:
+        _session.clear()
+
+
+# ---------------------------------------------------------------- settings
+
+def _merge(base, change):
+    for key, value in change.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = copy.deepcopy(value)
+
+
+def save_settings(cfg, partial):
+    """Write a partial settings change where cfg came from; a configuration made by hand changes in memory only.
+    Returns True when settings.json was written."""
+    if cfg.get("_settings_path"):
+        try:
+            config.save_cfg_settings(cfg, partial)
+        except config.ConfigError as error:
+            raise SetupError("invalid", str(error))
+        return True
+    _merge(cfg, partial)
+    return False
+
+
+# ---------------------------------------------------------------- step 1: the data folder
+
+def check_paths(cfg):
+    """The data folder check of step 1: {ok, source, folders, problem, proposal, short_form, runs_dir,
+    library_dir}. source is default / short / chosen when the folders can be used."""
+    folders = paths.check_data_paths(cfg)
+    result = {"ok": False, "source": None, "folders": folders, "problem": None, "proposal": paths.propose_data_dir(),
+              "short_form": None, "runs_dir": paths.runs_dir(cfg), "library_dir": paths.library_dir(cfg),
+              "snapshots_dir": paths.snapshots_dir(cfg)}
+    try:
+        usable = paths.usable_data_paths(cfg)
+    except paths.PathError as error:
+        result["problem"] = str(error)
+        result["folder"] = error.folder
+        return result
+    result["source"] = usable["source"]
+    if usable["source"] == "short":
+        # The 8.3 form passes but the configured folders do not: offered, used once chosen (choose_data_dir).
+        result["short_form"] = os.path.dirname(usable["runs_dir"])
+        result["problem"] = ("the data folder %s breaks the path rules; its short form %s can be used instead"
+                             % ((cfg or {}).get("work_dir"), result["short_form"]))
+        return result
+    result["ok"] = not any(item["problems"] for item in folders)
+    return result
+
+
+def folder_problems(path):
+    """The path rules for a chosen data folder, tested with the longest names it must hold (2.5)."""
+    if not isinstance(path, str) or not path.strip():
+        return ["no folder was named"]
+    path = path.strip()
+    if not os.path.isabs(path):
+        return ["the folder must be a full path (for example %s)" % paths.propose_data_dir()]
+    problems = list(paths.check_path(path, "folder"))
+    for sample, kind in ((os.path.join(path, "runs", paths.SAMPLE_RUN_NAME), "run"),
+                         (os.path.join(path, "library", *paths.SAMPLE_HOST_PARTS), "host")):
+        for text in paths.check_path(sample, kind):
+            if text not in problems and not text.startswith(("the path is not plain ASCII",
+                                                             "the path contains a space")):
+                problems.append(text.replace(repr(sample), repr(sample) + " (a sample of the longest name the "
+                                             "folder must hold)"))
+    return problems
+
+
+def _has_files(folder):
+    try:
+        for _root, _dirs, names in os.walk(folder):
+            if names:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def make_private_folder(path):
+    """Create the folder path (its parents as usual) with a protected access list: this user, SYSTEM and
+    Administrators only. A folder that exists is left as it is. Returns True when it was made here."""
+    path = os.path.abspath(path)
+    if os.path.isdir(path):
+        return False
+    parent = os.path.dirname(path)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent, exist_ok=True)
+    if sys.platform != "win32":
+        os.mkdir(path, 0o700)
+        return True
+    import ctypes.wintypes as wt
+    from . import pipe
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+        wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wt.BOOL
+    kernel32.CreateDirectoryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p]
+    kernel32.CreateDirectoryW.restype = wt.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wt.BOOL)]
+
+    descriptor = ctypes.c_void_p()
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(PRIVATE_SDDL % pipe.user_sid(), 1,
+                                                                         ctypes.byref(descriptor), None):
+        raise OSError(ctypes.get_last_error(), "the data folder's access list could not be made", path)
+    try:
+        attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+        if not kernel32.CreateDirectoryW(path, ctypes.byref(attributes)):
+            error = ctypes.get_last_error()
+            if error != 183:                        # ERROR_ALREADY_EXISTS
+                raise OSError(error, "the data folder could not be made", path)
+            return False
+    finally:
+        kernel32.LocalFree(descriptor)
+    return True
+
+
+def choose_data_dir(cfg, path):
+    """Use path as the data folder: runs in <path>\\runs and the library in <path>\\library (settings runs_dir and
+    library_dir). A folder that breaks the path rules is refused with the rule named; so is a change while the
+    current folders already hold runs or runners (Settings > Change folder moves them)."""
+    problems = folder_problems(path)
+    if problems:
+        raise SetupError("invalid", "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)),
+                         problems=problems, proposal=paths.propose_data_dir())
+    path = os.path.normpath(os.path.abspath(path.strip()))
+    runs, library = os.path.join(path, "runs"), os.path.join(path, "library")
+    for folder, current in (("runs", paths.runs_dir(cfg)), ("library", paths.library_dir(cfg))):
+        target = runs if folder == "runs" else library
+        if os.path.normcase(os.path.abspath(current)) != os.path.normcase(target) and _has_files(current):
+            raise SetupError("refused", "the %s folder %s already holds files; move it with Settings > Change "
+                             "folder instead" % (folder, current))
+    if os.path.isfile(path):
+        raise SetupError("invalid", "%s is a file, not a folder" % path)
+    if os.path.isdir(path) and os.listdir(path) and not all(
+            name.lower() in ("runs", "library") for name in os.listdir(path)):
+        raise SetupError("refused", "%s is not empty: choose a new or empty folder" % path)
+    try:
+        made = make_private_folder(path)
+    except OSError as error:
+        raise SetupError("refused", "%s cannot be made: %s" % (path, error.strerror or error))
+    saved = save_settings(cfg, {"runs_dir": runs, "library_dir": library})
+    result = check_paths(cfg)
+    result.update(chosen=path, made=made, saved=saved)
+    return result
+
+
+# ---------------------------------------------------------------- step 2: the game file
+
+def check_game(path):
+    """The checks of step 2 on a picked game file, reading only its headers: {ok, path, name, problems, warnings,
+    machine, time_date_stamp, size_of_image}. Each failure has its own sentence."""
+    result = {"ok": False, "path": path, "name": None, "problems": [], "warnings": [], "machine": None,
+              "time_date_stamp": None, "size_of_image": None}
+    if not isinstance(path, str) or not path.strip():
+        result["problems"].append("no game file was picked")
+        return result
+    path = os.path.normpath(path.strip())
+    result["path"] = path
+    result["name"] = os.path.basename(path)
+    if not os.path.isabs(path):
+        result["problems"].append("the game file must be named by its full path")
+        return result
+    if not os.path.isfile(path):
+        result["problems"].append("the file does not exist: %s" % path)
+        return result
+    if result["name"].lower() != GAME_EXE_NAME:
+        result["warnings"].append("the title's program is called %s; this file is called %s"
+                                  % (GAME_EXE_NAME, result["name"]))
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(4096)
+    except OSError as error:
+        result["problems"].append("the file cannot be read: %s" % (error.strerror or error))
+        return result
+    if len(head) < 64 or head[:2] != b"MZ":
+        result["problems"].append("this is not a Windows program (no MZ header)")
+        return result
+    offset = struct.unpack_from("<I", head, 0x3C)[0]
+    if offset + 24 + 60 > len(head) or head[offset:offset + 4] != b"PE\0\0":
+        result["problems"].append("this is not a Windows program (no PE header)")
+        return result
+    machine, _sections, stamp = struct.unpack_from("<HHI", head, offset + 4)
+    characteristics = struct.unpack_from("<H", head, offset + 22)[0]
+    size_of_image = struct.unpack_from("<I", head, offset + 24 + 56)[0]
+    result.update(machine="0x%04X" % machine, time_date_stamp="0x%08X" % stamp, size_of_image=size_of_image)
+    if machine != IMAGE_FILE_MACHINE_AMD64:
+        result["problems"].append("this is not a 64-bit (x64) program (machine 0x%04X)" % machine)
+    if characteristics & IMAGE_FILE_DLL:
+        result["problems"].append("this is a DLL, not the game's program")
+    if stamp != GAME_TIME_DATE_STAMP:
+        result["problems"].append("the program's build stamp is 0x%08X; rbench supports the title build with "
+                                  "stamp 0x%08X (the one the runners run)" % (stamp, GAME_TIME_DATE_STAMP))
+    if size_of_image != GAME_SIZE_OF_IMAGE:
+        result["problems"].append("the program's image size is %s bytes; the supported build has %s"
+                                  % (format(size_of_image, ","), format(GAME_SIZE_OF_IMAGE, ",")))
+    result["ok"] = not result["problems"]
+    return result
+
+
+# ---------------------------------------------------------------- what is running
+
+def busy_reason(cfg, registry=None):
+    """Why a long setup action cannot start now (a job, a run or a play is live), or None."""
+    from . import lock
+    jobs = sys.modules.get("rbench.jobs")
+    if jobs is not None:
+        try:
+            current = jobs.current()
+        except Exception:
+            current = None
+        if current is not None and current.get("status") == "running":
+            return "job %s is running" % current["job"]
+    work = (cfg or {}).get("work_dir") or paths.data_root()
+    held = lock.busy(work)
+    if held is not None:
+        return "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?"))
+    if lock.lock_state(lock.lock_path(work))[0] == "live":
+        return "a run or a Play once is live"
+    registry = registry or tasks.registry()
+    playing = registry.running(kinds=("play",))
+    if playing:
+        return "Play once is running (task %s)" % playing[0]["id"]
+    return None
+
+
+def _refuse_if_busy(cfg, registry, what):
+    reason = busy_reason(cfg, registry)
+    if reason:
+        raise SetupError("busy", "%s is not possible now: %s" % (what, reason))
+
+
+# ---------------------------------------------------------------- the steps
+
+def _runner_entries(cfg):
+    """[{id, display_name, kind, builds}] of the runners setup may use (library, and in fake mode or with a
+    configuration file of the old form its runners)."""
+    from . import runners
+    entries = []
+    try:
+        library = _module("library")
+        for item in library.list_runners(cfg):
+            entries.append({"id": item["id"], "display_name": item.get("display_name") or item["id"],
+                            "kind": "library", "builds": [build["key"] for build in item.get("builds") or []],
+                            "default_build": item.get("default_build")})
+    except Exception:
+        pass
+    known = {entry["id"] for entry in entries}
+    for name in runners.runner_ids(cfg):
+        if name in known or runners.is_kelvaroq(name):
+            continue
+        try:
+            definition = runners.resolve(cfg, name)
+        except KeyError:
+            continue
+        entries.append({"id": name, "display_name": definition.display_name, "kind": definition.kind,
+                        "builds": [definition.build_key] if definition.build_key else [],
+                        "default_build": definition.build_key})
+    return entries
+
+
+def _active(cfg, what):
+    """The active save or profile snapshot and its problems: (record or None, problems)."""
+    try:
+        save = _module("save")
+        record = save.active(cfg)[what]
+    except Exception as error:
+        return None, ["%s" % error]
+    if record is None:
+        return None, []
+    try:
+        return record, save.verify_snapshot(record)
+    except Exception as error:
+        return record, [str(error)]
+
+
+def _flight_runs(cfg):
+    try:
+        report = _module("report")
+        return [row for row in report.list_runs(paths.runs_dir(cfg), q=FLIGHT_LABEL)
+                if (row.get("label") or "") == FLIGHT_LABEL]
+    except Exception:
+        return []
+
+
+def _gpu(cfg):
+    try:
+        info = _module("winutil").gpu_info()
+    except Exception as error:
+        return {"vendor": "unknown", "name": None, "driver": None, "error": str(error)}
+    vendor = info.get("vendor") if not info.get("error") else "unknown"
+    return {"vendor": vendor, "name": info.get("name"), "driver": info.get("driver"), "error": info.get("error"),
+            "verified": vendor == "nvidia"}
+
+
+def _step_welcome(cfg):
+    checked = check_paths(cfg)
+    if checked["ok"]:
+        return "done", "the data folders can be used (%s)" % checked["source"]
+    return "todo", checked["problem"] or "a data folder breaks the path rules"
+
+
+def _step_game(cfg):
+    fake = bool(cfg.get("fake"))
+    game = cfg.get("game_exe") or ""
+    if not game:
+        return ("optional", "not needed in fake mode") if fake else ("todo", "pick %s" % GAME_EXE_NAME)
+    checked = check_game(game)
+    if checked["ok"]:
+        return "done", "%s (build stamp and image size match)" % checked["name"]
+    return ("optional" if fake else "todo"), "; ".join(checked["problems"])
+
+
+def _step_runtimes(cfg):
+    if cfg.get("fake"):
+        return "optional", "not needed in fake mode"
+    try:
+        status = _module("runtimes").runtimes_status(cfg)
+    except Exception as error:
+        return "todo", "the runtimes cannot be checked: %s" % error
+    missing = [item.get("label") or name for name, item in status.items() if item["needed"] and not item["verified"]]
+    if missing:
+        return "todo", "to download or verify: %s" % ", ".join(missing)
+    return "done", "every runtime this graphics card needs is verified"
+
+
+def _step_capture(cfg):
+    if cfg.get("fake"):
+        return "done", "fake mode: synthetic frames, nothing is measured"
+    tested = _state(cfg).get("capture")
+    if tested is not None and tested.get("ok"):
+        return "done", tested.get("detail") or "PresentMon can capture"
+    if cfg.get("setup_done"):
+        return "done", "tested during an earlier setup"
+    if tested is not None:
+        return "todo", tested.get("detail") or "the test did not pass"
+    return "todo", "test the frame capture (one administrator prompt)"
+
+
+def _step_runner(cfg):
+    entries = [entry for entry in _runner_entries(cfg) if entry["builds"]]
+    if entries:
+        return "done", ", ".join(entry["display_name"] for entry in entries)
+    return "todo", "add a runner: pick its program, a GitHub release, or build it from source"
+
+
+def _step_snapshot(cfg, what):
+    record, problems = _active(cfg, what)
+    if record is not None and not problems:
+        if what == "profile":
+            return "done", "profile %s (motion blur %s, sharpening %s)" % (record.get("version"),
+                                                                         record.get("motion_blur"),
+                                                                         record.get("sharpen"))
+        return "done", "save \"%s\" (%s)" % (record.get("title") or record.get("id"), record.get("kind"))
+    if problems:
+        return "todo", "; ".join(problems)
+    return "todo", PROFILE_HELP if what == "profile" else SAVE_HELP
+
+
+def _step_flight(cfg):
+    found = _flight_runs(cfg)
+    if found and found[0].get("status") in ("complete",):
+        return "done", "zone 1 flown (%s, verdict %s)" % (found[0].get("id"), found[0].get("verdict"))
+    if found:
+        return "optional", "the last flight check ended %s; run it again or skip it" % found[0].get("status")
+    return "optional", "not checked: a zone-1 run with the first runner (about 3 minutes)"
+
+
+def steps(cfg):
+    """The nine steps with their state: done, todo, optional (not required: may be skipped) or blocked (needs an
+    earlier step)."""
+    found = []
+    states = {}
+    for step in STEPS:
+        if step == "done":
+            continue
+        try:
+            state, detail = {"welcome": _step_welcome, "game": _step_game, "runtimes": _step_runtimes,
+                             "capture": _step_capture, "runner": _step_runner,
+                             "profile": lambda c: _step_snapshot(c, "profile"),
+                             "save": lambda c: _step_snapshot(c, "save"), "flight_check": _step_flight}[step](cfg)
+        except Exception as error:                  # one step's check must not take the wizard down
+            state, detail = "todo", "this step could not be checked: %s: %s" % (type(error).__name__, error)
+        states[step] = state
+        found.append({"id": step, "title": TITLES[step], "state": state, "detail": detail,
+                      "required": step in REQUIRED and not (cfg.get("fake") and step in FAKE_OPTIONAL),
+                      "skip": step in SKIPPABLE})
+    missing = missing_steps(cfg, states)
+    if cfg.get("setup_done"):
+        done = ("done", "setup is complete")
+    elif missing:
+        done = ("blocked", "still to do: %s" % ", ".join(TITLES[step] for step in missing))
+    else:
+        done = ("todo", "everything needed is in place: finish the setup")
+    found.append({"id": "done", "title": TITLES["done"], "state": done[0], "detail": done[1], "required": False,
+                  "skip": False})
+    return found
+
+
+def missing_steps(cfg, states=None):
+    """The required steps that are not done."""
+    if states is None:
+        states = {item["id"]: item["state"] for item in steps(cfg) if item["id"] != "done"}
+    required = [step for step in REQUIRED if not (cfg.get("fake") and step in FAKE_OPTIONAL)]
+    return [step for step in required if states.get(step) != "done"]
+
+
+# ---------------------------------------------------------------- actions
+
+def _action(payload, default):
+    payload = payload if isinstance(payload, dict) else {}
+    action = payload.get("action") or default
+    if not isinstance(action, str):
+        raise SetupError("invalid", "action must be text")
+    return action, payload
+
+
+def _unknown(step, action, known):
+    raise SetupError("invalid", "step %s has no action %r (known: %s)" % (step, action, ", ".join(known)))
+
+
+def _registry(registry):
+    return registry or tasks.registry()
+
+
+def _owner(bridge):
+    try:
+        return int(bridge.window_handle() or 0) if bridge is not None else 0
+    except Exception:
+        return 0
+
+
+def act(cfg, step, payload, emitter, bridge=None, registry=None):
+    """Do one step's action (see the module's text); returns its result. Raises SetupError."""
+    if step not in STEPS:
+        raise SetupError("not_found", "no setup step %r (steps: %s)" % (step, ", ".join(STEPS)))
+    handler = {"welcome": _act_welcome, "game": _act_game, "runtimes": _act_runtimes, "capture": _act_capture,
+               "runner": _act_runner, "profile": _act_profile, "save": _act_save, "flight_check": _act_flight,
+               "done": _act_done}[step]
+    return handler(cfg, payload, emitter, bridge, _registry(registry))
+
+
+def _act_welcome(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "check_paths")
+    if action == "check_paths":
+        return check_paths(cfg)
+    if action == "choose_data_dir":
+        _refuse_if_busy(cfg, registry, "Changing the data folder")
+        return choose_data_dir(cfg, payload.get("path"))
+    _unknown("welcome", action, ("check_paths", "choose_data_dir"))
+
+
+def _act_game(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "check")
+    path = payload.get("path") if payload.get("path") is not None else cfg.get("game_exe")
+    if action == "check":
+        return check_game(path)
+    if action == "set":
+        checked = check_game(path)
+        if not checked["ok"]:
+            raise SetupError("invalid", "this file cannot be used as the game file: %s" % "; ".join(
+                checked["problems"]), check=checked)
+        checked["saved"] = save_settings(cfg, {"game_exe": checked["path"]})
+        return checked
+    _unknown("game", action, ("check", "set"))
+
+
+def preset_for_vendor(vendor):
+    from . import presets
+    return presets.default_preset_name(vendor)
+
+
+def _write_default_preset(cfg, vendor):
+    """Step 3 writes settings defaults.preset (a on NVIDIA, b otherwise) when the user has not chosen one."""
+    if ((cfg.get("defaults") or {}).get("preset")) or vendor in (None, "unknown"):
+        return None
+    preset = preset_for_vendor(vendor)
+    save_settings(cfg, {"defaults": {"preset": preset}})
+    return preset
+
+
+def _act_runtimes(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "status")
+    if action == "status":
+        gpu = _gpu(cfg)
+        status = None if cfg.get("fake") else _module("runtimes").runtimes_status(cfg)
+        written = None
+        if status is not None and all(item["verified"] for item in status.values() if item["needed"]):
+            written = _write_default_preset(cfg, gpu["vendor"])
+        return {"gpu": gpu, "items": status, "fake": bool(cfg.get("fake")),
+                "preset": (cfg.get("defaults") or {}).get("preset") or preset_for_vendor(gpu["vendor"]),
+                "preset_written": written,
+                "note": None if gpu["vendor"] == "nvidia" else "rbench is verified on NVIDIA cards; on this card "
+                "the default preset is b (the title's own upscaler) and results are marked not verified"}
+    if action == "download":
+        _refuse_if_busy(cfg, registry, "Downloading runtimes")
+        names = payload.get("names") or None
+        if names is not None and (not isinstance(names, list) or not all(isinstance(name, str) for name in names)):
+            raise SetupError("invalid", "names must be a list of runtime names")
+        if cfg.get("fake"):
+            fn = tasks.simulated(what="runtimes %s" % ", ".join(names or ["(all needed)"]),
+                                 result={"simulated": True, "names": names or []})
+            return {"task": registry.start_task("runtimes", fn)}
+
+        def install(progress=None, cancel=None):
+            runtimes = _module("runtimes")
+            result = runtimes.install_runtimes(cfg, names, progress=progress, cancel=cancel)
+            _write_default_preset(cfg, runtimes.gpu_vendor())
+            return {"items": result}
+
+        return {"task": registry.start_task("runtimes", install)}
+    if action == "cancel":
+        task = payload.get("task")
+        return {"cancelled": registry.cancel_task(task) if isinstance(task, str) else False}
+    _unknown("runtimes", action, ("status", "download", "cancel"))
+
+
+def _act_capture(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "status")
+    capture = _module("capture")
+    if action == "status":
+        return capture.status(cfg)
+    if action == "test":
+        reason = busy_reason(cfg, registry)
+        if reason:
+            raise SetupError("busy", "the capture test waits: %s" % reason)
+        try:
+            result = capture.check_now(cfg, _owner(bridge))
+        except capture.ElevationDeclined:
+            _state(cfg)["capture"] = {"ok": False, "declined": True,
+                                      "detail": "the administrator prompt was declined"}
+            raise SetupError("elevation_declined", "The administrator prompt was declined. PresentMon needs "
+                             "administrator rights while it records; without them no frame can be measured. "
+                             "Test again and answer Yes to the prompt.")
+        _state(cfg)["capture"] = result
+        return result
+    _unknown("capture", action, ("status", "test"))
+
+
+def _act_runner(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "status")
+    if action != "status":
+        _unknown("runner", action, ("status",))
+    try:
+        kelvaroq = _module("kelvaroq").detect(cfg)
+    except Exception as error:
+        kelvaroq = {"installed": False, "reason": str(error)}
+    return {"runners": _runner_entries(cfg), "kelvaroq": {key: kelvaroq.get(key) for key in (
+        "installed", "version", "supported", "support", "reason", "bundled_save")}}
+
+
+def _play_runner(cfg, payload):
+    """(runner id, build key) for a Play once: the payload's, else the first runner setup knows."""
+    runner = payload.get("runner")
+    build = payload.get("build")
+    if runner is None:
+        entries = [entry for entry in _runner_entries(cfg) if entry["builds"]]
+        if not entries:
+            raise SetupError("refused", "add a runner first (step 5): Play once starts one")
+        runner = entries[0]["id"]
+    if not isinstance(runner, str) or (build is not None and not isinstance(build, str)):
+        raise SetupError("invalid", "runner and build must be text")
+    from . import runners
+    if runners.is_kelvaroq(runner):
+        raise SetupError("refused", "Kelvaroq is started from its own launcher, not with Play once")
+    try:
+        runners.resolve(cfg, runner, build)
+    except KeyError as error:
+        raise SetupError("not_found", str(error.args[0] if error.args else error))
+    return runner, build
+
+
+def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, after=None):
+    """Start runone.play_once as a task (kind "play"); after(result) adds to its result (the snapshot)."""
+    _refuse_if_busy(cfg, registry, "Play once")
+    if data_dir is not None and not os.path.isdir(data_dir):
+        raise SetupError("not_found", "the data folder to continue in does not exist: %s" % data_dir)
+
+    def play(progress=None, cancel=None):
+        runone = _module("runone")
+        result = runone.play_once(cfg, runner, build, purpose=purpose, data_dir=data_dir, emit=emitter,
+                                  cancel=cancel, out=tasks.LineWriter(progress))
+        if progress is not None:
+            progress(line="the runner ended (exit code %s) after %s s" % (result.get("exit_code"),
+                                                                         result.get("seconds")))
+        answer = {"play": result, "runner": runner, "build": build}
+        if cancel is not None and cancel.is_set():
+            answer.update(cancelled=True, message="cancelled: the runner was closed")
+            return answer
+        if after is not None:
+            answer.update(after(result))
+        if answer.get("problem"):
+            answer["message"] = answer["problem"]
+        elif answer.get("help"):
+            answer["message"] = "no usable save slot was found in the folder of this play"
+        return answer
+
+    return {"task": registry.start_task("play", play, runner=runner), "runner": runner, "purpose": purpose}
+
+
+def _snapshot_profile_from(cfg, data_dir):
+    save = _module("save")
+    try:
+        record = save.snapshot_profile(cfg, data_dir)
+    except save.SaveError as error:
+        return {"snapshot": None, "problem": str(error)}
+    save.set_active(cfg, "profile", record["id"])
+    return {"snapshot": _public_snapshot(record), "problem": None}
+
+
+def _public_snapshot(record):
+    if not isinstance(record, dict):
+        return record
+    return {key: value for key, value in record.items() if key not in ("dir",)}
+
+
+def _act_profile(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "scan")
+    save = _module("save")
+    if action == "scan":
+        record, problems = _active(cfg, "profile")
+        found = save.find_profile_containers(cfg)
+        return {"containers": found, "active": _public_snapshot(record), "active_problems": problems,
+                "help": None if found else PROFILE_HELP,
+                "runners": [entry for entry in _runner_entries(cfg) if entry["builds"]]}
+    if action == "use":
+        path = payload.get("path") or payload.get("folder")
+        if not isinstance(path, str) or not os.path.isabs(path) or not os.path.exists(path):
+            raise SetupError("invalid", "name a container or data folder that exists (path)")
+        try:
+            record = save.snapshot_profile(cfg, path)
+        except save.SaveError as error:
+            raise SetupError("invalid", str(error))
+        save.set_active(cfg, "profile", record["id"])
+        return {"snapshot": _public_snapshot(record)}
+    if action == "play":
+        runner, build = _play_runner(cfg, payload)
+        return start_play(cfg, runner, build, "profile", emitter, registry,
+                          after=lambda result: _snapshot_profile_from(cfg, result["data_dir"]))
+    _unknown("profile", action, ("scan", "use", "play"))
+
+
+def scan_slots(cfg, folders=None):
+    """The save slots rbench can see: {slots: [...], usable, help}; folders limits the scan to these data
+    folders."""
+    save = _module("save")
+    entries = save.find_data_folders(cfg) if folders is None else [
+        {"path": folder, "runner": None, "source": "play"} for folder in folders]
+    slots = []
+    for entry in entries:
+        for slot in save.list_slots(entry["path"]):
+            slots.append(dict(slot, folder=entry["path"], runner=entry.get("runner"), source=entry.get("source"),
+                              poor_choice=bool(slot.get("autosave"))))
+    slots.sort(key=lambda slot: (slot.get("utc") or "", slot.get("container") or ""), reverse=True)
+    usable = any(not slot["autosave"] and not slot.get("problems") for slot in slots)
+    return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP}
+
+
+def _latest_play_folder(cfg, runner):
+    """The newest Play once data folder of a runner (to continue in it: the profile is already there)."""
+    root = os.path.join(paths.snapshots_dir(cfg), "play")
+    try:
+        names = sorted((name for name in os.listdir(root) if name.endswith("-" + runner)), reverse=True)
+    except OSError:
+        return None
+    for name in names:
+        folder = os.path.join(root, name, "data")
+        if os.path.isdir(folder):
+            return folder
+    return None
+
+
+def _act_save(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "scan")
+    save = _module("save")
+    if action == "scan":
+        result = scan_slots(cfg)
+        record, problems = _active(cfg, "save")
+        try:
+            kelvaroq = _module("kelvaroq").detect(cfg)
+        except Exception:
+            kelvaroq = {}
+        result.update(active=_public_snapshot(record), active_problems=problems,
+                      kelvaroq_save=bool(kelvaroq.get("installed") and kelvaroq.get("bundled_save")),
+                      runners=[entry for entry in _runner_entries(cfg) if entry["builds"]])
+        return result
+    if action == "use":
+        folder, container = payload.get("folder"), payload.get("container")
+        if not isinstance(folder, str) or not os.path.isdir(folder) or not isinstance(container, str) or \
+                not container:
+            raise SetupError("invalid", "name the data folder (folder) and the save slot (container)")
+        try:
+            record = save.snapshot_save(cfg, folder, container)
+        except save.SaveError as error:
+            raise SetupError("invalid", str(error))
+        save.set_active(cfg, "save", record["id"])
+        return {"snapshot": _public_snapshot(record)}
+    if action == "play":
+        runner, build = _play_runner(cfg, payload)
+        data_dir = payload.get("data_dir")
+        if data_dir is None:
+            data_dir = _latest_play_folder(cfg, runner)
+        return start_play(cfg, runner, build, "save", emitter, registry, data_dir=data_dir,
+                          after=lambda result: scan_slots(cfg, [result["data_dir"]]))
+    if action == "kelvaroq":
+        info = _module("kelvaroq").detect(cfg)
+        if not info.get("installed") or not info.get("bundled_save"):
+            raise SetupError("not_found", "Kelvaroq's bundled save is offered only when Kelvaroq is installed "
+                             "(%s)" % (info.get("reason") or "its save folder was not found"))
+        try:
+            record = save.import_kelvaroq_save(cfg, info)
+        except save.SaveError as error:
+            raise SetupError("invalid", str(error))
+        save.set_active(cfg, "save", record["id"])
+        return {"snapshot": _public_snapshot(record)}
+    _unknown("save", action, ("scan", "use", "play", "kelvaroq"))
+
+
+def _act_flight(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "status")
+    if action == "status":
+        found = _flight_runs(cfg)
+        return {"runs": found[:5], "state": _step_flight(cfg)[0]}
+    if action == "skip":
+        return {"state": "optional", "detail": "not checked"}
+    if action == "run":
+        jobs = _module("jobs")
+        runner, build = _play_runner(cfg, payload)
+        reason = busy_reason(cfg, registry)
+        busy_tasks = registry.running(kinds=("download", "unpack", "build", "runtimes", "move", "vise", "play"))
+        if reason or busy_tasks:
+            raise SetupError("busy", "the flight check waits: %s" % (reason or "task %s is running" %
+                                                                      busy_tasks[0]["id"]))
+        request = {"schema": jobs.SCHEMA, "runs": [{"runner": runner, "build": build}], "zones": FLIGHT_ZONES,
+                   "repeats": 1, "warm": False, "label": FLIGHT_LABEL}
+        try:
+            job_id = jobs.start(cfg, request, emitter, owner_hwnd=_owner(bridge))
+        except jobs.UsageError as error:
+            raise SetupError("invalid", str(error))
+        except jobs.Busy as error:
+            raise SetupError("busy", str(error))
+        except jobs.Refused as error:
+            raise SetupError("refused", str(error), plan=error.plan)
+        return {"job": job_id, "runner": runner, "build": build, "zones": FLIGHT_ZONES}
+    _unknown("flight_check", action, ("status", "run", "skip"))
+
+
+def _act_done(cfg, payload, emitter, bridge, registry):
+    action, payload = _action(payload, "finish")
+    if action == "finish":
+        missing = missing_steps(cfg)
+        if missing:
+            raise SetupError("refused", "these steps are not done yet: %s" % ", ".join(
+                TITLES[step] for step in missing), missing=missing)
+        saved = save_settings(cfg, {"setup_done": True})
+        return {"setup_done": True, "saved": saved}
+    if action == "reset":
+        saved = save_settings(cfg, {"setup_done": False})
+        return {"setup_done": False, "saved": saved}
+    _unknown("done", action, ("finish", "reset"))
