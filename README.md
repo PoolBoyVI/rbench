@@ -11,7 +11,7 @@ whether the difference is larger than the noise.
 - **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
   compare. rbench lists no runner repositories: you add the ones you trust. Building a runner from source runs that
   project's own build scripts on your PC, so build only projects you trust.
-- rbench is not affiliated with the game's publisher, with the authors of any runner, or with Kelvaroq.
+- rbench is not affiliated with the game's publisher or with the authors of any runner.
 
 ![The Compare screen with constructed demo data: two runner builds, three repeats each, one repeat invalid](docs/images/compare-demo.png)
 
@@ -36,7 +36,7 @@ You need:
    (image time stamp and size) and never changes it.
 3. **A manual save made in free roam**, outside a mission, in any runner's data folder. No such save yet? The setup
    wizard's "Play once" starts a runner for you (no benchmark): play until free roam, save manually in the pause
-   menu, quit, and rbench takes a copy of that save. Kelvaroq is not needed for this.
+   menu, quit, and rbench takes a copy of that save.
 4. **A graphics card that runs the runners.** rbench is tested on NVIDIA cards (default preset a: 4K output, DLSS
    Quality). On AMD and Intel cards rbench uses preset b (the title's own upscaler) and marks every result "graphics
    vendor not verified".
@@ -101,14 +101,15 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
    is downloaded until you choose Download. Every file is checked against a pinned SHA-256 and its signer.
 4. **Frame capture.** "Test capture" starts rbench's capture helper (one administrator prompt), which checks the
    bundled PresentMon (version, hash, Intel's signature) and stops again.
-5. **First runner.** Add at least one runner (see [Add runners](#add-runners)). Kelvaroq, if installed, is shown as
-   already available.
+5. **First runner.** Add at least one runner (see [Add runners](#add-runners)). A runner that rbench finds already
+   installed is shown as already available.
 6. **Title profile.** The game asks for its terms and brightness on its first start. rbench needs a settings profile
    in which you answered them yourself: it finds one in your runners' data folders, or "Play once" starts a runner in
    a fresh folder, you answer those screens and quit, and rbench takes a copy.
 7. **Benchmark save.** Pick a manual save made in free roam (autosaves are marked as a poor choice). No usable save?
-   "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. If Kelvaroq is
-   installed, its bundled save can be used instead (copied into rbench's data folder on this PC only).
+   "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. If an installed
+   runner ships its own benchmark save, that save can be used instead (copied into rbench's data folder on this PC
+   only).
 8. **Flight check.** One short flight of zone 1 (about 3 minutes) checks the hook, the plugin, the save and the
    capture. A failure names the step that failed. You may skip it; the setup then says "not checked".
 9. **Done.** Add more runners, or run a benchmark.
@@ -132,7 +133,8 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
   `cargo build --release --locked --offline`. The build runs with your normal rights; Cancel stops the whole build,
   and nothing enters the library unless the build succeeded and passed the checks. A build never runs during a
   benchmark.
-- **Kelvaroq** (optional) is not added: when it is installed, rbench finds it and lists it as a runner.
+- **Already installed.** A runner that comes with its own installer and launcher is not added: when it is installed,
+  rbench finds it and lists it as a runner.
 
 rbench recognises a runner from the program itself (its environment-variable prefix and build id) and applies the
 matching profile: the settings it understands, its log lines, its start-up time. A runner of the same family that
@@ -149,15 +151,15 @@ Run tab. Choose:
 - **Preset**: `a` = 4K output, DLSS Quality (render 2560x1440), frame generation off (the default on NVIDIA cards);
   `b` = 4K output, the title's own upscaler (the default on other cards). Both pin six of the title's own settings to
   the same values in every runner. `a-taa1` is preset a with the title's temporal anti-aliasing field at 1 in every
-  runner (for comparisons with Kelvaroq).
+  runner (for comparisons with runners that fix that field themselves).
 - **Zones**: all six by default (449 seconds of measured flight).
 - **Repeats**: 3 by default. Repeats of one build are combined; they are how rbench knows the noise.
 - **Warm lap**: on by default. The route is flown once unmeasured first, so that the measured lap does not include
   the runner preparing its shaders (runs without it often fail the check for pipelines made during the flight).
 - **Order**: interleaved (each runner once, then again, so that slow drift such as heat hits all of them alike) or
   grouped.
-- **Compare with Kelvaroq on equal terms** (shown when Kelvaroq is ticked): every runner uses preset `a-taa1` and
-  Kelvaroq's bundled save, so that Kelvaroq's runs can be ranked with the others.
+- **Compare on equal terms** (shown when a runner that flies the route with its own built-in benchmark is ticked):
+  every runner uses preset `a-taa1` and that runner's bundled save, so that its runs can be ranked with the others.
 
 The plan shows the run order, a time estimate and a preflight list before you press Start. One job runs at a time.
 
@@ -168,8 +170,8 @@ camera along the route. The Run tab shows the stages, the zone timer and the run
 when the run ends, because PresentMon's file stays locked while it records.
 
 **Stop** closes the runner's window, stops the capture and marks the run aborted; the remaining runs of the job are
-skipped. "Force stop" appears 60 seconds later and ends the runner at once. A Kelvaroq run is stopped by Kelvaroq's
-own stop command and then by closing its game window.
+skipped. "Force stop" appears 60 seconds later and ends the runner at once. A runner with its own launcher is
+stopped by its own stop command and then by closing its game window.
 
 ## Read results and compare
 
@@ -200,7 +202,8 @@ The **Compare** tab ranks runner builds:
     card and driver, the display mode, the power source, the laptop's lid): only the largest group of builds that
     agree is ranked, and the others are listed as "not ranked" with the fields that differ;
   - **caveats** are named beside the lead but do not stop it (for example the hook or plugin build, the warm-up, the
-    runners' rights, rbench's version; Kelvaroq uses its own hook, plugin and warm-up);
+    runners' rights, rbench's version; a runner with its own built-in benchmark uses its own hook, plugin and
+    warm-up);
   - **information** is only shown (for example the runner build itself).
 - **Invalid runs** are listed apart with their reason, unless you tick "Include invalid runs".
 
@@ -221,7 +224,7 @@ A runner's shader cache can grow to several GB; Settings shows the sizes, and "C
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
 
 rbench never writes into the game's folder, a runner's original folder, your own data folders and saves (it only
-copies from them) or Kelvaroq's folders, and it changes no Windows setting (power plan, display mode, graphics
+copies from them) or the folders of an installed runner, and it changes no Windows setting (power plan, display mode, graphics
 driver settings) except the NVIDIA profile when you apply it.
 
 **Processes and rights.**
@@ -303,7 +306,7 @@ step. In a clone of this repository, with Python 3.12 or later:
 | --- | --- |
 | `python -I tools/run_tests.py` | every test file on its own, then the totals |
 | `python -I tools/dev_server.py --fake --demo --open` | the UI in your browser, in fake mode, with constructed demo runs |
-| `python -I bench.py --fake setup`, then `python -I bench.py --fake run vodka --zones 1` | a fake run from the checkout: a stand-in runner and synthetic frames, nothing elevated (set `RBENCH_DATA_ROOT` to a test folder first to keep your own data folder out of it) |
+| `python -I bench.py --fake setup`, then `python -I bench.py --fake runners` and `python -I bench.py --fake run <runner> --zones 1` with one of the names it lists | a fake run from the checkout: a stand-in runner and synthetic frames, nothing elevated (set `RBENCH_DATA_ROOT` to a test folder first to keep your own data folder out of it) |
 
 A real run from a checkout needs a console started as administrator (the capture helper accepts only the installed
 launchers), the hook pack unpacked into `hookpack\`, and rbench's controller proxy built with `proxy\build.cmd`

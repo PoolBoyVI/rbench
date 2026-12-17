@@ -392,11 +392,25 @@
     if (found) return found.display_name || found.id;
     return fallback || (id === "kelvaroq" ? "Kelvaroq" : String(id || "-"));
   };
+  // A runner that is not in the library (runs kept after it was removed, or imported) gets the next palette colour
+  // no library runner uses, the same one for the whole session, so that two such runners never share the grey.
+  const LOOSE_PALETTE = ["#338ced", "#e76624", "#00a888", "#c46fd6", "#c9a227", "#e05d8b"];
+  const looseColors = new Map();
+  function looseColor(id) {
+    const key = String(id || "");
+    if (!key) return RB.NEUTRAL;
+    if (!looseColors.has(key)) {
+      const used = new Set((RB.data.runners || []).map(r => r.color).filter(Boolean).concat([...looseColors.values()]));
+      const free = LOOSE_PALETTE.find(c => !used.has(c));
+      looseColors.set(key, free || LOOSE_PALETTE[looseColors.size % LOOSE_PALETTE.length]);
+    }
+    return looseColors.get(key);
+  }
   RB.colorOf = id => {
     const found = RB.runner(id);
     if (found && found.color) return found.color;
     if (found && RB.PROFILE_COLORS[found.profile]) return RB.PROFILE_COLORS[found.profile];
-    return RB.PROFILE_COLORS[id] || RB.NEUTRAL;
+    return RB.PROFILE_COLORS[id] || looseColor(id);
   };
   const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
