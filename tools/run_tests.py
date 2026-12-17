@@ -2,8 +2,8 @@
 # Copyright (C) 2026 The rbench contributors
 """Run every tests/test_*.py on its own, as the project requires (python -I <file>), and add up.
 
-    python -I tools/run_tests.py [--only NAME[,NAME...]] [--out FOLDER] [--timeout SECONDS]
-                                 [--clean-machine] [--min-tests N] [--quiet]
+    python -I tools/run_tests.py [--only NAME[,NAME...]] [--skip NAME[,NAME...]] [--out FOLDER]
+                                 [--timeout SECONDS] [--clean-machine] [--min-tests N] [--quiet]
 
 Each file runs in a process of its own with the repository as the working folder, so one file's
 imports, stand-ins and environment never leak into another's. One line per file, then the total:
@@ -16,6 +16,8 @@ A file fails when its process exits with a code other than 0, prints no unittest
 no test. The exit code is 0 when no file failed (and the total reaches --min-tests), else 1.
 
 --only          the files to run, with or without "test_" and ".py" (comma separated)
+--skip          files not to run, named the same way: for a file another job runs where its tools are
+                (CI's tests job skips test_proxy, which its MSVC job runs after building the proxy)
 --out           a folder for one log per file (stdout and stderr as the file printed them)
 --timeout       seconds one file may take (default 1800); a file that takes longer is ended and failed
 --clean-machine run each file as on a PC without rbench, runners or Kelvaroq: LOCALAPPDATA, APPDATA and
@@ -52,8 +54,8 @@ class UsageError(Exception):
 
 
 def parse_args(argv):
-    options = {"only": None, "out": None, "timeout": DEFAULT_TIMEOUT_S, "clean": False, "min_tests": 0,
-               "quiet": False}
+    options = {"only": None, "skip": [], "out": None, "timeout": DEFAULT_TIMEOUT_S, "clean": False,
+               "min_tests": 0, "quiet": False}
     index = 0
     while index < len(argv):
         name = argv[index]
@@ -63,13 +65,13 @@ def parse_args(argv):
             options["clean"] = True
         elif name == "--quiet":
             options["quiet"] = True
-        elif name in ("--only", "--out", "--timeout", "--min-tests"):
+        elif name in ("--only", "--skip", "--out", "--timeout", "--min-tests"):
             if index + 1 >= len(argv):
                 raise UsageError("%s needs a value" % name)
             value = argv[index + 1]
             index += 1
-            if name == "--only":
-                options["only"] = [part.strip() for part in value.split(",") if part.strip()]
+            if name in ("--only", "--skip"):
+                options[name[2:]] = [part.strip() for part in value.split(",") if part.strip()]
             elif name == "--out":
                 options["out"] = os.path.abspath(value)
             else:
@@ -168,6 +170,8 @@ def main(argv, out=None):
     try:
         options = parse_args(argv)
         names = discover(options["only"])
+        skipped_files = discover(options["skip"]) if options["skip"] else []
+        names = [name for name in names if name not in skipped_files]
     except UsageError as error:
         print(str(error).strip(), file=out)
         return 2

@@ -44,10 +44,12 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Tests (each file alone, as on a clean PC)
+        # The tests' scratch folders stay in the account's own temp folder: the data-move tests need a folder
+        # that only the account and administrators can change, which the runner's D:\a\_temp is not.
+        # test_proxy needs the compiled proxy; the MSVC job below builds it and runs that file.
         run: |
-          $env:RBENCH_TEST_SCRATCH = "$env:RUNNER_TEMP\rbench-test"
           python -VV
-          python -I tools/run_tests.py --clean-machine --quiet --out "$env:RUNNER_TEMP\test-logs"
+          python -I tools/run_tests.py --clean-machine --quiet --skip proxy --out "$env:RUNNER_TEMP\test-logs"
           if ($LASTEXITCODE) { throw 'tests failed' }
 
       - name: Publishable check
