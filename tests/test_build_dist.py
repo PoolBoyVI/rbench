@@ -5,7 +5,8 @@ itself runs only in the release workflow) and the two workflows (actions pinned 
 the release job). Every input is constructed in a temporary folder: an "embeddable zip", a WebView2 loader and
 licence, PresentMon, a hook pack, launchers and a proxy that are just bytes. Authenticode checks are replaced by a
 stand-in in the build tests and exercised on a copy of this Python's python.exe (skipped when it is unsigned). The
-installer's icacls commands run on a temporary folder only, and only in an elevated test process."""
+installer's icacls commands run on a temporary folder only, and only in an elevated test process; so does the
+check that a standard-rights process cannot change the protected program folder."""
 import ctypes
 import hashlib
 import io
@@ -26,7 +27,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-from rbench import __version__, broker, fetch, pins, presentmon, updates  # noqa: E402
+from rbench import __version__, broker, elevate, fetch, pins, presentmon, updates, winutil  # noqa: E402
 import build_dist  # noqa: E402
 
 ISS = os.path.join(ROOT, "installer", "rbench.iss")
@@ -446,6 +447,39 @@ class ReleaseFiles(_Build):
         with self.assertRaises(build_dist.BuildError):
             build_dist.check_signer(python, "Someone Else", "python")
 
+    def test_inno_setup_is_checked_against_its_pin(self):
+        iscc = write(os.path.join(self.folder, "ISCC.exe"), b"MZ constructed compiler")
+        data = Inputs(os.path.join(self.folder, "inputs")).data
+        said = []
+        # pending: refused, and the hash to record is printed first
+        problems = build_dist.check_inno(iscc, data, said.append)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("inno_setup is pending", problems[0])
+        self.assertEqual(said, ["inno_setup: %s: sha256 %s, %d bytes" % (iscc, sha(b"MZ constructed compiler"),
+                                                                         len(b"MZ constructed compiler"))])
+        pinned = dict(data, inno_setup={"version": "6.7.1", "sha256": sha(b"MZ constructed compiler").upper()})
+        self.assertEqual(build_dist.check_inno(iscc, pinned, said.append), [])
+        other = dict(data, inno_setup={"version": "6.7.1", "sha256": sha(b"another compiler")})
+        self.assertIn(sha(b"another compiler"), build_dist.check_inno(iscc, other, said.append)[0])
+        no_hash = dict(data, inno_setup={"version": "6.7.1", "sha256": None})
+        self.assertIn("sha256 is not recorded", build_dist.check_inno(iscc, no_hash, said.append)[0])
+        self.assertIn("does not exist", build_dist.check_inno(iscc + ".missing", pinned, said.append)[0])
+        # the command line the release workflow uses
+        pins_file = write(os.path.join(self.folder, "pins.json"), json.dumps(pinned))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(build_dist.main(["--check-inno", iscc, "--pins", pins_file]), 0)
+            write(pins_file, json.dumps(data))
+            self.assertEqual(build_dist.main(["--check-inno", iscc, "--pins", pins_file]), 1)
+        self.assertIn(sha(b"MZ constructed compiler"), out.getvalue())
+        self.assertIn("pending", err.getvalue())
+
+    def test_the_repository_refuses_a_release_while_inno_setup_is_pending(self):
+        data = pins.read(os.path.join(ROOT, "packaging", "pins.json"))
+        iscc = write(os.path.join(self.folder, "ISCC.exe"), b"MZ constructed compiler")
+        if pins.is_pending(data["inno_setup"]):
+            self.assertTrue(build_dist.check_inno(iscc, data, lambda text: None))
+
     def test_print_and_usage(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -540,7 +574,7 @@ class InstallerScript(unittest.TestCase):
             self.assertIn(section, self.sections)
 
     def test_setup_directives(self):
-        want = {"PrivilegesRequired": "admin", "DefaultDirName": "{autopf}\\rbench",
+        want = {"PrivilegesRequired": "admin", "DefaultDirName": "{autopf}\\rbench", "DisableDirPage": "yes",
                 "ArchitecturesAllowed": "x64compatible", "ArchitecturesInstallIn64BitMode": "x64compatible",
                 "CloseApplications": "yes", "OutputBaseFilename": "rbench-{#AppVersion}-setup",
                 "AppVersion": "{#AppVersion}", "UninstallDisplayIcon": "{app}\\rbench.exe"}
@@ -648,6 +682,237 @@ class InstallerScript(unittest.TestCase):
         self.assertEqual(broker.loose_access(target), [])
         self.assertEqual(sddl_parts(security_descriptor(target)), sddl_parts(broker.STAGING_SDDL))
 
+    def test_program_folder_only_inside_program_files(self):
+        # No folder page, and a folder from /DIR= outside Program Files stops setup before anything is installed.
+        self.assertEqual(self.setup.get("DisableDirPage"), "yes")
+        self.assertNotIn("DisableDirPage=no", self.text)
+        code = pascal_without_strings_and_comments(self.code)
+        self.assertRegex(code, r"function PrepareToInstall\(var NeedsRestart: Boolean\): String;")
+        self.assertRegex(code, r"function InsideProgramFiles\(const Folder: String\): Boolean;")
+        inside = self.code[self.code.index("function InsideProgramFiles"):self.code.index("function ProtectProgramFolder")]
+        self.assertIn("ExpandFileName(ExpandConstant('{autopf}'))", inside)
+        self.assertIn("ExpandFileName(Folder)", inside)
+        prepare = self.code[self.code.index("function PrepareToInstall"):self.code.index("procedure CurStepChanged")]
+        self.assertLess(prepare.index("InsideProgramFiles(Folder)"), prepare.index("ProtectProgramFolder(Folder)"))
+        self.assertIn("FmtMessage(OutsideProgramFiles, [ExpandConstant('{autopf}'), Folder])", prepare)
+        self.assertIn("Result := ProtectProgramFolder(Folder)", prepare)
+        protect = self.code[self.code.index("function ProtectProgramFolder"):self.code.index("procedure OwnProgramFolder")]
+        self.assertEqual(protect.count("FmtMessage(ProgramFolderUnprotected, [Folder])"), 2)
+        self.assertIn("RemoveDir(Folder)", protect)                     # a folder setup made is removed again
+        # the release workflow looks for the refusal in the setup log
+        refusal = pascal_constant(self.code, "OutsideProgramFiles")
+        quoted = re.search(r"-SimpleMatch '(rbench installs only into a folder inside)'", read(RELEASE))
+        self.assertTrue(refusal.startswith(quoted.group(1)), refusal)
+        self.assertIn("/DIR=", refusal)
+
+    def program_commands(self):
+        """(the icacls commands that protect the program folder before the install, those after it): the arguments
+        after the folder of every RunIcacls(Target + ...) in ProtectProgramFolder and RunIcacls(Tree + ...) in
+        OwnProgramFolder, ProgramAccess filled in."""
+        access = pascal_constant(self.code, "ProgramAccess")
+
+        def commands(variable):
+            found = []
+            for expression in re.findall(r"RunIcacls\(%s \+ (.*?)\)(?= and| then|;)" % variable, self.code):
+                text = ""
+                for literal, name in re.findall(r"'((?:[^']|'')*)'|(\w+)", expression):
+                    text += literal.replace("''", "'") if not name else access if name == "ProgramAccess" else ""
+                found.append(text.split())
+            return found
+        return commands("Target"), commands("Tree")
+
+    def test_program_folder_access_list(self):
+        self.assertEqual(pascal_constant(self.code, "ProgramAccess").split(), [
+            "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-32-545:(OI)(CI)RX", "*S-1-15-2-1:(OI)(CI)RX", "*S-1-15-2-2:(OI)(CI)RX", "*S-1-3-4:(OI)(CI)RX"])
+        before, after = self.program_commands()
+        self.assertEqual(before, [["/setowner", "*S-1-5-32-544", "/Q"], ["/reset", "/T", "/L", "/Q"],
+                                  pascal_constant(self.code, "ProgramAccess").split() + ["/Q"]])
+        # a change of owner turns OWNER RIGHTS entries off: the access list is given again after it
+        self.assertEqual(after, [["/setowner", "*S-1-5-32-544", "/T", "/L", "/Q"],
+                                 pascal_constant(self.code, "ProgramAccess").split() + ["/Q"]])
+        # /T would follow a junction out of the folder: a folder with one in it is refused before any icacls runs
+        protect = self.code[self.code.index("function ProtectProgramFolder"):self.code.index("procedure OwnProgramFolder")]
+        self.assertLess(protect.index("LinkInside(Folder)"), protect.index("RunIcacls"))
+        self.assertIn("FmtMessage(ProgramFolderLink, [Folder, Link])", protect)
+        link = self.code[self.code.index("function LinkInside"):self.code.index("function ProtectProgramFolder")]
+        self.assertIn("ReparsePointAttribute", link)
+        self.assertEqual(re.search(r"ReparsePointAttribute = (\$\w+);", self.code).group(1), "$400")
+        self.assertEqual(re.search(r"DirectoryAttribute = (\$\w+);", self.code).group(1), "$10")
+        steps = self.code[self.code.index("procedure CurStepChanged"):]
+        self.assertLess(steps.index("ssPostInstall"), steps.index("OwnProgramFolder(ExpandConstant('{app}'))"))
+
+    def test_icacls_protect_the_program_folder_from_standard_rights(self):
+        before, after = self.program_commands()
+        if not ctypes.windll.shell32.IsUserAnAdmin():
+            self.skipTest("setting the owner to Administrators needs an elevated test process")
+        root = tempfile.mkdtemp(prefix="rbench-app-")
+        self.addCleanup(shutil.rmtree, root, True)
+        # the parent stands in for Program Files: only SYSTEM and Administrators may change it
+        for command in (["/setowner", "*S-1-5-32-544", "/Q"], ["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                                                               "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX",
+                                                               "/Q"]):
+            subprocess.run(["icacls", root] + command, check=True, capture_output=True)
+        app = os.path.join(root, "rbench")
+        os.mkdir(app)
+        # an earlier, looser state: the folder and a file in it that others may change
+        broker_py = write(os.path.join(app, "app", "rbench", "broker.py"), "# constructed\n")
+        write(os.path.join(app, "runtime", "python314.dll"), b"MZ constructed")
+        for path, grant in ((app, "*S-1-5-11:(OI)(CI)M"), (broker_py, "*S-1-1-0:F")):
+            subprocess.run(["icacls", path, "/grant", grant, "/Q"], check=True, capture_output=True)
+        loose = " ".join(build_dist.check_install_folder(app))
+        self.assertIn("S-1-5-11", loose)
+        self.assertIn("S-1-1-0", loose)
+        for _ in range(2):                                            # setup run twice (an update) gives the same
+            for command in before:
+                done = subprocess.run(["icacls", app] + command, capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            write(os.path.join(app, "rbench-capture.exe"), b"MZ installed by setup")
+            for command in after:
+                done = subprocess.run(["icacls", app] + command, capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(build_dist.check_install_folder(app), [])
+        self.assertEqual(sddl_parts(security_descriptor(app)), sddl_parts(PROGRAM_SDDL))
+        # the owner step alone (no access list after it) leaves folders that pass no OWNER RIGHTS entry on
+        subprocess.run(["icacls", app] + after[0], check=True, capture_output=True)
+        self.assertFalse(build_dist.passes_owner_rights(build_dist._access_list(app)))
+        self.assertIn("passes no OWNER RIGHTS entry", " ".join(build_dist.check_install_folder(app)))
+        for command in after:
+            subprocess.run(["icacls", app] + command, check=True, capture_output=True)
+        self.assertEqual(build_dist.check_install_folder(app), [])
+        # A file made after setup's owner step belongs to whoever made it (on some PCs an administrator's own
+        # account): OWNER RIGHTS keeps that owner from changing its permissions. A process of this user with
+        # standard rights (Administrators deny-only, Medium) can change nothing in the folder.
+        late = write(os.path.join(app, "app", "rbench", "late.py"), "# constructed\n")
+        self.assertEqual(broker.loose_access(late), [])
+        # the probe writes where this user (with standard rights too) may: a folder of its own. In a copy there that
+        # the user owns, the same probe changes everything (it can see a change), in the program folder nothing.
+        probe_folder = tempfile.mkdtemp(prefix="rbench-probe-")
+        self.addCleanup(shutil.rmtree, probe_folder, True)
+        control = os.path.join(probe_folder, "rbench")
+        for name in ("app/rbench/broker.py", "app/rbench/late.py", "runtime/python314.dll"):
+            write(os.path.join(control, name), "# constructed\n")
+        done = standard_rights_probe(control, probe_folder)
+        self.assertEqual(done.pop("admin"), 0)
+        self.assertEqual(set(done.values()), {"changed"}, done)
+        done = standard_rights_probe(app, probe_folder)
+        self.assertEqual(done.pop("admin"), 0)                        # Administrators deny-only, Medium
+        self.assertEqual(len(done), 9, done)
+        self.assertEqual({key: value for key, value in done.items() if value != "refused"}, {})
+        problems = build_dist.check_install_folder(app)
+        if broker.owner_sid(late) in broker.TRUSTED_OWNERS:
+            self.assertEqual(problems, [])
+        else:                                                         # the late file's owner is named, nothing else
+            self.assertEqual(problems, ["%s is owned by %s, not by Administrators or SYSTEM"
+                                        % (late, broker.owner_sid(late))])
+
+
+PROBE = (
+    "import ctypes, json, os, subprocess, sys\n"
+    "app, report = sys.argv[1], sys.argv[2]\n"
+    "files = [os.path.join(app, 'app', 'rbench', name) for name in ('broker.py', 'late.py')]\n"
+    "done = {'admin': ctypes.windll.shell32.IsUserAnAdmin()}\n"
+    "def attempt(key, action):\n"
+    "    try:\n"
+    "        action()\n"
+    "        done[key] = 'changed'\n"
+    "    except OSError:\n"
+    "        done[key] = 'refused'\n"
+    "for path in files:\n"
+    "    name = os.path.basename(path)\n"
+    "    attempt('append ' + name, lambda: open(path, 'a').close())\n"
+    "    granted = subprocess.run(['icacls', path, '/grant', '*S-1-1-0:F', '/Q'], capture_output=True)\n"
+    "    done['permissions ' + name] = 'changed' if granted.returncode == 0 else 'refused'\n"
+    "    attempt('rename ' + name, lambda: os.rename(path, path + '.old'))\n"
+    "attempt('add a file', lambda: open(os.path.join(app, 'version.dll'), 'x').close())\n"
+    "attempt('add a folder', lambda: os.mkdir(os.path.join(app, 'runtime', 'planted')))\n"
+    "attempt('replace the runtime', lambda: os.rename(os.path.join(app, 'runtime'), os.path.join(app, 'old')))\n"
+    "with open(report, 'w') as handle:\n"
+    "    json.dump(done, handle)\n")
+
+
+def standard_rights_probe(app, folder):
+    """From this elevated test: what a process of this user with standard rights (elevate.spawn, rights "standard")
+    could do to the program folder app: {attempt: "changed" or "refused", "admin": IsUserAnAdmin() there}."""
+    report = os.path.join(folder, "probe.json")
+    errors = os.path.join(folder, "probe.err")
+    for path in (report, errors):
+        if os.path.exists(path):
+            os.remove(path)
+    job = winutil.kill_on_close_job()
+    try:
+        with open(errors, "wb") as error_file:
+            process = elevate.spawn([sys.executable, "-I", "-c", PROBE, app, report], None, folder, rights="standard",
+                                    job=job, stdin=subprocess.DEVNULL, stdout=error_file, stderr=error_file,
+                                    creationflags=winutil.CREATE_NO_WINDOW)
+            with process:
+                code = process.wait(60)
+    finally:
+        winutil.close_handle(job)
+    if code != 0:
+        with open(errors, encoding="utf-8", errors="replace") as handle:
+            raise AssertionError("the probe ended with %r: %s" % (code, handle.read()))
+    with open(report, encoding="utf-8") as handle:
+        return json.load(handle)
+
+# Owner Administrators, nothing inherited; SYSTEM and Administrators full; Users, app containers and OWNER RIGHTS read
+# and execute (installer/rbench.iss ProgramAccess).
+PROGRAM_SDDL = ("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;AC)"
+                "(A;OICI;0x1200a9;;;S-1-15-2-2)(A;OICI;0x1200a9;;;OW)")
+
+
+class InstallFolderCheck(unittest.TestCase):
+    """build_dist.check_install_folder on folders made here (no elevation needed to find problems)."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="rbench-install-check-")
+        self.addCleanup(shutil.rmtree, self.folder, True)
+
+    def test_a_folder_the_user_may_change_and_a_link_in_it_are_named(self):
+        app = os.path.join(self.folder, "rbench")
+        write(os.path.join(app, "app", "rbench", "broker.py"), "# constructed\n")
+        outside = os.path.join(self.folder, "outside")
+        write(os.path.join(outside, "victim.txt"), "constructed")
+        made = subprocess.run(["cmd", "/d", "/c", "mklink", "/J", os.path.join(app, "linked"), outside],
+                              capture_output=True)
+        self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
+        problems = build_dist.check_install_folder(app)
+        text = "\n".join(problems)
+        if broker.owner_sid(app) not in broker.TRUSTED_OWNERS or broker.loose_access(app):
+            self.assertIn(app, text)
+        self.assertIn("%s is a junction or link" % os.path.join(app, "linked"), text)
+        self.assertNotIn("victim.txt", text)                          # a link is named, never followed
+        self.assertLessEqual(len(problems), build_dist.INSTALL_CHECK_MAX_PROBLEMS + 1)
+
+    def test_not_a_folder_and_the_command_line(self):
+        missing = os.path.join(self.folder, "absent")
+        self.assertEqual(build_dist.check_install_folder(missing), ["%s is not a folder" % missing])
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(build_dist.main(["--check-install-folder", missing]), 1)
+        self.assertIn("is not a folder", err.getvalue())
+
+    def test_owner_rights_entry_that_passes_on(self):
+        passes = build_dist.passes_owner_rights
+        self.assertTrue(passes(PROGRAM_SDDL))
+        self.assertTrue(passes("D:AI(A;OICIID;0x1200a9;;;OW)(A;OICIID;FA;;;BA)"))
+        for sddl in ("D:PAI(A;IO;0x1200a9;;;OW)(A;OICI;FA;;;BA)", "D:AI(A;IOID;0x1200a9;;;OW)",
+                     "D:P(A;OI;0x1200a9;;;OW)", "D:P(A;OICIIO;0x1200a9;;;OW)", "D:P(D;OICI;0x1200a9;;;OW)",
+                     "D:P(A;OICI;FA;;;BA)", "D:NO_ACCESS_CONTROL"):
+            self.assertFalse(passes(sddl), sddl)
+        self.assertTrue(build_dist._access_list(self.folder).startswith("D:"))
+        with self.assertRaises(OSError):
+            build_dist._access_list(os.path.join(self.folder, "absent"))
+
+    def test_problems_are_capped(self):
+        app = os.path.join(self.folder, "rbench")
+        for index in range(build_dist.INSTALL_CHECK_MAX_PROBLEMS + 5):
+            write(os.path.join(app, "file%02d.txt" % index), "x")
+        with mock.patch.object(broker, "loose_access", lambda path, rights=0: ["S-1-5-11"]):
+            problems = build_dist.check_install_folder(app)
+        self.assertEqual(len(problems), build_dist.INSTALL_CHECK_MAX_PROBLEMS + 1)
+        self.assertEqual(problems[-1], "(more problems not listed)")
+
 
 def sddl_parts(sddl):
     """(owner, protected, set of access entries) of an owner-and-DACL SDDL string: the order of allowing entries and
@@ -738,10 +1003,17 @@ class Workflows(unittest.TestCase):
         for wanted in ("tools/fetch_pinned.py --out", "tools/build_dist.py --out", "--check-release",
                        "--verify", "ISCC.exe", "/DRelease", "/VERYSILENT", "/WEBVIEW2=offline", "--selftest",
                        "unins000.exe", "--check-capture-folders", "git archive", "--release-files",
-                       "gh release create", "--draft", "--fake doctor"):
+                       "gh release create", "--draft", "--fake doctor", "--check-inno", "--check-install-folder",
+                       "/DIR=", "-ne 7"):
             self.assertIn(wanted, self.release)
         self.assertRegex(self.release, r'gh release create "\$TAG" --draft ')
         self.assertNotIn("python -I -c", self.release)              # -I: no repository on the path for -c
+        # the pinned compiler is checked before anything is downloaded or built, and the installer uses that one
+        self.assertLess(self.release.index("--check-inno"), self.release.index("tools/fetch_pinned.py --out"))
+        self.assertIn("$iscc = $env:ISCC", self.release)
+        # setup is refused outside Program Files before the first install; the installed folder is checked
+        self.assertLess(self.release.index("/DIR=$elsewhere"), self.release.index("/WEBVIEW2=offline"))
+        self.assertLess(self.release.index("--check-install-folder $app"), self.release.index("Silent uninstall"))
 
 
 if __name__ == "__main__":

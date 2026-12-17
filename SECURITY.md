@@ -20,7 +20,9 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 
 - **The capture helper** (`rbench-capture.exe`) runs with administrator rights. It must accept requests only from
   rbench's own launchers in its own install folder, over its own named pipe, and must run nothing but the bundled,
-  hash- and signature-checked PresentMon, writing only into its own folder under `%ProgramData%\rbench`.
+  hash- and signature-checked PresentMon, writing only into its own folder under `%ProgramData%\rbench`. It runs
+  code from its install folder, so the setup installs only inside Program Files and gives that folder an access list
+  that only administrators may change; a way for a standard user to change anything in it is in scope.
 - **The local web server** behind rbench's window listens on `127.0.0.1`. Anything that lets another web page or
   another local user drive it (the one-time secret, the session cookie, the `Host` and `X-Rbench` checks, the content
   security policy) is in scope.

@@ -6,8 +6,9 @@
 #   2. tools/fetch_pinned.py: the pinned inputs, each verified against packaging/pins.json (sha256; PresentMon and the
 #      WebView2 bootstrapper also by Authenticode signer); a pending pin stops the release here;
 #   3. launchers and proxy, tools/build_dist.py -> the install image and install-manifest.json;
-#   4. smoke tests of the image; ISCC; silent install, the image check, --selftest from Program Files, the capture
-#      folders' permissions, silent uninstall; an install with the WebView2 Runtime forced "missing" and the
+#   4. smoke tests of the image; ISCC (the pinned one: version and sha256); setup refuses a program folder outside
+#      Program Files; silent install, the image check, the program folder's and the capture folders' permissions,
+#      --selftest from Program Files, silent uninstall; an install with the WebView2 Runtime forced "missing" and the
 #      bootstrapper's offline failure ends with the documented message, not a failure;
 #   5. optional signing (only when the repository has a signing certificate configured);
 #   6. SHA256SUMS.txt, rbench-latest.json, rbench-<version>-source.zip (git archive), the hook pack's source zip;
@@ -66,6 +67,18 @@ jobs:
           if ($LASTEXITCODE) { throw 'the pins do not fit this release' }
           "VERSION=$version" >> $env:GITHUB_ENV
 
+      - name: Inno Setup is the pinned one
+        # Version and sha256 of the image's ISCC.exe against packaging/pins.json inno_setup. The sha256 is printed
+        # first, so a maintainer can record it; while the pin is pending the release stops here.
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $have = (Get-Item $iscc).VersionInfo.ProductVersion
+          $want = python -I tools/build_dist.py --print inno_setup
+          if (-not $have.StartsWith($want)) { throw "ISCC is $have, packaging/pins.json names Inno Setup $want" }
+          python -I tools/build_dist.py --check-inno $iscc
+          if ($LASTEXITCODE) { throw 'ISCC.exe is not the Inno Setup packaging/pins.json pins (or the pin is pending)' }
+          "ISCC=$iscc" >> $env:GITHUB_ENV
+
       - name: Pinned inputs (download and verify)
         run: |
           python -I tools/fetch_pinned.py --out "$env:RUNNER_TEMP\fetched"
@@ -119,10 +132,7 @@ jobs:
           PFX_PASSWORD: ${{ secrets.SIGNING_PFX_PASSWORD }}
           TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
         run: |
-          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          $have = (Get-Item $iscc).VersionInfo.ProductVersion
-          $want = python -I tools/build_dist.py --print inno_setup
-          if (-not $have.StartsWith($want)) { throw "ISCC is $have, packaging/pins.json names Inno Setup $want" }
+          $iscc = $env:ISCC                    # checked against its pin in "Inno Setup is the pinned one"
           $project = python -I tools/build_dist.py --print project
           $arguments = @('/Qp', '/DRelease', "/DDist=$env:RUNNER_TEMP\dist\rbench", "/DOutputDir=$env:RUNNER_TEMP\release",
                          "/DProjectUrl=$project")
@@ -142,6 +152,17 @@ jobs:
           python -I tools/build_dist.py --check-signed $env:SETUP
           if ($LASTEXITCODE) { throw 'the setup is not signed by the pinned publisher' }
 
+      - name: Setup refuses a program folder outside Program Files
+        # The capture broker runs elevated from the program folder (design 2.1): setup stops before installing
+        # anything (exit code 7, the Preparing to Install stage) and says why.
+        run: |
+          $elsewhere = "$env:RUNNER_TEMP\elsewhere\rbench"
+          $log = "$env:RUNNER_TEMP\install-elsewhere.log"
+          $run = Start-Process $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$elsewhere", "/LOG=$log" -Wait -PassThru
+          if ($run.ExitCode -ne 7) { Get-Content $log; throw "setup with /DIR= outside Program Files ended with $($run.ExitCode), not 7" }
+          if (Test-Path $elsewhere) { throw "setup made $elsewhere" }
+          if (-not (Select-String -Path $log -SimpleMatch 'rbench installs only into a folder inside' -Quiet)) { Get-Content $log; throw 'the refusal is not in the setup log' }
+
       - name: Install with the WebView2 Runtime forced missing and no network for its bootstrapper
         # /WEBVIEW2=offline: the check says "missing" and the bootstrapper's offline failure is taken without
         # starting it (a hosted runner cannot be taken offline for one program). Setup must succeed and log the
@@ -159,10 +180,12 @@ jobs:
           $log = "$env:RUNNER_TEMP\install.log"
           $run = Start-Process $env:SETUP -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log" -Wait -PassThru
           if ($run.ExitCode) { Get-Content $log; throw "setup ended with $($run.ExitCode)" }
-          Select-String -Path $log -Pattern 'WebView2|protected ' | ForEach-Object Line
+          Select-String -Path $log -Pattern 'WebView2|protected |own everything' | ForEach-Object Line
           $app = "$env:ProgramFiles\rbench"
           python -I tools/build_dist.py --verify $app
           if ($LASTEXITCODE) { throw 'the installed files do not match install-manifest.json' }
+          python -I tools/build_dist.py --check-install-folder $app
+          if ($LASTEXITCODE) { throw 'others than SYSTEM and Administrators may change the program folder' }
           $env:RBENCH_DATA_ROOT = "$env:RUNNER_TEMP\installed-data"
           $test = Start-Process "$app\rbench.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\installed-selftest.json" -Wait -PassThru
           Get-Content "$env:RUNNER_TEMP\installed-selftest.json"

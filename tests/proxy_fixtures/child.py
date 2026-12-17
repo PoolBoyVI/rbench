@@ -228,9 +228,29 @@ def run(plan):
             file.write(text.encode("utf-8"))
         return qpc()
 
-    for step in plan["steps"]:
+    def watch_function(arguments):
+        return proxy.get_state_ex if len(arguments) > 1 and arguments[1] == "ex" else proxy.get_state
+
+    def watched(function):
+        """What get-state returns for index 0 now, as a watch records it."""
+        state = State()
+        code = function(0, ctypes.addressof(state))
+        stamp = qpc()
+        return {"ms": milliseconds(stamp), "qpc": stamp, "rc": code, "packet": state.packet,
+                "buttons": state.buttons, "right_x": state.right_x, "right_y": state.right_y,
+                "left_x": state.left_x, "left_y": state.left_y}
+
+    # A watch right after a change of the keys file records every change since just before that change: the state
+    # is taken before the file is written. On a busy PC this process may begin to watch only after the proxy pressed
+    # the key; the watch then still opens with the state from before the press.
+    before_write = None
+    steps = plan["steps"]
+    for index, step in enumerate(steps):
         name, arguments = step[0], step[1:]
         result = None
+        following = steps[index + 1] if index + 1 < len(steps) else None
+        if name in ("append", "write", "replace") and following and following[0] == "watch":
+            before_write = watched(watch_function(following[1:]))
         if name == "append":
             stamp = write_keys("ab", arguments[0])
             result = {"qpc": stamp, "ms": milliseconds(stamp)}
@@ -261,12 +281,20 @@ def run(plan):
             time.sleep(arguments[0])
             result = time.process_time() - before
         elif name == "watch":
-            # Every change of what get-state returns for index 0, with its time.
-            function = proxy.get_state_ex if len(arguments) > 1 and arguments[1] == "ex" else proxy.get_state
+            # Every change of what get-state returns for index 0, with its time; after a change of the keys file,
+            # opened with the state from just before it (see before_write).
+            function = watch_function(arguments)
             state = State()
             pointer = ctypes.addressof(state)
             changes = []
             last = None
+            if before_write is not None:
+                changes.append(before_write)
+                last = (before_write["rc"], before_write["packet"], before_write["buttons"], before_write["right_x"],
+                        before_write["right_y"])
+                before_write = None
+            if len(arguments) > 2 and arguments[2]:
+                time.sleep(arguments[2])     # a late start, as on a busy PC (["watch", seconds, "plain", delay])
             stop = qpc() + int(arguments[0] * hz)
             while True:
                 code = function(0, pointer)

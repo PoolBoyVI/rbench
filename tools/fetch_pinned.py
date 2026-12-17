@@ -23,8 +23,11 @@ A pending pin (packaging/pins.json "pending", or a missing sha256) is refused: e
                (a maintainer's cache; offline builds).
 --record NAME  for a maintainer renewing a pin (the WebView2 bootstrapper's evergreen link serves a new file from
                time to time): downloads NAME without a sha256 pin, checks its signer, and prints the values to record
-               (sha256, bytes, fetched_utc, the redirect chain). The hosts must still be named (the pin's own and
-               --allow-host); a redirect to another host is refused and named. The release workflow never uses it.
+               (sha256, bytes, fetched_utc, the hosts the download went through, the redirect chain). The hosts must
+               still be named (the pin's own and --allow-host); a redirect to another host is refused and named.
+               An --allow-host the pin could not name in packaging/pins.json (rbench/pins.py host_allowed: the
+               publishers' hosts, and for the bootstrapper a host inside microsoft.com) is refused before the
+               download. The release workflow never uses it.
 
 Writes <out>\fetched.json (rbench-fetched-1): {entry: {file, path, sha256, bytes, signer, url, final_url}}, which
 tools/build_dist.py --fetched reads. Exit codes: 0 every entry verified, 1 a download or a check failed, 2 a pin is
@@ -197,15 +200,30 @@ def fetch_entry(name, entry, out, source_folder=None):
     return record
 
 
+def _host_of(url):
+    return (url or "").split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0].lower()
+
+
 def record_entry(name, entry, out, extra_hosts):
-    """--record: download without a sha256 pin, check the signer, print what to record."""
-    hosts = list(entry.get("hosts") or ()) + list(extra_hosts or ())
+    """--record: download without a sha256 pin, check the signer, print what to record (with "hosts": the pin's own
+    and every host the download went through, in order). An --allow-host the pin could not name (pins.host_allowed)
+    is refused before anything is downloaded: packaging/pins.json could not store it."""
+    refused = [host for host in (extra_hosts or ()) if not pins.host_allowed(name, host)]
+    if refused:
+        raise CheckFailed("--allow-host %s: the pin %s may only name %s" % (", ".join(refused), name,
+                                                                          pins.allowed_hosts_text(name)))
+    hosts = list(entry.get("hosts") or ()) + [host.strip().lower() for host in extra_hosts or ()]
     loose = dict(entry, sha256=None, bytes=None)
     record = obtain(name, loose, out, hosts=hosts)
     record["signer"] = _signer_check(record["path"], entry.get("signer"), "%s (%s)" % (name, record["file"]))
+    used = list(entry.get("hosts") or ())
+    for step in list(record.get("chain") or ()) + [{"url": record.get("final_url")}]:
+        host = _host_of(step.get("url"))
+        if host and host not in [item.lower() for item in used]:
+            used.append(host)
     values = {"sha256": record["sha256"], "bytes": record["bytes"],
               "fetched_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-              "signer": record["signer"], "chain": record.get("chain")}
+              "signer": record["signer"], "hosts": used, "chain": record.get("chain")}
     _say(json.dumps({name: values}, indent=1))
     return values
 

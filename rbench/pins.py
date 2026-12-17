@@ -19,8 +19,14 @@ packaging/pins.json, else {}), each entry a dict, for example:
      "bytes"}, "inno_setup": {...}, "signing": {"publisher"}, "source": {"url"}}
 
 A pin that is not complete yet (its file is not available to the maintainers, or it is published only later: the
-python.org zip, the WebView2 packages, the hook pack before its first CI release) carries "pending": "<why>" and a
-null sha256. require() refuses such a pin: the release build cannot use a file nobody has verified.
+python.org zip, the WebView2 packages, the hook pack before its first CI release, the Inno Setup compiler of the
+build image) carries "pending": "<why>" and a null sha256. require() refuses such a pin: the release build cannot use
+a file nobody has verified.
+
+Hosts: a pin's "hosts" lists every host its download may use, the redirects included (rbench.fetch refuses any other).
+Each must be one of KNOWN_HOSTS, except that an entry of REDIRECT_DOMAINS may also name hosts inside its publisher's
+domain: Microsoft's evergreen link for the WebView2 bootstrapper redirects to a download host that Microsoft changes
+over time, and the maintainer records the one the verified download came from (tools/fetch_pinned.py --record).
 
 Standard library only.
 """
@@ -37,11 +43,18 @@ ENTRIES = ("python_embed", "webview2_nuget", "webview2_bootstrapper", "presentmo
            "signing", "source")
 # The entries tools/fetch_pinned.py downloads for a release.
 FETCHED = ("python_embed", "webview2_nuget", "webview2_bootstrapper", "presentmon", "hook_pack")
+# The entries pinned by version and sha256 but not downloaded: the release workflow checks the tool on the build image
+# against the pin (tools/build_dist.py --check-inno), so a complete pin needs these keys.
+CHECKED = {"inno_setup": ("version", "sha256")}
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 GITHUB_PAGE = re.compile(r"^https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 # Hosts a pin may name: each file comes from its publisher's own site (python.org, NuGet, Microsoft) or GitHub.
 KNOWN_HOSTS = ("www.python.org", "api.nuget.org", "go.microsoft.com", "github.com",
                "release-assets.githubusercontent.com", "objects.githubusercontent.com")
+# Entries whose link only redirects to a download host the publisher changes over time: such an entry may also name
+# hosts inside these domains (never the domain itself, never another entry's).
+REDIRECT_DOMAINS = {"webview2_bootstrapper": ("microsoft.com",)}
+HOST_NAME = re.compile(r"^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
 
 class PinError(Exception):
@@ -127,6 +140,29 @@ def is_pending(entry):
     return "sha256" in entry and not (isinstance(entry.get("sha256"), str) and HEX64.match(entry["sha256"]))
 
 
+def host_allowed(name, host):
+    """Whether the pin `name` may name `host` in its hosts: one of KNOWN_HOSTS, or for an entry of REDIRECT_DOMAINS
+    a plain host name inside one of its domains (for example a Microsoft download host for the WebView2
+    bootstrapper's evergreen link)."""
+    if not isinstance(host, str):
+        return False
+    host = host.strip().lower()
+    if host in KNOWN_HOSTS:
+        return True
+    if not HOST_NAME.match(host):
+        return False
+    return any(host.endswith("." + domain) for domain in REDIRECT_DOMAINS.get(name, ()))
+
+
+def allowed_hosts_text(name):
+    """The hosts the pin `name` may name, in words (for messages)."""
+    text = ", ".join(KNOWN_HOSTS)
+    domains = REDIRECT_DOMAINS.get(name, ())
+    if domains:
+        text += ", or a download host inside %s" % " or ".join(domains)
+    return text
+
+
 def _check_hosts(name, entry, problems):
     hosts = entry.get("hosts")
     if hosts is None:
@@ -135,9 +171,9 @@ def _check_hosts(name, entry, problems):
         problems.append("%s.hosts must be a list of host names" % name)
         return
     for host in hosts:
-        if host.lower() not in KNOWN_HOSTS:
+        if not host_allowed(name, host):
             problems.append("%s.hosts names %s, which is not one of the publishers' hosts (%s)"
-                            % (name, host, ", ".join(KNOWN_HOSTS)))
+                            % (name, host, allowed_hosts_text(name)))
 
 
 def _check_url(name, key, value, problems, hosts=None):
@@ -212,8 +248,9 @@ def validate(data):
         if "signer" in entry and entry["signer"] is not None and not (isinstance(entry["signer"], str)
                                                                        and entry["signer"].strip()):
             problems.append("%s.signer must name the signing certificate's holder or be null" % name)
-        if name in FETCHED and schema == PINS_SCHEMA and not pending:
-            for key in ("url", "sha256"):
+        if schema == PINS_SCHEMA and not pending:
+            needed = ("url", "sha256") if name in FETCHED else CHECKED.get(name, ())
+            for key in needed:
                 if not entry.get(key):
                     problems.append("%s.%s is empty, and the pin does not say it is pending" % (name, key))
     source = data.get("source")

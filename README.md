@@ -67,7 +67,9 @@ How long things take:
 3. Start the setup. While rbench's releases are not code-signed, Windows SmartScreen may say "Windows protected your
    PC": choose "More info", then "Run anyway". The administrator prompt then names an unknown publisher.
 4. The setup asks for administrator rights once and installs for all users into `C:\Program Files\rbench`, with a
-   Start menu entry "rbench" (a desktop shortcut only if you tick it).
+   Start menu entry "rbench" (a desktop shortcut only if you tick it). It does not ask for another folder: rbench's
+   capture helper runs with administrator rights from there, so only administrators may change that folder (a silent
+   setup's `/DIR=` must name a folder inside Program Files).
 5. rbench's window needs the **Microsoft Edge WebView2 Runtime**, which Windows 11 and most Windows 10 PCs already
    have. If it is missing, the setup runs Microsoft's WebView2 installer, which downloads the runtime from Microsoft.
    **Offline, or blocked by a proxy or a policy?** The setup still finishes and says so. Install the runtime later

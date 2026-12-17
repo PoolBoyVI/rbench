@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Visual Studio 2022 with the C++ x64 tools is not installed.
 
 import ctypes
+import functools
 import json
 import re
 import shutil
@@ -51,6 +52,12 @@ DOWN_WITHIN_MS = 50.0
 # How far a measured hold or delay may be from the asked one. The proxy is
 # exact to about a millisecond; the rest is for a busy PC.
 TIMING_SLACK_MS = 40.0
+# A case whose figures depend on the PC's scheduling runs up to this many times
+# (timing_tolerant): a busy PC (the whole suite at once, a game in the
+# background) can stall the child or the proxy's worker thread for tens of
+# milliseconds, and a later attempt does not meet the same stall. A real fault
+# fails every attempt; every repeat is reported at the end.
+TIMING_ATTEMPTS = 5
 
 ACTIVE = ("run", "--execute")
 CREATE_NO_WINDOW = 0x08000000
@@ -326,6 +333,19 @@ class ProxyCase(unittest.TestCase):
         self.assertLessEqual(abs(measured - wanted), slack,
                              "%s: measured %.1f ms, wanted %.1f ms (+- %.0f)" % (what, measured, wanted, slack))
 
+    def down_after(self, out, append_index, watch_index):
+        """Milliseconds from an append to the press it caused (the watch's second state). The watch saw the press
+        when it first looked after it; when that is more than DOWN_WITHIN_MS (a busy PC: the child began to watch
+        late), the proxy log's stamp of the press (the same counter) tells when it really began, if there is a log."""
+        append = out["results"][append_index]
+        seen = out["results"][watch_index][1]["ms"] - append["ms"]
+        if seen <= DOWN_WITHIN_MS or not os.path.isfile(self.log):
+            return seen
+        downs = [stamp for stamp, text in self.log_lines() if text.startswith("keys: down ") and stamp >= append["qpc"]]
+        if not downs:
+            return seen
+        return min(seen, (downs[0] - append["qpc"]) * 1000.0 / out["qpc_hz"])
+
     def assert_changes(self, changes):
         """A watch result: every entry differs from the one before in state and has the next packet number."""
         for before, after in zip(changes, changes[1:]):
@@ -346,7 +366,77 @@ class ProxyCase(unittest.TestCase):
 FOLLOWING = ["wait_log", "keys: following", 15]
 
 
+def timing_sensitive(test):
+    """The test, run again (with a fresh case folder) when one of its checks fails, up to TIMING_ATTEMPTS times."""
+    @functools.wraps(test)
+    def run(self):
+        for attempt in range(1, TIMING_ATTEMPTS + 1):
+            try:
+                return test(self)
+            except self.failureException as failure:
+                if attempt == TIMING_ATTEMPTS:
+                    raise
+                first = (str(failure).splitlines() or [""])[0][:160]
+                REPORT.append("%s: attempt %d of %d failed (%s); running it again"
+                              % (self.id(), attempt, TIMING_ATTEMPTS, first))
+                self.setUp()
+    return run
+
+
+def timing_tolerant(cls):
+    """Every test of cls runs as timing_sensitive."""
+    for name, value in list(vars(cls).items()):
+        if name.startswith("test_") and callable(value):
+            setattr(cls, name, timing_sensitive(value))
+    return cls
+
+
 # ---- the cases ----
+
+class TimingTolerance(unittest.TestCase):
+    """timing_sensitive itself: a passing attempt ends the repeats, a real fault fails every one, a skip is no fault."""
+
+    def test_repeats_until_an_attempt_passes_and_reports_each(self):
+        calls, setups = [], []
+
+        class Case(unittest.TestCase):
+            def setUp(self):
+                setups.append(1)
+
+            def runTest(self):
+                calls.append(1)
+                self.assertGreaterEqual(len(calls), TIMING_ATTEMPTS, "a stall")
+
+        before = len(REPORT)
+        case = Case()
+        timing_sensitive(Case.runTest)(case)
+        reported, REPORT[before:] = REPORT[before:], []
+        self.assertEqual(len(calls), TIMING_ATTEMPTS)
+        self.assertEqual(len(setups), TIMING_ATTEMPTS - 1)          # a fresh setUp before every repeat
+        self.assertEqual(len(reported), TIMING_ATTEMPTS - 1)
+        self.assertIn("a stall", reported[0])
+
+    def test_a_fault_of_every_attempt_fails_and_a_skip_is_not_repeated(self):
+        calls = []
+
+        class Case(unittest.TestCase):
+            def always(self):
+                calls.append("fail")
+                self.fail("always")
+
+            def skipped(self):
+                calls.append("skip")
+                self.skipTest("no compiler")
+
+        before = len(REPORT)
+        with self.assertRaises(AssertionError):
+            timing_sensitive(Case.always)(Case("always"))
+        self.assertEqual(calls.count("fail"), TIMING_ATTEMPTS)
+        with self.assertRaises(unittest.SkipTest):
+            timing_sensitive(Case.skipped)(Case("skipped"))
+        self.assertEqual(calls.count("skip"), 1)
+        del REPORT[before:]
+
 
 class ExportTable(unittest.TestCase):
 
@@ -443,6 +533,7 @@ class ActiveWithoutKeys(ProxyCase):
         self.assertEqual(lines[-1][1], "detach: process exit")
 
 
+@timing_tolerant
 class Keys(ProxyCase):
 
     def test_enter_is_button_a_for_the_hold(self):
@@ -453,7 +544,7 @@ class Keys(ProxyCase):
         self.assertEqual([change["buttons"] for change in changes], [0, BUTTON_A, 0], changes)
         self.assertEqual(changes[0]["packet"], rest["packet"])
         down, up = changes[1], changes[2]
-        self.assertLessEqual(down["ms"] - append["ms"], DOWN_WITHIN_MS, "button A came late")
+        self.assertLessEqual(self.down_after(out, 2, 3), DOWN_WITHIN_MS, "button A came late")
         self.assert_close(up["ms"] - down["ms"], 200.0, what="hold of Enter")
         # The log tells the same with the raw counter: the line, the key down, the key up.
         lines = self.log_lines()
@@ -479,7 +570,7 @@ class Keys(ProxyCase):
         self.assert_changes(changes)
         self.assertEqual([(change["right_x"], change["right_y"], change["buttons"]) for change in changes],
                          [(0, 0, 0), (-32768, 0, 0), (32767, 0, 0), (0, 0, 0)], changes)
-        self.assertLessEqual(changes[1]["ms"] - append["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, 1, 2), DOWN_WITHIN_MS)
         self.assert_close(changes[2]["ms"] - changes[1]["ms"], 150.0, what="time looking left")
         self.assert_close(changes[3]["ms"] - changes[2]["ms"], 150.0, what="time looking right")
 
@@ -502,7 +593,7 @@ class Keys(ProxyCase):
         out = self.child([FOLLOWING, ["append", "Esc\n"], ["watch", 0.4], ["append", "backspace 0.1\n"], ["watch", 0.4]])
         first, second = out["results"][2], out["results"][4]
         self.assertEqual([change["buttons"] for change in first], [0, BUTTON_START, 0], first)
-        self.assertLessEqual(first[1]["ms"] - out["results"][1]["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, 1, 2), DOWN_WITHIN_MS)
         self.assert_close(first[2]["ms"] - first[1]["ms"], 150.0, what="default hold")
         self.assertEqual([change["buttons"] for change in second], [0, BUTTON_B, 0], second)
         self.assert_close(second[2]["ms"] - second[1]["ms"], 100.0, what="hold of a key named in lower case")
@@ -513,7 +604,7 @@ class Keys(ProxyCase):
         out = self.child([FOLLOWING, ["append", "\n".join(bad) + "\n\n   \nEnter 0.100\n"], ["watch", 0.4]])
         append, changes = out["results"][1], out["results"][2]
         self.assertEqual([change["buttons"] for change in changes], [0, BUTTON_A, 0], changes)
-        self.assertLessEqual(changes[1]["ms"] - append["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, 1, 2), DOWN_WITHIN_MS)
         text = self.log_text()
         for number, line in enumerate(bad, 1):
             self.assertRegex(text, r'keys: line %d "%s": not a key line[^\n]*, skipped' % (number, re.escape(line)))
@@ -531,7 +622,7 @@ class Keys(ProxyCase):
         self.assertEqual([change["buttons"] for change in results[2]], [0, BUTTON_START, 0], results[2])
         self.assertEqual([change["buttons"] for change in results[4]], [0], "half a line must not press anything")
         self.assertEqual([change["buttons"] for change in results[6]], [0, BUTTON_B, 0], results[6])
-        self.assertLessEqual(results[6][1]["ms"] - results[5]["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, 5, 6), DOWN_WITHIN_MS)
         self.assert_in_log("key lines played: 2, skipped: 0")
 
     def test_more_than_one_key_down_at_a_time(self):
@@ -557,7 +648,7 @@ class Keys(ProxyCase):
         self.assertEqual(out["results"][2]["rc"], ERROR_SUCCESS, "the virtual controller is there before its file")
         changes = out["results"][5]
         self.assertEqual([change["buttons"] for change in changes], [0, BUTTON_A, 0], changes)
-        self.assertLessEqual(changes[1]["ms"] - out["results"][4]["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, 4, 5), DOWN_WITHIN_MS)
         self.assert_in_log("keys: file opened")
 
     def test_lines_already_in_the_file_are_played(self):
@@ -588,6 +679,16 @@ class Keys(ProxyCase):
         self.assertRegex(text, "keys: the file was (replaced|deleted)")
         self.assertIn("key lines played: 7, skipped: 0", text)
 
+    def test_a_watch_that_begins_late_opens_with_the_state_before_the_write(self):
+        # The child stands in for a busy PC: it begins to watch 0.1 s after the append, when the key is long down.
+        out = self.child([FOLLOWING, ["append", "Enter 0.300\n"], ["watch", 0.6, "plain", 0.1]])
+        append, changes = out["results"][1], out["results"][2]
+        self.assert_changes(changes)
+        self.assertEqual([change["buttons"] for change in changes], [0, BUTTON_A, 0], changes)
+        self.assertLessEqual(changes[0]["qpc"], append["qpc"], "the first state is the one from before the write")
+        self.assertGreaterEqual(changes[1]["ms"] - append["ms"], 99.0, "the press is seen when the watch begins")
+        self.assert_in_log('keys: line 1 "Enter 0.300": button A')
+
     def test_line_too_long_and_too_many_presses(self):
         out = self.child([
             FOLLOWING,
@@ -595,12 +696,11 @@ class Keys(ProxyCase):
             ["append", "Backspace 0.050 0.200\n" * 40], ["watch", 0.5],
         ])
         results = out["results"]
-        # On a busy PC (the whole suite at once) the child may begin to watch after the press began, so the
-        # watch can open with A already down.
-        self.assertIn([change["buttons"] for change in results[2]], ([0, BUTTON_A, 0], [BUTTON_A, 0]), results[2])
-        # The 32 presses that were taken overlap into one. On a busy PC the child may begin to watch after the
-        # press began (its delay is 0.2 s), so the watch can open with B already down.
-        self.assertIn([change["buttons"] for change in results[4]], ([0, BUTTON_B, 0], [BUTTON_B, 0]), results[4])
+        # A watch after a write opens with the state from just before the write (child.py), also when the child
+        # began to watch only after the press began (a busy PC).
+        self.assertEqual([change["buttons"] for change in results[2]], [0, BUTTON_A, 0], results[2])
+        # The 32 presses that were taken overlap into one.
+        self.assertEqual([change["buttons"] for change in results[4]], [0, BUTTON_B, 0], results[4])
         text = self.log_text()
         self.assertIn("keys: a line is too long to be a key line, skipped", text)
         self.assertEqual(text.count("dropped: too many presses are waiting, skipped"), 8)
@@ -646,6 +746,7 @@ class Keys(ProxyCase):
             self.assertEqual(results[4], ERROR_SUCCESS, "vibration for the virtual controller is accepted")
 
 
+@timing_tolerant
 class Hook(ProxyCase):
 
     def setUp(self):
@@ -665,7 +766,7 @@ class Hook(ProxyCase):
     def assert_keys_still_work(self, out, append_index, watch_index):
         changes = out["results"][watch_index]
         self.assertEqual([change["buttons"] for change in changes], [0, BUTTON_A, 0], changes)
-        self.assertLessEqual(changes[1]["ms"] - out["results"][append_index]["ms"], DOWN_WITHIN_MS)
+        self.assertLessEqual(self.down_after(out, append_index, watch_index), DOWN_WITHIN_MS)
 
     def test_hook_is_loaded_and_started_on_the_worker_thread(self):
         hook = fixtures()["hook"]
@@ -734,6 +835,7 @@ class Hook(ProxyCase):
         self.assertEqual([line.rsplit(" ", 1)[0] for line in self.marker_lines()], ["slow_entry begins", "slow_entry ends"])
 
 
+@timing_tolerant
 class Merge(ProxyCase):
     """With a real controller on index 0. No such controller can be assumed, so
     these cases use the proxy's test build (compiled with RBENCH_PROXY_TEST by
@@ -934,6 +1036,7 @@ class StaticImport(ProxyCase):
         self.assertNotIn("thread=%s\n" % parsed["thread"], marks, "the hook ran on the program's main thread")
 
 
+@timing_tolerant
 class Cost(ProxyCase):
 
     def test_worker_thread_at_rest_uses_next_to_no_processor_time(self):

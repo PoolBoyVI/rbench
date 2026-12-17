@@ -1,6 +1,6 @@
 {
   "schema": "rbench-pins-1",
-  "about": "The release build's inputs (design 3, 7.3.6, 8.1). tools/fetch_pinned.py downloads each fetched entry from its url, only through the hosts it lists, and checks bytes, sha256 and the Authenticode signer; tools/build_dist.py bundles them and writes the run-time part to app/bundled.json. An entry with 'pending' is refused until a maintainer fills in its sha256 from a verified download (tools/fetch_pinned.py --record <entry>) and removes 'pending'.",
+  "about": "The release build's inputs (design 3, 7.3.6, 8.1). tools/fetch_pinned.py downloads each fetched entry from its url, only through the hosts it lists, and checks bytes, sha256 and the Authenticode signer; tools/build_dist.py bundles them and writes the run-time part to app/bundled.json. inno_setup is not downloaded: the release workflow checks the build image's ISCC.exe against version and sha256 (tools/build_dist.py --check-inno). An entry with 'pending' is refused until a maintainer fills in its sha256 from a verified download (tools/fetch_pinned.py --record <entry>; for inno_setup the value the release workflow printed) and removes 'pending'.",
   "python_embed": {
     "name": "CPython embeddable package (Windows, x64)",
     "version": "3.14.10",
@@ -46,7 +46,7 @@
     "licence": "Microsoft WebView2 distribution terms",
     "terms_file": "installer/licenses/WebView2-distribution.txt",
     "source": "https://developer.microsoft.com/microsoft-edge/webview2/",
-    "pending": "the evergreen link serves a file that changes over time: record the file CI verified (sha256, bytes, fetched_utc) with --record, add the redirect host the record names to hosts, and record the distribution terms in installer/licenses/WebView2-distribution.txt"
+    "pending": "the evergreen link serves a file that changes over time: run tools/fetch_pinned.py --record webview2_bootstrapper (it names the Microsoft download host the link redirects to; run it again with --allow-host <that host>), add that host to hosts (only a host inside microsoft.com is accepted, rbench/pins.py REDIRECT_DOMAINS), fill in sha256, bytes and fetched_utc from the record, and record the distribution terms in installer/licenses/WebView2-distribution.txt"
   },
   "presentmon": {
     "name": "PresentMon",
@@ -81,7 +81,7 @@
     "name": "Inno Setup (ISCC.exe of the build image)",
     "version": "6.7.1",
     "sha256": null,
-    "pending": "the sha256 of ISCC.exe on the windows-2025 image is recorded from the first release run (the workflow prints it)"
+    "pending": "the sha256 of ISCC.exe on the windows-2025 image: the release workflow prints it (step 'Inno Setup is the pinned one', tools/build_dist.py --check-inno) and refuses the release until it is recorded here"
   },
   "vise": {
     "name": "VISE Runner Bundle (downloaded on request, not bundled)",
