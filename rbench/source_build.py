@@ -15,7 +15,7 @@ build.rs exports D3D12SDKVersion (/EXPORT:D3D12SDKVersion), read from the commit
 request plus the files from GitHub's raw host) and again from the checkout. The commands, run in this order and
 shown to the user before:
 
-    git clone --filter=blob:none --no-checkout https://github.com/<o>/<r>.git <runner>\source
+    git clone --filter=blob:none --no-checkout -- https://github.com/<o>/<r>.git <runner>\source
     git -C <runner>\source checkout --force --detach <commit>       (then rev-parse HEAD must be <commit>)
     rustup toolchain install <channel> --profile minimal --target x86_64-pc-windows-msvc     (only when missing)
     cargo fetch --locked                                             (in <runner>\source; the network is cargo's)
@@ -57,6 +57,14 @@ COMPILING = re.compile(r"^\s*Compiling\s+\S+")
 FINISHED = re.compile(r"^\s*Finished\b")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 SHORT_SHA = re.compile(r"^[0-9a-f]{7,39}$")
+# What a plan from the page may hold (checked_plan): a ref is a label (git ref names have no space or control
+# character), the names are those analyse_sources reads.
+PLAN_REF = re.compile(r"^[^\x00-\x20\x7f]{1,255}$")
+PLAN_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
+PLAN_TOOLCHAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+PLAN_BUILD_ID_ENV = re.compile(r"^[A-Z][A-Z0-9_]{0,60}_BUILD_ID$")
+MAX_WARNINGS = 20
+MAX_WARNING = 500
 WINGET = {"git": "Git.Git", "rustup": "Rustlang.Rustup", "msvc": "Microsoft.VisualStudio.2022.BuildTools",
           "dxc": "Microsoft.VisualStudio.2022.BuildTools"}
 INSTALLERS = {"git": "https://git-scm.com/download/win", "rustup": "https://rustup.rs/",
@@ -468,7 +476,7 @@ def build_env(cfg, plan, base=None):
     })
     if plan.get("dxc"):
         env["DXC"] = plan["dxc"]
-    if plan.get("build_id_env") and plan.get("build_id"):
+    if plan.get("build_id_env") and plan.get("build_id") and PLAN_BUILD_ID_ENV.match(plan["build_id_env"]):
         env[plan["build_id_env"]] = plan["build_id"]
     return env
 
@@ -482,8 +490,8 @@ def commands(plan):
         steps.append(("fetch", [git, "-C", source, "fetch", "--filter=blob:none", "--tags", "--force", "origin"],
                       None, True))
     else:
-        steps.append(("clone", [git, "clone", "--filter=blob:none", "--no-checkout", plan["clone_url"], source],
-                      None, True))
+        steps.append(("clone", [git, "clone", "--filter=blob:none", "--no-checkout", "--", plan["clone_url"],
+                                source], None, True))
     steps.append(("checkout", [git, "-C", source, "checkout", "--force", "--detach", plan["commit"]], None, True))
     steps.append(("verify", [git, "-C", source, "rev-parse", "HEAD"], None, False))
     if plan.get("toolchain") and not plan.get("toolchain_installed"):
@@ -736,6 +744,48 @@ def _payload_dirs(plan, exe_path):
     return shader, lists if os.path.isdir(lists) else None
 
 
+def _plan_text(plan, name, pattern):
+    """A plan's text field: None, or a string that matches pattern (else LibraryError)."""
+    value = plan.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not pattern.match(value):
+        raise library.LibraryError("the plan's %s %r is not one rbench makes: make a new plan" % (name, value))
+    return value
+
+
+def checked_plan(plan):
+    """The part of a plan (from the page, POST /api/runners) that build() may use, checked; everything that reaches
+    a command line or the environment is rbench's own (design 4.1: git only from GitHub, the commands shown are the
+    commands run). The repository must parse as a GitHub one and the commit must be a full one; the clone address is
+    made here from the GitHub client's base and the repository, the flags are FLAGS, the runner is the repository's
+    (runner_for_repo at build time); the package, program, toolchain and build-id variable must look like what
+    analyse_sources reads (they are read again from the checkout before cargo runs); a plan's clone_url, flags,
+    runner, folders and tools are never used. LibraryError when a field is not one plan() makes."""
+    repo = github.parse_repo(plan.get("repo"))
+    commit = str(plan.get("commit") or "").lower()
+    if not FULL_SHA.match(commit):
+        raise library.LibraryError("the plan names no full commit")
+    ref_kind = plan.get("ref_kind")
+    if ref_kind not in (None, "tag", "branch", "commit"):
+        raise library.LibraryError("the plan's ref kind %r is not one rbench makes: make a new plan" % (ref_kind,))
+    ref = _plan_text(plan, "ref", PLAN_REF) or commit
+    if ref_kind == "commit" and not commit.startswith(ref.lower()):
+        raise library.LibraryError("the plan's ref %s is not its commit %s: make a new plan" % (ref, commit))
+    crates = plan.get("crates")
+    if crates is not None and (not isinstance(crates, int) or isinstance(crates, bool) or crates < 0):
+        raise library.LibraryError("the plan's crate count %r is not a number: make a new plan" % (crates,))
+    warnings = plan.get("warnings") or []
+    if not isinstance(warnings, list) or not all(isinstance(text, str) for text in warnings):
+        raise library.LibraryError("the plan's warnings are not a list of sentences: make a new plan")
+    return {"schema": PLAN_SCHEMA, "repo": repo, "ref": ref, "ref_kind": ref_kind, "commit": commit,
+            "package": _plan_text(plan, "package", PLAN_NAME), "bin": _plan_text(plan, "bin", PLAN_NAME),
+            "toolchain": _plan_text(plan, "toolchain", PLAN_TOOLCHAIN),
+            "build_id_env": _plan_text(plan, "build_id_env", PLAN_BUILD_ID_ENV), "crates": crates,
+            "warnings": [text[:MAX_WARNING] for text in warnings[:MAX_WARNINGS]], "flags": dict(FLAGS),
+            "clone_url": "%s/%s.git" % (github.client().web, repo)}
+
+
 def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vswhere=True):
     """Run a plan (from plan(), confirmed by the user) and add the result as build src-<commit12>-<flags6> of the
     repository's runner. execute(argv, cwd, env, on_line, cancel) -> exit code runs one command (run_command, a
@@ -745,27 +795,20 @@ def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vsw
     if not isinstance(plan, dict) or plan.get("schema") != PLAN_SCHEMA:
         raise library.LibraryError("not a source build plan (make one with plan_source first)")
     execute = execute or run_command
-    repo = github.parse_repo(plan["repo"])
-    commit = str(plan["commit"]).lower()
-    if not FULL_SHA.match(commit):
-        raise library.LibraryError("the plan names no full commit")
+    work = checked_plan(plan)
+    repo, commit = work["repo"], work["commit"]
     library.refuse_while_running(cfg, "Building a runner")
-    checks = preflight(cfg, plan.get("toolchain"), env, run_vswhere)
+    checks = preflight(cfg, work["toolchain"], env, run_vswhere)
     if not checks["ok"]:
         missing = [need for need in checks["needs"] if need["blocking"]]
         raise NotReady("tools are missing for a source build: %s" % "; ".join(
             "%s (winget install %s)" % (need["detail"], need["winget"]) if need["winget"] else need["detail"]
             for need in missing), missing)
-    runner_id = plan.get("runner") or runner_for_repo(cfg, repo)
-    library.check_runner_id(runner_id)
-    existing = library.find_runner_by_repo(cfg, repo)
-    if existing and existing != runner_id:
-        runner_id = existing
+    runner_id = library.check_runner_id(runner_for_repo(cfg, repo))
     folder = library.runner_dir(cfg, runner_id)
-    work = dict(plan, runner=runner_id, commit=commit, source_dir=os.path.join(folder, "source"),
-                target_dir=os.path.join(folder, "target"), tools=checks["tools"], dxc=checks["tools"].get("dxc"),
-                toolchain_installed=checks["toolchain_installed"], msvc_version=checks["msvc_version"],
-                sdk_version=checks["sdk_version"])
+    work.update(runner=runner_id, source_dir=os.path.join(folder, "source"), target_dir=os.path.join(folder, "target"),
+                tools=checks["tools"], dxc=checks["tools"].get("dxc"), toolchain_installed=checks["toolchain_installed"],
+                msvc_version=checks["msvc_version"], sdk_version=checks["sdk_version"])
     key = "src-%s-%s" % (commit[:12], flags_hash(FLAGS, work.get("toolchain"), work.get("package")))
     if os.path.isdir(os.path.join(folder, "builds", key)) and work.get("package"):
         build_record = library.get_build(cfg, runner_id, key)

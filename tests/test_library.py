@@ -994,6 +994,144 @@ class MoveData(Base):
         self.assertEqual(config.load_config(environ=env)["library_dir"], dest)
         self.assertEqual(library.get_runner(cfg, self.added["runner"])["id"], self.added["runner"])
 
+    # ---- the new folder is private (the library holds programs and DLLs the user's runners load)
+
+    def loose_parent(self, name="d", self_too=False):
+        """A folder that, like a drive root, lets Authenticated Users modify what is made inside (an inherit-only
+        entry); with self_too it lets them modify (delete, rename) the folder itself as well."""
+        folder = os.path.join(self.root, name)
+        os.makedirs(folder)
+        sid = winutil.current_user_sid()
+        winutil.set_folder_dacl(folder, "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)(A;OICI%s;0x1301bf;;;AU)"
+                                % (sid, "" if self_too else "IO"))
+        return folder
+
+    def assert_private(self, path):
+        self.assertEqual(winutil.folder_access(path, winutil.FOLDER_WRITE_RIGHTS), [], path)
+        self.assertNotIn(";AU)", winutil.folder_dacl(path), path)
+
+    def test_the_new_folder_and_every_folder_made_on_the_way_are_private(self):
+        parent = self.loose_parent()
+        plain = os.path.join(parent, "plain")
+        os.makedirs(plain)
+        self.assertIn("S-1-5-11", winutil.folder_access(plain, winutil.FOLDER_WRITE_RIGHTS),
+                      "a folder made as usual inherits the parent's Modify for Authenticated Users")
+        dest = os.path.join(parent, "g", "r", "lib")
+        library.move_data(self.cfg, "library", dest)
+        for folder in (os.path.join(parent, "g"), os.path.join(parent, "g", "r"), dest):
+            self.assert_private(folder)
+            self.assertTrue(winutil.folder_dacl(folder).startswith("D:P"), folder)
+        made = os.path.join(self.root, "made-here")
+        winutil.make_private_folder(made)
+        self.assertEqual(winutil.folder_dacl(dest), winutil.folder_dacl(made))
+        for name in tree(dest):
+            self.assert_private(os.path.join(dest, *name.split("/")))
+        runner = os.path.join(dest, "runners", self.added["runner"])
+        self.assert_private(runner)
+        self.assertEqual(winutil.private_path_problems(dest), [])
+
+    def test_an_empty_folder_others_may_write_into_is_made_private(self):
+        dest = os.path.join(self.loose_parent(), "p")
+        os.makedirs(dest)
+        self.assertTrue(winutil.folder_access(dest, winutil.FOLDER_WRITE_RIGHTS))
+        library.move_data(self.cfg, "runs", dest)
+        self.assert_private(dest)
+        self.assert_private(os.path.join(dest, "20260301T100000Z-a", "run.json"))
+        self.assertEqual(self.settings()["runs_dir"], dest)
+
+    def test_a_failed_move_gives_an_empty_folder_its_permissions_back_and_removes_what_it_made(self):
+        parent = self.loose_parent()
+        picked = os.path.join(parent, "p")
+        os.makedirs(picked)
+        before = winutil.folder_dacl(picked)
+        nested = os.path.join(parent, "n", "lib")
+        real = fetch.sha256_file
+        for dest in (picked, nested):
+            calls = {"count": 0}
+
+            def broken(path):
+                calls["count"] += 1
+                return "0" * 64 if calls["count"] == 2 else real(path)
+
+            with self.subTest(dest=dest), mock.patch.object(fetch, "sha256_file", broken):
+                with self.assertRaises(library.LibraryError):
+                    library.move_data(self.cfg, "library", dest)
+        self.assertEqual(os.listdir(picked), [])
+        self.assertEqual(winutil.folder_dacl(picked), before)
+        self.assertFalse(os.path.exists(os.path.join(parent, "n")))
+        self.assertEqual(self.settings(), {})
+        self.assertEqual(self.trash.items, [])
+
+    def test_a_parent_others_may_rename_is_refused_before_anything_is_made(self):
+        parent = self.loose_parent("s", self_too=True)
+        dest = os.path.join(parent, "r", "lib")
+        with self.assertRaises(library.Refused) as caught:
+            library.move_data(self.cfg, "library", dest)
+        text = str(caught.exception)
+        self.assertIn("cannot hold the library safely", text)
+        self.assertIn("%s lets " % parent, text)
+        self.assertIn("rename", text)
+        self.assertFalse(os.path.exists(os.path.join(parent, "r")))
+        self.assertEqual(self.settings(), {})
+        self.assertEqual(self.trash.items, [])
+
+    def test_an_empty_folder_of_another_account_is_refused(self):
+        dest = os.path.join(self.root, "theirs")
+        os.makedirs(dest)
+        before = winutil.folder_dacl(dest)
+        real = winutil.folder_owner
+
+        def owner(path):
+            return "S-1-5-19" if os.path.normcase(path) == os.path.normcase(dest) else real(path)
+
+        with mock.patch.object(winutil, "folder_owner", owner):
+            with self.assertRaises(library.Refused) as caught:
+                library.move_data(self.cfg, "library", dest)
+        self.assertIn("%s belongs to " % dest, str(caught.exception))
+        self.assertEqual(os.listdir(dest), [])
+        self.assertEqual(winutil.folder_dacl(dest), before)
+        self.assertEqual(self.settings(), {})
+
+    def test_a_folder_that_appears_meanwhile_is_checked_again_and_left_alone(self):
+        parent = self.loose_parent()
+        dest = os.path.join(parent, "raced")
+        real_make, real_owner = winutil.make_private_folder, winutil.folder_owner
+
+        def someone_else_first(path, user_sid=None):
+            if os.path.normcase(path) == os.path.normcase(dest):
+                os.mkdir(path)                    # as another account would: the parent's permissions inherited
+                return False
+            return real_make(path, user_sid)
+
+        def owner(path):
+            if os.path.normcase(path) == os.path.normcase(dest) and os.path.isdir(dest):
+                return "S-1-5-19"
+            return real_owner(path)
+
+        with mock.patch.object(winutil, "make_private_folder", someone_else_first), \
+                mock.patch.object(winutil, "folder_owner", owner):
+            with self.assertRaises(library.Refused) as caught:
+                library.move_data(self.cfg, "library", dest)
+        self.assertIn("belongs to", str(caught.exception))
+        self.assertTrue(os.path.isdir(dest), "a folder rbench did not make is never removed")
+        self.assertIn("S-1-5-11", winutil.folder_access(dest, winutil.FOLDER_WRITE_RIGHTS))
+        self.assertEqual(self.settings(), {})
+
+    def test_junctions_on_the_way_are_refused(self):
+        import _winapi
+        target = os.path.join(self.root, "real-target")
+        os.makedirs(target)
+        junction = os.path.join(self.root, "junction")
+        _winapi.CreateJunction(target, junction)
+        self.addCleanup(lambda: os.path.lexists(junction) and os.rmdir(junction))
+        for dest in (junction, os.path.join(junction, "library")):
+            with self.subTest(dest=dest):
+                with self.assertRaises(library.Refused) as caught:
+                    library.move_data(self.cfg, "library", dest)
+                self.assertIn("junction or a link", str(caught.exception))
+        self.assertEqual(os.listdir(target), [])
+        self.assertEqual(self.settings(), {})
+
     def test_a_configuration_file_of_the_old_form_is_refused_before_any_copy(self):
         from rbench import config
         path = os.path.join(self.root, "old-form.json")
@@ -1104,6 +1242,34 @@ class NvProfile(Base):
         exe = fake.calls[0][0]
         build = library.get_build(self.cfg, self.added["runner"], self.added["build"])
         self.assertEqual(hosts.sha256_file(exe), build["exe"]["sha256"])
+
+    def test_a_host_with_a_file_added_or_changed_is_copied_again_before_the_start(self):
+        self.apply(ChildElevation(0))
+        host = os.path.join(library.hosts_dir(self.cfg, self.added["runner"]), "%s-shvi" % self.added["build"])
+        planted = os.path.join(host, "xinput1_4.dll")
+        pe_builder.write_file(planted, b"MZ planted beside the program")
+        pe_builder.write_file(os.path.join(host, "D3D12", "D3D12Core.dll"), b"MZ replaced runtime")
+        seen = {}
+
+        class Checking(ChildElevation):
+            def __call__(inner, exe, args, owner_hwnd=None):
+                seen["planted"] = os.path.exists(planted)
+                seen["problem"] = hosts.host_problem(self.cfg, self.added["runner"], self.added["build"], "shvi")
+                return super().__call__(exe, args, owner_hwnd)
+
+        result = self.apply(Checking(0))
+        self.assertEqual(result["state"], "set")
+        self.assertEqual(seen, {"planted": False, "problem": None})
+
+    def test_a_changed_payload_is_never_started_with_administrator_rights(self):
+        payload = library.payload_dir(self.cfg, self.added["runner"], self.added["build"])
+        pe_builder.write_file(os.path.join(payload, "xinput1_4.dll"), b"MZ planted in the build")
+        fake = ChildElevation(0)
+        with mock.patch.object(elevate, "run_elevated", fake):
+            with self.assertRaises(library.Refused) as caught:
+                library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
+        self.assertIn("changed since it was added", str(caught.exception))
+        self.assertEqual(fake.calls, [])
 
     def test_declined_prompt(self):
         fake = ChildElevation(raises=elevate.ElevationDeclined("the administrator prompt was declined"))

@@ -1409,11 +1409,35 @@ def _save_setting(cfg, key, value):
     cfg[key] = value
 
 
+def _missing_folders(path):
+    """The folders of path that do not exist yet, deepest first."""
+    missing = []
+    while not os.path.exists(path):
+        missing.append(path)
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return missing
+
+
+def _unsafe(what, dest, problems):
+    return Refused("%s cannot hold the %s safely, because other accounts on this PC could change what is in it: %s. "
+                   "Choose a folder that only you and administrators can change, such as a new folder directly on a "
+                   "drive" % (dest, what, "; ".join(problems)))
+
+
 def move_data(cfg, what, dest, progress=None, cancel=None):
     """Move the library or the runs folder to dest: copy every file, verify each copy by its SHA-256, switch the
     setting (library_dir or runs_dir), and only then move the old folder to the Recycle Bin. A cancelled or failed
     move removes the copy and changes nothing else. Refused during a run or a source build. Returns {what, from, to,
-    files, bytes, recycled}."""
+    files, bytes, recycled}.
+
+    The new folder is private (design 2.5), because the library holds programs and DLLs that the user's runners load
+    and that apply_nvprofile starts with administrator rights: every folder the move makes gets the access list of
+    winutil.make_private_folder (this user, SYSTEM, Administrators; nothing inherited), and an empty dest of the user's
+    own that others could write into gets it too (its old list comes back when the move fails). Refused when someone
+    else owns dest or could put another folder in its place on the way (winutil.private_path_problems)."""
     if what not in ("library", "runs"):
         raise LibraryError("what must be library or runs, not %r" % (what,))
     if _old_form(cfg):
@@ -1435,7 +1459,11 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
         raise Refused("the new folder must not lie inside the old one, nor the old one inside the new one")
     if os.path.exists(dest) and (not os.path.isdir(dest) or os.listdir(dest)):
         raise Refused("%s is not empty: choose a new or empty folder" % dest)
-    created = not os.path.exists(dest)
+    trusted = winutil.trusted_sids()
+    problems = winutil.private_path_problems(dest, leaf_rights=0, trusted=trusted)
+    if problems:
+        raise _unsafe(what, dest, problems)
+    missing = _missing_folders(dest)
     files = []
     if os.path.isdir(source):
         for root, dirs, names in os.walk(source):
@@ -1445,8 +1473,22 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
                 files.append((path, os.path.join(dest, os.path.relpath(path, source))))
     total = sum(os.path.getsize(path) for path, _target in files)
     done = 0
+    made, old_dacl, copying = [], None, False
     try:
-        os.makedirs(dest, exist_ok=True)
+        for folder in reversed(missing):
+            if winutil.make_private_folder(folder):
+                made.append(folder)
+        if dest not in made and winutil.folder_owner(dest) in trusted \
+                and winutil.folder_access(dest, winutil.FOLDER_WRITE_RIGHTS, trusted):
+            old_dacl = winutil.folder_dacl(dest)
+            winutil.protect_private_folder(dest)
+        # Checked again now that every folder exists: one made by someone else meanwhile is refused here.
+        problems = winutil.private_path_problems(dest, trusted=trusted)
+        if problems:
+            raise _unsafe(what, dest, problems)
+        if os.listdir(dest):
+            raise Refused("%s is not empty: choose a new or empty folder" % dest)
+        copying = True
         for path, target in files:
             _check_cancel(cancel)
             os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -1467,12 +1509,19 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
         _check_cancel(cancel)
         _save_setting(cfg, "library_dir" if what == "library" else "runs_dir", dest)
     except BaseException:
-        if created:
+        if dest in made:
             shutil.rmtree(dest, ignore_errors=True)
-        else:
+        elif copying:
             for entry in os.listdir(dest) if os.path.isdir(dest) else []:
                 target = os.path.join(dest, entry)
                 shutil.rmtree(target, ignore_errors=True) if os.path.isdir(target) else fetch.remove_quietly(target)
+        if old_dacl is not None:
+            with contextlib.suppress(OSError):
+                winutil.set_folder_dacl(dest, old_dacl)
+        for folder in reversed(made):
+            if folder != dest:
+                with contextlib.suppress(OSError):
+                    os.rmdir(folder)
         raise
     recycled = False
     if os.path.isdir(source):
@@ -1498,14 +1547,24 @@ def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
     2.4) and say what happened: {code, state, text}. code is the runner's exit code (0 set, 1 failed, 2 needs
     administrator, 3 nothing to do), None when the prompt was declined, the start failed or the runner did not end
     within NVPROFILE_TIMEOUT_S. The host is synced first, so the program started is the build's own (checked by its
-    SHA-256)."""
+    SHA-256), and so is every file beside it: the payload must still match its record's tree hash (else Refused), and
+    a host that is not an exact copy of it (a file added, missing or changed) is copied again before the start."""
     refuse_while_running(cfg, "Setting the NVIDIA profile")
     build = get_build(cfg, runner_id, key)
     features = (build.get("exe") or {}).get("features") or {}
     if features and not features.get("nvprofile"):
         raise Refused("this build has no nvprofile command, so rbench cannot set its NVIDIA profile")
     from . import hosts
+    problem = hosts.payload_problem(cfg, runner_id, key)
+    if problem:
+        raise Refused("rbench will not start this build with administrator rights: %s; remove the build and add it "
+                      "again" % problem)
     host = hosts.sync_host(cfg, runner_id, key, "shvi")
+    if hosts.host_problem(cfg, runner_id, key, "shvi"):
+        host = hosts.sync_host(cfg, runner_id, key, "shvi", force=True)
+        problem = hosts.host_problem(cfg, runner_id, key, "shvi")
+        if problem:
+            raise Refused("rbench will not start this build with administrator rights: %s" % problem)
     handle = None
     try:
         handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)

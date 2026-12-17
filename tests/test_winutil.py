@@ -223,6 +223,159 @@ class TokenTest(unittest.TestCase):
         self.assertIn(result["summary"]["integrity"], ("medium", "high"))
 
 
+PRIVATE_CHILD = r"""
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from rbench import winutil
+made = os.path.join(os.path.dirname(sys.argv[2]), "made-unelevated")
+result = {"made": winutil.make_private_folder(made), "user": winutil.current_user_sid(),
+          "owner": winutil.folder_owner(made), "dacl": winutil.folder_dacl(made),
+          "problems": winutil.private_path_problems(made), "elevated": winutil.is_elevated()}
+with open(sys.argv[2] + ".tmp", "w", encoding="utf-8") as handle:
+    json.dump(result, handle)
+os.replace(sys.argv[2] + ".tmp", sys.argv[2])
+"""
+
+
+class PrivateFolderTest(unittest.TestCase):
+    """The private data folders of design 2.5 (SEC-2): made with a protected access list, checked on the way from
+    the drive down. Only temporary folders of the test are made or changed."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="rb-acl-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.user = winutil.current_user_sid()
+
+    def folder(self, name, sddl=None):
+        path = os.path.join(self.root, name)
+        os.makedirs(path)
+        if sddl:
+            winutil.set_folder_dacl(path, sddl % {"user": self.user})
+        return path
+
+    def test_the_user_and_the_trusted(self):
+        from rbench import pipe
+        self.assertEqual(self.user, pipe.user_sid())
+        self.assertRegex(self.user, r"^S-1-5-")
+        trusted = winutil.trusted_sids()
+        for sid in (self.user, "S-1-5-18", "S-1-5-32-544", winutil.TRUSTED_INSTALLER_SID):
+            self.assertIn(sid, trusted)
+        self.assertNotIn("S-1-5-11", trusted)
+        self.assertIn("SYSTEM", winutil.account_name("S-1-5-18"))
+        self.assertEqual(winutil.account_name("not a sid"), "not a sid")
+
+    def test_a_private_folder_and_what_is_made_inside(self):
+        path = os.path.join(self.root, "parent", "private")
+        self.assertTrue(winutil.make_private_folder(path))
+        self.assertFalse(winutil.make_private_folder(path))
+        self.assertTrue(os.path.isdir(os.path.join(self.root, "parent")))
+        self.assertTrue(winutil.folder_dacl(path).startswith("D:P"))
+        self.assertEqual(winutil.folder_access(path, winutil.FOLDER_WRITE_RIGHTS), [])
+        self.assertIn(winutil.folder_owner(path), winutil.trusted_sids())
+        inner = os.path.join(path, "a", "b.dll")
+        os.makedirs(os.path.dirname(inner))
+        with open(inner, "wb") as handle:
+            handle.write(b"MZ")
+        for item in (os.path.dirname(inner), inner):
+            self.assertEqual(winutil.folder_access(item, winutil.FOLDER_WRITE_RIGHTS), [], item)
+        self.assertEqual(winutil.private_path_problems(path), [])
+        with self.assertRaises(OSError):
+            winutil.make_private_folder(os.path.join(inner, "not-a-folder"))
+
+    def test_who_may_write(self):
+        loose = self.folder("loose", "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;%(user)s)(A;OICI;0x1301bf;;;AU)")
+        self.assertEqual(winutil.folder_access(loose, winutil.FOLDER_WRITE_RIGHTS), ["S-1-5-11"])
+        self.assertEqual(winutil.folder_access(loose, winutil.FOLDER_REPLACE_RIGHTS), ["S-1-5-11"])
+        read_only = self.folder("read-only", "D:(A;OICI;FA;;;%(user)s)(A;OICI;0x1200a9;;;BU)(A;;0x4;;;AU)")
+        self.assertEqual(winutil.folder_access(read_only, winutil.FOLDER_REPLACE_RIGHTS), [])
+        self.assertEqual(winutil.folder_access(read_only, winutil.FOLDER_WRITE_RIGHTS), ["S-1-5-11"])
+        inherit_only = self.folder("inherit-only", "D:(A;OICI;FA;;;%(user)s)(A;OICIIO;FA;;;AU)")
+        self.assertEqual(winutil.folder_access(inherit_only, winutil.FOLDER_WRITE_RIGHTS), [])
+        narrowing = self.folder("narrowing", "D:(A;OICI;FA;;;%(user)s)(A;OICI;FA;;;AC)(A;OICI;FA;;;RC)"
+                                             "(A;OICI;FA;;;S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-"
+                                             "432734479-3232135806-4053264122-3456934681)")
+        self.assertEqual(winutil.folder_access(narrowing, winutil.FOLDER_WRITE_RIGHTS), [])
+        self.assertEqual(winutil.folder_access(loose, winutil.FOLDER_WRITE_RIGHTS,
+                                               trusted=winutil.trusted_sids() | {"S-1-5-11"}), [])
+        with self.assertRaises(OSError):
+            winutil.folder_access(os.path.join(self.root, "missing"), winutil.FOLDER_WRITE_RIGHTS)
+
+    def test_permissions_given_back(self):
+        loose = self.folder("loose", "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;%(user)s)(A;OICI;0x1301bf;;;AU)")
+        before = winutil.folder_dacl(loose)
+        winutil.protect_private_folder(loose)
+        self.assertEqual(winutil.folder_access(loose, winutil.FOLDER_WRITE_RIGHTS), [])
+        self.assertTrue(winutil.folder_dacl(loose).startswith("D:P"))
+        winutil.set_folder_dacl(loose, before)
+        self.assertEqual(winutil.folder_dacl(loose), before)
+        with self.assertRaises(OSError):
+            winutil.set_folder_dacl(loose, "not an access list")
+
+    def test_problems_on_the_way(self):
+        shared = self.folder("shared", "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;%(user)s)(A;OICI;0x1301bf;;;AU)")
+        below = os.path.join(shared, "x", "library")
+        problems = winutil.private_path_problems(below)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("%s lets " % shared, problems[0])
+        self.assertIn("delete, rename or change the permissions", problems[0])
+        self.assertIn("change what is in it", winutil.private_path_problems(shared)[0])
+        self.assertEqual(winutil.private_path_problems(shared, leaf_rights=0), [])
+        drive_like = self.folder("drive-like", "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;%(user)s)(A;;0x4;;;AU)"
+                                               "(A;OICIIO;0x1301bf;;;AU)")
+        self.assertEqual(winutil.private_path_problems(os.path.join(drive_like, "new", "library")), [])
+
+    def test_a_drive_root_cannot_be_renamed_so_its_delete_right_does_not_count(self):
+        asked = {}
+
+        def access(path, rights, trusted=None):
+            asked[path] = rights
+            return ["S-1-5-11"] if rights & 0x10000 else []
+
+        target = os.path.join(self.root, "library")
+        with mock.patch.object(winutil, "folder_access", access):
+            problems = winutil.private_path_problems(target)
+        drive = os.path.splitdrive(target)[0] + "\\"
+        self.assertEqual(asked[drive], winutil.FOLDER_REPLACE_RIGHTS & ~0x10000)
+        self.assertEqual(asked[self.root], winutil.FOLDER_REPLACE_RIGHTS)
+        self.assertFalse(any(problem.startswith(drive + " ") for problem in problems), problems)
+        self.assertTrue(any(problem.startswith(self.root + " lets ") for problem in problems))
+
+    def test_owners_links_and_unreadable_folders(self):
+        theirs = self.folder("theirs")
+        real = winutil.folder_owner
+        with mock.patch.object(winutil, "folder_owner",
+                               lambda path: "S-1-5-19" if path == theirs else real(path)):
+            problems = winutil.private_path_problems(os.path.join(theirs, "library"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("%s belongs to " % theirs, problems[0])
+        with mock.patch.object(winutil, "folder_owner", lambda path: None if path == theirs else real(path)):
+            self.assertIn("no owner", winutil.private_path_problems(theirs)[0])
+
+        def unreadable(path):
+            if path == theirs:
+                raise OSError(5, "Access is denied")
+            return real(path)
+
+        with mock.patch.object(winutil, "folder_owner", unreadable):
+            self.assertIn("cannot be read", winutil.private_path_problems(theirs)[0])
+        import _winapi
+        junction = os.path.join(self.root, "junction")
+        _winapi.CreateJunction(theirs, junction)
+        self.addCleanup(lambda: os.path.lexists(junction) and os.rmdir(junction))
+        self.assertTrue(winutil.is_reparse_point(junction))
+        self.assertFalse(winutil.is_reparse_point(theirs))
+        for path in (junction, os.path.join(junction, "library")):
+            self.assertIn("junction or a link", winutil.private_path_problems(path)[0])
+
+    def test_made_by_an_unelevated_process(self):
+        result = run_filtered(self, PRIVATE_CHILD)
+        self.assertIs(result["elevated"], False)
+        self.assertTrue(result["made"])
+        self.assertEqual(result["owner"], result["user"])
+        self.assertTrue(result["dacl"].startswith("D:P"))
+        self.assertEqual(result["problems"], [])
+
+
 def adapter(vendor, name, luid, software=False, vendor_id=None):
     ids = {"nvidia": "0x10DE", "amd": "0x1002", "intel": "0x8086", "other": "0x1414"}
     return {"vendor": vendor, "vendor_id": vendor_id or ids[vendor], "device_id": "0x0001", "name": name,

@@ -19,6 +19,8 @@ when forced, and it never writes outside the runner's hosts folder.
     sync_host(cfg, runner_id, build_key, provider, force=False) -> record (+ copied_now, version, dlss_dir, ...)
     host_status(cfg, runner_id, build_key, provider)            -> {state, detail, host_dir, record, starts}
     host_dirs(cfg)                                              -> every host folder (library and old form)
+    payload_problem(cfg, runner_id, build_key)                  -> None, or why the payload differs from build.json
+    host_problem(cfg, runner_id, build_key, provider)           -> None, or why the host is not an exact copy
 
 A runner of an old configuration file (bench.py --config with runners.<name>.exe) still works through the
 three-argument form sync_host(cfg, name, provider) / host_status(cfg, name, provider): its host is
@@ -256,6 +258,61 @@ def _library_status(cfg, runner_id, build_key, provider):
     else:
         result.update(state="current", detail="copy of %s" % record.get("copied_utc", "?"))
     return result
+
+
+def _files_of(folder):
+    """{relative path with forward slashes, lower case: (relative path as it is, full path)} of every file under
+    folder."""
+    found = {}
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(root, name)
+            relative = os.path.relpath(path, folder).replace("\\", "/")
+            found[relative.lower()] = (relative, path)
+    return found
+
+
+def payload_problem(cfg, runner_id, build_key):
+    """Why the payload of a library build no longer is what was added, or None: its tree hash (relative path, size
+    and SHA-256 of every file) must equal payload_tree_sha256 of build.json."""
+    build, payload, _exe = _build_parts(cfg, runner_id, build_key)
+    recorded = build.get("payload_tree_sha256") or (build.get("payload") or {}).get("tree_sha256")
+    if not recorded:
+        return "build %s of %s has no payload hash in its record" % (build_key, runner_id)
+    entries = [(relative, os.path.getsize(path), sha256_file(path)) for relative, path in _files_of(payload).values()]
+    if tree_digest(entries) != recorded:
+        return "the files of build %s of %s changed since it was added" % (build_key, runner_id)
+    return None
+
+
+def host_problem(cfg, runner_id, build_key, provider):
+    """Why the host of a library build is not exactly what sync_host makes of it, or None: it must hold the
+    payload's files, D3D12\\ from the shared runtime when the payload has none, its record and nothing else, each
+    file with the SHA-256 of its source. Checked before a program of the host is started with administrator rights
+    (library.apply_nvprofile), after payload_problem."""
+    _build, payload, _exe = _build_parts(cfg, runner_id, build_key)
+    folder = host_dir(cfg, runner_id, build_key, provider)
+    if not os.path.isdir(folder):
+        return "there is no host for build %s yet" % build_key
+    expected = {key: path for key, (_relative, path) in _files_of(payload).items()}
+    source, runtime, _runtime_sha = _d3d12_plan(cfg, payload)
+    if source == "runtime":
+        for name in os.listdir(runtime):
+            path = os.path.join(runtime, name)
+            if os.path.isfile(path) and not name.startswith("."):
+                expected[("%s/%s" % (D3D12_FOLDER, name)).lower()] = path
+    found = _files_of(folder)
+    found.pop(RECORD_NAME.lower(), None)
+    extra = sorted(found[key][0] for key in set(found) - set(expected))
+    if extra:
+        return "the host holds files that are not part of build %s: %s" % (build_key, ", ".join(extra[:5]))
+    missing = sorted(key for key in set(expected) - set(found))
+    if missing:
+        return "the host lacks files of build %s: %s" % (build_key, ", ".join(missing[:5]))
+    changed = sorted(found[key][0] for key in expected if sha256_file(found[key][1]) != sha256_file(expected[key]))
+    if changed:
+        return "files of the host differ from build %s: %s" % (build_key, ", ".join(changed[:5]))
+    return None
 
 
 def _library_sync(cfg, runner_id, build_key, provider, force):
