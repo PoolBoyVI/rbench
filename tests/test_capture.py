@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
+import ctypes
 import json
 import shutil
 import subprocess
@@ -129,8 +130,8 @@ class DirectContract(CaptureContract, Temp):
         self.tool = fake_presentmon.FakeTool(os.path.join(self.dir, "state"), target_pid=os.getpid())
 
     def make(self, run_dir, process_name=DEFAULT):
-        made = capture.DirectCapture(None, None, run_dir, self.process_name if process_name is DEFAULT else process_name,
-                                     tool=self.tool)
+        name = self.process_name if process_name is DEFAULT else process_name
+        made = capture.DirectCapture(None, None, run_dir, name, tool=self.tool)
         self.addCleanup(made.abort)
         return made
 
@@ -427,7 +428,8 @@ class Session(Temp):
             return self.launch(exe, args, owner_hwnd)
         self.patches = [mock.patch.object(capture, "launch_broker", side_effect=launch),
                         mock.patch.object(capture, "install_root", return_value=installed(self.dir)),
-                        mock.patch.object(winutil, "is_elevated", return_value=False)]
+                        mock.patch.object(winutil, "is_elevated", return_value=False),
+                        mock.patch.object(capture, "_owner_hwnd", None)]
         for patch in self.patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -466,6 +468,20 @@ class Session(Temp):
         self.assertFalse(capture.broker_running())
         self.assertEqual(self.launch.processes[0].wait(10), 0)
 
+    def test_a_later_start_keeps_the_app_window_for_its_prompt(self):
+        # A broker that left (idle time) is started again by the next capture, which knows no window.
+        user32 = ctypes.WinDLL("user32")
+        user32.GetDesktopWindow.restype = ctypes.c_void_p
+        window = user32.GetDesktopWindow()                    # a window that exists
+        capture.ensure_broker(owner_hwnd=window)
+        capture.shutdown()
+        capture.ensure_broker()
+        self.assertEqual([call[2] for call in self.calls], [window, window])
+        capture.shutdown()
+        with mock.patch.object(capture, "_owner_hwnd", 0x7FFFFFF0):   # gone: no owner rather than a stale one
+            capture.ensure_broker()
+        self.assertIsNone(self.calls[-1][2])
+
     def test_a_declined_prompt(self):
         with mock.patch.object(capture, "launch_broker", side_effect=elevate.ElevationDeclined("No")):
             with self.assertRaises(capture.ElevationDeclined):
@@ -482,6 +498,35 @@ class Session(Temp):
         with mock.patch.object(capture, "install_root", return_value=None):
             with self.assertRaisesRegex(capture.BrokerError, "installed rbench"):
                 capture.ensure_broker()
+
+    def test_check_now_starts_the_broker_once_and_cleans_up(self):
+        result = capture.check_now({}, owner_hwnd=0x99)
+        self.assertEqual(result["backend"], "broker")
+        self.assertEqual(len(self.calls), 1, "the one prompt of this app session")
+        self.assertEqual(self.calls[0][2], 0x99, "the prompt belongs to the app's window")
+        hello = result["hello"]
+        self.assertEqual(set(hello), {"broker", "elevated", "presentmon"})
+        self.assertEqual(hello["presentmon"], {"version": "2.6.1", "sha256_ok": True, "signature": "valid"})
+        self.assertTrue(hello["broker"])
+        # The stand-in broker has this PC's rights: ok follows what its hello says about elevation.
+        self.assertIs(result["ok"], bool(hello["elevated"]), result)
+        if hello["elevated"]:
+            self.assertEqual(result["cleanup"]["found"], {"processes": 0, "session": False})
+            self.assertIn("can capture (backend broker", result["detail"])
+        else:
+            self.assertIsNone(result["cleanup"])
+            self.assertIn("cannot capture", result["detail"])
+        capture.check_now({})
+        self.assertEqual(len(self.calls), 1, "a running broker is asked again, not started again")
+
+    def test_check_now_with_a_declined_prompt(self):
+        with mock.patch.object(capture, "launch_broker", side_effect=elevate.ElevationDeclined("No")):
+            with self.assertRaises(capture.ElevationDeclined):
+                capture.check_now({})
+        with mock.patch.object(capture, "install_root", return_value=None):
+            result = capture.check_now({}, timeout_s=5)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["backend"], "none")
 
     def test_a_broker_that_never_joins(self):
         def launch(exe, args, owner_hwnd=None):
@@ -522,6 +567,98 @@ class Cleanup(Temp):
             result = capture.cleanup_leftovers({"presentmon_exe": os.path.join(self.dir, "pm.exe")})
         self.assertEqual((result["ok"], result["found"]), (True, {"processes": 1, "session": True}))
         self.assertEqual(removed.call_args[0][1], presentmon.SESSION_NAME)
+
+
+GOOD = {"version": "2.6.1", "sha256_ok": True, "signature": "valid", "detail": ""}
+
+
+class CheckNow(Temp):
+    """capture.check_now: "Test now" of the setup wizard and POST /api/capture/test, for every backend."""
+
+    def test_fake(self):
+        result = capture.check_now({"fake": True})
+        self.assertEqual((result["backend"], result["ok"]), ("fake", True))
+        self.assertEqual(result["hello"]["presentmon"]["version"], "2.6.1")
+        self.assertTrue(result["cleanup"]["ok"])
+
+    def test_no_backend_here(self):
+        with mock.patch.object(winutil, "is_elevated", return_value=False), \
+                mock.patch.object(capture, "install_root", return_value=None), \
+                mock.patch.object(capture, "ensure_broker") as broker_start:
+            result = capture.check_now({})
+        self.assertEqual((result["backend"], result["ok"], result["hello"], result["cleanup"]),
+                         ("none", False, None, None))
+        self.assertIn("needs an elevated console or the installed rbench", result["detail"])
+        broker_start.assert_not_called()
+
+    def test_direct(self):
+        cfg = {"presentmon_exe": os.path.join(self.dir, "pm.exe")}
+        with mock.patch.object(winutil, "is_elevated", return_value=True), \
+                mock.patch.object(presentmon.Tool, "describe", return_value=GOOD), \
+                mock.patch.object(presentmon, "remove_leftovers",
+                                  return_value={"processes": 0, "session": True, "stop_exit": 0}) as removed, \
+                mock.patch.object(capture, "ensure_broker") as broker_start:
+            result = capture.check_now(cfg)
+        self.assertEqual((result["backend"], result["ok"]), ("direct", True), result)
+        self.assertEqual(result["hello"], {"broker": None, "elevated": True, "presentmon": {
+            "version": "2.6.1", "sha256_ok": True, "signature": "valid"}})
+        self.assertEqual(result["cleanup"]["found"], {"processes": 0, "session": True})
+        self.assertIn("cleaned up", result["detail"])
+        removed.assert_called_once()
+        broker_start.assert_not_called()
+
+    def test_direct_with_a_file_that_is_not_the_pin(self):
+        cfg = {"presentmon_exe": os.path.join(self.dir, "pm.exe")}
+        with open(cfg["presentmon_exe"], "wb") as handle:
+            handle.write(b"MZ not PresentMon")
+        with mock.patch.object(winutil, "is_elevated", return_value=True), \
+                mock.patch.object(presentmon, "remove_leftovers") as removed:
+            result = capture.check_now(cfg)
+        self.assertEqual((result["backend"], result["ok"], result["cleanup"]), ("direct", False, None))
+        self.assertIs(result["hello"]["presentmon"]["sha256_ok"], False)
+        self.assertIn("failed its check", result["detail"])
+        removed.assert_not_called()
+
+    def test_direct_chosen_but_not_elevated(self):
+        cfg = {"presentmon_exe": os.path.join(self.dir, "pm.exe"), "capture": {"backend": "direct"}}
+        with mock.patch.object(winutil, "is_elevated", return_value=False), \
+                mock.patch.object(presentmon.Tool, "describe", return_value=GOOD), \
+                mock.patch.object(presentmon, "remove_leftovers") as removed:
+            result = capture.check_now(cfg)
+        self.assertEqual((result["backend"], result["ok"]), ("direct", False))
+        self.assertIs(result["hello"]["elevated"], False)
+        self.assertIn("needs an elevated process", result["detail"])
+        removed.assert_not_called()
+
+    def test_a_broker_that_cannot_capture(self):
+        hello = {"ok": True, "broker": "0.2.0", "elevated": False, "presentmon": dict(GOOD)}
+        with mock.patch.object(winutil, "is_elevated", return_value=False), \
+                mock.patch.object(capture, "install_root", return_value=installed(self.dir)), \
+                mock.patch.object(capture, "ensure_broker", return_value=hello), \
+                mock.patch.object(capture, "cleanup_leftovers") as cleaned:
+            result = capture.check_now({})
+        self.assertEqual((result["backend"], result["ok"]), ("broker", False))
+        self.assertEqual(result["hello"]["broker"], "0.2.0")
+        self.assertIn("cannot capture", result["detail"])
+        cleaned.assert_not_called()
+        with mock.patch.object(winutil, "is_elevated", return_value=False), \
+                mock.patch.object(capture, "install_root", return_value=installed(self.dir)), \
+                mock.patch.object(capture, "ensure_broker", side_effect=capture.BrokerError("did not join")):
+            result = capture.check_now({})
+        self.assertEqual((result["ok"], result["hello"]), (False, None))
+        self.assertIn("did not join", result["detail"])
+
+    def test_refused_while_a_capture_runs(self):
+        tool = fake_presentmon.FakeTool(os.path.join(self.dir, "state"), target_pid=os.getpid())
+        made = capture.DirectCapture(None, None, os.path.join(self.dir, "run"), "python.exe", tool=tool)
+        self.addCleanup(made.abort)
+        made.start()
+        with mock.patch.object(capture, "cleanup_leftovers") as cleaned:
+            result = capture.check_now({"fake": True})
+        self.assertFalse(result["ok"])
+        self.assertIn("a capture is running", result["detail"])
+        cleaned.assert_not_called()
+        made.stop()
 
 
 if __name__ == "__main__":
