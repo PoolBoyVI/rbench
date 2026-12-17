@@ -1,17 +1,17 @@
 # CONSTRUCTED fixture, not the log of a real run: line formats of yotikz v2.7 as its logs of 2026-12-14 have them, values as a run of preset b would give them. The game executable's hash, window size and pointers are made up.
 build          unknown (0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
-2026-12-15T06:15:00.410000Z  INFO yotikz_gpu::shader_replace: shader replacements: folder read folder=C:\bench\hosts\yotikz-shvi\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
+2026-12-15T06:15:00.410000Z  INFO yotikz_gpu::shader_replace: shader replacements: folder read folder=C:\work\hosts\yotikz-shvi\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
 2026-12-15T06:15:00.420000Z  INFO yotikz_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\yotikz\dstorage entries=3717 mb=336 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
 mapped at      0x7ffeb1830000 (preferred 0x140000000)
-title          7952987A, storage C:\bench\runs\20261215T061500Z-yotikz-b\data\7952987A/storage (2048 MB)
+title          7952987A, storage C:\work\runs\20261215T061500Z-yotikz-b\data\7952987A/storage (2048 MB)
 console        Xbox Series X
-settings       C:\bench\runs\20261215T061500Z-yotikz-b\data\7952987A\settings.ini: 12 of 96 options set: frame_rate=60, upscaler=off, upscaler_sharpening=off, frame_generation=off, reflex=off, texture_detail=full, gamma=15, decoration_resolution_shift=0, grass_lod=1, shadow_alpha_tinted_shadows=on, vehicle_hd_count=2, manual_mip_bias=0; fixed by the environment: resolution=3840x2160 (YOTIKZ_RESOLUTION)
+settings       C:\work\runs\20261215T061500Z-yotikz-b\data\7952987A\settings.ini: 12 of 96 options set: frame_rate=60, upscaler=off, upscaler_sharpening=off, frame_generation=off, reflex=off, texture_detail=full, gamma=15, decoration_resolution_shift=0, grass_lod=1, shadow_alpha_tinted_shadows=on, vehicle_hd_count=2, manual_mip_bias=0; fixed by the environment: resolution=3840x2160 (YOTIKZ_RESOLUTION)
 resolution     the title's output size this run: 3840x2160 from YOTIKZ_RESOLUTION
 2026-12-15T06:15:00.900000Z  INFO yotikz_gpu::dxgi: display: the mode reported to the title width=3840 height=2160
 2026-12-15T06:15:00.900000Z  INFO yotikz::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output (the UI plane at 3840x2160), 2 of 2 budgets patched
 2026-12-15T06:15:01.180000Z  INFO yotikz_gpu::nvprofile: NVIDIA driver profile: the shader heap setting is set setting=0x001abc0f value=0x40000000
 2026-12-15T06:15:05.100000Z  INFO yotikz_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy
-dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder C:\bench\hosts\yotikz-shvi\dlss, preset M, parameter maps with overloads in reverse order
+dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder C:\work\hosts\yotikz-shvi\dlss, preset M, parameter maps with overloads in reverse order
 dlss           FSR not there: YOTIKZ_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)
 dlss           frame generation by DLSS available: at most 1 generated to each frame of the title (2x)
 dlss           frame generation by FSR not there: AMD's FidelityFX runtime is not there: YOTIKZ_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)

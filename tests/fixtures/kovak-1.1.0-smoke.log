@@ -1,14 +1,14 @@
 # CONSTRUCTED fixture, not the log of a real run: line formats of Kovak v1.1.0 in a smoke run with the hook and the plugin (output 3840x2160, DLSS Quality, frame generation off, zone 1): the start-up lines the checks read, three frame-interval lines, and the fps, hitch and stall lines from 40 s before the flight to 6 s after it. Times, run id and folders follow the smoke record SMOKE["kovak"] in tests\checks_support.py; flight (UTC on its clock): 2026-12-15T07:14:41.162Z to 2026-12-15T07:15:41.375Z. Frame rates, timings, counts, sizes and hashes are made up.
 2026-12-15T07:11:16.194026Z  INFO kovak::startup: kovak build build="KOVAK-BUILD-ID:dev;"
-2026-12-15T07:11:16.352478Z  INFO kovak_gpu::shader_replace: shader replacements: folder read folder=C:\bench\hosts\smoke-kovak\shader-replace usable=94 with_structure_views=64 with_interface=5 refused=0
+2026-12-15T07:11:16.352478Z  INFO kovak_gpu::shader_replace: shader replacements: folder read folder=C:\work\hosts\smoke-kovak\shader-replace usable=94 with_structure_views=64 with_interface=5 refused=0
 2026-12-15T07:11:16.407317Z  INFO kovak_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\kovak\dstorage entries=18513 mb=2253 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
-title          7952987A, storage C:\bench\runs\20261215T071116Z-kovak\data\7952987A/storage (2048 MB)
+title          7952987A, storage C:\work\runs\20261215T071116Z-kovak\data\7952987A/storage (2048 MB)
 console        Xbox Series X
-settings       C:\bench\runs\20261215T071116Z-kovak\data\7952987A\settings.ini: 5 of 112 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (KOVAK_RESOLUTION)
+settings       C:\work\runs\20261215T071116Z-kovak\data\7952987A\settings.ini: 5 of 112 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (KOVAK_RESOLUTION)
 resolution     the title's output size this run: 3840x2160 from KOVAK_RESOLUTION
 2026-12-15T07:11:16.884854Z  INFO kovak::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output, 2 of 2 budgets patched ultrawide_ui=None
 2026-12-15T07:11:21.549908Z  INFO kovak_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy
-dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder C:\bench\hosts\smoke-kovak\dlss, preset K, RR available, parameter maps with overloads in reverse order
+dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder C:\work\hosts\smoke-kovak\dlss, preset K, RR available, parameter maps with overloads in reverse order
 dlss           frame generation off at the start; changed in the layer's menu, made at the first present it is on for
 ui layout      output 3840x2160; the title's UI plane as it came: on 0, 0x0
 settings       the title's first settings apply: ours put in: resolution 3840x2160 (the title's 3840x2160), frame_rate 60 (the title's 30)
