@@ -83,7 +83,7 @@ class RepositoryPins(unittest.TestCase):
         for name in pins.ENTRIES:
             entry = self.data[name]
             for host in entry.get("hosts") or ():
-                self.assertIn(host, pins.KNOWN_HOSTS, name)
+                self.assertTrue(pins.host_allowed(name, host), "%s: %s" % (name, host))
             if entry.get("url"):
                 self.assertTrue(entry["url"].startswith("https://"), name)
                 host = entry["url"].split("/")[2]
@@ -125,6 +125,23 @@ class RepositoryPins(unittest.TestCase):
             self.assertIsNone(hook.get("sha256"))
             self.assertIn("SHA256SUMS", hook["pending"])
         self.assertEqual(hook["version"], 1)
+
+    def test_bootstrapper_pending_text_is_a_way_the_pins_accept(self):
+        boot = self.data["webview2_bootstrapper"]
+        if boot.get("pending"):
+            for words in ("--record webview2_bootstrapper", "--allow-host", "microsoft.com", "hosts"):
+                self.assertIn(words, boot["pending"])
+        self.assertEqual(pins.REDIRECT_DOMAINS, {"webview2_bootstrapper": ("microsoft.com",)})
+
+    def test_inno_setup_is_pinned_by_version_and_hash(self):
+        inno = self.data["inno_setup"]
+        self.assertRegex(inno["version"], r"^\d+\.\d+\.\d+$")
+        if inno.get("pending"):
+            self.assertIsNone(inno.get("sha256"))
+            self.assertIn("--check-inno", inno["pending"])
+            self.assertIn("inno_setup", pins.pending_entries(self.data))
+        else:
+            self.assertRegex(inno["sha256"], r"^[0-9a-f]{64}$")
 
     def test_python_runtime_is_314(self):
         self.assertTrue(self.data["python_embed"]["version"].startswith("3.14."))
@@ -169,6 +186,49 @@ class Validate(unittest.TestCase):
             problems = pins.validate(data)
             self.assertTrue(problems, word)
             self.assertIn(word, " ".join(problems), problems)
+
+    def test_completed_bootstrapper_pin_names_its_microsoft_download_host(self):
+        # The pin completed the way its pending text says: the redirect host the record named is added to hosts.
+        completed = {"name": "Microsoft Edge WebView2 Evergreen bootstrapper", "version": None,
+                     "url": "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+                     "hosts": ["go.microsoft.com", "cdn-example.dl.delivery.mp.microsoft.com"],
+                     "file": "MicrosoftEdgeWebview2Setup.exe", "bytes": 1234567, "sha256": "e" * 64,
+                     "signer": "Microsoft Corporation", "fetched_utc": "2026-12-01T00:00:00Z"}
+        self.assertEqual(pins.validate(minimal_pins(webview2_bootstrapper=completed)), [])
+        self.assertEqual(pins.require(minimal_pins(webview2_bootstrapper=completed), "webview2_bootstrapper")["sha256"],
+                         "e" * 64)
+        # the repository's pins.json with that entry still reads (pins.read refused the whole file before)
+        folder = temp_folder(self)
+        data = pins.read(REPO_PINS)
+        data["webview2_bootstrapper"] = completed
+        self.assertEqual(pins.read(write_json(os.path.join(folder, "pins.json"), data))["webview2_bootstrapper"]
+                         ["hosts"][1], "cdn-example.dl.delivery.mp.microsoft.com")
+
+    def test_redirect_hosts_only_inside_the_publishers_domain_and_only_for_that_entry(self):
+        good = "cdn-example.dl.delivery.mp.microsoft.com"
+        self.assertTrue(pins.host_allowed("webview2_bootstrapper", good))
+        self.assertTrue(pins.host_allowed("webview2_bootstrapper", "Download.Microsoft.com"))
+        self.assertTrue(pins.host_allowed("presentmon", "github.com"))
+        for host in ("microsoft.com", "microsoft.com.example.net", "evilmicrosoft.com", "cdn..microsoft.com",
+                     "*.microsoft.com", "cdn.microsoft.com:443", "cdn.microsoft.com/x", "-cdn.microsoft.com",
+                     "", None, "example.net"):
+            self.assertFalse(pins.host_allowed("webview2_bootstrapper", host), host)
+        for name in ("presentmon", "python_embed", "webview2_nuget", "hook_pack", "vise"):
+            self.assertFalse(pins.host_allowed(name, good), name)
+        problems = pins.validate(minimal_pins(presentmon={"pending": "x", "hosts": ["github.com", good]}))
+        self.assertTrue(any(good in problem for problem in problems), problems)
+        problems = pins.validate(minimal_pins(webview2_bootstrapper={"pending": "x",
+                                                                     "hosts": ["microsoft.com.example.net"]}))
+        self.assertTrue(any("inside microsoft.com" in problem for problem in problems), problems)
+
+    def test_a_complete_inno_setup_pin_needs_version_and_sha256(self):
+        self.assertEqual(pins.validate(minimal_pins(inno_setup={"version": "6.7.1", "sha256": "f" * 64})), [])
+        for entry, word in (({"version": "6.7.1", "sha256": None}, "inno_setup.sha256 is empty"),
+                            ({"sha256": "f" * 64}, "inno_setup.version is empty")):
+            problems = pins.validate(minimal_pins(inno_setup=entry))
+            self.assertTrue(any(word in problem for problem in problems), problems)
+        with self.assertRaises(pins.PinPending):
+            pins.require(minimal_pins(), "inno_setup", pins.CHECKED["inno_setup"])
 
     def test_bundled_file_may_leave_entries_out(self):
         self.assertEqual(pins.validate({"schema": pins.BUNDLED_SCHEMA, "presentmon": {"sha256": "b" * 64}}), [])
@@ -447,6 +507,40 @@ class FetchPinned(unittest.TestCase):
         with self.assertRaises(fetch_pinned.CheckFailed) as caught:
             fetch_pinned.fetch_entry("hook_pack", entry, self.out, self.source)
         self.assertIn("hook-pack.json", str(caught.exception))
+
+    def test_record_refuses_a_host_the_pin_could_not_name_before_any_download(self):
+        server = _Server({"/boot.exe": b"never asked"})
+        self.addCleanup(server.close)
+        entry = {"url": server.url("/boot.exe"), "hosts": [server.host], "file": "boot.exe"}
+        path = self.pins_file()
+        data = pins.read(path)
+        data["webview2_bootstrapper"] = dict(data["webview2_bootstrapper"], **entry)
+        with self.assertRaises(fetch_pinned.CheckFailed) as caught:
+            fetch_pinned.record_entry("webview2_bootstrapper", data["webview2_bootstrapper"], self.out,
+                                      ["cdn.example.net"])
+        self.assertIn("cdn.example.net", str(caught.exception))
+        self.assertIn("microsoft.com", str(caught.exception))
+        self.assertEqual(server.asked, [])
+        code, text = self.run_main(["--out", self.out, "--pins", path, "--record", "webview2_bootstrapper",
+                                    "--allow-host", "microsoft.com.example.net"])
+        self.assertEqual(code, fetch_pinned.EXIT_FAILED)
+        self.assertIn("may only name", text)
+        self.assertEqual(server.asked, [])
+
+    def test_record_prints_the_hosts_to_pin(self):
+        data = b"constructed bootstrapper stand-in" * 50
+        server = _Server({"/boot.exe": data})
+        self.addCleanup(server.close)
+        os.makedirs(self.out)
+        entry = {"url": server.url("/boot.exe"), "hosts": [server.host], "file": "MicrosoftEdgeWebview2Setup.exe"}
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            values = fetch_pinned.record_entry("webview2_bootstrapper", entry, self.out,
+                                               ["cdn-example.dl.delivery.mp.microsoft.com"])
+        self.assertEqual((values["sha256"], values["bytes"]), (sha(data), len(data)))
+        self.assertEqual(values["hosts"], [server.host])
+        self.assertRegex(values["fetched_utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(json.loads(buffer.getvalue())["webview2_bootstrapper"]["sha256"], sha(data))
 
     def test_download_through_the_pins_hosts_only(self):
         data = b"served bytes" * 100

@@ -56,9 +56,13 @@ AppUpdatesURL={#ProjectUrl}/releases
 VersionInfoVersion={#AppVersion}
 VersionInfoProductName=rbench
 VersionInfoDescription=rbench setup
-; Per machine: the program folder must not be writable by the user (the capture broker runs elevated from it).
+; Per machine, and only inside Program Files: the capture broker (rbench-capture.exe) runs elevated from the program
+; folder, so nobody but administrators may change anything in it (design 2.1, 2.5). There is no folder page; a /DIR=
+; outside Program Files is refused, and the folder gets an access list of its own before anything is installed into
+; it (PrepareToInstall in [Code]).
 PrivilegesRequired=admin
 DefaultDirName={autopf}\rbench
+DisableDirPage=yes
 DefaultGroupName=rbench
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
@@ -135,6 +139,17 @@ const
   WebView2UserKey = 'Software\Microsoft\EdgeUpdate\Clients\';
   WebView2Missing = 'rbench needs the Microsoft Edge WebView2 Runtime. Install it from Microsoft''s WebView2 page (Evergreen Standalone Installer works offline), or start rbench with --browser to use your web browser.';
   ProtectedAccess = '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX';
+  { The program folder's own access list: nothing inherited; SYSTEM and Administrators full; Users and app containers
+    read and execute, as Program Files gives them; OWNER RIGHTS read and execute, so that whoever owns a file in it
+    (on some PCs what an administrator makes belongs to that account, not to Administrators) gets no right to change
+    its permissions. Nobody but administrators may then change what the elevated capture broker loads from here. }
+  ProgramAccess = '/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX *S-1-15-2-1:(OI)(CI)RX *S-1-15-2-2:(OI)(CI)RX *S-1-3-4:(OI)(CI)RX';
+  OutsideProgramFiles = 'rbench installs only into a folder inside %1, not into %2. Its capture helper runs with administrator rights from the program folder, so only administrators may change that folder, and inside %1 Windows makes sure of that. Run setup again without /DIR=, or with /DIR= naming a folder inside %1; if an earlier rbench is installed in %2, uninstall it first.';
+  ProgramFolderUnprotected = 'rbench could not give its program folder %1 the access list it needs (only administrators may change it). Nothing was installed; the setup log names the step that failed.';
+  ProgramFolderLink = 'rbench''s program folder %1 holds a junction or link (%2). Setup changes no permissions through one: remove it, then run setup again. Nothing was installed.';
+  { FILE_ATTRIBUTE_REPARSE_POINT and FILE_ATTRIBUTE_DIRECTORY of TFindRec.Attributes }
+  ReparsePointAttribute = $400;
+  DirectoryAttribute = $10;
   BootstrapperName = 'MicrosoftEdgeWebview2Setup.exe';
 
 var
@@ -244,10 +259,109 @@ begin
     Log('protected ' + Folder);
 end;
 
+{ Whether Folder lies inside Program Files ({autopf}), where only administrators may make or change anything. A path
+  with .. counts as Windows resolves it; another spelling of Program Files (an 8.3 name) is refused. }
+function InsideProgramFiles(const Folder: String): Boolean;
+var
+  Root, Path: String;
+begin
+  Root := AddBackslash(Lowercase(ExpandFileName(ExpandConstant('{autopf}'))));
+  Path := AddBackslash(Lowercase(ExpandFileName(Folder)));
+  Result := (Length(Path) > Length(Root)) and (Copy(Path, 1, Length(Root)) = Root);
+end;
+
+{ The first junction or link inside Folder, or '' when there is none; never entered. }
+function LinkInside(const Folder: String): String;
+var
+  FindRec: TFindRec;
+  Opened, More: Boolean;
+begin
+  Result := '';
+  Opened := FindFirst(AddBackslash(Folder) + '*', FindRec);
+  More := Opened;
+  while More and (Result = '') do
+  begin
+    if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+    begin
+      if (FindRec.Attributes and ReparsePointAttribute) <> 0 then
+        Result := AddBackslash(Folder) + FindRec.Name
+      else if (FindRec.Attributes and DirectoryAttribute) <> 0 then
+        Result := LinkInside(AddBackslash(Folder) + FindRec.Name);
+    end;
+    if Result = '' then
+      More := FindNext(FindRec);
+  end;
+  if Opened then
+    FindClose(FindRec);
+end;
+
+{ Before anything is installed: the program folder (made here when new) gets owner Administrators and ProgramAccess,
+  nothing inherited; everything an earlier version left in it loses entries of its own and inherits that list (a
+  folder with a junction or link in it is refused first, so that nothing outside it changes). '' when done, else
+  why not. }
+function ProtectProgramFolder(const Folder: String): String;
+var
+  Target, Link: String;
+  Made: Boolean;
+begin
+  Result := '';
+  Made := not DirExists(Folder);
+  if Made and not ForceDirectories(Folder) then
+    Result := FmtMessage(ProgramFolderUnprotected, [Folder])
+  else
+  begin
+    Link := LinkInside(Folder);
+    if Link <> '' then
+      Result := FmtMessage(ProgramFolderLink, [Folder, Link])
+    else
+    begin
+      Target := AddQuotes(Folder);
+      if not (RunIcacls(Target + ' /setowner *S-1-5-32-544 /Q') and RunIcacls(Target + ' /reset /T /L /Q') and
+              RunIcacls(Target + ' ' + ProgramAccess + ' /Q')) then
+        Result := FmtMessage(ProgramFolderUnprotected, [Folder]);
+    end;
+  end;
+  if Result = '' then
+    Log('protected ' + Folder)
+  else if Made then
+    RemoveDir(Folder);
+end;
+
+{ After the files: Administrators own everything in the program folder (what setup made belongs to the installing
+  account), then the folder gets ProgramAccess again: a change of owner turns OWNER RIGHTS entries off, and that
+  entry is what keeps whoever makes a file there later from changing its permissions. Not fatal (the files are in
+  place by now); the release workflow checks the result with build_dist.py --check-install-folder. }
+procedure OwnProgramFolder(const Folder: String);
+var
+  Tree: String;
+begin
+  Tree := AddQuotes(Folder);
+  if RunIcacls(Tree + ' /setowner *S-1-5-32-544 /T /L /Q') and RunIcacls(Tree + ' ' + ProgramAccess + ' /Q') then
+    Log('Administrators own everything in ' + Folder)
+  else
+    Log('could not make Administrators the owner of everything in ' + Folder + ' and give it its access list again');
+end;
+
+{ Setup stops here when the program folder is not inside Program Files or cannot get its access list: the Preparing
+  to Install page shows why, a silent setup ends with exit code 7, and nothing is installed. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Folder: String;
+begin
+  Folder := ExpandConstant('{app}');
+  if not InsideProgramFiles(Folder) then
+    Result := FmtMessage(OutsideProgramFiles, [ExpandConstant('{autopf}'), Folder])
+  else
+    Result := ProtectProgramFolder(Folder);
+  if Result <> '' then
+    Log(Result);
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
+    OwnProgramFolder(ExpandConstant('{app}'));
     ProtectFolder(ExpandConstant('{commonappdata}\rbench'));
     ProtectFolder(ExpandConstant('{commonappdata}\rbench\capture'));
     ProtectFolder(ExpandConstant('{commonappdata}\rbench\logs'));

@@ -713,6 +713,134 @@ def check_capture_folders():
     return problems
 
 
+def check_inno(path, data=None, say=print):
+    """[problems] unless path (ISCC.exe of the build image) is the pinned Inno Setup compiler: pins.inno_setup is
+    complete (not pending) and its sha256 is the file's. The file's sha256 and size are printed first either way, so
+    that a maintainer can record the pin from the release log."""
+    data = data if data is not None else pins.read(pins.pins_path(ROOT))
+    if not os.path.isfile(path):
+        return ["%s does not exist" % path]
+    found, size = sha256_of(path), os.path.getsize(path)
+    say("inno_setup: %s: sha256 %s, %d bytes" % (path, found, size))
+    try:
+        entry = pins.require(data, "inno_setup", pins.CHECKED["inno_setup"])
+    except pins.PinError as error:
+        return [str(error)]
+    if found != entry["sha256"].lower():
+        return ["%s has sha256 %s, packaging/pins.json inno_setup (version %s) names %s" % (
+            path, found, entry.get("version"), entry["sha256"].lower())]
+    return []
+
+
+# Owns Program Files and may change it (Windows' own service SID, the same on every PC).
+TRUSTED_INSTALLER = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+INSTALL_CHECK_MAX_PROBLEMS = 20
+
+
+def _install_tree(folder):
+    """folder, then every folder and file in it (paths); junctions and links are yielded, never entered."""
+    from rbench import broker
+    pending = [folder]
+    while pending:
+        current = pending.pop()
+        yield current
+        if current != folder and broker.is_reparse_point(current):
+            continue
+        if os.path.isdir(current):
+            with os.scandir(current) as entries:
+                for entry in sorted(entries, key=lambda item: item.name, reverse=True):
+                    pending.append(entry.path)
+
+
+def _access_list(path):
+    """The access list (DACL) of path as SDDL text; raises OSError when it cannot be read."""
+    import ctypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32")
+    advapi32.GetNamedSecurityInfoW.argtypes = [ctypes.c_wchar_p, ctypes.c_int, ctypes.c_uint32, ctypes.c_void_p,
+                                               ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                               ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetNamedSecurityInfoW.restype = ctypes.c_uint32
+    advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(ctypes.c_wchar_p), ctypes.c_void_p]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    descriptor = ctypes.c_void_p()
+    code = advapi32.GetNamedSecurityInfoW(path, 1, 0x4, None, None, None, None, ctypes.byref(descriptor))
+    if code:
+        raise OSError(code, "the permissions of %s cannot be read" % path)
+    text = ctypes.c_wchar_p()
+    try:
+        if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 0x4, ctypes.byref(text),
+                                                                            None):
+            raise OSError(ctypes.get_last_error(), "the permissions of %s cannot be read" % path)
+        try:
+            return text.value
+        finally:
+            kernel32.LocalFree(text)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def passes_owner_rights(sddl):
+    """Whether an access list (SDDL) holds an OWNER RIGHTS entry that passes on to the files and folders made in the
+    folder (OI and CI, not inherit-only). Such an entry (read and execute) takes from whoever makes a file there the
+    right an owner otherwise always has: to change its permissions. Windows turns these entries off (inherit-only,
+    passed to nothing) when the folder's owner changes, so setup gives the folder its list again after that."""
+    for flags in re.findall(r"\(A;([A-Z]*);[^;()]*;;;OW\)", sddl):
+        pairs = set(re.findall("..", flags))
+        if {"OI", "CI"} <= pairs and "IO" not in pairs:
+            return True
+    return False
+
+
+def check_install_folder(folder):
+    """[problems] unless the installed program folder is as the elevated capture broker (rbench-capture.exe runs
+    from it as administrator) needs it (design 2.1, 2.5): no junction or link on its way or in it; it and everything
+    in it owned by Administrators or SYSTEM, and nobody else may change, add, delete or re-permission anything in
+    it; every folder in it passes OWNER RIGHTS on (passes_owner_rights); through its parent nobody else
+    (TrustedInstaller aside, which owns Program Files) may delete or replace it."""
+    from rbench import broker
+    folder = os.path.abspath(folder)
+    if not os.path.isdir(folder):
+        return ["%s is not a folder" % folder]
+    problems = []
+    links = broker.reparse_points_on(folder)
+    if links:
+        problems.append("%s has a junction or link on its way (%s)" % (folder, ", ".join(links)))
+    parent = os.path.dirname(folder)
+    others = [sid for sid in broker.loose_access(parent, broker._REPLACE_RIGHTS) if sid != TRUSTED_INSTALLER]
+    if others:
+        problems.append("%s lets %s delete or replace the program folder" % (parent, ", ".join(others)))
+    for path in _install_tree(folder):
+        if len(problems) > INSTALL_CHECK_MAX_PROBLEMS:
+            break
+        if path != folder and broker.is_reparse_point(path):
+            problems.append("%s is a junction or link" % path)
+            continue
+        try:
+            owner = broker.owner_sid(path)
+            loose = broker.loose_access(path)
+        except OSError as error:
+            problems.append(str(error))
+            continue
+        if owner not in broker.TRUSTED_OWNERS:
+            problems.append("%s is owned by %s, not by Administrators or SYSTEM" % (path, owner))
+        if loose:
+            problems.append("%s may be changed by %s" % (path, ", ".join(loose)))
+        if os.path.isdir(path):
+            try:
+                passed = passes_owner_rights(_access_list(path))
+            except OSError as error:
+                problems.append(str(error))
+                continue
+            if not passed:
+                problems.append("%s passes no OWNER RIGHTS entry to what is made in it: whoever makes a file there "
+                                "later could change its permissions" % path)
+    if len(problems) > INSTALL_CHECK_MAX_PROBLEMS:
+        problems = problems[:INSTALL_CHECK_MAX_PROBLEMS] + ["(more problems not listed)"]
+    return problems
+
+
 def verify_install(folder):
     """The files of an installed (or assembled) image against its install-manifest.json: [problems], [] when every
     listed file is there with its sha256 and no other file is."""
@@ -775,6 +903,10 @@ def make_parser():
                         help="print rbench's version, the project page or the pinned Inno Setup version")
     parser.add_argument("--check-capture-folders", action="store_true",
                         help="the installed capture folders are as the capture broker requires")
+    parser.add_argument("--check-install-folder", default=None, metavar="FOLDER",
+                        help="the installed program folder may be changed by SYSTEM and Administrators only")
+    parser.add_argument("--check-inno", default=None, metavar="ISCC",
+                        help="ISCC.exe is the Inno Setup compiler packaging/pins.json pins (prints its sha256)")
     parser.add_argument("--setup-out", default=None)
     parser.add_argument("--pins", default=None)
     parser.add_argument("--notice", default=None, help="NOTICE.md to bundle (default: the repository's)")
@@ -815,6 +947,10 @@ def main(argv=None):
             checks = check_signed(options.check_signed, pins.read(options.pins or pins.pins_path(ROOT)))
         elif options.check_capture_folders:
             checks = check_capture_folders()
+        elif options.check_install_folder:
+            checks = check_install_folder(options.check_install_folder)
+        elif options.check_inno:
+            checks = check_inno(os.path.abspath(options.check_inno), pins.read(options.pins or pins.pins_path(ROOT)))
         if checks is not None:
             for problem in checks:
                 sys.stderr.write("build_dist: %s\n" % problem)
