@@ -229,7 +229,8 @@ def read_hook_pack_manifest(folder):
 
 
 def _pinned_hook_pack():
-    """The release's hook-pack pin from rbench.pins (WP-J), or None in a checkout without it."""
+    """The release's hook-pack pin from rbench.pins (WP-J), or None in a checkout without it. A pin that is still
+    pending, or names no files, is no pin either (packaging/pins.json before the hook pack's first CI release)."""
     try:
         from . import pins
     except ImportError:
@@ -239,7 +240,9 @@ def _pinned_hook_pack():
     except Exception:                   # another owner's module: no pins is "not pinned", not a crash
         return None
     entry = loaded.get("hook_pack") if isinstance(loaded, dict) else None
-    return entry if isinstance(entry, dict) else None
+    if not isinstance(entry, dict) or entry.get("pending") or not isinstance(entry.get("files"), dict):
+        return None
+    return entry
 
 
 def verify_hook_pack(cfg=None):

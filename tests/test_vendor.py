@@ -197,6 +197,23 @@ class HookPackTest(Case):
                     mock.patch.object(rbench, "pins", module, create=True):
                 self.assertEqual(ORIGINAL_PINNED(), expected)
 
+    def test_a_pending_pin_or_one_without_files_is_no_pin(self):
+        files = {name: sha(data) for name, data in PACK_FILES.items()}
+        entries = ({"version": 1, "files": None, "pending": "waits for the first CI build"},
+                   {"version": 1, "files": files, "pending": "waits for the first CI build"},
+                   {"version": 1, "files": None},
+                   {"version": 1})
+        for entry in entries:
+            fake = types.ModuleType("rbench.pins")
+            fake.load = lambda entry=entry: {"hook_pack": entry}
+            with mock.patch.dict(sys.modules, {"rbench.pins": fake}), \
+                    mock.patch.object(rbench, "pins", fake, create=True):
+                self.assertIsNone(ORIGINAL_PINNED(), entry)
+                with mock.patch.object(vendor, "_pinned_hook_pack", ORIGINAL_PINNED):
+                    result = vendor.verify_hook_pack(self.cfg)
+                self.assertFalse(result["pinned"], entry)
+                self.assertTrue(result["ok"], result["problems"])      # version 1 against the pack's 3: no pin
+
     def test_keys_rbench_does_not_read_are_accepted(self):
         manifest = pack_manifest(built_utc="2026-12-01T00:00:00Z", ci={"run": 7, "image": "local"})
         manifest["toolchain"]["core_flags"] = ["/O2", "/GL-", "/Brepro"]
