@@ -36,7 +36,7 @@ NOT_SHOWN_LID = "the lid was closed and no other screen was active, so no frame 
 NOT_SHOWN_OFF = "Windows had switched the display off, so no frame was shown"
 NOT_SHOWN_RECORDED = "run.json records that the game's frames could not be seen on any screen"
 COOLING = "a closed laptop cools differently from an open one"
-DOCS = "docs\\first-runs.md, section 0"
+DOCS = "docs\\user-guide.md, section \"The game must be on a screen\""
 
 FLAG_NOT_SHOWN = "display_not_shown"
 FLAG_LID_CHANGED = "lid_changed"
