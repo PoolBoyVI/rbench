@@ -4,12 +4,12 @@
   "problems": [],
   "warnings": []
  },
- "fps_mean_of_zones": 31.51,
+ "fps_mean_of_zones": 31.47,
  "frame_source": "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents",
  "overall": {
-  "fps_mean": 31.1949,
+  "fps_mean": 31.1553,
   "frametime_p50_ms": 31.8,
-  "low_1pct_fps": 18.906,
+  "low_1pct_fps": 18.882,
   "zones": [
    1,
    2
@@ -39,12 +39,12 @@
      "Hardware: Independent Flip"
     ]
    },
-   "fps_mean": 30.0,
+   "fps_mean": 29.94,
    "frametime_p50_ms": 33.3,
-   "low_1pct_fps": 21.0,
+   "low_1pct_fps": 20.958,
    "name": "downtown",
    "pass": 2,
-   "samples": 1800,
+   "samples": 1796,
    "window_s": 60.0,
    "zone": 2
   }

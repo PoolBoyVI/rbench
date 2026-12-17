@@ -160,6 +160,22 @@ class Report(Folders):
         only_killed = report.write_report(self.run_folder(run_id="second", flags=("runner_killed",)))
         self.assertIn("Verdict: **VALID**", only_killed)
 
+    def test_a_session_that_ended_is_said_in_words(self):
+        # capture.py records session_ended in the capture block and a capture problem (design 7.3.4); the run flag
+        # may be missing, and the note is written once either way.
+        record = dict(GOOD_RECORD, session_ended=True, ok=False,
+                      problems=["the Windows session ended during the capture: the broker stopped it"])
+        note = ("Note: the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
+                "and the capture broker stopped PresentMon in order (flag session_ended).")
+        text = report.write_report(self.run_folder(capture_record=record))
+        self.assertIn(note, text)
+        self.assertIn("Verdict: **INVALID**", text)
+        both = report.write_report(self.run_folder(run_id="second", flags=("session_ended",), capture_record=record))
+        self.assertEqual(both.count("(flag session_ended)"), 1)
+        self.assertEqual(report.run_flags({"flags": ["fake"], "capture": {"session_ended": True}}),
+                         ["fake", "session_ended"])
+        self.assertEqual(report.run_flags({"flags": "odd", "capture": None}), [])
+
     def test_synthetic_frames_are_never_plainly_valid(self):
         text = report.write_report(self.run_folder(capture_record=dict(GOOD_RECORD, fake=True)))
         self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
@@ -711,6 +727,24 @@ class CompareData(unittest.TestCase):
         self.assertEqual(data["lead"]["warnings"][0], "invalid runs are included: this is no result")
         self.assertTrue(data["include_invalid"])
 
+    def test_fake_runs_are_named(self):
+        root = tempfile.mkdtemp(prefix="rbench-report-")
+        self.addCleanup(shutil.rmtree, root, True)
+        folders = []
+        for source in fixture_runs("repeats"):
+            folder = os.path.join(root, os.path.basename(source))
+            shutil.copytree(source, folder)
+            folders.append(folder)
+        self.assertEqual(report.compare_data(folders)["lead"]["warnings"], [])
+        path = os.path.join(folders[0], "run.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        record["flags"] = list(record.get("flags") or []) + ["fake"]
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        self.assertEqual(report.compare_data(folders)["lead"]["warnings"],
+                         ["fake runs are included: they test the tool and measure nothing"])
+
     def test_repeats_that_spread_widen_the_noise(self):
         data = report.compare_data(fixture_runs("spread"))
         self.assertAlmostEqual(data["builds"][0]["spread_pct"], 5.0)
@@ -730,10 +764,12 @@ class CompareData(unittest.TestCase):
         self.assertEqual(lead["warnings"], ["one valid run each: the repeat spread is not known"])
         self.assertEqual(data["zone_leads"][0], {"zone": 1, "winner": "vodka", "text": "vodka, +29.0 % over Kovak"})
         self.assertEqual([(item["runner"], item["fps"], item["delta_pct"]) for item in data["ranking"]],
-                         [("vodka", 39.2275, 0.0), ("kovak", 31.5256, -19.6)])
+                         [("vodka", 39.231, 0.0), ("kovak", 31.527, -19.6)])
+        self.assertEqual([(round(build["fps"], 2), round(build["p50_ms"], 2)) for build in data["builds"][:2]],
+                         [(39.23, 25.38), (31.53, 31.79)])       # the figures of the design's example, rounded
         kovak = data["builds"][1]
         self.assertEqual((kovak["n_valid"], kovak["n_runs"], kovak["fps_runs"], kovak["spread_pct"]),
-                         (1, 3, [31.5256], None))
+                         (1, 3, [31.527], None))
         self.assertEqual([item["run"] for item in data["excluded"]],
                          ["20261104T091000Z-kovak-a", "20261104T092000Z-kovak-a", "20261104T094000Z-yotikz-a"])
         self.assertEqual(data["excluded"][2]["reason"], "invalid: clean.pipelines failed in passes 1 and 2")
@@ -856,13 +892,14 @@ class Rank(unittest.TestCase):
 class OldRuns(Folders):
     """Runs written before rbench-run-2 load, with the new fields "not recorded" (WP-R acceptance 4)."""
 
-    def old_run(self, run_id, zones, root=None):
+    def old_run(self, run_id, zones, root=None, warm=False):
         from rbench import route
         root = root or self.root
-        run_dir, info = build_run(root, run_id=run_id,
+        run_dir, info = build_run(root, run_id=run_id, warm=warm,
                                   zones=tuple((zone, "z%d" % zone, 3.0) for zone in zones))
         data = route.load_route("virage-reference")
-        passes = [{"pass": index + 1, "zone": zone} for index, zone in enumerate(zones)]
+        passes = route.plan_passes(data, list(zones), True) if warm else \
+            [{"pass": index + 1, "zone": zone} for index, zone in enumerate(zones)]
         env = route.plugin_env(data, passes, run_dir)
         path = os.path.join(run_dir, "run.json")
         with open(path, encoding="utf-8") as handle:
@@ -898,6 +935,14 @@ class OldRuns(Folders):
             self.skipTest("route.fingerprint (WP-B) is not in this tree yet")
         run_dir, record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
         self.assertEqual(report.route_fingerprint(record, run_dir), route.fingerprint(data, [1, 5], False))
+
+    def test_a_warm_lap_is_part_of_the_route_key(self):
+        from rbench import route
+        cold, cold_record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        warm, warm_record, _ = self.old_run("20261215T071500Z-vodka-a", (1, 5), warm=True)
+        key = report.route_fingerprint(warm_record, warm)
+        self.assertEqual(key, route.fingerprint(data, [1, 5], True))
+        self.assertNotEqual(key, report.route_fingerprint(cold_record, cold))
 
     def test_old_runs_load_with_the_new_fields_not_recorded(self):
         first, _, _ = self.old_run("20261215T061500Z-vodka-a", (1, 2))
@@ -944,6 +989,113 @@ class RunSummary(Folders):
         row = report.run_summary(run_dir)
         self.assertEqual((row["verdict"], row["fails"]), ("invalid", ["conditions.output_size"]))
 
+
+class RunHistory(Folders):
+    """list_runs, find_run, run_detail and set_label: the run history and the run page (design 7.3.9)."""
+
+    def three_runs(self):
+        first = self.run_folder(run_id="20261215T061500Z-vodka-a", created="2026-12-15T06:15:00Z")
+        second = self.run_folder(run_id="20261215T071500Z-kovak-a", runner="kovak", created="2026-12-15T07:15:00Z",
+                                 checks=[dict(PASSING, status="fail")])
+        third = self.run_folder(run_id="20261216T061500Z-vodka-b", preset="zz-other", created="2026-12-16T06:15:00Z")
+        os.makedirs(os.path.join(self.root, "not-a-run"))
+        return first, second, third
+
+    def test_the_history_newest_first_and_filtered(self):
+        first, second, third = self.three_runs()
+        ids = lambda rows: [row["id"] for row in rows]
+        self.assertEqual(ids(report.list_runs(self.root)), [os.path.basename(third), os.path.basename(second),
+                                                            os.path.basename(first)])
+        self.assertEqual(ids(report.list_runs(self.root, runner="kovak")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, verdict="invalid")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, preset="zz-other")), [os.path.basename(third)])
+        self.assertEqual(ids(report.list_runs(self.root, limit=1)), [os.path.basename(third)])
+        report.set_label(first, "Before the driver update")
+        self.assertEqual(ids(report.list_runs(self.root, q="DRIVER")), [os.path.basename(first)])
+        self.assertEqual(ids(report.list_runs(self.root, q="kovak-a")), [os.path.basename(second)])
+        self.assertEqual(report.list_runs(os.path.join(self.root, "missing")), [])
+        json.dumps(report.list_runs(self.root))
+
+    def test_a_run_is_found_by_its_id_only(self):
+        first, _, _ = self.three_runs()
+        self.assertEqual(report.find_run(self.root, os.path.basename(first)), first)
+        for odd in ("..", "../" + os.path.basename(first), os.path.basename(first) + "\\..", "", "not-a-run",
+                    "missing", None, 7, "a" * 200, "C:x", "/abs"):
+            self.assertIsNone(report.find_run(self.root, odd), odd)
+
+    def test_the_run_page(self):
+        run_dir = self.run_folder(checks=[PASSING, dict(PASSING, id="clean.hitches", status="warn", observed="2 hitches")],
+                                  flags=("runner_killed",))
+        detail = report.run_detail(run_dir)
+        self.assertEqual(detail["schema"], "rbench-run-detail-1")
+        self.assertEqual(detail["summary"], report.run_summary(run_dir))
+        self.assertEqual(detail["verdict"]["verdict"], "valid_with_warnings")
+        self.assertEqual([(zone["zone"], zone["name"]) for zone in detail["zones"]], [(1, "island-road"), (2, "downtown")])
+        self.assertAlmostEqual(detail["zones"][0]["fps"], 40.0)
+        self.assertAlmostEqual(detail["fps_mean_of_zones"], 30.0)
+        self.assertEqual(detail["overall"]["name"], "all zones (pooled)")
+        self.assertEqual(set(detail["zones"][0]), {"zone", "pass", "name", "seconds", "frames", "fps", "low_1pct_fps",
+                                                   "low_0_1pct_fps", "p50_ms", "p95_ms", "p99_ms", "p99_9_ms",
+                                                   "frames_over_100ms", "worst_ms"})
+        self.assertEqual(detail["checks"]["counts"], {"pass": 1, "warn": 1, "fail": 0, "unknown": 0})
+        self.assertEqual([(issue["id"], issue["status"]) for issue in detail["checks"]["issues"]],
+                         [("clean.hitches", "warn")])
+        self.assertTrue(detail["checks"]["issues"][0]["text"])
+        self.assertEqual(detail["flags"], [{"flag": "runner_killed", "text": report.FLAG_WORDS["runner_killed"]}])
+        fields = {item["field"]: item for item in detail["conditions"]}
+        self.assertEqual(set(fields), set(report.KEY_FIELDS))
+        self.assertEqual(fields["preset"]["class"], "blocking")
+        self.assertIsNone(fields["save kind"]["value"])          # an rbench-run-1 record: not recorded
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            timeline = json.load(handle)["timeline_qpc"]
+        self.assertEqual(detail["timing"], {   # seconds from the runner's start, as the run page says them
+            "world_reached_s": round((timeline["first_event"] - timeline["runner_started"]) / 1e7, 1),
+            "run_s": round((timeline["runner_exited"] - timeline["runner_started"]) / 1e7, 1)})
+        self.assertIn({"name": "run.json", "bytes": os.path.getsize(os.path.join(run_dir, "run.json"))},
+                      detail["files"])
+        json.dumps(detail)
+
+    def test_the_run_page_of_damaged_folders(self):
+        detail = report.run_detail(os.path.join(self.root, "no-such-run"))
+        self.assertEqual((detail["verdict"]["verdict"], detail["zones"], detail["files"], detail["overall"]),
+                         ("invalid", [], [], None))
+        self.assertEqual(detail["timing"], {"world_reached_s": None, "run_s": None})
+        run_dir = self.run_folder(analysed=False, checks=None)
+        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
+            handle.write('{"timeline_qpc": {"runner_started": "x"}, "qpc_hz": 0, "flags": [3]}')
+        detail = report.run_detail(run_dir)
+        self.assertEqual((detail["timing"]["run_s"], detail["checks"]["present"], detail["flags"]), (None, False, []))
+        json.dumps(detail)
+
+    def test_a_label_is_set_in_run_json_and_the_report(self):
+        run_dir = self.run_folder()
+        report.write_report(run_dir)
+        row = report.set_label(run_dir, "  Before the driver update  ")
+        self.assertEqual(row["label"], "Before the driver update")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual(record["label"], "Before the driver update")
+        self.assertEqual(record["status"], "complete")            # the rest of the record is kept
+        with open(os.path.join(run_dir, report.REPORT_NAME), encoding="utf-8") as handle:
+            self.assertIn("Before the driver update", handle.read())
+        self.assertFalse([name for name in os.listdir(run_dir) if name.endswith(".tmp")])
+        self.assertEqual(report.set_label(run_dir, "")["label"], "")
+
+    def test_a_label_that_cannot_be_set(self):
+        run_dir = self.run_folder()
+        for label, words in ((None, "text"), ("x" * 201, "longer"), ("two\nlines", "control"), ("bell\x07", "control")):
+            with self.assertRaises(report.LabelError) as caught:
+                report.set_label(run_dir, label)
+            self.assertIn(words, str(caught.exception))
+        for status in ("preparing", "prepared", "running"):
+            live = self.run_folder(run_id="live-%s" % status, status=status)
+            with self.assertRaises(report.LabelError) as caught:
+                report.set_label(live, "x")
+            self.assertIn("still being written", str(caught.exception))
+        with self.assertRaises(OSError):
+            report.set_label(os.path.join(self.root, "no-such-run"), "x")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["label"], "")
 
 if __name__ == "__main__":
     unittest.main()

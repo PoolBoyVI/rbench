@@ -22,7 +22,11 @@ FIRST_FLIGHT = 1_200_000_000        # ticks of the first pass's phase/flight eve
 PASS_SPACING = 400_000_000          # from one flight start to the next
 WINDOW_EXTRA = 400_000              # the finish event comes 40 ms after the planned seconds, as in real runs
 DEFAULT_ZONES = ((1, "island-road", 3.0), (2, "downtown", 3.0))
-GOOD_RECORD = {"tool": "PresentMon 2.6.1", "exe": "C:\\work\\tools\\PresentMon-2.6.1-x64.exe", "sha256": "80" * 32,
+# The constructed hash every made-up file of these tests carries (tests/publishable-allow.txt explains it): never a
+# real file's sha256.
+CONSTRUCTED_SHA256 = "0123456789abcdef" * 4
+GOOD_RECORD = {"tool": "PresentMon 2.6.1", "exe": "C:\\work\\tools\\PresentMon-2.6.1-x64.exe",
+               "sha256": CONSTRUCTED_SHA256,
                "session": presentmon.SESSION_NAME, "csv": "presentmon-frames.csv", "capture_exit": 0, "stop_exit": 0,
                "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0, "stderr": "", "csv_exists": True}
 
@@ -123,8 +127,8 @@ def display_sample(lid):
 def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEFAULT_ZONES, warm=False,
               step_ticks=(250_000, 500_000), status="complete", failure=None, flags=(), pid=4242, unfinished_pass=None,
               capture=True, capture_record=GOOD_RECORD, capture_options=None, hitches=None, last_stamp=None,
-              preset="zz-test", preset_sha="ab" * 32, gpu="Example GPU", driver="30.0.10.0001", run_json=True,
-              events=True, tool_version="0.1.0", save_sha="ce" * 32, created="2026-12-15T06:15:00Z", lid="open"):
+              preset="zz-test", preset_sha=CONSTRUCTED_SHA256, gpu="Example GPU", driver="30.0.10.0001", run_json=True,
+              events=True, tool_version="0.1.0", save_sha=CONSTRUCTED_SHA256, created="2026-12-15T06:15:00Z", lid="open"):
     """Write a run folder and return (run_dir, info). step_ticks gives the present interval inside each pass's window."""
     run_dir = os.path.join(root, run_id)
     os.makedirs(run_dir)
@@ -150,12 +154,12 @@ def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEF
         "runner": {"name": runner, "exe_name": exe_name, "version": "v0.7.4", "source_commit": "18b1fcf",
                    "exe_sha256": "11" * 32, "host_dir": "C:\\work\\hosts\\%s-shvi" % runner, "process_id": pid},
         "preset": {"name": preset, "sha256": preset_sha},
-        "route": {"name": "virage-reference", "sha256": "2b" * 32, "zones": [zone for zone, _, _ in zones], "warm_lap": warm},
+        "route": {"name": "virage-reference", "sha256": CONSTRUCTED_SHA256, "zones": [zone for zone, _, _ in zones], "warm_lap": warm},
         "provider": "shvi", "input": "keys", "passes": passes, "qpc_hz": HZ,
         "clock_sync": [{"qpc": 900_000_000, "utc": "2026-12-15T06:15:00.123456Z"}],
         "command": ["C:\\work\\hosts\\%s-shvi\\%s" % (runner, exe_name), "run", "game.exe", "--execute"],
         "env": {"LARP_RESOLUTION": "3840x2160"},
-        "vendor": {"hook_sha256": "aa" * 32, "plugin_sha256": "bb" * 32, "save_sha256": save_sha},
+        "vendor": {"hook_sha256": CONSTRUCTED_SHA256, "plugin_sha256": CONSTRUCTED_SHA256, "save_sha256": save_sha},
         "machine": {"gpu": gpu, "driver": driver, "display": "3840x2160@60", "on_battery": False,
                     "power_plan": "Ultimate Performance", "quiet": True},
         "display_state": {"start": display_sample(lid or "open"), "end": display_sample(lid or "open")},

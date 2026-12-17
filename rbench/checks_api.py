@@ -8,7 +8,8 @@ and `unknown` when the evidence is not there. No check says `pass` without evide
 
 The checks, by group (ids in checks.json):
 
-- run.*          every planned measured pass finished; flags the harness raised; the PC ran on
+- run.*          every planned measured pass finished; flags the harness raised (and
+                 session_ended when the capture record says the Windows session ended); the PC ran on
                  mains power; the game's frames could be seen on a screen at the start and the end
                  (run.display); for Kelvaroq, Kelvaroq's own verdict on the game it played.
 - conditions.*   the rendering conditions of the preset held (logcheck.py). For Kelvaroq
@@ -16,7 +17,8 @@ The checks, by group (ids in checks.json):
 - clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
                  line, no exception report inside the pass (logcheck.py).
 - camera.*       per pass: the camera followed the route, and each quarter of the flight
-                 took a quarter of the zone's seconds (camcheck.py).
+                 took a quarter of the zone's seconds (camcheck.py); a fake run flies
+                 RBENCH_FAKE_SPEED times faster, so its quarters are that much shorter.
 - capture.*      the frame capture is whole: exit codes, loss counters, coverage.
 - cap.*          per measured pass: the share of frames at the title's frame interval.
 - title.*        the title's own settings (gamesettings.py): the pins the preset names
@@ -129,7 +131,8 @@ FLAG_TEXT = {
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
     "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
                               "the job)",
-    "session_ended": "Windows was shutting down or signing out, so the run was ended early",
+    "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
+                     "and the capture broker stopped PresentMon in order",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (see runner.nvprofile)",
     "generic_profile": "the runner has a generic profile: checks that read a named runner's own lines answer unknown",
     "generic_settings_dropped": "preset settings the generic runner's exe does not know were left out of its file",
@@ -137,6 +140,37 @@ FLAG_TEXT = {
     display.FLAG_NOT_SHOWN: display.FLAG_WORDS[display.FLAG_NOT_SHOWN] + " (see run.display)",
     display.FLAG_LID_CHANGED: display.FLAG_WORDS[display.FLAG_LID_CHANGED] + " (see run.display)",
 }
+
+
+def run_flags(run):
+    """The run's flags as run.json lists them, plus session_ended when the capture record says the Windows session
+    ended during the capture (capture.py records it there; the flag is what the reader looks for)."""
+    flags = [flag for flag in (run.get("flags") or []) if isinstance(flag, str)] \
+        if isinstance(run.get("flags"), list) else []
+    capture = run.get("capture") if isinstance(run.get("capture"), dict) else {}
+    if capture.get("session_ended") is True and "session_ended" not in flags:
+        flags.append("session_ended")
+    return flags
+
+
+def is_fake(run):
+    """Whether the run used the fake runner or the synthetic capture (it tests the tool and measures nothing)."""
+    capture = run.get("capture") if isinstance(run.get("capture"), dict) else {}
+    flags = run.get("flags") if isinstance(run.get("flags"), list) else []
+    return "fake" in flags or capture.get("backend") == "fake" or capture.get("fake") is True
+
+
+def fake_speed(run):
+    """How many times faster than the route the fake runner flew (RBENCH_FAKE_SPEED in run.json env); 1.0 for a
+    run that is not fake or does not record it."""
+    if not is_fake(run):
+        return 1.0
+    env = run.get("env") if isinstance(run.get("env"), dict) else {}
+    try:
+        speed = float(env.get("RBENCH_FAKE_SPEED") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    return speed if speed > 1.0 else 1.0
 
 
 def _load(path):
@@ -205,16 +239,20 @@ def _run_entries(run, windows, windows_problem):
                              why or windows_problem or ""))
         else:
             out.append(entry("run.passes", "fail", want, seen, why or windows_problem or "no pass has both of its marks"))
-    flags = run.get("flags")
     machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
-    if not isinstance(flags, list):
+    if not isinstance(run.get("flags"), list):
         out.append(entry("run.flags", "unknown", "no flag raised by the harness", "", "run.json has no `flags` list"))
     else:
+        flags = run_flags(run)
         notes = [FLAG_TEXT.get(flag, "flag `%s`" % flag) for flag in flags]
         if machine.get("quiet") is False and "not_quiet" not in flags:
             notes.append(FLAG_TEXT["not_quiet"])
+        listed = [str(flag) for flag in run["flags"]]
+        evidence = "run.json flags: %s" % (", ".join(listed) or "none")
+        if "session_ended" in flags and "session_ended" not in listed:
+            evidence += "; run.json capture.session_ended is true"
         out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
-                         "; ".join(notes) or "none", "run.json flags: %s" % (", ".join(str(f) for f in flags) or "none")))
+                         "; ".join(notes) or "none", evidence))
     out.append(_power_entry(machine))
     out.append(_display_entry(run))
     return out
@@ -259,7 +297,9 @@ def _kelvaroq_own_entries(run_dir):
                   "measurement even where its flights finished")]
 
 
-def _camera_entries(run_dir, runner, windows, route, route_problem):
+def _camera_entries(run_dir, runner, windows, route, route_problem, speed=1.0):
+    """camera.track and camera.timing per pass. speed: how many times faster than the route a fake run flew (its
+    quarters are then that many times shorter; a real run has 1.0)."""
     out = []
     limits = camcheck.tolerances_of(route) if route else dict(camcheck.DEFAULT_TOLERANCES)
     for window in windows:
@@ -299,11 +339,14 @@ def _camera_entries(run_dir, runner, windows, route, route_problem):
                              route_problem or "the zone's seconds are not known", scope))
             continue
         timing = camcheck.check_quarters(window.get("start_qpc"), window.get("checkpoints_qpc"), window.get("end_qpc"),
-                                         window.get("qpc_hz"), seconds)
+                                         window.get("qpc_hz"), seconds / speed)
         status = timing["status"]
         evidence = "; ".join(timing["reasons"])
         if status == "fail" and not measured:
             status, evidence = "warn", "warm lap, not measured: " + evidence
+        if speed != 1.0:
+            evidence = "fake run at %g times the route's speed: %s" % (
+                speed, evidence or "scenario.jsonl checkpoint events")
         out.append(entry("camera.timing", status,
                          "each quarter %.2f s within %.1f s" % (timing["expected_s"], timing["tolerance_s"]),
                          ", ".join("?" if value is None else "%.2f" % value for value in timing["quarters_s"]) + " s",
@@ -497,8 +540,11 @@ def _record_entries(run, profile, log, kelvaroq):
         if not integrity:
             out.append(entry("runner.integrity", "unknown", want, "", "the runner's integrity level was not read"))
         else:
+            evidence = "run.json runner.integrity, rights_setting %s" % setting
+            if integrity not in wanted and is_fake(run):
+                evidence += "; a fake run starts its stand-in runner with the app's own rights"
             out.append(entry("runner.integrity", "pass" if integrity in wanted else "warn", want,
-                             "%s integrity" % integrity, "run.json runner.integrity, rights_setting %s" % setting))
+                             "%s integrity" % integrity, evidence))
         want = "the runner's NVIDIA driver profile set (the shader heap setting)"
         found = log.find(RX_NVPROFILE) if log is not None and not log.problem else None
         recorded = runner.get("nvprofile")
@@ -673,7 +719,8 @@ def run_checks(run_dir):
 
     route_name = (run.get("route") or {}).get("name") if isinstance(run.get("route"), dict) else None
     route, route_problem = _load_route(route_name or "virage-reference")
-    checks.extend(_guarded("camera", _camera_entries, run_dir, place, windows, route, route_problem))
+    checks.extend(_guarded("camera", _camera_entries, run_dir, place, windows, route, route_problem,
+                           fake_speed(run)))
 
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))

@@ -364,7 +364,8 @@ class ProfileDispatch(RunFolder):
 class RecordedFields(RunFolder):
     """The checks of the fields rbench-run-2 records (design 7.3.3b)."""
 
-    def checked(self, change, runner="vodka", preset_name="a", log=None):
+    def checked_all(self, change, runner="vodka", preset_name="a", log=None):
+        """The checks of a synthetic rbench-run-2 run whose run.json `change` edited, every scope."""
         self.count = getattr(self, "count", 0) + 1
         folder = self.folder("run%d" % self.count)
         cs.make_run(folder, runner, preset_name, log=log, schema="rbench-run-2")
@@ -373,7 +374,11 @@ class RecordedFields(RunFolder):
             run = json.load(handle)
         change(run)
         cs.write_json(path, run)
-        return cs.by_id(checks_api.run_checks(folder)["checks"])
+        return checks_api.run_checks(folder)["checks"]
+
+    def checked(self, change, runner="vodka", preset_name="a", log=None):
+        """The checks of such a run by id (for an id checked per pass: its last pass)."""
+        return cs.by_id(self.checked_all(change, runner, preset_name, log))
 
     def test_all_pass(self):
         found = self.checked(lambda run: None)
@@ -459,6 +464,52 @@ class RecordedFields(RunFolder):
             self.assertIn(flag, checks_api.FLAG_TEXT)
         found = self.checked(lambda run: run["flags"].append("kelvaroq_window_closed"))
         self.assertIn("stop command", found["run.flags"]["observed"])
+
+    def test_a_session_that_ended_is_named_from_the_capture_record(self):
+        # capture.py records session_ended in the capture block; the run flag may be missing (design 7.3.4).
+        found = self.checked(lambda run: run["capture"].update({"session_ended": True}))
+        self.assertEqual(found["run.flags"]["status"], "warn")
+        self.assertIn("Windows session ended", found["run.flags"]["observed"])
+        self.assertIn("stopped PresentMon in order", found["run.flags"]["observed"])
+        self.assertIn("capture.session_ended is true", found["run.flags"]["evidence"])
+        found = self.checked(lambda run: (run["flags"].append("session_ended"),
+                                          run["capture"].update({"session_ended": True})))
+        self.assertEqual(found["run.flags"]["observed"].count("Windows session ended"), 1)
+        self.assertNotIn("capture.session_ended", found["run.flags"]["evidence"])
+        self.assertEqual(self.checked(lambda run: run["capture"].update({"session_ended": False}))["run.flags"]["status"],
+                         "pass")
+
+    def test_a_fake_run_is_timed_at_its_own_speed(self):
+        # The fake runner flies RBENCH_FAKE_SPEED times faster than the route (run.json env records it): its quarters
+        # are that much shorter, and judging them against the real seconds would fail every fake run.
+        def fake(speed):
+            def change(run):
+                run["flags"].append("fake")
+                run["capture"].update({"backend": "fake"})
+                run.setdefault("env", {})["RBENCH_FAKE_SPEED"] = speed
+            return change
+        found = cs.by_id(self.checked_all(fake("20")), "pass:1")["camera.timing"]
+        self.assertEqual(found["status"], "fail")          # the synthetic events keep the route's real time
+        self.assertTrue(found["expected"].startswith("each quarter 0.75 s"), found["expected"])
+        self.assertIn("fake run at 20 times the route's speed", found["evidence"])
+        found = cs.by_id(self.checked_all(fake("1")), "pass:1")["camera.timing"]
+        self.assertEqual(found["status"], "pass")
+        self.assertTrue(found["expected"].startswith("each quarter 15.00 s"), found["expected"])
+        self.assertNotIn("fake run", found["evidence"])
+        # Only a fake run is scaled: the variable in a real run's environment changes nothing.
+        found = cs.by_id(self.checked_all(lambda run: run.setdefault("env", {}).update({"RBENCH_FAKE_SPEED": "20"})),
+                         "pass:1")["camera.timing"]
+        self.assertEqual(found["status"], "pass")
+        self.assertEqual(checks_api.fake_speed({"flags": ["fake"], "env": {"RBENCH_FAKE_SPEED": "x"}}), 1.0)
+        self.assertEqual(checks_api.fake_speed({"capture": {"backend": "fake"}, "env": {"RBENCH_FAKE_SPEED": 8}}), 8.0)
+        self.assertEqual(checks_api.fake_speed({"flags": ["fake"], "env": {"RBENCH_FAKE_SPEED": "0.5"}}), 1.0)
+
+    def test_a_fake_runs_rights_are_explained(self):
+        found = self.checked(lambda run: (run["flags"].append("fake"), run["runner"].update({"integrity": "high"})))
+        self.assertEqual(found["runner.integrity"]["status"], "warn")
+        self.assertIn("fake run starts its stand-in runner", found["runner.integrity"]["evidence"])
+        found = self.checked(lambda run: run["runner"].update({"integrity": "high"}))
+        self.assertNotIn("fake run", found["runner.integrity"]["evidence"])
 
 
 class SmokeRuns(unittest.TestCase):

@@ -6,6 +6,9 @@ Both are written for a reader who was not there: every figure comes with what
 it is, and nothing is called a result unless the run it comes from is valid.
 A comparison ranks runner builds, never two runs of one build against each
 other: the repeats of a build are aggregated with their median.
+
+The run history and the run page of the app read the same files: list_runs,
+run_summary, run_detail, find_run and set_label (design 7.3.9).
 """
 import hashlib
 import json
@@ -13,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, gamesettings
+from rbench import display, fileio, gamesettings
 
 REPORT_NAME = "report.md"
 
@@ -101,7 +104,8 @@ FLAG_WORDS = {
                                   "(flag kelvaroq_game_not_complete)",
     "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
                               "the job) (flag kelvaroq_window_closed)",
-    "session_ended": "Windows was shutting down or signing out, so the run was ended early (flag session_ended)",
+    "session_ended": "the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
+                     "and the capture broker stopped PresentMon in order (flag session_ended)",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (flag nvprofile_unset)",
     "generic_settings_dropped": "settings the runner does not know were left out of its settings file "
                                 "(flag generic_settings_dropped)",
@@ -218,6 +222,16 @@ def _run_id(item):
 
 def _date_words(run):
     return str(_dict(run).get("created_utc") or "not recorded").replace("T", " ").replace("Z", " UTC")
+
+
+def run_flags(run):
+    """The run's flags as run.json lists them, plus session_ended when its capture record says the Windows session
+    ended during the capture (capture.py records it in the capture block)."""
+    run = _dict(run)
+    flags = [flag for flag in _list(run.get("flags")) if isinstance(flag, str)]
+    if _dict(run.get("capture")).get("session_ended") is True and "session_ended" not in flags:
+        flags.append("session_ended")
+    return flags
 
 
 def load_run(run_dir):
@@ -622,7 +636,7 @@ def _report_text(loaded):
     lines.extend(_table(["", ""], facts))
     if preset_note:
         lines.extend(["", "Note: %s." % preset_note])
-    for flag in _list(run_d.get("flags")):
+    for flag in run_flags(run_d):
         if flag != "not_quiet":
             lines.extend(["", "Note: %s." % FLAG_WORDS.get(flag, "flag %s" % flag)])
     lines.append("")
@@ -1418,6 +1432,8 @@ def _compare(run_dirs, include_invalid=False):
                                   else "no lead: no group of builds was made under the same conditions")
     if include_invalid and any(entry["verdict"] not in ("valid", "valid_with_warnings") for entry in used_runs):
         result["lead"]["warnings"].insert(0, "invalid runs are included: this is no result")
+    if any("fake" in run_flags(entry["_item"]["run"]) for entry in used_runs):
+        result["lead"]["warnings"].insert(0, "fake runs are included: they test the tool and measure nothing")
     runs = [{name: value for name, value in entry.items() if not name.startswith("_")} for entry in entries]
     data = {
         "schema": COMPARE_SCHEMA, "metric": COMPARE_METRIC, "include_invalid": bool(include_invalid),
@@ -1519,6 +1535,158 @@ def run_summary(run_dir):
     except Exception as error:   # one damaged folder must not take the history down
         return {"id": os.path.basename(os.path.normpath(str(run_dir))), "verdict": "invalid", "fps_mean_of_zones": None,
                 "problem": "%s: %s" % (type(error).__name__, error)}
+
+
+# ---- the run history and the run page (design 7.3.9: GET /api/runs, GET and PUT /api/runs/<id>)
+
+RUN_DETAIL_SCHEMA = "rbench-run-detail-1"
+# run.json statuses while the harness still writes the file: its label is not changed then.
+LIVE_STATUSES = ("preparing", "prepared", "running")
+RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+LABEL_MAX_CHARS = 200
+FIGURE_KEYS = (("seconds", "window_s"), ("frames", "samples"), ("fps", "fps_mean"), ("low_1pct_fps", "low_1pct_fps"),
+               ("low_0_1pct_fps", "low_0_1pct_fps"), ("p50_ms", "frametime_p50_ms"), ("p95_ms", "frametime_p95_ms"),
+               ("p99_ms", "frametime_p99_ms"), ("p99_9_ms", "frametime_p99_9_ms"),
+               ("frames_over_100ms", "frames_over_100ms"), ("worst_ms", "worst_frame_ms"))
+
+
+class LabelError(ValueError):
+    """A label that cannot be set: not text, too long, a control character, or the run is still being written."""
+
+
+def find_run(runs_dir, run_id):
+    """The folder of the run run_id below runs_dir, or None. The id must be a plain folder name (letters, digits,
+    '.', '_' and '-', no '..'), so a request can never reach outside the runs folder."""
+    if not isinstance(run_id, str) or not RUN_ID.match(run_id) or ".." in run_id:
+        return None
+    folder = os.path.join(str(runs_dir), run_id)
+    return folder if os.path.isfile(os.path.join(folder, "run.json")) else None
+
+
+def list_runs(runs_dir, runner=None, preset=None, verdict=None, q=None, limit=None):
+    """The run history (GET /api/runs): run_summary of each run folder below runs_dir, newest first, kept when it
+    matches runner (id), preset (name), verdict and q (text found in the label, the id, the build or the runner's
+    name, any case); at most limit rows. A folder without run.json is no run; an unreadable runs_dir gives []."""
+    try:
+        names = os.listdir(str(runs_dir))
+    except OSError:
+        return []
+    needle = str(q).strip().lower() if q else ""
+    rows = []
+    for name in names:
+        folder = os.path.join(str(runs_dir), name)
+        if not os.path.isfile(os.path.join(folder, "run.json")):
+            continue
+        row = run_summary(folder)
+        if (runner and row.get("runner") != runner) or (preset and row.get("preset") != preset) \
+                or (verdict and row.get("verdict") != verdict):
+            continue
+        if needle and needle not in " ".join(str(row.get(key) or "") for key in
+                                             ("label", "id", "build_label", "runner_name", "runner")).lower():
+            continue
+        rows.append(row)
+    rows.sort(key=lambda row: (str(row.get("created_utc") or ""), str(row.get("id"))), reverse=True)
+    if limit is not None:
+        rows = rows[:max(0, int(limit))]
+    return rows
+
+
+def _zone_figures(entry):
+    figures = {"zone": entry.get("zone"), "pass": entry.get("pass"), "name": entry.get("name") or ""}
+    for name, key in FIGURE_KEYS:
+        value = entry.get(key)
+        figures[name] = value if _is_number(value) else None
+    return figures
+
+
+def _seconds_between(run, first, second):
+    timeline, hz = _dict(run.get("timeline_qpc")), run.get("qpc_hz")
+    start, end = timeline.get(first), timeline.get(second)
+    if not (_is_number(start) and _is_number(end) and _is_number(hz)) or not start or not end or hz <= 0 \
+            or end < start:
+        return None
+    return round((end - start) / float(hz), 1)
+
+
+def run_detail(run_dir):
+    """Everything the run page shows (GET /api/runs/<id>), as data: {"schema": "rbench-run-detail-1", "summary"
+    (run_summary), "verdict" ({verdict, reasons, warnings, complete}), "overall" and "zones" and "warm_lap_zones"
+    (figures: seconds, frames, fps, low_1pct_fps, low_0_1pct_fps, p50_ms, p95_ms, p99_ms, p99_9_ms,
+    frames_over_100ms, worst_ms), "fps_mean_of_zones", "timing" ({world_reached_s, run_s}), "checks" ({counts,
+    issues: the checks that did not pass, each with its sentence}), "flags" ([{flag, text}]), "conditions"
+    ([{field, class, value}], value None = not recorded), "capture" ({backend, broker_version, tool}), "files"
+    ([{name, bytes}] of the folder's top level)}. Never raises for a damaged folder: what is missing is None or [].
+    For the local page only: an export goes through export.py, which sanitizes."""
+    item = load_run(run_dir)
+    run, results, checks = _dict(item["run"]), _dict(item["results"]), item["checks"]
+    verdict = validity(item["run"], item["results"], checks)
+    passes = _list(run.get("passes"))
+    grouped = _checks_by_status(checks)
+    issues = []
+    for status in ("fail", "warn", "unknown"):
+        for check in grouped.get(status, []):
+            issues.append({"id": check.get("id"), "scope": check.get("scope") or "run", "status": status,
+                           "expected": check.get("expected"), "observed": check.get("observed"),
+                           "evidence": check.get("evidence"), "text": _check_sentence(check, passes)})
+    key = comparability_key(item["run"], item["results"], checks, run_dir)
+    capture = _dict(run.get("capture"))
+    files = []
+    try:
+        for name in sorted(os.listdir(run_dir)):
+            path = os.path.join(run_dir, name)
+            if os.path.isfile(path):
+                files.append({"name": name, "bytes": os.path.getsize(path)})
+    except OSError:
+        pass
+    overall = _dict(results.get("overall"))
+    return {
+        "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir),
+        "verdict": verdict,
+        "overall": dict(_zone_figures(overall), zone=None, name="all zones (pooled)") if overall else None,
+        "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),
+        "zones": [_zone_figures(entry) for entry in _dicts(results.get("zones"))],
+        "warm_lap_zones": [_zone_figures(entry) for entry in _dicts(results.get("warm_lap_zones"))],
+        "timing": {"world_reached_s": _seconds_between(run, "runner_started", "first_event"),
+                   "run_s": _seconds_between(run, "runner_started", "runner_exited")},
+        "checks": {"counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
+                   "issues": issues, "present": checks is not None},
+        "flags": [{"flag": flag, "text": FLAG_WORDS.get(flag, "flag %s" % flag)} for flag in run_flags(run)],
+        "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": key.get(field)} for field in KEY_FIELDS],
+        "capture": {"backend": capture.get("backend"), "broker_version": capture.get("broker_version"),
+                    "tool": capture.get("tool")},
+        "files": files,
+    }
+
+
+def set_label(run_dir, label):
+    """Set a finished run's label (PUT /api/runs/<id>) in its run.json, rewrite its report.md when it has one, and
+    return its run_summary. Raises LabelError for a label that is not text, longer than LABEL_MAX_CHARS or holds a
+    control character, and while the harness still writes the run (status preparing, prepared or running);
+    OSError when the folder cannot be read or written."""
+    if not isinstance(label, str):
+        raise LabelError("the label must be text")
+    label = label.strip()
+    if len(label) > LABEL_MAX_CHARS:
+        raise LabelError("the label is longer than %d characters" % LABEL_MAX_CHARS)
+    if any(ord(char) < 32 or ord(char) == 127 for char in label):
+        raise LabelError("the label holds a control character")
+    path = os.path.join(run_dir, "run.json")
+    with open(path, "r", encoding="utf-8-sig") as handle:
+        record = json.load(handle)
+    if not isinstance(record, dict):
+        raise LabelError("run.json does not hold a run record")
+    if record.get("status") in LIVE_STATUSES:
+        raise LabelError("the run is still being written (status %s): its label can be changed when it has ended"
+                         % record.get("status"))
+    record["label"] = label
+    temporary = path + ".label.tmp"
+    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(record, handle, indent=1)            # as runone.write_run writes it
+        handle.write("\n")
+    fileio.replace(temporary, path)
+    if os.path.isfile(os.path.join(run_dir, REPORT_NAME)):
+        write_report(run_dir)
+    return run_summary(run_dir)
 
 
 def _spread_words(value):

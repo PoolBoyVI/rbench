@@ -133,16 +133,17 @@ SETS = {
         ("20261103T094000Z-kovak-a", "kovak", plain(38.5, 26.4) + (None, 26.4), {}),
         ("20261103T095000Z-kovak-a", "kovak", plain(38.6, 26.5) + (None, 26.5), {}),
     ],
-    # Acceptance 1: one valid run per build gives the figures of the example in design 7.3.8 (synthetic numbers):
-    # mean of zones 39.2275 and 31.5256, median frame time 25.382 and 31.7929 ms, zone 1 at +29.0 %.
+    # Acceptance 1: one valid run per build gives the figures of the example in design 7.3.8 (made-up numbers
+    # that round to it): mean of zones 39.23 and 31.53 (+24.4 %), median frame time 25.38 and 31.79 ms (25.3 %
+    # longer), zone 1 at +29.0 %, Kovak 19.6 % behind.
     "single": [
-        ("20261104T090000Z-vodka-a", "vodka", ([42.57, 35.885], [23.5, 27.9], 39.2275, 25.382), {}),
-        ("20261104T091000Z-kovak-a", "kovak", ([33.0, 30.0], [30.3, 33.3], 31.51, 31.8),
+        ("20261104T090000Z-vodka-a", "vodka", ([42.57, 35.892], [23.5, 27.9], 39.231, 25.381), {}),
+        ("20261104T091000Z-kovak-a", "kovak", ([33.0, 29.94], [30.3, 33.3], 31.47, 31.8),
          {"failed": [("clean.dropped_draws", "pass:1"), ("clean.pipelines", "pass:1")]}),
-        ("20261104T092000Z-kovak-a", "kovak", ([33.0, 30.04], [30.3, 33.3], 31.52, 31.8),
+        ("20261104T092000Z-kovak-a", "kovak", ([33.0, 30.16], [30.3, 33.3], 31.58, 31.8),
          {"failed": [("clean.pipelines", "pass:2")]}),
-        ("20261104T093000Z-kovak-a", "kovak", ([33.0, 30.0512], [30.3, 33.3], 31.5256, 31.7929), {}),
-        ("20261104T094000Z-yotikz-a", "yotikz", ([31.0, 24.46], [32.2, 38.7], 27.73, 35.17),
+        ("20261104T093000Z-kovak-a", "kovak", ([33.0, 30.054], [30.3, 33.3], 31.527, 31.794), {}),
+        ("20261104T094000Z-yotikz-a", "yotikz", ([31.0, 24.62], [32.2, 38.7], 27.81, 35.02),
          {"failed": [("clean.pipelines", "pass:1"), ("clean.pipelines", "pass:2")]}),
     ],
     # Acceptance 2: Kelvaroq beside two hook-pack builds, all with the same save and preset a-taa1; and two Kelvaroq
