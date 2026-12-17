@@ -248,6 +248,12 @@ def _text(body, key, required=True):
     return value.strip()
 
 
+def _optional_text(body, key):
+    """The stripped text of an optional field, else None (missing, empty or not text)."""
+    value = body.get(key)
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
 def _flag(value):
     if isinstance(value, bool):
         return value
@@ -623,7 +629,8 @@ class Api:
                 else None
             if not os.path.isabs(path) or not os.path.isfile(path):
                 raise ApiError("invalid", "path must name the runner's program (.exe)")
-            return self._start("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader)
+            return self._start("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader,
+                               version=_optional_text(body, "version"))
         if kind == "release":
             repo = _module("github").parse_repo(_text(body, "repo"))
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
@@ -674,7 +681,7 @@ class Api:
             if not original or not os.path.isfile(original):
                 raise ApiError("not_found", "the program this runner was picked from is no longer there")
             return self._start("unpack", library.add_picked, self.cfg, original, runner_id=runner_id,
-                               runner=runner_id)
+                               version=_optional_text(body, "version"), runner=runner_id)
         if kind not in ("release", "rebuild"):
             raise ApiError("invalid", "kind must be release, rebuild or picked")
         if not repo:

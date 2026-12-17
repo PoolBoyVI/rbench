@@ -640,6 +640,36 @@ class Errors(unittest.TestCase):
         error_code(self, data, "refused")
 
 
+class PickedVersion(unittest.TestCase):
+    """POST /api/runners {kind:"picked"} takes an optional version label for the build (WP-H request)."""
+
+    def setUp(self):
+        self.env = Env(self)
+
+    def add(self, folder, **extra):
+        exe = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", folder), exe_name="kovak.exe",
+                                             prefix="LARP", build_id=("LARP-BUILD-ID:%s;" % folder).encode())
+        code, data, _ = self.env.call("POST", "/api/runners", dict({"kind": "picked", "path": exe}, **extra))
+        self.assertEqual(code, 200, data)
+        snapshot = self.env.wait_task(data["task"])
+        self.assertEqual(snapshot["status"], "ok", snapshot)
+        return snapshot["result"]
+
+    def test_a_version_given_is_in_the_build_label(self):
+        result = self.add("with-version", version="  v1.2.3 ")
+        self.assertTrue(result["added"])
+        self.assertRegex(result["label"], r"^kovak\.exe v1\.2\.3 \(picked, exe [0-9a-f]{8}\)$")
+        build = self.env.library.get_build(self.env.cfg, result["runner"], result["build"])
+        self.assertEqual(build["source"]["version"], "v1.2.3")
+
+    def test_no_empty_or_non_text_version_gives_the_plain_label(self):
+        for folder, extra in (("no-version", {}), ("empty-version", {"version": "  "}),
+                              ("number-version", {"version": 7})):
+            with self.subTest(folder=folder):
+                result = self.add(folder, **extra)
+                self.assertRegex(result["label"], r"^kovak\.exe \(picked, exe [0-9a-f]{8}\)$")
+
+
 class JobsAndTasks(unittest.TestCase):
     """One job at a time, and no download, build or move beside it (design 2.1)."""
 
