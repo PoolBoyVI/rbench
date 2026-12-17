@@ -580,6 +580,18 @@ def default_out():
                         ROUTE_NAME + ".route.json")
 
 
+def _write_exact(out, text):
+    """Write the route text with its own line ends: a console or a redirected standard output on Windows would turn
+    each \\n into \\r\\n, and `--print > file` would then differ from the file --out writes."""
+    binary = getattr(out, "buffer", None)
+    if binary is None:
+        out.write(text)
+        return
+    out.flush()
+    binary.write(text.encode("utf-8"))
+    binary.flush()
+
+
 def main(argv=None, out=None):
     out = out or sys.stdout
     parser = argparse.ArgumentParser(prog="make_route.py", description=__doc__.split("\n\n")[0])
@@ -623,7 +635,7 @@ def main(argv=None, out=None):
         route = make_route(source, lines, stamp, commit=source.commit, plugin_commit=args.plugin_commit)
         text = route_text(route)
         if args.print_only:
-            out.write(text)
+            _write_exact(out, text)
             return 0
         target = args.out or default_out()
         if os.path.isfile(target) and not args.allow_changes:
