@@ -286,6 +286,10 @@ class Picked(Base):
         self.assertEqual((again["runner"], again["build"], again["added"]), (added["runner"], added["build"], False))
         self.assertEqual(library.check_updates(self.cfg, added["runner"])[0]["available"], None)
         pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITVODKA-BUILD-ID:next;"))
+        # The rewrite keeps the size and can land in the same mtime tick; move the mtime on so that check_updates'
+        # size and mtime check sees the change on every run.
+        st = os.stat(exe)
+        os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         found = library.check_updates(self.cfg, added["runner"])
         self.assertEqual(found[0]["kind"], "picked-changed")
         self.assertIn("vodka.exe changed since it was added", found[0]["text"])
