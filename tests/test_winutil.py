@@ -18,6 +18,7 @@ import unittest
 import uuid
 from unittest import mock
 
+import core_support
 from rbench import winutil
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -147,14 +148,15 @@ def run_filtered(test, code, timeout_s=30.0):
     """Run code (Python; it gets the repo folder and an output path in sys.argv) with a filtered administrator
     token, as an application started unelevated with UAC on gets it: runas /trustlevel:0x20000. Returns the
     JSON the code wrote to its output path; skips where that is impossible (not elevated, no runas, no
-    pythonw.exe for a run without a window)."""
+    pythonw.exe for a run without a window). The child works in a folder that names this user's SID
+    (core_support.temp_dir_for_this_user), so it is let in whoever owns the folder."""
     if not winutil.is_elevated():
         test.skipTest("this process is not elevated: there is no administrator token to filter")
     runas = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "runas.exe")
     interpreter = pythonw()
     if not os.path.isfile(runas) or interpreter is None:
         test.skipTest("runas.exe or pythonw.exe is missing")
-    folder = tempfile.mkdtemp(prefix="rbench-test-filtered-")
+    folder = core_support.temp_dir_for_this_user("rbench-test-filtered-")
     test.addCleanup(shutil.rmtree, folder, True)
     script, output = os.path.join(folder, "child.py"), os.path.join(folder, "out.json")
     with open(script, "w", encoding="utf-8") as handle:

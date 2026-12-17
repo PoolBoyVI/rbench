@@ -2,6 +2,7 @@
 # Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import ctypes
@@ -14,6 +15,7 @@ import time
 import unittest
 from unittest import mock
 
+import core_support
 from rbench import elevate, winutil
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -124,7 +126,8 @@ class Integrity(unittest.TestCase):
 
 class Spawn(unittest.TestCase):
     def setUp(self):
-        self.folder = tempfile.mkdtemp(prefix="rbench-test-spawn-")
+        # The children's working folder; a child with standard rights may write in it whoever owns it.
+        self.folder = core_support.temp_dir_for_this_user("rbench-test-spawn-")
         self.addCleanup(shutil.rmtree, self.folder, True)
         self.job = winutil.kill_on_close_job()
         self.addCleanup(winutil.close_handle, self.job)
