@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 r"""run_checks: the proof that a run was fair, written to checks.json with a verdict.
 
 Every check answers one question from the run's own files and records what it expected,
@@ -6,7 +8,8 @@ and `unknown` when the evidence is not there. No check says `pass` without evide
 
 The checks, by group (ids in checks.json):
 
-- run.*          every planned measured pass finished; flags the harness raised; the PC ran on
+- run.*          every planned measured pass finished; flags the harness raised (and
+                 session_ended when the capture record says the Windows session ended); the PC ran on
                  mains power; the game's frames could be seen on a screen at the start and the end
                  (run.display); for Kelvaroq, Kelvaroq's own verdict on the game it played.
 - conditions.*   the rendering conditions of the preset held (logcheck.py). For Kelvaroq
@@ -14,19 +17,30 @@ The checks, by group (ids in checks.json):
 - clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
                  line, no exception report inside the pass (logcheck.py).
 - camera.*       per pass: the camera followed the route, and each quarter of the flight
-                 took a quarter of the zone's seconds (camcheck.py).
+                 took a quarter of the zone's seconds (camcheck.py); a fake run flies
+                 RBENCH_FAKE_SPEED times faster, so its quarters are that much shorter.
 - capture.*      the frame capture is whole: exit codes, loss counters, coverage.
 - cap.*          per measured pass: the share of frames at the title's frame interval.
 - title.*        the title's own settings (gamesettings.py): the pins the preset names
                  (expect.title_settings) as the runner put them in; the title's start values
                  are its Series X values; the settings.xml the title could load holds nothing
                  that is neither pinned nor the Series X value; for Kelvaroq, what would change
-                 if the title applied the file its launcher put in (`unknown` until the
-                 settings-file experiment of docs\first-runs.md has answered); the settings profile container
+                 if the title applied the file its launcher put in (`unknown` until a
+                 settings-file experiment has answered); the settings profile container
                  was rbench's copy and unchanged; the title's temporal anti-aliasing field
                  (taa) is the title's own value or the preset's pin. What the run's files show
                  is kept in checks.json as `title_settings`, so that runs can be compared.
+- capture.backend, runner.integrity, runner.nvprofile, save.kind, hook.pack  (rbench-run-2 runs)
+                 how the frames were captured (direct or through the broker; fake measures
+                 nothing); the runner's rights against the setting; the runner's NVIDIA
+                 driver profile; the save the run started from (Kelvaroq's bundled one for a
+                 parity job); the hook pack that hosted the flight.
 - evidence.unknown  one entry that lists the checks that answered `unknown`.
+
+The checks dispatch on the run's profile (runners.profile_of_run: vodka, kovak, yotikz,
+larp-generic, kelvaroq) and its environment prefix, not on the runner's name, so a library
+runner such as `my-vodka` (profile vodka) or a generic one with its own prefix gets the same
+checks as vodka; an rbench-run-1 run is mapped by its runner's name.
 
 The verdict, and the reasoning for each class, so that the next reader can disagree:
 
@@ -54,9 +68,8 @@ The verdict, and the reasoning for each class, so that the next reader can disag
 - The PC ran on battery: Windows and the graphics driver lower the clocks on battery, so the
   figures describe another machine than the runs on mains.
 - The game's frames could not be seen on any screen at the start or at the end of the run (the
-  laptop's lid closed with no other screen, or the display off): on 2026-12-15 two such runs flew
-  the whole route and PresentMon recorded nothing (the cause is inferred, not yet proven with the
-  lid open), and a closed laptop cools differently from an open one.
+  laptop's lid closed with no other screen, or the display off): such a run can fly the whole
+  route while PresentMon records nothing, and a closed laptop cools differently from an open one.
 - Kelvaroq itself did not accept the game it played (its own results.json status is not
   complete: a freeze, stalled pictures, its timing check), even if every flight finished.
 - The frame capture is not healthy by results.json capture_health (another swap chain inside
@@ -94,8 +107,9 @@ something the reader should know.
 """
 import json
 import os
+import re
 
-from rbench import camcheck, display, fileio, gamesettings, logcheck, presets
+from rbench import camcheck, display, fileio, gamesettings, logcheck, presets, runners
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -115,9 +129,48 @@ FLAG_TEXT = {
     "kelvaroq_game_not_complete": "Kelvaroq's own verdict on the imported game is not complete "
                                   "(see run.kelvaroq_own_status)",
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
+    "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
+                              "the job)",
+    "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
+                     "and the capture broker stopped PresentMon in order",
+    "nvprofile_unset": "the runner's NVIDIA driver profile was not set (see runner.nvprofile)",
+    "generic_profile": "the runner has a generic profile: checks that read a named runner's own lines answer unknown",
+    "generic_settings_dropped": "preset settings the generic runner's exe does not know were left out of its file",
+    "runner_elevated": "the runner ran elevated, with the app's rights (see runner.integrity)",
     display.FLAG_NOT_SHOWN: display.FLAG_WORDS[display.FLAG_NOT_SHOWN] + " (see run.display)",
     display.FLAG_LID_CHANGED: display.FLAG_WORDS[display.FLAG_LID_CHANGED] + " (see run.display)",
 }
+
+
+def run_flags(run):
+    """The run's flags as run.json lists them, plus session_ended when the capture record says the Windows session
+    ended during the capture (capture.py records it there; the flag is what the reader looks for)."""
+    flags = [flag for flag in (run.get("flags") or []) if isinstance(flag, str)] \
+        if isinstance(run.get("flags"), list) else []
+    capture = run.get("capture") if isinstance(run.get("capture"), dict) else {}
+    if capture.get("session_ended") is True and "session_ended" not in flags:
+        flags.append("session_ended")
+    return flags
+
+
+def is_fake(run):
+    """Whether the run used the fake runner or the synthetic capture (it tests the tool and measures nothing)."""
+    capture = run.get("capture") if isinstance(run.get("capture"), dict) else {}
+    flags = run.get("flags") if isinstance(run.get("flags"), list) else []
+    return "fake" in flags or capture.get("backend") == "fake" or capture.get("fake") is True
+
+
+def fake_speed(run):
+    """How many times faster than the route the fake runner flew (RBENCH_FAKE_SPEED in run.json env); 1.0 for a
+    run that is not fake or does not record it."""
+    if not is_fake(run):
+        return 1.0
+    env = run.get("env") if isinstance(run.get("env"), dict) else {}
+    try:
+        speed = float(env.get("RBENCH_FAKE_SPEED") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    return speed if speed > 1.0 else 1.0
 
 
 def _load(path):
@@ -186,16 +239,20 @@ def _run_entries(run, windows, windows_problem):
                              why or windows_problem or ""))
         else:
             out.append(entry("run.passes", "fail", want, seen, why or windows_problem or "no pass has both of its marks"))
-    flags = run.get("flags")
     machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
-    if not isinstance(flags, list):
+    if not isinstance(run.get("flags"), list):
         out.append(entry("run.flags", "unknown", "no flag raised by the harness", "", "run.json has no `flags` list"))
     else:
+        flags = run_flags(run)
         notes = [FLAG_TEXT.get(flag, "flag `%s`" % flag) for flag in flags]
         if machine.get("quiet") is False and "not_quiet" not in flags:
             notes.append(FLAG_TEXT["not_quiet"])
+        listed = [str(flag) for flag in run["flags"]]
+        evidence = "run.json flags: %s" % (", ".join(listed) or "none")
+        if "session_ended" in flags and "session_ended" not in listed:
+            evidence += "; run.json capture.session_ended is true"
         out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
-                         "; ".join(notes) or "none", "run.json flags: %s" % (", ".join(str(f) for f in flags) or "none")))
+                         "; ".join(notes) or "none", evidence))
     out.append(_power_entry(machine))
     out.append(_display_entry(run))
     return out
@@ -240,7 +297,9 @@ def _kelvaroq_own_entries(run_dir):
                   "measurement even where its flights finished")]
 
 
-def _camera_entries(run_dir, runner, windows, route, route_problem):
+def _camera_entries(run_dir, runner, windows, route, route_problem, speed=1.0):
+    """camera.track and camera.timing per pass. speed: how many times faster than the route a fake run flew (its
+    quarters are then that many times shorter; a real run has 1.0)."""
     out = []
     limits = camcheck.tolerances_of(route) if route else dict(camcheck.DEFAULT_TOLERANCES)
     for window in windows:
@@ -280,11 +339,14 @@ def _camera_entries(run_dir, runner, windows, route, route_problem):
                              route_problem or "the zone's seconds are not known", scope))
             continue
         timing = camcheck.check_quarters(window.get("start_qpc"), window.get("checkpoints_qpc"), window.get("end_qpc"),
-                                         window.get("qpc_hz"), seconds)
+                                         window.get("qpc_hz"), seconds / speed)
         status = timing["status"]
         evidence = "; ".join(timing["reasons"])
         if status == "fail" and not measured:
             status, evidence = "warn", "warm lap, not measured: " + evidence
+        if speed != 1.0:
+            evidence = "fake run at %g times the route's speed: %s" % (
+                speed, evidence or "scenario.jsonl checkpoint events")
         out.append(entry("camera.timing", status,
                          "each quarter %.2f s within %.1f s" % (timing["expected_s"], timing["tolerance_s"]),
                          ", ".join("?" if value is None else "%.2f" % value for value in timing["quarters_s"]) + " s",
@@ -443,10 +505,104 @@ def verdict_of(checks):
     return "valid"
 
 
-def _title_entries(run_dir, run, record, preset, runner):
+RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (not set|set)\b[^\n]*|[^\n]*)")
+# advanced.runner_rights (design 2.4): "standard" starts the runner at Medium integrity; "inherit" gives it the app's
+# own token, so any level is what the setting asked for (the level is still shown and compared as "runner rights").
+EXPECTED_INTEGRITY = {"standard": ("medium", "low"), "inherit": ("low", "medium", "high", "system")}
+
+
+def _record_entries(run, profile, log, kelvaroq):
+    """The checks of the fields rbench-run-2 records: capture.backend, runner.integrity, runner.nvprofile,
+    save.kind and hook.pack. An older run records none of them and gets none of these entries."""
+    if run.get("schema") != "rbench-run-2":
+        return []
+    out = []
+    capture = run.get("capture") if isinstance(run.get("capture"), dict) else {}
+    backend = capture.get("backend")
+    want = "PresentMon in this process (direct) or through the capture broker"
+    if backend in ("direct", "broker"):
+        seen = backend + (" %s" % capture["broker_version"] if backend == "broker" and capture.get("broker_version")
+                          else "")
+        out.append(entry("capture.backend", "pass", want, seen, "run.json capture.backend"))
+    elif backend == "fake":
+        out.append(entry("capture.backend", "warn", want, "fake", "synthetic frames: the run measures nothing"))
+    else:
+        out.append(entry("capture.backend", "unknown", want, str(backend or ""), "run.json records no capture backend"))
+
+    runner = run.get("runner") if isinstance(run.get("runner"), dict) else {}
+    machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    if not kelvaroq:
+        setting = runner.get("rights_setting") or "standard"
+        integrity = runner.get("integrity")
+        wanted = EXPECTED_INTEGRITY.get(setting, ())
+        want = "the runner's rights as the setting asks (%s: %s integrity)" % (
+            setting, "the app's" if setting == "inherit" else " or ".join(wanted) or "?")
+        if not integrity:
+            out.append(entry("runner.integrity", "unknown", want, "", "the runner's integrity level was not read"))
+        else:
+            evidence = "run.json runner.integrity, rights_setting %s" % setting
+            if integrity not in wanted and is_fake(run):
+                evidence += "; a fake run starts its stand-in runner with the app's own rights"
+            out.append(entry("runner.integrity", "pass" if integrity in wanted else "warn", want,
+                             "%s integrity" % integrity, evidence))
+        want = "the runner's NVIDIA driver profile set (the shader heap setting)"
+        found = log.find(RX_NVPROFILE) if log is not None and not log.problem else None
+        recorded = runner.get("nvprofile")
+        vendor = machine.get("gpu_vendor")
+        if found and found.group(2) == "set":
+            out.append(entry("runner.nvprofile", "pass", want, "set", log.line_at(found.start())))
+        elif found:
+            out.append(entry("runner.nvprofile", "warn", want, found.group(1), log.line_at(found.start())))
+        elif recorded == "set":
+            out.append(entry("runner.nvprofile", "pass", want, "set", "run.json runner.nvprofile"))
+        elif recorded == "unset":
+            out.append(entry("runner.nvprofile", "warn", want, "not set", "run.json runner.nvprofile"))
+        elif vendor in ("amd", "intel"):
+            out.append(entry("runner.nvprofile", "pass", "no NVIDIA driver profile on this card", vendor,
+                             "run.json machine.gpu_vendor"))
+        else:
+            out.append(entry("runner.nvprofile", "unknown", want, str(recorded or ""),
+                             "neither the log nor run.json says whether it is set"))
+
+    save = run.get("save") if isinstance(run.get("save"), dict) else {}
+    job = run.get("job") if isinstance(run.get("job"), dict) else {}
+    parity = job.get("parity") == "kelvaroq"
+    want = "Kelvaroq's bundled save (Kelvaroq parity job)" if parity else "a recorded save"
+    kind, digest = save.get("kind"), save.get("sha256")
+    if not kind:
+        out.append(entry("save.kind", "unknown", want, "", "run.json records no save kind"))
+    elif parity and kind != "kelvaroq-bundled":
+        out.append(entry("save.kind", "fail", want, "%s save" % kind,
+                         "the parity job ranks the runners against Kelvaroq only from its bundled save"))
+    else:
+        out.append(entry("save.kind", "pass" if digest or kelvaroq else "warn", want,
+                         "%s save%s" % (kind, ", sha256 %s" % str(digest)[:12] if digest else ""),
+                         "run.json save" if digest or kelvaroq else "run.json records no hash of the save"))
+
+    pack = run.get("hook_pack") if isinstance(run.get("hook_pack"), dict) else {}
+    vendor_block = run.get("vendor") if isinstance(run.get("vendor"), dict) else {}
+    want = "the verified hook pack hosted the flight"
+    hook = pack.get("hook_sha256") or vendor_block.get("hook_sha256")
+    plugin = pack.get("plugin_sha256") or vendor_block.get("plugin_sha256")
+    if kelvaroq or pack.get("kelvaroq_own"):
+        out.append(entry("hook.pack", "pass", "Kelvaroq's own hook and plugin", "Kelvaroq's own",
+                         "a comparison names this as a caveat"))
+    elif pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
+        out.append(entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no hook pack"))
+    elif hook and plugin:
+        seen = "hook pack %s" % pack["version"] if pack.get("version") is not None else "hook pack"
+        out.append(entry("hook.pack", "pass", want, "%s (%s), hook %s, plugin %s" % (
+            seen, pack.get("provider") or run.get("provider") or "?", str(hook)[:12], str(plugin)[:12]),
+            "run.json hook_pack"))
+    else:
+        out.append(entry("hook.pack", "unknown", want, "", "run.json records no hook or plugin hash"))
+    return out
+
+
+def _title_entries(run_dir, run, record, preset, runner, prefix=None):
     """The title's own settings (gamesettings.py): the pins the preset names, the title's start values,
-    the settings.xml it could load, and the settings profile container."""
-    expect = presets.runner_expect(preset, runner)
+    the settings.xml it could load, and the settings profile container. runner: the run's profile."""
+    expect = presets.runner_expect(preset, runner, prefix)
     expected = expect.get("title_settings") or {}
     out = []
     if expected:
@@ -510,13 +666,19 @@ def run_checks(run_dir):
     run_id = run.get("id") or os.path.basename(run_dir)
     runner = (run.get("runner") or {}).get("name") if isinstance(run.get("runner"), dict) else None
     preset_name = (run.get("preset") or {}).get("name") if isinstance(run.get("preset"), dict) else None
+    # Dispatch on the profile (and the prefix), not the name: my-vodka is a vodka, tequila a larp-generic.
+    profile, prefix = runners.profile_of_run(run)
+    kelvaroq = profile == "kelvaroq" or runner == "kelvaroq"
+    family = not kelvaroq and profile in presets.PROFILE_NAMES
+    place = "kelvaroq" if kelvaroq else runner          # where the run's files are (Kelvaroq's own folder)
     checks = []
-    windows, windows_problem = _windows(run_dir, run, runner)
+    windows, windows_problem = _windows(run_dir, run, place)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
-    if runner == "kelvaroq":
+    if kelvaroq:
         checks.extend(_guarded("run", _kelvaroq_own_entries, run_dir))
 
-    log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if runner in presets.SOURCE_RUNNERS else None
+    log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
+    checks.extend(_guarded("run", _record_entries, run, profile, log, kelvaroq))
     preset = None
     try:
         preset = presets.load_preset(preset_name)
@@ -527,37 +689,44 @@ def run_checks(run_dir):
         if recorded and str(recorded).lower() != preset["sha256"].lower():
             checks.append(entry("conditions.preset", "warn", "the preset file as it was at the run", "the file has changed since",
                                 "run.json preset sha256 %s, file now %s" % (str(recorded)[:12], preset["sha256"][:12])))
-        if runner == "kelvaroq":
+        if kelvaroq:
             checks.extend(_guarded("conditions", logcheck.kelvaroq_conditions, run_dir, preset, run))
         elif log is not None:
-            checks.extend(_guarded("conditions", logcheck.source_conditions, log, runner, preset, run))
+            checks.extend(_guarded("conditions", logcheck.source_conditions, log, profile, preset, run, prefix))
         else:
-            checks.append(entry("conditions.runner", "unknown", "a known runner", str(runner), "run.json names no known runner"))
+            checks.append(entry("conditions.runner", "unknown", "a runner of a known profile", str(runner),
+                                "run.json names no runner profile rbench knows"))
 
     title_settings = None
+    expect_as = "kelvaroq" if kelvaroq else profile if family else None
     try:
-        record = gamesettings.run_record(run_dir, runner, log)
-        pins = presets.runner_expect(preset, runner or "").get("title_settings") if preset is not None else None
+        record = gamesettings.run_record(run_dir, place, log)
+        pins = presets.runner_expect(preset, expect_as, prefix).get("title_settings") \
+            if preset is not None and expect_as else (preset or {}).get("expect", {}).get("title_settings")
         title_settings = gamesettings.summary(record, pins)
         title_settings["temporal_aa"] = gamesettings.temporal_aa(run_dir, record)
-        if preset is not None:
-            checks.extend(_guarded("title", _title_entries, run_dir, run, record, preset, runner))
+        if preset is not None and expect_as:
+            checks.extend(_guarded("title", _title_entries, run_dir, run, record, preset, expect_as, prefix))
     except Exception as error:  # a damaged settings file must not stop the other checks
         checks.append(entry("title.error", "unknown", "", "",
                             "the title's settings could not be read: %s: %s" % (type(error).__name__, error)))
 
     clock = logcheck.Clock(run)
-    if runner == "kelvaroq":
+    if kelvaroq:
         checks.extend(_guarded("clean", logcheck.kelvaroq_cleanliness, run_dir, windows, clock))
     elif log is not None:
-        checks.extend(_guarded("clean", logcheck.cleanliness, log, runner, windows, clock))
+        checks.extend(_guarded("clean", logcheck.cleanliness, log, profile, windows, clock))
 
     route_name = (run.get("route") or {}).get("name") if isinstance(run.get("route"), dict) else None
     route, route_problem = _load_route(route_name or "virage-reference")
-    checks.extend(_guarded("camera", _camera_entries, run_dir, runner, windows, route, route_problem))
+    checks.extend(_guarded("camera", _camera_entries, run_dir, place, windows, route, route_problem,
+                           fake_speed(run)))
 
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
-    frame_rate = presets.runner_expect(preset, runner or "").get("frame_rate") if preset else RESULTS_FRAME_RATE
+    frame_rate = RESULTS_FRAME_RATE
+    if preset is not None:
+        frame_rate = (presets.runner_expect(preset, expect_as, prefix) if expect_as
+                      else preset.get("expect") or {}).get("frame_rate", RESULTS_FRAME_RATE)
     checks.extend(_guarded("cap", _cap_entries, results, results_problem, frame_rate))
     return _finish(run_dir, run_id, runner, preset_name, checks, title_settings)

@@ -1,0 +1,28 @@
+{
+ "created_utc": "2026-11-07T09:00:00Z",
+ "id": "20261107T090000Z-vodka-a",
+ "passes": [
+  {
+   "measured": true,
+   "name": "island-road",
+   "pass": 1,
+   "seconds": 6.0,
+   "zone": 1
+  },
+  {
+   "measured": true,
+   "name": "downtown",
+   "pass": 2,
+   "seconds": 3.0,
+   "zone": 2
+  }
+ ],
+ "qpc_hz": 10000000,
+ "runner": {
+  "exe_name": "vodka.exe",
+  "name": "vodka",
+  "process_id": 4242
+ },
+ "schema": "rbench-run-1",
+ "status": "complete"
+}

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
@@ -57,7 +59,7 @@ class Report(Folders):
         self.assertIn("| Route | virage-reference, zones 1, 2; warm lap before the measured lap: no |", text)
         self.assertIn("| Date | 2026-12-15 06:15:00 UTC |", text)
         self.assertIn("| Outcome | complete: 2 of 2 measured passes have figures |", text)
-        self.assertIn("| Graphics card | Test GPU 4090, driver 32.0.16.2147 |", text)
+        self.assertIn("| Graphics card | Example GPU, driver 30.0.10.0001 |", text)
         # One table of the zones with the main figures, and the overall line.
         self.assertIn("| Zone | Seconds | Frames | FPS | 1% low | 0.1% low | p50 ms | p95 ms | p99 ms | p99.9 ms | Over 100 ms | Worst ms |", text)
         self.assertIn("| 1 island-road | 3.04 | 121 | 40.00 | 40.00 | 40.00 | 25.00 | 25.00 | 25.00 | 25.00 | 0 | 25.00 |", text)
@@ -157,6 +159,22 @@ class Report(Folders):
         self.assertIn("Note: flag something_new.", text)
         only_killed = report.write_report(self.run_folder(run_id="second", flags=("runner_killed",)))
         self.assertIn("Verdict: **VALID**", only_killed)
+
+    def test_a_session_that_ended_is_said_in_words(self):
+        # capture.py records session_ended in the capture block and a capture problem (design 7.3.4); the run flag
+        # may be missing, and the note is written once either way.
+        record = dict(GOOD_RECORD, session_ended=True, ok=False,
+                      problems=["the Windows session ended during the capture: the broker stopped it"])
+        note = ("Note: the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
+                "and the capture broker stopped PresentMon in order (flag session_ended).")
+        text = report.write_report(self.run_folder(capture_record=record))
+        self.assertIn(note, text)
+        self.assertIn("Verdict: **INVALID**", text)
+        both = report.write_report(self.run_folder(run_id="second", flags=("session_ended",), capture_record=record))
+        self.assertEqual(both.count("(flag session_ended)"), 1)
+        self.assertEqual(report.run_flags({"flags": ["fake"], "capture": {"session_ended": True}}),
+                         ["fake", "session_ended"])
+        self.assertEqual(report.run_flags({"flags": "odd", "capture": None}), [])
 
     def test_synthetic_frames_are_never_plainly_valid(self):
         text = report.write_report(self.run_folder(capture_record=dict(GOOD_RECORD, fake=True)))
@@ -327,9 +345,9 @@ class Lead(unittest.TestCase):
         self.assertIn("no clear lead: b has the higher mean (+10.0 % over a) but not the shorter median", text)
 
     def test_a_single_freeze_cannot_make_a_lead(self):
-        # Review finding F1: zone 5 of the two identical cold Kelvaroq runs on this PC (results.json of both),
-        # with the medians the other way round. One 3.35 s freeze moved the mean by 9 %, the median by 0.2 %.
-        winner, text = report.lead({"runA": 30.320, "runB": 27.823}, {"runA": 32.7160, "runB": 32.7751})
+        # Review finding F1 (constructed figures): one long freeze in a zone of one of two identical runs moved the
+        # mean by 9 % and the median by 0.2 %.
+        winner, text = report.lead({"runA": 30.30, "runB": 27.80}, {"runA": 32.70, "runB": 32.77})
         self.assertIsNone(winner)
         self.assertIn("its median frame time is only 0.2 % shorter, within the noise", text)
         self.assertEqual(report.NOISE_MEDIAN_PERCENT, 3.0)
@@ -343,6 +361,9 @@ class Lead(unittest.TestCase):
 
 
 class Compare(Folders):
+    """compare(): the Markdown rendering of compare_data on analysed run folders (rewritten for design 7.3.8: the
+    unit is the runner build, the metric the mean of zones, and the key fields have classes)."""
+
     def pair(self, **second_options):
         first = self.run_folder(run_id="20261215T061500Z-vodka-a", runner="vodka", step_ticks=(250_000, 500_000))
         options = {"run_id": "20261215T063000Z-kovak-a", "runner": "kovak", "step_ticks": (225_000, 495_000)}
@@ -353,34 +374,32 @@ class Compare(Folders):
         text = report.compare(self.pair())
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"))
         self.assertTrue(text.isascii())
-        self.assertIn("| Verdict | VALID | VALID |", text)
+        # The lead is on the mean of zones (32.32 against 30.00) and needs the median frame time as well.
+        self.assertIn("Lead: Kovak leads vodka by 7.7 % in the mean of zones; vodka's median frame time is 11.1 % "
+                      "longer: beyond the 3 % noise rule.", text)
+        self.assertIn("- Warning: one valid run each: the repeat spread is not known.", text)
         # Zone 1: 44.44 against 40.00 is a lead; zone 2: 20.20 against 20.00 is not.
-        self.assertIn("- Zone 1 island-road: fastest is kovak, +11.1 % over vodka.", text)
-        self.assertIn("- Zone 2 downtown: no lead: kovak and vodka are 1.0 % apart, within the noise.", text)
-        self.assertIn("- All zones (pooled): fastest is kovak, +7.7 % over vodka.", text)
-        self.assertIn("a lead of less than 3 % is therefore not called", text)
-        self.assertIn("Yes: route, zones, preset, save, hook, graphics card, graphics driver, display, power, lid, "
-                      "drawn over the picture, tool version, frame source are the same in all runs.", text)
-        # One table per figure group, zones as rows and runners as columns, then the overall line.
-        for heading in ("## Frame rate", "## Lows", "## Frame-time percentiles", "## Stutter", "## Validity of each run"):
+        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
+        self.assertIn("- Zone 2 downtown: no lead: Kovak and vodka are 1.0 % apart, within the noise.", text)
+        self.assertIn("at least 3 % above the runner-up's", text)
+        self.assertIn("| 1 | Kovak v0.7.4 (exe 11111111) | 32.32 | 1 of 1 | not known (one run) | leader | 22.50 |", text)
+        self.assertIn("| 2 | vodka v0.7.4 (exe 11111111) | 30.00 | 1 of 1 | not known (one run) | -7.2 % | 25.00 |", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | Kovak, +11.1 % over vodka |", text)
+        self.assertIn("- The same in every run (blocking): zones: 1, 2; preset: zz-test", text)
+        for heading in ("## Result", "## Ranking", "## Zones", "## Can these builds be compared?", "## Runs",
+                        "## Validity of each run"):
             self.assertIn(heading + "\n", text)
-        self.assertIn("| Zone | vodka | kovak | Lead |", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | kovak, +11.1 % over vodka |", text)
-        self.assertIn("| **All zones (pooled)** | 30.04 | 32.36 | kovak, +7.7 % over vodka |", text)
-        self.assertIn("| **Mean of the zones** | 30.00 | 32.32 | - |", text)
-        self.assertIn("| 1 island-road | 40.00 / 40.00 | 44.44 / 44.44 |", text)
-        self.assertIn("| 2 downtown | 50.00 / 50.00 / 50.00 / 50.00 | 49.50 / 49.50 / 49.50 / 49.50 |", text)
-        self.assertIn("| **All zones (pooled)** | 0 / 50.0 | 0 / 49.5 |", text)
         self.assertIn("- **vodka** (20261215T061500Z-vodka-a): VALID", text)
-        self.assertLess(text.index("## Stutter"), text.index("## Validity of each run"))
+        self.assertLess(text.index("## Runs"), text.index("## Validity of each run"))
 
     def test_every_field_of_the_key_is_compared(self):
-        cases = (("preset", {"preset": "yy-other"}), ("preset", {"preset_sha": "cd" * 32}),
-                 ("graphics card", {"gpu": "Other GPU"}), ("graphics driver", {"driver": "32.0.16.9999"}),
-                 ("tool version", {"tool_version": "0.2.0"}), ("save", {"save_sha": "dd" * 32}),
-                 ("zones", {"warm": True, "step_ticks": (225_000, 495_000, 225_000, 495_000)}),
-                 ("frame source", {"capture_record": dict(GOOD_RECORD, fake=True)}))
-        for index, (field, options) in enumerate(cases):
+        blocking = (("preset", {"preset": "yy-other"}), ("preset", {"preset_sha": "cd" * 32}),
+                    ("graphics card", {"gpu": "Other GPU"}), ("graphics driver", {"driver": "30.0.10.0009"}),
+                    ("save", {"save_sha": "dd" * 32}),
+                    ("frame source", {"capture_record": dict(GOOD_RECORD, fake=True)}))
+        caveats = (("tool version", {"tool_version": "0.2.0"}),
+                   ("warm state", {"warm": True, "step_ticks": (225_000, 495_000, 225_000, 495_000)}))
+        for index, (field, options) in enumerate(blocking + caveats):
             root = os.path.join(self.root, "case%d" % index)
             os.makedirs(root)
             self.root, saved = root, self.root
@@ -388,12 +407,17 @@ class Compare(Folders):
                 text = report.compare(self.pair(**options))
             finally:
                 self.root = saved
-            self.assertIn("**Not as equals.** These conditions differ between the runs:", text, field)
-            self.assertIn("\n- %s: vodka: " % field, text, field)
-            self.assertIn("No runner is named fastest, because the valid runs were not made under the same conditions "
-                          "(%s differ)" % field, text, field)
-            self.assertNotIn("fastest is", text, field)
-            self.assertIn("| 1 island-road | 40.00 | 44.44 | - |", text, field)      # the numbers are still shown
+            if (field, options) in blocking:
+                self.assertIn("Lead: no lead: the builds were not made under the same conditions (%s differs)." % field,
+                              text, field)
+                self.assertIn("not ranked: the builds differ in %s" % field, text, field)
+                self.assertIn("- Different (blocking: builds that differ are not ranked together): %s: " % field, text)
+            else:
+                # A caveat field never stops the ranking: it is named beside the lead.
+                self.assertIn("Lead: Kovak leads vodka by", text, field)
+                self.assertIn("; caveat: %s differs (" % field, text, field)
+                self.assertIn("- Different (caveat: named beside the lead, never a block): %s: " % field, text)
+            self.assertIn("| 1 island-road | 40.00 | 44.44 |", text, field)      # the numbers are still shown
 
     def edit(self, run_dir, name, change):
         path = os.path.join(run_dir, name)
@@ -404,18 +428,19 @@ class Compare(Folders):
             json.dump(data, handle)
 
     def test_the_pc_the_hook_and_kelvaroq_extras_are_conditions(self):
-        # Review findings F3, F5, F6, F9: each of these makes the runs unequal, so no lead is named.
+        # Review findings F3, F5, F6, F9: each blocking field makes the builds unequal, so no lead is named; the
+        # Kelvaroq extras that design 7.3.8 makes caveats are named beside the lead instead.
         cases = (
             ("power", "run.json", lambda run: run["machine"].update(on_battery=True, power_plan="Balanced")),
             ("power", "run.json", lambda run: run["machine"].update(power_plan="Balanced")),
-            ("display", "run.json", lambda run: run["machine"].update(display="3840x2160@60")),
+            ("display", "run.json", lambda run: run["machine"].update(display="1920x1080@60")),
             ("lid", "run.json", lambda run: run.update(display_state={"start": display_sample("closed_external"),
                                                                       "end": display_sample("closed_external")})),
             ("hook", "run.json", lambda run: run.update(provider="vise", input="script")),
             ("drawn over the picture", "run.json", lambda run: run["flags"].append("kelvaroq_panel_shown")),
-            ("zones", "run.json", lambda run: run["flags"].append("kelvaroq_after_earlier_game")),
             ("title temporal AA", "checks.json",
              lambda checks: checks.update(title_settings={"temporal_aa": {"value": "1"}})),
+            ("warm state", "run.json", lambda run: run["flags"].append("kelvaroq_after_earlier_game")),
             ("game settings in force", "checks.json", lambda checks: checks["checks"].append(
                 {"id": "title.settings_file", "scope": "run", "status": "unknown"})),
         )
@@ -427,18 +452,25 @@ class Compare(Folders):
                 first, second = self.pair()
             finally:
                 self.root = saved
+            if field == "title temporal AA":
+                self.edit(first, name, lambda checks: checks.update(title_settings={"temporal_aa": {"value": "2"}}))
             self.edit(second, name, change)
             text = report.compare([first, second])
-            self.assertIn("No runner is named fastest, because the valid runs were not made under the same conditions "
-                          "(%s differ)" % field, text, field)
-            self.assertIn("\n- %s: vodka: " % field, text, field)
+            if report.FIELD_CLASSES[field] == "blocking" and field != report.SETTINGS_FIELD:
+                self.assertIn("no lead: the builds were not made under the same conditions (%s differs)" % field,
+                              text, field)
+            elif field == report.SETTINGS_FIELD:
+                self.assertIn("; caveat: game settings in force not proven in Kovak", text, field)
+            else:
+                self.assertIn("; caveat: %s differs (none; one or more earlier game(s) of Kelvaroq's job)" % field,
+                              text, field)
 
     def test_runs_with_the_lid_open_and_closed_are_not_equals(self):
         first, second = self.pair()
         closed = {"start": display_sample("closed_external"), "end": display_sample("closed_external")}
         self.edit(second, "run.json", lambda run: run.update(display_state=closed))
         text = report.compare([first, second])
-        self.assertIn("- lid: vodka: open; kovak: closed\n", text)
+        self.assertIn("lid: open; closed", text)
         self.assertIn("- **kovak** (20261215T063000Z-kovak-a): VALID, WITH WARNINGS", text)
         self.assertIn("the lid was closed (the picture went to an external display); a closed laptop cools "
                       "differently from an open one", text)
@@ -455,9 +487,8 @@ class Compare(Folders):
         with open(os.path.join(second, "run.json"), encoding="utf-8") as handle:
             self.assertEqual(report.comparability_key(json.load(handle), {})["lid"], "open")
         text = report.compare([first, second])
-        self.assertIn("Yes: route, zones, preset, save, hook, graphics card, graphics driver, display, power, lid, "
-                      "drawn over the picture, tool version, frame source are the same in all runs.", text)
-        self.assertNotIn("- lid:", text)
+        self.assertIn("lid: open; drawn over the picture: nothing", text)
+        self.assertIn("Lead: Kovak leads vodka by 7.7 %", text)
 
     def test_a_damaged_lid_does_not_stop_the_comparison(self):
         first, second = self.pair()
@@ -465,24 +496,26 @@ class Compare(Folders):
         text = report.compare([first, second])
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"), text[:300])
         self.assertNotIn("could not be made", text)
-        # The damaged start reads as not recorded; the end still says open, so the runs stay equals.
-        self.assertNotIn("- lid:", text)
+        # The damaged start reads as not recorded; the end still says open, so the builds stay equals.
+        self.assertIn("Lead: Kovak leads vodka by 7.7 %", text)
 
     def test_the_largest_group_of_equal_runs_is_ranked(self):
         first, second = self.pair()
         third = self.run_folder(run_id="20261215T064500Z-yotikz-a", runner="yotikz", step_ticks=(200_000, 400_000))
         self.edit(third, "run.json", lambda run: run["machine"].update(on_battery=True))
+        data = report.compare_data([first, second, third])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["kovak", "vodka"])
+        self.assertEqual(data["not_ranked"], [{"runner": "yotikz", "build": "exe-111111111111",
+                                               "label": "yotikz v0.7.4 (exe 11111111)", "fields": ["power"],
+                                               "reason": "not ranked: power differs"}])
         text = report.compare([first, second, third])
-        self.assertIn("Not ranked, because it was not made under the same conditions as vodka, kovak: yotikz (power "
-                      "differ).", text)
-        self.assertIn("- Zone 1 island-road: fastest is kovak, +11.1 % over vodka.", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | kovak, +11.1 % over vodka (not ranked: yotikz) |", text)
-        # Two against two: no group is the larger, so nobody is ranked.
-        fourth = self.run_folder(run_id="20261215T070000Z-kovak-a", runner="kovak", step_ticks=(225_000, 495_000))
-        self.edit(fourth, "run.json", lambda run: run["machine"].update(on_battery=True))
-        text = report.compare([first, second, third, fourth])
-        self.assertIn("No runner is named fastest, because the valid runs were not made under the same conditions "
-                      "(power differ)", text)
+        self.assertIn("- yotikz v0.7.4 (exe 11111111): not ranked: power differs.", text)
+        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | Kovak, +11.1 % over vodka |", text)
+        self.assertIn("| - | yotikz v0.7.4 (exe 11111111) | 37.50 | 1 of 1 | not known (one run) | not ranked |", text)
+        # One build against one: no group is the larger, so nobody is ranked.
+        text = report.compare([first, third])
+        self.assertIn("Lead: no lead: the builds were not made under the same conditions (power differs).", text)
 
     def test_a_zone_held_by_the_frame_rate_limit_gets_no_lead(self):
         # Review finding F11: where the title's 60 fps limit shaped a pass, its frame rate says little about the runner.
@@ -490,11 +523,10 @@ class Compare(Folders):
         self.edit(first, "checks.json", lambda checks: checks["checks"].append(
             {"id": "cap.frame_interval_share", "scope": "pass:1", "status": "warn"}))
         text = report.compare([first, second])
-        self.assertIn("- Zone 1 island-road: no lead is named, because the title's 60 fps limit shaped this zone in "
-                      "vodka", text)
-        self.assertIn("- All zones: no overall lead is named, because the title's 60 fps limit shaped part of the "
-                      "flight in vodka (zone 1).", text)
-        self.assertNotIn("fastest is", text)
+        self.assertIn("- Zone 1 island-road: no lead: the title's 60 fps limit shaped this zone in vodka.", text)
+        self.assertIn("Lead: no lead: the title's 60 fps limit shaped part of the flight in vodka "
+                      "(check cap.frame_interval_share).", text)
+        self.assertNotIn("leads", text.split("## Ranking")[0])
 
     def test_a_game_kelvaroq_failed_itself_is_invalid(self):
         # Review finding F4.
@@ -506,28 +538,34 @@ class Compare(Folders):
         self.assertIn("Kelvaroq itself did not accept the game it played (its status failed", verdict["reasons"][0])
 
     def test_differences_are_stated_with_their_values(self):
-        text = report.compare(self.pair(driver="32.0.16.9999"))
-        self.assertIn("- graphics driver: vodka: 32.0.16.2147; kovak: 32.0.16.9999", text)
+        runs = self.pair(driver="30.0.10.0009")
+        text = report.compare(runs)
+        self.assertIn("graphics driver: 30.0.10.0001; 30.0.10.0009", text)
+        data = report.compare_data(runs)
+        self.assertIn(["graphics driver", ["30.0.10.0001", "30.0.10.0009"]], data["key"]["blocking"]["different"])
 
     def test_unchecked_runs_are_not_ranked(self):
         first = self.run_folder(run_id="20261215T061500Z-vodka-a", checks=None)
         second = self.run_folder(run_id="20261215T063000Z-kovak-a", runner="kovak", step_ticks=(225_000, 495_000))
         text = report.compare([first, second])
-        self.assertIn("| Verdict | NOT CHECKED | VALID |", text)
-        self.assertIn("No runner is named fastest, because fewer than two of the runs are valid.", text)
-        self.assertNotIn("fastest is", text)
+        self.assertIn("| 20261215T061500Z-vodka-a | vodka | vodka v0.7.4 (exe 11111111) | 1 | NOT CHECKED | no |", text)
+        self.assertIn("- Left out, run 20261215T061500Z-vodka-a: not checked: checks.json is absent.", text)
+        self.assertIn("Lead: no lead: only one build has figures, so there is nothing to rank it against.", text)
 
     def test_invalid_run_is_left_out_of_the_ranking_and_named(self):
         first, second = self.pair()
         bad = self.run_folder(run_id="20261215T064500Z-yotikz-a", runner="yotikz", step_ticks=(200_000, 400_000),
                               checks=[dict(PASSING, status="fail", observed="1920x1080")], driver="another driver")
+        data = report.compare_data([first, second, bad])
+        self.assertEqual(data["excluded"], [{"run": "20261215T064500Z-yotikz-a",
+                                             "reason": "invalid: conditions.output_size failed"}])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["kovak", "vodka"])
+        self.assertFalse(data["runs"][2]["used"])
         text = report.compare([first, second, bad])
-        self.assertIn("| Verdict | VALID | VALID | INVALID |", text)
-        self.assertIn("Not ranked, because the run is not valid: yotikz.", text)
-        self.assertIn("- Zone 1 island-road: fastest is kovak, +11.1 % over vodka.", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | kovak, +11.1 % over vodka (not ranked: yotikz) |", text)
-        self.assertIn("- graphics driver: vodka: 32.0.16.2147; kovak: 32.0.16.2147; yotikz: another driver", text)
-        self.assertIn("The runs that are ranked (vodka, kovak) do not differ in any of these.", text)
+        self.assertIn("- Left out, run 20261215T064500Z-yotikz-a: invalid: conditions.output_size failed.", text)
+        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
+        # The invalid run's driver is not part of the key of the runs that are used.
+        self.assertNotIn("another driver", text.split("## Runs")[0])
         self.assertIn("- **yotikz** (20261215T064500Z-yotikz-a): INVALID\n  - 1 check(s) failed", text)
 
     def test_incomplete_run_gets_zone_leads_but_no_overall_lead(self):
@@ -536,35 +574,42 @@ class Compare(Folders):
         second = self.run_folder(run_id="20261215T063000Z-kovak-a", runner="kovak", zones=DEFAULT_ZONES + ((3, "coast", 3.0),),
                                  step_ticks=(225_000, 495_000, 250_000), unfinished_pass=3, status="incomplete",
                                  failure={"code": "runner_exited", "detail": "exit code 3"})
+        data = report.compare_data([first, second])
+        self.assertEqual([run["verdict"] for run in data["runs"]], ["valid", "valid_with_warnings"])
+        # The flown zone set is a blocking field: two of three zones are not the same work as three.
+        self.assertEqual(data["ranking"], [])
+        self.assertEqual({item["runner"]: item["fields"] for item in data["not_ranked"]},
+                         {"vodka": ["zones"], "kovak": ["zones"]})
         text = report.compare([first, second])
-        self.assertIn("| Verdict | VALID | VALID, WITH WARNINGS |", text)
-        self.assertIn("- Zone 1 island-road: fastest is kovak, +11.1 % over vodka.", text)
-        self.assertIn("- Zone 3 coast: not flown in every valid run, so no lead is named.", text)
-        self.assertIn("- All zones: no overall lead is named, because not every valid run is complete", text)
         self.assertIn("| 3 coast | 40.00 | - | - |", text)
-        self.assertIn("| **All zones (pooled)** | 33.37 | 32.36 | - |", text)
 
     def test_one_run_none_and_missing_folders(self):
         first = self.run_folder()
         text = report.compare([first])
         self.assertIn("# Comparison of 1 run\n", text)
-        self.assertIn("No runner is named fastest, because there is only one run.", text)
-        self.assertIn("Only one run was given.", text)
+        self.assertIn("Lead: no lead: only one build has figures, so there is nothing to rank it against.", text)
         self.assertIn("| 1 island-road | 40.00 | - |", text)
         self.assertIn("No run folder was given.", report.compare([]))
         text = report.compare([first, os.path.join(self.root, "no-such-run")])
-        self.assertIn("| Run | 20261215T061500Z-vodka-a | no-such-run |", text)
-        self.assertIn("| Verdict | VALID | INVALID |", text)
-        self.assertIn("fewer than two of the runs are valid", text)
-        self.assertIn("| 1 island-road | 40.00 | - | - |", text)
+        self.assertIn("| no-such-run | run | unknown build not recorded | 1 | INVALID | no |", text)
+        self.assertIn("- Left out, run no-such-run: invalid: run.json is missing or unreadable", text)
         self.assertIn("run.json is missing or unreadable", text)
+        self.assertEqual(report.compare_data([os.path.join(self.root, "no-such-run")])["ranking"], [])
 
     def test_two_runs_of_the_same_runner_get_numbered_columns(self):
+        # Two runs of one build are repeats: summed up by their median, never ranked against each other.
         first = self.run_folder(run_id="20261215T061500Z-vodka-a")
         second = self.run_folder(run_id="20261215T071500Z-vodka-a", step_ticks=(225_000, 495_000))
+        data = report.compare_data([first, second])
+        self.assertEqual(len(data["ranking"]), 1)
+        self.assertEqual(data["builds"][0]["n_used"], 2)
+        self.assertEqual([run["repeat"] for run in data["runs"]], [1, 2])
+        self.assertAlmostEqual(data["builds"][0]["fps"], (30.0 + 32.32323) / 2, places=3)
         text = report.compare([first, second])
-        self.assertIn("| Zone | vodka #1 | vodka #2 | Lead |", text)
-        self.assertIn("- Zone 1 island-road: fastest is vodka #2, +11.1 % over vodka #1.", text)
+        self.assertIn("|  | vodka #1 | vodka #2 |", text)
+        self.assertIn("| 20261215T071500Z-vodka-a | vodka #2 | vodka v0.7.4 (exe 11111111) | 2 | VALID | yes |", text)
+        self.assertIn("- Warning: repeats of vodka spread 7.5 %.", text)
+        self.assertIn("Lead: no lead: only one build has figures", text)
 
     def test_present_modes_that_differ_are_pointed_out(self):
         first = self.run_folder(run_id="20261215T061500Z-vodka-a")
@@ -584,11 +629,13 @@ class Compare(Folders):
             del record["vendor"]
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(record, handle)
+        data = report.compare_data([first, second])
+        for field in ("save", "profile container", "graphics card", "game settings in force", "title temporal AA",
+                      "route", "hook build", "plugin build", "runner rights"):
+            self.assertIn(field, data["key"]["unknown"], field)
         text = report.compare([first, second])
-        self.assertIn("Yes: route, zones, preset, hook, graphics driver, display, power, lid, drawn over the picture, "
-                      "tool version, frame source are the same in all runs.", text)
-        self.assertIn("Not recorded in any of the runs, so not compared: save, profile container, graphics card, game "
-                      "settings in force, title temporal AA.", text)
+        self.assertIn("- Not recorded in any run, so not compared: route, title temporal AA, save, profile container, "
+                      "graphics card, game settings in force, hook build, plugin build, runner rights", text)
 
     def test_the_games_own_settings_side_by_side(self):
         first, second = self.pair()
@@ -623,9 +670,432 @@ class Compare(Folders):
         self.assertIn("| Title's start values | Series X (8 values shown) | Series X (90 values shown) |", text)
         self.assertIn("kelvaroq\\data\\settings.xml (Xbox Series S; unpinnable off Series X: graphics/fsrQuality)", text)
         self.assertIn("| Applied by the title? | - | unknown |", text)
-        self.assertIn("docs\\first-runs.md says how to find out", text)
-        self.assertIn("- profile container: vodka: v8 (sha256 aaaaaaaaaaaa); kovak: v8 (sha256 bbbbbbbbbbbb)", text)
+        self.assertIn("Such a run is ranked with the caveat 'game settings in force not proven'.", text)
+        self.assertNotIn("first-runs", text)
+        self.assertIn("profile container: v8 (sha256 aaaaaaaaaaaa); v8 (sha256 bbbbbbbbbbbb)", text)
 
+
+FIXTURES = os.path.join(REPO, "tests", "fixtures", "compare")
+
+
+def fixture_runs(name):
+    folder = os.path.join(FIXTURES, name)
+    return [os.path.join(folder, item) for item in sorted(os.listdir(folder))]
+
+
+class CompareData(unittest.TestCase):
+    """compare_data() on the synthetic fixtures of tests/fixtures/compare (design 7.3.8, WP-R acceptance 1, 2, 4)."""
+
+    def test_repeats_are_aggregated_per_build_with_the_median_of_the_valid_ones(self):
+        data = report.compare_data(fixture_runs("repeats"))
+        self.assertEqual((data["schema"], data["metric"]), ("rbench-compare-1", "fps_mean_of_zones"))
+        # Two builds, never two runs of one build: the ranking has one row per build.
+        self.assertEqual([(item["rank"], item["runner"], item["build"]) for item in data["ranking"]],
+                         [(1, "vodka", "rel-v1.0.0-0a0a0a0a"), (2, "kovak", "rel-v2.0.0-0b0b0b0b")])
+        vodka, kovak = data["builds"]
+        self.assertEqual((vodka["n_runs"], vodka["n_valid"], vodka["n_used"]), (3, 2, 2))
+        self.assertAlmostEqual(vodka["fps"], 40.3)              # median of 40.0 and 40.6; the invalid 46.0 is out
+        self.assertEqual(vodka["fps_runs"], [40.0, 40.6])
+        self.assertAlmostEqual(vodka["p50_ms"], 24.7)
+        self.assertAlmostEqual(kovak["fps"], 36.2)
+        self.assertAlmostEqual(kovak["p50_ms"], 27.4)
+        self.assertAlmostEqual(vodka["spread_pct"], 1.49, places=2)
+        self.assertAlmostEqual(kovak["spread_pct"], 1.1, places=2)
+        self.assertEqual(vodka["label"], "vodka v1.0.0 (release, exe 0a0a0a0a)")
+        self.assertEqual([zone["fps"] for zone in vodka["zones"]], [42.3, 38.3])
+        self.assertEqual(data["lead"]["text"], "vodka leads Kovak by 11.3 % in the mean of zones; Kovak's median "
+                                               "frame time is 10.9 % longer: beyond the 3 % noise rule")
+        self.assertEqual((data["lead"]["winner"], data["lead"]["margin_pct"], data["lead"]["p50_longer_pct"],
+                          data["lead"]["noise_mean_pct"], data["lead"]["noise_median_pct"]),
+                         ("vodka", 11.3, 10.9, 3.0, 3.0))
+        self.assertEqual(data["lead"]["warnings"], [])
+        self.assertEqual([item["text"] for item in data["zone_leads"]],
+                         ["vodka, +10.7 % over Kovak", "vodka, +12.0 % over Kovak"])
+        self.assertEqual(data["ranking"][1]["delta_pct"], -10.2)
+        self.assertEqual(data["excluded"], [{"run": "20261102T092000Z-vodka-a",
+                                             "reason": "invalid: clean.pipelines failed in pass 2"}])
+        self.assertEqual([run["repeat"] for run in data["runs"]], [1, 2, 3, 1, 2, 3])
+        self.assertEqual([run["used"] for run in data["runs"]], [True, True, False, True, True, True])
+        self.assertEqual(data["not_ranked"], [])
+        json.dumps(data)                                         # the API sends it as it is
+
+    def test_invalid_runs_count_only_when_asked(self):
+        data = report.compare_data(fixture_runs("repeats"), include_invalid=True)
+        self.assertEqual(data["excluded"], [])
+        self.assertAlmostEqual(data["builds"][0]["fps"], 40.6)  # median of 40.0, 40.6 and 46.0
+        self.assertEqual(data["builds"][0]["n_valid"], 2)
+        self.assertEqual(data["lead"]["warnings"][0], "invalid runs are included: this is no result")
+        self.assertTrue(data["include_invalid"])
+
+    def test_fake_runs_are_named(self):
+        root = tempfile.mkdtemp(prefix="rbench-report-")
+        self.addCleanup(shutil.rmtree, root, True)
+        folders = []
+        for source in fixture_runs("repeats"):
+            folder = os.path.join(root, os.path.basename(source))
+            shutil.copytree(source, folder)
+            folders.append(folder)
+        self.assertEqual(report.compare_data(folders)["lead"]["warnings"], [])
+        path = os.path.join(folders[0], "run.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        record["flags"] = list(record.get("flags") or []) + ["fake"]
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        self.assertEqual(report.compare_data(folders)["lead"]["warnings"],
+                         ["fake runs are included: they test the tool and measure nothing"])
+
+    def test_repeats_that_spread_widen_the_noise(self):
+        data = report.compare_data(fixture_runs("spread"))
+        self.assertAlmostEqual(data["builds"][0]["spread_pct"], 5.0)
+        self.assertEqual(data["lead"]["text"], "no lead: repeats of vodka spread 5.0 %")
+        self.assertIsNone(data["lead"]["winner"])
+        self.assertEqual(data["lead"]["noise_mean_pct"], 5.0)
+        self.assertEqual(data["lead"]["margin_pct"], 3.9)       # above the 3 % rule, inside the spread
+        self.assertEqual(data["lead"]["warnings"], ["repeats of vodka spread 5.0 %"])
+        self.assertEqual(len(data["ranking"]), 2)                # still ranked by figure, only no lead is called
+
+    def test_one_valid_run_per_build_gives_the_design_example(self):
+        data = report.compare_data(fixture_runs("single"))
+        lead = data["lead"]
+        self.assertEqual(lead["text"], "vodka leads Kovak by 24.4 % in the mean of zones; Kovak's median frame time "
+                                       "is 25.3 % longer: beyond the 3 % noise rule")
+        self.assertEqual((lead["winner"], lead["margin_pct"], lead["p50_longer_pct"]), ("vodka", 24.4, 25.3))
+        self.assertEqual(lead["warnings"], ["one valid run each: the repeat spread is not known"])
+        self.assertEqual(data["zone_leads"][0], {"zone": 1, "winner": "vodka", "text": "vodka, +29.0 % over Kovak"})
+        self.assertEqual([(item["runner"], item["fps"], item["delta_pct"]) for item in data["ranking"]],
+                         [("vodka", 39.231, 0.0), ("kovak", 31.527, -19.6)])
+        self.assertEqual([(round(build["fps"], 2), round(build["p50_ms"], 2)) for build in data["builds"][:2]],
+                         [(39.23, 25.38), (31.53, 31.79)])       # the figures of the design's example, rounded
+        kovak = data["builds"][1]
+        self.assertEqual((kovak["n_valid"], kovak["n_runs"], kovak["fps_runs"], kovak["spread_pct"]),
+                         (1, 3, [31.527], None))
+        self.assertEqual([item["run"] for item in data["excluded"]],
+                         ["20261104T091000Z-kovak-a", "20261104T092000Z-kovak-a", "20261104T094000Z-yotikz-a"])
+        self.assertEqual(data["excluded"][2]["reason"], "invalid: clean.pipelines failed in passes 1 and 2")
+        self.assertEqual(data["not_ranked"][0]["reason"], "not ranked: none of its runs is usable (see excluded)")
+        self.assertIn(["runner build", ["v1.0.0 (release, exe 0a0a0a0a)", "v2.0.0 (release, exe 0b0b0b0b)"]],
+                      data["key"]["information"])
+        self.assertIn(["route", "virage-reference (fingerprint a1b2c3d4e5f6)"], data["key"]["blocking"]["same"])
+        self.assertEqual([item["build"] for item in data["pooled"]], ["rel-v1.0.0-0a0a0a0a", "rel-v2.0.0-0b0b0b0b"])
+
+    def test_markdown_prints_the_same_lead(self):
+        for name in ("repeats", "spread", "single", "kelvaroq"):
+            runs = fixture_runs(name)[:3]
+            data = report.compare_data(runs)
+            text = report.compare(runs)
+            self.assertIn("Lead: %s.\n" % data["lead"]["text"], text, name)
+            for item in data["zone_leads"]:
+                self.assertIn(item["text"], text, name)
+
+    def test_kelvaroq_on_equal_terms_is_ranked_with_its_caveat(self):
+        data = report.compare_data(fixture_runs("kelvaroq")[:3])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak", "kelvaroq"])
+        self.assertEqual(data["not_ranked"], [])
+        self.assertIn("Kelvaroq uses its own hook, plugin and warm-up", data["lead"]["caveats"])
+        self.assertIn("own hook, plugin and warm-up", data["lead"]["text"])
+        self.assertIn("game settings in force not proven in Kelvaroq", data["lead"]["caveats"])
+        different = dict(data["key"]["caveat"]["different"])
+        self.assertEqual(different["hook build"], ["hook pack 1", "kelvaroq 0.3.1-test.45"])
+        self.assertEqual(different["warm state"], ["warm lap", "an earlier game of Kelvaroq's job"])
+        self.assertEqual(data["key"]["blocking"]["different"], [])
+        self.assertEqual(data["builds"][2]["label"], "Kelvaroq 0.3.1-test.45")
+
+    def test_kelvaroq_with_its_own_save_or_preset_a_is_not_ranked(self):
+        runs = fixture_runs("kelvaroq")
+        for other, field in ((runs[3], "save"), (runs[4], "preset")):
+            data = report.compare_data(runs[:2] + [other])
+            self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak"], field)
+            self.assertEqual(data["not_ranked"], [{
+                "runner": "kelvaroq", "build": "kelvaroq-0.3.1-test.45", "label": "Kelvaroq 0.3.1-test.45",
+                "fields": [field], "reason": "not ranked: %s differs; use the Kelvaroq parity job" % field}])
+            self.assertNotIn("Kelvaroq", data["lead"]["text"], field)
+            self.assertEqual([item[0] for item in data["key"]["blocking"]["different"]], [field])
+
+    def test_a_repeat_whose_blocking_fields_differ_is_left_out(self):
+        root = tempfile.mkdtemp(prefix="rbench-report-")
+        self.addCleanup(shutil.rmtree, root, True)
+        runs = []
+        for source in fixture_runs("repeats"):
+            target = os.path.join(root, os.path.basename(source))
+            shutil.copytree(source, target)
+            runs.append(target)
+        path = os.path.join(runs[1], "run.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        record["machine"]["driver"] = "101.00"
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        data = report.compare_data(runs)
+        self.assertIn({"run": "20261102T091000Z-vodka-a",
+                       "reason": "its conditions differ from the other repeats of its build: graphics driver"},
+                      data["excluded"])
+        self.assertEqual(data["builds"][0]["fps_runs"], [40.0])
+
+    def test_fixtures_are_what_their_generator_writes(self):
+        sys.path.insert(0, FIXTURES)
+        try:
+            import make_fixtures
+        finally:
+            sys.path.remove(FIXTURES)
+        root = tempfile.mkdtemp(prefix="rbench-fixtures-")
+        self.addCleanup(shutil.rmtree, root, True)
+        written = make_fixtures.write(root)
+        for name, folders in written.items():
+            self.assertEqual(sorted(os.listdir(os.path.join(FIXTURES, name))),
+                             sorted(os.path.basename(folder) for folder in folders), name)
+            for folder in folders:
+                for file_name in ("run.json", "results.json", "checks.json"):
+                    with open(os.path.join(folder, file_name), "rb") as handle:
+                        fresh = handle.read()
+                    with open(os.path.join(FIXTURES, name, os.path.basename(folder), file_name), "rb") as handle:
+                        self.assertEqual(handle.read().replace(b"\r\n", b"\n"), fresh, folder)
+
+
+class Rank(unittest.TestCase):
+    """rank() on per-build aggregates as other callers give them."""
+
+    def build(self, runner, fps, p50, spread=None, p50_spread=None, used=2, key=None):
+        return {"runner": runner, "build": key or runner + "-1", "fps": fps, "p50_ms": p50, "spread_pct": spread,
+                "p50_spread_pct": p50_spread, "n_used": used, "zones": []}
+
+    def test_the_rule_with_and_without_spread(self):
+        result = report.rank([self.build("kovak", 36.0, 27.5), self.build("vodka", 40.0, 25.0)])
+        self.assertEqual([item["runner"] for item in result["ranking"]], ["vodka", "kovak"])
+        self.assertEqual(result["lead"]["winner"], "vodka")
+        result = report.rank([self.build("kovak", 36.0, 27.5, 0.5), self.build("vodka", 40.0, 25.0, 12.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: repeats of vodka spread 12.0 %")
+        result = report.rank([self.build("kovak", 36.0, 27.5, None, 15.0), self.build("vodka", 40.0, 25.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: repeats of Kovak spread 15.0 % in the median frame time")
+        result = report.rank([self.build("kovak", 39.0, 27.5), self.build("vodka", 40.0, 25.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: vodka and Kovak are 2.6 % apart in the mean of zones, "
+                                                 "within the noise")
+        result = report.rank([self.build("kovak", 36.0, 25.2), self.build("vodka", 40.0, 25.0)])
+        self.assertIn("but Kovak's median frame time is only 0.8 % longer, within the noise", result["lead"]["text"])
+        result = report.rank([self.build("kovak", 36.0, 27.5, 4.0, 4.0), self.build("vodka", 40.0, 25.0, 1.0, 1.0)])
+        self.assertTrue(result["lead"]["text"].endswith("beyond the noise of the repeats (4.0 % in the mean, 4.0 % "
+                                                        "in the median)"), result["lead"]["text"])
+        self.assertEqual(result["lead"]["warnings"], ["repeats of Kovak spread 4.0 %"])
+
+    def test_two_builds_of_one_runner_are_named_by_build(self):
+        result = report.rank([self.build("vodka", 36.0, 27.5, key="rel-a"), self.build("vodka", 40.0, 25.0, key="rel-b")])
+        self.assertEqual(result["lead"]["text"].split(" leads ")[0], "vodka rel-b")
+        self.assertEqual(result["lead"]["winner_build"], "rel-b")
+
+    def test_one_or_no_build(self):
+        self.assertEqual(report.rank([self.build("vodka", 40.0, 25.0)])["lead"]["text"],
+                         "no lead: only one build has figures, so there is nothing to rank it against")
+        self.assertEqual(report.rank([])["lead"]["text"], "no lead: no build has figures")
+        self.assertEqual(report.rank([self.build("vodka", None, 25.0)])["ranking"], [])
+
+
+class OldRuns(Folders):
+    """Runs written before rbench-run-2 load, with the new fields "not recorded" (WP-R acceptance 4)."""
+
+    def old_run(self, run_id, zones, root=None, warm=False):
+        from rbench import route
+        root = root or self.root
+        run_dir, info = build_run(root, run_id=run_id, warm=warm,
+                                  zones=tuple((zone, "z%d" % zone, 3.0) for zone in zones))
+        data = route.load_route("virage-reference")
+        passes = route.plan_passes(data, list(zones), True) if warm else \
+            [{"pass": index + 1, "zone": zone} for index, zone in enumerate(zones)]
+        env = route.plugin_env(data, passes, run_dir)
+        path = os.path.join(run_dir, "run.json")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        record["env"].update(env)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        return run_dir, record, data
+
+    def test_the_route_key_of_an_old_run_comes_from_its_env_and_path_files(self):
+        first, record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        other_root = os.path.join(self.root, "elsewhere")
+        os.makedirs(other_root)
+        second, _, _ = self.old_run("20261215T071500Z-vodka-a", (1, 5), other_root)
+        third, _, _ = self.old_run("20261215T081500Z-vodka-a", (1, 2))
+        one = report.route_fingerprint(record, first)
+        self.assertRegex(one, "^[0-9a-f]{64}$")
+        with open(os.path.join(second, "run.json"), encoding="utf-8") as handle:
+            self.assertEqual(report.route_fingerprint(json.load(handle), second), one)     # the folder does not count
+        with open(os.path.join(third, "run.json"), encoding="utf-8") as handle:
+            self.assertNotEqual(report.route_fingerprint(json.load(handle), third), one)
+        with open(os.path.join(first, "p2-path.csv"), "ab") as handle:
+            handle.write(b"0")
+        self.assertNotEqual(report.route_fingerprint(record, first), one)                 # the path bytes count
+        os.remove(os.path.join(first, "p2-path.csv"))
+        self.assertIsNone(report.route_fingerprint(record, first))
+        self.assertIsNone(report.route_fingerprint({"env": {}}, first))
+        self.assertEqual(report.route_fingerprint({"route": {"fingerprint": "f" * 64}}), "f" * 64)
+
+    def test_the_same_key_as_route_fingerprint_where_that_exists(self):
+        from rbench import route
+        if not hasattr(route, "fingerprint"):
+            self.skipTest("route.fingerprint (WP-B) is not in this tree yet")
+        run_dir, record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        self.assertEqual(report.route_fingerprint(record, run_dir), route.fingerprint(data, [1, 5], False))
+
+    def test_a_warm_lap_is_part_of_the_route_key(self):
+        from rbench import route
+        cold, cold_record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        warm, warm_record, _ = self.old_run("20261215T071500Z-vodka-a", (1, 5), warm=True)
+        key = report.route_fingerprint(warm_record, warm)
+        self.assertEqual(key, route.fingerprint(data, [1, 5], True))
+        self.assertNotEqual(key, report.route_fingerprint(cold_record, cold))
+
+    def test_old_runs_load_with_the_new_fields_not_recorded(self):
+        first, _, _ = self.old_run("20261215T061500Z-vodka-a", (1, 2))
+        analyse.analyse_run(first)
+        write_checks(first)
+        second = os.path.join(REPO, "tests", "fixtures", "runs", "rbench-run-1-kovak")
+        data = report.compare_data([first, second])
+        self.assertEqual([run["verdict"] for run in data["runs"]], ["valid", "valid"])
+        self.assertIn("route", [field for field, _ in data["key"]["blocking"]["same"]])
+        for field in ("runner rights", "save kind", "graphics vendor verified"):
+            self.assertIn(field, data["key"]["unknown"], field)
+        summary = report.run_summary(second)
+        self.assertEqual((summary["schema"], summary["runner"], summary["build"], summary["verdict"]),
+                         ("rbench-run-1", "kovak", "exe-0b0b0b0b0b0b", "valid"))
+
+
+class RunSummary(Folders):
+    def test_one_history_row(self):
+        run_dir = self.run_folder(checks=[PASSING, dict(PASSING, id="clean.hitches", status="warn")])
+        row = report.run_summary(run_dir)
+        self.assertEqual(row["id"], "20261215T061500Z-vodka-a")
+        self.assertEqual((row["date"], row["runner"], row["runner_name"], row["preset"], row["zones"]),
+                         ("2026-12-15", "vodka", "vodka", "zz-test", [1, 2]))
+        self.assertEqual((row["build"], row["build_label"]), ("exe-111111111111", "v0.7.4 (exe 11111111)"))
+        self.assertEqual(row["verdict"], "valid_with_warnings")
+        self.assertAlmostEqual(row["fps_mean_of_zones"], 30.0)
+        self.assertEqual(row["counts"], {"pass": 1, "warn": 1, "fail": 0, "unknown": 0})
+        self.assertEqual(row["fails"], [])
+        json.dumps(row)
+
+    def test_the_capture_backend_is_shown(self):
+        run_dir = self.run_folder(capture_record=dict(GOOD_RECORD, backend="broker", broker_version="1.0.0"))
+        text = report._report_text(report.load_run(run_dir))
+        self.assertIn("- Capture backend: PresentMon through the capture broker 1.0.0.", text)
+        plain = self.run_folder(run_id="20261215T063000Z-vodka-a")
+        self.assertNotIn("Capture backend", report._report_text(report.load_run(plain)))
+
+    def test_damaged_folders_give_a_row(self):
+        row = report.run_summary(os.path.join(self.root, "no-such-run"))
+        self.assertEqual((row["id"], row["verdict"], row["fps_mean_of_zones"]), ("no-such-run", "invalid", None))
+        run_dir = self.run_folder(checks=[dict(PASSING, status="fail")])
+        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
+            handle.write("[1, 2")
+        row = report.run_summary(run_dir)
+        self.assertEqual((row["verdict"], row["fails"]), ("invalid", ["conditions.output_size"]))
+
+
+class RunHistory(Folders):
+    """list_runs, find_run, run_detail and set_label: the run history and the run page (design 7.3.9)."""
+
+    def three_runs(self):
+        first = self.run_folder(run_id="20261215T061500Z-vodka-a", created="2026-12-15T06:15:00Z")
+        second = self.run_folder(run_id="20261215T071500Z-kovak-a", runner="kovak", created="2026-12-15T07:15:00Z",
+                                 checks=[dict(PASSING, status="fail")])
+        third = self.run_folder(run_id="20261216T061500Z-vodka-b", preset="zz-other", created="2026-12-16T06:15:00Z")
+        os.makedirs(os.path.join(self.root, "not-a-run"))
+        return first, second, third
+
+    def test_the_history_newest_first_and_filtered(self):
+        first, second, third = self.three_runs()
+        ids = lambda rows: [row["id"] for row in rows]
+        self.assertEqual(ids(report.list_runs(self.root)), [os.path.basename(third), os.path.basename(second),
+                                                            os.path.basename(first)])
+        self.assertEqual(ids(report.list_runs(self.root, runner="kovak")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, verdict="invalid")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, preset="zz-other")), [os.path.basename(third)])
+        self.assertEqual(ids(report.list_runs(self.root, limit=1)), [os.path.basename(third)])
+        report.set_label(first, "Before the driver update")
+        self.assertEqual(ids(report.list_runs(self.root, q="DRIVER")), [os.path.basename(first)])
+        self.assertEqual(ids(report.list_runs(self.root, q="kovak-a")), [os.path.basename(second)])
+        self.assertEqual(report.list_runs(os.path.join(self.root, "missing")), [])
+        json.dumps(report.list_runs(self.root))
+
+    def test_a_run_is_found_by_its_id_only(self):
+        first, _, _ = self.three_runs()
+        self.assertEqual(report.find_run(self.root, os.path.basename(first)), first)
+        for odd in ("..", "../" + os.path.basename(first), os.path.basename(first) + "\\..", "", "not-a-run",
+                    "missing", None, 7, "a" * 200, "C:x", "/abs"):
+            self.assertIsNone(report.find_run(self.root, odd), odd)
+
+    def test_the_run_page(self):
+        run_dir = self.run_folder(checks=[PASSING, dict(PASSING, id="clean.hitches", status="warn", observed="2 hitches")],
+                                  flags=("runner_killed",))
+        detail = report.run_detail(run_dir)
+        self.assertEqual(detail["schema"], "rbench-run-detail-1")
+        self.assertEqual(detail["summary"], report.run_summary(run_dir))
+        self.assertEqual(detail["verdict"]["verdict"], "valid_with_warnings")
+        self.assertEqual([(zone["zone"], zone["name"]) for zone in detail["zones"]], [(1, "island-road"), (2, "downtown")])
+        self.assertAlmostEqual(detail["zones"][0]["fps"], 40.0)
+        self.assertAlmostEqual(detail["fps_mean_of_zones"], 30.0)
+        self.assertEqual(detail["overall"]["name"], "all zones (pooled)")
+        self.assertEqual(set(detail["zones"][0]), {"zone", "pass", "name", "seconds", "frames", "fps", "low_1pct_fps",
+                                                   "low_0_1pct_fps", "p50_ms", "p95_ms", "p99_ms", "p99_9_ms",
+                                                   "frames_over_100ms", "worst_ms"})
+        self.assertEqual(detail["checks"]["counts"], {"pass": 1, "warn": 1, "fail": 0, "unknown": 0})
+        self.assertEqual([(issue["id"], issue["status"]) for issue in detail["checks"]["issues"]],
+                         [("clean.hitches", "warn")])
+        self.assertTrue(detail["checks"]["issues"][0]["text"])
+        self.assertEqual(detail["flags"], [{"flag": "runner_killed", "text": report.FLAG_WORDS["runner_killed"]}])
+        fields = {item["field"]: item for item in detail["conditions"]}
+        self.assertEqual(set(fields), set(report.KEY_FIELDS))
+        self.assertEqual(fields["preset"]["class"], "blocking")
+        self.assertIsNone(fields["save kind"]["value"])          # an rbench-run-1 record: not recorded
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            timeline = json.load(handle)["timeline_qpc"]
+        self.assertEqual(detail["timing"], {   # seconds from the runner's start, as the run page says them
+            "world_reached_s": round((timeline["first_event"] - timeline["runner_started"]) / 1e7, 1),
+            "run_s": round((timeline["runner_exited"] - timeline["runner_started"]) / 1e7, 1)})
+        self.assertIn({"name": "run.json", "bytes": os.path.getsize(os.path.join(run_dir, "run.json"))},
+                      detail["files"])
+        json.dumps(detail)
+
+    def test_the_run_page_of_damaged_folders(self):
+        detail = report.run_detail(os.path.join(self.root, "no-such-run"))
+        self.assertEqual((detail["verdict"]["verdict"], detail["zones"], detail["files"], detail["overall"]),
+                         ("invalid", [], [], None))
+        self.assertEqual(detail["timing"], {"world_reached_s": None, "run_s": None})
+        run_dir = self.run_folder(analysed=False, checks=None)
+        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
+            handle.write('{"timeline_qpc": {"runner_started": "x"}, "qpc_hz": 0, "flags": [3]}')
+        detail = report.run_detail(run_dir)
+        self.assertEqual((detail["timing"]["run_s"], detail["checks"]["present"], detail["flags"]), (None, False, []))
+        json.dumps(detail)
+
+    def test_a_label_is_set_in_run_json_and_the_report(self):
+        run_dir = self.run_folder()
+        report.write_report(run_dir)
+        row = report.set_label(run_dir, "  Before the driver update  ")
+        self.assertEqual(row["label"], "Before the driver update")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        self.assertEqual(record["label"], "Before the driver update")
+        self.assertEqual(record["status"], "complete")            # the rest of the record is kept
+        with open(os.path.join(run_dir, report.REPORT_NAME), encoding="utf-8") as handle:
+            self.assertIn("Before the driver update", handle.read())
+        self.assertFalse([name for name in os.listdir(run_dir) if name.endswith(".tmp")])
+        self.assertEqual(report.set_label(run_dir, "")["label"], "")
+
+    def test_a_label_that_cannot_be_set(self):
+        run_dir = self.run_folder()
+        for label, words in ((None, "text"), ("x" * 201, "longer"), ("two\nlines", "control"), ("bell\x07", "control")):
+            with self.assertRaises(report.LabelError) as caught:
+                report.set_label(run_dir, label)
+            self.assertIn(words, str(caught.exception))
+        for status in ("preparing", "prepared", "running"):
+            live = self.run_folder(run_id="live-%s" % status, status=status)
+            with self.assertRaises(report.LabelError) as caught:
+                report.set_label(live, "x")
+            self.assertIn("still being written", str(caught.exception))
+        with self.assertRaises(OSError):
+            report.set_label(os.path.join(self.root, "no-such-run"), "x")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["label"], "")
 
 if __name__ == "__main__":
     unittest.main()

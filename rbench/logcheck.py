@@ -1,12 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 r"""What a run's log proves: the rendering conditions, and that the measured passes were clean.
 
-Two kinds of lines are read from runner.log (the three source runners share the format):
+Two kinds of lines are read from runner.log (the runners of the family share the format):
 stage lines without a time (`settings       ...`, `console        ...`, `dlss           ...`)
 and timed lines (`2026-12-15T06:12:14.053864Z  INFO larp_gpu::host: message key=value`).
 Colour codes are removed first. Messages are matched, not module names, so the same
 expressions serve vodka, Kovak and yotikz. Every expression here was compared with the
-format strings of vodka v0.7.4, Kovak v1.1.0 and yotikz v2.7 and with the logs these builds
-wrote on 2026-12-14 (tests\fixtures holds excerpts).
+format strings of vodka v0.7.4, Kovak v1.1.0 and yotikz v2.7 (tests\fixtures holds constructed
+logs in their formats).
+
+The checks dispatch on the run's profile (runners.profile_of_run), not on the runner's name: a
+runner of the generic profile (larp-generic, with its own environment prefix) gets the shared
+log markers; a check that reads lines only a named runner writes answers `unknown` for it with
+"generic profile" as the reason.
 
 Rules that are easy to get wrong:
 
@@ -48,6 +55,8 @@ FPS_LINE_PERIOD_S = 5.0
 TITLE_FOLDER = settings_ini.TITLE_FOLDER
 
 CONSOLE_NAMES = {"series-x": "Xbox Series X", "series-s": "Xbox Series S"}
+GENERIC_PROFILE = "larp-generic"
+GENERIC_DEFAULT_PREFIX = "LARP"
 # The DLSS quality level a runner hands to NGX for each mode (vodka crates\larp-gpu\src\dlss.rs,
 # the `perf_quality` field of its `DLSS: feature made` line).
 PERF_QUALITY = {"native": 5, "ultra quality": 2, "quality": 2, "balanced": 1, "performance": 0,
@@ -312,10 +321,35 @@ def _asked_ms(match):
     return float(match.group(1)) * (1000.0 if match.group(2) == "s" else 1.0)
 
 
-def source_conditions(log, runner, preset, run):
-    """The condition entries of a source runner's run, from its log and the `env` of run.json."""
-    expect = presets.runner_expect(preset, runner)
-    prefix = presets.PREFIXES[runner]
+def profile_prefix(profile, prefix=None):
+    """The environment prefix of a profile: the run's own (a generic runner's), else the profile's."""
+    if prefix:
+        return prefix
+    if profile in presets.PREFIXES:
+        return presets.PREFIXES[profile]
+    return GENERIC_DEFAULT_PREFIX if profile == GENERIC_PROFILE else None
+
+
+def _generic_keys(run, preset, runner):
+    """The settings a generic runner's file got: the preset's, without those its exe does not know (run.json
+    settings_generic.dropped, written by the harness), so the settings line is compared with what was written."""
+    block = run.get("settings_generic") if isinstance(run.get("settings_generic"), dict) else {}
+    dropped = block.get("dropped") if isinstance(block.get("dropped"), list) else []
+    return [key for key in settings_ini.runner_settings(preset, runner) if key not in dropped]
+
+
+def _generic_unknown(check_id, expected, what):
+    return entry(check_id, "unknown", expected, "", "generic profile: %s" % what)
+
+
+def source_conditions(log, runner, preset, run, prefix=None):
+    """The condition entries of a run of the runner family, from its log and the `env` of run.json.
+
+    runner: the run's profile (vodka, kovak, yotikz, larp-generic; runners.profile_of_run), which for an
+    rbench-run-1 run is its runner's name. prefix: the run's environment prefix (a generic runner's own)."""
+    prefix = profile_prefix(runner, prefix)
+    generic = runner == GENERIC_PROFILE
+    expect = presets.runner_expect(preset, runner, prefix)
     env = run.get("env") if isinstance(run.get("env"), dict) else {}
     covered = _is_runner_log(log)
     nothing = log.problem or "runner.log has no line of a runner's start-up"
@@ -341,12 +375,13 @@ def source_conditions(log, runner, preset, run):
 
     # the settings line: the file's options, and what the environment fixed
     wanted_settings = {key: settings_ini.printed_value(runner, key, value)
-                       for key, value in settings_ini.runner_settings(preset, runner).items()}
+                       for key, value in settings_ini.runner_settings(preset, runner).items()
+                       if not generic or key in _generic_keys(run, preset, runner)}
     wanted_text = ", ".join("%s=%s" % item for item in wanted_settings.items()) or "every option at default"
     table = settings_ini.options(runner)
     by_variable = {"%s_%s" % (prefix, option.env): option.key for option in table.values() if option.env}
     wanted_fixed = {by_variable[name]: (value, name)
-                    for name, value in presets.runner_env(preset, runner).items() if name in by_variable}
+                    for name, value in presets.runner_env(preset, runner, prefix).items() if name in by_variable}
     wanted_fixed_text = ", ".join("%s=%s (%s)" % (key, pair[0], pair[1]) for key, pair in wanted_fixed.items()) or "nothing"
     settings = log.find(RX_SETTINGS)
     written = log.find(RX_SETTINGS_WRITTEN)
@@ -387,7 +422,7 @@ def source_conditions(log, runner, preset, run):
 
     # the variables the harness set
     if env:
-        findings = presets.environment_findings(preset, runner, env)
+        findings = presets.environment_findings(preset, runner, env, prefix)
         levels = [level for level, _text in findings]
         status = "fail" if "fail" in levels else "warn" if levels else "pass"
         out.append(entry("conditions.environment", status,
@@ -464,7 +499,10 @@ def source_conditions(log, runner, preset, run):
         out.append(entry("conditions.output_size", "unknown", want, "; ".join(seen),
                          nothing if not covered else "no `resolution` line"))
 
-    if runner in ("vodka", "kovak"):
+    if generic:
+        out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
+                                    "the ultrawide lines are vodka's and Kovak's own"))
+    elif runner in ("vodka", "kovak"):
         found = log.find(RX_ULTRAWIDE)
         if found:
             out.append(entry("conditions.no_ultrawide", "fail", "the ultrawide module off", "ultrawide lines in the log",
@@ -524,7 +562,10 @@ def source_conditions(log, runner, preset, run):
         out.append(entry("conditions.presentation", "fail" if bad else "pass", "format 28 (SDR), vsync off", shown,
                          log.line_at((bad or swaps)[0].start())))
     wanted_mode = settings_ini.runner_settings(preset, runner).get("display_mode")
-    if runner in ("vodka", "kovak") and wanted_mode in (None, "borderless"):
+    if generic and wanted_mode in (None, "borderless"):
+        out.append(_generic_unknown("conditions.display_mode", "borderless",
+                                    "the borderless line is vodka's and Kovak's own"))
+    elif runner in ("vodka", "kovak") and wanted_mode in (None, "borderless"):
         found = log.find(RX_BORDERLESS)
         if found:
             out.append(entry("conditions.display_mode", "pass", "borderless", "borderless", log.line_at(found.start())))

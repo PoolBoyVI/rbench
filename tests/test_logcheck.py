@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -15,7 +17,8 @@ def conditions(runner, log_text, preset_name="a", preset=None, env=True):
     run = cs.run_record(runner, preset_name)
     if not env:
         run["env"] = {}
-    return logcheck.source_conditions(logcheck.parse_log(log_text), runner, preset, run)
+    profile, prefix, _name = cs.LIBRARY_RUNNERS.get(runner, (runner, None, None))
+    return logcheck.source_conditions(logcheck.parse_log(log_text), profile, preset, run, prefix)
 
 
 def fps_line(utc, plus=0.0, dropped=0, making=0, indirect=0, module="larp_gpu::host"):
@@ -75,7 +78,7 @@ class ConstructedPresetLogs(unittest.TestCase):
 
 
 class SmokeLogs(unittest.TestCase):
-    """REAL excerpts of the live smoke runs of 2026-12-14 (current builds, real hook and plugin)."""
+    """The constructed smoke logs (line formats of the runners' smoke runs with the hook and the plugin, zone 1)."""
 
     def smoke(self, runner, preset=None):
         log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
@@ -110,8 +113,9 @@ class SmokeLogs(unittest.TestCase):
         self.assertEqual(out["conditions.shader_replace"]["status"], "pass")
 
 
-class RealPlayLogs(unittest.TestCase):
-    """REAL excerpts of the user's play sessions: 2560x1440, frame generation 2x, Reflex on."""
+class PlayLogs(unittest.TestCase):
+    """The constructed play-session logs (line formats of a play session: 2560x1440, frame generation 2x,
+    Reflex on)."""
 
     def test_each_wrong_condition_is_named(self):
         for runner, name in (("vodka", "vodka-0.7.4-play.log"), ("kovak", "kovak-1.1.0-play.log"),
@@ -203,7 +207,7 @@ class OneConditionBroken(unittest.TestCase):
     def test_a_missing_settings_file_was_written_with_defaults(self):
         base = cs.fixture_text("vodka-preset-a.log")
         lines = [line for line in base.splitlines() if not logcheck.RX_SETTINGS.match(line)]
-        lines.insert(3, "settings       C:\\bench\\runs\\x\\data\\7952987A\\settings.ini written with its defaults")
+        lines.insert(3, "settings       C:\\work\\runs\\x\\data\\7952987A\\settings.ini written with its defaults")
         out = cs.statuses(conditions("vodka", "\n".join(lines)))
         self.assertEqual(out["conditions.settings"], "fail")
         self.assertEqual(out["conditions.environment_overrides"], "unknown")
@@ -214,6 +218,44 @@ class OneConditionBroken(unittest.TestCase):
         out = cs.by_id(conditions("vodka", base.replace(" of 116 options set", " of 118 options set")))
         self.assertEqual(out["conditions.settings"]["status"], "warn")
         self.assertIn("rbench's table of them 116", out["conditions.settings"]["evidence"])
+
+
+class Profiles(unittest.TestCase):
+    """Design 7.3.3: the conditions follow the run's profile and prefix, not the runner's name."""
+
+    def test_the_prefix_of_a_profile(self):
+        self.assertEqual(logcheck.profile_prefix("vodka"), "LARP")
+        self.assertEqual(logcheck.profile_prefix("kovak"), presets.PREFIXES["kovak"])
+        self.assertEqual(logcheck.profile_prefix("larp-generic"), "LARP")
+        self.assertEqual(logcheck.profile_prefix("larp-generic", "TEQUILA"), "TEQUILA")
+        self.assertIsNone(logcheck.profile_prefix("nobody"))
+
+    def test_a_library_runner_of_a_named_profile(self):
+        vodka = conditions("vodka", cs.fixture_text("vodka-preset-a.log"))
+        mine = conditions("my-vodka", cs.library_log("my-vodka", "a"))
+        self.assertEqual([(item["id"], item["status"]) for item in mine], [(item["id"], item["status"]) for item in vodka])
+
+    def test_the_generic_profile(self):
+        vodka = conditions("vodka", cs.fixture_text("vodka-preset-a.log"))
+        generic = conditions("tequila", cs.library_log("tequila", "a"))
+        self.assertEqual([item["id"] for item in generic], [item["id"] for item in vodka])
+        odd = {item["id"]: item for item in generic if item["status"] != "pass"}
+        self.assertEqual(sorted(odd), ["conditions.display_mode", "conditions.no_ultrawide"])
+        for item in odd.values():
+            self.assertEqual(item["status"], "unknown")
+            self.assertTrue(item["evidence"].startswith("generic profile: "))
+        found = cs.by_id(generic)
+        self.assertIn("TEQUILA_RESOLUTION", found["conditions.output_size"]["expected"])
+
+    def test_the_generic_profile_compares_only_the_settings_written(self):
+        run = cs.run_record("tequila", "a")
+        run["settings_generic"]["dropped"] = ["manual_mip_bias"]
+        log = cs.library_log("tequila", "a").replace(", manual_mip_bias=0;", ";")
+        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(log), "larp-generic", presets.load_preset("a"), run,
+                                                  "TEQUILA"))
+        self.assertEqual(out["conditions.settings"]["status"], "pass")
+        out = cs.by_id(conditions("vodka", log.replace("TEQUILA_", "LARP_")))
+        self.assertEqual(out["conditions.settings"]["status"], "fail")
 
 
 class NoEvidence(unittest.TestCase):
@@ -401,7 +443,7 @@ class KelvaroqConditions(unittest.TestCase):
         run = cs.make_kelvaroq_run(folder, preset_name, engine_log=engine, **more)
         return cs.by_id(logcheck.kelvaroq_conditions(folder, presets.load_preset(preset_name), run)), folder, run
 
-    def test_standard_with_its_real_engine_log(self):
+    def test_standard_with_its_engine_log(self):
         out, _folder, _run = self.kelvaroq("b", "kelvaroq-0.3.1-standard-engine.log")
         self.assertEqual(out["conditions.output_size"]["status"], "pass")
         self.assertEqual(out["conditions.upscaler"]["status"], "pass")

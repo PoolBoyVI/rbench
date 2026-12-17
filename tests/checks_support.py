@@ -1,12 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
 """Support for the tests of the checks: the fixtures, a small route, and synthetic run folders.
 
 The constructed runner logs in tests\\fixtures describe one synthetic run: the harness's clock
 pair is taken at 06:14:58 UTC, pass 1 flies zone 1 from 06:17:00 for 60 s and pass 2 flies
 zone 2 from 06:18:15.2 for 60 s. Everything here is built on that timeline.
+
+The folders the logs name (the work folder, the hosts, the smoke runs' ids) are read from the
+fixtures themselves, so the run records here always name the same folders as the logs.
 """
 import json
 import math
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -23,6 +29,11 @@ FLIGHTS = {1: ("2026-12-15T06:17:00.000000Z", (15.04, 30.09, 45.08, 60.04)),
            2: ("2026-12-15T06:18:15.200000Z", (15.05, 30.11, 45.06, 60.05))}
 CAMERA_HEADER = "seconds,x,y,z,route_error_m,route_yaw_deg,camera_yaw,camera_yaw_error"
 PREFIX = presets.PREFIXES
+DISPLAY = "3840x2160@60"
+SESSION = "rbench_pm_frames"
+ENGINE_ID = "0a1b2c3d4e5f"
+# Library runners for the profile-dispatch tests (design 7.3.3): (profile, prefix, display name).
+LIBRARY_RUNNERS = {"my-vodka": ("vodka", "LARP", "vodka (my fork)"), "tequila": ("larp-generic", "TEQUILA", "tequila")}
 
 
 def fixture_bytes(name):
@@ -32,6 +43,15 @@ def fixture_bytes(name):
 
 def fixture_text(name):
     return fixture_bytes(name).decode("utf-8")
+
+
+def _work_root():
+    """The work folder the constructed logs name (their hosts and run folders lie below it)."""
+    found = re.search(r"folder=(\S+)\\hosts\\vodka-shvi\\shader-replace", fixture_text("vodka-preset-a.log"))
+    return found.group(1)
+
+
+WORK_ROOT = _work_root()
 
 
 def qpc_of(utc_text, plus_seconds=0.0):
@@ -158,8 +178,13 @@ def display_record(start="open", end=None):
     return {"start": display.fake_state(start, "start"), "end": display.fake_state(end or start, "end")}
 
 
-def run_record(runner, preset_name, passes=None):
-    """run.json of the synthetic run (specification 7.1)."""
+def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
+    """run.json of the synthetic run (specification 7.1). runner: vodka, kovak, yotikz, kelvaroq, or a library
+    runner of LIBRARY_RUNNERS; schema rbench-run-2 adds the fields design 7.3.3b names (a library runner always
+    gets them)."""
+    if runner in LIBRARY_RUNNERS:
+        schema = "rbench-run-2"
+    profile, prefix, display_name = LIBRARY_RUNNERS.get(runner, (runner, PREFIX.get(runner), runner))
     preset = presets.load_preset(preset_name)
     run_id = "20261215T061500Z-%s-%s" % (runner, preset_name)
     record = {
@@ -172,19 +197,18 @@ def run_record(runner, preset_name, passes=None):
         "qpc_hz": QPC_HZ,
         "clock_sync": [{"qpc": SYNC_QPC, "utc": SYNC_UTC}, {"qpc": qpc_of(END_UTC), "utc": END_UTC}],
         "command": [], "env": {}, "vendor": {},
-        "machine": {"gpu": "test", "driver": "0", "display": "2560x1600@165", "on_battery": False, "power_plan": "x", "quiet": True},
+        "machine": {"gpu": "test", "driver": "0", "display": DISPLAY, "on_battery": False, "power_plan": "x", "quiet": True},
         "display_state": display_record(),
         "timeline_qpc": {}, "status": "complete", "failure": None, "flags": [],
-        "capture": {"tool": "PresentMon 2.6.1", "session": "bench_pm_frames", "csv": "presentmon-frames.csv",
+        "capture": {"tool": "PresentMon 2.6.1", "session": SESSION, "csv": "presentmon-frames.csv",
                     "capture_exit": 0, "stop_exit": 0, "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0,
                     "stderr": "", "csv_exists": True},
     }
-    if runner in PREFIX:
-        prefix = PREFIX[runner]
-        host = "C:\\bench\\hosts\\%s-shvi" % runner
-        env = dict(presets.runner_env(preset, runner))
+    if prefix:
+        host = "%s\\hosts\\%s-shvi" % (WORK_ROOT, runner)
+        env = dict(presets.runner_env(preset, profile, prefix))
         env.update({
-            prefix + "_DATA_DIR": "C:\\bench\\runs\\%s\\data" % run_id,
+            prefix + "_DATA_DIR": "%s\\runs\\%s\\data" % (WORK_ROOT, run_id),
             prefix + "_CACHE_DIR": "D:\\cache\\%s" % runner,
             prefix + "_SHADER_REPLACE": host + "\\shader-replace",
             prefix + "_DLSS_PATH": host + "\\dlss",
@@ -194,6 +218,32 @@ def run_record(runner, preset_name, passes=None):
         record["env"] = env
     else:
         record["provider"] = record["input"] = "kelvaroq"
+    if schema == "rbench-run-2":
+        record_v2(record, runner, profile, prefix, display_name)
+    return record
+
+
+def record_v2(record, runner, profile, prefix, display_name):
+    """The fields rbench-run-2 adds (design 7.3.3b), as the harness writes them for a library runner."""
+    record["schema"] = "rbench-run-2"
+    kelvaroq = runner == "kelvaroq"
+    record["runner"].update({"display_name": display_name, "profile": None if kelvaroq else profile,
+                             "prefix": prefix, "generic": profile == "larp-generic", "integrity": "medium",
+                             "rights_setting": "standard", "nvprofile": "set"})
+    record["build"] = ({"key": None, "kind": "kelvaroq", "label": "Kelvaroq"} if kelvaroq else
+                       {"key": "rel-v1.0.0-0a0a0a0a", "kind": "release", "label": "v1.0.0 (release, exe 0a0a0a0a)",
+                        "repo": None, "tag": "v1.0.0", "commit": None, "exe_sha256": "0a0a0a0a", "toolchain": None})
+    record["hook_pack"] = ({"kelvaroq_own": True} if kelvaroq else
+                           {"version": 1, "provider": "shvi", "kelvaroq_own": False, "hook_sha256": "d0d0d0d0",
+                            "plugin_sha256": "e0e0e0e0", "natives_sha256": None})
+    record["save"] = {"kind": "kelvaroq-bundled" if kelvaroq else "own", "sha256": "5a7e00000001", "snapshot": "S1"}
+    record["route"]["fingerprint"] = "a1b2c3d4e5f60718"
+    record["machine"]["gpu_vendor"] = "nvidia"
+    record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1, "parity": None}
+    record["capture"]["backend"] = "direct"
+    if profile == "larp-generic":
+        record["flags"].append("generic_profile")
+        record["settings_generic"] = {"checked_against_exe": True, "dropped": []}
     return record
 
 
@@ -220,7 +270,7 @@ def write_json(path, value):
 
 
 # A synthetic settings profile container (not the player's): where a run's data folder keeps it.
-CONTAINER = "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/SettingsProfileSettings~00fa4e0000000000"
+CONTAINER = "saves/0009000000000001/00000000-0000-0000-0000-00007952987a/SettingsProfileSettings~0123456789abcdef"
 
 
 def write_container(title_dir, version="v1"):
@@ -230,7 +280,8 @@ def write_container(title_dir, version="v1"):
     for name, data in (("0", b"synthetic payload"), ("1", b"synthetic header"), ("manifest", b"synthetic manifest")):
         with open(os.path.join(folder, version, name), "wb") as handle:
             handle.write(data)
-    files = datadir._container_files(folder)
+    files = getattr(datadir, "container_files", None) or datadir._container_files
+    files = files(folder)
     return {"in_place": True, "container": CONTAINER, "name": os.path.basename(folder), "versions": [version],
             "files": len(files), "sha256": datadir.digest(files), "manifest_match": True, "source": "synthetic"}
 
@@ -242,7 +293,7 @@ def session_log(preset):
     own = gamesettings.SERIES_X
     put = ["%s %s (the title's %s)" % (key, value, own[key]) for key, value in block.items() if key in own]
     return ("console        Xbox Series X\n"
-            "settings       C:\\Kelvaroq\\benchmarks\\run\\data\\7952987A\\settings.ini: %d of 101 options set: %s\n"
+            "settings       C:\\work\\kelvaroq\\run\\data\\7952987A\\settings.ini: %d of 101 options set: %s\n"
             "settings       the title's first settings apply: ours put in: %s\n"
             "2026-12-15T06:15:31.044243Z  INFO kelvaroq_hle::settings: settings: title temporal AA requested=2.0 "
             "effective=1.0\n"
@@ -257,15 +308,29 @@ def write_settings_ini(folder, runner, preset):
     settings_ini.write_settings(preset, runner, os.path.join(title, "settings.ini"))
 
 
-def make_run(folder, runner="vodka", preset_name="a", log=None, passes=None, results=True, cameras=True, route=None):
-    """Write a complete synthetic run folder of a source runner and return its run.json dict."""
+def library_log(runner, preset_name):
+    """The constructed log of a library runner: its profile's runner's log, with its own environment prefix and
+    its own host and run folders (the run's id carries the runner's id)."""
+    profile, prefix, _name = LIBRARY_RUNNERS[runner]
+    named = "vodka" if profile == "larp-generic" else profile
+    text = fixture_text("%s-preset-%s.log" % (named, preset_name)).replace(PREFIX[named] + "_", prefix + "_")
+    for folder in ("\\hosts\\%s-shvi\\", "T061500Z-%s-" + preset_name + "\\", "\\cache\\%s\\"):
+        text = text.replace(folder % named, folder % runner)
+    return text
+
+
+def make_run(folder, runner="vodka", preset_name="a", log=None, passes=None, results=True, cameras=True, route=None,
+             schema="rbench-run-1"):
+    """Write a complete synthetic run folder of a runner of the family and return its run.json dict."""
     route = route or synthetic_route()
-    run = run_record(runner, preset_name, passes)
+    run = run_record(runner, preset_name, passes, schema)
     run["profile_container"] = write_container(os.path.join(folder, "data", "7952987A"))
-    write_settings_ini(folder, runner, presets.load_preset(preset_name))
+    profile = LIBRARY_RUNNERS.get(runner, (runner,))[0]
+    write_settings_ini(folder, profile, presets.load_preset(preset_name))
     write_json(os.path.join(folder, "run.json"), run)
     if log is None:
-        log = fixture_text("%s-preset-%s.log" % (runner, preset_name))
+        log = library_log(runner, preset_name) if runner in LIBRARY_RUNNERS else \
+            fixture_text("%s-preset-%s.log" % (runner, preset_name))
     if log is not False:
         with open(os.path.join(folder, "runner.log"), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(log)
@@ -281,10 +346,10 @@ def make_run(folder, runner="vodka", preset_name="a", log=None, passes=None, res
 
 
 def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, generated=0, compiled=0, route=None,
-                      session=True):
+                      session=True, schema="rbench-run-1"):
     """Write a synthetic run folder shaped as the Kelvaroq adapter leaves it and return its run.json dict."""
     route = route or synthetic_route()
-    run = run_record("kelvaroq", preset_name)
+    run = run_record("kelvaroq", preset_name, schema=schema)
     run["profile_container"] = {"in_place": True, "source": "Kelvaroq's run folder", "name": "SettingsProfileSettings~x",
                                 "container": CONTAINER, "versions": ["v8"], "files": 3, "sha256": "a" * 64,
                                 "vendor_sha256": "a" * 64, "same_as_vendor": True}
@@ -296,7 +361,7 @@ def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, gene
     if session:
         with open(os.path.join(inner, "session.log"), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(session_log(presets.load_preset(preset_name)))
-    settings = {"started_utc": "2026-12-15T06:15:00.0000000Z", "launcher": "0.3.1-test.42", "engine": "8fb028a957d1",
+    settings = {"started_utc": "2026-12-15T06:15:00.0000000Z", "launcher": "0.3.1-test.42", "engine": ENGINE_ID,
                 "console": "series-x", "resolution": "3840x2160", "upscaler": "off", "upscaler_mode": None,
                 "frame_generation": "off", "frame_multiplier": None, "ray_tracing": "dxr", "reflex": "off",
                 "frame_rate_cap": 0, "pure": True, "save": "bundled", "route": "virage-reference", "standard": None}
@@ -336,17 +401,30 @@ def statuses(checks, scope=None):
     return {item["id"]: item["status"] for item in checks if scope is None or item["scope"] == scope}
 
 
-# The live smoke runs of 2026-12-14 (notes\live-smoke.md), as excerpted into tests\fixtures. Their clock pair
-# is the proxy's `calling shvi_core_start` counter value with the first line of the hook's own log (local
-# time, UTC-9), which the hook writes inside that call: the two agree within a few milliseconds.
-SMOKE = {
-    "vodka": {"id": "20261215T070643Z-vodka", "name": "vodka-0.7.4-smoke",
-              "clock": (336179839293, "2026-12-15T07:06:43.222000Z"), "host": "C:\\bench\\hosts\\smoke-vodka"},
-    "kovak": {"id": "20261215T071116Z-kovak", "name": "kovak-1.1.0-smoke",
-              "clock": (338909448078, "2026-12-15T07:11:16.189000Z"), "host": "C:\\bench\\hosts\\smoke-kovak"},
-    "yotikz": {"id": "20261215T071559Z-yotikz", "name": "yotikz-2.7-smoke",
-               "clock": (341743542102, "2026-12-15T07:15:59.602000Z"), "host": "C:\\bench\\hosts\\smoke-yotikz"},
-}
+# The smoke runs of the three runners (one zone each), as excerpted into the constructed fixtures. Their run id,
+# host folder and clock pair are read from the fixtures, so these records name what the logs name: the id and the
+# folders from the log's settings and shader-replace lines; the clock from the flight's start, whose counter value
+# is in the scenario file and whose UTC time (to the millisecond) is in the log's first line. The pair is moved to
+# the log's first timed line, which changes no conversion.
+SMOKE_NAMES = {"vodka": "vodka-0.7.4-smoke", "kovak": "kovak-1.1.0-smoke", "yotikz": "yotikz-2.7-smoke"}
+
+
+def _smoke_record(runner):
+    from rbench import scenario
+    name = SMOKE_NAMES[runner]
+    log = fixture_text(name + ".log")
+    run_id = re.search(r"\\runs\\([^\\\s]+)\\data\\7952987A\\settings\.ini", log).group(1)
+    host = re.search(r"folder=(\S+)\\shader-replace", log).group(1)
+    flight_utc = re.search(r"flight \(UTC on its clock\): (\S+?Z) to ", log).group(1)
+    events = scenario.read_events(os.path.join(FIXTURES, name + "-scenario.jsonl"))
+    flight = next(item for item in events if item.get("event") == "phase" and item.get("name") == "flight")
+    first = re.search(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z) ", log, re.M).group(1)
+    first_us = logcheck.parse_utc(first) // 1000 * 1000
+    ticks = flight["qpc_ticks"] - (logcheck.parse_utc(flight_utc) - first_us) * (QPC_HZ // 1000000)
+    return {"id": run_id, "name": name, "clock": (ticks, logcheck.format_utc(first_us)), "host": host}
+
+
+SMOKE = {runner: _smoke_record(runner) for runner in SMOKE_NAMES}
 SMOKE_PASSES = [{"pass": 1, "zone": 1, "name": "island-road", "seconds": 60, "measured": True}]
 
 
@@ -370,14 +448,14 @@ def smoke_env(runner):
     item = SMOKE[runner]
     prefix = PREFIX[runner]
     env = {
-        prefix + "_DATA_DIR": "C:\\bench\\runs\\%s\\data" % item["id"],
+        prefix + "_DATA_DIR": "%s\\runs\\%s\\data" % (WORK_ROOT, item["id"]),
         prefix + "_CACHE_DIR": "D:\\cache\\%s" % runner,
         prefix + "_SHADER_REPLACE": item["host"] + "\\shader-replace",
         prefix + "_DLSS_PATH": item["host"] + "\\dlss",
         prefix + "_STREAMLINE_DIR": item["host"] + "\\streamline",
         prefix + "_RESOLUTION": "3840x2160",
         prefix + "_DLSS_PRESET": "K",
-        prefix + "_INPUT_SCRIPT": "C:\\bench\\runs\\%s\\input-script.txt" % item["id"],
+        prefix + "_INPUT_SCRIPT": "%s\\runs\\%s\\input-script.txt" % (WORK_ROOT, item["id"]),
         "BENCHMARK_PASS_COUNT": "1", "RBENCH_PROXY": "1",
     }
     if runner == "yotikz":
@@ -400,7 +478,7 @@ def smoke_run_record(runner, preset_name="a"):
         "command": [], "env": smoke_env(runner), "vendor": {},
         "machine": {"quiet": True, "on_battery": False}, "timeline_qpc": {}, "status": "complete", "failure": None,
         "flags": [], "capture": {},
-        # The first three smoke runs copied no settings profile container (notes\live-smoke.md).
+        # The smoke runs copied no settings profile container.
         "profile_container": {"in_place": False, "reason": "the smoke script copied no settings profile container"},
     }
 
