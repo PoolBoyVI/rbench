@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The rbench contributors
+// Run (design 5, 6): three states. Before start: what to run, and the plan with its preflight from
+// POST /api/jobs/plan. Running: the job's progress rebuilt from the event stream (stage timeline, zone timer, log),
+// Stop and Force stop. Finished: each run's verdict, with links to the run and to the comparison.
+"use strict";
+(function () {
+  const RB = window.RB;
+  const {h, slot, fill} = RB;
+
+  const CHECK_WORDS = {runner: "Runner build", modules: "Engine modules", elevated: "Administrator rights",
+                       lock: "No other run holds the data folder", processes: "No game, runner or build is running",
+                       "work-folder": "Work folder", display: "Display on and shown", game: "Game file",
+                       presentmon: "PresentMon", vendor: "Graphics vendor", host: "Runner host folder",
+                       profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power"};
+  const STATE_ORDER = {fail: 4, warn: 3, todo: 2, ok: 1, info: 0, skip: 0};
+  const PHASE_SHARE = {started: 0, teleport: 0, "warm-up": 0, flight: 0.02, quarter: 0.25, half: 0.5, three_quarters: 0.75, finished: 1};
+  const PHASE_WORDS = {started: "starting", teleport: "teleport", "warm-up": "warm-up", flight: "flight",
+                       quarter: "flight, a quarter", half: "flight, half way", three_quarters: "flight, three quarters",
+                       finished: "flown"};
+  const FORCE_AFTER_S = 60;
+
+  // The form's state survives a change of screen (not a reload).
+  let form = null;
+  const dismissedKey = "rb.run.dismissed";
+
+  function defaultForm(settings) {
+    const d = (settings && settings.defaults) || {};
+    const picked = {};
+    for (const r of RB.benchRunners()) picked[r.id] = {on: true, build: r.default_build || (r.builds[0] && r.builds[0].key)};
+    let zones = [1, 2, 3, 4, 5, 6];
+    if (typeof d.zones === "string" && d.zones !== "all") zones = d.zones.split(",").map(Number).filter(Boolean);
+    return {picked, kelvaroq: false, parity: d.kelvaroq_parity !== false, preset: d.preset || "", repeats: d.repeats || 3,
+            zones, warm: d.warm !== false, order: d.order || "interleaved", provider: d.provider || "shvi",
+            input: d.input || "keys", label: ""};
+  }
+
+  function request() {
+    const runs = [];
+    for (const r of RB.benchRunners()) {
+      const p = form.picked[r.id];
+      if (p && p.on) runs.push({runner: r.id, build: p.build || null});
+    }
+    if (form.kelvaroq) runs.push({runner: "kelvaroq", build: null});
+    const zones = form.zones.slice().sort((a, b) => a - b);
+    return {schema: "rbench-job-1", runs, preset: form.preset || null,
+            zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
+            warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label,
+            kelvaroq_parity: form.kelvaroq ? !!form.parity : false};
+  }
+
+  // ------------------------------------------------------------------ before start
+
+  function preflightLines(plan) {
+    const byId = new Map();
+    for (const runner of plan.preflight || []) {
+      for (const check of runner.checks || []) {
+        const entry = byId.get(check.id) || {id: check.id, state: "skip", details: []};
+        if ((STATE_ORDER[check.state] || 0) > (STATE_ORDER[entry.state] || 0) || entry.state === "skip" && check.state !== "skip") entry.state = check.state;
+        entry.details.push({runner: runner.runner, state: check.state, detail: check.detail});
+        byId.set(check.id, entry);
+      }
+    }
+    const lines = [];
+    for (const entry of byId.values()) {
+      const distinct = [...new Set(entry.details.map(d => d.detail))];
+      const detail = distinct.length <= 1 ? distinct[0] : entry.details.filter(d => d.state !== "skip" || entry.state === "skip")
+        .map(d => `${RB.nameOf(d.runner)}: ${d.detail}`).join("; ");
+      const kind = {ok: "good", fail: "crit", warn: "warn", skip: "info"}[entry.state] || "info";
+      lines.push({kind, order: STATE_ORDER[entry.state] || 0, line: RB.statusLine(kind,
+        `${CHECK_WORDS[entry.id] || RB.words(entry.id)}${entry.state === "skip" ? " (not checked)" : ""}`, detail)});
+    }
+    lines.sort((a, b) => b.order - a.order);
+    return lines.map(l => l.line);
+  }
+
+  function planCard(plan, startButton) {
+    const runs = plan.runs || [];
+    const runners = new Set(runs.map(r => r.runner)).size;
+    const repeats = Math.max(1, ...runs.map(r => r.repeat || 1));
+    const firsts = runs.filter(r => r.first_start).length;
+    return h("div", null,
+      RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
+        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; each run about ${RB.hm(runs.length ? runs[runs.length - 1].estimate_s : 0)}${firsts ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+      plan.parity ? RB.statusLine("info", "Kelvaroq on equal terms", `preset ${plan.parity.preset} and Kelvaroq's bundled save for every runner`) : null,
+      (plan.problems || []).map(p => RB.statusLine("crit", p)),
+      h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
+        h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
+          h("div", null, h("div", null, `${r.display_name || RB.nameOf(r.runner)} ${r.build_label || ""}, repeat ${r.repeat}`),
+            h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.first_start ? ", first start" : ""}`)))))),
+      h("h3", {class: "mt12"}, "Preflight"),
+      preflightLines(plan),
+      startButton);
+  }
+
+  async function viewSetupState(ctx, settings) {
+    if (!form) form = defaultForm(settings);
+    const runners = RB.benchRunners();
+    const kel = RB.kelvaroq();
+    const kelShown = kel && kel.installed && !(settings && settings.kelvaroq && settings.kelvaroq.mode === "off");
+    const planSlot = slot();
+    let timer = null, generation = 0;
+    const startButton = RB.action("Start", async () => {
+      try {
+        const answer = await RB.api.post("/api/jobs", request());
+        sessionStorage.removeItem(dismissedKey);
+        RB.toast("good", `Job ${answer.job} started`);
+        ctx.later(200, () => RB.render());
+      } catch (error) {
+        fill(planSlot, RB.errorBox(error, "The job did not start"), error.extra && error.extra.plan ? planCard(error.extra.plan, null) : null);
+      }
+    }, "primary full mt14");
+    startButton.disabled = true;
+    const replan = () => {
+      clearTimeout(timer);
+      startButton.disabled = true;
+      timer = setTimeout(async () => {
+        const mine = ++generation;
+        const req = request();
+        if (!req.runs.length) { fill(planSlot, RB.statusLine("info", "Tick at least one runner")); return; }
+        if (!form.zones.length) { fill(planSlot, RB.statusLine("info", "Pick at least one zone")); return; }
+        fill(planSlot, RB.loading("Planning..."));
+        try {
+          const plan = await RB.api.post("/api/jobs/plan", req);
+          if (mine !== generation || !ctx.alive) return;
+          startButton.replaceChildren(`Start ${plan.runs.length} run${plan.runs.length === 1 ? "" : "s"}`);
+          startButton.disabled = !plan.ok || RB.jobRunning();
+          fill(planSlot, planCard(plan, startButton));
+        } catch (error) {
+          if (mine !== generation || !ctx.alive) return;
+          fill(planSlot, RB.errorBox(error, "No plan for this choice"));
+        }
+      }, 300);
+    };
+    const parity = RB.switchEl("Compare with Kelvaroq on equal terms: preset a-taa1 and Kelvaroq's save for every runner",
+      form.kelvaroq && form.parity, value => { form.parity = value; replan(); },
+      {disabled: !form.kelvaroq, title: "available when Kelvaroq is ticked"});
+    const runnerRows = runners.map(r => {
+      const p = form.picked[r.id] || (form.picked[r.id] = {on: false, build: r.default_build});
+      const box = h("input", {type: "checkbox", "aria-label": r.display_name || r.id});
+      box.checked = !!p.on;
+      box.addEventListener("change", () => { p.on = box.checked; replan(); });
+      const builds = RB.select(`${r.display_name || r.id} build`, (r.builds || []).map(b => [b.key, `${b.label}${b.key === r.default_build ? " (default)" : ""}`]), p.build,
+        value => { p.build = value; replan(); });
+      return h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn(r.id, null, r.display_name)), builds);
+    });
+    if (kelShown) {
+      const box = h("input", {type: "checkbox", "aria-label": "Kelvaroq"});
+      box.checked = !!form.kelvaroq;
+      box.addEventListener("change", () => { form.kelvaroq = box.checked; parity.setDisabled(!box.checked); parity.setChecked(box.checked && form.parity); replan(); });
+      runnerRows.push(h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn("kelvaroq", null, "Kelvaroq")),
+        h("span", {class: "muted small"}, `${kel.version || ""}: its own hook, plugin and save`)));
+    }
+    const zoneChips = RB.ZONES.map(z => {
+      const chip = h("button", {type: "button", class: "chip", "aria-pressed": form.zones.includes(z.zone) ? "true" : "false"}, `${z.zone} ${z.name}`);
+      chip.addEventListener("click", () => {
+        const on = chip.getAttribute("aria-pressed") !== "true";
+        chip.setAttribute("aria-pressed", on ? "true" : "false");
+        form.zones = on ? form.zones.concat([z.zone]) : form.zones.filter(x => x !== z.zone);
+        replan();
+      });
+      return chip;
+    });
+    const label = h("input", {type: "text", value: form.label, "aria-label": "Label", placeholder: "for example: after driver update", maxlength: 120});
+    label.addEventListener("input", () => { form.label = label.value; replan(); });
+    const presets = [["", "by graphics card (a on NVIDIA, b elsewhere)"]].concat(RB.PRESETS.map(p => [p.name, `${p.name}: ${p.title}`]));
+    const repeatOptions = [1, 2, 3, 4, 5, 7, 10].map(n => [String(n), String(n)]);
+    if (!repeatOptions.some(o => o[0] === String(form.repeats))) repeatOptions.push([String(form.repeats), String(form.repeats)]);
+    ctx.set(
+      h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, "One job runs at a time. Runs of several runners are interleaved so slow drift hits all of them alike.")),
+        RB.badge("info", "Before start")),
+      h("div", {class: "grid g2"},
+        h("section", {class: "card"},
+          h("h3", null, "Runners and builds"),
+          runnerRows.length ? runnerRows : RB.empty("No runner to run.", "Add your first runner", () => RB.go("runners", "add", "pick")),
+          kelShown ? h("div", {class: "mt8"}, parity) : null,
+          h("div", {class: "grid g2e mt14"},
+            h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); })),
+            h("div", {class: "field"}, h("label", null, "Repeats per runner"), RB.select("Repeats per runner", repeatOptions, String(form.repeats), value => { form.repeats = Number(value); replan(); }))),
+          h("div", {class: "field"}, h("span", {class: "label"}, "Zones"), h("div", {class: "row", role: "group", "aria-label": "Zones"}, zoneChips)),
+          h("div", {class: "row wide"}, RB.switchEl("Warm lap before measuring", form.warm, value => { form.warm = value; replan(); }),
+            h("div", {class: "field m0"}, RB.select("Order", [["interleaved", "Interleaved: each runner once, then again"], ["grouped", "Grouped by runner"]], form.order, value => { form.order = value; replan(); }))),
+          h("div", {class: "field mt14"}, h("label", null, "Label (optional)"), label),
+          h("details", {class: "mt10"}, h("summary", {class: "sub"}, "Advanced"), h("div", {class: "grid g2e mt10"},
+            h("div", {class: "field"}, h("label", null, "Flight hook"), RB.select("Flight hook", [["shvi", "Hook pack (default)"], ["vise", "VISE fallback"]], form.provider, value => { form.provider = value; replan(); })),
+            h("div", {class: "field"}, h("label", null, "Input"), RB.select("Input", [["keys", "virtual controller (keys)"], ["script", "flight script"]], form.input, value => { form.input = value; replan(); }))))),
+        h("section", {class: "card"}, h("h3", null, "Before start"), planSlot)));
+    replan();
+  }
+
+  // ------------------------------------------------------------------ running
+
+  function passTitle(p) {
+    return `${p.measured === false ? "Warm lap, " : ""}Pass ${p.pass}, zone ${p.zone} ${p.name || ""}`;
+  }
+
+  function timeline(run) {
+    const items = [];
+    const add = (t, kind, title, detail) => items.push({t, kind, title, detail});
+    add(0, "good", "Prepared", `${run.build_label || run.build}, preset ${run.preset}, zones ${RB.zoneText(run.zones)}${run.warm ? ", warm lap" : ""}`);
+    if (run.preflight) {
+      const failed = run.preflight.filter(c => (c.state || c.status) === "fail");
+      add(null, failed.length ? "crit" : "good", "Preflight", failed.length ? failed.map(c => c.text || c.id).join("; ") : `${run.preflight.length} checks`);
+    }
+    if (run.elevation && run.elevation.state !== "not_needed") add(run.elevation.t, run.elevation.state === "declined" ? "crit" : "good", "Administrator rights", RB.words(run.elevation.state));
+    if (run.capture) add(run.capture.t, "good", "Capture ready", [run.capture.backend, run.capture.presentmon ? `PresentMon ${run.capture.presentmon.version || run.capture.presentmon}` : null].filter(Boolean).join(", "));
+    else items.push({t: null, kind: "todo", title: "Capture ready"});
+    if (run.started) add(run.started.t, "good", "Runner started", `process ${run.started.pid}${run.started.first_start ? ", first start of this build" : ""}`);
+    else items.push({t: null, kind: run.capture ? "busy" : "todo", title: "Runner started"});
+    if (run.loading || run.world) {
+      const l = run.loading || {};
+      add(run.world ? (run.loading ? run.loading.t : run.world.t) : l.t, run.world ? "good" : "busy", "Loading",
+        [RB.num(l.pipelines) ? `${l.pipelines} pipelines being made` : null, RB.num(l.seconds) ? `${RB.fmt(l.seconds, 0)} s` : null].filter(Boolean).join(", "));
+    } else items.push({t: null, kind: "todo", title: "Loading"});
+    if (run.world) add(run.world.t, "good", "World reached", `${RB.fmt(run.world.seconds, 1)} s after start${RB.num(run.world.accepts) ? ", " + run.world.accepts + " accepts sent" : ""}`);
+    else items.push({t: null, kind: "todo", title: "World reached"});
+    const seen = new Set();
+    for (const p of run.passes.values()) {
+      seen.add(`${p.measured === false ? "w" : "m"}${p.zone}`);
+      add(p.t_started !== undefined ? p.t_started : p.t, p.phase === "finished" ? "good" : "busy", passTitle(p),
+        p.phase === "finished" ? `flown ${RB.fmt(p.flight_s, 2)} s` : PHASE_WORDS[p.phase] || RB.words(p.phase));
+    }
+    const plannedZones = run.zones || [];
+    if (run.warm && !run.passes.size) items.push({t: null, kind: "todo", title: `Warm lap, zones ${RB.zoneText(plannedZones)}`, detail: "not measured"});
+    for (const z of plannedZones) {
+      if (!seen.has(`m${z}`)) items.push({t: null, kind: "todo", title: `Zone ${z} ${(RB.ZONES.find(x => x.zone === z) || {}).name || ""}`});
+    }
+    if (run.stopped) add(run.stopped.t, run.stopped.exit_code && run.stopped.how !== "closed" ? "warn" : "good", "Runner stopped", `${RB.words(run.stopped.how)}${run.stopped.exit_code !== undefined && run.stopped.exit_code !== null ? ", exit code " + run.stopped.exit_code : ""}`);
+    const steps = Object.entries(run.analysis);
+    if (steps.length) add(run.analysis_t, run.finished ? "good" : "busy", "Analysis", steps.map(([step, state]) => `${RB.words(step)}${state === "done" ? "" : " (running)"}`).join(", "));
+    else items.push({t: null, kind: "todo", title: "Analysis", detail: "frames, checks, report"});
+    if (run.finished) add(run.finished.t, run.finished.status !== "complete" || run.finished.verdict === "invalid" ? "crit" : run.finished.verdict === "valid" ? "good" : "warn",
+      `Run ${run.finished.status === "complete" ? RB.words(run.finished.verdict) : RB.words(run.finished.status)}`,
+      RB.num(run.finished.fps_mean_of_zones) ? `${RB.fmt(run.finished.fps_mean_of_zones, 2)} fps, mean of zones` : null);
+    return h("ol", {class: "timeline"}, items.map(item => h("li", null,
+      h("span", {class: "tl-t"}, RB.num(item.t) ? `${RB.fmt(item.t, 1)} s` : ""),
+      item.kind === "todo" ? h("span", {class: "num-c sm", "aria-hidden": "true"}) : RB.icon(item.kind, 16),
+      h("div", null, h("div", {class: item.kind === "todo" ? "muted" : null}, item.title), item.detail ? h("div", {class: "muted small"}, item.detail) : null))));
+  }
+
+  function zoneProgress(run) {
+    const passes = [...run.passes.values()];
+    const live = passes.filter(p => p.phase !== "finished").pop() || null;
+    if (!live) {
+      const text = !run.world ? (run.started ? "Loading the world" : "Starting") : run.finished ? "Run finished" : run.stopped ? "Analysis" : "Between passes";
+      return {text, detail: "", share: run.finished ? 1 : 0};
+    }
+    const planned = Number(live.planned_s) || (RB.ZONES.find(z => z.zone === live.zone) || {}).s || 0;
+    const share = PHASE_SHARE[live.phase] !== undefined ? PHASE_SHARE[live.phase] : 0;
+    return {text: `${live.measured === false ? "Warm lap, zone" : "Zone"} ${live.zone} ${live.name || ""}: ${PHASE_WORDS[live.phase] || RB.words(live.phase)}`,
+            detail: planned ? `${RB.fmt(share * planned, 1)} s of ${RB.fmt(planned, 0)} s` : "", share};
+  }
+
+  function bar(share, label) {
+    const inner = h("div");
+    inner.style.width = `${Math.round(Math.max(0, Math.min(1, share)) * 100)}%`;
+    return h("div", {class: "prog", role: "progressbar", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100,
+                     "aria-valuenow": Math.round(Math.max(0, Math.min(1, share)) * 100)}, inner);
+  }
+
+  function viewRunning(ctx) {
+    const left = {s: null};
+    const body = slot();
+    const draw = () => {
+      const job = RB.live.job;
+      if (!job) return;
+      if (job.status !== "running") { RB.render(); return; }
+      const run = job.current;
+      const of = job.planned.length || (run && run.of) || 1;
+      const index = run ? run.index : 0;
+      const planned = run ? job.planned.find(p => p.index === run.index) : null;
+      const zone = run ? zoneProgress(run) : {text: "Starting", detail: "", share: 0};
+      const stopAt = job.stop ? job.stop.at : null;
+      const forceIn = stopAt ? Math.max(0, FORCE_AFTER_S - (Date.now() - stopAt) / 1000) : null;
+      const doneShare = (Math.max(0, index - 1) + (run && run.finished ? 1 : 0)) / of;
+      fill(body, h("div", {class: "grid g2"},
+        h("section", {class: "card"},
+          h("div", {class: "card-h"}, h("div", null, h("div", {class: "muted small"}, `Run ${index || 1} of ${of}${planned ? ", repeat " + planned.repeat : ""}`),
+              run ? h("h2", {class: "mt4"}, RB.rn(run.runner, `${run.build_label || run.build}, preset ${run.preset}`, run.display_name)) : h("h2", null, "Starting")),
+            h("div", {class: "row"},
+              RB.action(job.stop ? "Stopping..." : "Stop", async () => {
+                const ok = await RB.confirm("Stop the job?", "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.", "Stop", {danger: true});
+                if (!ok) return;
+                await RB.api.post("/api/jobs/current/stop", {force: false});
+                if (!job.stop) job.stop = {at: Date.now()};
+                draw();
+              }, "danger", {disabled: !!job.stop}),
+              RB.action("Force stop", async () => {
+                await RB.api.post("/api/jobs/current/stop", {force: true});
+                RB.toast("warn", "Force stop sent: the runner is ended at once");
+              }, "", {disabled: !stopAt || forceIn > 0, title: stopAt ? (forceIn > 0 ? `available in ${Math.ceil(forceIn)} s` : "ends the runner at once") : "available 60 s after Stop"}))),
+          h("div", {class: "row between mb6"}, h("span", null, zone.text), h("span", {class: "sub small"}, zone.detail)),
+          bar(zone.share, "Zone progress"),
+          h("div", {class: "row between mt14 mb6"}, h("span", null, "Job"), h("span", {class: "sub small"},
+            `run ${index || 1} of ${of}${RB.num(left.s) ? ", about " + RB.hm(left.s) + " left" : ""}`)),
+          bar(doneShare, "Job progress"),
+          run ? timeline(run) : RB.loading("Waiting for the first run...")),
+        h("section", {class: "card"}, h("h3", null, "Runner and harness log"),
+          run && run.log.length ? h("div", {class: "log", id: "runLog"}, run.log.slice(-200).map(l => h("div", {class: l.level === "warning" || l.level === "error" ? "warn" : null},
+            h("span", {class: "t"}, `${RB.fmt(l.t, 1)}`.padStart(6, " ")), l.text))) : h("p", {class: "muted"}, "No line yet."),
+          (job.errors || []).map(e => RB.errorBox(new Error(e.message || RB.words(e.code)), `Error: ${RB.words(e.code || "")}`)),
+          h("p", {class: "note mt10"}, "Frame rates appear when the run ends: the capture file is locked while PresentMon records."),
+          h("p", {class: "note"}, "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped."))));
+      const log = document.getElementById("runLog");
+      if (log) log.scrollTop = log.scrollHeight;
+    };
+    ctx.set(h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, "One job runs at a time. Runs of several runners are interleaved so slow drift hits all of them alike.")),
+      RB.badge("busy", "Running")), body);
+    const poll = () => RB.api.get("/api/jobs/current").then(cur => { if (cur && cur.status === "running") left.s = cur.estimate_left_s; }).catch(() => {});
+    poll();
+    ctx.every(5000, poll);
+    ctx.every(1000, () => { if (RB.live.job && RB.live.job.stop) draw(); });
+    ctx.on(draw);
+    draw();
+  }
+
+  // ------------------------------------------------------------------ finished
+
+  function viewFinished(ctx, job) {
+    const done = job.done;
+    const complete = done.filter(r => r.status === "complete").length;
+    const result = job.result || {};
+    const ids = done.filter(r => r.status === "complete").map(r => r.id);
+    ctx.set(
+      h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, `Job ${job.id}, started ${RB.stamp(job.utc)} UTC.`)),
+        RB.badge(job.status === "complete" ? "good" : "warn", `Finished: ${RB.words(job.status)}`)),
+      h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, `Job finished: ${complete} of ${job.planned.length || done.length} runs complete`),
+          h("div", {class: "row"}, RB.button("New benchmark", () => { sessionStorage.setItem(dismissedKey, job.id); RB.render(); }),
+            ids.length ? RB.button("Compare these runs", () => RB.go("compare", ids.join(",")), "primary") : null)),
+        result.skipped ? RB.statusLine("warn", `${result.skipped} run(s) skipped`, job.stop ? "the job was stopped" : null) : null,
+        (job.errors || []).map(e => RB.statusLine("crit", RB.words(e.code || "error"), e.message)),
+        done.length ? h("div", {class: "table-wrap"}, h("table", null,
+          h("thead", null, h("tr", null, h("th", null, "Run"), h("th", null, "Runner"), h("th", {class: "num"}, "Mean of zones (fps)"), h("th", null, "Verdict"), h("th", null, "Checks"))),
+          h("tbody", null, done.map(r => h("tr", {class: "click", tabindex: 0, onclick: () => RB.go("results", r.id),
+            onkeydown: ev => { if (ev.key === "Enter") RB.go("results", r.id); }},
+            h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, r.build_label, r.display_name)),
+            h("td", {class: "num"}, RB.fmt(r.fps, 2)), h("td", null, RB.verdictBadge(r.verdict, r.status)),
+            h("td", {class: "sub small"}, r.counts ? `${r.counts.pass || 0} passed, ${r.counts.warn || 0} warnings, ${r.counts.fail || 0} failed` : "")))))) :
+          h("p", {class: "sub"}, "No run was made.")));
+  }
+
+  // ------------------------------------------------------------------ the screen
+
+  RB.views.run = async ctx => {
+    const job = RB.live.job;
+    if (job && job.status === "running") { viewRunning(ctx); return; }
+    if (job && job.status !== "running" && sessionStorage.getItem(dismissedKey) !== job.id) {
+      viewFinished(ctx, job);
+      ctx.on(batch => { if (batch.some(ev => ev.type === "job_started")) RB.render(); });
+      return;
+    }
+    const [settings, current] = await Promise.all([RB.api.get("/api/settings").catch(() => null), RB.api.get("/api/jobs/current").catch(() => null)]);
+    await RB.loadRunners();
+    if (!ctx.alive) return;
+    await viewSetupState(ctx, settings);
+    if (current && current.status === "running" && !RB.jobRunning()) {
+      ctx.main.prepend(h("div", {class: "banner warn mb16"}, RB.icon("warn", 18), h("div", {class: "t"},
+        h("div", null, `Job ${current.job} is running (run ${current.index} of ${current.of}).`),
+        h("div", {class: "muted small"}, "Its progress shows here as its events arrive."))));
+    }
+    ctx.on(batch => { if (batch.some(ev => ev.type === "job_started")) RB.render(); });
+  };
+})();

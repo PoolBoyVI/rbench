@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The rbench contributors
+// Setup (design 3.13, 6): the nine wizard steps as a list with their state, and the chosen step's panel. Every step
+// talks to POST /api/setup/<step> with {action, ...}; long actions (downloads, Play once) answer a task shown with
+// its progress and Cancel; the flight check answers a job followed on the event stream.
+"use strict";
+(function () {
+  const RB = window.RB;
+  const {h, slot, fill} = RB;
+
+  const STEP_IDS = ["welcome", "game", "runtimes", "capture", "runner", "profile", "save", "flight_check", "done"];
+  const act = (step, body) => RB.api.post(`/api/setup/${RB.enc(step)}`, body || {});
+  const stateIcon = state => ({done: "good", todo: "todo", optional: "info", blocked: "crit"}[state] || "info");
+
+  function panel(index, count, title, sub, ...body) {
+    return h("section", {class: "card"}, h("div", {class: "muted small"}, `Step ${index + 1} of ${count}`),
+      h("h1", {class: "mt4"}, title), sub ? h("p", {class: "sub"}, sub) : null, body);
+  }
+  // A runner and build to start (Play once, flight check): the runners setup lists, as a select.
+  function runnerPicker(entries, label) {
+    const options = [];
+    for (const entry of entries || []) {
+      for (const build of entry.builds || []) {
+        const runner = RB.runner(entry.id);
+        const info = RB.buildOf(runner, build);
+        options.push([`${entry.id}|${build}`, `${entry.display_name || entry.id} ${info ? info.label : build}${build === entry.default_build ? " (default)" : ""}`]);
+      }
+    }
+    const select = RB.select(label || "Runner and build", options.length ? options : [["", "no runner yet"]], options.length ? options[0][0] : "");
+    select.pick = () => {
+      if (!select.value) return null;
+      const [runner, build] = select.value.split("|");
+      return {runner, build};
+    };
+    return select;
+  }
+
+  // ------------------------------------------------------------------ the steps' panels
+
+  const PANELS = {};
+
+  PANELS.welcome = async (ctx, box, info) => {
+    const folderSlot = slot();
+    const draw = data => fill(folderSlot,
+      data.ok ? RB.statusLine("good", "The data folder can be used", `${data.source === "default" ? "rbench's default folder" : "chosen folder"}: runs in ${data.runs_dir}, runner library in ${data.library_dir}. Plain ASCII, no spaces, short enough for the flight plugin.`)
+        : RB.statusLine("crit", "The data folder cannot be used", `${data.problem || "it breaks the path rule"}. ${data.proposal ? "A folder such as " + data.proposal + " works." : ""}`),
+      (data.folders || []).filter(f => (f.problems || []).length).map(f => RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "))),
+      h("div", {class: "row mt6 mb10"}, RB.action("Choose another folder", async () => {
+        const path = await RB.pickFolder("data_folder");
+        if (!path) return;
+        try {
+          const result = await act("welcome", {action: "choose_data_dir", path});
+          draw(result);
+          RB.toast("good", `Data folder set to ${result.chosen}`);
+        } catch (error) {
+          folderSlot.append(RB.errorBox(error, "This folder cannot be used"));
+        }
+      }, "ghost")));
+    fill(box, panel(info.index, info.count, "Welcome to rbench",
+      "rbench flies the same camera route through the same title in several runners, records every frame and tells you which one is faster, and whether the difference is larger than the noise.",
+      RB.statusLine("info", "rbench ships no game files", "You need your own copy of the game and runners you trust."),
+      h("h3", {class: "mt12"}, "Before you start"),
+      RB.statusLine("info", "A manual save made in free roam", "Saved in any runner, outside a mission. No such save yet? Step 7 starts a runner for you to play until free roam and save. Kelvaroq is not needed."),
+      RB.statusLine("info", "Graphics card", "Verified on NVIDIA cards. On AMD and Intel cards rbench uses preset b (the game's own upscaler) and marks results as not verified."),
+      RB.statusLine("info", "Time", "Setup 10-15 minutes. One six-zone run with the warm lap takes about 19 minutes; 3 runners x 3 repeats about 3 hours."),
+      h("h3", {class: "mt12"}, "Data folder"), folderSlot,
+      RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners and app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
+    draw(await act("welcome", {action: "check_paths"}));
+  };
+
+  PANELS.game = async (ctx, box, info) => {
+    const settings = await RB.api.get("/api/settings");
+    const input = h("input", {type: "text", value: settings.game_exe || "", "aria-label": "Game executable", placeholder: "game_scarlett_master.exe"});
+    const result = slot();
+    const show = data => fill(result,
+      data.ok ? [RB.statusLine("good", "64-bit Windows program", data.name),
+                 RB.statusLine("good", "Build matches the route", "Image build stamp and image size match the build rbench's route was made for.")]
+        : (data.problems || []).map(p => RB.statusLine("crit", p)),
+      (data.warnings || []).map(w => RB.statusLine("warn", w)),
+      data.saved !== undefined ? RB.statusLine("good", "Saved as the game file") : null);
+    const check = async set => {
+      try { show(await act("game", {action: set ? "set" : "check", path: input.value.trim()})); }
+      catch (error) { fill(result, RB.errorBox(error, set ? "This file cannot be used" : "The file could not be checked")); }
+    };
+    fill(box, panel(info.index, info.count, "Game file", "Pick the game executable. rbench reads it, never changes it.",
+      h("div", {class: "field"}, h("label", null, "Game executable"), h("div", {class: "input-row"}, input,
+        RB.action("Browse", async () => {
+          const path = await RB.pickFile("game_exe");
+          if (path) { input.value = path; await check(false); }
+        }))),
+      h("div", {class: "row mb10"}, RB.action("Check", () => check(false), "ghost"), RB.action("Use this file", () => check(true), "primary")),
+      result,
+      RB.data.app && RB.data.app.fake ? h("p", {class: "note mt8"}, "Fake mode: the game file is not needed.") : null));
+    if (input.value) await check(false);
+  };
+
+  PANELS.runtimes = async (ctx, box, info) => {
+    const data = await act("runtimes", {action: "status"});
+    const taskSlot = slot();
+    const gpu = data.gpu || {};
+    const items = data.items ? Object.entries(data.items).map(([name, item]) => Object.assign({name}, item)) : [];
+    const needed = items.filter(item => item.needed && !item.verified);
+    const download = names => RB.action(data.fake ? "Download (simulated)" : names && names.length ? "Download" : "Download again", async () => {
+      const list = items.filter(item => !names || names.includes(item.name));
+      const ok = await RB.confirm("Download runtimes", "rbench downloads these files, checks each file's hash and signer and keeps them in its library.",
+        "Download", {extra: h("div", null, list.map(item => RB.statusLine("info", `${item.label || item.name} ${item.version || ""}`,
+          `${item.source || ""}${item.license ? ", licence " + item.license.name : ""}${item.bytes ? ", " + RB.bytes(item.bytes) : ""}`)),
+          data.fake ? h("p", {class: "note mt8"}, "Fake mode: the download is simulated; nothing is fetched.") : null)});
+      if (!ok) return;
+      const answer = await act("runtimes", {action: "download", names: names && names.length ? names : null});
+      fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "runtimes", title: "Runtime download",
+        onDone: () => ctx.later(300, () => RB.views.setup.reload())}));
+    }, names && names.length ? "primary" : "");
+    fill(box, panel(info.index, info.count, "Runtimes",
+      "The runners need runtime libraries. rbench downloads the exact versions they were built for and checks each file's hash and signer.",
+      RB.statusLine(gpu.vendor === "nvidia" ? "good" : gpu.vendor && gpu.vendor !== "unknown" ? "warn" : "info",
+        `Graphics card: ${gpu.name || "not identified"}`,
+        `${gpu.vendor === "nvidia" ? "Direct3D 12, DLSS and Streamline are needed" : "Direct3D 12 is needed"}; default preset ${data.preset || "-"}.${data.note ? " " + data.note + "." : ""}`),
+      items.length ? h("div", {class: "table-wrap"}, h("table", null,
+        h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "From"), h("th", null, "Licence"), h("th", null, "State"))),
+        h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
+          h("td", {class: "sub"}, item.source || "-"), h("td", {class: "sub"}, item.license ? item.license.name : "-"),
+          h("td", null, !item.needed ? RB.badge("info", "not needed") : item.verified ? RB.badge("good", "verified")
+            : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded"))))))) :
+        RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null),
+      h("div", {class: "row mt12"}, download(needed.map(item => item.name))),
+      taskSlot,
+      RB.runningTaskPanels(ctx, ["runtimes"]),
+      h("p", {class: "note mt10"}, "Licences are shown before the download. Nothing is downloaded without your yes; Cancel stops a download. Third-party frame-generation unlockers are never downloaded.")));
+  };
+
+  PANELS.capture = async (ctx, box, info) => {
+    const result = slot();
+    const show = data => fill(result, RB.statusLine(data.ready ? "good" : "crit", data.ready ? "Capture ready" : "Capture not ready",
+      [data.detail, data.presentmon ? `PresentMon ${data.presentmon.version || "?"}` : null,
+       data.leftover_session ? "a leftover capture session exists" : "no leftover capture session"].filter(Boolean).join(", ")));
+    fill(box, panel(info.index, info.count, "Frame capture",
+      "rbench records frame times with PresentMon (bundled, signed by Intel). Recording needs administrator rights, so Windows asks once per rbench session. Only PresentMon runs with those rights.",
+      h("div", {class: "row mt6 mb12"}, RB.action("Test capture", async () => {
+        try { show(await act("capture", {action: "test"})); } catch (error) { fill(result, RB.errorBox(error, "The capture test failed")); }
+      }, "primary")), result));
+    show(await act("capture", {action: "status"}));
+  };
+
+  PANELS.runner = async (ctx, box, info) => {
+    const data = await act("runner", {action: "status"});
+    const names = (data.runners || []).map(r => r.display_name || r.id);
+    const kel = data.kelvaroq || {};
+    fill(box, panel(info.index, info.count, "First runner", "Add the runners you want to compare. You can add more later.",
+      h("div", {class: "grid g3"}, [["pick", "Pick program", "Choose a runner .exe you already have."],
+        ["release", "GitHub release", "Paste a repository URL; rbench downloads the newest release and checks it."],
+        ["source", "Build from source", "Paste a repository URL; rbench builds it with your installed tools."]].map(([tab, title, text]) =>
+        h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
+          h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),
+      h("p", {class: "sub mt12"}, names.length ? `Added: ${names.join(", ")}.` : "No runner yet.",
+        kel.installed ? ` Kelvaroq was found${kel.version ? " (" + kel.version + ")" : ""} and is available as an optional runner.` : ""),
+      RB.runningTaskPanels(ctx, ["download", "unpack", "build"])));
+  };
+
+  PANELS.profile = async (ctx, box, info) => {
+    const data = await act("profile", {action: "scan"});
+    const taskSlot = slot(), result = slot();
+    const picker = runnerPicker(data.runners, "Runner to play once");
+    const active = data.active;
+    fill(box, panel(info.index, info.count, "Title profile",
+      "The game asks for its terms and brightness on the first start. rbench needs a profile in which you answered them yourself.",
+      active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Profile snapshot in use",
+        [`version ${active.version || "?"}`, active.utc ? `saved ${RB.stamp(active.utc)}` : null,
+         (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
+      active && (active.motion_blur !== undefined || active.sharpen !== undefined) ? RB.kv([["Motion blur", RB.fmt(active.motion_blur, 0)], ["Sharpening", RB.fmt(active.sharpen, 1)]], "mt10") : null,
+      (data.containers || []).length ? h("div", {class: "mt10"}, h("h3", null, "Profiles found"), data.containers.map(c =>
+        RB.statusLine((c.problems || []).length ? "warn" : "info", `Settings profile${c.version ? ", version " + c.version : ""}${c.runner ? " in the " + RB.nameOf(c.runner) + " data folder" : ""}`,
+          [c.utc ? `saved ${RB.stamp(c.utc)}` : null, (c.problems || []).join("; ")].filter(Boolean).join(", "),
+          RB.action("Use", async () => {
+            try { await act("profile", {action: "use", path: c.path}); RB.toast("good", "Profile snapshot taken; your folder was only read"); RB.views.setup.reload(); }
+            catch (error) { fill(result, RB.errorBox(error, "This profile cannot be used")); }
+          }, "small")))) : RB.statusLine("info", "No profile found", data.help),
+      result,
+      h("p", {class: "note mt10"}, "No profile yet? \"Play once\" starts a runner normally (no benchmark, no hook, a fresh data folder): accept the terms, set brightness, quit."),
+      h("div", {class: "row"}, picker, RB.action("Play once", async () => {
+        const pick = picker.pick();
+        if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }
+        const answer = await act("profile", {action: "play", runner: pick.runner, build: pick.build});
+        fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "play", title: "Play once (profile)", onDone: record => {
+          const res = record && record.result;
+          if (res && res.snapshot) RB.toast("good", "Profile snapshot taken from the played folder");
+          else if (res && res.problem) RB.toast("warn", res.problem);
+          ctx.later(500, () => RB.views.setup.reload());
+        }}));
+      })),
+      taskSlot, RB.runningTaskPanels(ctx, ["play"])));
+  };
+
+  function slotTable(slots, onPick) {
+    let chosen = slots.find(s => !s.autosave && !(s.problems || []).length) || null;
+    const rows = slots.map((s, i) => {
+      const radio = h("input", {type: "radio", name: "slot", "aria-label": s.title || s.container});
+      if (s === chosen) radio.checked = true;
+      radio.addEventListener("change", () => { chosen = s; onPick(s); });
+      const note = (s.problems || []).length ? s.problems.join("; ") : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
+      return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; chosen = s; onPick(s); } }},
+        h("td", null, radio), h("td", null, s.title || s.container), h("td", {class: "sub"}, RB.stamp(s.utc)),
+        h("td", {class: "sub small break"}, s.runner ? `${RB.nameOf(s.runner)} data` : (s.source === "play" ? "Play once folder" : s.folder)),
+        h("td", {class: "sub small"}, note), h("td", {class: "mono small"}, s.version || "")) ;
+    });
+    if (chosen) onPick(chosen);
+    return h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Slot"),
+      h("th", null, "Saved"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows)));
+  }
+
+  PANELS.save = async (ctx, box, info) => {
+    const data = await act("save", {action: "scan"});
+    const slots = data.slots || [];
+    let chosen = null;
+    const result = slot(), taskSlot = slot(), played = slot();
+    const picker = runnerPicker(data.runners, "Runner to play once");
+    const useSlot = async s => {
+      if (!s) { RB.toast("warn", "Pick a save slot first"); return; }
+      try {
+        await act("save", {action: "use", folder: s.folder, container: s.container});
+        RB.toast("good", "Save snapshot taken");
+        RB.views.setup.reload();
+      } catch (error) { fill(result, RB.errorBox(error, "This slot cannot be used")); }
+    };
+    const playForSave = RB.action("Play once to make a save", async () => {
+      const pick = picker.pick();
+      if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }
+      const answer = await act("save", {action: "play", runner: pick.runner, build: pick.build});
+      fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "play", title: "Play once (save)", onDone: record => {
+        const res = (record && record.result) || {};
+        const found = res.slots || [];
+        let pickedSlot = null;
+        fill(played, h("h3", {class: "mt12"}, "Slots in the played folder"),
+          found.length ? [slotTable(found, s => { pickedSlot = s; }), h("div", {class: "row mt10"},
+            RB.action("Use this slot", () => useSlot(pickedSlot), "primary"))]
+            : RB.statusLine("warn", res.message || "No usable save slot was found in the folder of this play", res.help || data.help));
+      }}));
+    });
+    const active = data.active;
+    fill(box, panel(info.index, info.count, "Benchmark save",
+      "Every pass teleports to its zone, so any save that loads into free roam works. Pick a manual save made outside a mission. Use the same snapshot for every run you compare.",
+      active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Save snapshot in use",
+        [active.title || active.container, active.kind ? RB.words(active.kind) : null, (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
+      slots.length ? slotTable(slots, s => { chosen = s; }) : null,
+      !data.usable ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
+        h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),
+        h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here."))) : null,
+      data.kelvaroq_save ? h("div", {class: "banner mt10"}, RB.icon("info", 18), h("div", {class: "t"},
+        h("div", null, "Optional: Kelvaroq is installed, so its bundled save can be used instead."),
+        h("div", {class: "muted small"}, "Copied to rbench's folder on this PC only. Needed for the Kelvaroq parity job; never shipped.")),
+        RB.action("Use Kelvaroq's save", async () => {
+          try { await act("save", {action: "kelvaroq"}); RB.toast("good", "Kelvaroq's save copied"); RB.views.setup.reload(); }
+          catch (error) { fill(result, RB.errorBox(error, "Kelvaroq's save cannot be used")); }
+        }, "ghost")) : null,
+      result,
+      h("div", {class: "row mt14"}, slots.length ? RB.action("Use this slot", () => useSlot(chosen), "primary") : null, picker, playForSave),
+      taskSlot, played, RB.runningTaskPanels(ctx, ["play"])));
+  };
+
+  PANELS.flight_check = async (ctx, box, info) => {
+    const data = await act("flight_check", {action: "status"});
+    const runnerData = await act("runner", {action: "status"});
+    const picker = runnerPicker((runnerData.runners || []).filter(r => (r.builds || []).length), "Runner for the flight check");
+    const live = slot(), result = slot(), lastSlot = slot();
+    const follow = jobId => {
+      fill(lastSlot);
+      const draw = () => {
+        const job = RB.live.job;
+        if (!job || job.id !== jobId) { fill(live, RB.statusLine("busy", "Flight check starting")); return; }
+        const run = job.current;
+        const lines = [];
+        if (run) {
+          lines.push(RB.statusLine(run.started ? "good" : "busy", run.started ? "Runner started" : "Starting the runner"));
+          if (run.world || run.loading) lines.push(RB.statusLine(run.world ? "good" : "busy", run.world ? `World reached in ${RB.fmt(run.world.seconds, 1)} s` : "Loading"));
+          for (const p of run.passes.values()) {
+            lines.push(RB.statusLine(p.phase === "finished" ? "good" : "busy", `Zone ${p.zone} ${p.name || ""}`, p.phase === "finished" ? `${RB.fmt(p.flight_s, 1)} s flown` : RB.words(p.phase)));
+          }
+          if (run.finished) lines.push(RB.statusLine(run.finished.verdict === "invalid" || run.finished.status !== "complete" ? "crit" : "good",
+            `Flight check ${run.finished.status === "complete" ? RB.words(run.finished.verdict) : RB.words(run.finished.status)}`, run.errors.map(e => e.message).join("; ")));
+        }
+        fill(live, h("div", {class: "row between mb6"}, h("b", null, job.status === "running" ? "Flight check running" : "Flight check finished"),
+          h("div", {class: "row"}, RB.button("Open in Run", () => RB.go("run"), "ghost small"),
+            job.done.length ? RB.button("Open run", () => RB.go("results", job.done[0].id), "ghost small") : null)), lines);
+        if (job.status !== "running" && !lastSlot.dataset.done) {
+          lastSlot.dataset.done = "1";
+          ctx.later(400, () => act("flight_check", {action: "status"}).then(s => {
+            if (s.state === "done") RB.toast("good", "Flight check passed");
+            fill(lastSlot, lastLine(s));
+          }).catch(() => {}));
+        }
+      };
+      draw();
+      ctx.on(batch => { if (batch.some(ev => ev.job === jobId)) draw(); });
+    };
+    const lastLine = status => {
+      const last = (status.runs || [])[0];
+      return last ? RB.statusLine(last.verdict === "invalid" || (last.status && last.status !== "complete") ? "crit" : "good",
+        `Last flight check: ${RB.words(last.status && last.status !== "complete" ? last.status : last.verdict || "done")}`,
+        `${RB.stamp(last.id || last.created_utc)}, ${RB.nameOf(last.runner)}`,
+        last.id ? RB.button("Open run", () => RB.go("results", last.id), "ghost small") : null) :
+        RB.statusLine(status.state === "done" ? "good" : "info", status.state === "done" ? "Flight check passed" : "Not checked yet");
+    };
+    fill(lastSlot, lastLine(data));
+    fill(box, panel(info.index, info.count, "Flight check",
+      "One short flight in zone 1 checks the hook, the plugin, the save and the capture. About 3 minutes.",
+      h("div", {class: "row mb10"}, picker, RB.action("Run flight check", async () => {
+        const pick = picker.pick();
+        if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }
+        try {
+          const answer = await act("flight_check", {action: "run", runner: pick.runner, build: pick.build});
+          fill(result);
+          follow(answer.job);
+        } catch (error) { fill(result, RB.errorBox(error, "The flight check could not start")); }
+      }, "primary")),
+      result, live, lastSlot));
+  };
+
+  PANELS.done = async (ctx, box, info, steps) => {
+    const missing = steps.filter(s => s.required && s.state !== "done" && s.id !== "done");
+    const result = slot();
+    fill(box, panel(info.index, info.count, "Done", missing.length ? "A few required steps are still open." : "rbench is ready.",
+      missing.map(s => RB.statusLine(stateIcon(s.state), s.title, s.detail, RB.button("Open", () => RB.go("setup", s.id), "ghost small"))),
+      result,
+      h("div", {class: "row mt12"},
+        RB.action("Finish", async () => {
+          try {
+            await act("done", {action: "finish"});
+            await RB.refreshState();
+            RB.toast("good", "Setup finished");
+            RB.go("home");
+          } catch (error) { fill(result, RB.errorBox(error, "The setup cannot finish yet")); }
+        }, "primary"),
+        RB.button("Run a benchmark", () => RB.go("run")),
+        RB.button("Add more runners", () => RB.openAddRunner("pick"), "ghost"),
+        RB.data.app && RB.data.app.setup_done ? RB.action("Mark setup as not done", async () => {
+          await act("done", {action: "reset"}); await RB.refreshState(); RB.views.setup.reload();
+        }, "ghost") : null)));
+  };
+
+  // ------------------------------------------------------------------ the screen
+
+  let current = null;
+  RB.views.setup = async ctx => {
+    const data = await RB.api.get("/api/setup");
+    const steps = data.steps || [];
+    const ids = steps.map(s => s.id);
+    let id = ctx.route.parts[0];
+    if (!ids.includes(id)) {
+      const open = steps.find(s => s.required && s.state !== "done" && s.id !== "done") ||
+        steps.find(s => s.state === "todo" && s.id !== "done");
+      id = open ? open.id : "done";
+    }
+    const index = Math.max(0, ids.indexOf(id));
+    const step = steps[index] || {id, title: id};
+    const box = slot();
+    current = ctx;
+    const list = h("ol", {class: "steps"}, steps.map((s, i) => h("li", null, h("button", {type: "button",
+      "aria-current": i === index ? "step" : null, onclick: () => RB.go("setup", s.id)},
+      s.state === "done" ? RB.icon("good", 22) : h("span", {class: "num-c"}, String(i + 1)), h("span", {class: "flex1"}, s.title),
+      s.state === "optional" ? h("span", {class: "tag"}, "optional") : s.state === "blocked" ? h("span", {class: "tag warn"}, "blocked")
+        : s.state === "todo" && s.required ? h("span", {class: "tag"}, "to do") : null))));
+    const next = ids[Math.min(ids.length - 1, index + 1)];
+    ctx.set(
+      h("div", {class: "head"}, h("div", null, h("h1", null, "Setup"), h("div", {class: "sub"},
+        data.setup_done ? "The setup is finished. Every step can be revisited from here." : "Shown on the first start. Every step can be revisited from here.")),
+        data.fake ? RB.badge("info", "fake mode: steps 2-4 are optional") : null),
+      h("div", {class: "grid gsetup"}, h("section", {class: "card tight"}, list),
+        h("div", null, step.state === "blocked" && step.detail ? h("div", {class: "banner warn mb12"}, RB.icon("warn", 18), h("div", {class: "t"}, step.detail)) : null,
+          box,
+          h("div", {class: "row between mt14"},
+            RB.button("Back", () => RB.go("setup", ids[Math.max(0, index - 1)]), "", {disabled: index === 0}),
+            h("div", {class: "row"},
+              step.skip ? RB.action("Skip (not checked)", async () => {
+                await act(step.id, {action: "skip"});
+                RB.go("setup", next);
+              }, "ghost") : null,
+              step.id !== "done" ? RB.button("Next", () => RB.go("setup", next), "primary") : null)))));
+    try {
+      await PANELS[step.id](ctx, box, {index, count: steps.length}, steps);
+    } catch (error) {
+      fill(box, RB.errorBox(error, `${step.title || "This step"} could not be shown`));
+    }
+  };
+  RB.views.setup.reload = () => {
+    if (current && current.alive && RB.route().tab === "setup") RB.render();
+  };
+})();

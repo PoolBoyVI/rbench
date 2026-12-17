@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The rbench contributors
+// Results (design 6): every run on this PC with filters, and the chosen run's page: KPI tiles, verdict and checks,
+// zones, frame-time chart per zone, histogram, the conditions that must match for a comparison, files; Export,
+// Open folder, Edit label, the report.
+"use strict";
+(function () {
+  const RB = window.RB;
+  const {h, slot, fill} = RB;
+  const enc = RB.enc;
+
+  const filters = {runner: "", preset: "", verdict: "", q: ""};
+  const VERDICTS = [["", "All verdicts"], ["valid", "valid"], ["valid_with_warnings", "valid with warnings"], ["invalid", "invalid"]];
+  const CLASS_WORDS = {blocking: "must match", caveat: "should match", information: "information"};
+
+  // The comparison's chosen runs live in the session (Compare reads them).
+  RB.compareSelection = () => { try { return JSON.parse(sessionStorage.getItem("rb.compare") || "[]"); } catch (_e) { return []; } };
+  RB.setCompareSelection = ids => sessionStorage.setItem("rb.compare", JSON.stringify([...new Set(ids)]));
+
+  function exportMenu(label, run) {
+    const fmt = {value: "md"};
+    return h("div", {class: "row"}, RB.seg("Export format", [["md", "Markdown"], ["csv", "CSV"], ["json", "JSON"]], "md", v => { fmt.value = v; }),
+      RB.action(label, async () => {
+        const answer = await run(fmt.value);
+        if (answer && answer.path) RB.toast("good", `Exported to ${answer.path}`, 10000);
+        else RB.toast("info", "Export cancelled: no folder was chosen");
+      }));
+  }
+  RB.exportMenu = exportMenu;
+
+  function kpis(detail) {
+    const o = detail.overall || {};
+    const tiles = [["Mean of zones", RB.fmt(detail.fps_mean_of_zones, 2), "fps"], ["1 % low", RB.fmt(o.low_1pct_fps, 1), "fps"],
+                   ["Median frame time", RB.fmt(o.p50_ms, 1), "ms"], ["99th percentile", RB.fmt(o.p99_ms, 1), "ms"],
+                   ["Frames over 100 ms", RB.num(o.frames_over_100ms) ? String(o.frames_over_100ms) : "-", ""],
+                   ["Worst frame", RB.fmt(o.worst_ms, 0), "ms"]];
+    return h("div", {class: "grid g6"}, tiles.map(([l, v, u]) => h("div", {class: "kpi"}, h("div", {class: "l"}, l),
+      h("div", {class: "v"}, v, u && v !== "-" ? h("span", {class: "u"}, u) : null))));
+  }
+
+  function checksCard(detail) {
+    const checks = detail.checks || {};
+    const counts = checks.counts || {};
+    const verdict = detail.verdict || {};
+    const order = {fail: 0, warn: 1, unknown: 2};
+    const all = (checks.issues || []).slice().sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
+    const issues = all.filter(c => c.status === "fail" || c.status === "warn");
+    const unknown = all.filter(c => c.status !== "fail" && c.status !== "warn");
+    const line = c => RB.statusLine(c.status === "fail" ? "crit" : c.status === "warn" ? "warn" : "info",
+      c.text ? c.text.replace(/\s*\[[^\]]+\]$/, "") : `${c.id} in ${String(c.scope || "").replace("pass:", "pass ")}`,
+      c.text ? null : [c.observed ? `observed ${c.observed}` : null, c.expected ? `expected ${c.expected}` : null].filter(Boolean).join(", ") || null);
+    return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Checks"),
+        h("span", {class: "sub small"}, `${counts.pass || 0} passed, ${counts.warn || 0} warnings, ${counts.fail || 0} failed${counts.unknown ? ", " + counts.unknown + " not known" : ""}`)),
+      (verdict.reasons || []).map(r => RB.statusLine("crit", r)),
+      issues.length ? issues.map(line)
+        : checks.present === false ? h("p", {class: "sub"}, "This run has no checks.") : h("p", {class: "sub"}, "No check failed or warned."),
+      (verdict.warnings || []).map(w => RB.statusLine("warn", w)),
+      (detail.flags || []).map(f => RB.statusLine("info", f.text || f.flag)),
+      unknown.length ? h("details", {class: "mt8"}, h("summary", {class: "sub small"}, `${unknown.length} check(s) could not be decided`),
+        h("div", {class: "mt8"}, unknown.map(line))) : null,
+      verdict.verdict === "invalid" ? h("p", {class: "note mt8"}, "An invalid run is shown but never ranked. The checks above say why; most can be avoided with a warm lap or a fresh start.") : null);
+  }
+
+  function zonesCard(detail) {
+    const zones = detail.zones || [];
+    const timing = detail.timing || {};
+    return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Zones"),
+        h("span", {class: "sub small"}, [RB.num(timing.world_reached_s) ? `world reached ${RB.fmt(timing.world_reached_s, 1)} s after start` : null,
+          RB.num(timing.run_s) ? `run ${Math.round(timing.run_s)} s` : null].filter(Boolean).join(", "))),
+      zones.length ? h("div", {class: "table-wrap"}, h("table", null,
+        h("thead", null, h("tr", null, h("th", null, "Zone"), h("th", {class: "num"}, "Seconds"), h("th", {class: "num"}, "Frames"), h("th", {class: "num"}, "fps"),
+          h("th", {class: "num"}, "1 % low"), h("th", {class: "num"}, "Median ms"), h("th", {class: "num"}, "p99 ms"), h("th", {class: "num"}, "Worst ms"))),
+        h("tbody", null, zones.map(z => h("tr", null, h("td", null, `${z.zone} ${z.name || ""}`), h("td", {class: "num"}, RB.fmt(z.seconds, 1)),
+          h("td", {class: "num"}, RB.num(z.frames) ? String(z.frames) : "-"), h("td", {class: "num"}, RB.fmt(z.fps, 2)), h("td", {class: "num"}, RB.fmt(z.low_1pct_fps, 1)),
+          h("td", {class: "num"}, RB.fmt(z.p50_ms, 1)), h("td", {class: "num"}, RB.fmt(z.p99_ms, 1)), h("td", {class: "num"}, RB.fmt(z.worst_ms, 1))))))) :
+        h("p", {class: "sub"}, "No zone was measured."));
+  }
+
+  function framesCard(ctx, id, detail, color) {
+    const zones = (detail.zones || []).map(z => z.zone);
+    const box = slot();
+    if (!zones.length) return null;
+    let zone = zones[0];
+    const load = async () => {
+      fill(box, h("section", {class: "card"}, h("h2", null, `Frame times, zone ${zone}`), RB.loading()));
+      try {
+        // Mean and worst per 1.25 s of flight (design 6), at least 8 steps.
+        const seconds = ((detail.zones || []).find(z => z.zone === zone) || {}).seconds;
+        const buckets = Math.max(8, Math.min(240, Math.round((Number(seconds) || 60) / 1.25)));
+        const frames = await RB.api.get(`/api/runs/${enc(id)}/frames?zone=${enc(zone)}&buckets=${buckets}`);
+        if (!ctx.alive) return;
+        const legend = h("div", {class: "row between mb10"}, RB.charts.legend([{name: "mean", color, line: "solid"}, {name: "worst", color, line: "dashed"},
+          {name: "spike above the scale", color: RB.STATUS_COLORS.crit}]), picker);
+        fill(box, RB.charts.card(`Frame times, zone ${frames.zone} ${frames.name || ""}`,
+          `Mean and worst frame per ${RB.fmt(frames.bucket_s, 2)} s step of the flight; lower is better. Red marks are spikes above the scale.`,
+          RB.charts.lines(frames, color), RB.charts.linesTable(frames), legend));
+      } catch (error) {
+        fill(box, h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, `Frame times, zone ${zone}`), picker),
+          error.status === 404 ? h("p", {class: "sub"}, error.message) : RB.errorBox(error, "No frame times for this zone")));
+      }
+    };
+    const picker = RB.seg("Zone", (detail.zones || []).map(z => [z.zone, `${z.zone} ${z.name || ""}`]), zone, value => { zone = value; load(); });
+    load();
+    return box;
+  }
+
+  function histogramCard(ctx, id, color) {
+    const box = slot();
+    fill(box, h("section", {class: "card"}, h("h2", null, "Frame-time distribution"), RB.loading()));
+    RB.api.get(`/api/runs/${enc(id)}/histogram`).then(hist => {
+      if (!ctx.alive) return;
+      fill(box, RB.charts.card("Frame-time distribution", `All ${RB.num(hist.frames) ? hist.frames + " " : ""}measured frames of the zones, ${hist.bin_ms || 1} ms steps.`,
+        RB.charts.histogram(hist, color), RB.charts.histogramTable(hist)));
+    }).catch(error => fill(box, h("section", {class: "card"}, h("h2", null, "Frame-time distribution"),
+      error.status === 404 ? h("p", {class: "sub mt8"}, error.message) : RB.errorBox(error, "No histogram"))));
+    return box;
+  }
+
+  function conditionsCard(detail) {
+    const conditions = detail.conditions || [];
+    const capture = detail.capture || {};
+    return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Conditions"), h("span", {class: "sub small"}, "what must match for a comparison")),
+      conditions.length ? h("div", {class: "kv"}, conditions.map(c => [h("div", null, c.field, c.class && c.class !== "blocking" ? h("span", {class: "muted small"}, ` (${CLASS_WORDS[c.class] || c.class})`) : null),
+        h("div", {class: c.value === null || c.value === undefined ? "muted" : null}, c.value === null || c.value === undefined ? "not recorded" : String(c.value))]))
+        : h("p", {class: "sub"}, "No condition was recorded."),
+      h("h3", {class: "mt14"}, "Capture"),
+      RB.kv([["Frame source", capture.backend || "-"], ["Tool", capture.tool || "-"], capture.broker_version ? ["Capture helper", capture.broker_version] : null], "narrow"));
+  }
+
+  function filesCard(id, detail) {
+    return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Files"),
+        h("div", {class: "row"}, RB.action("Show report", async () => {
+          const text = await RB.api.text(`/api/runs/${enc(id)}/report.md`);
+          const area = h("textarea", {readonly: true, "aria-label": "Report"});
+          area.value = String(text);
+          RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, "Report"), h("div", {class: "row"},
+            RB.button("Copy", () => RB.copy(String(text), "Report copied")), RB.button("Close", RB.closeModal, "ghost"))), h("div", {class: "mt12"}, area)), {label: "Report"});
+        }, "ghost"), RB.action("Open folder", () => RB.api.post(`/api/runs/${enc(id)}/open-folder`), "ghost"))),
+      (detail.files || []).length ? h("table", null, h("tbody", null, detail.files.map(f => h("tr", null, h("td", {class: "mono"}, f.name), h("td", {class: "num sub"}, RB.bytes(f.bytes))))))
+        : h("p", {class: "sub"}, "No file."));
+  }
+
+  async function showRun(ctx, box, id) {
+    fill(box, RB.loading("Loading the run..."));
+    let detail;
+    try { detail = await RB.api.get(`/api/runs/${enc(id)}`); } catch (error) { fill(box, RB.errorBox(error, "This run could not be read")); return; }
+    if (!ctx.alive) return;
+    const sum = detail.summary || {};
+    const color = RB.colorOf(sum.runner);
+    const head = h("div", {class: "head mt26"}, h("div", null, h("div", {class: "muted small mono"}, sum.id || id),
+        h("h1", {class: "mt4"}, RB.rn(sum.runner, `${sum.build_label || sum.build || ""} - preset ${sum.preset || "-"}${sum.label ? " - " + sum.label : ""}`, RB.nameOf(sum.runner, sum.runner_name)))),
+      h("div", {class: "row"}, RB.verdictBadge(sum.verdict, sum.status),
+        RB.button("Add to comparison", () => {
+          const ids = RB.compareSelection().concat([sum.id || id]);
+          RB.setCompareSelection(ids);
+          RB.go("compare", ids.join(","));
+        }),
+        RB.action("Edit label", async () => {
+          const input = h("input", {type: "text", value: sum.label || "", "aria-label": "Label", maxlength: 120});
+          const ok = await RB.confirm("Edit label", "The label shows in the history and in comparisons.", "Save", {extra: h("div", {class: "field"}, input)});
+          if (!ok) return;
+          await RB.api.put(`/api/runs/${enc(id)}`, {label: input.value.trim()});
+          RB.toast("good", "Label saved");
+          RB.render();
+        }, "ghost")));
+    fill(box, head,
+      h("div", {class: "row end mb12"}, exportMenu("Export", fmt => RB.api.post(`/api/runs/${enc(id)}/export`, {fmt}))),
+      kpis(detail),
+      h("div", {class: "grid g2 mt16"}, zonesCard(detail), checksCard(detail)),
+      h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),
+      h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, color), conditionsCard(detail)),
+      h("div", {class: "mt16"}, filesCard(id, detail)));
+  }
+
+  RB.views.results = async ctx => {
+    let selected = ctx.route.parts[0] || null;
+    const tableBox = slot(), runBox = slot();
+    const runs0 = await RB.api.get("/api/runs");
+    const runnerIds = [...new Set(runs0.map(r => r.runner))];
+    const presets = [...new Set(runs0.map(r => r.preset).filter(Boolean))].sort();
+    const search = h("input", {type: "text", placeholder: "Search labels", "aria-label": "Search labels", value: filters.q});
+    let timer = null;
+    search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { filters.q = search.value.trim(); load(); }, 250); });
+    const load = async () => {
+      const query = Object.entries(filters).filter(([, v]) => v).map(([k, v]) => `${k}=${enc(v)}`).join("&");
+      let runs;
+      try { runs = await RB.api.get("/api/runs" + (query ? "?" + query : "")); } catch (error) { fill(tableBox, RB.errorBox(error, "The runs could not be listed")); return; }
+      if (!ctx.alive) return;
+      if (!runs0.length) {
+        fill(tableBox, RB.empty("No runs yet.", "Run a benchmark", () => RB.go("run")));
+        return;
+      }
+      if (!runs.length) { fill(tableBox, h("p", {class: "sub"}, "No run matches these filters.")); return; }
+      const pick = id => {
+        selected = id;
+        RB.setHash("results", id);
+        for (const tr of tableBox.querySelectorAll("tr[data-id]")) tr.classList.toggle("sel", tr.dataset.id === id);
+        showRun(ctx, runBox, id);
+      };
+      fill(tableBox, h("div", {class: "table-wrap tall"}, h("table", null,
+        h("thead", null, h("tr", null, h("th", null, "Date (UTC)"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"), h("th", null, "Zones"),
+          h("th", null, "Label"), h("th", null, "Verdict"), h("th", {class: "num"}, "Mean of zones (fps)"))),
+        h("tbody", null, runs.map(r => h("tr", {class: "click" + (r.id === selected ? " sel" : ""), "data-id": r.id, tabindex: 0,
+          onclick: () => pick(r.id), onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(r.id); } }},
+          h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))), h("td", null, r.build_label || r.version || r.build || "-"),
+          h("td", null, r.preset || "-"), h("td", null, RB.zoneText(r.zones)), h("td", {class: "sub"}, r.label || ""),
+          h("td", null, RB.verdictBadge(r.verdict, r.status)), h("td", {class: "num"}, RB.fmt(r.fps_mean_of_zones, 2))))))));
+      if (!selected || !runs0.some(r => r.id === selected)) selected = runs[0].id;
+      if (!runBox.firstChild) pick(selected);
+    };
+    ctx.set(
+      h("div", {class: "head"}, h("div", null, h("h1", null, "Results"), h("div", {class: "sub"}, "Every run on this PC. Select one to see its details."))),
+      h("section", {class: "card"},
+        h("div", {class: "row mb12"},
+          RB.select("Runner", [["", "All runners"]].concat(runnerIds.map(id => [id, RB.nameOf(id)])), filters.runner, v => { filters.runner = v; load(); }),
+          RB.select("Preset", [["", "All presets"]].concat(presets.map(p => [p, `preset ${p}`])), filters.preset, v => { filters.preset = v; load(); }),
+          RB.select("Verdict", VERDICTS, filters.verdict, v => { filters.verdict = v; load(); }),
+          search),
+        tableBox),
+      runBox);
+    await load();
+    ctx.on(batch => { if (batch.some(ev => ev.type === "run_finished")) load(); });
+  };
+})();

@@ -1,0 +1,779 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The rbench contributors
+// rbench's page (design 2.3, 6): router, state, the API client, the event stream and the parts every screen uses.
+// The page talks only to rbench's own local API (design 7.3.9) and its event stream (7.3.4). Every value goes into
+// the page as text (text nodes, textContent): runner names, labels and log lines are untrusted. No inline script or
+// style: computed looks (a runner's colour, a bar's width) are set through the element's style object.
+"use strict";
+(function () {
+  const RB = window.RB = {views: {}, data: {app: null, runners: null, settings: null}};
+
+  // ------------------------------------------------------------------ constants
+
+  RB.TABS = [["home", "Home"], ["setup", "Setup"], ["runners", "Runners"], ["run", "Run"], ["results", "Results"],
+             ["compare", "Compare"], ["settings", "Settings"], ["about", "About"]];
+  RB.EVENT_TYPES = ["job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
+                    "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
+                    "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
+                    "task_finished"];
+  // The presets and the route's zones the Run screen offers. The API has no list of them (see the work package's
+  // open points); the plan (POST /api/jobs/plan) names the preset it will use and refuses an unknown one.
+  RB.PRESETS = [
+    {name: "a", title: "4K output, DLSS Quality (render 2560x1440), frame generation off", vendor: "nvidia"},
+    {name: "b", title: "4K output, upscaler off (the title's own), frame generation off", vendor: "other"},
+    {name: "a-taa1", title: "preset a with the title's temporal anti-aliasing at 1 in every runner (the Kelvaroq parity preset)", advanced: true},
+  ];
+  RB.ZONES = [{zone: 1, name: "island-road", s: 60}, {zone: 2, name: "downtown", s: 60}, {zone: 3, name: "coast", s: 60},
+              {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
+  // Runner identity colours (design 6) for runs whose runner is no longer in the library; the library's own colour
+  // wins when it has one.
+  RB.PROFILE_COLORS = {vodka: "#338ced", kovak: "#e76624", yotikz: "#00a888", kelvaroq: "#d28e05"};
+  RB.NEUTRAL = "#a6adbb";
+  RB.SURFACE = "#16181d";
+  RB.GRID = "#2a2e37";
+  RB.STATUS_COLORS = {good: "#0aac23", warn: "#fbb315", crit: "#dc3c3d", info: "#a6adbb"};
+  const SVGNS = "http://www.w3.org/2000/svg";
+
+  // ------------------------------------------------------------------ DOM helpers
+
+  function setAttrs(el, attrs) {
+    let late = null;
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") el.setAttribute("class", value);
+      else if (key === "style") {
+        for (const [name, v] of Object.entries(value)) {
+          if (v === null || v === undefined) continue;
+          if (name.startsWith("--")) el.style.setProperty(name, v); else el.style[name] = v;
+        }
+      } else if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
+      else if (key === "value" && (el.tagName === "SELECT" || el.tagName === "INPUT" || el.tagName === "TEXTAREA")) late = value;
+      else if (key === "checked") el.checked = true;
+      else el.setAttribute(key, value === true ? "" : String(value));
+    }
+    return late;
+  }
+  function append(el, kids) {
+    for (const kid of kids.flat(Infinity)) {
+      if (kid === null || kid === undefined || kid === false) continue;
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+  }
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    const late = setAttrs(el, attrs);
+    append(el, kids);
+    if (late !== null) el.value = String(late);
+    return el;
+  }
+  function s(tag, attrs, ...kids) {
+    const el = document.createElementNS(SVGNS, tag);
+    setAttrs(el, attrs);
+    append(el, kids);
+    return el;
+  }
+  function slot(cls) { return h("div", cls ? {class: cls} : null); }
+  function fill(el, ...kids) { el.replaceChildren(); append(el, kids); return el; }
+  RB.h = h; RB.s = s; RB.slot = slot; RB.fill = fill;
+
+  // ------------------------------------------------------------------ formatting
+
+  const num = v => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+  RB.num = num;
+  RB.fmt = (v, d = 1) => num(v) ? Number(v).toFixed(d) : "-";
+  RB.pct = v => num(v) ? (v > 0 ? "+" : "") + Number(v).toFixed(1) + " %" : "-";
+  RB.stamp = text => {
+    const m = /^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})/.exec(String(text || ""));
+    return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : String(text || "-");
+  };
+  RB.hm = seconds => {
+    if (!num(seconds)) return "-";
+    const m = Math.max(0, Math.round(seconds / 60));
+    return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
+  };
+  RB.bytes = n => {
+    if (!num(n)) return "-";
+    const units = ["bytes", "KB", "MB", "GB", "TB"];
+    let v = Number(n), i = 0;
+    while (v >= 1000 && i < units.length - 1) { v /= 1000; i += 1; }
+    return i === 0 ? `${v} bytes` : `${v.toFixed(1)} ${units[i]}`;
+  };
+  RB.words = text => String(text || "").replace(/_/g, " ");
+  RB.zoneText = zones => {
+    if (!Array.isArray(zones) || !zones.length) return "-";
+    const sorted = zones.slice().sort((a, b) => a - b);
+    const run = sorted.every((z, i) => i === 0 || z === sorted[i - 1] + 1);
+    return run && sorted.length > 2 ? `${sorted[0]}-${sorted[sorted.length - 1]}` : sorted.join(", ");
+  };
+  RB.short = (hex, n = 8) => hex ? String(hex).slice(0, n) : "-";
+
+  // ------------------------------------------------------------------ icons and small parts
+
+  const ICON_OF = {good: "good", ok: "good", pass: "good", done: "good", valid: "good", complete: "good",
+                   warn: "warn", warning: "warn", optional: "info", caveat: "warn",
+                   crit: "crit", fail: "crit", failed: "crit", bad: "crit", invalid: "crit", blocked: "crit",
+                   aborted: "crit", refused: "crit",
+                   info: "info", skip: "info", unknown: "info", information: "info",
+                   todo: "todo", busy: "busy", running: "busy", stop: "stop"};
+  function icon(kind, size = 14) {
+    const name = ICON_OF[kind] || "info";
+    return s("svg", {class: `ic ic-${name === "stop" ? "crit" : name}`, width: size, height: size, "aria-hidden": "true",
+                     focusable: "false"}, s("use", {href: `icons.svg#i-${name}`}));
+  }
+  RB.icon = icon;
+  RB.badge = (kind, word) => h("span", {class: "badge"}, icon(kind), word);
+  RB.verdictBadge = (verdict, status) => {
+    if (status && status !== "complete" && status !== "running") return RB.badge("crit", RB.words(status));
+    const map = {valid: ["good", "valid"], valid_with_warnings: ["warn", "valid with warnings"],
+                 invalid: ["crit", "invalid"]};
+    const [kind, word] = map[verdict] || ["info", verdict ? RB.words(verdict) : "not checked"];
+    return RB.badge(kind, word);
+  };
+  RB.statusLine = (kind, title, detail, extra) => h("div", {class: "check"}, icon(kind, 16),
+    h("div", {class: "t"}, h("div", null, title), detail ? h("div", {class: "muted small break"}, detail) : null), extra || null);
+  RB.swatch = (color, cls) => h("span", {class: "sw" + (cls ? " " + cls : ""), style: {background: color || RB.NEUTRAL},
+                                         "aria-hidden": "true"});
+  RB.rn = (runnerId, extra, name) => h("span", {class: "rn"}, RB.swatch(RB.colorOf(runnerId)),
+    name || RB.nameOf(runnerId), extra ? h("span", {class: "muted small"}, " " + extra) : null);
+  RB.empty = (text, label, action) => h("div", {class: "empty"}, h("div", null, text),
+    label ? h("button", {class: "btn primary", onclick: action}, label) : null);
+  RB.loading = text => h("p", {class: "loading"}, text || "Loading...");
+
+  // A switch (role=switch): Enter and Space toggle it; onChange gets the new value.
+  RB.switchEl = (label, checked, onChange, opts = {}) => {
+    const el = h("div", {class: "switch", role: "switch", "aria-checked": checked ? "true" : "false",
+                         tabindex: opts.disabled ? -1 : 0, "aria-disabled": opts.disabled ? "true" : null,
+                         title: opts.title || null}, h("span", {class: "knob"}), label);
+    const toggle = () => {
+      if (el.getAttribute("aria-disabled") === "true") return;
+      const now = el.getAttribute("aria-checked") !== "true";
+      el.setAttribute("aria-checked", now ? "true" : "false");
+      if (onChange) onChange(now);
+    };
+    el.addEventListener("click", toggle);
+    el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); toggle(); } });
+    el.setDisabled = flag => { el.setAttribute("aria-disabled", flag ? "true" : "false"); el.tabIndex = flag ? -1 : 0; };
+    el.setChecked = flag => el.setAttribute("aria-checked", flag ? "true" : "false");
+    return el;
+  };
+  // A segmented choice: options [[value, text]]; onChange(value).
+  RB.seg = (label, options, value, onChange) => {
+    const el = h("div", {class: "seg", role: "group", "aria-label": label});
+    const buttons = options.map(([v, text]) => {
+      const button = h("button", {type: "button", "aria-pressed": v === value ? "true" : "false"}, text);
+      button.addEventListener("click", () => {
+        for (const other of buttons) other.setAttribute("aria-pressed", other === button ? "true" : "false");
+        onChange(v);
+      });
+      return button;
+    });
+    append(el, buttons);
+    return el;
+  };
+  RB.select = (label, options, value, onChange, attrs) => {
+    const el = h("select", Object.assign({"aria-label": label}, attrs || {}),
+      options.map(([v, text]) => h("option", {value: v}, text)));
+    el.value = value === null || value === undefined ? "" : String(value);
+    if (onChange) el.addEventListener("change", () => onChange(el.value));
+    return el;
+  };
+  RB.kv = (pairs, cls) => h("div", {class: "kv" + (cls ? " " + cls : "")},
+    pairs.filter(Boolean).map(([k, v]) => [h("div", null, k), h("div", null, v === null || v === undefined || v === "" ? "-" : v)]));
+  RB.button = (label, onclick, cls, attrs) => h("button", Object.assign({type: "button", class: "btn" + (cls ? " " + cls : ""),
+    onclick}, attrs || {}), label);
+
+  // A button that runs an async action once at a time: disabled while it runs, errors go to a toast.
+  RB.action = (label, fn, cls, attrs) => {
+    const button = RB.button(label, async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      try { await fn(button); } catch (error) { RB.toastError(error); } finally { if (button.isConnected) button.disabled = false; }
+    }, cls, attrs);
+    return button;
+  };
+
+  // ------------------------------------------------------------------ the API client (design 7.3.9)
+
+  class ApiError extends Error {
+    constructor(status, body, method, path) {
+      const error = body && typeof body === "object" && body.error ? body.error : null;
+      super(error ? error.message : (typeof body === "string" && body ? body.slice(0, 300) : `request failed (${status})`));
+      this.status = status;
+      this.code = error ? error.code : (status === 0 ? "offline" : "internal");
+      this.body = body;
+      this.extra = error || {};
+      this.method = method;
+      this.path = path;
+    }
+  }
+  RB.ApiError = ApiError;
+
+  async function call(method, path, body) {
+    const init = {method, headers: {}, credentials: "same-origin", cache: "no-store"};
+    if (method !== "GET") init.headers["X-Rbench"] = "1";
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch (error) {
+      throw new ApiError(0, {error: {code: "offline", message: "rbench's engine does not answer (" + error.message + ")"}}, method, path.split("?")[0]);
+    }
+    const type = response.headers.get("Content-Type") || "";
+    const data = type.startsWith("application/json") ? await response.json().catch(() => null) : await response.text();
+    if (!response.ok) throw new ApiError(response.status, data, method, path.split("?")[0]);
+    return data;
+  }
+  // Every call of the page goes through these, with the path written out (tests/test_web_static.py checks each
+  // path against api.ROUTES).
+  RB.api = {
+    get: path => call("GET", path),
+    text: path => call("GET", path),
+    post: (path, body) => call("POST", path, body),
+    put: (path, body) => call("PUT", path, body),
+    del: path => call("DELETE", path),
+  };
+  const enc = value => encodeURIComponent(String(value));
+  RB.enc = enc;
+
+  // ------------------------------------------------------------------ messages: toasts, errors, copy
+
+  RB.toast = (kind, text, ms = 6000) => {
+    const box = document.getElementById("toasts");
+    const el = h("div", {class: "toast", role: kind === "crit" ? "alert" : "status"}, icon(kind, 16), h("div", {class: "t break"}, text));
+    box.append(el);
+    setTimeout(() => el.remove(), ms);
+  };
+  RB.toastError = error => RB.toast("crit", errorText(error), 10000);
+  function errorText(error) {
+    if (!error) return "something failed";
+    if (error instanceof ApiError) return error.message;
+    return error.message || String(error);
+  }
+  RB.errorText = errorText;
+  function errorDetails(error) {
+    if (error instanceof ApiError) {
+      return JSON.stringify({request: `${error.method} ${error.path}`, status: error.status, answer: error.body}, null, 1);
+    }
+    return String(error && error.stack ? error.stack : error);
+  }
+  // An error where it happened: the plain sentence, and "Copy details" (the request and the answer).
+  RB.errorBox = (error, title) => {
+    const details = errorDetails(error);
+    return h("div", {class: "banner bad", role: "alert"}, icon("crit", 18), h("div", {class: "t"},
+      h("div", null, title || "This did not work"),
+      h("div", {class: "muted small break"}, errorText(error)),
+      h("div", {class: "row mt8"}, RB.button("Copy details", () => RB.copy(details, "Details copied"), "small"))));
+  };
+  RB.copy = async (text, done) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      RB.toast("good", done || "Copied");
+    } catch (_error) {
+      const area = h("textarea", {readonly: true, "aria-label": "Text to copy"});
+      area.value = text;
+      RB.modal(h("div", null, h("h1", null, "Copy this text"),
+        h("p", {class: "sub"}, "The clipboard could not be reached: select the text and copy it."), area), {narrow: false});
+      area.select();
+    }
+  };
+
+  // ------------------------------------------------------------------ modal dialogs
+
+  // Dialogs stack: a confirmation asked from inside a dialog hides that dialog until it is answered.
+  const modals = [];
+  RB.modal = (content, opts = {}) => {
+    const back = document.getElementById("modalBack");
+    const before = document.activeElement;
+    const box = h("div", {class: "modal" + (opts.narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true",
+                          "aria-label": opts.label || null}, content);
+    for (const entry of modals) entry.box.hidden = true;
+    back.append(box);
+    back.classList.add("open");
+    const entry = {box};
+    modals.push(entry);
+    const close = () => {
+      const i = modals.indexOf(entry);
+      if (i < 0) return;
+      modals.splice(i, 1);
+      box.remove();
+      const top = modals[modals.length - 1];
+      if (top) top.box.hidden = false; else back.classList.remove("open");
+      if (opts.onClose) opts.onClose();
+      if (before && before.focus && before.isConnected) before.focus();
+    };
+    entry.close = close;
+    const first = box.querySelector("[autofocus], button, input, select, textarea, [tabindex='0']");
+    if (first) first.focus();
+    return close;
+  };
+  RB.closeModal = () => { const top = modals[modals.length - 1]; if (top) top.close(); };
+  document.addEventListener("keydown", ev => {
+    const top = modals[modals.length - 1];
+    if (!top) return;
+    if (ev.key === "Escape") { ev.preventDefault(); top.close(); return; }
+    if (ev.key === "Tab") {                              // keep the focus inside the dialog
+      const items = [...top.box.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea, a[href], [tabindex='0']")]
+        .filter(el => el.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+      else if (!top.box.contains(document.activeElement)) { ev.preventDefault(); first.focus(); }
+    }
+  });
+  // Ask before something that cannot be undone or that changes the PC; resolves true on OK.
+  RB.confirm = (title, text, okLabel, opts = {}) => new Promise(resolve => {
+    let answered = false;
+    const done = value => { if (!answered) { answered = true; resolve(value); } close(); };
+    const content = h("div", null, h("h1", null, title), text ? h("p", {class: "sub"}, text) : null,
+      opts.extra || null,
+      h("div", {class: "row end mt16"}, RB.button("Cancel", () => done(false), "ghost"),
+        RB.button(okLabel || "OK", () => done(true), opts.danger ? "danger" : "primary")));
+    const close = RB.modal(content, {narrow: true, label: title, onClose: () => { if (!answered) { answered = true; resolve(false); } }});
+  });
+
+  // ------------------------------------------------------------------ tooltip
+
+  const tipEl = () => document.getElementById("tip");
+  RB.showTip = (ev, lines) => {
+    const tip = tipEl();
+    tip.replaceChildren(...lines.filter(line => line !== null && line !== undefined && line !== "")
+      .map((line, i) => h("div", {class: i === 0 ? "tip-h" : null}, line)));
+    tip.classList.add("on");
+    const pad = 14, r = tip.getBoundingClientRect();
+    let x, y;
+    if (ev && ev.clientX !== undefined && ev.type && ev.type.startsWith("mouse")) { x = ev.clientX + pad; y = ev.clientY + pad; }
+    else {
+      const box = ev && ev.target && ev.target.getBoundingClientRect ? ev.target.getBoundingClientRect() : {right: 40, top: 40};
+      x = box.right + 6; y = box.top;
+    }
+    if (x + r.width > innerWidth - 8) x = Math.max(8, x - r.width - 2 * pad);
+    if (y + r.height > innerHeight - 8) y = Math.max(8, y - r.height - 2 * pad);
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  };
+  RB.hideTip = () => tipEl().classList.remove("on");
+
+  // ------------------------------------------------------------------ runners: names and colours
+
+  RB.loadRunners = async () => {
+    RB.data.runners = await RB.api.get("/api/runners");
+    return RB.data.runners;
+  };
+  RB.runner = id => (RB.data.runners || []).find(r => r.id === id) || null;
+  RB.nameOf = (id, fallback) => {
+    const found = RB.runner(id);
+    if (found) return found.display_name || found.id;
+    return fallback || (id === "kelvaroq" ? "Kelvaroq" : String(id || "-"));
+  };
+  RB.colorOf = id => {
+    const found = RB.runner(id);
+    if (found && found.color) return found.color;
+    if (found && RB.PROFILE_COLORS[found.profile]) return RB.PROFILE_COLORS[found.profile];
+    return RB.PROFILE_COLORS[id] || RB.NEUTRAL;
+  };
+  const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
+                        picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
+                        kelvaroq: "Kelvaroq", library: "library"};
+  // How a runner (or build) came into the library, in words.
+  RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
+  RB.runnerSource = runner => (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
+  RB.isLibrary = runner => !!runner && runner.kind === "library";
+  RB.buildOf = (runner, key) => ((runner && runner.builds) || []).find(b => b.key === key) || null;
+  RB.defaultBuild = runner => RB.buildOf(runner, runner && runner.default_build) || ((runner && runner.builds) || [])[0] || null;
+  // A build's label without the runner's name in front (the API's labels often start with it).
+  RB.buildText = (runnerId, label) => {
+    const name = RB.nameOf(runnerId);
+    const text = String(label || "");
+    return text.toLowerCase().startsWith(name.toLowerCase() + " ") ? text.slice(name.length + 1) : text;
+  };
+  RB.benchRunners = () => (RB.data.runners || []).filter(r => r.kind !== "kelvaroq" && (r.builds || []).length);
+  RB.kelvaroq = () => (RB.data.runners || []).find(r => r.kind === "kelvaroq") || null;
+
+  // ------------------------------------------------------------------ the event stream (design 7.3.4)
+
+  // live: the job of this app session (rebuilt from the stream), the tasks, the connection.
+  const live = RB.live = {job: null, tasks: new Map(), seq: 0, connected: false, everConnected: false};
+  const listeners = new Set();
+  RB.subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+  let notifyTimer = null;
+  const pending = [];
+  function notify(ev) {
+    pending.push(ev);
+    if (notifyTimer) return;
+    notifyTimer = setTimeout(() => {
+      notifyTimer = null;
+      const batch = pending.splice(0);
+      for (const fn of [...listeners]) {
+        try { fn(batch); } catch (error) { console.error(error); }
+      }
+    }, 60);
+  }
+
+  const MAX_LOG = 400;
+  function newRun(ev) {
+    return {id: ev.run, t0: ev.t, created: ev.data, index: ev.data.index, of: ev.data.of, runner: ev.data.runner,
+            display_name: ev.data.display_name, build: ev.data.build, build_label: ev.data.build_label,
+            preset: ev.data.preset, zones: ev.data.zones || [], warm: ev.data.warm, preflight: null, elevation: null,
+            capture: null, started: null, loading: null, world: null, passes: new Map(), stopped: null,
+            analysis: {}, finished: null, log: [], errors: [], stop: null};
+  }
+  function runOf(job, ev) {
+    if (!job || !ev.run) return null;
+    if (job.current && job.current.id === ev.run) return job.current;
+    return job.runs.get(ev.run) || null;
+  }
+  function pushLog(run, entry) {
+    run.log.push(entry);
+    if (run.log.length > MAX_LOG) run.log.splice(0, run.log.length - MAX_LOG);
+  }
+  function reduce(ev) {
+    live.seq = Math.max(live.seq, ev.seq || 0);
+    const d = ev.data || {};
+    const job = live.job;
+    switch (ev.type) {
+      case "job_started":
+        live.job = {id: ev.job, seq: ev.seq, t0: ev.t, utc: ev.utc, planned: d.runs || [], estimate_s: d.estimate_s,
+                    parity: d.parity, status: "running", current: null, runs: new Map(), done: [], stop: null,
+                    result: null, errors: [], label: null};
+        try { sessionStorage.setItem("rb.job", JSON.stringify({id: ev.job, seq: ev.seq})); } catch (_e) { /* private */ }
+        return;
+      case "task_started":
+        live.tasks.set(d.task, {id: d.task, kind: d.kind, runner: d.runner, status: "running", progress: {}, lines: [],
+                                message: null, started: ev.utc});
+        return;
+      case "task_progress": {
+        const task = live.tasks.get(d.task);
+        if (!task) return;
+        for (const key of ["bytes", "total", "compiled"]) if (d[key] !== undefined) task.progress[key] = d[key];
+        if (d.line) { task.lines.push(d.line); if (task.lines.length > 200) task.lines.splice(0, task.lines.length - 200); }
+        return;
+      }
+      case "task_finished": {
+        const task = live.tasks.get(d.task) || {id: d.task, progress: {}, lines: []};
+        Object.assign(task, {status: d.status, message: d.message, build: d.build, endedHere: Date.now()});
+        live.tasks.set(d.task, task);
+        return;
+      }
+      default:
+        break;
+    }
+    if (!job || ev.job !== job.id) return;          // events of a Play once or of an older job
+    if (ev.type === "run_created") {
+      const run = newRun(ev);
+      job.current = run;
+      job.runs.set(run.id, run);
+      return;
+    }
+    if (ev.type === "job_finished") {
+      job.status = d.status || "complete";
+      job.result = d;
+      return;
+    }
+    if (ev.type === "stop_requested") {
+      job.stop = Object.assign({}, d, {at: Date.now()});
+    }
+    if (ev.type === "error") job.errors.push(d);
+    const run = runOf(job, ev);
+    if (!run) return;
+    const t = ev.t - run.t0;
+    switch (ev.type) {
+      case "preflight": run.preflight = d.checks || []; break;
+      case "elevation": run.elevation = Object.assign({t}, d); break;
+      case "capture_ready": run.capture = Object.assign({t}, d); break;
+      case "runner_started": run.started = Object.assign({t}, d); break;
+      case "runner_log": pushLog(run, {t, text: d.text, level: d.level, line: d.line}); break;
+      case "loading": run.loading = Object.assign({t}, d); break;
+      case "world_reached": run.world = Object.assign({t}, d); break;
+      case "pass": {
+        const was = run.passes.get(d.pass) || {t_started: t};
+        run.passes.set(d.pass, Object.assign(was, d, {t}));
+        if (d.phase === "flight") was.t_flight = t;
+        break;
+      }
+      case "stop_requested": run.stop = Object.assign({t}, d); break;
+      case "runner_stopped": run.stopped = Object.assign({t}, d); break;
+      case "analysis": run.analysis[d.step] = d.done ? "done" : "running"; run.analysis_t = t; break;
+      case "run_finished":
+        run.finished = Object.assign({t}, d);
+        job.done.push({id: run.id, runner: run.runner, display_name: run.display_name, build_label: run.build_label,
+                       preset: run.preset, status: d.status, verdict: d.verdict, counts: d.counts,
+                       fps: d.fps_mean_of_zones});
+        break;
+      case "stage": pushLog(run, {t, text: d.text, stage: true}); break;
+      case "error": run.errors.push(d); pushLog(run, {t, text: `error ${d.code || ""}: ${d.message || ""}`, level: "warning"}); break;
+      default: break;
+    }
+  }
+  RB.jobRunning = () => !!(live.job && live.job.status === "running");
+  RB.tasksRunning = () => [...live.tasks.values()].filter(task => task.status === "running");
+
+  let source = null;
+  function connect(after) {
+    if (source) source.close();
+    source = new EventSource(after > 0 ? `/api/events?last=${after}` : "/api/events");
+    const handle = message => {
+      let ev;
+      try { ev = JSON.parse(message.data); } catch (_e) { return; }
+      if (!ev || ev.seq <= live.seq) return;          // a replayed event this page already has
+      reduce(ev);
+      notify(ev);
+    };
+    for (const type of RB.EVENT_TYPES) source.addEventListener(type, handle);
+    source.onopen = () => { live.connected = true; live.everConnected = true; updateChrome(); };
+    source.onerror = () => { live.connected = false; setTimeout(updateChrome, 3000); };
+  }
+  async function startEvents() {
+    // After a full reload, replay from the start of the job this tab followed (?last=<seq>) when that job is
+    // still the engine's current one; otherwise from the start of what the engine keeps.
+    let after = 0;
+    try {
+      const stored = JSON.parse(sessionStorage.getItem("rb.job") || "null");
+      if (stored && stored.id && stored.seq) {
+        const current = await RB.api.get("/api/jobs/current");
+        if (current && current.job === stored.id) after = Math.max(0, stored.seq - 1);
+      }
+    } catch (_e) { after = 0; }
+    try {
+      for (const task of await RB.api.get("/api/tasks")) {
+        live.tasks.set(task.id, {id: task.id, kind: task.kind, runner: task.runner, status: task.status,
+                                 progress: task.progress || {}, lines: task.progress && task.progress.line ? [task.progress.line] : [],
+                                 message: task.message, build: task.result && task.result.build, result: task.result});
+      }
+    } catch (_e) { /* the stream brings them */ }
+    connect(after);
+  }
+
+  // A task's own record with its result (GET /api/tasks), once it has ended.
+  RB.taskRecord = async id => {
+    const all = await RB.api.get("/api/tasks");
+    return all.find(task => task.id === id) || null;
+  };
+
+  // ------------------------------------------------------------------ app state, status pill, banner
+
+  RB.refreshState = async () => {
+    try {
+      RB.data.app = await RB.api.get("/api/state");
+    } catch (error) {
+      RB.data.appError = error;
+    }
+    updateChrome();
+    return RB.data.app;
+  };
+  function updateChrome() {
+    const app = RB.data.app;
+    const pill = document.getElementById("statusPill");
+    const job = live.job;
+    const busyTasks = RB.tasksRunning();
+    let kind = "good", text = "Ready";
+    if (RB.data.appError && !app) { kind = "crit"; text = "Engine not reachable"; }
+    else if (job && job.status === "running") {
+      kind = "busy";
+      const index = job.current ? job.current.index : 0;
+      text = job.stop ? "Stopping" : `Running ${index || 1} of ${job.planned.length || (job.current && job.current.of) || "?"}`;
+    } else if (app && app.busy) { kind = "busy"; text = app.busy.play ? "Play once running" : "Busy"; }
+    else if (busyTasks.length) { kind = "busy"; text = `Working: ${RB.words(busyTasks[0].kind)}`; }
+    else if (app && !app.setup_done) { kind = "warn"; text = "Setup incomplete"; }
+    if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }
+    pill.replaceChildren(kind === "busy" ? h("span", {class: "dot busy", "aria-hidden": "true"}) : icon(kind, 12), text);
+    document.getElementById("modeTag").hidden = !(app && app.fake);
+    const banner = document.getElementById("topBanner");
+    const update = app && app.update;
+    if (update && update.available) {
+      banner.hidden = false;
+      fill(banner, h("div", {class: "banner ok"}, icon("info", 18), h("div", {class: "t"},
+        h("div", null, `rbench ${update.version} is available.`),
+        h("div", {class: "muted small"}, update.in_app ? "It can be installed from Settings." : "Until releases are signed, Update opens the release page.")),
+        RB.button("Show", () => RB.go("settings"), "ghost")));
+    } else {
+      banner.hidden = true;
+      banner.replaceChildren();
+    }
+  }
+  RB.updateChrome = updateChrome;
+
+  // ------------------------------------------------------------------ router and screens
+
+  const TAB_IDS = RB.TABS.map(t => t[0]);
+  function parseHash() {
+    const raw = location.hash.replace(/^#\/?/, "");
+    const [path, query] = raw.split("?");
+    const parts = path.split("/").filter(Boolean).map(part => { try { return decodeURIComponent(part); } catch (_e) { return part; } });
+    const tab = TAB_IDS.includes(parts[0]) ? parts[0] : null;
+    return {tab, parts: parts.slice(1), query: new URLSearchParams(query || "")};
+  }
+  RB.route = parseHash;
+  RB.go = (tab, ...parts) => {
+    const hash = "#/" + [tab].concat(parts.filter(p => p !== null && p !== undefined && p !== "").map(enc)).join("/");
+    if (location.hash === hash) render(); else location.hash = hash;
+  };
+  // Change the address without drawing the screen again (a screen that keeps its own state, e.g. the chosen run).
+  RB.setHash = (tab, ...parts) => {
+    const hash = "#/" + [tab].concat(parts.filter(p => p !== null && p !== undefined && p !== "").map(enc)).join("/");
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+  };
+
+  // A mounted screen's context: its listeners and timers end when another screen is shown.
+  class Ctx {
+    constructor(route, main) {
+      this.route = route;
+      this.main = main;
+      this.alive = true;
+      this.offs = [];
+    }
+    on(fn) { const off = RB.subscribe(batch => { if (this.alive) fn(batch); }); this.offs.push(off); return off; }
+    every(ms, fn) { const id = setInterval(() => { if (this.alive) fn(); }, ms); this.offs.push(() => clearInterval(id)); }
+    later(ms, fn) { const id = setTimeout(() => { if (this.alive) fn(); }, ms); this.offs.push(() => clearTimeout(id)); }
+    set(...kids) { if (this.alive) fill(this.main, kids); }
+    close() { this.alive = false; for (const off of this.offs.splice(0)) off(); }
+  }
+  let mounted = null;
+  function renderTabs(active) {
+    const tabs = document.getElementById("tabs");
+    tabs.replaceChildren(...RB.TABS.map(([id, title]) => h("button", {class: "tab", role: "tab", id: "tab-" + id,
+      "aria-selected": id === active ? "true" : "false", "aria-controls": "main", tabindex: id === active ? 0 : -1,
+      onclick: () => RB.go(id)}, title)));
+  }
+  function render() {
+    const route = parseHash();
+    if (!route.tab) {
+      const app = RB.data.app;
+      location.replace("#/" + (app && !app.setup_done ? "setup" : "home"));
+      return;
+    }
+    RB.hideTip();
+    if (mounted) mounted.close();
+    const tabFocused = !!(document.activeElement && document.activeElement.closest && document.activeElement.closest("#tabs"));
+    renderTabs(route.tab);
+    if (tabFocused) document.getElementById("tab-" + route.tab).focus();
+    const main = document.getElementById("main");
+    main.setAttribute("role", "tabpanel");
+    main.setAttribute("aria-labelledby", "tab-" + route.tab);
+    const ctx = mounted = new Ctx(route, main);
+    fill(main, RB.loading());
+    const view = RB.views[route.tab];
+    if (!view) { ctx.set(RB.errorBox(new Error("this screen is missing"), "Screen not found")); return; }
+    Promise.resolve().then(() => view(ctx)).catch(error => {
+      console.error(error);
+      ctx.set(RB.errorBox(error, "This screen could not be shown"));
+    });
+  }
+  RB.render = render;
+  RB.rerender = () => render();
+
+  document.addEventListener("keydown", ev => {
+    const target = ev.target;
+    if (!target || target.getAttribute("role") !== "tab" || !target.closest("#tabs")) return;
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(ev.key)) return;
+    ev.preventDefault();
+    const i = TAB_IDS.indexOf(parseHash().tab);
+    let j = ev.key === "Home" ? 0 : ev.key === "End" ? TAB_IDS.length - 1 :
+      (i + (ev.key === "ArrowRight" ? 1 : TAB_IDS.length - 1)) % TAB_IDS.length;
+    RB.go(TAB_IDS[j]);
+  });
+  document.addEventListener("click", ev => {
+    if (ev.target && ev.target.id === "modalBack") RB.closeModal();
+  });
+  window.addEventListener("error", ev => {
+    RB.toast("crit", "The page hit an error: " + (ev.message || "unknown") + ". Copy details from Settings > Diagnostics.", 12000);
+  });
+  window.addEventListener("unhandledrejection", ev => {
+    console.error(ev.reason);
+  });
+
+  // ------------------------------------------------------------------ tasks shown where they were started
+
+  const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
+                      snapshot: "Snapshot", play: "Play once", move: "Data move", nvprofile: "NVIDIA profile",
+                      vise: "VISE download", cleanup: "Clean-up"};
+  RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
+  // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended.
+  RB.taskPanel = (ctx, taskId, opts = {}) => {
+    const box = h("div", {class: "task", "aria-live": "polite"});
+    let finished = false;
+    const draw = () => {
+      const task = live.tasks.get(taskId) || {id: taskId, kind: opts.kind, status: "running", progress: {}, lines: []};
+      const p = task.progress || {};
+      const share = num(p.bytes) && num(p.total) && p.total > 0 ? Math.min(1, p.bytes / p.total) : null;
+      const running = task.status === "running";
+      const kind = running ? "busy" : task.status === "ok" ? "good" : task.status === "cancelled" ? "info" : "crit";
+      const bar = h("div", {class: "prog mt8", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100,
+                            "aria-valuenow": share === null ? null : Math.round(share * 100)}, h("div"));
+      bar.firstChild.style.width = share === null ? (running ? "8%" : "100%") : `${Math.round(share * 100)}%`;
+      const what = [opts.title || RB.taskWords(task.kind), running ? "running" : RB.words(task.status)].join(": ");
+      const counts = [share !== null ? `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}` : null,
+                      num(p.compiled) ? `${p.compiled} compiled` : null].filter(Boolean).join(", ");
+      fill(box,
+        h("div", {class: "row between"}, h("div", {class: "row"}, icon(kind, 16), h("b", null, what),
+          counts ? h("span", {class: "sub small"}, counts) : null),
+          running ? RB.action("Cancel", async () => {
+            await RB.api.post(`/api/tasks/${enc(taskId)}/cancel`);
+            RB.toast("info", "Cancel requested");
+          }, "ghost small") : RB.button("Dismiss", () => {
+            const known = live.tasks.get(taskId);
+            if (known) known.dismissed = true;
+            box.remove();
+          }, "ghost small")),
+        bar,
+        task.lines && task.lines.length ? h("div", {class: "log short mt8"}, task.lines.slice(-8).map(line => h("div", null, line))) : null,
+        !running && task.message ? h("p", {class: "small mt8 " + (task.status === "ok" ? "sub" : "")}, task.message) : null);
+      if (!running && !finished) {
+        finished = true;
+        if (opts.onDone) RB.taskRecord(taskId).then(record => opts.onDone(record || task), () => opts.onDone(task));
+      }
+    };
+    draw();
+    ctx.on(batch => { if (batch.some(ev => ev.data && ev.data.task === taskId)) draw(); });
+    return box;
+  };
+  // The running tasks of these kinds; with recentMs also those that ended that recently while this page was open, so
+  // a screen drawn again after a task keeps its outcome on show.
+  RB.runningTaskPanels = (ctx, kinds, opts = {}) => {
+    const now = Date.now();
+    const recent = opts.recentMs ? [...live.tasks.values()]
+      .filter(task => task.status !== "running" && !task.dismissed && task.endedHere && now - task.endedHere < opts.recentMs)
+      .sort((a, b) => b.endedHere - a.endedHere) : [];
+    const panelOpts = Object.assign({}, opts);
+    delete panelOpts.recentMs;
+    return RB.tasksRunning().concat(recent)
+      .filter(task => !kinds || kinds.includes(task.kind))
+      .map(task => RB.taskPanel(ctx, task.id, Object.assign({kind: task.kind}, panelOpts)));
+  };
+
+  // ------------------------------------------------------------------ host dialogs (design 7.3.10)
+
+  RB.pickFile = async purpose => (await RB.api.post("/api/dialog/file", {purpose})).path;
+  RB.pickFolder = async purpose => (await RB.api.post("/api/dialog/folder", {purpose})).path;
+  // An address on GitHub, opened by the window in the default browser (the window confirms first).
+  RB.githubLink = (url, text) => {
+    if (typeof url !== "string" || !url.startsWith("https://github.com/")) return h("span", null, text || "");
+    return h("a", {href: url, target: "_blank", rel: "noopener noreferrer"}, text || url);
+  };
+
+  // ------------------------------------------------------------------ start
+
+  async function boot() {
+    renderTabs(parseHash().tab || "home");
+    await RB.refreshState();
+    try { await RB.loadRunners(); } catch (_e) { RB.data.runners = []; }
+    window.addEventListener("hashchange", render);
+    render();
+    startEvents();
+    RB.subscribe(batch => {
+      if (batch.some(ev => ["job_started", "job_finished", "task_started", "task_finished", "run_created"].includes(ev.type))) {
+        RB.refreshState();
+      } else {
+        updateChrome();
+      }
+      if (batch.some(ev => ev.type === "task_finished")) RB.loadRunners().catch(() => {});
+    });
+    setInterval(RB.refreshState, 30000);
+  }
+  document.addEventListener("DOMContentLoaded", () => { boot().catch(error => {
+    fill(document.getElementById("main"), RB.errorBox(error, "rbench could not start its window"));
+  }); });
+})();
