@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 The rbench contributors
+//
+// Resources of the three launchers (design 8.1): the manifest of each, the icon, the version. build.cmd compiles
+// it once per program with /d RB_GUI, /d RB_CLI or /d RB_CAPTURE; rbench_version.h is written by build.cmd from
+// rbench/__init__.py (__version__).
+#include <winver.h>
+#include "rbench_version.h"
+
+#if defined(RB_CAPTURE)
+1 24 "rbench-capture.manifest"
+#define RB_DESCRIPTION "rbench capture broker"
+#define RB_FILENAME "rbench-capture.exe"
+#elif defined(RB_CLI)
+1 24 "rbench-cli.manifest"
+#define RB_DESCRIPTION "rbench command line"
+#define RB_FILENAME "rbench-cli.exe"
+#else
+1 24 "rbench.manifest"
+#define RB_DESCRIPTION "rbench"
+#define RB_FILENAME "rbench.exe"
+#endif
+
+1 ICON "icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION RB_VERSION_COMMA
+PRODUCTVERSION RB_VERSION_COMMA
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "The rbench contributors"
+      VALUE "FileDescription", RB_DESCRIPTION
+      VALUE "FileVersion", RB_VERSION_TEXT
+      VALUE "InternalName", RB_FILENAME
+      VALUE "LegalCopyright", "Copyright (C) 2026 The rbench contributors. GPL-3.0-or-later."
+      VALUE "OriginalFilename", RB_FILENAME
+      VALUE "ProductName", "rbench"
+      VALUE "ProductVersion", RB_VERSION_TEXT
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
