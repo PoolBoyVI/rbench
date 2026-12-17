@@ -181,6 +181,69 @@ class ForceAfterStopTest(unittest.TestCase):
         self.assertTrue(self.run.hurried())
 
 
+class RecordBlocksTest(unittest.TestCase):
+    """Fields of rbench-run-2 that come from another owner's record (design 7.3.3b)."""
+
+    def definition(self, nvprofile=None, build=None):
+        record = {"id": "my-vodka", "nvprofile": nvprofile} if nvprofile is not None else {"id": "my-vodka"}
+        return runners.RunnerDef("my-vodka", "vodka (my fork)", runners.PROFILES["vodka"], "LARP", "vodka.exe", 600,
+                                 150, "exe-0123456789ab", "library", build or {}, record)
+
+    def test_nvprofile_is_what_the_library_recorded_for_the_build(self):
+        # library.apply_nvprofile (WP-E2) keeps runner.json nvprofile[<build key>] = {state, code, utc}.
+        for state, vendor, expected in (("set", "nvidia", "set"), ("set", "amd", "set"),
+                                        ("nothing_to_do", "nvidia", "set"), ("nothing_to_do", "amd", "unknown"),
+                                        ("nothing_to_do", None, "unknown"), ("failed", "nvidia", "unset"),
+                                        ("needs_admin", "nvidia", "unset"), ("declined", "nvidia", "unknown"),
+                                        ("timeout", "nvidia", "unknown"), ("unavailable", "nvidia", "unknown"),
+                                        ("something new", "nvidia", "unknown")):
+            with self.subTest(state=state, vendor=vendor):
+                entry = {"exe-0123456789ab": {"state": state, "code": 0, "utc": "2026-12-16T00:00:00Z"}}
+                self.assertEqual(runone.nvprofile_state(self.definition(entry), vendor), expected)
+        other_build = {"exe-ba9876543210": {"state": "set", "code": 0, "utc": "2026-12-16T00:00:00Z"}}
+        self.assertEqual(runone.nvprofile_state(self.definition(other_build), "nvidia"), "unknown")
+        self.assertEqual(runone.nvprofile_state(self.definition(), "nvidia"), "unknown")
+        self.assertEqual(runone.nvprofile_state(self.definition(build={"nvprofile": "unset"}), "nvidia"), "unset")
+        self.assertEqual(runone.nvprofile_state(runners.get("vodka"), "nvidia"), "unknown")
+        block = runone.runner_block({"advanced": {"runner_rights": "inherit"}},
+                                    self.definition({"exe-0123456789ab": {"state": "set"}}), None, "nvidia")
+        self.assertEqual((block["nvprofile"], block["rights_setting"], block["display_name"]),
+                         ("set", "inherit", "vodka (my fork)"))
+
+    def test_the_hook_pack_record_is_the_one_of_the_runs_provider(self):
+        # vendor.run_record(cfg, provider) (WP-B) records VISE's own core and natives for a VISE run.
+        asked = []
+
+        def run_record(cfg, provider="shvi"):
+            asked.append(provider)
+            return {"hook_pack": 1, "hook_sha256": "%s-core" % provider, "plugin_sha256": "plugin",
+                    "natives_sha256": "%s-natives" % provider, "provider": provider}
+
+        vendor = mock.Mock(spec=["run_record"], run_record=run_record)
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        run_dir, host_dir = os.path.join(work, "run"), os.path.join(work, "host")
+        for path in (os.path.join(run_dir, "shvi", "shvi_core.dll"),
+                     os.path.join(run_dir, "shvi", "plugins", runone.providers.PLUGIN_NAME),
+                     os.path.join(host_dir, "vise_core.dll"),
+                     os.path.join(host_dir, "plugins", runone.providers.PLUGIN_NAME)):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.write(b"constructed")
+        lines = []
+        run = mock.Mock(cfg={"work_dir": work}, fake=False, log=lines.append)
+        with mock.patch.dict(sys.modules, {"rbench.vendor": vendor, "rbench.save": None}):
+            for provider in ("shvi", "vise"):
+                _vendor, hook_pack, save = runone._hook_pack_block(run, provider, {"host_dir": host_dir}, run_dir,
+                                                                   {"save_sha256": None})
+                self.assertEqual((hook_pack["provider"], hook_pack["hook_sha256"], hook_pack["natives_sha256"],
+                                  hook_pack["version"]),
+                                 (provider, "%s-core" % provider, "%s-natives" % provider, 1))
+                self.assertEqual(save["kind"], "own")
+        self.assertEqual(asked, ["shvi", "vise"])
+        self.assertEqual(lines, [])
+
+
 class HarnessTest(unittest.TestCase):
     def setUp(self):
         self.work = core_support.temp_dir()
@@ -411,6 +474,19 @@ class HarnessTest(unittest.TestCase):
         self.assertIsNone(record["runner"]["process_id"])
         self.assertIs(record["display_state"]["end"]["shown"], True)       # recorded whatever ended the run
         self.assertEqual(core_support.StubCapture.instances[-1].calls, ["start", "abort"])
+        self.assert_clean()
+
+    def test_a_capture_that_does_not_stop_keeps_its_backend(self):
+        # run.json capture.backend is what WP-R's capture.backend check reads, failed stop or not.
+        core_support.StubCapture.reset()
+        with mock.patch.object(core_support.StubCapture, "fail_stop", True):
+            with mock.patch.object(core_support.StubCapture, "reset", classmethod(lambda cls: None)):
+                result = core_support.run_fake(self.work, zones="1")
+        record = result["record"]
+        self.assertIn("capture_failed", record["flags"])
+        self.assertEqual(record["capture"]["backend"], "fake")
+        self.assertIn("capture stop failed (stub)", record["capture"]["error"])
+        self.assertEqual(core_support.StubCapture.instances[-1].calls[-2:], ["stop", "abort"])
         self.assert_clean()
 
     def test_a_failure_while_preparing_is_recorded(self):

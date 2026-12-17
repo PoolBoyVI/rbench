@@ -319,5 +319,73 @@ class FakeJobs(unittest.TestCase):
         self.assertFalse(os.path.isdir(os.path.join(self.work, "jobs")))
 
 
+class RealLibrary(unittest.TestCase):
+    """A fake job over runners of the real runner library (WP-E2), added from constructed programs that are never
+    started (tests/fixtures/pe), instead of the stand-in library of FakeJobs."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg = core_support.fake_config(self.work)
+        self.patch = mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": "",
+                                                  "RBENCH_FAKE_DISPLAY": ""})
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def add(self, library, pe_builder, folder, exe_name, prefix, **options):
+        exe = pe_builder.write_runner_folder(os.path.join(self.work, "src", folder), exe_name=exe_name,
+                                             prefix=prefix, **options)
+        return library.add_picked(self.cfg, exe)
+
+    def test_my_vodka_and_tequila_from_the_library(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
+        import pe_builder
+        from rbench import library, runners
+        pe_builder.install_d3d12_runtime(library.library_dir(self.cfg))
+        vodka = self.add(library, pe_builder, "my-vodka", "vodka.exe", "LARP", extra=[b"nvprofile"])
+        tequila = self.add(library, pe_builder, "tequila", "tequila.exe", "TEQUILA",
+                           build_id=b"TEQUILA-BUILD-ID:dev;")
+        # "Apply NVIDIA profile" of the vodka build, with a stand-in for WP-D's elevation: nothing is started.
+        started = []
+        elevate = mock.Mock(spec=["ElevationDeclined", "run_elevated", "wait_handle", "close_handle"],
+                            ElevationDeclined=type("ElevationDeclined", (Exception,), {}),
+                            run_elevated=lambda exe, args, owner_hwnd=None: started.append(
+                                (os.path.basename(exe), list(args))) or 7,
+                            wait_handle=lambda handle, timeout_s: 0, close_handle=lambda handle: None)
+        with mock.patch.dict(sys.modules, {"rbench.elevate": elevate}):
+            self.assertEqual(library.apply_nvprofile(self.cfg, vodka["runner"], vodka["build"])["state"], "set")
+        self.assertEqual(started, [("vodka.exe", ["nvprofile"])])
+
+        emitter = events.Emitter()
+        out = io.StringIO()
+        request = {"runs": [vodka["runner"], tequila["runner"]], "preset": "a", "zones": "1", "repeats": 1,
+                   "warm": False}
+        with core_support.stub_modules(capture=True):
+            code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
+        self.assertEqual(code, jobs.EXIT_COMPLETE, out.getvalue()[-4000:])
+        job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
+        record = jobs.read_record(self.cfg, job_id)
+        self.assertEqual([item["status"] for item in record["runs"]], ["complete", "complete"])
+        expected = ((vodka, "vodka", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
+        for item, (added, profile, prefix, nvprofile) in zip(record["runs"], expected):
+            with self.subTest(runner=added["runner"]):
+                run = runone.read_run(os.path.join(self.work, "runs", item["run_id"]))
+                build = library.get_build(self.cfg, added["runner"], added["build"])
+                owner = library.get_runner(self.cfg, added["runner"])
+                self.assertEqual(run["schema"], "rbench-run-2")
+                self.assertEqual((run["runner"]["name"], run["runner"]["display_name"], run["runner"]["profile"],
+                                  run["runner"]["prefix"], run["runner"]["nvprofile"]),
+                                 (added["runner"], owner["display_name"], profile, prefix, nvprofile))
+                self.assertEqual((run["build"]["key"], run["build"]["kind"], run["build"]["exe_sha256"],
+                                  run["build"]["label"]),
+                                 (added["build"], "picked", build["exe"]["sha256"], build["label"]))
+                self.assertEqual(runners.profile_of_run(run), (profile, prefix))
+                self.assertEqual(sorted(name for name in run["env"] if name.endswith("_DATA_DIR")),
+                                 ["%s_DATA_DIR" % prefix])
+                self.assertEqual("generic_profile" in run["flags"], profile == "larp-generic")
+        self.assertFalse(core_support.lock_exists(self.work))
+        self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
+
+
 if __name__ == "__main__":
     unittest.main()
