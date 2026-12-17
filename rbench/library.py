@@ -816,13 +816,14 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
         build = dict(build, runner=runner_id)
         added = not os.path.isdir(folder)
         if added:
-            # The build is completed in staging and enters builds\ in one rename.
+            # The build is completed in staging and enters builds\ in one rename. A freshly unpacked folder can be
+            # held for a moment by another process (a virus scanner, the search indexer): the renames retry briefly.
             holder = new_staging(cfg)
             try:
-                os.replace(payload, os.path.join(holder, "payload"))
+                fileio.replace(payload, os.path.join(holder, "payload"))
                 write_json(os.path.join(holder, "build.json"), build)
                 os.makedirs(os.path.dirname(folder), exist_ok=True)
-                os.replace(holder, folder)
+                fileio.replace(holder, folder)
             except BaseException:
                 remove_staging(cfg, holder)
                 raise

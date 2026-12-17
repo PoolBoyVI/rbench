@@ -222,6 +222,25 @@ class Picked(Base):
         with open(os.path.join(self.lib, "library.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["schema"], "app-library-1")
 
+    def test_a_build_held_for_a_moment_still_enters_the_library(self):
+        # A virus scanner or the search indexer can hold a freshly unpacked folder for a moment: the two renames
+        # of commit_build (payload into staging, staging into builds) retry instead of failing the add.
+        real = os.replace
+        held = []
+
+        def busy_once(source, target):
+            if os.path.isdir(source) and target not in held:
+                held.append(target)
+                raise PermissionError(13, "constructed: held by another process", source, 5)
+            return real(source, target)
+
+        with mock.patch.object(library.fileio.os, "replace", side_effect=busy_once):
+            added, _ = self.add()
+        self.assertTrue(added["added"])
+        self.assertEqual([os.path.basename(target) for target in held], ["payload", added["build"]])
+        self.assertIn("vodka.exe", tree(library.payload_dir(self.cfg, added["runner"], added["build"])))
+        self.assertTrue(self.staging_empty())
+
     def test_shader_folder_two_levels_up(self):
         folder = os.path.join(self.root, "src", "vodka", "target", "release")
         exe = pe_builder.write_runner_folder(folder, shader="up")
