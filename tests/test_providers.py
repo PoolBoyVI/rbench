@@ -232,6 +232,74 @@ class StageTest(unittest.TestCase):
         self.assertEqual(providers.unstage_leftovers(cfg), [])
         self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])
 
+    def library_host(self):
+        """A library build's host (<library>\\runners\\<id>\\hosts\\<key>-vise) with a runner exe in it."""
+        runner = os.path.join(self.work, "library", "runners", "my-vodka")
+        write(os.path.join(runner, "runner.json"), "{}")
+        host = {"host_dir": os.path.join(runner, "hosts", "rel-v1.0-0123abcd-vise")}
+        write(os.path.join(host["host_dir"], "vodka.exe"), b"MZ")
+        return host
+
+    def stage_both(self, cfg):
+        """VISE staged into the old-form host and into a library host, each for a run of its own, with a log."""
+        library_host = self.library_host()
+        library_run = os.path.join(self.work, "runs", "r2")
+        os.makedirs(library_run)
+        for host, run_dir in ((self.host, self.run_dir), (library_host, library_run)):
+            providers.stage("vise", cfg, host, run_dir, "script")
+            write(os.path.join(host["host_dir"], providers.VISE_LOG), "[INFO] log of %s\n" % os.path.basename(run_dir))
+        return library_host, library_run
+
+    def test_leftovers_in_library_hosts_are_removed_too(self):
+        self.vendor()
+        cfg = self.cfg()
+        library_host, library_run = self.stage_both(cfg)
+        self.assertTrue(os.path.isfile(os.path.join(library_host["host_dir"], providers.STAGED_RECORD)))
+        # Without WP-E2's hosts.host_dirs the same rule is applied here.
+        with mock.patch.object(hosts, "host_dirs", None, create=True):
+            self.assertEqual(providers.unstage_leftovers(cfg), [])
+        for host, run_dir in ((self.host, self.run_dir), (library_host, library_run)):
+            self.assertEqual(sorted(os.listdir(host["host_dir"])), ["vodka.exe"])
+            with open(os.path.join(run_dir, "hook.log"), "r", encoding="utf-8") as handle:
+                self.assertEqual(handle.read(), "[INFO] log of %s\n" % os.path.basename(run_dir))
+
+    def test_leftovers_use_the_host_list_of_the_hosts_module(self):
+        self.vendor()
+        cfg = self.cfg()
+        library_host, _ = self.stage_both(cfg)
+        listed = []
+
+        def host_dirs(given):
+            listed.append(given)
+            return [library_host["host_dir"]]
+
+        with mock.patch.object(hosts, "host_dirs", host_dirs, create=True):
+            self.assertEqual(providers.unstage_leftovers(cfg), [])
+        self.assertEqual(listed, [cfg])
+        self.assertEqual(sorted(os.listdir(library_host["host_dir"])), ["vodka.exe"])
+        self.assertIn(providers.STAGED_RECORD, os.listdir(self.host["host_dir"]))     # not listed, not touched
+
+        def broken(given):
+            raise OSError("constructed failure")
+
+        with mock.patch.object(hosts, "host_dirs", broken, create=True):
+            problems = providers.unstage_leftovers(cfg)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("could not be listed", problems[0])
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])  # cleaned by the own rule
+
+    def test_an_unreadable_library_does_not_stop_the_clean_up(self):
+        self.vendor()
+        cfg = self.cfg()
+        self.stage_both(cfg)
+        from rbench import library
+        with mock.patch.object(hosts, "host_dirs", None, create=True), \
+                mock.patch.object(library, "runner_ids", side_effect=OSError("constructed failure")):
+            problems = providers.unstage_leftovers(cfg)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the runner library could not be read", problems[0])
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])
+
 
 if __name__ == "__main__":
     unittest.main()
