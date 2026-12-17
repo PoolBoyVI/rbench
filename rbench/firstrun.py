@@ -8,7 +8,8 @@ r"""The first-run setup wizard's backend (design 3.13, 7.3.11).
 
 Actions by step (payload {"action": ..., ...}; the first action named is the default):
 
-    welcome       check_paths | choose_data_dir {path}           paths.check_data_paths / usable_data_paths (A)
+    welcome       check_paths {sizes} | choose_data_dir {path, make_private} | make_private {folder}
+                  | open_folder {folder}                       paths.check_data_paths / usable_data_paths (A)
     game          check {path} | set {path}                      the game file: x64 PE, build stamp, image size
     runtimes      status | download {names} | cancel {task}      runtimes (E1), by the graphics vendor
     capture       status | test                                  capture.status / check_now (D)
@@ -42,8 +43,10 @@ TITLES = {"welcome": "Welcome and data folder", "game": "Game file", "runtimes":
           "flight_check": "Flight check", "done": "Done"}
 REQUIRED = ("welcome", "game", "runtimes", "capture", "runner", "profile", "save")
 SKIPPABLE = ("flight_check",)
-# Not needed for a fake-mode setup (no game, no capture, no downloads).
-FAKE_OPTIONAL = ("game", "runtimes", "capture")
+# Not needed for a fake-mode setup: no game, no capture, no downloads, and the fake runner needs neither a title
+# profile nor a save (Home's readiness says the same: one source of truth).
+FAKE_OPTIONAL = ("game", "runtimes", "capture", "profile", "save")
+FAKE_NOT_NEEDED = "not needed in fake mode"
 
 # The game file rbench supports (design 3.12): its PE header's build stamp and image size.
 GAME_EXE_NAME = "game_scarlett_master.exe"
@@ -117,13 +120,24 @@ def save_settings(cfg, partial):
 
 # ---------------------------------------------------------------- step 1: the data folder
 
-def check_paths(cfg):
-    """The data folder check of step 1: {ok, source, folders, problem, proposal, short_form, runs_dir,
-    library_dir}. source is default / short / chosen when the folders can be used."""
+def check_paths(cfg, sizes=False):
+    """The data folder check of step 1: {ok, source, folders, problem, proposal, short_form, data_dir, runs_dir,
+    library_dir, snapshots_dir, private_offer}. source is default / short / chosen when the folders can be used.
+    private_offer lists the chosen runs or library folders that others may change and that "make_private" can fix
+    ([{folder, path}]). sizes adds {data, runs, library, snapshots: bytes} (Settings)."""
     folders = paths.check_data_paths(cfg)
     result = {"ok": False, "source": None, "folders": folders, "problem": None, "proposal": paths.propose_data_dir(),
-              "short_form": None, "runs_dir": paths.runs_dir(cfg), "library_dir": paths.library_dir(cfg),
-              "snapshots_dir": paths.snapshots_dir(cfg)}
+              "short_form": None, "data_dir": (cfg or {}).get("work_dir") or paths.data_root(),
+              "runs_dir": paths.runs_dir(cfg), "library_dir": paths.library_dir(cfg),
+              "snapshots_dir": paths.snapshots_dir(cfg), "private_offer": []}
+    for item in folders:
+        if item.get("access"):
+            checked = paths.access_check(item["path"])
+            if checked["exists"] and checked["problems"] and checked["fixable"]:
+                result["private_offer"].append({"folder": item["folder"], "path": item["path"]})
+    if sizes:
+        result["sizes"] = {key: folder_bytes(result[key + "_dir"]) for key in ("data", "runs", "library",
+                                                                               "snapshots")}
     try:
         usable = paths.usable_data_paths(cfg)
     except paths.PathError as error:
@@ -137,8 +151,49 @@ def check_paths(cfg):
         result["problem"] = ("the data folder %s breaks the path rules; its short form %s can be used instead"
                              % ((cfg or {}).get("work_dir"), result["short_form"]))
         return result
-    result["ok"] = not any(item["problems"] for item in folders)
+    failing = [item for item in folders if item["problems"]]
+    result["ok"] = not failing
+    if failing:
+        item = failing[0]
+        result["problem"] = "the %s %s: %s" % (paths.FOLDER_WORDS.get(item["folder"], item["folder"]), item["path"],
+                                               "; ".join(item["problems"]))
     return result
+
+
+def folder_bytes(folder):
+    """The size of what is in a folder (links and junctions are not followed); 0 when it does not exist."""
+    total = 0
+    stack = [folder]
+    while stack:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink() or _is_reparse_point(entry):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(entry.path)
+                else:
+                    total += entry.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+    return total
+
+
+def _is_reparse_point(entry):
+    try:
+        return bool(getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+
+
+def _is_reparse_point_path(path):
+    try:
+        return bool(getattr(os.lstat(path), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
 
 
 def folder_problems(path):
@@ -169,37 +224,227 @@ def _has_files(folder):
     return False
 
 
+class _Win:
+    """The Windows security functions the data folder needs (loaded on first use)."""
+    _loaded = None
+
+    @classmethod
+    def get(cls):
+        if cls._loaded is None:
+            import ctypes.wintypes as wt
+            advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
+                wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+            advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wt.BOOL
+            advapi32.GetSecurityDescriptorDacl.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.BOOL),
+                                                           ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wt.BOOL)]
+            advapi32.GetSecurityDescriptorDacl.restype = wt.BOOL
+            advapi32.GetSecurityDescriptorOwner.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                                                            ctypes.POINTER(wt.BOOL)]
+            advapi32.GetSecurityDescriptorOwner.restype = wt.BOOL
+            advapi32.SetNamedSecurityInfoW.argtypes = [wt.LPWSTR, ctypes.c_int, wt.DWORD, ctypes.c_void_p,
+                                                       ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+            advapi32.SetNamedSecurityInfoW.restype = wt.DWORD
+            advapi32.InitializeAcl.argtypes = [ctypes.c_void_p, wt.DWORD, wt.DWORD]
+            advapi32.InitializeAcl.restype = wt.BOOL
+            kernel32.CreateDirectoryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p]
+            kernel32.CreateDirectoryW.restype = wt.BOOL
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
+            cls._loaded = (advapi32, kernel32, wt)
+        return cls._loaded
+
+
+_OWNER_SECURITY_INFORMATION = 0x1
+_DACL_SECURITY_INFORMATION = 0x4
+_PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000
+_UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000
+
+
+def _private_descriptor(user_sid, with_owner=False):
+    """A self-relative security descriptor of PRIVATE_SDDL (owner user_sid when with_owner); LocalFree it."""
+    advapi32, _kernel32, _wt = _Win.get()
+    descriptor = ctypes.c_void_p()
+    text = ("O:%s" % user_sid if with_owner else "") + PRIVATE_SDDL % user_sid
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(text, 1, ctypes.byref(descriptor), None):
+        raise OSError(ctypes.get_last_error(), "the data folder's access list could not be made")
+    return descriptor
+
+
+def _set_security(path, info, owner=None, dacl=None):
+    advapi32, _kernel32, _wt = _Win.get()
+    code = advapi32.SetNamedSecurityInfoW(path, 1, info, owner, None, dacl, None)        # SE_FILE_OBJECT
+    if code != 0:
+        raise OSError(code, ctypes.FormatError(code).strip() if hasattr(ctypes, "FormatError") else
+                      "error %d" % code, path)
+
+
+def _set_private(path, user_sid, set_owner):
+    """Give path PRIVATE_SDDL as its own, protected list (Windows passes it on to what inside inherits) and, with
+    set_owner, this user as its owner."""
+    advapi32, kernel32, wt = _Win.get()
+    descriptor = _private_descriptor(user_sid, with_owner=set_owner)
+    try:
+        present, defaulted = wt.BOOL(), wt.BOOL()
+        dacl, owner = ctypes.c_void_p(), ctypes.c_void_p()
+        if not advapi32.GetSecurityDescriptorDacl(descriptor, ctypes.byref(present), ctypes.byref(dacl),
+                                                  ctypes.byref(defaulted)):
+            raise OSError(ctypes.get_last_error(), "the data folder's access list could not be read")
+        info = _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION
+        if set_owner:
+            if not advapi32.GetSecurityDescriptorOwner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)):
+                raise OSError(ctypes.get_last_error(), "the data folder's owner could not be read")
+            info |= _OWNER_SECURITY_INFORMATION
+        _set_security(path, info, owner.value if set_owner else None, dacl.value)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _set_owner_only(path, user_sid):
+    advapi32, kernel32, wt = _Win.get()
+    descriptor = _private_descriptor(user_sid, with_owner=True)
+    try:
+        owner, defaulted = ctypes.c_void_p(), wt.BOOL()
+        if not advapi32.GetSecurityDescriptorOwner(descriptor, ctypes.byref(owner), ctypes.byref(defaulted)):
+            raise OSError(ctypes.get_last_error(), "the owner could not be read")
+        _set_security(path, _OWNER_SECURITY_INFORMATION, owner.value, None)
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _inherit_only(path):
+    """Drop path's own access entries: it then has only what it inherits from the folder above."""
+    advapi32, _kernel32, _wt = _Win.get()
+    empty = ctypes.create_string_buffer(64)
+    if not advapi32.InitializeAcl(empty, 64, 2):                                     # ACL_REVISION
+        raise OSError(ctypes.get_last_error(), "an empty access list could not be made")
+    _set_security(path, _DACL_SECURITY_INFORMATION | _UNPROTECTED_DACL_SECURITY_INFORMATION, None,
+                  ctypes.addressof(empty))
+
+
+def _tree(folder):
+    """Every file and folder inside folder, folders before what is in them: [(path, is_folder)]. A junction or a
+    link inside is refused (changing permissions through it would reach somewhere else)."""
+    found, stack = [], [folder]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(os.scandir(current), key=lambda entry: entry.name)
+        except OSError as error:
+            raise SetupError("refused", "%s cannot be read: %s" % (current, error.strerror or error))
+        for entry in entries:
+            if entry.is_symlink() or _is_reparse_point(entry):
+                raise SetupError("refused", "%s holds a junction or link (%s): choose a new folder instead"
+                                 % (folder, entry.path))
+            is_folder = entry.is_dir(follow_symlinks=False)
+            found.append((entry.path, is_folder))
+            if is_folder:
+                stack.append(entry.path)
+    return found
+
+
+def make_folder_private(path, user_sid=None):
+    """Give the existing folder path the private permissions of a data folder (PRIVATE_SDDL: this user, SYSTEM and
+    Administrators, nothing inherited), this user as its owner when someone else owns it, and let everything inside
+    take them (entries of their own are dropped). Refused before anything changes when the folder above lets others
+    delete or replace it, when a junction or link is inside, or when the folder holds files and anything in it is
+    owned by someone else (their files may have been put there). Returns {path, items}; raises SetupError."""
+    path = os.path.normpath(os.path.abspath(path))
+    if not os.path.isdir(path):
+        raise SetupError("not_found", "%s is not a folder" % path)
+    if os.path.islink(path) or _is_reparse_point_path(path):
+        raise SetupError("refused", "%s is a junction or link to another folder: choose a new folder instead" % path)
+    if sys.platform != "win32":
+        os.chmod(path, 0o700)
+        return {"path": path, "items": 0}
+    user_sid = user_sid or paths.current_user_sid()
+    checked = paths.access_check(path, user_sid)
+    if not checked["fixable"]:
+        raise SetupError("refused", "%s cannot be made private: %s; choose a folder directly on a drive (such as %s) "
+                         "or in your user folder" % (path, "; ".join(checked["problems"]), paths.propose_data_dir()))
+    items = _tree(path)
+    has_files = any(not is_folder for _item, is_folder in items)
+    found = {}
+    try:
+        for item in [path] + [item for item, _is_folder in items]:
+            info = paths.read_access(item)
+            found[item] = (info, paths.access_findings(info, None, user_sid))
+    except OSError as error:
+        raise SetupError("refused", "%s cannot be made private: %s" % (path, error.strerror or error))
+    if has_files:
+        for item, (_info, findings) in found.items():
+            if findings["owner"]:
+                raise SetupError("refused", "%s cannot be made private: %s is owned by %s, so someone else put it "
+                                 "there; choose a new folder" % (path, item, paths.account_name(findings["owner"])))
+    try:
+        _set_private(path, user_sid, set_owner=bool(found[path][1]["owner"]))
+        for item, _is_folder in items:
+            info, findings = found[item]
+            if findings["owner"]:
+                _set_owner_only(item, user_sid)
+            entries = info.get("entries")
+            if not entries or any(not flags & paths.INHERITED_ACE for _kind, flags, _mask, _sid in entries):
+                _inherit_only(item)
+    except OSError as error:
+        raise SetupError("refused", "the permissions of %s could not be changed (%s); choose a new folder"
+                         % (path, error.strerror or error))
+    left = list(paths.access_check(path, user_sid)["problems"])
+    for item, _is_folder in items:
+        try:
+            findings = paths.access_findings(paths.read_access(item), None, user_sid)
+        except OSError as error:
+            left.append("%s: %s" % (item, error.strerror or error))
+            continue
+        if findings["owner"] or findings["writers"]:
+            left.append("%s still lets %s change it" % (item, ", ".join(
+                paths.account_name(sid) for sid in ([findings["owner"]] if findings["owner"] else []) +
+                findings["writers"])))
+    if left:
+        raise SetupError("refused", "%s could not be made private: %s" % (path, "; ".join(left)))
+    return {"path": path, "items": len(items)}
+
+
+def _new_folder_problems(path, user_sid=None):
+    """Why a private folder made at path could still be deleted or replaced by someone else: the nearest folder
+    above that exists (the one it is made in) is owned by someone else or lets others delete, rename or replace what
+    is in it (the check paths.access_check makes of the folder above a chosen one). Sentences; empty when it is
+    safe."""
+    checked = paths.access_check(path, user_sid)
+    above = checked["target"]
+    if checked.get("error"):
+        return [checked["error"]]
+    if sys.platform != "win32" or not checked["exists"] and above == checked["path"]:
+        return []
+    problems = []
+    if checked["owner"]:
+        problems.append("%s is owned by %s" % (above, paths.account_name(checked["owner"])))
+    if checked["movers"]:
+        problems.append("%s lets %s delete, rename or replace what is in it" % (above, ", ".join(
+            paths.account_name(sid) for sid in checked["movers"])))
+    return problems
+
+
 def make_private_folder(path):
-    """Create the folder path (its parents as usual) with a protected access list: this user, SYSTEM and
-    Administrators only. A folder that exists is left as it is. Returns True when it was made here."""
+    """Create the folder path, and its missing parents, each with a protected access list: this user, SYSTEM and
+    Administrators only (PRIVATE_SDDL). A folder that exists is left as it is. Returns True when path was made
+    here."""
     path = os.path.abspath(path)
     if os.path.isdir(path):
         return False
     parent = os.path.dirname(path)
-    if parent and not os.path.isdir(parent):
-        os.makedirs(parent, exist_ok=True)
+    if parent and parent != path and not os.path.isdir(parent):
+        make_private_folder(parent)
     if sys.platform != "win32":
         os.mkdir(path, 0o700)
         return True
     import ctypes.wintypes as wt
-    from . import pipe
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wt.LPCWSTR, wt.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
-    advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wt.BOOL
-    kernel32.CreateDirectoryW.argtypes = [wt.LPCWSTR, ctypes.c_void_p]
-    kernel32.CreateDirectoryW.restype = wt.BOOL
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.LocalFree.restype = ctypes.c_void_p
+    _advapi32, kernel32, _wt = _Win.get()
 
     class _SecurityAttributes(ctypes.Structure):
         _fields_ = [("nLength", wt.DWORD), ("lpSecurityDescriptor", ctypes.c_void_p), ("bInheritHandle", wt.BOOL)]
 
-    descriptor = ctypes.c_void_p()
-    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(PRIVATE_SDDL % pipe.user_sid(), 1,
-                                                                         ctypes.byref(descriptor), None):
-        raise OSError(ctypes.get_last_error(), "the data folder's access list could not be made", path)
+    descriptor = _private_descriptor(paths.current_user_sid())
     try:
         attributes = _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
         if not kernel32.CreateDirectoryW(path, ctypes.byref(attributes)):
@@ -212,10 +457,34 @@ def make_private_folder(path):
     return True
 
 
-def choose_data_dir(cfg, path):
+def _chosen_access(path):
+    """What a chosen data folder, and its runs and library folders when they exist, let others do (sentences)."""
+    problems = []
+    for folder in (path, os.path.join(path, "runs"), os.path.join(path, "library")):
+        if folder == path or os.path.lexists(folder):
+            for text in paths.access_problems(folder):
+                if text not in problems:
+                    problems.append(text)
+    return problems
+
+
+def _refuse_loose(path, problems, fixable):
+    raise SetupError(
+        "refused", "%s can be changed by other users of this PC: %s. rbench starts the runner programs kept in its "
+        "data folder, so only you, SYSTEM and Administrators may change it. %s" % (
+            path, "; ".join(problems), "Make it private (rbench gives it new permissions), or choose a new folder."
+            if fixable else "Choose a folder directly on a drive (such as %s) or in your user folder."
+            % paths.propose_data_dir()),
+        access=problems, can_make_private=bool(fixable), path=path, proposal=paths.propose_data_dir())
+
+
+def choose_data_dir(cfg, path, make_private=False):
     """Use path as the data folder: runs in <path>\\runs and the library in <path>\\library (settings runs_dir and
     library_dir). A folder that breaks the path rules is refused with the rule named; so is a change while the
-    current folders already hold runs or runners (Settings > Change folder moves them)."""
+    current folders already hold runs or runners (Settings > Change folder moves them). A new folder is made with
+    the private permissions; a folder that exists (the folder picker makes one with Explorer's permissions) is used
+    only when nobody but this user, SYSTEM and Administrators may change it, or, with make_private (the user said
+    yes), after make_folder_private gave it those permissions."""
     problems = folder_problems(path)
     if problems:
         raise SetupError("invalid", "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)),
@@ -232,14 +501,63 @@ def choose_data_dir(cfg, path):
     if os.path.isdir(path) and os.listdir(path) and not all(
             name.lower() in ("runs", "library") for name in os.listdir(path)):
         raise SetupError("refused", "%s is not empty: choose a new or empty folder" % path)
-    try:
-        made = make_private_folder(path)
-    except OSError as error:
-        raise SetupError("refused", "%s cannot be made: %s" % (path, error.strerror or error))
+    made = privatized = False
+    if not os.path.isdir(path):
+        unsafe = _new_folder_problems(path)
+        if unsafe:
+            raise SetupError("refused", "%s cannot be rbench's data folder: others could replace it (%s). Choose a "
+                             "folder directly on a drive (such as %s) or in your user folder."
+                             % (path, "; ".join(unsafe), paths.propose_data_dir()), access=unsafe,
+                             can_make_private=False, path=path, proposal=paths.propose_data_dir())
+        try:
+            made = make_private_folder(path)
+        except OSError as error:
+            raise SetupError("refused", "%s cannot be made: %s" % (path, error.strerror or error))
+    access = _chosen_access(path)
+    if access and not made:
+        if not make_private:
+            _refuse_loose(path, access, paths.access_check(path)["fixable"])
+        make_folder_private(path)
+        privatized = True
+        access = _chosen_access(path)
+    if access:
+        _refuse_loose(path, access, False)
     saved = save_settings(cfg, {"runs_dir": runs, "library_dir": library})
     result = check_paths(cfg)
-    result.update(chosen=path, made=made, saved=saved)
+    result.update(chosen=path, made=made, made_private=privatized, saved=saved)
     return result
+
+
+def make_private(cfg, folder):
+    """The step-1 fix for a chosen runs or library folder (settings runs_dir / library_dir) that exists and that
+    others may change: make_folder_private on it. Returns check_paths with made_private."""
+    if folder not in ("runs", "library"):
+        raise SetupError("invalid", "folder must be runs or library")
+    if not (cfg or {}).get(folder + "_dir"):
+        raise SetupError("refused", "the %s folder is rbench's default one in your user folder; only a folder you "
+                         "chose is checked" % folder)
+    path = os.path.normpath(os.path.abspath(paths.runs_dir(cfg) if folder == "runs" else paths.library_dir(cfg)))
+    if not os.path.isdir(path):
+        raise SetupError("not_found", "the %s folder %s does not exist; choose a new data folder instead"
+                         % (folder, path))
+    make_folder_private(path)
+    result = check_paths(cfg)
+    result["made_private"] = folder
+    return result
+
+
+def open_folder(cfg, folder, bridge):
+    """Show one of rbench's folders (data, runs, library, snapshots) in Explorer through the host bridge."""
+    places = {"data": (cfg or {}).get("work_dir") or paths.data_root(), "runs": paths.runs_dir(cfg),
+              "library": paths.library_dir(cfg), "snapshots": paths.snapshots_dir(cfg)}
+    if folder not in places:
+        raise SetupError("invalid", "folder must be one of %s" % ", ".join(sorted(places)))
+    if not os.path.isdir(places[folder]):
+        raise SetupError("not_found", "the %s folder %s does not exist yet" % (folder, places[folder]))
+    if bridge is None:
+        raise SetupError("refused", "no window here can show a folder")
+    bridge.open_path(places[folder])
+    return {"opened": folder, "path": places[folder]}
 
 
 # ---------------------------------------------------------------- step 2: the game file
@@ -449,8 +767,12 @@ def _step_snapshot(cfg, what):
                                                                          record.get("motion_blur"),
                                                                          record.get("sharpen"))
         return "done", "save \"%s\" (%s)" % (record.get("title") or record.get("id"), record.get("kind"))
+    fake = bool(cfg.get("fake"))
     if problems:
-        return "todo", "; ".join(problems)
+        return ("optional" if fake else "todo"), "; ".join(problems)
+    if fake:
+        return "optional", "%s: the fake runner needs no %s" % (FAKE_NOT_NEEDED, "title profile" if what ==
+                                                                 "profile" else "save")
     return "todo", PROFILE_HELP if what == "profile" else SAVE_HELP
 
 
@@ -540,11 +862,16 @@ def act(cfg, step, payload, emitter, bridge=None, registry=None):
 def _act_welcome(cfg, payload, emitter, bridge, registry):
     action, payload = _action(payload, "check_paths")
     if action == "check_paths":
-        return check_paths(cfg)
+        return check_paths(cfg, sizes=payload.get("sizes") is True)
     if action == "choose_data_dir":
         _refuse_if_busy(cfg, registry, "Changing the data folder")
-        return choose_data_dir(cfg, payload.get("path"))
-    _unknown("welcome", action, ("check_paths", "choose_data_dir"))
+        return choose_data_dir(cfg, payload.get("path"), make_private=payload.get("make_private") is True)
+    if action == "make_private":
+        _refuse_if_busy(cfg, registry, "Changing the data folder's permissions")
+        return make_private(cfg, payload.get("folder"))
+    if action == "open_folder":
+        return open_folder(cfg, payload.get("folder"), bridge)
+    _unknown("welcome", action, ("check_paths", "choose_data_dir", "make_private", "open_folder"))
 
 
 def _act_game(cfg, payload, emitter, bridge, registry):

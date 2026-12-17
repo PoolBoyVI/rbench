@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""paths.py: the data root and its override, the install layout under the launcher, and the path rules."""
+"""paths.py: the data root and its override, the install layout under the launcher, the path rules, and who may
+change a chosen data folder (access_findings on constructed entries, access_check on temporary folders)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import shutil
+import subprocess
 import unittest
 from unittest import mock
 
@@ -146,6 +149,156 @@ class Rules(unittest.TestCase):
         other = paths.propose_data_dir({"SystemDrive": "E:"})
         self.assertEqual((other[:2], other[2:]), ("E:", "\\rbench-data"))
         self.assertEqual(paths.propose_data_dir({}), "C:\\rbench-data")
+
+
+
+USER = "S-1-5-21-1000000001-1000000002-1000000003-1001"         # a constructed user
+OTHER = "S-1-5-21-1000000001-1000000002-1000000003-1002"
+AUTHENTICATED_USERS, USERS, LOCAL_SERVICE = "S-1-5-11", "S-1-5-32-545", "S-1-5-19"
+FULL, MODIFY, READ = 0x1F01FF, 0x1301BF, 0x1200A9
+OI_CI, INHERITED, INHERIT_ONLY = 0x3, 0x10, 0x8
+
+
+def private(owner=USER):
+    return {"owner": owner, "entries": [(0, OI_CI, FULL, paths.SID_SYSTEM), (0, OI_CI, FULL, paths.SID_ADMINISTRATORS),
+                                        (0, OI_CI, FULL, USER)]}
+
+
+def icacls(*args):
+    """Run Windows' icacls on a test folder; False when it refused (no right to set an owner, ...)."""
+    try:
+        return subprocess.run(["icacls"] + list(args), capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+class AccessFindings(unittest.TestCase):
+    """Who besides the user, SYSTEM and Administrators may change a folder, from constructed access lists."""
+
+    def findings(self, info, parent=None, **flags):
+        return paths.access_findings(info, parent, USER, **flags)
+
+    def test_a_private_folder(self):
+        self.assertEqual(self.findings(private(), private()), {"owner": None, "writers": [], "movers": [],
+                                                                "replacers": []})
+        for owner in (paths.SID_SYSTEM, paths.SID_ADMINISTRATORS, paths.SID_TRUSTED_INSTALLER):
+            self.assertIsNone(self.findings(private(owner))["owner"])
+
+    def test_a_folder_made_with_the_drive_permissions(self):
+        loose = private(paths.SID_ADMINISTRATORS)
+        loose["entries"].append((0, OI_CI | INHERITED, MODIFY, AUTHENTICATED_USERS))
+        loose["entries"].append((0, OI_CI | INHERITED, READ, USERS))              # reading changes nothing
+        found = self.findings(loose, private())
+        self.assertEqual(found["writers"], [AUTHENTICATED_USERS])
+        self.assertEqual(found["movers"], [AUTHENTICATED_USERS], "modify holds the right to delete the folder")
+
+    def test_entries_for_what_is_made_inside(self):
+        info = private()
+        info["entries"].append((0, OI_CI | INHERIT_ONLY, MODIFY, AUTHENTICATED_USERS))
+        info["entries"].append((0, INHERIT_ONLY, FULL, OTHER))                 # passes to nothing
+        found = self.findings(info)
+        self.assertEqual(found["writers"], [AUTHENTICATED_USERS], "a file made inside carries the entry")
+        self.assertEqual(found["movers"], [], "it does not reach the folder itself")
+
+    def test_entries_that_are_not_counted(self):
+        info = private()
+        info["entries"] += [(1, OI_CI, FULL, "S-1-1-0"),                      # a denying entry
+                            (0, OI_CI, FULL, paths.SID_CREATOR_OWNER), (0, 0, FULL, paths.SID_OWNER_RIGHTS),
+                            (0, OI_CI, FULL, "S-1-15-3-1024-1"), (0, OI_CI, FULL, "S-1-15-2-1")]
+        self.assertEqual(self.findings(info)["writers"], [])
+
+    def test_unknown_entries_owners_and_missing_lists(self):
+        info = private()
+        info["entries"].append((5, OI_CI, FULL, None))                         # an object entry: not read
+        self.assertEqual(self.findings(info)["writers"], ["an entry of type 5"])
+        self.assertEqual(self.findings({"owner": USER, "entries": None})["writers"], ["everyone"])
+        self.assertEqual(self.findings(private(LOCAL_SERVICE))["owner"], LOCAL_SERVICE)
+        self.assertEqual(self.findings(private(OTHER))["owner"], OTHER)
+        self.assertEqual(self.findings(private(None))["owner"], "an unknown owner")
+
+    def test_the_folder_above(self):
+        above = private()
+        above["entries"].append((0, 0, 0x40, OTHER))                           # delete what is inside
+        self.assertEqual(self.findings(private(), above)["replacers"], [OTHER])
+        above = private()
+        above["entries"].append((0, 0, 0x10000, OTHER))                        # delete (rename) the folder above
+        self.assertEqual(self.findings(private(), above)["replacers"], [OTHER])
+        self.assertEqual(self.findings(private(), above, parent_root=True)["replacers"], [],
+                         "a drive's root folder cannot be deleted or renamed")
+        above = private()
+        above["entries"].append((0, OI_CI | INHERIT_ONLY, FULL, OTHER))
+        self.assertEqual(self.findings(private(), above)["replacers"], [], "inherit-only: not on the folder above")
+        root = private()
+        root["entries"].append((0, 0, 0x10000 | 0x4, AUTHENTICATED_USERS))     # delete itself, add folders
+        self.assertEqual(self.findings(root, root=True)["movers"], [])
+        self.assertEqual(self.findings(root)["movers"], [AUTHENTICATED_USERS])
+
+
+class AccessOfFolders(unittest.TestCase):
+    """access_check and check_data_paths on temporary folders (Windows; icacls loosens them)."""
+
+    def setUp(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows access lists")
+        if not shutil.which("icacls"):
+            self.skipTest("icacls is not on this PC")
+        self.base = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.base)
+        # Two private levels (mode 0o700: this user, SYSTEM and Administrators), so the folder above is known.
+        self.above = os.path.join(self.base, "a")
+        os.mkdir(self.above, 0o700)
+        self.folder = os.path.join(self.above, "b")
+        os.mkdir(self.folder, 0o700)
+        if paths.access_check(self.above)["writers"] or paths.access_check(self.folder)["problems"]:
+            self.skipTest("this Python makes no private folders (mode 0o700 needs 3.12.4 or later)")
+
+    def loosen(self, folder):
+        self.assertTrue(icacls(folder, "/grant", "*%s:(OI)(CI)M" % AUTHENTICATED_USERS, "/Q"))
+
+    def test_a_private_folder_passes(self):
+        checked = paths.access_check(self.folder)
+        self.assertEqual((checked["problems"], checked["target"], checked["exists"]), ([], self.folder, True))
+        self.assertEqual(paths.access_problems(os.path.join(self.folder, "runs")), [])
+
+    def test_a_folder_others_may_change(self):
+        self.loosen(self.folder)
+        checked = paths.access_check(self.folder)
+        self.assertEqual(checked["writers"], [AUTHENTICATED_USERS])
+        self.assertTrue(checked["fixable"], "the folder above is private: new permissions end it")
+        self.assertIn("add, change or delete", checked["problems"][0])
+        missing = paths.access_check(os.path.join(self.folder, "runs", "deeper"))
+        self.assertEqual((missing["target"], missing["exists"]), (self.folder, False))
+        self.assertIn("does not exist yet", missing["problems"][0])
+        # The folder above lets others in: what is below may be replaced, new permissions do not help.
+        self.loosen(self.above)
+        below = paths.access_check(self.folder)
+        self.assertEqual(below["replacers"], [AUTHENTICATED_USERS])
+        self.assertFalse(below["fixable"])
+
+    def test_a_folder_of_another_owner(self):
+        if not icacls(self.folder, "/setowner", "*%s" % LOCAL_SERVICE, "/Q"):
+            self.skipTest("this account may not give a folder another owner")
+        self.addCleanup(icacls, self.folder, "/setowner", "*%s" % paths.SID_ADMINISTRATORS, "/Q")
+        checked = paths.access_check(self.folder)
+        self.assertEqual(checked["owner"], LOCAL_SERVICE)
+        self.assertIn("is owned by", checked["problems"][0])
+
+    def test_check_data_paths_checks_only_chosen_folders(self):
+        self.loosen(self.folder)
+        cfg = {"work_dir": self.folder}
+        self.assertEqual([item["access"] for item in paths.check_data_paths(cfg)], [[], [], []],
+                         "rbench's own folders are not checked here")
+        chosen = dict(cfg, runs_dir=os.path.join(self.folder, "runs"), library_dir=os.path.join(self.above, "lib"))
+        found = {item["folder"]: item for item in paths.check_data_paths(chosen)}
+        self.assertTrue(found["runs"]["access"])
+        self.assertEqual(found["runs"]["access"], found["runs"]["problems"])
+        self.assertEqual(found["library"]["access"], [])
+        self.assertEqual(found["snapshots"]["access"], [])
+
+    def test_off_windows_nothing_is_read(self):
+        with mock.patch.object(paths.sys, "platform", "linux"):
+            checked = paths.access_check(self.folder)
+        self.assertEqual((checked["problems"], checked["fixable"]), ([], True))
 
 
 if __name__ == "__main__":

@@ -33,12 +33,34 @@
     return lines;
   }
 
+  // The Version of a picked program (its build's name): optional, required when the program carries no build id.
+  function versionInput() {
+    const input = h("input", {type: "text", "aria-label": "Version", placeholder: "for example 1.4.2 or 2026-03-01", maxlength: 60});
+    const hint = h("p", {class: "note"}, "Optional: names the build in results (else its build id or its program's hash).");
+    input.field = h("div", {class: "field mt8"}, h("label", null, "Version"), input, hint);
+    input.need = flag => {
+      input.setAttribute("aria-required", flag ? "true" : "false");
+      input.classList.toggle("need", flag && !input.value.trim());
+      hint.textContent = flag ? "Required: this program carries no build id, so its version names the build in results."
+        : "Optional: names the build in results (else its build id or its program's hash).";
+    };
+    input.addEventListener("input", () => input.classList.toggle("need", input.getAttribute("aria-required") === "true" && !input.value.trim()));
+    return input;
+  }
+
   function pickTab(ctx, body, done) {
     const path = h("input", {type: "text", "aria-label": "Runner program", placeholder: "full path of the runner's .exe"});
     const name = h("input", {type: "text", "aria-label": "Name"});
     const shader = h("input", {type: "text", "aria-label": "Shader folder", placeholder: "found automatically"});
+    const version = versionInput();
     const checks = slot(), taskSlot = slot();
     let found = null;
+    // A program without a build id (and not in a git checkout) is named by its version: then the field is required.
+    const versionNeeded = () => !!(found && found.ok && !found.build_id && !found.git_commit);
+    const update = () => {
+      version.need(versionNeeded());
+      addButton.disabled = !(found && found.ok) || (versionNeeded() && !version.value.trim());
+    };
     const inspect = async () => {
       if (!path.value.trim()) return;
       fill(checks, RB.loading("Reading the program..."));
@@ -47,13 +69,15 @@
         if (!name.value && found.suggested_name) name.value = found.suggested_name;
         if (!shader.value && found.shader_dir) shader.placeholder = found.shader_dir;
         fill(checks, inspectLines(found));
-        addButton.disabled = !found.ok;
-      } catch (error) { found = null; fill(checks, RB.errorBox(error, "The program could not be read")); addButton.disabled = true; }
+      } catch (error) { found = null; fill(checks, RB.errorBox(error, "The program could not be read")); }
+      update();
     };
     path.addEventListener("change", inspect);
+    version.addEventListener("input", update);
     const addButton = RB.action("Add runner", async () => {
       const answer = await RB.api.post("/api/runners", {kind: "picked", path: path.value.trim(),
-        display_name: name.value.trim() || null, shader_dir: shader.value.trim() || null});
+        display_name: name.value.trim() || null, shader_dir: shader.value.trim() || null,
+        version: version.value.trim() || null});
       fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner", onDone: done}));
     }, "primary", {disabled: true});
     fill(body,
@@ -66,6 +90,7 @@
       h("div", {class: "grid g2e mt12"}, h("div", {class: "field"}, h("label", null, "Name"), name),
         h("div", {class: "field"}, h("label", null, "Shader folder (optional)"), h("div", {class: "input-row"}, shader,
           RB.action("Browse", async () => { const picked = await RB.pickFolder("shader_dir"); if (picked) { shader.value = picked; await inspect(); } })))),
+      version.field,
       h("p", {class: "note"}, "rbench copies the program and its folders into its library; the original folder is only read."),
       taskSlot,
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton));
@@ -75,17 +100,19 @@
     const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
     const pre = RB.switchEl("Include pre-releases", false, () => lookUp());
     const list = slot(), taskSlot = slot();
-    let chosen = null, answer = null;
+    let chosen = null, chosenAsset = null, answer = null;
     const addButton = RB.action("Download and add", async () => {
-      if (!chosen) return;
-      const started = await RB.api.post("/api/runners", {kind: "release", repo: answer.repo, tag: chosen.tag,
-        asset: chosen.asset ? chosen.asset.name : null});
+      if (!chosen || !chosenAsset) return;
+      const started = await RB.api.post("/api/runners", {kind: "release", repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
       fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${chosen.tag}`, onDone: done}));
     }, "primary", {disabled: true});
+    const fileWords = file => `${file.name}${file.size ? " (" + RB.bytes(file.size) + ")" : ""}`;
+    const checksWords = file => file && file.checks && [].concat(file.checks).length ? [].concat(file.checks).join(", ") : "no published SHA-256";
     const lookUp = async () => {
       if (!repo.value.trim()) return;
       fill(list, RB.loading("Asking GitHub..."));
       chosen = null;
+      chosenAsset = null;
       addButton.disabled = true;
       try {
         answer = await RB.api.get(`/api/github/releases?repo=${enc(repo.value.trim())}${pre.getAttribute("aria-checked") === "true" ? "&pre=1" : ""}`);
@@ -93,30 +120,48 @@
       const releases = answer.releases || [];
       const info = answer.repo_info || {};
       const detail = slot();
+      // Several Windows builds of equal standing: the user picks one (sent as asset).
+      const choiceList = rel => h("fieldset", {class: "choices mt8"}, h("legend", {class: "small"}, "This release has several Windows builds: pick the one to add"),
+        rel.choices.map(file => {
+          const radio = h("input", {type: "radio", name: "asset", value: file.name});
+          radio.addEventListener("change", () => { chosenAsset = file.name; addButton.disabled = false; });
+          return h("label", {class: "row"}, radio, h("span", {class: "mono"}, file.name),
+            h("span", {class: "sub small"}, [file.size ? RB.bytes(file.size) : null, checksWords(file)].filter(Boolean).join(", ")));
+        }));
       const choose = rel => {
         chosen = rel;
-        addButton.disabled = !rel.asset;
-        fill(detail, h("div", {class: "banner mt12"}, RB.icon(rel.asset ? "info" : "warn", 18), h("div", {class: "t"},
-          rel.asset ? h("div", null, `Download ${rel.asset.name}${rel.asset.size ? " (" + RB.bytes(rel.asset.size) + ")" : ""} from github.com, check it against the release's SHA-256 values, and keep only the runner program and its folders.`)
-            : h("div", null, "This release has no Windows build rbench can use."),
+        chosenAsset = rel.asset ? rel.asset.name : null;
+        addButton.disabled = !chosenAsset;
+        const choices = rel.choices || [];
+        const known = rel.in_library || [];
+        fill(detail, h("div", {class: "banner mt12"}, RB.icon(rel.asset || choices.length ? "info" : "warn", 18), h("div", {class: "t"},
+          rel.asset ? h("div", null, `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`)
+            : choices.length ? h("div", null, "Download the build you pick from github.com, check it against the release's SHA-256 values, and keep only the runner program and its folders.")
+            : h("div", null, rel.reason ? `This release cannot be added: ${rel.reason}.` : "This release has no Windows build rbench can use."),
+          choices.length && !rel.asset ? choiceList(rel) : null,
+          known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
+          rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
           h("div", {class: "muted small"}, `Launchers, installers and scripts in the release are never run.${info.license_name || info.license ? " Licence: " + (info.license_name || info.license) + "." : ""}`))));
       };
       const rows = releases.map((rel, i) => {
         const radio = h("input", {type: "radio", name: "rel", "aria-label": rel.tag});
         radio.addEventListener("change", () => choose(rel));
         if (i === 0) radio.checked = true;
+        const choices = rel.choices || [];
         return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; choose(rel); } }},
           h("td", null, radio), h("td", null, rel.tag, " ", i === 0 ? h("span", {class: "tag"}, "newest") : null,
-            rel.prerelease ? h("span", {class: "tag warn"}, "pre-release") : null),
+            rel.prerelease ? h("span", {class: "tag warn"}, "pre-release") : null,
+            (rel.in_library || []).length ? h("span", {class: "tag"}, "in library") : null),
           h("td", {class: "sub"}, RB.stamp(rel.date)),
-          h("td", {class: "mono"}, rel.asset ? rel.asset.name : "-"),
-          h("td", {class: "sub small"}, rel.asset && rel.asset.checks ? [].concat(rel.asset.checks).join(", ") : "-"));
+          h("td", {class: "mono"}, rel.asset ? rel.asset.name : choices.length ? `${choices.length} builds to pick from` : "-"),
+          h("td", {class: "sub small"}, rel.asset ? checksWords(rel.asset) : rel.reason || "-"));
       });
       fill(list, info.description ? h("p", {class: "sub small"}, info.description) : null,
         answer.fake ? h("p", {class: "note"}, "Fake mode: constructed releases; the download is simulated.") : null,
         releases.length ? h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
           h("th", null, "Release"), h("th", null, "Date"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
-          : RB.statusLine("warn", "No release found", "This repository has no release with a Windows build."),
+          : RB.statusLine("warn", "No release found", answer.note ? `${answer.note[0].toUpperCase()}${answer.note.slice(1)}.` : "This repository has no release with a Windows build."),
+        releases.length && answer.note ? h("p", {class: "note"}, answer.note) : null,
         detail);
       if (releases.length) choose(releases[0]);
     };
@@ -127,6 +172,34 @@
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton));
   }
 
+  const SOURCE_NOTICE = "Building runs this project's own build scripts on this PC with your rights; build only projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.";
+  const noticeOf = plan => (plan && typeof plan.notice === "string" && plan.notice) || SOURCE_NOTICE;
+  // A plan's commands are {step, argv, cwd, network, text} (older answers: a string or an argv list).
+  const commandText = line => typeof line === "string" ? line : Array.isArray(line) ? line.join(" ")
+    : line && typeof line.text === "string" ? line.text : line && Array.isArray(line.argv) ? line.argv.join(" ") : String(line);
+  const commandLog = plan => h("div", {class: "log"}, (plan.commands || []).map(line => h("div", null,
+    line && typeof line === "object" && !Array.isArray(line) && line.step ? h("span", {class: "t"}, line.step) : null,
+    commandText(line),
+    line && typeof line === "object" && !Array.isArray(line) ? h("span", {class: "muted"},
+      [line.cwd ? `  (in ${line.cwd})` : null, line.network ? "  [network]" : null].filter(Boolean).join("")) : null)));
+  const envList = plan => plan.env && typeof plan.env === "object" && Object.keys(plan.env).length
+    ? h("div", {class: "mt8"}, h("div", {class: "sub small mb6"}, "With these variables set:"),
+        h("div", {class: "log short"}, Object.entries(plan.env).map(([key, value]) => h("div", null, `${key}=${value}`)))) : null;
+  // Where a missing tool comes from: its installer's address as text to copy (it may be off GitHub) and its winget id.
+  const whereToGet = need => {
+    const parts = [];
+    if (need.winget) {
+      const command = `winget install ${need.winget}`;
+      parts.push(h("div", {class: "row nowrap"}, h("code", {class: "mono copyable"}, command),
+        RB.button("Copy", () => RB.copy(command, "winget command copied"), "ghost small", {"aria-label": `Copy the winget command for ${need.name}`})));
+    }
+    if (typeof need.url === "string" && need.url) {
+      parts.push(h("div", {class: "row nowrap"}, h("span", {class: "sub small"}, "Installer:"), h("code", {class: "mono copyable break"}, need.url),
+        RB.button("Copy", () => RB.copy(need.url, "Address copied"), "ghost small", {"aria-label": `Copy the installer address for ${need.name}`})));
+    }
+    return parts.length ? h("div", {class: "where"}, parts) : null;
+  };
+
   function sourceTab(ctx, body, done) {
     const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
@@ -136,7 +209,8 @@
     let plan = null;
     const buildButton = RB.action("Build and add", async () => {
       if (!plan) return;
-      const ok = await RB.confirm("Build this project?", "Building runs this project's own build scripts on your PC with your rights. Build only projects you trust.", "Build and add");
+      const ok = await RB.confirm("Build this project?", noticeOf(plan), "Build and add", {extra: h("div", null,
+        h("h3", {class: "mt6"}, "What will run"), commandLog(plan), envList(plan))});
       if (!ok) return;
       const started = await RB.api.post("/api/runners", {kind: "source", plan});
       fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build", onDone: done}));
@@ -153,15 +227,14 @@
         h("p", {class: "sub"}, `Builds ${plan.ref || "the newest release"}${plan.ref_kind ? " (" + RB.words(plan.ref_kind) + ")" : ""}${plan.commit ? ", commit " + RB.short(plan.commit, 12) : ""}.`),
         h("h3", {class: "mt6"}, "Tools on this PC"),
         (plan.preflight || []).map(item => RB.statusLine(item.ok ? "good" : "crit", item.name, [item.found, item.detail].filter(Boolean).join(", "))),
-        (plan.needs || []).map(need => RB.statusLine(need.blocking ? "crit" : "warn", `Needed: ${need.name}`,
-          [need.detail, need.winget ? `winget install ${need.winget}` : null].filter(Boolean).join(". "),
-          RB.githubLink(need.url, "Where to get it"))),
+        (plan.needs || []).map(need => RB.statusLine(need.blocking ? "crit" : "warn", `Needed: ${need.name}`, need.detail || null, whereToGet(need))),
         h("h3", {class: "mt12"}, "What will run"),
-        h("div", {class: "log"}, (plan.commands || []).map(line => h("div", null, Array.isArray(line) ? line.join(" ") : String(line)))),
+        commandLog(plan),
+        envList(plan),
         (plan.warnings || []).map(w => RB.statusLine("warn", w)),
         h("div", {class: "banner warn mt12"}, RB.icon("warn", 18), h("div", {class: "t"},
-          h("div", null, "Building runs this project's own build scripts on your PC with your rights."),
-          h("div", {class: "muted small"}, "Build only projects you trust. Builds never run during a benchmark; Cancel stops the whole build."))));
+          h("div", null, noticeOf(plan)),
+          h("div", {class: "muted small"}, "Builds never run during a benchmark; Cancel stops the whole build."))));
       buildButton.disabled = !plan.ready;
     };
     fill(body,
@@ -273,7 +346,11 @@
     const mainAction = !library ? null : kind === "source" ? RB.action("Rebuild", async () => {
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "rebuild"}), `Rebuild of ${runner.display_name}`);
     }, "primary") : kind === "picked" ? RB.action("Add new build", async () => {
-      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked"}), `New build of ${runner.display_name}`);
+      const version = versionInput();
+      version.need(false);
+      const ok = await RB.confirm(`Add a new build of ${runner.display_name}?`, "rbench adds the program at its original place again, as a new build. Name its version so results can tell the builds apart.", "Add build", {extra: version.field});
+      if (!ok) return;
+      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), `New build of ${runner.display_name}`);
     }, "primary", {title: "Adds the program at its original place again, as a new build"}) : RB.action("Update", async () => {
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
     }, update.available ? "primary" : "");

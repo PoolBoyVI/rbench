@@ -253,17 +253,57 @@
 
   function bar(share, label) {
     const inner = h("div");
-    inner.style.width = `${Math.round(Math.max(0, Math.min(1, share)) * 100)}%`;
-    return h("div", {class: "prog", role: "progressbar", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100,
-                     "aria-valuenow": Math.round(Math.max(0, Math.min(1, share)) * 100)}, inner);
+    const el = h("div", {class: "prog", role: "progressbar", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100}, inner);
+    el.set = value => {
+      const percent = Math.round(Math.max(0, Math.min(1, value)) * 100);
+      inner.style.width = `${percent}%`;
+      el.setAttribute("aria-valuenow", String(percent));
+    };
+    el.set(share);
+    return el;
   }
+  const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 
+  // The running job. The card is built once; each event batch (and each second while stopping) changes its text,
+  // bars, timeline and log in place, so Stop and Force stop keep the keyboard focus and a screen reader its place.
   function viewRunning(ctx) {
     const left = {s: null};
-    const body = slot();
+    const runLabel = h("div", {class: "muted small"});
+    const title = h("div");
+    const zoneText = h("span"), zoneDetail = h("span", {class: "sub small"});
+    const zoneBar = bar(0, "Zone progress"), jobBar = bar(0, "Job progress");
+    const jobText = h("span", {class: "sub small"});
+    const timelineSlot = slot();
+    const logBox = h("div", {class: "log", id: "runLog", hidden: true});
+    const noLine = h("p", {class: "muted"}, "No line yet.");
+    const errorSlot = slot();
+    let shown = {run: null, title: null, logLast: null, logCount: -1, errors: -1, timeline: null};
+    const stopButton = RB.action("Stop", async () => {
+      const job = RB.live.job;
+      const ok = await RB.confirm("Stop the job?", "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.", "Stop", {danger: true});
+      if (!ok) return;
+      await RB.api.post("/api/jobs/current/stop", {force: false});
+      if (job && !job.stop) job.stop = {at: Date.now()};
+      draw();
+    }, "danger");
+    const forceButton = RB.action("Force stop", async () => {
+      await RB.api.post("/api/jobs/current/stop", {force: true});
+      RB.toast("warn", "Force stop sent: the runner is ended at once");
+    });
+    const card = h("div", {class: "grid g2"},
+      h("section", {class: "card"},
+        h("div", {class: "card-h"}, h("div", null, runLabel, title), h("div", {class: "row"}, stopButton, forceButton)),
+        h("div", {class: "row between mb6"}, zoneText, zoneDetail),
+        zoneBar,
+        h("div", {class: "row between mt14 mb6"}, h("span", null, "Job"), jobText),
+        jobBar,
+        timelineSlot),
+      h("section", {class: "card"}, h("h3", null, "Runner and harness log"), logBox, noLine, errorSlot,
+        h("p", {class: "note mt10"}, "Frame rates appear when the run ends: the capture file is locked while PresentMon records."),
+        h("p", {class: "note"}, "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.")));
     const draw = () => {
       const job = RB.live.job;
-      if (!job) return;
+      if (!job || !ctx.alive) return;
       if (job.status !== "running") { RB.render(); return; }
       const run = job.current;
       const of = job.planned.length || (run && run.of) || 1;
@@ -273,39 +313,48 @@
       const stopAt = job.stop ? job.stop.at : null;
       const forceIn = stopAt ? Math.max(0, FORCE_AFTER_S - (Date.now() - stopAt) / 1000) : null;
       const doneShare = (Math.max(0, index - 1) + (run && run.finished ? 1 : 0)) / of;
-      fill(body, h("div", {class: "grid g2"},
-        h("section", {class: "card"},
-          h("div", {class: "card-h"}, h("div", null, h("div", {class: "muted small"}, `Run ${index || 1} of ${of}${planned ? ", repeat " + planned.repeat : ""}`),
-              run ? h("h2", {class: "mt4"}, RB.rn(run.runner, `${run.build_label || run.build}, preset ${run.preset}`, run.display_name)) : h("h2", null, "Starting")),
-            h("div", {class: "row"},
-              RB.action(job.stop ? "Stopping..." : "Stop", async () => {
-                const ok = await RB.confirm("Stop the job?", "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.", "Stop", {danger: true});
-                if (!ok) return;
-                await RB.api.post("/api/jobs/current/stop", {force: false});
-                if (!job.stop) job.stop = {at: Date.now()};
-                draw();
-              }, "danger", {disabled: !!job.stop}),
-              RB.action("Force stop", async () => {
-                await RB.api.post("/api/jobs/current/stop", {force: true});
-                RB.toast("warn", "Force stop sent: the runner is ended at once");
-              }, "", {disabled: !stopAt || forceIn > 0, title: stopAt ? (forceIn > 0 ? `available in ${Math.ceil(forceIn)} s` : "ends the runner at once") : "available 60 s after Stop"}))),
-          h("div", {class: "row between mb6"}, h("span", null, zone.text), h("span", {class: "sub small"}, zone.detail)),
-          bar(zone.share, "Zone progress"),
-          h("div", {class: "row between mt14 mb6"}, h("span", null, "Job"), h("span", {class: "sub small"},
-            `run ${index || 1} of ${of}${RB.num(left.s) ? ", about " + RB.hm(left.s) + " left" : ""}`)),
-          bar(doneShare, "Job progress"),
-          run ? timeline(run) : RB.loading("Waiting for the first run...")),
-        h("section", {class: "card"}, h("h3", null, "Runner and harness log"),
-          run && run.log.length ? h("div", {class: "log", id: "runLog"}, run.log.slice(-200).map(l => h("div", {class: l.level === "warning" || l.level === "error" ? "warn" : null},
-            h("span", {class: "t"}, `${RB.fmt(l.t, 1)}`.padStart(6, " ")), l.text))) : h("p", {class: "muted"}, "No line yet."),
-          (job.errors || []).map(e => RB.errorBox(new Error(e.message || RB.words(e.code)), `Error: ${RB.words(e.code || "")}`)),
-          h("p", {class: "note mt10"}, "Frame rates appear when the run ends: the capture file is locked while PresentMon records."),
-          h("p", {class: "note"}, "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped."))));
-      const log = document.getElementById("runLog");
-      if (log) log.scrollTop = log.scrollHeight;
+      setText(runLabel, `Run ${index || 1} of ${of}${planned ? ", repeat " + planned.repeat : ""}`);
+      const titleKey = run ? `${run.id}|${run.build_label || run.build}|${run.preset}` : "";
+      if (shown.title !== titleKey) {
+        fill(title, run ? h("h2", {class: "mt4"}, RB.rn(run.runner, `${run.build_label || run.build}, preset ${run.preset}`, run.display_name)) : h("h2", null, "Starting"));
+        shown.title = titleKey;
+      }
+      setText(stopButton, job.stop ? "Stopping..." : "Stop");
+      RB.hold(stopButton, !!job.stop);
+      RB.hold(forceButton, !stopAt || forceIn > 0);
+      forceButton.title = stopAt ? (forceIn > 0 ? `available in ${Math.ceil(forceIn)} s` : "ends the runner at once") : "available 60 s after Stop";
+      setText(zoneText, zone.text);
+      setText(zoneDetail, zone.detail);
+      zoneBar.set(zone.share);
+      setText(jobText, `run ${index || 1} of ${of}${RB.num(left.s) ? ", about " + RB.hm(left.s) + " left" : ""}`);
+      jobBar.set(doneShare);
+      if (!run) {
+        if (shown.timeline !== "none") { fill(timelineSlot, RB.loading("Waiting for the first run...")); shown.timeline = "none"; }
+      } else {
+        fill(timelineSlot, timeline(run));
+        shown.timeline = run.id;
+      }
+      const lines = run ? run.log : [];
+      const last = lines.length ? lines[lines.length - 1] : null;
+      if (shown.run !== (run && run.id) || shown.logCount !== lines.length || shown.logLast !== last) {
+        const atEnd = logBox.hidden || logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 8;
+        logBox.replaceChildren(...lines.slice(-200).map(l => h("div", {class: l.level === "warning" || l.level === "error" ? "warn" : null},
+          h("span", {class: "t"}, `${RB.fmt(l.t, 1)}`.padStart(6, " ")), l.text)));
+        logBox.hidden = !lines.length;
+        noLine.hidden = !!lines.length;
+        if (atEnd) logBox.scrollTop = logBox.scrollHeight;
+        shown.run = run && run.id;
+        shown.logCount = lines.length;
+        shown.logLast = last;
+      }
+      const errors = job.errors || [];
+      if (shown.errors !== errors.length) {
+        fill(errorSlot, errors.map(e => RB.errorBox(new Error(e.message || RB.words(e.code)), `Error: ${RB.words(e.code || "")}`)));
+        shown.errors = errors.length;
+      }
     };
     ctx.set(h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, "One job runs at a time. Runs of several runners are interleaved so slow drift hits all of them alike.")),
-      RB.badge("busy", "Running")), body);
+      RB.badge("busy", "Running")), card);
     const poll = () => RB.api.get("/api/jobs/current").then(cur => { if (cur && cur.status === "running") left.s = cur.estimate_left_s; }).catch(() => {});
     poll();
     ctx.every(5000, poll);

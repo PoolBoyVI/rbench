@@ -182,14 +182,37 @@
   RB.button = (label, onclick, cls, attrs) => h("button", Object.assign({type: "button", class: "btn" + (cls ? " " + cls : ""),
     onclick}, attrs || {}), label);
 
-  // A button that runs an async action once at a time: disabled while it runs, errors go to a toast.
+  // A button that runs an async action once at a time: marked busy and unavailable (aria-disabled, not disabled,
+  // so a keyboard user keeps the focus on it) while it runs; errors go to a toast. A button that is disabled or
+  // aria-disabled="true" does nothing.
   RB.action = (label, fn, cls, attrs) => {
+    let running = false;
     const button = RB.button(label, async () => {
-      if (button.disabled) return;
-      button.disabled = true;
-      try { await fn(button); } catch (error) { RB.toastError(error); } finally { if (button.isConnected) button.disabled = false; }
+      if (running || button.disabled || button.getAttribute("aria-disabled") === "true") return;
+      running = true;
+      button.setAttribute("aria-disabled", "true");
+      button.setAttribute("aria-busy", "true");
+      try { await fn(button); } catch (error) { RB.toastError(error); } finally {
+        running = false;
+        button.removeAttribute("aria-busy");
+        if (button.getAttribute("aria-disabled") === "true" && !button.dataset.held) button.removeAttribute("aria-disabled");
+      }
     }, cls, attrs);
     return button;
+  };
+  // Make a button unavailable or available again while it keeps its place and the keyboard focus.
+  RB.hold = (button, flag) => {
+    if (flag) { button.dataset.held = "1"; button.setAttribute("aria-disabled", "true"); }
+    else { delete button.dataset.held; button.removeAttribute("aria-disabled"); }
+  };
+  // The capture answers as one shape: status (capture.status) has ready and presentmon, the test (capture.check_now)
+  // has ok and hello.presentmon. {ok, tested, detail, presentmon, leftover_session}.
+  RB.captureResult = data => {
+    data = data || {};
+    const tested = data.ready === undefined && data.ok !== undefined;
+    return {ok: !!(tested ? data.ok : data.ready), tested, detail: data.detail || null,
+            presentmon: data.presentmon || (data.hello && data.hello.presentmon) || null,
+            leftover_session: data.leftover_session};
   };
 
   // ------------------------------------------------------------------ the API client (design 7.3.9)
@@ -503,7 +526,11 @@
                        preset: run.preset, status: d.status, verdict: d.verdict, counts: d.counts,
                        fps: d.fps_mean_of_zones});
         break;
-      case "stage": pushLog(run, {t, text: d.text, stage: true}); break;
+      case "stage":
+        // supervise.log writes each runner line as a stage "runner: <text>" too; runner_log already has it.
+        if (typeof d.text === "string" && d.text.startsWith("runner: ")) break;
+        pushLog(run, {t, text: d.text, stage: true});
+        break;
       case "error": run.errors.push(d); pushLog(run, {t, text: `error ${d.code || ""}: ${d.message || ""}`, level: "warning"}); break;
       default: break;
     }
@@ -691,36 +718,64 @@
                       snapshot: "Snapshot", play: "Play once", move: "Data move", nvprofile: "NVIDIA profile",
                       vise: "VISE download", cleanup: "Clean-up"};
   RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
-  // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended.
+  // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is
+  // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a
+  // screen reader hears only the short status line (aria-live), not the whole panel again. Cancel becomes Dismiss
+  // when the task ends (the focus moves along when Cancel had it).
   RB.taskPanel = (ctx, taskId, opts = {}) => {
-    const box = h("div", {class: "task", "aria-live": "polite"});
-    let finished = false;
+    const statusIcon = h("span", {class: "row"});
+    const what = h("b");
+    const counts = h("span", {class: "sub small"});
+    const status = h("span", {class: "row", role: "status", "aria-live": "polite"}, statusIcon, what, counts);
+    const fillBar = h("div");
+    const bar = h("div", {class: "prog mt8", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100,
+                          "aria-label": opts.title || RB.taskWords(opts.kind)}, fillBar);
+    const log = h("div", {class: "log short mt8", hidden: true});
+    const message = h("p", {class: "small mt8", hidden: true});
+    const cancel = RB.action("Cancel", async () => {
+      await RB.api.post(`/api/tasks/${enc(taskId)}/cancel`);
+      RB.hold(cancel, true);
+      RB.toast("info", "Cancel requested");
+    }, "ghost small");
+    const dismiss = RB.button("Dismiss", () => {
+      const known = live.tasks.get(taskId);
+      if (known) known.dismissed = true;
+      box.remove();
+    }, "ghost small");
+    const buttonSlot = h("div", {class: "row"}, cancel);
+    const box = h("div", {class: "task"}, h("div", {class: "row between"}, status, buttonSlot), bar, log, message);
+    let finished = false, shownKind = null, shownLines = 0;
     const draw = () => {
       const task = live.tasks.get(taskId) || {id: taskId, kind: opts.kind, status: "running", progress: {}, lines: []};
       const p = task.progress || {};
       const share = num(p.bytes) && num(p.total) && p.total > 0 ? Math.min(1, p.bytes / p.total) : null;
       const running = task.status === "running";
       const kind = running ? "busy" : task.status === "ok" ? "good" : task.status === "cancelled" ? "info" : "crit";
-      const bar = h("div", {class: "prog mt8", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100,
-                            "aria-valuenow": share === null ? null : Math.round(share * 100)}, h("div"));
-      bar.firstChild.style.width = share === null ? (running ? "8%" : "100%") : `${Math.round(share * 100)}%`;
-      const what = [opts.title || RB.taskWords(task.kind), running ? "running" : RB.words(task.status)].join(": ");
-      const counts = [share !== null ? `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}` : null,
+      if (kind !== shownKind) { statusIcon.replaceChildren(icon(kind, 16)); shownKind = kind; }
+      const words = [opts.title || RB.taskWords(task.kind), running ? "running" : RB.words(task.status)].join(": ");
+      if (what.textContent !== words) what.textContent = words;
+      const amount = [share !== null ? `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}` : null,
                       num(p.compiled) ? `${p.compiled} compiled` : null].filter(Boolean).join(", ");
-      fill(box,
-        h("div", {class: "row between"}, h("div", {class: "row"}, icon(kind, 16), h("b", null, what),
-          counts ? h("span", {class: "sub small"}, counts) : null),
-          running ? RB.action("Cancel", async () => {
-            await RB.api.post(`/api/tasks/${enc(taskId)}/cancel`);
-            RB.toast("info", "Cancel requested");
-          }, "ghost small") : RB.button("Dismiss", () => {
-            const known = live.tasks.get(taskId);
-            if (known) known.dismissed = true;
-            box.remove();
-          }, "ghost small")),
-        bar,
-        task.lines && task.lines.length ? h("div", {class: "log short mt8"}, task.lines.slice(-8).map(line => h("div", null, line))) : null,
-        !running && task.message ? h("p", {class: "small mt8 " + (task.status === "ok" ? "sub" : "")}, task.message) : null);
+      if (counts.textContent !== amount) counts.textContent = amount;
+      fillBar.style.width = share === null ? (running ? "8%" : "100%") : `${Math.round(share * 100)}%`;
+      if (share === null) bar.removeAttribute("aria-valuenow");
+      else bar.setAttribute("aria-valuenow", String(Math.round(share * 100)));
+      const lines = task.lines || [];
+      if (lines.length !== shownLines) {
+        log.replaceChildren(...lines.slice(-8).map(line => h("div", null, line)));
+        log.hidden = !lines.length;
+        shownLines = lines.length;
+      }
+      if (!running) {
+        message.hidden = !task.message;
+        message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
+        if (task.message && message.textContent !== task.message) message.textContent = task.message;
+        if (cancel.isConnected) {
+          const hadFocus = document.activeElement === cancel;
+          buttonSlot.replaceChildren(dismiss);
+          if (hadFocus) dismiss.focus();
+        }
+      }
       if (!running && !finished) {
         finished = true;
         if (opts.onDone) RB.taskRecord(taskId).then(record => opts.onDone(record || task), () => opts.onDone(task));

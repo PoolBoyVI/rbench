@@ -11,11 +11,12 @@ import io
 import json
 import shutil
 import struct
+import subprocess
 import unittest
 from unittest import mock
 
 import core_support
-from rbench import config, events, firstrun, jobs, paths, save, tasks
+from rbench import config, events, firstrun, hostbridge, jobs, paths, save, tasks
 
 FIXTURE_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 MANUAL_SLOT = "SARC0001~2222222222222222"
@@ -91,10 +92,14 @@ class Steps(Base):
         self.assertEqual((states["game"], states["runtimes"]), ("optional", "optional"))
         self.assertEqual(states["capture"], "done")
         self.assertEqual(states["runner"], "done", "fake mode has its stand-in runners")
-        self.assertEqual((states["profile"], states["save"]), ("todo", "todo"))
+        # The fake runner needs no title profile and no save: optional, as Home's readiness says (one verdict).
+        self.assertEqual((states["profile"], states["save"]), ("optional", "optional"))
         self.assertEqual(states["flight_check"], "optional")
-        self.assertEqual(states["done"], "blocked")
-        self.assertEqual(firstrun.missing_steps(self.cfg), ["profile", "save"])
+        self.assertEqual(states["done"], "todo")
+        self.assertEqual(firstrun.missing_steps(self.cfg), [])
+        found = {item["id"]: item for item in firstrun.steps(self.cfg)}
+        self.assertIn(firstrun.FAKE_NOT_NEEDED, found["profile"]["detail"])
+        self.assertFalse(found["save"]["required"])
 
     def test_unknown_steps_and_actions(self):
         self.refused("not_found", "launch")
@@ -188,6 +193,157 @@ class DataFolder(Base):
         self.assertFalse(firstrun.make_private_folder(folder), "a folder that exists is left as it is")
         with open(os.path.join(folder, "probe.txt"), "w") as handle:
             handle.write("this user can write here")
+        if sys.platform == "win32":
+            for made in (folder, os.path.dirname(folder)):           # the missing parent is made private too
+                self.assertEqual(paths.access_check(made)["problems"], [], made)
+
+    def test_sizes_and_open_folder(self):
+        runs = paths.runs_dir(self.cfg)
+        os.makedirs(os.path.join(runs, "r1"))
+        with open(os.path.join(runs, "r1", "frames.csv"), "wb") as handle:
+            handle.write(b"x" * 1000)
+        result = self.act("welcome", {"action": "check_paths", "sizes": True})
+        self.assertEqual(result["sizes"]["runs"], 1000)
+        self.assertGreaterEqual(result["sizes"]["data"], 1000)
+        self.assertEqual(result["sizes"]["library"], 0)
+        self.assertNotIn("sizes", self.act("welcome"))
+        bridge = hostbridge.NullBridge()
+        opened = firstrun.act(self.cfg, "welcome", {"action": "open_folder", "folder": "runs"}, self.emitter,
+                              bridge=bridge, registry=self.registry)
+        self.assertEqual((opened["opened"], bridge.calls), ("runs", [("open_path", runs)]))
+        self.assertEqual(firstrun.act(self.cfg, "welcome", {"action": "open_folder", "folder": "data"}, self.emitter,
+                                      bridge=bridge, registry=self.registry)["path"], self.work)
+        for folder, code in (("windows", "invalid"), ("library", "not_found")):
+            with self.assertRaises(firstrun.SetupError) as caught:
+                firstrun.act(self.cfg, "welcome", {"action": "open_folder", "folder": folder}, self.emitter,
+                             bridge=bridge, registry=self.registry)
+            self.assertEqual(caught.exception.code, code)
+        self.assertEqual(len(bridge.calls), 2)
+        self.refused("refused", "welcome", {"action": "open_folder", "folder": "runs"})     # no window
+
+    def test_make_private_needs_a_chosen_folder(self):
+        self.assertIn("default", str(self.refused("refused", "welcome", {"action": "make_private", "folder": "runs"})))
+        self.refused("invalid", "welcome", {"action": "make_private", "folder": "snapshots"})
+        self.cfg["runs_dir"] = os.path.join(self.root, "gone", "runs")
+        self.refused("not_found", "welcome", {"action": "make_private", "folder": "runs"})
+
+
+def icacls(*args):
+    """Run Windows' icacls on a test folder; False when it refused (no right to set an owner, ...)."""
+    try:
+        return subprocess.run(["icacls"] + list(args), capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+AUTHENTICATED_USERS, LOCAL_SERVICE = "S-1-5-11", "S-1-5-19"
+
+
+class DataFolderAccess(Base):
+    """Step 1 on Windows: a folder that exists is used only when nobody but the user, SYSTEM and Administrators
+    may change it, or after the user said yes to new, private permissions (SEC-3). The folders are made two
+    private levels deep, so the folder above is known; icacls loosens them as Explorer's "New folder" on a drive
+    would."""
+
+    def setUp(self):
+        if sys.platform != "win32":
+            self.skipTest("Windows access lists")
+        if not shutil.which("icacls"):
+            self.skipTest("icacls is not on this PC")
+        super().setUp()
+        above = os.path.join(self.root, "a", "b")
+        firstrun.make_private_folder(above)
+        self.above = above
+        self.chosen = os.path.join(above, "data")
+
+    def loosen(self, folder):
+        self.assertTrue(icacls(folder, "/grant", "*%s:(OI)(CI)M" % AUTHENTICATED_USERS, "/Q"))
+
+    def choose(self, path, make_private=False):
+        return self.act("welcome", {"action": "choose_data_dir", "path": path, "make_private": make_private})
+
+    def test_a_folder_others_may_change_is_refused_then_made_private(self):
+        os.makedirs(os.path.join(self.chosen, "runs", "old-run"))
+        self.loosen(self.chosen)
+        error = self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen})
+        self.assertTrue(error.extra["can_make_private"])
+        self.assertTrue(any("add, change or delete" in text for text in error.extra["access"]), error.extra)
+        self.assertIn("other users of this PC", str(error))
+        self.assertIsNone(self.cfg.get("runs_dir"), "nothing is used before the yes")
+        self.assertEqual(paths.access_check(self.chosen)["writers"], [AUTHENTICATED_USERS], "nor changed")
+        result = self.choose(self.chosen, make_private=True)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["made_private"])
+        self.assertFalse(result["made"])
+        self.assertEqual(self.cfg["runs_dir"], os.path.join(self.chosen, "runs"))
+        for folder in (self.chosen, os.path.join(self.chosen, "runs"), os.path.join(self.chosen, "runs", "old-run")):
+            found = paths.access_findings(paths.read_access(folder), None, paths.current_user_sid())
+            self.assertEqual((found["owner"], found["writers"]), (None, []), folder)
+
+    def test_a_new_folder_is_private_and_needs_no_question(self):
+        result = self.choose(self.chosen)
+        self.assertTrue((result["ok"], result["made"]) == (True, True), result)
+        self.assertFalse(result["made_private"])
+        self.assertEqual(paths.access_check(self.chosen)["problems"], [])
+
+    def test_a_new_folder_where_others_may_replace_it_is_refused(self):
+        self.loosen(self.above)                 # Modify on the folder itself: they may rename or delete it
+        error = self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen,
+                                                    "make_private": True})
+        self.assertFalse(error.extra["can_make_private"])
+        self.assertIn("others could replace it", str(error))
+        self.assertFalse(os.path.exists(self.chosen))
+
+    def test_a_folder_above_that_others_may_change_cannot_be_made_private(self):
+        os.makedirs(self.chosen)
+        self.loosen(self.above)
+        error = self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen,
+                                                    "make_private": True})
+        self.assertIn("folder above", str(error))
+        self.assertIsNone(self.cfg.get("runs_dir"))
+
+    def test_files_of_another_owner_are_not_taken_over(self):
+        library = os.path.join(self.chosen, "library")
+        os.makedirs(library)
+        planted = os.path.join(library, "planted.dll")
+        with open(planted, "wb") as handle:
+            handle.write(b"MZ")
+        if not icacls(planted, "/setowner", "*%s" % LOCAL_SERVICE, "/Q"):
+            self.skipTest("this account may not give a file another owner")
+        self.addCleanup(icacls, planted, "/setowner", "*%s" % paths.SID_ADMINISTRATORS, "/Q")
+        self.loosen(self.chosen)
+        error = self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen,
+                                                    "make_private": True})
+        self.assertIn("someone else put it there", str(error))
+        self.assertEqual(paths.access_check(self.chosen)["writers"], [AUTHENTICATED_USERS], "nothing was changed")
+        self.assertIsNone(self.cfg.get("library_dir"))
+
+    def test_an_empty_folder_of_another_owner_is_taken_over(self):
+        os.makedirs(self.chosen)
+        if not icacls(self.chosen, "/setowner", "*%s" % LOCAL_SERVICE, "/Q"):
+            self.skipTest("this account may not give a folder another owner")
+        self.addCleanup(icacls, self.chosen, "/setowner", "*%s" % paths.SID_ADMINISTRATORS, "/Q")
+        error = self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen})
+        self.assertTrue(any("is owned by" in text for text in error.extra["access"]), error.extra)
+        result = self.choose(self.chosen, make_private=True)
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(paths.access_check(self.chosen)["owner"])
+
+    def test_a_chosen_folder_is_checked_and_offered_the_fix(self):
+        runs = os.path.join(self.chosen, "runs")
+        os.makedirs(runs)
+        self.cfg.update(runs_dir=runs, library_dir=os.path.join(self.chosen, "library"))
+        self.assertTrue(self.act("welcome")["ok"])
+        self.loosen(runs)
+        result = self.act("welcome")
+        self.assertFalse(result["ok"])
+        self.assertIn("runs folder", result["problem"])
+        self.assertEqual(result["private_offer"], [{"folder": "runs", "path": runs}])
+        self.assertEqual(self.states()["welcome"], "todo")
+        fixed = self.act("welcome", {"action": "make_private", "folder": "runs"})
+        self.assertTrue(fixed["ok"], fixed)
+        self.assertEqual((fixed["made_private"], fixed["private_offer"]), ("runs", []))
+        self.assertEqual(self.states()["welcome"], "done")
 
 
 class GameFile(Base):
@@ -324,16 +480,28 @@ class ProfileAndSave(Base):
 
 class FlightAndDone(Base):
     def test_finish_waits_for_the_required_steps(self):
-        error = self.refused("refused", "done")
-        self.assertEqual(error.extra["missing"], ["profile", "save"])
-        self.assertFalse(self.cfg.get("setup_done"))
-        data = self.copy_fixture_data()
-        self.act("save", {"action": "use", "folder": data, "container": MANUAL_SLOT})
-        self.act("profile", {"action": "use", "path": data})
+        # Fake mode: the data folder is the one step it needs (the others are optional there).
+        broken = core_support.fake_config(os.path.join(self.root, "with space"))
+        with self.assertRaises(firstrun.SetupError) as caught:
+            firstrun.act(broken, "done", {"action": "finish"}, self.emitter, registry=self.registry)
+        self.assertEqual((caught.exception.code, caught.exception.extra["missing"]), ("refused", ["welcome"]))
+        self.assertFalse(broken.get("setup_done"))
+        # A real setup needs every required step, the profile and the save among them.
+        states = {step: "done" for step in firstrun.STEPS}
+        states.update(profile="todo", save="optional")
+        self.assertEqual(firstrun.missing_steps(dict(self.cfg, fake=False), states), ["profile", "save"])
+        self.assertEqual(firstrun.missing_steps(dict(self.cfg, fake=True), states), [])
+
+    def test_finish_in_fake_mode(self):
         self.assertEqual(self.states()["done"], "todo")
         self.assertEqual(self.act("done", {"action": "finish"})["setup_done"], True)
         self.assertTrue(self.cfg["setup_done"])
         self.assertEqual(self.states()["done"], "done")
+        # The profile and the save can still be taken in fake mode, and then show as done.
+        data = self.copy_fixture_data()
+        self.act("save", {"action": "use", "folder": data, "container": MANUAL_SLOT})
+        self.act("profile", {"action": "use", "path": data})
+        self.assertEqual((self.states()["profile"], self.states()["save"]), ("done", "done"))
         self.assertFalse(self.act("done", {"action": "reset"})["setup_done"])
 
     def test_the_flight_check_may_be_skipped(self):

@@ -240,6 +240,12 @@ class Contract(unittest.TestCase):
                                                                    "capture", "profile", "save"])
         for item in data["items"]:
             keys(self, item, "id", "title", "state", "detail")
+        # Home and Setup agree: what Home calls not needed in fake mode is optional in the setup, not to do.
+        items = {item["id"]: item for item in data["items"]}
+        steps = {step["id"]: step for step in self.ok("GET", "/api/setup")["steps"]}
+        for what in ("profile", "save"):
+            self.assertEqual((items[what]["state"], steps[what]["state"]), ("info", "optional"), what)
+            self.assertFalse(steps[what]["required"])
 
     def case_runners_list(self):
         data = self.ok("GET", "/api/runners")
@@ -286,12 +292,24 @@ class Contract(unittest.TestCase):
             self.assertFalse(release["prerelease"])
         with_pre = self.ok("GET", "/api/github/releases", query={"repo": ["example/runner"], "pre": ["1"]})
         self.assertTrue(any(release["prerelease"] for release in with_pre["releases"]))
+        # Fake mode shows the page's other cases too: builds to pick from, and a release with a reason.
+        choices = [release for release in with_pre["releases"] if release["choices"]]
+        self.assertTrue(choices and choices[0]["asset"] is None)
+        for choice in choices[0]["choices"]:
+            keys(self, choice, "name", "size", "checks")
+        self.assertTrue(any(release["reason"] and release["asset"] is None for release in with_pre["releases"]))
         self.assertEqual(self.env.call("GET", "/api/github/releases", query={"repo": ["not a repo"]})[0], 400)
 
     def case_github_source_plan(self):
         data = self.ok("POST", "/api/github/source-plan", {"repo": "example/runner", "ref": "v1.2.0"})
-        keys(self, data, "repo", "ref", "commit", "key", "commands", "ready")
+        keys(self, data, "repo", "ref", "commit", "key", "commands", "ready", "notice", "env")
         self.assertEqual(data["ref"], "v1.2.0")
+        # The shape of source_build.plan: commands as {step, argv, cwd, network, text}.
+        for command in data["commands"]:
+            keys(self, command, "step", "argv", "cwd", "network", "text")
+            self.assertEqual(command["text"], " ".join(command["argv"]))
+        self.assertIn("crates.io", data["notice"])
+        self.assertEqual(data["env"]["RUSTUP_AUTO_INSTALL"], "0")
 
     def case_runner_update(self):
         snapshot = self.task_ends(self.ok("POST", "/api/runners/%s/update" % self.spare, {"kind": "release"}))
@@ -838,6 +856,46 @@ class UpdatesAndStartup(unittest.TestCase):
         with mock.patch.dict(sys.modules, {"rbench.updates": None}):
             data = self.env.call("GET", "/api/update")[1]
         self.assertFalse(data["available"])
+
+    def counting_updates(self, calls):
+        module = types.ModuleType("rbench.updates")
+        module.check = lambda version, force=False: calls.append(force) or {
+            "available": False, "version": None, "notes_url": None, "installer": None, "in_app": False}
+        return mock.patch.dict(sys.modules, {"rbench.updates": module})
+
+    def test_startup_asks_github_at_most_once_a_day(self):
+        import datetime
+        calls = []
+        now = datetime.datetime.now(datetime.timezone.utc)
+        with self.counting_updates(calls), mock.patch.object(self.env.library, "check_updates", return_value=None):
+            for age_h, expected in ((1, []), (23, []), (25, [False]), (None, [False])):
+                calls.clear()
+                stamp = None if age_h is None else (now - datetime.timedelta(hours=age_h)).strftime(
+                    "%Y-%m-%dT%H:%M:%S.000Z")
+                self.env.cfg["updates"] = dict(self.env.cfg.get("updates") or {}, last_check_utc=stamp)
+                fresh = api.Api(self.env.cfg, emitter=self.env.emitter, bridge=self.env.bridge,
+                                registry=self.env.registry)
+                fresh.startup(background=False, cleanup=False)
+                self.assertEqual(calls, expected, "last check %s hours ago" % age_h)
+        self.assertTrue(api.app_update_checked_recently({"updates": {"last_check_utc": events.utc_now()}}))
+        for stamp in (None, "", "yesterday", "2999-01-01T00:00:00.000Z"):
+            self.assertFalse(api.app_update_checked_recently({"updates": {"last_check_utc": stamp}}), stamp)
+
+    def test_no_update_check_during_a_run_even_when_forced(self):
+        calls = []
+        with self.counting_updates(calls), mock.patch.object(api.Api, "busy", return_value={"job": "j1"}):
+            data = self.env.call("GET", "/api/update", query={"force": ["1"]})[1]
+            self.assertEqual(calls, [])
+            self.assertFalse(data["available"])
+            self.assertIn("not during a run", data["detail"])
+        with self.counting_updates(calls):
+            self.env.call("GET", "/api/update", query={"force": ["1"]})
+            self.assertEqual(calls, [True])
+            known = self.env.api._update
+            with mock.patch.object(api.Api, "busy", return_value={"job": "j1"}):
+                self.assertEqual(self.env.call("GET", "/api/update", query={"force": ["1"]})[1], known,
+                                 "the last answer during a run")
+            self.assertEqual(calls, [True])
 
     def test_startup_cleans_up_only_without_a_prompt(self):
         from rbench import capture

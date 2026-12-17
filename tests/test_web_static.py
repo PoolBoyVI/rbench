@@ -421,5 +421,90 @@ class Icons(unittest.TestCase):
                 self.assertIn(ref, ids, name)
 
 
+def block_after(text, start, end):
+    """The source from the first start to the first end after it (both literal)."""
+    begin = text.index(start)
+    return text[begin:text.index(end, begin + len(start))]
+
+
+class ReviewFixes(unittest.TestCase):
+    """Regressions of the app review (ux-2 to ux-12): what the page must send and read, checked in its source."""
+
+    def test_capture_answers_are_read_as_their_shapes(self):
+        helper = block_after(read("app.js"), "RB.captureResult = data =>", "\n  };\n")
+        for needed in ("data.ready", "data.ok", "data.hello && data.hello.presentmon"):
+            self.assertIn(needed, helper)
+        for name in ("views/setup.js", "views/settings.js"):
+            self.assertIn("RB.captureResult(", read(name), name)
+        self.assertNotIn("answer.ready", read("views/settings.js"), "the test answers ok, not ready")
+
+    def test_runner_lines_are_not_shown_twice(self):
+        stage = block_after(read("app.js"), 'case "stage":', "break;\n      case")
+        self.assertIn('startsWith("runner: ")', stage)
+
+    def test_buttons_keep_the_focus(self):
+        action = block_after(read("app.js"), "RB.action = (label, fn, cls, attrs) => {", "return button;")
+        self.assertNotIn(".disabled = true", action, "a disabled button drops the keyboard focus")
+        self.assertIn("aria-disabled", action)
+        self.assertIn('.btn[aria-disabled="true"]', read("app.css"))
+
+    def test_the_task_panel_is_built_once(self):
+        panel = block_after(read("app.js"), "RB.taskPanel = (ctx, taskId, opts = {}) => {", "\n  };\n")
+        draw = block_after(panel, "const draw = () => {", "\n    };\n")
+        self.assertNotIn("RB.action(", draw, "Cancel is made once, outside the redraw")
+        self.assertNotIn("fill(box", draw)
+        self.assertNotIn('class: "task", "aria-live"', panel, "only the short status line is live")
+        self.assertIn('role: "status", "aria-live": "polite"', panel)
+        self.assertIn('"aria-valuenow"', draw)
+
+    def test_the_running_job_card_is_built_once(self):
+        view = block_after(read("views/run.js"), "function viewRunning(ctx) {", "\n  }\n")
+        draw = block_after(view, "const draw = () => {", "\n    };\n")
+        self.assertLess(view.index('RB.action("Stop"'), view.index("const draw = () => {"))
+        self.assertLess(view.index('RB.action("Force stop"'), view.index("const draw = () => {"))
+        self.assertNotIn("RB.action(", draw)
+        self.assertNotIn("fill(body", draw)
+        self.assertIn("RB.hold(stopButton", draw)
+
+    def test_the_release_tab_uses_the_whole_answer(self):
+        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done) {", "\n  }\n")
+        for needed in ("rel.choices", "rel.reason", "rel.note", "rel.in_library", "answer.note",
+                       "asset: chosenAsset", 'type: "radio", name: "asset"'):
+            self.assertIn(needed, tab)
+
+    def test_the_source_plan_is_shown_as_it_is(self):
+        source = read("views/runners.js")
+        text = block_after(source, "const commandText = line =>", ";\n")
+        self.assertIn("line.text", text)
+        self.assertIn("plan.notice", source)
+        self.assertIn("plan.env", source)
+        self.assertIn("static.rust-lang.org", source, "the notice's fallback names where the build downloads from")
+        self.assertNotIn("githubLink(need.url", source, "an installer address off GitHub is text to copy")
+        self.assertIn("RB.copy(need.url", source)
+        confirm = block_after(source, 'RB.confirm("Build this project?"', ");\n")
+        self.assertIn("noticeOf(plan)", confirm)
+        self.assertIn("envList(plan)", confirm)
+
+    def test_a_picked_program_gets_a_version(self):
+        source = read("views/runners.js")
+        pick = block_after(source, "function pickTab(ctx, body, done) {", "\n  }\n")
+        self.assertIn("version: version.value.trim() || null", pick)
+        self.assertIn("!found.build_id", pick)
+        self.assertRegex(source, r'/update`, \{kind: "picked", version: version\.value\.trim\(\) \|\| null\}')
+
+    def test_settings_folders(self):
+        source = read("views/settings.js")
+        for needed in ('action: "check_paths", sizes: true', 'action: "open_folder"', '"Run setup again"',
+                       'RB.go("setup")', 'action: "make_private"'):
+            self.assertIn(needed, source)
+        self.assertIn('? "Download again" : "Download"', source)
+
+    def test_setup_asks_before_making_a_folder_private(self):
+        welcome = block_after(read("views/setup.js"), "PANELS.welcome = async", "PANELS.game = async")
+        self.assertIn("extra.can_make_private", welcome)
+        self.assertLess(welcome.index("RB.confirm("), welcome.index("make_private: true"))
+        self.assertIn("steps 2-4, 6 and 7 are optional", read("views/setup.js"))
+
+
 if __name__ == "__main__":
     unittest.main()
