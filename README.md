@@ -1,250 +1,324 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # rbench
 
-rbench answers one question for one PC: which of four "runners" of the same game runs it best right now.
+**Runner benchmark: measure and compare runner builds on your PC.** rbench flies the same scripted camera route
+through the same title in several runners (and in several builds of one runner), records every frame with Intel
+PresentMon, checks that each run was made under the conditions it claims, and tells you which build is faster and
+whether the difference is larger than the noise.
 
-It flies the same scripted camera flight in each runner, records every frame the runner presents with Intel
-PresentMon, cuts the frames into the six zones of the flight, computes the same figures for every runner, checks
-that each run was made under the conditions it claims, and writes a report per run and a side-by-side comparison.
+- **Status:** version 0.2.0, the first public version. Tested with NVIDIA graphics cards; on AMD and Intel cards
+  rbench uses preset b and marks the results "graphics vendor not verified". Windows 10 and 11, x64 only.
+- **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
+  compare. rbench lists no runner repositories: you add the ones you trust. Building a runner from source runs that
+  project's own build scripts on your PC, so build only projects you trust.
+- rbench is not affiliated with the game's publisher, with the authors of any runner, or with Kelvaroq.
 
-| Runner | What it is | How rbench starts it |
-| --- | --- | --- |
-| `vodka` | compatibility layer, built from source | `vodka.exe run <game exe> --execute --console series-x` |
-| `kovak` | the same family, built from source | `kovak.exe run <game exe> --execute --console series-x` |
-| `yotikz` | the same family, built from source | `yotikz.exe run <game exe> --execute --console series-x` |
-| `kelvaroq` | a finished product with its own launcher and a built-in benchmark of the same flight | `kelvaroq-cli.exe bench 1 ... --json` |
+![The Compare screen with constructed demo data: two runner builds, three repeats each, one repeat invalid](docs/images/compare-demo.png)
 
-The first three are called the source runners below. How the flight is made, measured and checked is in
-[docs/method.md](docs/method.md). The plan for the first supervised runs on a real PC is in
-[docs/first-runs.md](docs/first-runs.md). Third-party work the tool relies on is listed in [NOTICE.md](NOTICE.md).
+*The Compare screen, with constructed demo data (no real measurement).*
 
-## What it needs
+Contents: [Before you start](#before-you-start) · [Install](#install) ·
+[First start](#first-start-the-setup-wizard) · [Add runners](#add-runners) · [Run a benchmark](#run-a-benchmark) ·
+[Results and comparisons](#read-results-and-compare) · [What rbench does to your PC](#what-rbench-does-to-your-pc) ·
+[Troubleshooting](#troubleshooting) · [Command line](#command-line) · [Build from source](#build-rbench-from-source) ·
+[Licence](#licence-and-third-party-notices)
 
-- Windows 10 or 11 and a console started with "Run as administrator". PresentMon's trace session needs it, so a
-  real run refuses to start without it.
-- Python 3.12. rbench uses the standard library only.
-- PresentMon 2.6.1, the console program `PresentMon-2.6.1-x64.exe` from Intel's PresentMon releases. Its SHA-256
-  is pinned in the configuration.
-- Kelvaroq installed. Even when only the source runners are measured, the flight's script hook
-  (`shvi_core.dll`), the flight plugin (`benchmark_flyover.asi`) and the benchmark save are copied from it.
-- The source runners built, with their usual shader caches. A cold cache takes many minutes to fill and makes the
-  first run much slower.
-- The game's executable.
-- A data folder of the game in which the game has been played at least once in a source runner (for example the
-  one vodka uses). rbench copies the game's settings profile container from it, so that the game does not show its
-  first-run setup screens.
-- Visual Studio 2022 Build Tools (C compiler) to build rbench's small `xinput1_4.dll` once.
-- Optional: a VISE runtime, the second-choice way to load the flight plugin.
-- A screen that shows the game during every run: on a laptop, the lid open (or another screen connected) and the
-  display on. On 2026-12-15 two runs of zone 1 with the lid closed and no other screen flew to the end, but
-  PresentMon recorded no frame at all, not even of the desktop compositor. The cause, no frame shown on any screen,
-  is inferred from those runs and not yet proven with the lid open (details in
-  [docs/first-runs.md](docs/first-runs.md), section 0). A closed laptop also cools differently, so such runs would
-  not be comparable with lid-open runs anyway. `doctor` and every real run check it; see below.
+The [user guide](docs/user-guide.md) describes every screen and setting; [how rbench measures](docs/method.md)
+describes the flight, the figures and the checks.
 
-## Set-up
+## Before you start
 
-1. Copy `config.example.json` to `config.local.json` beside `bench.py` and fill in the paths of this PC.
-   `%NAME%` references to environment variables are expanded. `config.local.json` is never committed.
+You need:
 
-   | Key | Meaning |
-   | --- | --- |
-   | `work_dir` | the work folder: everything rbench creates goes there (hosts, vendor files, runs) |
-   | `game_exe` | the game's executable |
-   | `presentmon_exe`, `presentmon_sha256` | PresentMon 2.6.1 and its SHA-256 |
-   | `fake` | `true` runs a stand-in runner and synthetic frames, for tests without the game |
-   | `profile_container` | a data folder of the game that has been played (the folder that holds `7952987A`), or the `SettingsProfileSettings~...` folder itself |
-   | `kelvaroq.install_dir`, `kelvaroq.data_dir`, `kelvaroq.game` | where Kelvaroq is installed, its data folder, and the game's number in its library |
-   | `kelvaroq.timeout_s` | optional: a fixed time-out for a Kelvaroq run in seconds; `null` uses an estimate from Kelvaroq's plan |
-   | `vise.runtime_dir` | optional: where a VISE runtime lies |
-   | `runners.<name>.exe` | the runner's installed exe |
-   | `runners.<name>.cache_dir` | the runner's shader cache folder |
-   | `runners.<name>.shader_replace` | the runner's shader replacement folder, if it has one |
-   | `runners.<name>.source_dir` | the runner's source folder; rbench reads its version with `git describe` |
+1. **Windows 10 or 11, x64.** Administrator rights once to install, and once per app session for the frame capture
+   (one prompt: PresentMon's event trace needs it).
+2. **Your own copy of the game's executable.** rbench reads it to check that it is the build its route was made for
+   (image time stamp and size) and never changes it.
+3. **A manual save made in free roam**, outside a mission, in any runner's data folder. No such save yet? The setup
+   wizard's "Play once" starts a runner for you (no benchmark): play until free roam, save manually in the pause
+   menu, quit, and rbench takes a copy of that save. Kelvaroq is not needed for this.
+4. **A graphics card that runs the runners.** rbench is tested on NVIDIA cards (default preset a: 4K output, DLSS
+   Quality). On AMD and Intel cards rbench uses preset b (the title's own upscaler) and marks every result "graphics
+   vendor not verified".
+5. **Runners**: the programs that run the title and that you want to compare, as an `.exe` you already have, or as
+   a public GitHub repository (its newest release, or built from source).
+6. **Only to build a runner from source:** git, rustup with cargo, the Visual Studio 2022 Build Tools (C++ x64) and
+   the Windows SDK, installed by you. rbench names what is missing and never installs a toolchain itself.
 
-2. In an elevated PowerShell:
+How long things take:
 
-   ```
-   python -I C:\bench\rbench\bench.py setup
-   python -I C:\bench\rbench\bench.py doctor
-   ```
-
-   `setup` copies the hook, the plugin, the save and the settings profile container into `<work_dir>\vendor`,
-   builds the proxy DLL, and makes a private copy of each source runner in `<work_dir>\hosts`. `doctor` must end with
-   `result: ready for a run`. `bench.ps1` does the same for Windows PowerShell 5.1: `.\bench.ps1 doctor`.
-
-The tool is always started as `python -I <repository>\bench.py <command>`; the examples below shorten that to
-`bench.py`.
-
-## Commands
-
-| Command | What it does | Example |
-| --- | --- | --- |
-| `doctor` | shows the state of everything a run needs; changes nothing | `bench.py doctor` |
-| `setup [--force]` | vendor files, proxy build, hosts; `--force` copies and builds again | `bench.py setup` |
-| `run <runner> [options]` | one benchmark run | `bench.py run vodka --zones 1,2` |
-| `summarize <run folder or run id>` | analyses, checks and reports a run folder again | `bench.py summarize 20261215T101500Z-vodka-a` |
-| `compare [<run> ...] [--latest] [--preset a] [--out FILE]` | a side-by-side comparison | `bench.py compare --latest --preset a --out C:\bench\compare-a.md` |
-| `list` | the runs, newest first, with status, mean frame rate and verdict | `bench.py list` |
-| `stop` | emergency stop from a second console, or clean-up after a crash | `bench.py stop` |
-
-Options of `run`:
-
-| Option | Meaning |
+| What | Time |
 | --- | --- |
-| `--preset NAME` | `a` (default), `a-taa1`, `b`, or `settings-probe` (the files in `presets\`) |
-| `--zones 1,2` or `--zones all` | which zones to fly (default: all six) |
-| `--warm` | fly the zones twice in one game session and measure only the second lap |
-| `--provider shvi` or `--provider vise` | how the flight plugin is loaded into a source runner (default `shvi`) |
-| `--input keys` or `--input script` | how buttons are pressed (default `keys` for `shvi`, `script` for `vise`) |
-| `--label TEXT` | free text stored with the run |
-| `--dry-run` | prepares the run folder and prints the command line and environment; starts nothing |
-| `--settings-xml FILE` | an experiment only: puts a game settings file into the run's data folder (see docs/first-runs.md) |
+| Install | about 1 minute |
+| Setup wizard | 10 to 15 minutes, plus the time to reach free roam if you still need a save |
+| One run of all six zones with the warm lap | about 19 minutes; the first start of a new build takes longer while the runner prepares its shaders |
+| The default job: 3 runners x 3 repeats | about 3 hours |
 
-`--provider`, `--input` and `--settings-xml` do not apply to `kelvaroq`, which flies the route itself.
+## Install
 
-Examples:
+1. Download `rbench-<version>-setup.exe` and `SHA256SUMS.txt` from the project's [Releases page](../../releases).
+2. Check the file before you start it. In PowerShell:
 
-```
-bench.py run vodka --dry-run
-bench.py run kovak --preset a --zones all
-bench.py run yotikz --zones 2,5 --warm --label "after driver update"
-bench.py run kelvaroq --preset a
-bench.py compare C:\bench\runs\20261215T101500Z-vodka-a C:\bench\runs\20261215T103000Z-kovak-a
-```
+   ```
+   Get-FileHash .\rbench-0.2.0-setup.exe -Algorithm SHA256
+   ```
 
-Exit codes of `run`: 0 complete, 1 failed, 2 wrong arguments, 3 incomplete (some passes finished), 4 refused before
-anything was started, 5 aborted (stopped by you, by `bench.py stop`, or because another runner or the game was
-started).
+   The hash must equal the setup's line in `SHA256SUMS.txt` (upper or lower case does not matter).
+3. Start the setup. While rbench's releases are not code-signed, Windows SmartScreen may say "Windows protected your
+   PC": choose "More info", then "Run anyway". The administrator prompt then names an unknown publisher.
+4. The setup asks for administrator rights once and installs for all users into `C:\Program Files\rbench`, with a
+   Start menu entry "rbench" (a desktop shortcut only if you tick it).
+5. rbench's window needs the **Microsoft Edge WebView2 Runtime**, which Windows 11 and most Windows 10 PCs already
+   have. If it is missing, the setup runs Microsoft's WebView2 installer, which downloads the runtime from Microsoft.
+   **Offline, or blocked by a proxy or a policy?** The setup still finishes and says so. Install the runtime later
+   from Microsoft's WebView2 page (its "Evergreen Standalone Installer" works offline), or start
+   `rbench.exe --browser` to use rbench in your web browser instead.
 
-The console shows one line per stage with the seconds since the start, for example `[  95.2] plugin anchored: the
-game is in the world`. The same lines go to `harness.log` in the run folder. The last lines give the run's status,
-the mean of the zones' frame rates and the verdict.
+The release page also holds `rbench-<version>-source.zip` and the hook pack's source zip: the complete corresponding
+source of what the setup installs.
 
-## Reading a report
+Uninstall from Windows Settings, Apps. The uninstaller removes the program and its capture folders and asks whether
+to keep your data (results, runner builds, settings); the default is to keep it.
 
-Each run folder `<work_dir>\runs\<UTC time>-<runner>-<preset>` holds `report.md`. It begins with the verdict:
+## First start: the setup wizard
 
-- **VALID**: every check passed and the frame capture is healthy.
-- **VALID, WITH WARNINGS**: the figures stand, with something you should know; the warnings are listed.
-- **INVALID**: a check failed, the capture is not healthy, or no measured pass has figures. The figures are shown,
-  but they do not describe the run the preset names.
-- **NOT CHECKED**: the checks have not run (for example the run was analysed with a missing module).
+rbench opens a setup wizard on its first start. Every step can be revisited later in the Setup tab.
 
-Then: what was run (runner and version, preset, zones, PC, power, the lid and the screen at the start and the end,
-provider), the figures per zone and for all zones pooled, passes without figures and why, the frame capture's health,
-how the frames reached the screen (present mode, frames flagged as not displayed, the share of frames held at the 60
-fps limit), every check that did not pass with what it expected, what it found and the line it found it in, and for
-Kelvaroq our figures beside Kelvaroq's own.
+1. **Welcome and data folder.** What rbench does, the prerequisites above, where your data is kept and what rbench
+   uses the network for. Then the data folder check. The runners, the flight plugin and PresentMon work only with
+   plain, short paths, so every folder rbench runs in must be **plain ASCII, without spaces, and short** (a run
+   folder at most 120 characters). The default data folder is `%LOCALAPPDATA%\rbench`, under your user profile; if
+   your account name has a space or a non-ASCII letter, that path breaks the rule. rbench then uses the folder's 8.3
+   short name when the drive has 8.3 names (they can be switched off per drive: `fsutil 8dot3name query C:`), and
+   otherwise asks you to choose a folder and proposes one such as `C:\rbench-data`.
+2. **Game file.** Pick the game's executable. rbench checks that it is a 64-bit program with the expected image time
+   stamp and size, and keeps its path in your settings only.
+3. **Runtimes.** The runners need runtime libraries in the exact versions they were built for. rbench shows your
+   graphics card and offers the Direct3D 12 Agility runtime (from Microsoft's NuGet), and on NVIDIA cards also DLSS
+   and Streamline (from NVIDIA's GitHub repositories). Each item shows its source, its licence and its size; nothing
+   is downloaded until you choose Download. Every file is checked against a pinned SHA-256 and its signer.
+4. **Frame capture.** "Test capture" starts rbench's capture helper (one administrator prompt), which checks the
+   bundled PresentMon (version, hash, Intel's signature) and stops again.
+5. **First runner.** Add at least one runner (see [Add runners](#add-runners)). Kelvaroq, if installed, is shown as
+   already available.
+6. **Title profile.** The game asks for its terms and brightness on its first start. rbench needs a settings profile
+   in which you answered them yourself: it finds one in your runners' data folders, or "Play once" starts a runner in
+   a fresh folder, you answer those screens and quit, and rbench takes a copy.
+7. **Benchmark save.** Pick a manual save made in free roam (autosaves are marked as a poor choice). No usable save?
+   "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. If Kelvaroq is
+   installed, its bundled save can be used instead (copied into rbench's data folder on this PC only).
+8. **Flight check.** One short flight of zone 1 (about 3 minutes) checks the hook, the plugin, the save and the
+   capture. A failure names the step that failed. You may skip it; the setup then says "not checked".
+9. **Done.** Add more runners, or run a benchmark.
 
-The figure columns: FPS is frames divided by the time they took; `1% low` and `0.1% low` are the frame rate over the
-slowest 1 % and 0.1 % of the frames; `p50` to `p99.9` are frame-time percentiles in ms (p50 is the median);
-`Over 100 ms` counts frames longer than 100 ms; `Worst` is the longest frame. The definitions are in
-[docs/method.md](docs/method.md).
+## Add runners
 
-`bench.py list` and the last console line show the same verdict as `report.md`.
+Runners tab, "Add runner". A runner keeps several builds side by side; every result names the exact build.
 
-## Reading a comparison
+- **Pick program.** Choose a runner `.exe` you already have. rbench inspects it without starting it (a 64-bit
+  runner program of a family rbench can fly), finds its shader folder, and copies the program and its files into
+  its library. Your original folder is only read.
+- **GitHub release.** Paste a repository address such as `https://github.com/<owner>/<repo>` (or `owner/repo`).
+  rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use, and asks
+  before it downloads. It downloads only from GitHub's own hosts, checks the size and the SHA-256 that GitHub and the
+  release publish, unpacks safely and keeps only the runner's files. Installers are never run. Later, "Check for
+  updates" finds a newer release; an update adds a new build and keeps the old one.
+- **Build from source.** Paste a repository address and choose a tag, branch or commit (the newest release tag by
+  default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools, the Windows
+  SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
+  `rustup toolchain install` (only when the project's toolchain is missing), `cargo fetch --locked` and
+  `cargo build --release --locked --offline`. The build runs with your normal rights; Cancel stops the whole build,
+  and nothing enters the library unless the build succeeded and passed the checks. A build never runs during a
+  benchmark.
+- **Kelvaroq** (optional) is not added: when it is installed, rbench finds it and lists it as a runner.
 
-`bench.py compare` writes Markdown with these parts:
+rbench recognises a runner from the program itself (its environment-variable prefix and build id) and applies the
+matching profile: the settings it understands, its log lines, its start-up time. A runner of the same family that
+rbench does not know gets the generic profile, and its results say so.
 
-- **Result**: for each zone and for all zones pooled, the fastest runner, or why none is named. A runner is called
-  fastest only when its mean frame rate is more than 3 % above the runner-up's and its median frame time is at
-  least 3 % shorter. Two identical runs on the PC this tool was built on differed by up to 2.3 % in a zone's mean,
-  and a single long freeze moved one zone's mean by 8 %, so a smaller lead is noise. No lead is named in a zone where
-  the title's 60 fps limit held one of the runs (the check `cap.frame_interval_share` warned), because there the
-  frame rate says little about the runner.
-- **Can these runs be compared?** Every condition that must be equal: route and zones (and warm lap), preset,
-  benchmark save, settings profile container, hook, graphics card and driver, display mode, power source and plan,
-  the laptop's lid (open or closed: a closed laptop cools differently), what is drawn over the picture, whether the
-  game's own settings in force are proven, the game's temporal anti-aliasing field, tool version and frame source.
-  Runs that are not valid are not ranked. When the valid runs do not all agree, the largest group of runs that do
-  agree is ranked and the others are named with the conditions in which they differ; when no group is the largest,
-  nobody is ranked.
-- One table per figure group (frame rate, lows, frame-time percentiles, stutter): zones as rows, runs as columns.
-- The game's own settings side by side, how the frames reached the screen, and the verdict of each run with its
-  reasons and warnings.
+Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
+build (one administrator prompt) lets the runner set it; results show whether it was set.
 
-Lows, high percentiles and stutter counts moved by tens of percent between identical runs; they are shown for
-information and never decide who is fastest.
+## Run a benchmark
 
-## What a run does to the PC, and what it never touches
+Run tab. Choose:
 
-A run, and `setup`, write only inside the work folder:
+- **Runners and builds** (tick boxes).
+- **Preset**: `a` = 4K output, DLSS Quality (render 2560x1440), frame generation off (the default on NVIDIA cards);
+  `b` = 4K output, the title's own upscaler (the default on other cards). Both pin six of the title's own settings to
+  the same values in every runner. `a-taa1` is preset a with the title's temporal anti-aliasing field at 1 in every
+  runner (for comparisons with Kelvaroq).
+- **Zones**: all six by default (449 seconds of measured flight).
+- **Repeats**: 3 by default. Repeats of one build are combined; they are how rbench knows the noise.
+- **Warm lap**: on by default. The route is flown once unmeasured first, so that the measured lap does not include
+  the runner preparing its shaders (runs without it often fail the check for pipelines made during the flight).
+- **Order**: interleaved (each runner once, then again, so that slow drift such as heat hits all of them alike) or
+  grouped.
+- **Compare with Kelvaroq on equal terms** (shown when Kelvaroq is ticked): every runner uses preset `a-taa1` and
+  Kelvaroq's bundled save, so that Kelvaroq's runs can be ranked with the others.
 
-- `hosts\<runner>-<provider>\`: a private copy of each source runner, with rbench's `xinput1_4.dll` beside the exe.
-  That DLL does nothing unless the run's environment asks for it.
-- `vendor\`: copies of Kelvaroq's hook, plugin and benchmark save, of the settings profile container, and of the
-  VISE runtime.
-- `runs\<run id>\`: everything of one run, including the game's data folder for that run.
-- `LIVE-RUN.lock` while a run is live, and `LIVE-RUN.stop` while `bench.py stop` asks a run to end.
-- `kelvaroq-profiles\`: a Kelvaroq preset file to save by hand, only if a preset names a Kelvaroq profile that is
-  missing.
+The plan shows the run order, a time estimate and a preflight list before you press Start. One job runs at a time.
 
-During a run rbench also:
+During a run the game runs full-screen: keep your hands off the mouse and keyboard, and keep the game on a screen (on
+a laptop: lid open, or another screen connected, and the display on). rbench brings the runner's window to the
+front, presses the buttons the game needs through its own virtual controller in that runner only, and flies the
+camera along the route. The Run tab shows the stages, the zone timer and the runner's warnings; frame rates appear
+when the run ends, because PresentMon's file stays locked while it records.
 
-- uses each runner's normal shader cache read-write, as any start of the runner does;
-- runs one PresentMon trace session named `bench_pm_frames`, which records the presents of every process with the
-  runner's exe name, and stops it at the end;
-- keeps the PC awake, brings the runner's window to the front, and presses buttons in that runner only (through
-  rbench's virtual controller or the runner's own scripted-input file);
-- for Kelvaroq, runs `kelvaroq-cli bench`. Kelvaroq's launcher then plays its benchmark as it always does: it puts
-  its own settings into the game's files for the run and restores them afterwards, and writes its run folder under
-  `%APPDATA%\Kelvaroq\benchmarks`. rbench only reads Kelvaroq's folders and copies the run into its own run folder.
+**Stop** closes the runner's window, stops the capture and marks the run aborted; the remaining runs of the job are
+skipped. "Force stop" appears 60 seconds later and ends the runner at once. A Kelvaroq run is stopped by Kelvaroq's
+own stop command and then by closing its game window.
 
-rbench never writes to the installed runner folders, the runners' own data folders and saves, the game's folder,
-Kelvaroq's folders, or source trees, and it changes no Windows setting (power plan, display mode, graphics driver
-settings). It ends only processes it started itself: its runner, its PresentMon, and kelvaroq-cli; and, as the last
-step of stopping a Kelvaroq run that ignores the stop command, Escape and a close message, the Kelvaroq engine
-started by that run. `bench.py stop` never ends a Kelvaroq process; it names any that still run.
+## Read results and compare
 
-A run refuses to start (exit code 4, nothing changed) when another run is live, a runner, Kelvaroq's engine or a
-build (cargo, rustc) is running, the console is not elevated, a needed file is missing, or the game's frames could
-not be seen on any screen: the laptop's lid closed with no other screen active, or the display switched off. It
-warns, and goes on, when the lid is closed with an external screen active (or with screens that cannot be read) or
-the display is dimmed. A dry run only reports these. Every run records the lid and the screens at its start and at
-its end in `run.json` (`display_state`); a run whose frames could not be seen at either moment is INVALID (check
-`run.display`, flag `display_not_shown`), and one whose lid was opened or closed meanwhile gets a warning (flag
-`lid_changed`). It stops at once, with status aborted, when the game or another runner is started during the run; it
-closes its own runner, never yours.
+Every run gets a **verdict**:
 
-## How to stop a run
+- **valid**: every check passed and the frame capture is healthy;
+- **valid with warnings**: the figures stand, with something you should know (listed);
+- **invalid**: a check failed, the capture is not healthy, or no zone has figures. The figures are shown but never
+  ranked; the failed checks say why, in plain words.
 
-- **Ctrl+C** in the run's console: the run stops in order: the runner is closed, the capture stopped, the run's
-  files are analysed, the lock is removed, and the exit code is 5. A second Ctrl+C cuts the waits short.
-  **Ctrl+Break** does the same.
-- **`bench.py stop`** from a second elevated console: asks the live run to stop and waits for it (up to 2 minutes, 3
-  minutes and 20 seconds for Kelvaroq), then ends what is left of ours. It ends with `stop: nothing of ours is left`
-  (exit code 0) or says what could not be cleaned up (exit code 1).
-- **After a crash** (the console was killed, the PC rebooted): run `bench.py stop` from an elevated console. It ends
-  our runner and capture if they still run, marks the run aborted and removes the lock. The next run also removes a
-  stale lock and marks its run aborted, but `doctor` will name a capture that is still running.
-- **Closing the console window** gives the run about five seconds before Windows ends it: enough for the lock and the
-  run record, not always for the capture. Run `bench.py stop` afterwards.
-- **Kelvaroq**: the run asks Kelvaroq's own stop command, then presses Escape in the game's window, then closes it.
-  If `bench.py stop` reports that Kelvaroq still runs, press Escape in the game's window, which is Kelvaroq's own
-  documented way to end a benchmark, and wait for Kelvaroq to close.
+The figures, per zone and for the run: the **mean of zones** (the average of the zones' frame rates, each zone the
+same weight: the headline figure), the frame rate over all frames, 1 % and 0.1 % lows, the median frame time and the
+95th, 99th and 99.9th percentiles, frames over 100 ms, and the worst frame. Each zone has a frame-time chart and a
+histogram. [How rbench measures](docs/method.md) defines each figure.
 
-## Testing without the game
+The **Compare** tab ranks runner builds:
 
-Each test file runs on its own: `python -I C:\bench\rbench\tests\test_report.py`. To run all of them, run each
-`tests\test_*.py` in turn. They need no game, no runner and no Kelvaroq engine. Some read Kelvaroq's installed
-documentation or its two built-in benchmark runs when they are on the PC and are skipped otherwise;
-`test_presentmon.py` runs PresentMon briefly when the console is elevated; `test_proxy.py` builds small C fixtures
-when the Build Tools are installed.
+- Runs of the same build are **repeats**. A build's figure is the **median of its valid repeats**; repeats are never
+  ranked against each other. Two builds of one runner are ranked against each other: that is how builds are
+  compared.
+- The **repeat spread** of a build is (largest - smallest) / median of its valid repeats' mean of zones.
+- A **lead** is called only when the leader's mean of zones is at least 3 % above the runner-up's **and** the
+  runner-up's median frame time is at least 3 % longer. When a build's repeats spread more than 3 %, that spread is
+  the noise to clear instead. Identical runs differ by a few percent, and one long freeze moves the mean but not the
+  median. Lows, high percentiles and stutter counts are shown but never decide.
+- The **comparability banner** groups the conditions the runs were made under:
+  - **blocking** differences stop a ranking (for example the route, the zones, the preset, the save, the graphics
+    card and driver, the display mode, the power source, the laptop's lid): only the largest group of builds that
+    agree is ranked, and the others are listed as "not ranked" with the fields that differ;
+  - **caveats** are named beside the lead but do not stop it (for example the hook or plugin build, the warm-up, the
+    runners' rights, rbench's version; Kelvaroq uses its own hook, plugin and warm-up);
+  - **information** is only shown (for example the runner build itself).
+- **Invalid runs** are listed apart with their reason, unless you tick "Include invalid runs".
 
-With `"fake": true` in a configuration file, `bench.py --config FILE run vodka --zones 1,2` runs a stand-in runner
-(`tests\fake_runner.py`) and synthetic frames through the whole tool in about a minute. Such runs are INVALID on
-purpose: the stand-in flies twenty times too fast.
+Exports (Markdown, CSV, JSON) and "Copy diagnostics" leave out folder paths, your user and machine name, the game
+file's hash and the profile id.
 
-## Repository
+## What rbench does to your PC
 
-```
-bench.py, bench.ps1     the launcher and a wrapper for Windows PowerShell 5.1
-config.example.json     every configuration key, with example values
-rbench\                 the Python package
-proxy\                  the C source of xinput1_4.dll and its build script
-presets\                the presets
-routes\                 the flight route
-tests\                  the tests and their fixtures
-docs\                   method.md, first-runs.md
-```
+**Folders.**
+
+| Folder | What is in it |
+| --- | --- |
+| `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
+| `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
+| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes; movable in Settings), `snapshots\` (copies of your save and profile), `logs\`, the window's `WebView2\` data |
+
+A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
+the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
+
+rbench never writes into the game's folder, a runner's original folder, your own data folders and saves (it only
+copies from them) or Kelvaroq's folders, and it changes no Windows setting (power plan, display mode, graphics
+driver settings) except the NVIDIA profile when you apply it.
+
+**Processes and rights.**
+
+- `rbench.exe` runs with your normal rights. It holds the window, the engine and a small web server for its own page
+  that listens on `127.0.0.1` only (a one-time secret and a session cookie; no other PC can reach it).
+- **Runners** start with standard rights (also when rbench itself runs as administrator, unless you change that in
+  Settings, Advanced) inside a Windows job object, so they end when rbench ends. While a run is live, rbench keeps the
+  PC awake, and it stops the run at once when the game or another runner is started.
+- **Frame capture:** `rbench-capture.exe` is the only part with administrator rights (one prompt per app session).
+  It runs only the bundled, signature-checked PresentMon, which records the frames of processes with the runner's
+  program name in an event-trace session named `rbench_pm_frames`; it takes no program, path or switch from the app.
+  It exits after 30 minutes without work, and stops its capture in order when you log off or shut down.
+- **Build tools** (git, rustup, cargo) run with your normal rights, only for "Build from source".
+- rbench ends only processes it started itself.
+
+**Network.** rbench connects only for what you ask, plus the update checks:
+
+| Host | What for | When |
+| --- | --- | --- |
+| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional VISE download | when you add or update a runner or download VISE; update checks at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
+| Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
+| NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
+| Microsoft | the WebView2 Runtime, by Microsoft's installer | at install, only if the runtime is missing |
+| GitHub, `static.rust-lang.org`, `crates.io` | git, rustup and cargo of a source build (your own tools) | "Build from source", after your yes |
+
+**No telemetry.** rbench sends no usage data, results or crash reports anywhere.
+
+## Troubleshooting
+
+The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
+
+- **"The data folder cannot be used"**: its path has a space or a non-ASCII letter, or is too long. Choose a folder
+  such as `C:\rbench-data` in Setup, step 1, or in Settings, Folders.
+- **The capture test fails, or a run says the capture is not ready**: the administrator prompt was declined (choose
+  "Test capture" again and answer Yes), or a capture of an earlier session is left over (Settings, Frame capture,
+  "Clean up"). From a source checkout the capture needs a console started as administrator.
+- **The hook or the plugin did not load** (flight check or run): "Verify hook pack" in Settings, and check that the
+  runner build passed detection. An antivirus program may have removed or blocked a file of the hook pack or of
+  rbench's proxy: restore it, or reinstall rbench.
+- **The save does not start in free roam** (the flight check fails before zone 1, or the camera is not on the
+  route): load the save in the game yourself. If it starts in a mission or a cut-scene, make a new manual save in free
+  roam (Setup, step 7, "Play once to make a save").
+- **No frames recorded**: the game must be shown on a screen during the whole run. With a laptop's lid closed and no
+  other screen, or with the display switched off, nothing is shown and PresentMon records nothing; such runs are
+  refused, or invalid.
+- **"rbench shows its window with the Microsoft Edge WebView2 Runtime, which this PC does not have"**: install the
+  runtime from Microsoft's WebView2 page, or choose No to use rbench in your web browser (`rbench.exe --browser`).
+- **A source build fails**: the message names the cause in plain words (linker or Windows SDK missing, a locked
+  dependency refused, a compile error at that commit, disk full, an antivirus program); the build log is kept in the
+  runner's `logs\` folder. Nothing enters the library.
+- **SmartScreen or an antivirus program warns**: compare the setup's SHA-256 with `SHA256SUMS.txt`. rbench embeds
+  Python, ships a controller proxy DLL and a hook DLL that loads into the runner, which heuristics may dislike.
+
+## Command line
+
+`rbench-cli.exe` in the install folder runs the same engine without the window:
+
+| Command | What it does |
+| --- | --- |
+| `rbench-cli doctor` | the state of everything a run needs; changes nothing |
+| `rbench-cli runners` | the runners a run may name, with profile and default build |
+| `rbench-cli run <runner> [--build KEY] [--preset a] [--zones 1,2] [--warm] [--label TEXT] [--dry-run]` | one benchmark run |
+| `rbench-cli job <file> [--plan]` | several runs as one job, from a job request file |
+| `rbench-cli play <runner> [--purpose profile]` | Play once (`--purpose save` to make a save) |
+| `rbench-cli list`, `summarize <run>`, `compare [<run> ...] [--latest]` | the runs; a run's report again; a comparison |
+| `rbench-cli stop` | from a second console: stop the live run and clean up |
+| `rbench-cli --fake <command>` | the same with a stand-in runner and synthetic frames: no game, nothing elevated |
+
+The installed `rbench-cli` uses the capture helper like the app. Every command and option is in the
+[user guide](docs/user-guide.md#command-line).
+
+## Build rbench from source
+
+The engine is Python with the standard library only; the window is plain HTML, CSS and JavaScript without a build
+step. In a clone of this repository, with Python 3.12 or later:
+
+| Command | What it does |
+| --- | --- |
+| `python -I tools/run_tests.py` | every test file on its own, then the totals |
+| `python -I tools/dev_server.py --fake --demo --open` | the UI in your browser, in fake mode, with constructed demo runs |
+| `python -I bench.py --fake setup`, then `python -I bench.py --fake run vodka --zones 1` | a fake run from the checkout: a stand-in runner and synthetic frames, nothing elevated (set `RBENCH_DATA_ROOT` to a test folder first to keep your own data folder out of it) |
+
+A real run from a checkout needs a console started as administrator (the capture helper accepts only the installed
+launchers), the hook pack unpacked into `hookpack\`, and rbench's controller proxy built with `proxy\build.cmd`
+(Visual Studio 2022 Build Tools). The launchers are built with `launcher\build.cmd`, the install image with
+`tools\build_dist.py` and the installer with Inno Setup from `installer\rbench.iss`; `.github/workflows/release.yml`
+is the exact recipe of a release. The hook pack (script-hook core, native table, flight plugin) is built in its own
+repository, and its releases hold its complete source.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): GPL-3.0-or-later, a Developer Certificate of Origin sign-off, no game files and
+nothing that describes your PC. Report security problems privately: [SECURITY.md](SECURITY.md).
+
+## Licence and third-party notices
+
+rbench is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version
+([LICENSE](LICENSE)). It comes with no warranty. Copyright (C) 2026 The rbench contributors.
+
+[NOTICE.md](NOTICE.md) lists the third-party parts rbench includes, downloads on your request, or works with.

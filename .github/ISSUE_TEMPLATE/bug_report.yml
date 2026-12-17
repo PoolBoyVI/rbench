@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+name: Bug report
+description: Something in rbench does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you attach anything: rbench's files can hold folder names of your PC, often with your Windows user
+        name. Replace them (for example with `C:\work`). "Copy diagnostics" (About) and the exports leave them out
+        already. Never attach game files, saves, settings profiles, or files of a runner or of Kelvaroq.
+
+        A security problem? Do not open an issue: see SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: rbench version
+      description: Shown under About, or in the first line of `rbench-cli --help`.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it happened
+      options:
+        - Install or uninstall
+        - Setup wizard
+        - Runners (adding, updating, building)
+        - A benchmark run
+        - Results or Compare
+        - Settings or About
+        - Command line (rbench-cli)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: runner
+    attributes:
+      label: Runner and build
+      description: The build label rbench shows, and how you added it (picked program, GitHub release, built from source, Kelvaroq).
+  - type: dropdown
+    id: gpu
+    attributes:
+      label: Graphics card vendor
+      options: [NVIDIA, AMD, Intel, other or not relevant]
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: details
+    attributes:
+      label: Diagnostics and log lines
+      description: Paste "Copy diagnostics" (About), the message rbench showed, or the lines of harness.log, report.md or app.log that matter, with paths replaced.
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Checks
+      options:
+        - label: I removed my user name and private folder names from what I pasted or attached.
+          required: true
+        - label: I attached no game file, save, settings profile or third-party binary.
+          required: true

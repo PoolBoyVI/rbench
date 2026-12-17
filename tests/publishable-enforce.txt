@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# Marker file: while it exists, tests/test_publishable.py ENFORCES its rules on the whole tree (a hit fails the
+# test) instead of only reporting them. Its content does not matter. The release workflow always enforces
+# (RBENCH_PUBLISHABLE_ENFORCE=1). Do not delete it to get a change through: fix the hit, or explain a public value in
+# tests/publishable-allow.txt.

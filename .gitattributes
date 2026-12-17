@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# Line ends as committed, whatever core.autocrlf says on the PC or the CI image that checks the repository out:
+# text files are stored and checked out with LF; the cmd.exe scripts keep the CRLF they are committed with (cmd.exe
+# can misread labels and blocks in a file with LF ends); fixtures are compared byte for byte, so git never converts
+# them.
+* text=auto eol=lf
+*.cmd -text
+*.bat -text
+*.ico binary
+tests/fixtures/** -text

@@ -1,6 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # How rbench measures
 
-This describes what rbench does in a run and why, so that its figures can be judged without reading the code.
+This describes what rbench does in a run and why, so that its figures can be judged without reading the code. The
+[user guide](user-guide.md) describes the screens; this page describes the method behind them.
 
 ## 1. The flight
 
@@ -16,158 +18,175 @@ world, 449 seconds of measured flight in all.
 | 5 | house | 46 | a smooth curve through way-points |
 | 6 | fast-drive | 172 | a smooth curve through way-points |
 
-Each zone is flown as one pass. A pass moves the player to the zone's start, waits 14 seconds while the world
-loads around it (the warm-up), then flies a script camera along the zone's path at a fixed speed with a 50 degree
-field of view. The clock is set to 12:00 at the start of the pass and to 22:00 at the half-way point, so every zone
-is seen by day and by night; the weather is set to sunny. The camera's position depends on the time since the
-flight began, not on the number of frames, so a slow runner shows the same places at the same moments as a fast
-one, with fewer pictures.
+Each zone is flown as one pass. A pass moves the player to the zone's start, waits 14 seconds while the world loads
+around it (the warm-up), then flies a script camera along the zone's path at a fixed speed with a 50 degree field of
+view. The clock is set to 12:00 at the start of the pass and to 22:00 at the half-way point, so every zone is seen by
+day and by night, and the weather is fixed. The camera's position depends on the time since the flight began, not on
+the number of frames, so a slow runner shows the same places at the same moments as a fast one, with fewer pictures.
 
-The route comes from VIrage, an open benchmark for this game (MIT licence, commit
-`67c564ae59797324b91905f79396ffd505b72144`), as Kelvaroq ships it. `routes\virage-reference.route.json` holds its
-zone settings and way-points unchanged, plus a model of the camera's path and the tolerances that rbench uses to
-check each flight. [NOTICE.md](../NOTICE.md) has the licence.
+The route is VIrage's reference track (an open benchmark route for this game, MIT licence, commit `67c564ae`).
+`routes/virage-reference.route.json` is generated from VIrage's track files by `tools/make_route.py`: it holds their
+zone settings and way-points unchanged, a model of the camera's path derived from the flight plugin's source, and the
+tolerances rbench uses to check each flight. [NOTICE.md](../NOTICE.md) has the licence. A run records the route's
+**fingerprint**: a hash over exactly what the plugin receives (the zone settings and the way-point files), so that
+regenerating the file's descriptive parts does not make old and new runs look different.
 
-The flight is made by the plugin `benchmark_flyover.asi`, a script for the game hosted by the script hook
-`shvi_core.dll` (ScriptHook VI core). Both ship with Kelvaroq; rbench copies them from the Kelvaroq installation
-during `setup` and does not include them. The plugin reads its settings from `BENCHMARK_*` environment variables
-and writes two kinds of file into the run folder:
+The flight is made by VIrage's plugin `benchmark_flyover.asi`, hosted by the script hook `shvi_core.dll`
+(ScriptHook VI's core). Both come in rbench's **hook pack**, built from public source in the hook pack's own
+repository and installed with rbench; rbench checks every file of the pack against its recorded SHA-256 before each
+run. The plugin reads its settings from `BENCHMARK_*` environment variables and writes two kinds of file into the run
+folder:
 
 - `scenario.jsonl`, one line per event, each with the value of Windows' high-resolution counter
-  (QueryPerformanceCounter, the same clock PresentMon uses): `anchor` when the game is in the world, then for each
+  (QueryPerformanceCounter, the clock PresentMon uses as well): `anchor` when the game is in the world, then for each
   pass `pass`, `setup`, `phase warmup`, `phase flight`, `checkpoint quarter`, `checkpoint half`,
   `checkpoint three_quarters`, `finish flyover`, and at the end `finish session`;
 - `p<n>-flight-camera.csv`, the camera's position about once a second during the flight of pass n.
 
-## 2. How the flight gets into each runner
+## 2. How the flight gets into a runner
 
-**Kelvaroq** starts the hook in its own engine and flies the route with its built-in benchmark. rbench runs
-`kelvaroq-cli bench 1 --zones ... --console series-x --set key=value ... --shots off --json`, follows its output,
-and then copies Kelvaroq's run folder into `<run>\kelvaroq\`. A command with `--set` makes Kelvaroq play a short job
-of games: a reference game opens it and another closes it, with an unmeasured throwaway game first when Kelvaroq's
-own counter asks for one. rbench imports the first complete reference that shows every asked value, and records
-which one and why. `--shots off` stops Kelvaroq from taking its screen captures, which it would otherwise read back
-from the graphics card inside the measured windows.
-
-**The source runners** do not start the hook themselves. rbench puts its own small `xinput1_4.dll` (the "proxy",
-C source in `proxy\`) beside a private copy of the runner's exe. The runner loads that DLL at start, as it loads the
-system's game-controller library. When the environment says `RBENCH_PROXY=1` and the command line contains `run`
-and `--execute`, the proxy loads `shvi_core.dll` from the run folder and calls its documented start function; the
-hook then finds the game in the runner's process and loads the plugin. Without `RBENCH_PROXY=1` the proxy only
-passes controller calls on to Windows. This way is called the provider `shvi`. A second way, `vise`, loads the same
-plugin through the VISE runtime; it is less proven and used only when asked for.
+The runners do not start the hook themselves. rbench copies the runner build's files into a **host folder** of its
+own library (one stable folder per build, so that the runner's warm shader cache stays valid) and puts its own small
+`xinput1_4.dll` beside the runner's program: the **proxy** (C source in `proxy\`). The runner loads it at start, as it
+loads the system's game-controller library. When the run's environment asks for it, the proxy loads the hook from the
+run's own `shvi\` folder (the core, its native table and the plugin, copied from the verified hook pack, with the
+hook's overlay and crash helper switched off) and calls its documented start function; the hook then loads the
+plugin. Without that environment the proxy only passes controller calls on to Windows. This way is the provider
+`shvi`. A second way, `vise`, loads the same plugin through the VISE runtime (downloaded on request); it is less
+proven and used only when chosen.
 
 The game stops at a screen that waits for a button before it loads the save. From 15 seconds after the start,
-rbench presses accept every 5 seconds until the plugin reports `anchor`. During the flight it nudges the camera
-stick left and right every 25 seconds, because the game switches to a cinematic idle camera after about 80 seconds
-without input; the scripted camera ignores the nudge. The presses go through the proxy's virtual controller
-(`--input keys`, the default: rbench appends lines to `keys.txt`, which the proxy follows) or through the runner's
-own scripted-input file (`--input script`: all presses written in advance).
+rbench presses accept every 5 seconds until the plugin reports `anchor`. During the flight it nudges the camera stick
+left and right every 25 seconds, because the game switches to a cinematic idle camera after some time without input;
+the scripted camera ignores the nudge. The presses go through the proxy's virtual controller (`--input keys`, the
+default: rbench appends lines to a keys file that the proxy follows) or through the runner's own scripted-input file
+(`--input script`: all presses written in advance).
 
-Each source-runner run gets:
+Each run gets:
 
-- a fresh data folder: the benchmark save that ships with Kelvaroq and the game's settings profile container copied
-  from a played data folder, so that the game does not show its first-run setup screens and every runner starts
-  with the same profile;
-- `settings.ini` written from the preset;
-- an environment built from scratch for the runner's own variables: every inherited variable of the runners, the
-  plugin, VISE and rbench is removed first, then the data folder, the runner's normal shader cache, the host's
-  shader-replace, DLSS and Streamline folders, the preset's variables (such as the output size and the DLSS model),
-  the plugin's `BENCHMARK_*` block and the proxy's variables are set. `bench.py run <runner> --dry-run` prints the
-  command line and every variable.
+- a **fresh data folder** with the benchmark save and the game's settings profile container, both copied from the
+  snapshots taken in the [setup wizard](user-guide.md#setup), so that the game shows no first-run screens and
+  every runner starts from the same state;
+- the runner's `settings.ini`, written from the preset;
+- an **environment built from scratch** for the runner: every inherited variable of the runners, the plugin, VISE
+  and rbench is removed first; then the data folder, the runner's shader cache, its shader-replace folder, the shared
+  DLSS and Streamline folders, the preset's variables (such as the output size and the DLSS model), the plugin's
+  `BENCHMARK_*` block and the proxy's variables are set. With a save, the plugin gives the character 12 seconds to
+  settle before the first pass, as VIrage's own runner does. `rbench-cli run <runner> --dry-run` prints the command
+  line and every variable.
 
-The runner is started as `<host>\<exe> run <game exe> --execute --console series-x`. Its standard output goes to
-`runner.log`. rbench follows `runner.log`, the hook's log and `scenario.jsonl`, enforces a deadline for every step,
-and stops the run as soon as another runner or Kelvaroq's engine is started on the PC. After the last flight it
-posts a close message to the runner's window and ends the runner by force only if it does not close within 20
+The runner is started as `<host>\<program> run <game exe> --execute --console series-x`, with standard rights by
+default (a lowered token when rbench itself runs as administrator), inside a job object that ends it if rbench ends.
+Its output goes to `runner.log`. rbench follows `runner.log`, the hook's log and `scenario.jsonl`, enforces a deadline
+for every step, and aborts the run as soon as the game or another runner is started on the PC. After the last flight
+it posts a close message to the runner's window and ends the runner by force only if it does not close within 20
 seconds.
 
-## 3. What PresentMon records
+**Kelvaroq** (optional) flies the route with its own built-in benchmark, its own hook, plugin and save. rbench runs
+its command-line program, follows its output, copies its run folder into the run's `kelvaroq\` folder and imports
+the reference game Kelvaroq itself accepted. A Kelvaroq run is stopped by Kelvaroq's own stop command and then by
+closing its game window.
 
-Every frame is taken from Intel PresentMon 2.6.1, the same for all four runners. rbench starts it before the runner:
+## 3. The warm lap
+
+With the warm lap (on by default), every chosen zone is flown twice in one game session; the first lap lets the
+runner prepare the pipelines and data the route needs and is not measured. Without it, a runner that meets a scene
+for the first time often makes pipelines inside the measured window, which the check `clean.pipelines` fails. For
+Kelvaroq, whose jobs do not offer a warm lap, an earlier game of the same Kelvaroq job stands in for it; the
+comparison names that as a different warm state.
+
+## 4. What PresentMon records
+
+Every frame is taken from Intel PresentMon 2.6.1, the same for every runner. rbench starts it before the runner:
 
 ```
-PresentMon-2.6.1-x64.exe --process_name <runner exe> --output_file <run>\presentmon-frames.csv
-                         --v1_metrics --qpc_time --no_console_stats --session_name bench_pm_frames
+PresentMon-2.6.1-x64.exe --process_name <runner program> --output_file <run>\presentmon-frames.csv
+                         --v1_metrics --qpc_time --no_console_stats --session_name rbench_pm_frames
 ```
 
-PresentMon writes one row per call of the DXGI `Present` function by any process with that exe name (for Kelvaroq:
-`kelvaroq-engine.exe`). The columns used are the process id, the swap chain, `QPCTime` (the counter value at the start
+PresentMon needs administrator rights for its event trace. In the installed app it is started by the **capture
+helper** `rbench-capture.exe`, the only elevated part of rbench (one prompt per app session); it runs only the
+bundled PresentMon after checking its hash and signature, writes into its own folder and hands the files to the run
+afterwards. When rbench itself runs as administrator, PresentMon is started directly. Each run records which way was
+used (`capture.backend`).
+
+PresentMon writes one row per call of the DXGI `Present` function by any process with that program name (for
+Kelvaroq: its engine). The columns used are the process id, the swap chain, `QPCTime` (the counter value at the start
 of the `Present` call, the same clock as the plugin's events), `msBetweenPresents`, `Dropped`, `PresentMode`,
 `AllowsTearing`, `msInPresentAPI` and `msGPUActive`. Before the stop command rbench reads the trace session's own
 counters of lost events and buffers, because PresentMon does not report them when it is stopped from outside.
 
-From the file rbench keeps the rows of the runner's process, and of those the swap chain with the most presents.
-The capture is healthy when PresentMon and its stop command ended with code 0, nothing was lost, the file has the
-exact header, the time stamps rise strictly and agree with `msBetweenPresents`, the rows are from the runner's exe,
-the capture began before the first flight and ended after the last, no other swap chain presented inside a measured
-window, and every measured window holds frame times. An unhealthy capture makes the run INVALID.
+From the file rbench keeps the rows of the runner's process, and of those the swap chain with the most presents. The
+capture is healthy when PresentMon and its stop command ended with code 0, nothing was lost, the file has the exact
+header, the time stamps rise strictly and agree with `msBetweenPresents`, the rows are from the runner's program, the
+capture began before the first flight and ended after the last, no other swap chain presented inside a measured
+window, and every measured window holds frame times. An unhealthy capture makes the run invalid.
 
-For Kelvaroq the engine's own record of its presents (`kelvaroq\presents.csv`) is a cross-check: the report pairs
-PresentMon's presents with the engine's inside each window and shows how well they agree.
+For Kelvaroq the engine's own record of its presents is a cross-check: the report pairs PresentMon's presents with
+the engine's inside each window and shows how well they agree.
 
-The game's frames must be shown on a screen. On 2026-12-15 two vodka runs with the laptop's lid closed and no other
-screen flew zone 1 to the end while the runner logged 40 to 47 frames a second, yet PresentMon (exit code 0, no event
-lost) wrote no file, and two more PresentMon sessions (one for all processes, one for vodka.exe) recorded nothing
-either, not even the desktop compositor. That no frame shown means nothing recorded is inferred from those runs, not
-yet proven with the lid open. rbench therefore reads the lid, the console display and the active displays
-(`winutil.display_state()`) before a run and at its end: a real run is refused when the lid is closed and no other
-screen is active, or the display is off, and `run.json` records the state (`display_state`) at the start and at the
-end. When such a run has no capture file, the analysis says why: the lid was closed and no other screen was active,
-so no frame was shown.
+**The game must be shown on a screen.** PresentMon records presented frames; when no frame is shown anywhere (a
+laptop's lid closed with no other screen active, or the display switched off), it records nothing, and a closed
+laptop also cools differently from an open one. rbench therefore reads the lid, the console display and the active
+displays before a run and at its end: a run is refused when the lid is closed and no other screen is active, or the
+display is off, and `run.json` records the state at the start and at the end (`display_state`). A run whose frames
+could not be seen is invalid (check `run.display`), and one whose lid was opened or closed during the run gets a
+warning.
 
-## 4. Cutting frames into zones
+## 5. Cutting frames into zones
 
 A pass's measured window runs from its `phase flight` event to its `finish flyover` event, both included. Its
 frames are the presents whose counter value lies in the window, in time order. The frame time of a present is the
 time since the previous present in the same window; the first present of a window has none, so the interval that
-straddles the start is thrown away.
+straddles the start is not used.
 
 A pass counts only when all eight of its events (`pass`, `setup`, `phase warmup`, `phase flight`, the three
 checkpoints, `finish flyover`) are in the file in the plugin's order and their time stamps do not go backwards. The
 supervisor stops a run whose events leave that order, and the analysis gives such a pass no figures.
 
-With `--warm` every chosen zone is flown twice in one session; the first lap lets the runner prepare what the route
-needs and is not measured. For Kelvaroq, whose `--set` jobs refuse `--warm`, an earlier game of the same job stands
-in for the warm lap; the comparison treats that as a different condition.
+## 6. The figures
 
-## 5. The figures
-
-The figures are Kelvaroq's own definitions, reproduced exactly: applied to Kelvaroq's own frame file, rbench's code
-gives Kelvaroq's own results to the last digit (a test checks this against both of Kelvaroq's built-in runs on this
-PC). For one window, with n frame times sorted in ascending order:
+For one window, with n frame times sorted in ascending order and summed in that order:
 
 | Figure | Definition |
 | --- | --- |
 | Samples | n, the presents in the window minus one |
 | FPS (`fps_mean`) | 1000 x n / (sum of the frame times in ms): frames divided by the time they took |
-| p50, p95, p99, p99.9 (ms) | nearest rank, no interpolation: the value at position ceil(p x n) in the sorted list |
-| 1% low (`low_1pct_fps`) | 1000 x k / (sum of the k longest frame times), k = ceil(n x 0.01): the frame rate over the slowest 1 % |
-| 0.1% low (`low_0_1pct_fps`) | the same with k = ceil(n x 0.001) |
+| p50, p95, p99, p99.9 (ms) | nearest rank, no interpolation: the value at position ceil(p x n) of the sorted list |
+| 1% low (`low_1pct_fps`) | 1000 / (sum of the k longest frame times / k), k = ceil(n x 0.01): the frame rate over the slowest 1 % |
+| 0.1% low (`low_0_1pct_fps`) | 1000 x k / (sum of the k longest frame times), k = ceil(n x 0.001) |
 | Over 100 ms | the number of frame times above 100 ms |
 | Worst (ms) | the longest frame time |
-| Displayed FPS | all presents in the window divided by the window's length |
+| Displayed FPS | all presents in the window divided by the window's length (from whole nanoseconds of its two marks) |
 
-"All zones (pooled)" applies the same formulas to the frame times of all measured zones together, so a long zone
-weighs more. "Mean of the zones" is the plain average of the zones' FPS, each zone the same weight.
+FPS and the percentiles are the definitions of VIrage's own recorder; the lows and the displayed rate are those
+Kelvaroq publishes, computed in the same order of operations, so that rbench's figures for Kelvaroq's own frame files
+agree with Kelvaroq's results (to the last digit, or in rare cases the last binary digit of a double).
+`tests/fixtures/golden/` holds a constructed run whose every figure was worked out by hand; the tests check rbench
+against it exactly.
+
+"Mean of zones" is the plain average of the zones' FPS, each zone the same weight: the headline figure of a run and
+the figure a comparison ranks on. "All zones (pooled)" applies the formulas to the frame times of all measured zones
+together, so a long zone weighs more; it is shown as information.
 
 The report also shows, per zone and only as information: the share of presents PresentMon flagged as not displayed,
 the present modes, whether tearing was allowed, the share of frame times within 0.5 ms of 16.667 ms (the title's 60
 fps interval), and the median time on the graphics card and inside the `Present` call.
 
-## 6. The presets and the game settings they pin
+## 7. The presets and the game settings they pin
 
 A preset (a file in `presets\`) states the rendering conditions once and how each runner is put into them: keys for
-the source runners' `settings.ini`, launch variables, the `--set` values for Kelvaroq, and what the checks expect.
+the runners' `settings.ini`, launch variables, the values for Kelvaroq, and what the checks expect. Which keys a runner
+understands comes from its **profile**, chosen from what its program says (its environment-variable prefix and build
+id), never from the name you gave it.
 
 | Preset | Conditions |
 | --- | --- |
-| `a` (default) | output 3840x2160; DLSS Super Resolution, Quality (render 2560x1440), model K, sharpening off; frame generation off; Reflex off; the title's frame rate 60; console profile Series X; ray tracing on (the title's own value). The only configuration in which all four runners write their render size into their log. |
-| `a-taa1` | preset `a`, with the title's temporal anti-aliasing field at 1 in all four runners (see section 8) |
-| `b` | Kelvaroq's built-in standard: output 3840x2160, the title's own upscaler, frame generation off, Reflex off, Series X. The source runners cannot run above 60 fps; Kelvaroq runs without a cap. A second figure beside `a`, not the headline comparison. |
-| `settings-probe` | for one experiment only (docs/first-runs.md); not for comparing runners |
+| `a` (default on NVIDIA cards) | output 3840x2160; DLSS Super Resolution, Quality (render 2560x1440), model K, sharpening off; frame generation off; Reflex off; the title's frame rate 60; console profile Series X; ray tracing on (the title's own value) |
+| `a-taa1` | preset `a`, with the title's temporal anti-aliasing field at 1 in every runner: the value Kelvaroq's engine gives it, for comparisons with Kelvaroq |
+| `b` (default on other cards) | output 3840x2160, the title's own upscaler, frame generation off, Reflex off, Series X |
 
-Presets `a`, `a-taa1` and `b` also pin six of the game's own settings at the game's start values for Series X:
+All presets also pin six of the game's own settings at the game's start values for Series X:
 
 | Setting (runner key) | Value |
 | --- | --- |
@@ -178,70 +197,80 @@ Presets `a`, `a-taa1` and `b` also pin six of the game's own settings at the gam
 | `vehicle_hd_count` | 2 |
 | `manual_mip_bias` | 0 |
 
-The source runners get them in `settings.ini`, Kelvaroq as `--set` values. A runner writes these values into every
-settings block the game applies. They are pinned because Kelvaroq's launcher puts its profile's settings file into
-every Kelvaroq run, and that file holds the game's Series S values for five of them. Every other game setting keeps
-the game's own start value: a source runner's data folder holds no game settings file, so the game has nothing else
-to load.
+A runner writes these values into every settings block the game applies, so a settings file the game loads later
+cannot change them. Every other game setting keeps the game's own start value: a run's data folder holds no game
+settings file, so the game has nothing else to load. Kelvaroq gets the same values through its command line.
 
-## 7. The checks
+## 8. The checks
 
-After the analysis, `checks.json` records one entry per check, each with what was expected, what was found and the
+After the analysis, `checks.json` records one entry per check, each with what was expected, what was found, and the
 line or number it was found in. A check answers `pass`, `warn`, `fail`, or `unknown` when the run's files do not hold
-the evidence. The verdict is INVALID when any check fails, VALID, WITH WARNINGS when any warns or answers `unknown`,
-and VALID otherwise. The report adds its own reasons to call a run INVALID (an unhealthy capture, no figures, a
-failed or aborted run).
+the evidence. The verdict is **invalid** when any check fails, **valid with warnings** when any warns or answers
+`unknown`, and **valid** otherwise. The report adds its own reasons to call a run invalid (an unhealthy capture, no
+figures, a failed or aborted run).
 
 | Group | What it checks | Fails when | Warns when |
 | --- | --- | --- | --- |
-| `run` | every planned measured pass finished; the harness's flags; the power source; the game's frames could be seen on a screen at the start and at the end (`run.display`); for Kelvaroq, Kelvaroq's own verdict on the imported game | no pass finished; the PC ran on battery; the frames could not be seen at the start or the end (lid closed with no other screen, or the display off); Kelvaroq did not accept the game itself | some passes missing; any flag (busy PC, runner ended by force, Kelvaroq's panel shown, Kelvaroq game after an earlier one, lid opened or closed during the run ...); the lid closed with an external screen, or with screens that could not be read |
-| `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation off, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables; for Kelvaroq, its imported files | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
-| `title` | the six pins as the runner put them in; the game's start values are Series X; the game's settings file; for Kelvaroq, whether that file could change anything; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values; a settings file with an unpinned value off Series X | the container missing, not rbench's copy or rewritten; the temporal anti-aliasing field not the game's own value |
-| `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made or draws dropped or an exception inside a measured pass | a hitch line |
-| `camera` | per pass: the camera followed the route within 0.05 m (read-back delay up to 0.5 s) and the right heading; each quarter of the flight and the whole flight lasted the zone's seconds within 1 s | off the route, or a quarter or the flight too long or too short, or a mark missing | the same in a warm-lap pass |
-| `capture` | PresentMon's exit codes, lost events, and the capture's health | any problem of section 3 | more than one swap chain presented outside the windows |
+| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; for Kelvaroq, Kelvaroq's own verdict | no pass finished; the PC ran on battery; the frames could not be seen; Kelvaroq did not accept its own game | some passes missing; a flag (busy PC, runner ended by force, Kelvaroq's panel shown, lid opened or closed during the run, ...) |
+| `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
+| `title` | the six pinned settings as the runner put them in; the game's start values are Series X; the game's settings file; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values | the container missing or rewritten; the temporal anti-aliasing field not the game's own value |
+| `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made, draws dropped or an exception inside a measured pass | a hitch line |
+| `camera` | per pass: the camera followed the route within 0.05 m (read-back delay up to 0.5 s) and the right heading; each quarter of the flight and the whole flight lasted the zone's seconds within 1 s | off the route, a quarter or the flight too long or too short, or a mark missing | the same in a warm-lap pass |
+| `capture` | how PresentMon ran (`capture.backend`), its exit codes, lost events, and the capture's health | any problem of section 4 | more than one swap chain presented outside the windows; synthetic frames |
 | `cap` | per measured pass: the share of frames within 0.5 ms of 16.667 ms | - | more than 5 %: the title's 60 fps limit shaped the pass |
+| `runner` | the runner's rights as the setting asks (`runner.integrity`); whether the runner's NVIDIA driver profile was set (`runner.nvprofile`) | - | other rights than asked; the profile not set (apply it in Runners) |
+| `hook`, `save` | the verified hook pack hosted the flight (or Kelvaroq's own); the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
 
 `evidence.unknown` lists the checks that answered `unknown`. Some are `unknown` by design: with preset `b` no runner
-logs its render size, and Kelvaroq's DLSS model is not in its log. `run.display` is `unknown` for runs made before
-rbench recorded the display state, and for a laptop whose lid was read at one end of the run but not at the other:
-Windows reports the display on even with the lid closed, so the display alone does not show that the frames could
-be seen. Such a run is still compared as a run with the lid it reported, so that one failed reading does not set it
-apart from its equals.
+logs its render size, Kelvaroq's DLSS model is not in its log, and a runner with the generic profile has no
+runner-specific log lines.
 
-## 8. Differences that no setting removes
+## 9. Comparing runs
+
+1. **The unit is a runner build.** Runs of one build are repeats: they are combined and never ranked against each
+   other. Two builds of one runner are two entries and are ranked against each other.
+2. **The metric is the mean of zones.** The pooled frame rate is shown as information and never decides.
+3. **A build's figure is the median of its valid repeats.** Invalid repeats are left out unless "Include invalid
+   runs" is ticked; a repeat whose blocking conditions differ from its build's other repeats is left out with the
+   field named. The same median is taken for the median frame time, the 1 % low and each zone.
+4. **Repeat spread** = 100 x (largest - smallest) / median of the valid repeats' mean of zones (and the same for the
+   median frame time); unknown with one valid repeat.
+5. **A lead** between the first and the second build is called when the first's mean of zones is ahead by at least
+   the noise, margin = 100 x (fps1 - fps2) / fps2, **and** the second's median frame time is longer by at least the
+   noise, 100 x (p50_2 - p50_1) / p50_1. The noise is the larger of 3 % and the repeat spreads of the two builds,
+   separately for the mean and the median. Identical runs differ by a few percent in a zone's mean, and a single long
+   freeze moves a zone's mean by several percent but its median not at all. A build whose repeats spread more than
+   3 % gets a warning. Per-zone leads use the same rule on the zone figures.
+6. **Who is ranked together.** Every condition a run was made under is a field of one of three classes:
+   - **blocking**: route (fingerprint), zones, preset, the title's temporal anti-aliasing field, save, settings
+     profile container, hook (`shvi` or `vise`), graphics card, graphics driver, display mode, power, lid, what is
+     drawn over the picture, frame source; and the game's settings in force when both runs prove them and they
+     differ. Builds are ranked together only when they agree in all of them; the largest such group is ranked when
+     it is the only largest one, and the others are listed "not ranked" with the fields that differ.
+   - **caveat**: warm state, hook build, plugin build, runner rights, rbench's version, and the game's settings in
+     force when one run cannot prove them. A caveat never stops a ranking; it is named beside the lead.
+   - **information**: the runner build, the save kind, whether the graphics vendor is verified. Only shown.
+
+   A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block.
+
+## 10. Differences that no setting removes
 
 Each of these makes runs differ in a way that rbench can only record. Where rbench can see the difference in a run's
-files, it is a field of the comparison's conditions and runs that differ in it are not ranked against each other.
+files, it is a field of the comparison's conditions.
 
-- **Presentation on a laptop.** At a 3840x2160 output on a 2560x1600 panel, vodka and Kovak present a 3840x2160
-  picture that the desktop compositor scales; yotikz and Kelvaroq present at the panel's size. The final scale, the
-  copy to the integrated adapter that drives the panel and the present mode differ. The comparison shows the present
-  modes. Only an external 3840x2160 display on the discrete card removes this.
-- **Frame cap.** The source runners hold every frame to the title's interval and cannot exceed 60 fps; how Kelvaroq
-  enforces its cap is not visible. In preset `b` Kelvaroq has no cap. The `cap` check and the comparison catch zones
-  where a cap shaped the result.
-- **DLSS model in Kelvaroq** cannot be set from its command line; by its engine's own text it is K at Quality.
-- **Kelvaroq's own additions on the DLSS path** (continuous history, a mask, a lighting filter) and **Streamline**,
-  through which the source runners present even with frame generation off.
-- **The title's temporal anti-aliasing field.** Kelvaroq's engine gives it 1 where the game asks for its own value
-  2, which the source runners keep under presets `a` and `b`. What 1 changes is not known. The check
-  `title.temporal_aa` records the value of each run, and the comparison does not rank runs with different values.
-  Preset `a-taa1` sets 1 in all four runners.
+- **Presentation.** When the output size differs from the screen's, runners may present differently: some present
+  the full output and let the desktop compositor scale it, others present at the screen's size; on a laptop the
+  picture may also be copied to the adapter that drives the panel. The report shows the present modes. Only a screen
+  of the output's size on the graphics card that renders removes this.
+- **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps; how Kelvaroq enforces
+  its cap is not visible. The `cap` check and the comparison catch zones where a cap shaped the result.
+- **Kelvaroq's own hook, plugin and warm-up.** Kelvaroq always uses its own; the comparison names this as a caveat.
+  Its DLSS model cannot be set from its command line, and its engine gives the title's temporal anti-aliasing field
+  the value 1 where the game asks for 2 (preset `a-taa1` sets 1 everywhere, and the field is blocking).
 - **Kelvaroq's performance panel.** Unless Kelvaroq's "Pure measure (no performance panel)" setting is on, Kelvaroq
-  draws its panel over the measured pictures. A run that shows it is not ranked against the source runners.
-- **Kelvaroq's settings file.** Kelvaroq's launcher puts its profile's settings file (written on Series S) into every
-  run. Whether the game applies such a file after its first settings apply is not known yet; until the experiment
-  in docs/first-runs.md has answered, a Kelvaroq run's game settings are not proven and it is not ranked against
-  the source runners.
-- **An earlier game in Kelvaroq's job.** When the imported game followed an earlier game of the same job (a throwaway
-  game), it was not flown cold as the source runners' first session is; the comparison treats it as a different
-  condition.
-- **The laptop's lid.** A closed laptop cools differently from an open one, which changes how long the graphics
-  card and the processor hold their clocks. A run whose frames could not be seen is refused or invalid anyway; with
-  an external screen a closed lid is allowed, but the lid is a field of the comparison's conditions, so runs made
-  with the lid open and closed are not ranked against each other, and a lid opened or closed during a run is a
-  warning.
-- **How the hook is started**: by Kelvaroq's engine, or by rbench's proxy in the source runners.
-- **What the runners are**: their ray-tracing structure builds, texture streaming and memory budgets, shader
-  replacement sets and queues differ. That is what the benchmark measures.
+  draws its panel over the measured pictures, and its runs are not ranked against the others.
+- **Runner rights.** Runners started with standard rights do not write NVIDIA's shader-heap driver profile unless it
+  is applied once per build; the check `runner.nvprofile` and the field "runner rights" show it.
+- **The laptop's lid.** A closed laptop cools differently from an open one; the lid is a blocking field.
+- **What the runners are**: their shader and pipeline handling, ray-tracing structure builds, texture streaming and
+  memory budgets differ. That is what the benchmark measures.
