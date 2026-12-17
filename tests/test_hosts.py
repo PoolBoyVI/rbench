@@ -229,6 +229,20 @@ class LibraryHostTest(unittest.TestCase):
         with mock.patch.object(hosts.shutil, "copytree", side_effect=AssertionError("copied")):
             self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
 
+    def test_host_dirs_lists_every_host(self):
+        self.assertEqual(hosts.host_dirs(self.cfg), [])
+        shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "kovak"), exe_name="kovak.exe",
+                                             prefix="KOVAK", build_id=b"KOVAK-BUILD-ID:dev;")
+        other = library.add_picked(self.cfg, exe)
+        third = hosts.sync_host(self.cfg, other["runner"], other["build"], "shvi")
+        old_form = os.path.join(config.hosts_dir(self.cfg), "vodka-shvi")
+        os.makedirs(old_form)
+        write(os.path.join(config.hosts_dir(self.cfg), "stray.txt"), b"not a host")
+        self.assertEqual(hosts.host_dirs(self.cfg), [old_form] + sorted(
+            [shvi["host_dir"], vise["host_dir"], third["host_dir"]]))
+
     def test_providers_have_their_own_hosts(self):
         shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
         vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")

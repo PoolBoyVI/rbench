@@ -250,29 +250,15 @@ def find_strings(path, words):
 # ---------------------------------------------------------------- profile
 
 def profile_name(prefix, build_id=None, exe_name=None):
-    """The 4.2 table: vodka, kovak, yotikz or larp-generic (None without a prefix)."""
+    """The 4.2 table: vodka, kovak, yotikz or larp-generic (None without a prefix). The table itself is
+    runners.profile_for, so that detection and runs never disagree."""
     if not prefix:
         return None
-    prefix = prefix.upper()
-    build_name = str(build_id or "").split(":", 1)[0].upper()
-    if prefix == "LARP" and (build_name == "VODKA" or str(exe_name or "").lower() == "vodka.exe"):
-        return "vodka"
-    if prefix == "KOVAK":
-        return "kovak"
-    if prefix == "YOTIKZ":
-        return "yotikz"
-    return "larp-generic"
+    from . import runners
+    return runners.profile_for({"prefix": prefix, "build_id": build_id, "exe_name": exe_name}).name
 
 
 def _profile(result):
-    """runners.profile_for (WP-A) when this build has it, else the same table here."""
-    try:
-        from . import runners
-        choose = getattr(runners, "profile_for", None)
-        if choose is not None:
-            return choose(result).name
-    except (ImportError, ValueError, AttributeError, KeyError):
-        pass
     return profile_name(result.get("prefix"), result.get("build_id"), result.get("exe_name"))
 
 

@@ -204,6 +204,16 @@ def find_dxc(env):
     return _which("dxc", env)
 
 
+def sdk_version(dxc_path):
+    """The Windows SDK version a dxc.exe belongs to ("10.0.26100.0" from ...\\Windows Kits\\10\\bin\\<version>\\x64),
+    "other" for a dxc.exe elsewhere (the DXC variable or PATH), None without one. The build record keeps this, never
+    the path."""
+    if not dxc_path:
+        return None
+    folder = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(dxc_path))))
+    return folder if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", folder) else "other"
+
+
 def _free_bytes(folder):
     probe = os.path.abspath(folder)
     while not os.path.isdir(probe):
@@ -220,8 +230,8 @@ def _free_bytes(folder):
 def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
     """What a source build needs on this PC, checked without installing or downloading anything:
     {ok, items: [{name, ok, found, detail}], needs: [{name, detail, winget, url, blocking}], tools: {git, rustup,
-    cargo, dxc, link}, toolchain_installed, free_bytes}. A missing toolchain is a need but not blocking: the
-    build's own rustup command installs it (the user confirms the plan)."""
+    cargo, dxc, link}, toolchain_installed, free_bytes, msvc_version, sdk_version (of the dxc.exe found)}. A missing
+    toolchain is a need but not blocking: the build's own rustup command installs it (the user confirms the plan)."""
     env = _environ(env)
     items, needs = [], []
     tools = {name: find_tool(name, env) for name in ("git", "rustup", "cargo")}
@@ -261,7 +271,8 @@ def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
                           "winget": None, "url": None, "blocking": False})
     tools.update(dxc=dxc, link=msvc["path"] if msvc else None)
     return {"ok": not any(need["blocking"] for need in needs), "items": items, "needs": needs, "tools": tools,
-            "toolchain_installed": installed, "free_bytes": free}
+            "toolchain_installed": installed, "free_bytes": free, "msvc_version": msvc["version"] if msvc else None,
+            "sdk_version": sdk_version(dxc)}
 
 
 # ---------------------------------------------------------------- reading the repository
@@ -753,7 +764,8 @@ def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vsw
     folder = library.runner_dir(cfg, runner_id)
     work = dict(plan, runner=runner_id, commit=commit, source_dir=os.path.join(folder, "source"),
                 target_dir=os.path.join(folder, "target"), tools=checks["tools"], dxc=checks["tools"].get("dxc"),
-                toolchain_installed=checks["toolchain_installed"])
+                toolchain_installed=checks["toolchain_installed"], msvc_version=checks["msvc_version"],
+                sdk_version=checks["sdk_version"])
     key = "src-%s-%s" % (commit[:12], flags_hash(FLAGS, work.get("toolchain"), work.get("package")))
     if os.path.isdir(os.path.join(folder, "builds", key)) and work.get("package"):
         build_record = library.get_build(cfg, runner_id, key)
@@ -877,8 +889,9 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                   "commit": work["commit"], "toolchain": work["toolchain"], "package": work["package"],
                   "bin": work["bin"], "target": TARGET, "flags": dict(FLAGS),
                   "flags_hash": key.rsplit("-", 1)[1], "build_id_env": work.get("build_id_env"),
-                  "build_id": work["build_id"] if work.get("build_id_env") else None, "seconds": seconds,
-                  "compiled": counter["compiled"], "log": os.path.basename(log.path)}
+                  "build_id": work["build_id"] if work.get("build_id_env") else None, "msvc": work.get("msvc_version"),
+                  "windows_sdk": work.get("sdk_version"), "duration_s": seconds, "compiled": counter["compiled"],
+                  "log": "logs/%s" % os.path.basename(log.path)}
         exe = library.exe_record(detection, detection["exe_name"])
         warnings += list(detection.get("warnings") or []) + payload_plan["warnings"]
         record = {"schema": library.BUILD_SCHEMA, "runner": None, "key": key, "label": library.build_label(source, exe),

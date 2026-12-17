@@ -251,13 +251,27 @@ class Details(unittest.TestCase):
         self.assertTrue(features["mods_loader"])
         self.assertTrue(features["frame_capture"])
 
-    def test_profile_from_the_runners_module_when_present(self):
+    def test_one_table_for_detection_and_runs(self):
+        """The profile the detection names is the one a run uses: runners.profile_for of the same detection, and of
+        the exe block a build record keeps (what runners.resolve reads)."""
         from rbench import runners
-        choose = getattr(runners, "profile_for", None)
-        found = inspect(pe_builder.runner_pe("LARP", VODKA_ID), "vodka.exe")
-        self.assertEqual(found["profile"], "vodka")
-        if choose is None:
-            self.skipTest("runners.profile_for (WP-A) is not in this build; the local table was used")
+        rows = [(pe_builder.runner_pe("LARP", VODKA_ID), "my-runner.exe", "vodka"),
+                (pe_builder.runner_pe("LARP", None), "vodka.exe", "vodka"),
+                (pe_builder.runner_pe("KOVAK", KOVAK_ID), "fork-of-it.exe", "kovak"),
+                (pe_builder.runner_pe("YOTIKZ", None), "yotikz.exe", "yotikz"),
+                (pe_builder.runner_pe("TEQUILA", None), "tequila.exe", "larp-generic"),
+                (pe_builder.runner_pe("LARP", KOVAK_ID), "runner.exe", "larp-generic")]
+        for data, name, expected in rows:
+            with self.subTest(exe=name):
+                found = inspect(data, name)
+                self.assertEqual(found["profile"], expected)
+                self.assertEqual(runners.profile_for(found).name, expected)
+                block = {"name": found["exe_name"], "prefix": found["prefix"], "build_id": found["build_id"]}
+                self.assertEqual(runners.profile_for(block).name, expected)
+        refused = inspect(pe_builder.build_pe(imports=["kernel32.dll"]), "tool.exe")
+        self.assertIsNone(refused["profile"])
+        with self.assertRaises(ValueError):
+            runners.profile_for(refused)
 
 
 class Files(unittest.TestCase):

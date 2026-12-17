@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import types
 import unittest
 import zipfile
 from unittest import mock
@@ -23,7 +22,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
-from rbench import fetch, github, hosts, library  # noqa: E402
+from rbench import elevate, fetch, github, hosts, library, winutil  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
@@ -421,6 +420,18 @@ class Removal(Base):
         self.assertEqual(self.trash.items, [cache])
         self.assertEqual(library.clear_cache(self.cfg, added["runner"]), {"bytes_freed": 0})
 
+    def test_a_live_run_is_found_at_the_data_root_when_the_library_moved(self):
+        from rbench import lock
+        self.cfg["library_dir"] = os.path.join(self.root, "elsewhere", "library")
+        self.assertEqual(library.data_root(self.cfg), self.cfg["work_dir"])
+        self.assertFalse(library.run_live(self.cfg))
+        with mock.patch.object(lock, "lock_state", side_effect=lambda path: (
+                "live" if path == lock.lock_path(self.cfg["work_dir"]) else "none", None)):
+            self.assertTrue(library.run_live(self.cfg))
+        with mock.patch.object(lock, "lock_state", side_effect=lambda path: (
+                "live" if path == lock.job_lock_path(self.cfg["work_dir"]) else "none", None)):
+            self.assertTrue(library.run_live(self.cfg))
+
     def test_removal_refused_during_a_run(self):
         added, _ = self.add()
         with mock.patch.object(library, "run_live", return_value=True):
@@ -793,6 +804,50 @@ class Releases(ServerBase):
         self.assertEqual(library.check_updates(self.cfg, max_age_s=3600), found)
         self.assertEqual(len(self.server.requests), count)
 
+    def test_no_update_check_during_a_run(self):
+        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
+        library.add_release(self.cfg, REPO)
+        self.server.add("/%s/releases/latest" % REPO, 302,
+                        {"Location": self.server.base + "/%s/releases/tag/v0.7.7" % REPO})
+        count = len(self.server.requests)
+        with mock.patch.object(library, "run_live", return_value=True):
+            self.assertEqual(library.check_updates(self.cfg), [], "never checked: nothing to answer yet")
+        self.assertEqual(len(self.server.requests), count, "no request while a run is live")
+        self.assertIsNone(library.get_runner(self.cfg, "vodka")["update"])
+        found = library.check_updates(self.cfg)
+        self.assertEqual(found[0]["available"], "v0.7.7")
+        count = len(self.server.requests)
+        with mock.patch.object(library, "run_live", return_value=True):
+            self.assertEqual(library.check_updates(self.cfg, "vodka"), found, "the last answer, not a new one")
+        self.assertEqual(len(self.server.requests), count)
+
+    def test_a_replaced_release_is_a_new_build(self):
+        first = release_zip()
+        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": first})
+        old = library.add_release(self.cfg, REPO)
+        listed = library.list_releases(self.cfg, REPO)["releases"][0]
+        self.assertEqual((listed["in_library"], listed["replaced"], listed["note"]), ([old["build"]], False, None))
+        # The publisher uploads another file under the same tag (gh release upload --clobber).
+        second = release_zip(extra=[("vodka-win64/NOTES", b"rebuilt and uploaded again")])
+        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": second})
+        # Later, when the cached answer of the release list is no longer fresh (github.FRESH_S).
+        shutil.rmtree(os.path.join(self.root, "gh-cache"))
+        listed = library.list_releases(self.cfg, REPO)["releases"][0]
+        self.assertTrue(listed["replaced"])
+        self.assertIn("the publisher replaced release v0.7.6", listed["note"])
+        self.assertIn(old["build"], listed["note"])
+        new = library.add_release(self.cfg, REPO)
+        self.assertTrue(new["added"])
+        self.assertEqual(new["build"], "rel-v0.7.6-%s" % sha256(second)[:8])
+        self.assertNotEqual(new["build"], old["build"])
+        self.assertTrue(any("the publisher replaced release v0.7.6" in text for text in new["warnings"]))
+        record = library.get_build(self.cfg, "vodka", new["build"])
+        self.assertIn("the publisher replaced", " ".join(record["warnings"]))
+        both = {old["build"], new["build"]}
+        self.assertEqual({build["key"] for build in library.list_builds(self.cfg, "vodka")}, both)
+        listed = library.list_releases(self.cfg, REPO)["releases"][0]
+        self.assertEqual((set(listed["in_library"]), listed["replaced"]), (both, False))
+
     def test_a_vanished_repository_keeps_its_builds(self):
         self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
         added = library.add_release(self.cfg, REPO)
@@ -939,44 +994,48 @@ class MoveData(Base):
 
 # ---------------------------------------------------------------- NVIDIA profile
 
-class FakeElevate:
-    """Stands in for rbench.elevate (WP-D): run_elevated starts a Python child that ends with the wanted code and
-    returns its process handle, so the library's own wait reads a real exit code."""
+def open_process(pid):
+    """A handle of our own to a process (SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION), as elevate.run_elevated
+    returns one: the caller closes it with winutil.close_handle."""
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+    return int(handle)
 
-    class ElevationDeclined(Exception):
-        pass
 
-    def __init__(self, code=None, declined=False, with_wait=False):
+class ChildElevation:
+    """Stands in for elevate.run_elevated (WP-D) alone: it starts a Python child that ends with the wanted code and
+    returns a handle of its own to it. Everything else is D's real module: elevate.wait_handle reads the child's
+    exit code, elevate.ElevationDeclined is the class a declined prompt raises, winutil.close_handle closes the
+    handle. No process is ever started with administrator rights here."""
+
+    def __init__(self, code=0, sleep_s=0.0, raises=None):
         self.code = code
-        self.declined = declined
+        self.sleep_s = sleep_s
+        self.raises = raises
         self.calls = []
         self.children = []
-        if with_wait:
-            self.wait_handle = self._wait
+        self.handles = []
 
-    def run_elevated(self, exe, args, owner_hwnd=None):
+    def __call__(self, exe, args, owner_hwnd=None):
         self.calls.append((exe, list(args), owner_hwnd))
-        if self.declined:
-            raise self.ElevationDeclined("declined")
-        child = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.exit(%d)" % self.code],
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        if self.raises is not None:
+            raise self.raises
+        script = "import sys, time; time.sleep(%r); sys.exit(%d)" % (self.sleep_s, self.code)
+        child = subprocess.Popen([sys.executable, "-I", "-c", script], creationflags=subprocess.CREATE_NO_WINDOW)
         self.children.append(child)
-        return int(child._handle)
+        self.handles.append(open_process(child.pid))
+        return self.handles[-1]
 
-    def _wait(self, handle, timeout_s):
-        return self.children[-1].wait(timeout_s)
-
-    def close_handle(self, handle):
-        pass
-
-    def module(self):
-        module = types.ModuleType("rbench.elevate")
-        module.ElevationDeclined = self.ElevationDeclined
-        module.run_elevated = self.run_elevated
-        module.close_handle = self.close_handle
-        if hasattr(self, "wait_handle"):
-            module.wait_handle = self.wait_handle
-        return module
+    def end(self):
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(10)
 
 
 class NvProfile(Base):
@@ -985,58 +1044,90 @@ class NvProfile(Base):
         pe_builder.install_d3d12_runtime(self.lib)
         self.added, _ = self.add(extra=[b"nvprofile"])
 
-    def apply(self, fake):
-        with mock.patch.dict(sys.modules, {"rbench.elevate": fake.module()}):
-            result = library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"], owner_hwnd=1234)
-        for child in fake.children:
-            child.wait(10)
+    def apply(self, fake, **options):
+        closed = []
+        real_close = winutil.close_handle
+
+        def close(handle):
+            closed.append(handle)
+            return real_close(handle)
+
+        try:
+            with mock.patch.object(elevate, "run_elevated", fake), \
+                    mock.patch.object(winutil, "close_handle", close):
+                result = library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"],
+                                                 owner_hwnd=1234, **options)
+        finally:
+            fake.end()
+        self.assertEqual(closed, fake.handles, "every handle the start returned is closed once")
         return result
 
     def test_exit_codes_in_plain_words(self):
         expected = {0: "set", 1: "failed", 2: "needs_admin", 3: "nothing_to_do"}
         for code, state in expected.items():
-            fake = FakeElevate(code)
-            result = self.apply(fake)
-            self.assertEqual((result["code"], result["state"]), (code, state))
-            self.assertEqual(result["text"], library.NVPROFILE_TEXT[code][1])
-            exe, args, owner = fake.calls[0]
-            self.assertEqual(args, ["nvprofile"])
-            self.assertEqual(owner, 1234)
-            self.assertEqual(exe, os.path.join(library.hosts_dir(self.cfg, self.added["runner"]),
-                                               "%s-shvi" % self.added["build"], "vodka.exe"))
+            with self.subTest(code=code):
+                fake = ChildElevation(code)
+                result = self.apply(fake)
+                self.assertEqual((result["code"], result["state"]), (code, state))
+                self.assertEqual(result["text"], library.NVPROFILE_TEXT[code][1])
+                exe, args, owner = fake.calls[0]
+                self.assertEqual(args, ["nvprofile"])
+                self.assertEqual(owner, 1234)
+                self.assertEqual(exe, os.path.join(library.hosts_dir(self.cfg, self.added["runner"]),
+                                                   "%s-shvi" % self.added["build"], "vodka.exe"))
+        self.assertIn("administrator", library.NVPROFILE_TEXT[2][1])
         record = library.get_runner(self.cfg, self.added["runner"])["nvprofile"][self.added["build"]]
         self.assertEqual((record["state"], record["code"]), ("nothing_to_do", 3))
 
-    def test_with_the_elevate_wait_function(self):
-        result = self.apply(FakeElevate(2, with_wait=True))
-        self.assertEqual(result["state"], "needs_admin")
-        self.assertIn("administrator", result["text"])
+    def test_the_program_started_is_the_builds_own(self):
+        fake = ChildElevation(0)
+        self.apply(fake)
+        exe = fake.calls[0][0]
+        build = library.get_build(self.cfg, self.added["runner"], self.added["build"])
+        self.assertEqual(hosts.sha256_file(exe), build["exe"]["sha256"])
 
     def test_declined_prompt(self):
-        result = self.apply(FakeElevate(declined=True))
+        fake = ChildElevation(raises=elevate.ElevationDeclined("the administrator prompt was declined"))
+        result = self.apply(fake)
         self.assertEqual((result["code"], result["state"]), (None, "declined"))
         self.assertIn("declined", result["text"])
+        self.assertEqual(fake.children, [])
+        record = library.get_runner(self.cfg, self.added["runner"])["nvprofile"][self.added["build"]]
+        self.assertEqual(record["state"], "declined")
+
+    def test_a_start_that_fails(self):
+        fake = ChildElevation(raises=OSError(2, "The system cannot find the file specified"))
+        result = self.apply(fake)
+        self.assertEqual((result["code"], result["state"]), (None, "failed"))
+        self.assertIn("cannot find the file", result["text"])
 
     def test_unknown_code(self):
-        result = self.apply(FakeElevate(7))
+        result = self.apply(ChildElevation(7))
         self.assertEqual((result["code"], result["state"]), (7, "unknown"))
+        self.assertIn("7", result["text"])
+
+    def test_a_runner_that_does_not_end_in_time(self):
+        with mock.patch.object(library, "NVPROFILE_TIMEOUT_S", 0.3):
+            result = self.apply(ChildElevation(0, sleep_s=30))
+        self.assertEqual((result["code"], result["state"]), (None, "timeout"))
+        self.assertIn("not known", result["text"])
 
     def test_a_build_without_the_command_is_refused(self):
         exe = self.runner_folder("plain")
         added = library.add_picked(self.cfg, exe)
-        with mock.patch.dict(sys.modules, {"rbench.elevate": FakeElevate(0).module()}):
+        fake = ChildElevation(0)
+        with mock.patch.object(elevate, "run_elevated", fake):
             with self.assertRaises(library.Refused):
                 library.apply_nvprofile(self.cfg, added["runner"], added["build"])
+        self.assertEqual(fake.calls, [])
 
     def test_refused_during_a_run(self):
-        with mock.patch.object(library, "run_live", return_value=True):
+        fake = ChildElevation(0)
+        with mock.patch.object(library, "run_live", return_value=True), \
+                mock.patch.object(elevate, "run_elevated", fake):
             with self.assertRaises(library.Busy):
                 library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
-
-    def test_without_the_elevate_module(self):
-        with mock.patch.object(library, "_elevate_module", return_value=None):
-            result = library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
-        self.assertEqual(result["state"], "unavailable")
+        self.assertEqual(fake.calls, [])
 
 
 if __name__ == "__main__":
