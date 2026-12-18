@@ -21,7 +21,7 @@
   RB.PRESETS = [
     {name: "a", title: "4K output, DLSS Quality (render 2560x1440), frame generation off", vendor: "nvidia"},
     {name: "b", title: "4K output, upscaler off (the title's own), frame generation off", vendor: "other"},
-    {name: "a-taa1", title: "preset a with the title's temporal anti-aliasing at 1 in every runner (the Kelvaroq parity preset)", advanced: true},
+    {name: "a-taa1", title: "preset a with the title's temporal anti-aliasing at 1 in every runner (the launcher runner's parity preset)", advanced: true},
   ];
   RB.ZONES = [{zone: 1, name: "island-road", s: 60}, {zone: 2, name: "downtown", s: 60}, {zone: 3, name: "coast", s: 60},
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
@@ -390,7 +390,7 @@
   RB.nameOf = (id, fallback) => {
     const found = RB.runner(id);
     if (found) return found.display_name || found.id;
-    return fallback || (id === "kelvaroq" ? "Kelvaroq" : String(id || "-"));
+    return fallback || (id === "kelvaroq" ? RB.kelName() : String(id || "-"));
   };
   // A runner that is not in the library (runs kept after it was removed, or imported) gets the next palette colour
   // no library runner uses, the same one for the whole session, so that two such runners never share the grey.
@@ -414,7 +414,7 @@
   };
   const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
-                        kelvaroq: "Kelvaroq", library: "library"};
+                        kelvaroq: "launcher runner", library: "library"};
   // How a runner (or build) came into the library, in words.
   RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
   RB.runnerSource = runner => (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
@@ -429,6 +429,9 @@
   };
   RB.benchRunners = () => (RB.data.runners || []).filter(r => r.kind !== "kelvaroq" && (r.builds || []).length);
   RB.kelvaroq = () => (RB.data.runners || []).find(r => r.kind === "kelvaroq") || null;
+  // The optional runner that has its own launcher and benchmark: its product's name as the engine reports it for
+  // this PC; the page itself names no product.
+  RB.kelName = () => { const found = RB.kelvaroq(); return (found && found.display_name) || "the launcher runner"; };
 
   // ------------------------------------------------------------------ the event stream (design 7.3.4)
 

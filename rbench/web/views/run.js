@@ -84,7 +84,7 @@
     return h("div", null,
       RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
         `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; each run about ${RB.hm(runs.length ? runs[runs.length - 1].estimate_s : 0)}${firsts ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
-      plan.parity ? RB.statusLine("info", "Kelvaroq on equal terms", `preset ${plan.parity.preset} and Kelvaroq's bundled save for every runner`) : null,
+      plan.parity ? RB.statusLine("info", `${RB.kelName()} on equal terms`, `preset ${plan.parity.preset} and its bundled save for every runner`) : null,
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
@@ -134,9 +134,9 @@
         }
       }, 300);
     };
-    const parity = RB.switchEl("Compare with Kelvaroq on equal terms: preset a-taa1 and Kelvaroq's save for every runner",
+    const parity = RB.switchEl(`Compare with ${RB.kelName()} on equal terms: preset a-taa1 and its save for every runner`,
       form.kelvaroq && form.parity, value => { form.parity = value; replan(); },
-      {disabled: !form.kelvaroq, title: "available when Kelvaroq is ticked"});
+      {disabled: !form.kelvaroq, title: "available when the launcher runner is ticked"});
     const runnerRows = runners.map(r => {
       const p = form.picked[r.id] || (form.picked[r.id] = {on: false, build: r.default_build});
       const box = h("input", {type: "checkbox", "aria-label": r.display_name || r.id});
@@ -147,10 +147,10 @@
       return h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn(r.id, null, r.display_name)), builds);
     });
     if (kelShown) {
-      const box = h("input", {type: "checkbox", "aria-label": "Kelvaroq"});
+      const box = h("input", {type: "checkbox", "aria-label": RB.kelName()});
       box.checked = !!form.kelvaroq;
       box.addEventListener("change", () => { form.kelvaroq = box.checked; parity.setDisabled(!box.checked); parity.setChecked(box.checked && form.parity); replan(); });
-      runnerRows.push(h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn("kelvaroq", null, "Kelvaroq")),
+      runnerRows.push(h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn("kelvaroq", null, RB.kelName())),
         h("span", {class: "muted small"}, `${kel.version || ""}: its own hook, plugin and save`)));
     }
     const zoneChips = RB.ZONES.map(z => {

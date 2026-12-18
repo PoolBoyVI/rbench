@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The rbench contributors
 // Settings (design 6): folders (moved as a task with Cancel), frame capture, the flight hook, VISE and runtimes,
-// run defaults, Kelvaroq, runner rights, updates, privacy, logs and diagnostics. Changes apply at once
+// run defaults, the launcher runner, runner rights, updates, privacy, logs and diagnostics. Changes apply at once
 // (PUT /api/settings with only the changed part).
 "use strict";
 (function () {
@@ -131,9 +131,9 @@
         value => put({defaults: {zones: value}}))),
       row("Order", "interleaved spreads slow drift over every runner", RB.select("Default order", [["interleaved", "Interleaved"], ["grouped", "Grouped by runner"]], d.order || "interleaved", value => put({defaults: {order: value}}))),
       row("Warm lap", "fly the zones once before measuring", RB.switchEl("Warm lap", d.warm !== false, value => put({defaults: {warm: value}}))),
-      row("Kelvaroq", kel ? `${kel.installed ? "found: " + (kel.version || "version unknown") : kel.detail || "not found"}` : "-",
-        RB.select("Kelvaroq", [["auto", "Automatic"], ["off", "Off"]], (settings.kelvaroq && settings.kelvaroq.mode) || "auto", value => put({kelvaroq: {mode: value}}).then(() => RB.loadRunners()))),
-      row("Kelvaroq on equal terms", "with Kelvaroq in a job: preset a-taa1 and Kelvaroq's save for every runner", RB.switchEl("Kelvaroq parity by default", d.kelvaroq_parity !== false, value => put({defaults: {kelvaroq_parity: value}}))),
+      row("Launcher runner", kel ? `${kel.installed ? "found: " + (kel.version || "version unknown") : kel.detail || "not found"}` : "-",
+        RB.select("Launcher runner", [["auto", "Automatic"], ["off", "Off"]], (settings.kelvaroq && settings.kelvaroq.mode) || "auto", value => put({kelvaroq: {mode: value}}).then(() => RB.loadRunners()))),
+      row("Launcher runner on equal terms", "with the launcher runner in a job: preset a-taa1 and its save for every runner", RB.switchEl("Launcher runner parity by default", d.kelvaroq_parity !== false, value => put({defaults: {kelvaroq_parity: value}}))),
       h("details", {class: "mt8"}, h("summary", {class: "sub"}, "Advanced"),
         row("Input", "how the flight is driven", RB.select("Input method", [["keys", "virtual controller (keys)"], ["script", "flight script"]], d.input || "keys", value => put({defaults: {input: value}}))),
         row("Flight hook", "hook pack (default) or the VISE fallback", RB.select("Flight hook", [["shvi", "Hook pack"], ["vise", "VISE"]], d.provider || "shvi", value => put({defaults: {provider: value}}))),

@@ -29,7 +29,7 @@
             }, "ghost")),
           about.source_url ? h("p", {class: "small mt8"}, "Source: ", RB.githubLink(about.source_url)) : null),
         h("section", {class: "card"}, h("h3", null, "Not included"),
-          h("p", {class: "sub"}, "rbench ships no game files and is not affiliated with the game's publisher, the runners' authors or Kelvaroq. Runtimes, the VISE fallback and runners are downloaded or built only when you ask for them."),
+          h("p", {class: "sub"}, "rbench ships no game files and is not affiliated with the game's publisher or the runners' authors. Runtimes, the VISE fallback and runners are downloaded or built only when you ask for them."),
           h("h3", {class: "mt12"}, "Hook pack source"),
           h("p", {class: "sub"}, "The hook pack's complete source (ScriptHook VI core, its libraries and the flight plugin) is in hook-pack-1-source.zip next to the installer."))),
       h("section", {class: "card mt16"}, h("h3", null, "Third-party components in this installation"),

@@ -12,8 +12,8 @@ rbench is distributed in the hope that it will be useful, but WITHOUT ANY WARRAN
 of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details: the full
 text is in `LICENSE`.
 
-rbench is not affiliated with, endorsed by or connected to the game's publisher, the authors of any runner, or
-Kelvaroq. It contains no game files and no game data, and downloads none: you need your own copy of the game.
+rbench is not affiliated with, endorsed by or connected to the game's publisher, the authors of any runner. It
+contains no game files and no game data, and downloads none: you need your own copy of the game.
 
 The installer bundles the third-party parts listed below. Their licence texts are in the `LICENSES\` folder of an
 installation, which the release build writes from the parts it actually bundles (with `LICENSES\README.txt` naming
@@ -97,7 +97,7 @@ setup offers it.
 
 ## Works with, never includes
 
-rbench works with these and includes none of them: the runners; Kelvaroq (optional: when it is installed, rbench
+rbench works with these and includes none of them: the runners; the launcher runner (optional: when it is installed, rbench
 starts its command-line program, reads its files, imports its results, and copies its bundled save into rbench's data
 folder only when you choose that save); the build tools you install for source builds (git, rustup, cargo, the Visual
 Studio Build Tools, the Windows SDK); the game.

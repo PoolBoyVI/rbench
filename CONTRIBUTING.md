@@ -20,7 +20,7 @@ Every source file starts with these two lines, in the comment form of its langua
 ## What must never enter the repository
 
 - Game files, saves, settings profiles, screenshots or captures of the game.
-- Binaries of anyone: runners, hooks, plugins, PresentMon, Kelvaroq, installers. The release workflow builds and
+- Binaries of anyone: runners, hooks, plugins, PresentMon, the launcher runner, installers. The release workflow builds and
   fetches what the installer bundles, from pinned and verified inputs.
 - Text, code or data copied from a closed product, or obtained by reverse engineering one. Work from documented
   interfaces and public sources, and say which ones.
@@ -59,9 +59,9 @@ A hit of the private list is reported by its line number, never by its text.
 - Standard-library `unittest`, one file per module: `tests/test_<module>.py`, each runnable on its own as
   `python -I tests/test_<module>.py`.
 - All of them: `python -I tools/run_tests.py` (each file in its own process, then the totals). Add `--clean-machine`
-  to run them as on a PC without rbench, runners or Kelvaroq. The total number of tests must never go down; a change
+  to run them as on a PC without rbench, runners or the launcher runner. The total number of tests must never go down; a change
   that alters described behaviour rewrites the test that describes it.
-- Tests start no game, no real runner, no Kelvaroq, no elevated process and use no network. What needs any of those
+- Tests start no game, no real runner, no launcher runner, no elevated process and use no network. What needs any of those
   skips with a reason. Tests that read real data of your PC run only when you name folders in `RBENCH_REAL_DATA`
   (separated by `;`), find their files by content, and never name them in the source.
 - New fixture data goes into a subfolder of `tests/fixtures/` for its area, with a generator script where the data

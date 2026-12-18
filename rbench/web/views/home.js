@@ -65,7 +65,7 @@
     const kel = RB.kelvaroq();
     if (kel) {
       rows.push(h("div", {class: "check"}, RB.swatch(kel.color || RB.colorOf("kelvaroq"), "mt"),
-        h("div", {class: "t"}, h("div", null, h("b", null, "Kelvaroq"), " ",
+        h("div", {class: "t"}, h("div", null, h("b", null, RB.kelName()), " ",
           h("span", {class: "sub"}, kel.installed ? `${kel.version || "version unknown"}, ${kel.state}` : kel.state)),
           h("div", {class: "muted small"}, "Optional runner. Installed separately."))));
     }

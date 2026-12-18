@@ -7,7 +7,7 @@ flight, the figures, the checks and the comparison rules.
 
 Contents: [The window](#the-window) · [Setup](#setup) · [Runners](#runners) · [Run](#run) · [Results](#results) ·
 [Compare](#compare) · [Settings](#settings) · [About](#about) · [Your data](#your-data) ·
-[The game must be on a screen](#the-game-must-be-on-a-screen) · [Kelvaroq](#kelvaroq) ·
+[The game must be on a screen](#the-game-must-be-on-a-screen) · [The launcher runner](#the-launcher-runner) ·
 [Troubleshooting](#troubleshooting) · [Command line](#command-line) ·
 [Portable data folder](#portable-data-folder-and-environment-variables)
 
@@ -55,7 +55,7 @@ wizard again on the next start.
    PresentMon 2.6.1, hash checked, signature valid. If you decline the prompt, the step says so and offers the test
    again.
 5. **First runner.** Opens the Add-runner dialog ([Runners](#runners)). The step is done when one runner has a valid
-   build. Kelvaroq, when installed, is shown as already available.
+   build. The launcher runner, when installed, is shown as already available.
 6. **Title profile.** The game shows its terms and a brightness screen on its first start. rbench needs a settings
    profile in which you answered them, so that its runs start without those screens. The step lists the profiles it
    finds in your runners' data folders (newest first). None? "Play once" starts the chosen runner build normally (no
@@ -65,7 +65,7 @@ wizard again on the next start.
    with title, date and version; autosaves are marked as a poor choice. Pick a **manual save made in free roam,
    outside a mission**: rbench snapshots the slot. No usable slot? "Play once to make a save" starts the runner with
    your profile already in place: play until free roam (the opening of the game can take a while), save manually in
-   the pause menu, quit, and pick the new slot. When Kelvaroq is installed, "Use Kelvaroq's save" copies Kelvaroq's
+   the pause menu, quit, and pick the new slot. When the launcher runner is installed, "Use the launcher runner's save" copies the launcher runner's
    bundled save instead. There is no Skip: a benchmark cannot start without a save.
 8. **Flight check.** One run of zone 1 (about 3 minutes) with the runner you choose: the hook loads, the plugin is
    ready, the game reaches the world, zone 1 is flown and the camera stays on the route. A failure names the step,
@@ -160,7 +160,7 @@ does not import the controller library or has no prefix is refused with the reas
   is the noise a lead must clear.
 - **Warm lap before measuring**: on by default. Without it, runs often fail `clean.pipelines`.
 - **Run order**: interleaved (each runner once, then again) or grouped by runner.
-- **Compare with Kelvaroq on equal terms**: shown when Kelvaroq is ticked; on by default. See [Kelvaroq](#kelvaroq).
+- **Compare with the launcher runner on equal terms**: shown when the launcher runner is ticked; on by default. See [The launcher runner](#the-launcher-runner).
 - **Label** (optional): free text stored with every run of the job.
 - **Advanced**: the flight hook (hook pack, the default, or the VISE fallback once downloaded) and the input
   (virtual controller, the default, or the runner's flight script).
@@ -288,8 +288,8 @@ Changes apply at once; nothing here is sent anywhere.
   earlier run left open.
 - **Runtimes, hook pack, VISE**: the state of each runtime with "Verify" and "Download again"; "Verify hook pack"
   checks every file of the bundled hook pack; "Download VISE" fetches the optional second hook (MIT) after a confirm.
-- **Runs**: the default preset (or "by graphics card"), repeats, zones, order and warm lap; Kelvaroq (Automatic or
-  Off) and "Kelvaroq parity by default".
+- **Runs**: the default preset (or "by graphics card"), repeats, zones, order and warm lap; the launcher runner (Automatic or
+  Off) and "Launcher runner parity by default".
 - **Advanced**: the input method, the flight hook, and **runner rights**: "Standard rights" (the default) or "The
   app's rights". This matters only when rbench itself runs as administrator: then the default still starts runners
   with standard rights, so that results match a normal PC.
@@ -346,24 +346,25 @@ is dimmed. A desktop PC has no lid and is judged by its display alone. Every run
 end; a run whose frames could not be seen is invalid (check `run.display`), a run whose lid was opened or closed
 during the run gets a warning, and the lid is a blocking condition in comparisons.
 
-## Kelvaroq
+## The launcher runner
 
-Kelvaroq is optional. When it is installed (rbench looks in `%LOCALAPPDATA%\Programs\Kelvaroq`, or in the folder set in
-Settings), rbench lists it as a runner with its version. It only reads Kelvaroq's files until you open its card or
-start a Kelvaroq run. rbench drives one series of Kelvaroq's command line; another version is shown as "unsupported
+The launcher runner is an optional runner that comes with its own launcher and its own built-in benchmark of the
+same route. rbench names no such product; it shows the product's own name when it finds it. When it is installed (rbench looks in its usual install folder, or in the folder set in
+Settings), rbench lists it as a runner with its version. It only reads the launcher runner's files until you open its card or
+start a launcher-runner run. rbench drives one series of the launcher runner's command line; another version is shown as "unsupported
 version" and its runs are refused instead of failing halfway.
 
-- Kelvaroq flies the route with its own built-in benchmark, hook, plugin and save. rbench captures its engine with
-  PresentMon like any runner, copies Kelvaroq's run folder into its own and imports Kelvaroq's figures beside its own.
-- In Kelvaroq's own settings, switch on "Pure measure (no performance panel)"; otherwise Kelvaroq draws its panel over
+- The launcher runner flies the route with its own built-in benchmark, hook, plugin and save. rbench captures its engine with
+  PresentMon like any runner, copies the launcher runner's run folder into its own and imports the launcher runner's figures beside its own.
+- In the launcher runner's own settings, switch on "Pure measure (no performance panel)"; otherwise the launcher runner draws its panel over
   the measured pictures and its runs are not ranked against the others.
-- **On equal terms.** A Kelvaroq run under preset a differs from the other runners in blocking conditions (the
-  title's temporal anti-aliasing field, the save). With "Compare with Kelvaroq on equal terms", every runner of the
-  job uses preset `a-taa1` and Kelvaroq's bundled save (copied into rbench's snapshots), so that the runs can be
-  ranked; the comparison then names the caveat "Kelvaroq uses its own hook, plugin and warm-up".
-- **Stop.** rbench sends Kelvaroq's stop command, waits a few seconds, then closes Kelvaroq's game window, which ends
+- **On equal terms.** A launcher-runner run under preset a differs from the other runners in blocking conditions (the
+  title's temporal anti-aliasing field, the save). With "Compare with the launcher runner on equal terms", every runner of the
+  job uses preset `a-taa1` and the launcher runner's bundled save (copied into rbench's snapshots), so that the runs can be
+  ranked; the comparison then names the caveat "the launcher runner uses its own hook, plugin and warm-up".
+- **Stop.** rbench sends the launcher runner's stop command, waits a few seconds, then closes the launcher runner's game window, which ends
   the benchmark; only if the engine is still there 20 seconds later does rbench end the engine that run started.
-  Kelvaroq's launcher is never ended, because it restores the game's files it changed for its benchmark.
+  the launcher runner's launcher is never ended, because it restores the game's files it changed for its benchmark.
 
 ## Troubleshooting
 

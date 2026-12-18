@@ -89,7 +89,7 @@
       "rbench flies the same camera route through the same title in several runners, records every frame and tells you which one is faster, and whether the difference is larger than the noise.",
       RB.statusLine("info", "rbench ships no game files", "You need your own copy of the game and runners you trust."),
       h("h3", {class: "mt12"}, "Before you start"),
-      RB.statusLine("info", "A manual save made in free roam", "Saved in any runner, outside a mission. No such save yet? Step 7 starts a runner for you to play until free roam and save. Kelvaroq is not needed."),
+      RB.statusLine("info", "A manual save made in free roam", "Saved in any runner, outside a mission. No such save yet? Step 7 starts a runner for you to play until free roam and save. No other program is needed."),
       RB.statusLine("info", "Graphics card", "Verified on NVIDIA cards. On AMD and Intel cards rbench uses preset b (the game's own upscaler) and marks results as not verified."),
       RB.statusLine("info", "Time", "Setup 10-15 minutes. One six-zone run with the warm lap takes about 19 minutes; 3 runners x 3 repeats about 3 hours."),
       h("h3", {class: "mt12"}, "Data folder"), folderSlot,
@@ -186,7 +186,7 @@
         h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
           h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),
       h("p", {class: "sub mt12"}, names.length ? `Added: ${names.join(", ")}.` : "No runner yet.",
-        kel.installed ? ` Kelvaroq was found${kel.version ? " (" + kel.version + ")" : ""} and is available as an optional runner.` : ""),
+        kel.installed ? ` ${RB.kelName()} was found${kel.version ? " (" + kel.version + ")" : ""} and is available as an optional runner.` : ""),
       RB.runningTaskPanels(ctx, ["download", "unpack", "build"])));
   };
 
@@ -279,11 +279,11 @@
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),
         h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here."))) : null,
       data.kelvaroq_save ? h("div", {class: "banner mt10"}, RB.icon("info", 18), h("div", {class: "t"},
-        h("div", null, "Optional: Kelvaroq is installed, so its bundled save can be used instead."),
-        h("div", {class: "muted small"}, "Copied to rbench's folder on this PC only. Needed for the Kelvaroq parity job; never shipped.")),
-        RB.action("Use Kelvaroq's save", async () => {
-          try { await act("save", {action: "kelvaroq"}); RB.toast("good", "Kelvaroq's save copied"); RB.views.setup.reload(); }
-          catch (error) { fill(result, RB.errorBox(error, "Kelvaroq's save cannot be used")); }
+        h("div", null, `Optional: ${RB.kelName()} is installed, so its bundled save can be used instead.`),
+        h("div", {class: "muted small"}, "Copied to rbench's folder on this PC only. Needed for the parity job with that runner; never shipped.")),
+        RB.action("Use the launcher runner's save", async () => {
+          try { await act("save", {action: "kelvaroq"}); RB.toast("good", "The save was copied"); RB.views.setup.reload(); }
+          catch (error) { fill(result, RB.errorBox(error, "That save cannot be used")); }
         }, "ghost")) : null,
       result,
       h("div", {class: "row mt14"}, slots.length ? RB.action("Use this slot", () => useSlot(chosen), "primary") : null, picker, playForSave),

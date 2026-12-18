@@ -82,9 +82,9 @@ for every step, and aborts the run as soon as the game or another runner is star
 it posts a close message to the runner's window and ends the runner by force only if it does not close within 20
 seconds.
 
-**Kelvaroq** (optional) flies the route with its own built-in benchmark, its own hook, plugin and save. rbench runs
+**The launcher runner** (optional) flies the route with its own built-in benchmark, its own hook, plugin and save. rbench runs
 its command-line program, follows its output, copies its run folder into the run's `kelvaroq\` folder and imports
-the reference game Kelvaroq itself accepted. A Kelvaroq run is stopped by Kelvaroq's own stop command and then by
+the reference game the launcher runner itself accepted. A launcher-runner run is stopped by the launcher runner's own stop command and then by
 closing its game window.
 
 ## 3. The warm lap
@@ -92,7 +92,7 @@ closing its game window.
 With the warm lap (on by default), every chosen zone is flown twice in one game session; the first lap lets the
 runner prepare the pipelines and data the route needs and is not measured. Without it, a runner that meets a scene
 for the first time often makes pipelines inside the measured window, which the check `clean.pipelines` fails. For
-Kelvaroq, whose jobs do not offer a warm lap, an earlier game of the same Kelvaroq job stands in for it; the
+the launcher runner, whose jobs do not offer a warm lap, an earlier game of the same launcher-runner job stands in for it; the
 comparison names that as a different warm state.
 
 ## 4. What PresentMon records
@@ -111,7 +111,7 @@ afterwards. When rbench itself runs as administrator, PresentMon is started dire
 used (`capture.backend`).
 
 PresentMon writes one row per call of the DXGI `Present` function by any process with that program name (for
-Kelvaroq: its engine). The columns used are the process id, the swap chain, `QPCTime` (the counter value at the start
+the launcher runner: its engine). The columns used are the process id, the swap chain, `QPCTime` (the counter value at the start
 of the `Present` call, the same clock as the plugin's events), `msBetweenPresents`, `Dropped`, `PresentMode`,
 `AllowsTearing`, `msInPresentAPI` and `msGPUActive`. Before the stop command rbench reads the trace session's own
 counters of lost events and buffers, because PresentMon does not report them when it is stopped from outside.
@@ -122,7 +122,7 @@ header, the time stamps rise strictly and agree with `msBetweenPresents`, the ro
 capture began before the first flight and ended after the last, no other swap chain presented inside a measured
 window, and every measured window holds frame times. An unhealthy capture makes the run invalid.
 
-For Kelvaroq the engine's own record of its presents is a cross-check: the report pairs PresentMon's presents with
+For the launcher runner the engine's own record of its presents is a cross-check: the report pairs PresentMon's presents with
 the engine's inside each window and shows how well they agree.
 
 **The game must be shown on a screen.** PresentMon records presented frames; when no frame is shown anywhere (a
@@ -160,8 +160,8 @@ For one window, with n frame times sorted in ascending order and summed in that 
 | Displayed FPS | all presents in the window divided by the window's length (from whole nanoseconds of its two marks) |
 
 FPS and the percentiles are the definitions of VIrage's own recorder; the lows and the displayed rate are those
-Kelvaroq publishes, computed in the same order of operations, so that rbench's figures for Kelvaroq's own frame files
-agree with Kelvaroq's results (to the last digit, or in rare cases the last binary digit of a double).
+the launcher runner publishes, computed in the same order of operations, so that rbench's figures for the launcher runner's own frame files
+agree with the launcher runner's results (to the last digit, or in rare cases the last binary digit of a double).
 `tests/fixtures/golden/` holds a constructed run whose every figure was worked out by hand; the tests check rbench
 against it exactly.
 
@@ -176,14 +176,14 @@ fps interval), and the median time on the graphics card and inside the `Present`
 ## 7. The presets and the game settings they pin
 
 A preset (a file in `presets\`) states the rendering conditions once and how each runner is put into them: keys for
-the runners' `settings.ini`, launch variables, the values for Kelvaroq, and what the checks expect. Which keys a runner
+the runners' `settings.ini`, launch variables, the values for the launcher runner, and what the checks expect. Which keys a runner
 understands comes from its **profile**, chosen from what its program says (its environment-variable prefix and build
 id), never from the name you gave it.
 
 | Preset | Conditions |
 | --- | --- |
 | `a` (default on NVIDIA cards) | output 3840x2160; DLSS Super Resolution, Quality (render 2560x1440), model K, sharpening off; frame generation off; Reflex off; the title's frame rate 60; console profile Series X; ray tracing on (the title's own value) |
-| `a-taa1` | preset `a`, with the title's temporal anti-aliasing field at 1 in every runner: the value Kelvaroq's engine gives it, for comparisons with Kelvaroq |
+| `a-taa1` | preset `a`, with the title's temporal anti-aliasing field at 1 in every runner: the value the launcher runner's engine gives it, for comparisons with the launcher runner |
 | `b` (default on other cards) | output 3840x2160, the title's own upscaler, frame generation off, Reflex off, Series X |
 
 All presets also pin six of the game's own settings at the game's start values for Series X:
@@ -199,7 +199,7 @@ All presets also pin six of the game's own settings at the game's start values f
 
 A runner writes these values into every settings block the game applies, so a settings file the game loads later
 cannot change them. Every other game setting keeps the game's own start value: a run's data folder holds no game
-settings file, so the game has nothing else to load. Kelvaroq gets the same values through its command line.
+settings file, so the game has nothing else to load. The launcher runner gets the same values through its command line.
 
 ## 8. The checks
 
@@ -211,7 +211,7 @@ figures, a failed or aborted run).
 
 | Group | What it checks | Fails when | Warns when |
 | --- | --- | --- | --- |
-| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; for Kelvaroq, Kelvaroq's own verdict | no pass finished; the PC ran on battery; the frames could not be seen; Kelvaroq did not accept its own game | some passes missing; a flag (busy PC, runner ended by force, Kelvaroq's panel shown, lid opened or closed during the run, ...) |
+| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; for the launcher runner, the launcher runner's own verdict | no pass finished; the PC ran on battery; the frames could not be seen; the launcher runner did not accept its own game | some passes missing; a flag (busy PC, runner ended by force, the launcher runner's panel shown, lid opened or closed during the run, ...) |
 | `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
 | `title` | the six pinned settings as the runner put them in; the game's start values are Series X; the game's settings file; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values | the container missing or rewritten; the temporal anti-aliasing field not the game's own value |
 | `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made, draws dropped or an exception inside a measured pass | a hitch line |
@@ -219,10 +219,10 @@ figures, a failed or aborted run).
 | `capture` | how PresentMon ran (`capture.backend`), its exit codes, lost events, and the capture's health | any problem of section 4 | more than one swap chain presented outside the windows; synthetic frames |
 | `cap` | per measured pass: the share of frames within 0.5 ms of 16.667 ms | - | more than 5 %: the title's 60 fps limit shaped the pass |
 | `runner` | the runner's rights as the setting asks (`runner.integrity`); whether the runner's NVIDIA driver profile was set (`runner.nvprofile`) | - | other rights than asked; the profile not set (apply it in Runners) |
-| `hook`, `save` | the verified hook pack hosted the flight (or Kelvaroq's own); the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
+| `hook`, `save` | the verified hook pack hosted the flight (or the launcher runner's own); the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
 
 `evidence.unknown` lists the checks that answered `unknown`. Some are `unknown` by design: with preset `b` no runner
-logs its render size, Kelvaroq's DLSS model is not in its log, and a runner with the generic profile has no
+logs its render size, the launcher runner's DLSS model is not in its log, and a runner with the generic profile has no
 runner-specific log lines.
 
 ## 9. Comparing runs
@@ -275,12 +275,12 @@ files, it is a field of the comparison's conditions.
   the full output and let the desktop compositor scale it, others present at the screen's size; on a laptop the
   picture may also be copied to the adapter that drives the panel. The report shows the present modes. Only a screen
   of the output's size on the graphics card that renders removes this.
-- **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps; how Kelvaroq enforces
+- **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps; how the launcher runner enforces
   its cap is not visible. The `cap` check and the comparison catch zones where a cap shaped the result.
-- **Kelvaroq's own hook, plugin and warm-up.** Kelvaroq always uses its own; the comparison names this as a caveat.
+- **The launcher runner's own hook, plugin and warm-up.** The launcher runner always uses its own; the comparison names this as a caveat.
   Its DLSS model cannot be set from its command line, and its engine gives the title's temporal anti-aliasing field
   the value 1 where the game asks for 2 (preset `a-taa1` sets 1 everywhere, and the field is blocking).
-- **Kelvaroq's performance panel.** Unless Kelvaroq's "Pure measure (no performance panel)" setting is on, Kelvaroq
+- **The launcher runner's performance panel.** Unless the launcher runner's "Pure measure (no performance panel)" setting is on, the launcher runner
   draws its panel over the measured pictures, and its runs are not ranked against the others.
 - **Runner rights.** Runners started with standard rights do not write NVIDIA's shader-heap driver profile unless it
   is applied once per build; the check `runner.nvprofile` and the field "runner rights" show it.
