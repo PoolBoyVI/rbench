@@ -116,6 +116,14 @@ class FakeRun(Base):
         self.assertIn("fake", run["flags"])
         self.assertEqual(run["capture"]["backend"], "fake")
         self.assertEqual(len(run["clock_sync"]), 2)
+        # The game is already running, so the PC's load at the start is the game's: kept, not judged.
+        self.assertIsNone(run["machine"]["quiet"])
+        self.assertIn("not judged", run["machine"]["quiet_note"])
+        with open(os.path.join(run_dir, "report.md"), encoding="utf-8") as handle:
+            report_text = handle.read()
+        self.assertIn("PC quiet at the start: not judged: the game was already running", report_text)
+        self.assertIn("- Covers the recording: first row", report_text)
+        self.assertNotIn("flight mark", report_text)
         self.assertFalse(core_support.lock_exists(self.work))
 
         # The marks are the flight plugin's own events, so the analysis cuts the capture as it cuts a flight.
@@ -332,6 +340,24 @@ class Checks(unittest.TestCase):
         self.assertEqual(stalled["status"], "fail")
         self.assertIn("9.0 s", stalled["observed"])
         self.assertEqual(self.entries(zone={"worst_frame_ms": None})["timed.stall"]["status"], "unknown")
+
+    def test_a_busy_pc_is_no_warning_of_a_timed_run(self):
+        # First live run: the game's own load made "the PC was busy" a warning, with the evidence "flags: none".
+        run = {"mode": "timed", "flags": [], "machine": {"quiet": None, "on_battery": False}, "passes": []}
+        found = {item["id"]: item for item in checks_api._run_entries(run, [], None)}
+        self.assertEqual((found["run.flags"]["status"], found["run.flags"]["observed"]), ("pass", "none"))
+
+    def test_frames_at_the_60_fps_limit(self):
+        def cap(share):
+            results = {"zones": [{"diagnostics": {"frame_interval_share": share}}]}
+            return checks_api._timed_cap_entries(results, None)[0]
+
+        # First live run: 8.4 % of the frames at the limit with an average of 41 fps is a played scene, no warning.
+        self.assertEqual((cap(0.084)["status"], cap(0.084)["observed"]), ("pass", "8.4 % of frames at 16.667 ms"))
+        self.assertEqual(cap(0.49)["status"], "pass")
+        self.assertEqual(cap(0.5)["status"], "warn")
+        self.assertEqual(cap(None)["status"], "unknown")
+        self.assertEqual(checks_api._timed_cap_entries({}, "no results")[0]["evidence"], "no results")
 
     def test_a_fake_run_is_judged_by_its_speed(self):
         fake = {"flags": ["fake"], "capture": {"backend": "fake"}}

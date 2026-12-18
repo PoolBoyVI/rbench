@@ -600,6 +600,29 @@ def _lab_entries(run_dir, run):
     return out
 
 
+TIMED_CAP_SHARE_LIMIT = 0.5
+
+
+def _timed_cap_entries(results, results_problem):
+    """cap.frame_interval_share of a timed run. A played scene has easy moments in which a game reaches its 60 fps
+    limit, so a share of frames at that limit is expected and only told; it warns when most frames were held at
+    the limit, because then the limit and not the runner set the average."""
+    want = "less than %d %% of the frames held at 60 fps (16.667 ms)" % round(TIMED_CAP_SHARE_LIMIT * 100)
+    zones = results.get("zones") if isinstance(results, dict) else None
+    zone = zones[0] if isinstance(zones, list) and zones and isinstance(zones[0], dict) else None
+    share = (zone.get("diagnostics") or {}).get("frame_interval_share") if zone is not None and isinstance(
+        zone.get("diagnostics"), dict) else None
+    if not isinstance(share, (int, float)) or isinstance(share, bool):
+        return [entry("cap.frame_interval_share", "unknown", want, "",
+                      results_problem or "results.json has no diagnostics.frame_interval_share for the recording")]
+    seen = "%.1f %% of frames at 16.667 ms" % (share * 100.0)
+    if share >= TIMED_CAP_SHARE_LIMIT:
+        return [entry("cap.frame_interval_share", "warn", want, seen,
+                      "a 60 fps limit held most of the recording: its average says little about the runner's speed")]
+    return [entry("cap.frame_interval_share", "pass", want, seen,
+                  "results.json diagnostics.frame_interval_share: moments at a 60 fps limit are part of a played scene")]
+
+
 def _timed_checks(run_dir, run, run_id, runner, preset_name):
     checks = []
     windows, windows_problem = _windows(run_dir, run, runner)
@@ -610,7 +633,7 @@ def _timed_checks(run_dir, run, run_id, runner, preset_name):
     if isinstance(standard, dict) and standard.get("name") == "portwatch-lab":
         checks.extend(_guarded("lab", _lab_entries, run_dir, run))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
-    checks.extend(_guarded("cap", _cap_entries, results, results_problem, RESULTS_FRAME_RATE))
+    checks.extend(_guarded("cap", _timed_cap_entries, results, results_problem))
     return _finish(run_dir, run_id, runner, preset_name, checks)
 
 

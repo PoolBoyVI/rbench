@@ -469,6 +469,10 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             log("run folder %s" % state.run_dir)
             state.lock.update(run_id=run_id, run_dir=state.run_dir)
             machine = winutil.machine_state(quiet_sample_s)
+            # Whether the PC was "quiet" is asked of a run that starts its own runner. Here the game is already
+            # running, so the load measured is the game's: it is kept as it was read and not judged.
+            machine["quiet"] = None
+            machine["quiet_note"] = "not judged: the game was already running"
             state.display_start = runone.display_state_now(cfg, "start")
             log("display: %s" % display.describe(state.display_start))
             state.record = _record(run_id, label, target, scene, seconds, countdown, machine, state.display_start,

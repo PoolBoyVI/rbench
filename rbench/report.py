@@ -515,8 +515,11 @@ def _capture_section(results, run):
                     _fmt(health.get("swap_chains"))))
     lines.append("- Time stamps strictly increasing: %s; stamps agree with msBetweenPresents: %s."
                  % (_yes_no(health.get("qpc_monotonic")), _yes_no(health.get("ms_between_presents_consistent"))))
-    lines.append("- Covers the flight: first row %s s before the first flight mark (%s), "
-                 "last row %s s after the last finish mark (%s)."
+    covers = ("- Covers the recording: first row %s s before its start mark (%s), last row %s s after its end "
+              "mark (%s).") if is_timed_run(run) else (
+        "- Covers the flight: first row %s s before the first flight mark (%s), "
+        "last row %s s after the last finish mark (%s).")
+    lines.append(covers
                  % (_fmt(health.get("first_row_before_first_marker_s"), 1), _yes_no(health.get("covers_first_marker")),
                     _fmt(health.get("last_row_after_last_marker_s"), 1), _yes_no(health.get("covers_last_marker"))))
     for title, key in (("Problems", "problems"), ("Warnings", "warnings"), ("Notes", "notes")):
@@ -652,7 +655,7 @@ def _facts(run, results):
         ["Graphics card", "%s, driver %s" % (machine.get("gpu") or "not recorded", machine.get("driver") or "not recorded")],
         ["Display and power", "%s; %s; power plan %s; PC quiet at the start: %s"
          % (machine.get("display") or "display not recorded", power, machine.get("power_plan") or "not recorded",
-            _yes_no(machine.get("quiet")).lower())],
+            machine.get("quiet_note") or _yes_no(machine.get("quiet")).lower())],
         ["Lid and screen", display.report_words(run)],
         ["Frame source", results.get("frame_source") or "not recorded"],
         ["Tool", "rbench %s" % (run.get("tool_version") or "version not recorded")],

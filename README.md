@@ -313,13 +313,19 @@ The installed `rbench-cli` uses the capture helper like the app. Every command a
 ## Build rbench from source
 
 The engine is Python with the standard library only; the window is plain HTML, CSS and JavaScript without a build
-step. In a clone of this repository, with Python 3.12 or later:
+step. Clone with long paths switched on (`git clone -c core.longpaths=true <address>`): a few test fixtures have
+names longer than Windows allows by default. In such a clone, with Python 3.12 or later:
 
 | Command | What it does |
 | --- | --- |
 | `python -I tools/run_tests.py` | every test file on its own, then the totals |
 | `python -I tools/dev_server.py --fake --demo --open` | the UI in your browser, in fake mode, with constructed demo runs |
 | `python -I bench.py --fake setup`, then `python -I bench.py --fake runners` and `python -I bench.py --fake run <runner> --zones 1` with one of the names it lists | a fake run from the checkout: a stand-in runner and synthetic frames, nothing elevated (set `RBENCH_DATA_ROOT` to a test folder first to keep your own data folder out of it) |
+
+A timed run of a game that is already running needs the least from a checkout: PresentMon 2.6.1
+(`PresentMon-2.6.1-x64.exe`, from its project's releases) in `tools\presentmon\` of the data folder
+(`%LOCALAPPDATA%\rbench`), and a console started as administrator: `python -I bench.py timed` lists the programs,
+`python -I bench.py timed <program> --scene "..."` records one.
 
 A real run from a checkout needs a console started as administrator (the capture helper accepts only the installed
 launchers), the hook pack unpacked into `hookpack\`, and rbench's controller proxy built with `proxy\build.cmd`

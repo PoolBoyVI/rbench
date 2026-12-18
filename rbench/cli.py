@@ -713,7 +713,7 @@ def cmd_timed(cfg, process, scene, seconds, countdown, label, out, lab_upscaler=
         if not found:
             _say(out, "no program with a window is running: start the game first")
             return runone.EXIT_REFUSED
-        _say(out, "programs with a window (name one: rbench-cli timed <program> --scene \"...\"):")
+        _say(out, "programs with a window (name one after the command: timed <program> --scene \"...\"):")
         for item in found:
             _say(out, "  %-40s process %d%s" % (item["exe"], item["pid"], "  (in front)" if item["front"] else ""))
         return 0
