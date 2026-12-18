@@ -856,20 +856,24 @@ class Api:
 
     def timed_targets(self, params, query, body):
         """What the timed-run card offers: the programs with a window now, the scene suggestions, the limits."""
-        timed = _module("timed")
+        timed, lab = _module("timed"), _module("lab")
         return {"targets": timed.targets(self.cfg), "scenes": list(timed.SCENES),
                 "seconds": {"default": timed.DEFAULT_SECONDS, "min": timed.SECONDS_RANGE[0],
                             "max": timed.SECONDS_RANGE[1]},
                 "countdown": {"default": timed.DEFAULT_COUNTDOWN_S, "min": timed.COUNTDOWN_RANGE[0],
                               "max": timed.COUNTDOWN_RANGE[1]},
-                "scene_max_chars": timed.SCENE_MAX_CHARS, "fake": self.fake}
+                "scene_max_chars": timed.SCENE_MAX_CHARS, "fake": self.fake,
+                "standards": [{"name": lab.NAME, "title": lab.TITLE, "rule": lab.STANDARD,
+                               "upscalers": [[key, lab.UPSCALERS[key]] for key in lab.UPSCALERS],
+                               "min_seconds": lab.MIN_RUN_SECONDS, "default_seconds": lab.DEFAULT_RUN_SECONDS}]}
 
     def timed_start(self, params, query, body):
         """Record a running game for a fixed time (a task of kind "timed"; cancel it to stop the recording)."""
         timed = _module("timed")
         body = _need_dict(body, "a timed-run request")
         asked = {"process": body.get("process"), "pid": body.get("pid"), "scene": body.get("scene"),
-                 "label": body.get("label"), "seconds": body.get("seconds"), "countdown": body.get("countdown")}
+                 "label": body.get("label"), "seconds": body.get("seconds"), "countdown": body.get("countdown"),
+                 "standard": body.get("standard"), "upscaler": body.get("upscaler")}
         current = self._job_running()
         if current is not None:
             raise ApiError("busy", "job %s is running: a timed run waits until it has finished" % current["job"])
@@ -882,6 +886,8 @@ class Api:
             result = timed.run(self.cfg, pid=ready["target"]["pid"], process=ready["target"]["exe"],
                                scene=ready["scene"], label=ready["label"], seconds=ready["seconds"],
                                countdown=ready["countdown"], emit=self.emitter, cancel=cancel,
+                               standard=(ready["standard"] or {}).get("name"),
+                               upscaler=(ready["standard"] or {}).get("upscaler"),
                                out=tasks.LineWriter(progress), owner_hwnd=owner)
             answer = {"run": result["run"], "status": result["status"], "verdict": result["verdict"],
                       "fps": result["fps"]}
@@ -893,7 +899,8 @@ class Api:
 
         started = self._start("timed", record, runner=ready["runner"])
         started.update(runner=ready["runner"], process=ready["target"]["exe"], scene=ready["scene"],
-                       seconds=ready["seconds"], countdown=ready["countdown"])
+                       seconds=ready["seconds"], countdown=ready["countdown"],
+                       standard=(ready["standard"] or {}).get("name"))
         return started
 
     def events(self, params, query, body):           # served by server.py (a stream)
@@ -973,11 +980,18 @@ class Api:
         body = _need_dict(body)
         folder = self._run_dir(params["id"])
         fmt = body.get("fmt") or "md"
-        if fmt not in _module("export").FORMATS:
-            raise ApiError("invalid", "fmt must be md, csv or json")
+        if fmt not in _module("export").FORMATS + ("lab",):
+            raise ApiError("invalid", "fmt must be md, csv, json or lab")
+        if fmt == "lab":
+            # The frame-time log for the PortWatch Lab's form (lab.py): refused before any dialog when the run
+            # has no measured frames.
+            run = _module("report").load_run(folder)["run"]
+            _module("lab").lab_log_text(folder, run if isinstance(run, dict) else {})
         dest = self._export_dest(body)
         if not dest:
             return {"path": None}
+        if fmt == "lab":
+            return {"path": _module("export").export_lab_log(folder, dest)}
         return {"path": _module("export").export_run(folder, dest, fmt)}
 
     def _compare_dirs(self, body):

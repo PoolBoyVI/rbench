@@ -67,6 +67,9 @@ def build_parser():
     timed.add_argument("--seconds", type=int, default=None, help="how long to record (default 60)")
     timed.add_argument("--countdown", type=int, default=None, help="seconds to go back to the game (default 10)")
     timed.add_argument("--label", default="", help="free text stored with the run")
+    timed.add_argument("--lab", metavar="UPSCALER", choices=("dlss", "fsr", "xess", "game"),
+                       help="you play to the PortWatch Lab's testing standard, with this upscaler (dlss, fsr, xess "
+                       "or game): the run records it and is 120 s long unless --seconds says otherwise")
     run = commands.add_parser("run", help="one benchmark run")
     run.add_argument("runner", help="runner id (see: runners), or kelvaroq")
     run.add_argument("--build", help="build key (default: the runner's default build)")
@@ -703,7 +706,7 @@ def cmd_play(cfg, runner, build, purpose, data_dir, out):
     return 0
 
 
-def cmd_timed(cfg, process, scene, seconds, countdown, label, out):
+def cmd_timed(cfg, process, scene, seconds, countdown, label, out, lab_upscaler=None):
     from . import timed
     if not process:
         found = timed.targets(cfg)
@@ -715,8 +718,9 @@ def cmd_timed(cfg, process, scene, seconds, countdown, label, out):
             _say(out, "  %-40s process %d%s" % (item["exe"], item["pid"], "  (in front)" if item["front"] else ""))
         return 0
     try:
+        from . import lab
         result = timed.run(cfg, process=process, scene=scene, label=label, seconds=seconds, countdown=countdown,
-                           out=out)
+                           out=out, standard=lab.NAME if lab_upscaler else None, upscaler=lab_upscaler)
     except timed.TimedRefused as error:
         _say(out, "refused: %s" % error)
         return runone.EXIT_USAGE if error.code == "invalid" else runone.EXIT_REFUSED
@@ -762,7 +766,7 @@ def main(argv):
                               settings_xml=arguments.settings_xml, build=arguments.build)
         if arguments.command == "timed":
             return cmd_timed(cfg, arguments.process, arguments.scene, arguments.seconds, arguments.countdown,
-                             arguments.label, out)
+                             arguments.label, out, arguments.lab)
         if arguments.command == "summarize":
             return cmd_summarize(cfg, arguments.run_folder, out)
         if arguments.command == "compare":

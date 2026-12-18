@@ -218,7 +218,8 @@
       let info;
       try { info = await RB.api.get("/api/timed"); } catch (error) { fill(body, RB.errorBox(error, "The running programs could not be listed")); return; }
       if (!ctx.alive) return;
-      if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: ""};
+      if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: "", lab: false, upscaler: ""};
+      const standard = (info.standards || [])[0] || null;
       const targets = info.targets || [];
       if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = targets.length ? targets[0].pid : null;
       const refresh = RB.button("Look again", () => { draw(); }, "ghost small");
@@ -240,7 +241,8 @@
         fill(result);
         try {
           const answer = await RB.api.post("/api/timed", {pid: target ? target.pid : null, process: target ? target.exe : null,
-            scene, seconds: Number(timedForm.seconds), countdown: Number(timedForm.countdown), label: timedForm.label});
+            scene, seconds: Number(timedForm.seconds), countdown: Number(timedForm.countdown), label: timedForm.label,
+            standard: standard && timedForm.lab ? standard.name : null, upscaler: standard && timedForm.lab ? timedForm.upscaler || null : null});
           RB.toast("good", `Go back to the game: recording starts in ${answer.countdown} s`);
           panels.prepend(RB.taskPanel(ctx, answer.task, {kind: "timed", title: `Timed run of ${answer.process}`,
             onDone: record => { if (ctx.alive) fill(result, timedResult(record)); }}));
@@ -249,6 +251,20 @@
         }
       }, "primary mt14");
       if (!targets.length) start.disabled = true;
+      // To the PortWatch Lab's standard: the player says which upscaler they use; the run is then long enough for
+      // the Lab's frame-time log and its page offers the numbers and the log for the Lab's form.
+      let labPart = null;
+      if (standard) {
+        const upscaler = RB.select("Upscaler you play with", [["", "choose..."]].concat(standard.upscalers), timedForm.upscaler, value => { timedForm.upscaler = value; });
+        const rule = h("div", {class: "mt8"}, h("p", {class: "small sub"}, `${standard.rule} You set this in the game yourself: rbench records that you said so and cannot check it. The recording is ${standard.min_seconds} s or longer.`),
+          h("div", {class: "field"}, h("label", null, "Upscaler you play with"), upscaler));
+        rule.hidden = !timedForm.lab;
+        labPart = h("div", {class: "mt10"}, RB.switchEl(`I play to the ${standard.title}'s testing standard`, timedForm.lab, value => {
+          timedForm.lab = value;
+          rule.hidden = !value;
+          if (value && Number(timedForm.seconds) < standard.min_seconds) { timedForm.seconds = standard.default_seconds; draw(); }
+        }), rule);
+      }
       fill(body,
         targets.length ? null : RB.statusLine("info", "No game is running", "Start the game, wait until you can play, then press Look again."),
         h("div", {class: "grid g2e mt10"},
@@ -261,7 +277,8 @@
             RB.select("Record for", numbers([30, 60, 120, 300], timedForm.seconds, "s"), String(timedForm.seconds), value => { timedForm.seconds = Number(value); })),
           h("div", {class: "field"}, h("label", null, "Countdown before it starts"),
             RB.select("Countdown before it starts", numbers([5, 10, 15, 30], timedForm.countdown, "s"), String(timedForm.countdown), value => { timedForm.countdown = Number(value); }))),
-        h("div", {class: "field"}, h("label", null, "Label (optional)"), label),
+        labPart,
+        h("div", {class: "field mt10"}, h("label", null, "Label (optional)"), label),
         h("p", {class: "sub small"}, "A tone sounds when the recording starts and again when it ends. Keep the game in front until the second tone."),
         start, result, panels);
     };

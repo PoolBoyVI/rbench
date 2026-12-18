@@ -617,6 +617,33 @@ def process_image(pid):
         kernel32.CloseHandle(handle)
 
 
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [("cb", wt.DWORD), ("PageFaultCount", wt.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t), ("PrivateUsage", ctypes.c_size_t)]
+
+
+def process_memory(pid):
+    """{"working_set", "private"} of a process in bytes (what Task Manager shows as its memory and its commit
+    size), or None when it cannot be read (the process is gone or has more rights than this one)."""
+    handle = _open(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+    if handle is None:
+        return None
+    try:
+        counters = _PROCESS_MEMORY_COUNTERS_EX()
+        counters.cb = ctypes.sizeof(counters)
+        kernel32.K32GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS_EX),
+                                                     wt.DWORD]
+        kernel32.K32GetProcessMemoryInfo.restype = wt.BOOL
+        if not kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+            return None
+        return {"working_set": int(counters.WorkingSetSize), "private": int(counters.PrivateUsage)}
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def process_start_time(pid):
     """Creation time of the process as a FILETIME number, or None. With the
     process id it names one process for good: ids are reused, this pair is not."""

@@ -42,6 +42,10 @@ The checks, by group (ids in checks.json):
                  these, run.*, capture.* and cap.* and none of the other groups: rbench started nothing and
                  put nothing into the game, so there is no preset, route, hook or settings file to check, and
                  the report says that the game's settings are the player's own.
+- lab.*          a timed run started to the PortWatch Lab's testing standard only (lab.py): the desktop
+                 was at the standard's 4K output; the recording is long enough to be a frame-time log
+                 there. Both warn and never fail: the run's figures stand, it is only not a report for
+                 the Lab as it is. What the player says about the game's settings is recorded, not checked.
 
 The checks dispatch on the run's profile (runners.profile_of_run: vodka, kovak, yotikz,
 larp-generic, kelvaroq) and its environment prefix, not on the runner's name, so a library
@@ -561,12 +565,50 @@ def _timed_entries(run, results):
     return out
 
 
+def _lab_entries(run_dir, run):
+    """The checks of a timed run started to the PortWatch Lab's standard (lab.py)."""
+    from rbench import lab
+    out = []
+    want = "the desktop at %dx%d, the standard's output" % lab.OUTPUT
+    machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    shown = str(machine.get("display") or "")
+    if not shown:
+        out.append(entry("lab.output", "unknown", want, "", "run.json machine.display is not recorded"))
+    else:
+        status = "pass" if shown.startswith("%dx%d" % lab.OUTPUT) else "warn"
+        out.append(entry("lab.output", status, want, shown, "run.json machine.display (a game may still draw at "
+                         "another size: rbench sees the desktop's)"))
+    want = "a frame-time log the Lab reads: %d frames and %d s of frame times or more, no frame of %d s" % (
+        lab.LOG_RULE["min_frames"], lab.LOG_RULE["min_seconds"], lab.LOG_RULE["max_frame_ms"] / 1000.0)
+    rows, problem = lab.measured_frames(run_dir, run)
+    if problem:
+        out.append(entry("lab.log", "unknown", want, "", problem))
+        return out
+    times = [value for _at, value in rows]
+    summary = lab.frame_stats(times)
+    longest = max(times)
+    seen = "%d frames, %.1f s of frame times, longest frame %.2f s" % (summary["frames"], summary["seconds"],
+                                                                      longest / 1000.0)
+    enough = (summary["frames"] >= lab.LOG_RULE["min_frames"] and summary["seconds"] >= lab.LOG_RULE["min_seconds"]
+              and longest < lab.LOG_RULE["max_frame_ms"])
+    if "fake" in run_flags(run):
+        # A fake run is RBENCH_FAKE_SPEED times shorter: its length says nothing about the real one.
+        out.append(entry("lab.log", "pass", want, seen, "a fake run: its length is not judged"))
+    else:
+        out.append(entry("lab.log", "pass" if enough else "warn", want, seen,
+                         "the frames between the recording's marks in presentmon-frames.csv"))
+    return out
+
+
 def _timed_checks(run_dir, run, run_id, runner, preset_name):
     checks = []
     windows, windows_problem = _windows(run_dir, run, runner)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("timed", _timed_entries, run, results))
+    standard = (run.get("timed") or {}).get("standard") if isinstance(run.get("timed"), dict) else None
+    if isinstance(standard, dict) and standard.get("name") == "portwatch-lab":
+        checks.extend(_guarded("lab", _lab_entries, run_dir, run))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
     checks.extend(_guarded("cap", _cap_entries, results, results_problem, RESULTS_FRAME_RATE))
     return _finish(run_dir, run_id, runner, preset_name, checks)

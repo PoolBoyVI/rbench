@@ -181,6 +181,10 @@ you play, with the same capture and the same figures. It needs no hook pack, sav
 runner. The scene is played by hand and the game's settings are yours, so compare timed runs only with timed runs
 of the same scene; rbench never ranks them against a flight.
 
+A timed run can also be made to the testing standard of the PortWatch Lab, a community tracker of test reports:
+its page then shows the numbers the Lab's form asks for and saves the frame-time log the form accepts. rbench
+sends nothing; you file the report yourself.
+
 ## Read results and compare
 
 Every run gets a **verdict**:

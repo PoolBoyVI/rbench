@@ -260,6 +260,12 @@ runner-specific log lines.
    rbench neither sets nor checks them, and a valid verdict says only that the recording is whole (the seconds
    asked for, the program running and in front, no frame longer than 8 seconds, a healthy capture).
 
+   A timed run can be started "to the PortWatch Lab's testing standard": the player names the upscaler and says
+   they keep the Lab's rule, which the run records as said, not as checked. Two checks are added (the desktop at
+   3840x2160; a recording the Lab reads as a frame-time log), and both only warn. The run's page offers the numbers
+   the Lab's form asks for, worked out with the Lab's published formulas, and the measured frames as a log file.
+   rbench sends nothing: the player files the report.
+
 ## 10. Differences that no setting removes
 
 Each of these makes runs differ in a way that rbench can only record. Where rbench can see the difference in a run's

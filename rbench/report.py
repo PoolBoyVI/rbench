@@ -124,7 +124,7 @@ CHECK_GROUPS = {
     "conditions": "rendering conditions", "condition": "rendering conditions",
     "clean": "clean flight", "cleanliness": "clean flight",
     "camera": "camera path", "capture": "frame capture", "cap": "frame-rate cap",
-    "title": "the game's own settings", "timed": "timed recording",
+    "title": "the game's own settings", "timed": "timed recording", "lab": "PortWatch Lab standard",
 }
 FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 ms", "p95 ms", "p99 ms",
                  "p99.9 ms", "Over 100 ms", "Worst ms"]
@@ -374,6 +374,12 @@ def _preset_words(run):
     preset = _dict(_dict(run).get("preset"))
     name = preset.get("name")
     if is_timed_run(run):
+        standard = _dict(_dict(_dict(run).get("timed")).get("standard"))
+        if standard.get("name"):
+            return ("none set by rbench. The player says they played to the %s standard, with %s: %s rbench does "
+                    "not check the game's settings" % (standard.get("title") or standard["name"],
+                                                         standard.get("upscaler_words") or "an upscaler",
+                                                         standard.get("rule") or "")), None
         return ("none: the game ran with the settings the player chose; a timed run sets and checks none of "
                 "them"), None
     if not _safe_preset_name(name):
@@ -1583,6 +1589,7 @@ def run_summary(run_dir):
             "job": _dict(run.get("job")).get("id"), "kelvaroq": is_kelvaroq_run(run),
             "mode": "timed" if is_timed_run(run) else "route",
             "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
+            "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,
         }
     except Exception as error:   # one damaged folder must not take the history down
         return {"id": os.path.basename(os.path.normpath(str(run_dir))), "verdict": "invalid", "fps_mean_of_zones": None,
@@ -1691,8 +1698,16 @@ def run_detail(run_dir):
     except OSError:
         pass
     overall = _dict(results.get("overall"))
+    lab_part = None
+    if is_timed_run(run):
+        try:
+            from rbench import lab
+            lab_part = lab.lab_report(run_dir, run, verdict["verdict"])
+        except Exception as error:   # the Lab card is an extra: the run page stands without it
+            lab_part = {"title": "PortWatch Lab", "usable": False, "numbers": {}, "notes": [], "standard": None,
+                        "rule": "", "problems": ["%s: %s" % (type(error).__name__, error)], "log_name": None}
     return {
-        "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir),
+        "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir), "lab": lab_part,
         "verdict": verdict,
         "overall": dict(_zone_figures(overall), zone=None, name="all zones (pooled)") if overall else None,
         "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),

@@ -380,6 +380,9 @@ class Contract(unittest.TestCase):
         for item in data["targets"]:
             keys(self, item, "pid", "exe", "front")
         keys(self, data["seconds"], "default", "min", "max")
+        standard = data["standards"][0]
+        keys(self, standard, "name", "title", "rule", "upscalers", "min_seconds", "default_seconds")
+        self.assertEqual(standard["name"], "portwatch-lab")
         self.assertEqual((data["seconds"]["default"], data["countdown"]["default"]), (60, 10))
 
     def case_timed_start(self):
@@ -399,6 +402,19 @@ class Contract(unittest.TestCase):
         self.assertEqual((detail["summary"]["mode"], detail["summary"]["scene"]), ("timed", "Beach"))
         listed = [row for row in self.ok("GET", "/api/runs") if row["id"] == result["run"]]
         self.assertEqual(len(listed), 1)
+        keys(self, detail["lab"], "title", "standard", "rule", "numbers", "usable", "problems", "notes", "log_name")
+        # The frame-time log for the Lab's form, and a run to its standard.
+        saved = self.ok("POST", "/api/runs/%s/export" % result["run"], {"fmt": "lab"})
+        self.assertTrue(saved["path"].endswith("-lab-frames.csv"), saved)
+        self.assertTrue(os.path.isfile(saved["path"]))
+        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "xlsx"})[0], 400)
+        again = self.ok("POST", "/api/timed", {"process": target["exe"], "scene": "Beach", "countdown": 3,
+                                               "standard": "portwatch-lab", "upscaler": "dlss"})
+        self.assertEqual((again["standard"], again["seconds"]), ("portwatch-lab", 120))
+        second = self.task_ends(again)["result"]
+        self.assertEqual(self.ok("GET", "/api/runs/%s" % second["run"])["summary"]["standard"], "portwatch-lab")
+        self.assertEqual(self.env.call("POST", "/api/timed", {"process": target["exe"], "scene": "Beach",
+                                                              "standard": "portwatch-lab"})[0], 400)
         for body, status in (({"process": target["exe"], "scene": ""}, 400),
                              ({"process": "not-running.exe", "scene": "Beach"}, 404),
                              ({"process": target["exe"], "scene": "Beach", "seconds": 5}, 400),

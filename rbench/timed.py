@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from . import __version__, config, display, hosts, lock, runone, winutil
+from . import __version__, config, display, hosts, lab, lock, runone, winutil
 from .events import Progress
 
 MODE = "timed"
@@ -92,9 +92,12 @@ def clean_scene(scene):
     return scene
 
 
-def fingerprint(scene, seconds):
-    """What makes two timed runs the same test: the scene's name (letter case ignored) and the seconds."""
+def fingerprint(scene, seconds, standard=None):
+    """What makes two timed runs the same test: the scene's name (letter case ignored), the seconds, and the
+    testing standard the player said they kept (None: none named)."""
     text = "%s\n%s\n%d\n" % (FINGERPRINT_SCHEMA, scene.casefold(), seconds)
+    if standard:
+        text += "standard %s\n" % standard
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -191,6 +194,8 @@ class _Watch:
         self.state, self.cancel, self.target, self.fake = state, cancel, target, fake
         self.polls = self.hits = 0
         self.counting = False
+        self.memory = {"working_set_peak_mb": None, "private_peak_mb": None, "samples": 0}
+        self.next_memory = 0.0
 
     def look(self):
         if self.cancel is not None and self.cancel.is_set():
@@ -207,6 +212,28 @@ class _Watch:
             self.polls += 1
             if winutil.foreground_pid() == self.target["pid"]:
                 self.hits += 1
+            self.look_at_memory()
+
+    def look_at_memory(self):
+        """Once a second during the recording: the program's memory, for its peak (None stays when it cannot be
+        read, as for a program with more rights than rbench)."""
+        now = time.perf_counter()
+        if now < self.next_memory:
+            return
+        self.next_memory = now + 1.0
+        try:
+            found = winutil.process_memory(self.target["pid"])
+        except Exception:
+            found = None
+        if not found:
+            return
+        self.memory["samples"] += 1
+        for key, name in (("working_set", "working_set_peak_mb"), ("private", "private_peak_mb")):
+            value = found.get(key)
+            if isinstance(value, int) and value > 0:
+                megabytes = round(value / 1048576.0, 1)
+                if self.memory[name] is None or megabytes > self.memory[name]:
+                    self.memory[name] = megabytes
 
     def wait(self, seconds):
         until = time.perf_counter() + seconds
@@ -220,24 +247,27 @@ class _Watch:
 
 # ---------------------------------------------------------------- the run
 
-def run(cfg, process=None, pid=None, scene=None, label="", seconds=DEFAULT_SECONDS, countdown=DEFAULT_COUNTDOWN_S,
-        emit=None, cancel=None, out=None, capture_factory=None, quiet_sample_s=2.0, owner_hwnd=None):
+def run(cfg, process=None, pid=None, scene=None, label="", seconds=None, countdown=DEFAULT_COUNTDOWN_S,
+        emit=None, cancel=None, out=None, capture_factory=None, quiet_sample_s=2.0, owner_hwnd=None,
+        standard=None, upscaler=None):
     """One timed run. Returns {"run", "run_dir", "status", "verdict", "fps", "exit_code"}; raises TimedRefused when
     nothing was started (wrong arguments, the program is not running, a run or job is live).
 
-    process / pid: the program to record (resolve_target). scene: its name in the results. emit, out: as
+    process / pid: the program to record (resolve_target). scene: its name in the results. standard: None, or
+    lab.NAME for a run the player says they play to the PortWatch Lab's testing standard, with `upscaler` (one of
+    lab.UPSCALERS); the run then records that and is at least lab.MIN_RUN_SECONDS long. emit, out: as
     runone.run. cancel: a threading.Event that stops the run (it ends as aborted). capture_factory(cfg, run_dir,
     process_name): the capture to use instead of the configured one. owner_hwnd: the window an administrator
     prompt for the capture belongs to."""
     log = Progress(out, emit)
     try:
         return _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, capture_factory,
-                    quiet_sample_s, owner_hwnd)
+                    quiet_sample_s, owner_hwnd, standard, upscaler)
     finally:
         log.detach()
 
 
-def _record(run_id, label, target, scene, seconds, countdown, machine, display_start, exe_sha256, cfg):
+def _record(run_id, label, target, scene, seconds, countdown, machine, display_start, exe_sha256, standard):
     name = runner_name(target["exe"])
     stem = os.path.splitext(target["exe"])[0]
     build = {"key": "exe-%s" % exe_sha256[:12] if exe_sha256 else None, "kind": "attached",
@@ -258,9 +288,10 @@ def _record(run_id, label, target, scene, seconds, countdown, machine, display_s
                    "process_id": target["pid"]},
         "build": build,
         "preset": {"name": PRESET_NAME, "sha256": None, "content_sha256": None},
-        "route": {"name": ROUTE_NAME, "sha256": None, "fingerprint": fingerprint(scene, seconds), "zones": [1],
+        "route": {"name": ROUTE_NAME, "sha256": None, "fingerprint": fingerprint(scene, seconds, (standard or {}).get("name")), "zones": [1],
                   "warm_lap": False, "scene": scene, "seconds": seconds},
         "timed": {"scene": scene, "seconds": seconds, "countdown_s": countdown, "foreground": None,
+                  "memory": None, "standard": standard,
                   "started_by": "rbench did not start the program: it was already running"},
         "provider": None,
         "input": None,
@@ -292,13 +323,29 @@ def _refuse_if_live(cfg):
             held["what"], held["info"].get("pid", "?")), "busy")
 
 
-def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=DEFAULT_SECONDS,
-            countdown=DEFAULT_COUNTDOWN_S):
+def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=None,
+            countdown=DEFAULT_COUNTDOWN_S, standard=None, upscaler=None):
     """What a timed run with these arguments would record: {"target": {"pid", "exe"}, "runner", "scene", "label",
-    "seconds", "countdown"}. Raises TimedRefused (code invalid, not_found, busy or refused) when it cannot start;
+    "seconds", "countdown", "standard" (the record of lab.standard_record, or None)}. Raises TimedRefused (code invalid, not_found, busy or refused) when it cannot start;
     nothing is started or written."""
     scene = clean_scene(scene)
-    seconds = _whole(DEFAULT_SECONDS if seconds is None else seconds, "seconds", SECONDS_RANGE)
+    record = None
+    if standard not in (None, ""):
+        if standard != lab.NAME:
+            raise TimedRefused("the only testing standard known is %r, not %r" % (lab.NAME, standard), "invalid")
+        if upscaler not in lab.UPSCALERS:
+            raise TimedRefused("for a run to the %s standard, name the upscaler you play with: %s" % (
+                lab.TITLE, ", ".join("%s (%s)" % (key, lab.UPSCALERS[key]) for key in sorted(lab.UPSCALERS))),
+                "invalid")
+        record = lab.standard_record(upscaler)
+    elif upscaler not in (None, ""):
+        raise TimedRefused("an upscaler is named only with a testing standard", "invalid")
+    if seconds is None:
+        seconds = lab.DEFAULT_RUN_SECONDS if record else DEFAULT_SECONDS
+    seconds = _whole(seconds, "seconds", SECONDS_RANGE)
+    if record and seconds < lab.MIN_RUN_SECONDS:
+        raise TimedRefused("a run to the %s standard records %d s or more (its log must hold a full minute of "
+                           "frames), not %d s" % (lab.TITLE, lab.MIN_RUN_SECONDS, seconds), "invalid")
     countdown = _whole(DEFAULT_COUNTDOWN_S if countdown is None else countdown, "countdown", COUNTDOWN_RANGE)
     label = "" if label is None else label
     if not isinstance(label, str) or len(label) > 200:
@@ -306,12 +353,12 @@ def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=DEFAULT_S
     target = resolve_target(cfg, process, pid)
     _refuse_if_live(cfg)
     return {"target": target, "runner": runner_name(target["exe"]), "scene": scene, "label": label.strip(),
-            "seconds": seconds, "countdown": countdown}
+            "seconds": seconds, "countdown": countdown, "standard": record}
 
 
 def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, capture_factory, quiet_sample_s,
-         owner_hwnd):
-    asked = prepare(cfg, process, pid, scene, label, seconds, countdown)
+         owner_hwnd, standard=None, upscaler=None):
+    asked = prepare(cfg, process, pid, scene, label, seconds, countdown, standard, upscaler)
     scene, label, seconds, countdown = asked["scene"], asked["label"], asked["seconds"], asked["countdown"]
     target = asked["target"]
     fake = bool(cfg.get("fake"))
@@ -350,7 +397,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             log.event("run_created", index=1, of=1, runner=name, display_name=os.path.splitext(target["exe"])[0],
                       profile=None, build="exe-%s" % exe_sha256[:12] if exe_sha256 else None,
                       build_label=None, preset=PRESET_NAME, zones=[1], warm=False, dry_run=False, mode=MODE,
-                      scene=scene, seconds=seconds)
+                      scene=scene, seconds=seconds, standard=(asked["standard"] or {}).get("name"))
             log("rbench %s: timed run of %s (process %d), scene %r, %d s after a countdown of %d s%s" % (
                 __version__, target["exe"], target["pid"], scene, seconds, countdown,
                 ", FAKE at speed %g" % speed if fake else ""))
@@ -360,7 +407,9 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             state.display_start = runone.display_state_now(cfg, "start")
             log("display: %s" % display.describe(state.display_start))
             state.record = _record(run_id, label, target, scene, seconds, countdown, machine, state.display_start,
-                                   exe_sha256, cfg)
+                                   exe_sha256, asked["standard"])
+            if asked["standard"]:
+                log("to the %s standard, as the player says: %s" % (lab.TITLE, asked["standard"]["upscaler_words"]))
             if display.FLAG_NOT_SHOWN in display.run_flags(state.display_start, None):
                 log("WARNING %s (flag %s)" % (display.FLAG_WORDS[display.FLAG_NOT_SHOWN], display.FLAG_NOT_SHOWN))
                 state.flags.append(display.FLAG_NOT_SHOWN)
@@ -449,6 +498,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
         if state.record.get("timed") is not None:
             state.record["timed"]["foreground"] = None if fake else {"polls": watch.polls, "hits": watch.hits}
             state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
+            state.record["timed"]["memory"] = None if fake or not watch.memory["samples"] else dict(watch.memory)
         runone._stop_capture(state)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)

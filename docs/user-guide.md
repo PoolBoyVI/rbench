@@ -214,6 +214,28 @@ What to keep in mind:
 - Compare shows timed runs together only when they name the same scene and the same length; a timed run is never
   ranked against a flight.
 
+#### A report for the PortWatch Lab
+
+The PortWatch Lab is a community tracker that collects players' test reports. rbench sends nothing to it; it only
+prepares what its "Report a test" form asks for, and you fill in and send the form yourself.
+
+- On the timed-run card, switch on **I play to the PortWatch Lab's testing standard** and name the upscaler you
+  use. The card shows the Lab's rule (a 4K output rendered at 1440p through an upscaler on Quality, ray tracing on,
+  no frame generation, no driver upscaling). You set this in the game yourself: rbench records that you said so
+  and cannot check it. Such a run records 120 seconds unless you choose otherwise, and at least 70, because the
+  Lab reads a frame-time log only from a full minute of frames.
+- The run's page then has a card **Report for the PortWatch Lab** with the numbers to type into the form (average,
+  lowest and highest frame rate, the 1% low as the Lab works it out, the game's peak RAM) and what stands in the
+  way, if anything (too short, a frame of 5 seconds or more, an invalid run, a desktop that was not 3840x2160).
+- **Save the frame-time log** writes `<run>-lab-frames.csv`: the recorded frames in PresentMon's column names, with
+  the program's file name and nothing else of your PC. Pick that file in the Lab's form; its server works the
+  frame rates out again from it, and one recording backs one report.
+- Video memory is not measured by rbench, and the Lab also asks for a 4K screenshot with a frame-rate overlay.
+  Both are yours to add.
+
+The card also appears on a timed run started without the switch, with a note to send it only if you played by the
+rule.
+
 ## Results
 
 The history lists every run on this PC: date (UTC), runner, build, preset, zones, label, verdict and mean of zones,
@@ -405,7 +427,7 @@ rbench-cli [--config FILE] [--fake] <command> ...
 | `doctor` | the state of everything a run needs; changes nothing |
 | `setup [--force]` | verify the hook pack and runtimes, build the proxy (source checkout), prepare the hosts of the runners |
 | `runners` | the runners a run may name, with profile and default build |
-| `timed [<program>] [--scene TEXT] [--seconds 60] [--countdown 10] [--label TEXT]` | a timed run of a game that is already running (`timed` alone lists the programs with a window) |
+| `timed [<program>] [--scene TEXT] [--seconds 60] [--countdown 10] [--label TEXT] [--lab dlss\|fsr\|xess\|game]` | a timed run of a game that is already running (`timed` alone lists the programs with a window) |
 | `run <runner> [options]` | one benchmark run |
 | `job <file> [--plan]` | several runs as one job; `--plan` prints the order, the preflight and the estimate only |
 | `play <runner> [--build KEY] [--purpose profile\|save] [--data-dir FOLDER]` | Play once; `--data-dir` continues in the folder of an earlier one |

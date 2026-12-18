@@ -200,6 +200,23 @@ def export_run(run_dir, dest, fmt="md"):
     return _write(path, run_export_text(run_dir, fmt))
 
 
+def export_lab_log(run_dir, dest):
+    """Write a timed run's frame-time log for the PortWatch Lab's form (lab.lab_log_text: the measured frames in
+    PresentMon's column names; it holds the program's file name and process id and nothing else of the PC) to
+    dest (a file, or a folder for <run id>-lab-frames.csv) and return the path written. ValueError when the run
+    has no measured frames or dest's folder does not exist."""
+    from . import lab
+    loaded = report.load_run(run_dir)
+    run = loaded["run"] if isinstance(loaded["run"], dict) else {}
+    text = lab.lab_log_text(run_dir, run)
+    dest = os.path.abspath(str(dest))
+    if os.path.isdir(dest):
+        dest = os.path.join(dest, "%s%s" % (report.run_summary(run_dir)["id"], lab.LOG_SUFFIX))
+    elif os.path.dirname(dest) and not os.path.isdir(os.path.dirname(dest)):
+        raise ValueError("the folder to export to does not exist: %s" % os.path.dirname(dest))
+    return _write(dest, text)
+
+
 def compare_export_text(run_dirs, fmt="md", include_invalid=False, sanitizer=None):
     run_dirs = list(run_dirs)
     sanitizer = sanitizer or Sanitizer(run_dirs=run_dirs)

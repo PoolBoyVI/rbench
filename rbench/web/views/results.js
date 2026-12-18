@@ -28,6 +28,33 @@
   }
   RB.exportMenu = exportMenu;
 
+  // A timed run as a report for the PortWatch Lab: the numbers its form asks for, what stands in the way, and the
+  // frame-time log to pick in the form (POST /api/runs/<id>/export with fmt "lab"). rbench sends nothing itself.
+  function labCard(detail, id) {
+    const lab = detail.lab;
+    if (!lab) return null;
+    const n = lab.numbers || {};
+    const save = RB.action("Save the frame-time log", async () => {
+      const answer = await RB.api.post(`/api/runs/${enc(id)}/export`, {fmt: "lab"});
+      if (answer && answer.path) RB.toast("good", `Saved as ${answer.path}: pick this file in the Lab's form`, 12000);
+      else RB.toast("info", "Not saved: no folder was chosen");
+    }, lab.usable ? "primary" : "");
+    return h("section", {class: "card mt16"},
+      h("div", {class: "card-h"}, h("h2", null, `Report for the ${lab.title}`), save),
+      h("p", {class: "sub"}, "rbench sends nothing. Type these numbers into the Lab's \"Report a test\" form yourself and pick the saved log there; its server works the frame rates out again from the log."),
+      RB.statusLine(lab.usable ? "good" : "warn", lab.usable ? "This recording can back a report" : "Not a report for the Lab as it is",
+        lab.usable ? (lab.standard ? `You said you played to its standard, with ${lab.standard.upscaler_words}.` : "Send it only if you played by the rule below.") : null),
+      (lab.problems || []).map(text => RB.statusLine("crit", text)),
+      RB.kv([["Average fps", RB.fmt(n.avg_fps, 1)], ["Lowest fps (a whole second)", RB.fmt(n.lowest_fps, 0)],
+             ["Highest fps (a whole second)", RB.fmt(n.highest_fps, 0)], ["1% low fps (the Lab's own figure)", RB.fmt(n.low_1pct_fps, 1)],
+             ["RAM used by the game", n.ram_gb === null || n.ram_gb === undefined ? "not measured" : `${RB.fmt(n.ram_gb, 1)} GB (peak)`],
+             ["Video memory used", "not measured by rbench"],
+             ["Log", `${n.frames || 0} frames over ${RB.fmt(n.seconds, 1)} s`]], "mt10"),
+      h("details", {class: "mt10"}, h("summary", {class: "sub"}, "The Lab's testing rule, and what rbench cannot see"),
+        h("p", {class: "small"}, lab.rule || ""),
+        h("ul", {class: "small"}, (lab.notes || []).map(text => h("li", null, text)))));
+  }
+
   function kpis(detail) {
     const o = detail.overall || {};
     const tiles = [["Mean of zones", RB.fmt(detail.fps_mean_of_zones, 2), "fps"], ["1 % low", RB.fmt(o.low_1pct_fps, 1), "fps"],
@@ -167,6 +194,7 @@
       h("div", {class: "row end mb12"}, exportMenu("Export", fmt => RB.api.post(`/api/runs/${enc(id)}/export`, {fmt}))),
       kpis(detail),
       h("div", {class: "grid g2 mt16"}, zonesCard(detail), checksCard(detail)),
+      labCard(detail, id),
       h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),
       h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, color), conditionsCard(detail)),
       h("div", {class: "mt16"}, filesCard(id, detail)));
