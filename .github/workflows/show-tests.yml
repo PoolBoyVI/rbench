@@ -35,6 +35,19 @@ jobs:
           python-version: "3.12"
 
       - name: Tests, failed files printed whole
+        # "[show-tests]" runs every file once. "[show-tests only=jobs,supervise times=8]" runs those files that
+        # many times, to catch a test that fails only now and then; every round is run, then the step fails if
+        # one of them did.
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          python -I tools/run_tests.py --clean-machine --skip proxy
-          if ($LASTEXITCODE) { throw 'tests failed' }
+          $only = if ($env:MESSAGE -match '\[show-tests[^\]]*\bonly=([\w,]+)') { $Matches[1] } else { '' }
+          $times = if ($env:MESSAGE -match '\[show-tests[^\]]*\btimes=(\d+)') { [int]$Matches[1] } else { 1 }
+          $failed = 0
+          foreach ($round in 1..$times) {
+            Write-Host "===== round $round of $times"
+            if ($only) { python -I tools/run_tests.py --clean-machine --only $only }
+            else { python -I tools/run_tests.py --clean-machine --skip proxy }
+            if ($LASTEXITCODE) { $failed++ }
+          }
+          if ($failed) { throw "$failed of $times round(s) had a failed test" }
