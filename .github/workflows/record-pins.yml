@@ -66,6 +66,14 @@ jobs:
             Write-Host "version $((Get-Item $iscc).VersionInfo.ProductVersion) (file version $((Get-Item $iscc).VersionInfo.FileVersion))"
             # The compiler names its own version in the first line it prints.
             (& $iscc '/?' 2>&1 | Select-Object -First 3) | ForEach-Object { Write-Host "says    $_" }
+            # The program file carries no version of its own on this image; Windows' list of installed programs does.
+            foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE', 'HKCU:\SOFTWARE') {
+              $key = "$root\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+              if (Test-Path $key) {
+                $entry = Get-ItemProperty $key
+                Write-Host "installed $($entry.DisplayVersion) ($($entry.DisplayName)) at $($entry.InstallLocation) [$key]"
+              }
+            }
             $global:LASTEXITCODE = 0
             Write-Host "sha256  $((Get-FileHash $iscc -Algorithm SHA256).Hash.ToLower())"
             Write-Host "signer  $((Get-AuthenticodeSignature $iscc).SignerCertificate.Subject)"
