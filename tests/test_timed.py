@@ -185,11 +185,14 @@ class FakeRun(Base):
         self.assertIn("route", report._blocking_differences(one, flight))
 
     def test_a_stop_ends_it_as_aborted_and_leaves_nothing_behind(self):
+        # Stop once the recording itself has begun (its "flight" event), whatever the PC's speed.
         cancel = threading.Event()
-        timer = threading.Timer(0.35, cancel.set)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        result, text = self.fly(cancel=cancel)
+
+        def emit(type, run=None, **data):
+            if type == "pass" and data.get("phase") == "flight":
+                cancel.set()
+
+        result, text = self.fly(cancel=cancel, emit=emit)
         self.assertEqual((result["status"], result["failure"]["code"], result["exit_code"]),
                          ("aborted", "user_abort", runone.EXIT_CODES["aborted"]), text)
         self.assertEqual(result["verdict"], "invalid")

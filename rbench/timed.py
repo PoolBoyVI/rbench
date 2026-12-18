@@ -46,6 +46,7 @@ SCENES = ("Driving through the city", "Walking in the city", "Open country", "Ni
 FAKE_EXE = "rbench-fake-game.exe"
 # After the end mark the capture runs on for this long, so that its last row is newer than the mark.
 TAIL_S = 1.0
+TAIL_MIN_S = 0.3
 POLL_S = 0.25
 # Programs with a window that are never the game: the shell's own, and rbench's.
 NOT_A_GAME = frozenset((
@@ -472,7 +473,9 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             log("recorded %d s; the capture is being stopped" % seconds)
             log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "finished", "planned_s": seconds,
                                  "flight_s": float(seconds), "measured": True})
-            watch.wait(TAIL_S / speed)
+            # (A fake run's waits are shorter, but its synthetic frames come at their own pace: the tail stays
+            # long enough for a few of them.)
+            watch.wait(max(TAIL_S / speed, TAIL_MIN_S))
             status = "complete"
         except _Stop as stop:
             status, failure = stop.status, {"code": stop.code, "detail": stop.detail}
