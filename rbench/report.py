@@ -1698,8 +1698,14 @@ def run_detail(run_dir):
     except OSError:
         pass
     overall = _dict(results.get("overall"))
-    lab_part = None
+    lab_part = extras = None
     if is_timed_run(run):
+        try:
+            from rbench import timed
+            extras = timed.recording_extras(run_dir, run)
+        except Exception as error:   # an extra of the run page: it stands without it
+            extras = {"smoothness": None, "memory": None, "stutter_rule": "",
+                      "problem": "%s: %s" % (type(error).__name__, error)}
         try:
             from rbench import lab
             lab_part = lab.lab_report(run_dir, run, verdict["verdict"])
@@ -1707,7 +1713,7 @@ def run_detail(run_dir):
             lab_part = {"title": "PortWatch Lab", "usable": False, "numbers": {}, "notes": [], "standard": None,
                         "rule": "", "problems": ["%s: %s" % (type(error).__name__, error)], "log_name": None}
     return {
-        "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir), "lab": lab_part,
+        "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir), "lab": lab_part, "timed": extras,
         "verdict": verdict,
         "overall": dict(_zone_figures(overall), zone=None, name="all zones (pooled)") if overall else None,
         "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),

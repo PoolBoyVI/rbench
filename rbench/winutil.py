@@ -1218,6 +1218,8 @@ class GpuSampler:
     """The graphics card's load over a time span from PDH: begin(), wait, end() -> percent or None. Works for
     every vendor; needs no rights. Never raises."""
 
+    counter_path = None             # GPU_ENGINE_COUNTER unless a subclass names another
+
     def __init__(self, luid=None):
         self.luid = luid
         self._api = self._query = self._counter = None
@@ -1231,7 +1233,8 @@ class GpuSampler:
             if code != 0:
                 raise OSError("PdhOpenQueryW returned 0x%08X" % code)
             self._query = query
-            code = self._api.PdhAddEnglishCounterW(query, GPU_ENGINE_COUNTER, 0, ctypes.byref(counter))
+            code = self._api.PdhAddEnglishCounterW(query, self.counter_path or GPU_ENGINE_COUNTER, 0,
+                                                   ctypes.byref(counter))
             if code != 0:
                 raise OSError("PdhAddEnglishCounterW returned 0x%08X" % code)
             self._counter = counter
@@ -1283,6 +1286,34 @@ class GpuSampler:
             except Exception:
                 pass
         self._query = self._counter = None
+
+
+def process_gpu_memory(samples, pid):
+    """The dedicated video memory of one process in bytes from the samples of "GPU Process Memory(*)\\Dedicated
+    Usage" ([(instance name, bytes)]; an instance is named pid_<pid>_luid_..._phys_<n>): the sum over the graphics
+    cards, as Task Manager's "Dedicated GPU memory" column shows it. None when the process has no instance."""
+    prefix = "pid_%d_" % int(pid)
+    values = [float(value) for name, value in samples if str(name).lower().startswith(prefix)]
+    return int(sum(values)) if values else None
+
+
+class GpuMemorySampler(GpuSampler):
+    """The dedicated video memory of a process from PDH, read as often as asked: begin(), read(pid) -> bytes or
+    None, close(). Works for every vendor; needs no rights. Never raises."""
+
+    counter_path = "\\GPU Process Memory(*)\\Dedicated Usage"
+
+    def read(self, pid):
+        if self._counter is None:
+            return None
+        try:
+            code = self._api.PdhCollectQueryData(self._query)
+            if code != 0:
+                raise OSError("PdhCollectQueryData returned 0x%08X" % code)
+            return process_gpu_memory(self._read(), pid)
+        except Exception as error:
+            self.error = "%s: %s" % (type(error).__name__, error)
+            return None
 
 
 def gpu_utilization(sample_s=1.0, luid=None):

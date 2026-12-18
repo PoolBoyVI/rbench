@@ -402,6 +402,7 @@ class Contract(unittest.TestCase):
         self.assertEqual((detail["summary"]["mode"], detail["summary"]["scene"]), ("timed", "Beach"))
         listed = [row for row in self.ok("GET", "/api/runs") if row["id"] == result["run"]]
         self.assertEqual(len(listed), 1)
+        keys(self, detail["timed"], "smoothness", "memory", "stutter_rule", "problem")
         keys(self, detail["lab"], "title", "standard", "rule", "numbers", "usable", "problems", "notes", "log_name")
         # The frame-time log for the Lab's form, and a run to its standard.
         saved = self.ok("POST", "/api/runs/%s/export" % result["run"], {"fmt": "lab"})

@@ -48,11 +48,29 @@
       RB.kv([["Average fps", RB.fmt(n.avg_fps, 1)], ["Lowest fps (a whole second)", RB.fmt(n.lowest_fps, 0)],
              ["Highest fps (a whole second)", RB.fmt(n.highest_fps, 0)], ["1% low fps (the Lab's own figure)", RB.fmt(n.low_1pct_fps, 1)],
              ["RAM used by the game", n.ram_gb === null || n.ram_gb === undefined ? "not measured" : `${RB.fmt(n.ram_gb, 1)} GB (peak)`],
-             ["Video memory used", "not measured by rbench"],
+             ["Video memory used", n.vram_gb === null || n.vram_gb === undefined ? "not measured" : `${RB.fmt(n.vram_gb, 1)} GB (peak)`],
              ["Log", `${n.frames || 0} frames over ${RB.fmt(n.seconds, 1)} s`]], "mt10"),
       h("details", {class: "mt10"}, h("summary", {class: "sub"}, "The Lab's testing rule, and what rbench cannot see"),
         h("p", {class: "small"}, lab.rule || ""),
         h("ul", {class: "small"}, (lab.notes || []).map(text => h("li", null, text)))));
+  }
+
+  // A timed run's extras: how smooth the recording was and the program's memory while it was recorded.
+  function timedCard(detail) {
+    const extra = detail.timed;
+    if (!extra) return null;
+    const s = extra.smoothness, m = extra.memory || {};
+    const mb = value => value === null || value === undefined ? "not measured" : `${RB.fmt(value / 1024, 1)} GB`;
+    return h("section", {class: "card mt16"},
+      h("h2", null, "Smoothness and memory"),
+      s ? RB.kv([["Stutters", String(s.stutters)], ["Frames over 16.7 ms (under 60 fps)", String(s.over_16_67ms)],
+                 ["Frames over 33.3 ms (under 30 fps)", String(s.over_33_3ms)], ["Frames over 50 ms", String(s.over_50ms)],
+                 ["Frames over 100 ms", String(s.over_100ms)],
+                 ["Time lost beyond the 60 fps budget", `${RB.fmt(s.over_60fps_budget_pct, 1)} %`],
+                 ["RAM used by the game (peak)", mb(m.working_set_peak_mb)],
+                 ["Video memory used by the game (peak)", mb(m.vram_peak_mb)]]) :
+        RB.statusLine("info", "No frames to judge", extra.problem || null),
+      h("p", {class: "sub small mt8"}, `${extra.stutter_rule ? extra.stutter_rule.charAt(0).toUpperCase() + extra.stutter_rule.slice(1) + ". " : ""}Memory is the program's own, read once a second during the recording.`));
   }
 
   function kpis(detail) {
@@ -194,6 +212,7 @@
       h("div", {class: "row end mb12"}, exportMenu("Export", fmt => RB.api.post(`/api/runs/${enc(id)}/export`, {fmt}))),
       kpis(detail),
       h("div", {class: "grid g2 mt16"}, zonesCard(detail), checksCard(detail)),
+      timedCard(detail),
       labCard(detail, id),
       h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),
       h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, color), conditionsCard(detail)),

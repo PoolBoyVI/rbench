@@ -205,6 +205,10 @@ zone is the scene's name. The checks of a timed run are about the recording only
 the program was still running at the end and in front, no frame was so long that the game stood still (a load or
 a pause), and the capture is whole.
 
+A timed run's page also has a card **Smoothness and memory**: the stutters (frames more than twice as long as the
+recording's median frame, and more than 4 ms longer), the frames over 16.7, 33.3, 50 and 100 ms, the share of time
+lost beyond the 60 fps budget, and the peak of the game's own RAM and video memory, read once a second.
+
 What to keep in mind:
 
 - A scene played by hand is not repeated exactly, so two timed runs agree less well than two flights. Play the
@@ -230,8 +234,8 @@ prepares what its "Report a test" form asks for, and you fill in and send the fo
 - **Save the frame-time log** writes `<run>-lab-frames.csv`: the recorded frames in PresentMon's column names, with
   the program's file name and nothing else of your PC. Pick that file in the Lab's form; its server works the
   frame rates out again from it, and one recording backs one report.
-- Video memory is not measured by rbench, and the Lab also asks for a 4K screenshot with a frame-rate overlay.
-  Both are yours to add.
+- The Lab also asks for a 4K screenshot with a frame-rate overlay, which is yours to add. Video memory is shown
+  when Windows reports it for the game; if not, read it from an overlay or Task Manager.
 
 The card also appears on a timed run started without the switch, with a note to send it only if you played by the
 rule.

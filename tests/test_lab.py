@@ -258,12 +258,31 @@ class Memory(unittest.TestCase):
                 mock.patch.object(winutil, "process_image", return_value=image),
                 mock.patch.object(winutil, "process_memory",
                                   side_effect=lambda pid: self.memory.pop(0) if self.memory else None),
+                mock.patch.object(winutil, "GpuMemorySampler", lambda: self.video),
                 mock.patch.object(winutil, "machine_state", side_effect=lambda sample_s=2.0: machine()),
                 mock.patch.object(timed, "_tone", lambda fake, frequency: None)):
             patch.start()
             self.addCleanup(patch.stop)
 
+    class Video:
+        """Stands in for winutil.GpuMemorySampler: the program's video memory, sample by sample."""
+
+        def __init__(self):
+            self.values = [5 * 1024 ** 3, 11 * 1024 ** 3, None, 7 * 1024 ** 3]
+            self.asked, self.closed = [], False
+
+        def begin(self):
+            return self
+
+        def read(self, pid):
+            self.asked.append(pid)
+            return self.values.pop(0) if self.values else None
+
+        def close(self):
+            self.closed = True
+
     def test_the_peak_of_the_programs_memory(self):
+        self.video = self.Video()
         result = timed.run(self.cfg, process="game.exe", scene="Beach", seconds=10, countdown=3,
                            out=io.StringIO(), quiet_sample_s=0.0,
                            capture_factory=lambda cfg, run_dir, name: presentmon.FakeCapture("", "", run_dir, name))
@@ -271,8 +290,59 @@ class Memory(unittest.TestCase):
         with open(os.path.join(result["run_dir"], "run.json"), encoding="utf-8") as handle:
             run = json.load(handle)
         self.assertEqual(run["timed"]["memory"], {"working_set_peak_mb": 8192.0, "private_peak_mb": 9216.0,
-                                                  "samples": 2})
-        self.assertEqual(report.run_detail(result["run_dir"])["lab"]["numbers"]["ram_gb"], 8.0)
+                                                  "vram_peak_mb": 11264.0, "samples": 2})
+        self.assertEqual(set(self.video.asked), {777})
+        self.assertTrue(self.video.closed, "the counter query is closed with the recording")
+        detail = report.run_detail(result["run_dir"])
+        self.assertEqual((detail["lab"]["numbers"]["ram_gb"], detail["lab"]["numbers"]["vram_gb"]), (8.0, 11.0))
+        self.assertEqual(detail["timed"]["memory"]["vram_peak_mb"], 11264.0)
+        self.assertFalse(any("video memory" in note for note in detail["lab"]["notes"]))
+
+
+class Smoothness(unittest.TestCase):
+    def test_counts_and_the_share_beyond_the_budget(self):
+        # 96 frames of 10 ms, two of 20 ms, one of 40 ms and one of 120 ms.
+        times = [10.0] * 96 + [20.0, 20.0, 40.0, 120.0]
+        found = timed.smoothness(times)
+        self.assertEqual((found["frames"], found["median_ms"], found["longest_ms"]), (100, 10.0, 120.0))
+        self.assertEqual((found["over_16_67ms"], found["over_33_3ms"], found["over_50ms"], found["over_100ms"]),
+                         (4, 2, 1, 1))
+        # Twice the median is 20 ms: the frames of 20 ms are not beyond it, those of 40 and 120 ms are.
+        self.assertEqual(found["stutters"], 2)
+        beyond = (20 - 1000 / 60.0) * 2 + (40 - 1000 / 60.0) + (120 - 1000 / 60.0)
+        self.assertAlmostEqual(found["over_60fps_budget_pct"], 100.0 * beyond / sum(times), places=2)
+        self.assertIsNone(timed.smoothness([]))
+
+    def test_a_fast_games_small_wobble_is_no_stutter(self):
+        # 2 ms frames with one of 5 ms: more than twice the median, but only 3 ms longer.
+        self.assertEqual(timed.smoothness([2.0] * 50 + [5.0])["stutters"], 0)
+        self.assertEqual(timed.smoothness([2.0] * 50 + [7.0])["stutters"], 1)
+
+    def test_the_video_memory_of_one_process(self):
+        samples = [("pid_777_luid_0x00000000_0x0000AAAA_phys_0", 3.0 * 1024 ** 3),
+                   ("pid_777_luid_0x00000000_0x0000BBBB_phys_0", 1024.0 ** 3),
+                   ("pid_7770_luid_0x00000000_0x0000AAAA_phys_0", 9.0 * 1024 ** 3),
+                   ("pid_12_luid_0x00000000_0x0000AAAA_phys_0", 5.0)]
+        self.assertEqual(winutil.process_gpu_memory(samples, 777), 4 * 1024 ** 3)
+        self.assertIsNone(winutil.process_gpu_memory(samples, 5))
+        self.assertIsNone(winutil.process_gpu_memory([], 777))
+        # Without a query (the counter is not there) a read answers None and never raises.
+        sampler = winutil.GpuMemorySampler()
+        self.assertIsNone(sampler.read(777))
+        sampler.close()
+
+    def test_the_run_page_of_a_recording(self):
+        folder = os.path.join(core_support.temp_dir(), "20260101T000000Z-game-timed")
+        self.addCleanup(core_support.remove_dir, os.path.dirname(folder))
+        os.makedirs(folder)
+        constructed_run(folder, 20, standard=False)
+        extras = report.run_detail(folder)["timed"]
+        self.assertGreater(extras["smoothness"]["frames"], 300)
+        self.assertGreater(extras["smoothness"]["stutters"], 0, "the synthetic capture has a hitch every 97th frame")
+        self.assertEqual(extras["smoothness"]["over_100ms"], 0)
+        self.assertEqual(extras["memory"]["working_set_peak_mb"], 8192.0)
+        self.assertIn("a stutter is a frame more than 2 times", extras["stutter_rule"])
+        self.assertIsNone(report.run_detail(folder).get("problem"))
 
 
 class Folders(unittest.TestCase):

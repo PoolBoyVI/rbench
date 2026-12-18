@@ -174,14 +174,16 @@ def lab_report(run_dir, run, detail_verdict=None):
             display.split("@")[0], OUTPUT[0], OUTPUT[1]))
     memory = timed.get("memory") if isinstance(timed.get("memory"), dict) else {}
     ram = memory.get("working_set_peak_mb")
-    notes.append("video memory is not measured by rbench: read it from an overlay or Task Manager")
+    vram = memory.get("vram_peak_mb")
+    if not isinstance(vram, (int, float)) or vram <= 0:
+        notes.append("video memory could not be read for this run: read it from an overlay or Task Manager")
     notes.append("the Lab also asks for a 4K screenshot with a frame-rate overlay, posted where its form says")
     return {
         "title": TITLE, "standard": standard, "rule": STANDARD,
         "numbers": {"avg_fps": summary["avg"], "low_1pct_fps": summary["low1"], "lowest_fps": lowest,
                     "highest_fps": highest, "frames": summary["frames"], "seconds": summary["seconds"],
                     "ram_gb": round(ram / 1024.0, 1) if isinstance(ram, (int, float)) and ram > 0 else None,
-                    "vram_gb": None},
+                    "vram_gb": round(vram / 1024.0, 1) if isinstance(vram, (int, float)) and vram > 0 else None},
         "usable": bool(rows) and not problems, "problems": problems, "notes": notes,
         "log_name": "%s%s" % (run.get("id") or os.path.basename(os.path.normpath(run_dir)), LOG_SUFFIX),
     }

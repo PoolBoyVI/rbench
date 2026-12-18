@@ -154,6 +154,51 @@ def resolve_target(cfg, process=None, pid=None):
                        "not_found")
 
 
+# ---------------------------------------------------------------- how smooth a recording was
+
+# A stutter: a frame more than STUTTER_FACTOR times as long as the recording's median frame, and longer than it by
+# more than STUTTER_MIN_MS (so that a fast game's small wobble is none).
+STUTTER_FACTOR = 2.0
+STUTTER_MIN_MS = 4.0
+FRAME_BUDGET_60_MS = 1000.0 / 60.0
+SMOOTHNESS_LIMITS_MS = (("over_16_67ms", FRAME_BUDGET_60_MS), ("over_33_3ms", 100.0 / 3.0), ("over_50ms", 50.0),
+                        ("over_100ms", 100.0))
+
+
+def smoothness(times_ms):
+    """How smooth a list of frame times was: {"frames", "median_ms", "over_16_67ms", "over_33_3ms", "over_50ms",
+    "over_100ms" (frames longer than that), "over_60fps_budget_pct" (the share of the recording's time spent in
+    the part of frames beyond 16.67 ms), "stutters" (see STUTTER_FACTOR), "longest_ms"}; None when empty."""
+    count = len(times_ms)
+    if not count:
+        return None
+    ordered = sorted(times_ms)
+    median = ordered[(count - 1) // 2] if count % 2 else (ordered[count // 2 - 1] + ordered[count // 2]) / 2.0
+    total = sum(times_ms)
+    found = {"frames": count, "median_ms": round(median, 3), "longest_ms": round(ordered[-1], 3)}
+    for key, limit in SMOOTHNESS_LIMITS_MS:
+        found[key] = sum(1 for value in times_ms if value > limit)
+    beyond = sum(value - FRAME_BUDGET_60_MS for value in times_ms if value > FRAME_BUDGET_60_MS)
+    found["over_60fps_budget_pct"] = round(100.0 * beyond / total, 2) if total > 0 else 0.0
+    found["stutters"] = sum(1 for value in times_ms
+                            if value > STUTTER_FACTOR * median and value - median > STUTTER_MIN_MS)
+    return found
+
+
+def recording_extras(run_dir, run):
+    """What the run page adds for a timed run: {"smoothness" (smoothness of the measured frames, or None),
+    "memory" (run.json timed.memory, or None), "stutter_rule", "problem"}. Never raises."""
+    timed_block = run.get("timed") if isinstance(run, dict) and isinstance(run.get("timed"), dict) else {}
+    rule = ("a stutter is a frame more than %g times as long as the recording's median frame and more than %g ms "
+            "longer than it" % (STUTTER_FACTOR, STUTTER_MIN_MS))
+    try:
+        rows, problem = lab.measured_frames(run_dir, run)
+        figures = smoothness([value for _at, value in rows])
+    except Exception as error:
+        figures, problem = None, "%s: %s" % (type(error).__name__, error)
+    return {"smoothness": figures, "memory": timed_block.get("memory"), "stutter_rule": rule, "problem": problem}
+
+
 # ---------------------------------------------------------------- the marks
 
 class _Marks:
@@ -195,8 +240,9 @@ class _Watch:
         self.state, self.cancel, self.target, self.fake = state, cancel, target, fake
         self.polls = self.hits = 0
         self.counting = False
-        self.memory = {"working_set_peak_mb": None, "private_peak_mb": None, "samples": 0}
+        self.memory = {"working_set_peak_mb": None, "private_peak_mb": None, "vram_peak_mb": None, "samples": 0}
         self.next_memory = 0.0
+        self.video = None               # winutil.GpuMemorySampler while the recording runs
 
     def look(self):
         if self.cancel is not None and self.cancel.is_set():
@@ -226,6 +272,16 @@ class _Watch:
             found = winutil.process_memory(self.target["pid"])
         except Exception:
             found = None
+        try:
+            if self.video is None:
+                self.video = winutil.GpuMemorySampler().begin()
+            video = self.video.read(self.target["pid"])
+        except Exception:
+            video = None
+        if isinstance(video, int) and video > 0:
+            megabytes = round(video / 1048576.0, 1)
+            if self.memory["vram_peak_mb"] is None or megabytes > self.memory["vram_peak_mb"]:
+                self.memory["vram_peak_mb"] = megabytes
         if not found:
             return
         self.memory["samples"] += 1
@@ -235,6 +291,14 @@ class _Watch:
                 megabytes = round(value / 1048576.0, 1)
                 if self.memory[name] is None or megabytes > self.memory[name]:
                     self.memory[name] = megabytes
+
+    def close(self):
+        try:
+            if self.video is not None:
+                self.video.close()
+        except Exception:
+            pass
+        self.video = None
 
     def wait(self, seconds):
         until = time.perf_counter() + seconds
@@ -501,12 +565,14 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
         if state.record.get("timed") is not None:
             state.record["timed"]["foreground"] = None if fake else {"polls": watch.polls, "hits": watch.hits}
             state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
-            state.record["timed"]["memory"] = None if fake or not watch.memory["samples"] else dict(watch.memory)
+            measured = watch.memory["samples"] or watch.memory["vram_peak_mb"] is not None
+            state.record["timed"]["memory"] = None if fake or not measured else dict(watch.memory)
         runone._stop_capture(state)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)
         state.save()
     finally:
+        watch.close()
         _cleanup(state)
     figures = runone.result_line(state.run_dir)
     log("timed run %s: %s%s%s" % (state.record["id"], status,
