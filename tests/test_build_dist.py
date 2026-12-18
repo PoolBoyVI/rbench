@@ -26,9 +26,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, HERE)
 
 from rbench import __version__, broker, elevate, fetch, pins, presentmon, updates, winutil  # noqa: E402
 import build_dist  # noqa: E402
+import core_support  # noqa: E402
 
 ISS = os.path.join(ROOT, "installer", "rbench.iss")
 CI = os.path.join(ROOT, ".github", "workflows", "ci.yml")
@@ -785,9 +787,10 @@ class InstallerScript(unittest.TestCase):
         # standard rights (Administrators deny-only, Medium) can change nothing in the folder.
         late = write(os.path.join(app, "app", "rbench", "late.py"), "# constructed\n")
         self.assertEqual(broker.loose_access(late), [])
-        # the probe writes where this user (with standard rights too) may: a folder of its own. In a copy there that
-        # the user owns, the same probe changes everything (it can see a change), in the program folder nothing.
-        probe_folder = tempfile.mkdtemp(prefix="rbench-probe-")
+        # the probe writes where this user (with standard rights too) may: a folder that names the user's SID, whoever
+        # owns it. In a copy there that the user may change, the same probe changes everything (it can see a change),
+        # in the program folder nothing.
+        probe_folder = core_support.temp_dir_for_this_user("rbench-probe-")
         self.addCleanup(shutil.rmtree, probe_folder, True)
         control = os.path.join(probe_folder, "rbench")
         for name in ("app/rbench/broker.py", "app/rbench/late.py", "runtime/python314.dll"):

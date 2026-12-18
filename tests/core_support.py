@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import types
@@ -45,6 +46,35 @@ def temp_dir():
 
 def remove_dir(path):
     shutil.rmtree(path, ignore_errors=True)
+
+
+def icacls(path, *arguments):
+    """Run Windows' icacls on a folder of the test; OSError with its output when it refuses."""
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "icacls.exe")
+    done = subprocess.run([exe, path] + list(arguments), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          errors="replace", creationflags=winutil.CREATE_NO_WINDOW, timeout=60)
+    if done.returncode != 0:
+        raise OSError("icacls %s %s failed (exit %d): %s" % (path, " ".join(arguments), done.returncode,
+                                                              (done.stdout + done.stderr).strip()))
+
+
+def temp_dir_for_this_user(prefix="rb-"):
+    """A new folder in the system temp folder (tempfile.mkdtemp) that a process of this user with standard rights
+    can use as fully as this one: besides SYSTEM, Administrators and OWNER RIGHTS (all that mkdtemp lets in since
+    Python 3.12.4), this user's own SID gets full control of it and of what is made inside. Give it, never a plain
+    mkdtemp folder, to a child with a filtered token (runas /trustlevel:0x20000, elevate.spawn rights "standard").
+
+    Such a child holds Administrators deny-only, so only OWNER RIGHTS could let it in, and only where it is the
+    owner: where what an administrator makes belongs to the administrator's own account (a Windows client's
+    default). Where it belongs to the Administrators group (the policy "Default owner for objects created by members
+    of the Administrators group" on Windows Server, as on the CI runner), the child could not even read the folder."""
+    folder = tempfile.mkdtemp(prefix=prefix)
+    try:
+        icacls(folder, "/grant", "*%s:(OI)(CI)F" % winutil.current_user_sid(), "/Q")
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    return folder
 
 
 def fake_config(work_dir, **overrides):
