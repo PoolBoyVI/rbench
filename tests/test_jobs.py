@@ -63,7 +63,7 @@ class Requests(unittest.TestCase):
                  ({"runs": ["vodka", "vodka"]}, "named twice"), ({"runs": ["vodka"], "repeats": 0}, "repeats"),
                  ({"runs": ["vodka"], "repeats": 21}, "repeats"), ({"runs": ["vodka"], "repeats": True}, "repeats"),
                  ({"runs": ["vodka"], "zones": "1;2"}, "zones"), ({"runs": ["vodka"], "order": "random"}, "order"),
-                 ({"runs": ["vodka"], "kelvaroq_parity": True}, "only to a job that contains Kelvaroq"),
+                 ({"runs": ["vodka"], "kelvaroq_parity": True}, "only to a job that contains the launcher runner"),
                  ({"runs": [{"runner": "vodka", "colour": 1}]}, "unknown key"),
                  ({"runs": ["vodka"], "preset": "../a"}, "preset"), ({"runs": ["vodka"] * 13}, "at most 12")]
         for request, words in cases:
@@ -296,8 +296,8 @@ class FakeJobs(unittest.TestCase):
         request = {"runs": ["kelvaroq", "vodka"], "zones": "6", "repeats": 1, "warm": False,
                    "kelvaroq_parity": True}
         for detected, words in (({"installed": True, "bundled_save": None}, "bundled save was not found"),
-                                ({"installed": False, "reason": "Kelvaroq not found (optional)"},
-                                 "Kelvaroq not found (optional)")):
+                                ({"installed": False, "reason": "launcher runner not found (optional)"},
+                                 "launcher runner not found (optional)")):
             with self.subTest(detected=detected), core_support.stub_modules(capture=True):
                 self.parity_stubs(detected)
                 checked = jobs.plan(self.cfg, request)

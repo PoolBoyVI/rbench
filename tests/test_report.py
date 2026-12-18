@@ -298,19 +298,19 @@ class KelvaroqReport(Folders):
     def test_our_figures_beside_kelvaroqs_own(self):
         text = report.write_report(self.kelvaroq_run())
         self.assertIn("Verdict: **VALID**", text)
-        section = text.split("## Our figures beside Kelvaroq's own")[1]
-        self.assertIn("(Kelvaroq 0.3.0, its result status: complete)", section)
+        section = text.split("## Our figures beside the launcher runner's own")[1]
+        self.assertIn("(the launcher runner 0.3.0, its result status: complete)", section)
         self.assertIn("| 1 island-road | 40.00 | 40.00 | 0.00 % | 25.00 | 25.00 | 0.00 % | 40.00 | 40.00 | 0.00 % | 121 | 121 |", section)
         self.assertIn("| All zones (pooled) | 30.04 | 30.04 | 0.00 % |", section)
-        self.assertIn("Mean of the zones' FPS: ours 30.00, Kelvaroq's 30.00 (0.00 %).", section)
-        self.assertIn("give Kelvaroq's own figures exactly (34 values compared, largest deviation 0)", section)
+        self.assertIn("Mean of the zones' FPS: ours 30.00, the launcher runner's 30.00 (0.00 %).", section)
+        self.assertIn("give the launcher runner's own figures exactly (34 values compared, largest deviation 0)", section)
         self.assertIn("| 1 island-road | 122 | 122 | 122 | 0 / 0 | -0.300 | 0.000 / 0.000 | 0.000 % | yes |", section)
         self.assertIn("The outside capture and the engine's own count agree", section)
 
     def test_disagreement_is_said_loudly(self):
         text = report.write_report(self.kelvaroq_run(drop_engine_rows=5, results=False))
         self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
-        self.assertIn("- Warning: the outside capture and Kelvaroq's own frame count do not agree", text)
+        self.assertIn("- Warning: the outside capture and the launcher runner's own frame count do not agree", text)
         self.assertIn("| 1 island-road | 122 | 117 | 117 | 5 / 0 |", text)
         self.assertIn("**The outside capture and the engine's own count do NOT agree**", text)
 
@@ -318,8 +318,8 @@ class KelvaroqReport(Folders):
         def tweak(own):
             own["zones"][1]["low_1pct_fps"] = 19.5
         text = report.write_report(self.kelvaroq_run(tweak=tweak))
-        self.assertIn("- Warning: our statistics do not reproduce Kelvaroq's own figures from its own frame file", text)
-        self.assertIn("**Our statistics applied to Kelvaroq's own frame file do NOT give Kelvaroq's figures**", text)
+        self.assertIn("- Warning: our statistics do not reproduce the launcher runner's own figures from its own frame file", text)
+        self.assertIn("**Our statistics applied to the launcher runner's own frame file do NOT give the launcher runner's figures**", text)
 
 
 class Lead(unittest.TestCase):
@@ -492,7 +492,7 @@ class Compare(Folders):
             elif field == report.SETTINGS_FIELD:
                 self.assertIn("; caveat: game settings in force not proven in Kovak", text, field)
             else:
-                self.assertIn("; caveat: %s differs (none; one or more earlier game(s) of Kelvaroq's job)" % field,
+                self.assertIn("; caveat: %s differs (none; one or more earlier game(s) of the launcher runner's job)" % field,
                               text, field)
 
     def test_runs_with_the_lid_open_and_closed_are_not_equals(self):
@@ -565,7 +565,7 @@ class Compare(Folders):
                                    "kelvaroq_own": {"status": "failed", "failure": {"kind": "freeze"}}},
                                   {"verdict": "valid", "checks": []})
         self.assertEqual(verdict["verdict"], "invalid")
-        self.assertIn("Kelvaroq itself did not accept the game it played (its status failed", verdict["reasons"][0])
+        self.assertIn("the launcher runner itself did not accept the game it played (its status failed", verdict["reasons"][0])
 
     def test_differences_are_stated_with_their_values(self):
         runs = self.pair(driver="30.0.10.0009")
@@ -822,12 +822,12 @@ class CompareData(unittest.TestCase):
         data = report.compare_data(fixture_runs("kelvaroq")[:3])
         self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak", "kelvaroq"])
         self.assertEqual(data["not_ranked"], [])
-        self.assertIn("Kelvaroq uses its own hook, plugin and warm-up", data["lead"]["caveats"])
+        self.assertIn("the launcher runner uses its own hook, plugin and warm-up", data["lead"]["caveats"])
         self.assertIn("own hook, plugin and warm-up", data["lead"]["text"])
         self.assertIn("game settings in force not proven in Kelvaroq", data["lead"]["caveats"])
         different = dict(data["key"]["caveat"]["different"])
         self.assertEqual(different["hook build"], ["hook pack 1", "kelvaroq 0.3.9"])
-        self.assertEqual(different["warm state"], ["warm lap", "an earlier game of Kelvaroq's job"])
+        self.assertEqual(different["warm state"], ["warm lap", "an earlier game of the launcher runner's job"])
         self.assertEqual(data["key"]["blocking"]["different"], [])
         self.assertEqual(data["builds"][2]["label"], "Kelvaroq 0.3.9")
 
@@ -838,7 +838,7 @@ class CompareData(unittest.TestCase):
             self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak"], field)
             self.assertEqual(data["not_ranked"], [{
                 "runner": "kelvaroq", "build": "kelvaroq-0.3.9", "label": "Kelvaroq 0.3.9",
-                "fields": [field], "reason": "not ranked: %s differs; use the Kelvaroq parity job" % field}])
+                "fields": [field], "reason": "not ranked: %s differs; use the parity job with the launcher runner" % field}])
             self.assertNotIn("Kelvaroq", data["lead"]["text"], field)
             self.assertEqual([item[0] for item in data["key"]["blocking"]["different"]], [field])
 

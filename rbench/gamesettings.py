@@ -329,7 +329,7 @@ def run_record(run_dir, runner=None, log=None):
         except (OSError, GameSettingsError) as error:
             record["xml_problem"] = "%s: %s" % (relative, error)
     elif runner == "kelvaroq":
-        record["xml_problem"] = "%s does not exist (Kelvaroq's run folder held no settings.xml)" % relative
+        record["xml_problem"] = "%s does not exist (the launcher runner's run folder held no settings.xml)" % relative
     else:
         record["xml_problem"] = "%s does not exist (the title saved no settings file in this run)" % relative
     if runner == "kelvaroq":
@@ -345,11 +345,11 @@ def run_record(run_dir, runner=None, log=None):
         chosen, present, folder = _imported_session_log(run_dir, run)
         if chosen is None and present:
             record["log_problem"] = ("neither %s names the folder of the imported game (%s): their settings lines "
-                                     "are another game's of Kelvaroq's job" % (
+                                     "are another game's of the launcher runner's job" % (
                                          " nor ".join("kelvaroq\\" + name for name in present), folder))
             return record
         if chosen is None:
-            record["log_problem"] = ("Kelvaroq's engine prints the title's settings only into its session.log, "
+            record["log_problem"] = ("the launcher runner's engine prints the title's settings only into its session.log, "
                                      "and the run folder holds no copy of it (kelvaroq\\session.log)")
             return record
         log = logcheck.read_log(os.path.join(run_dir, "kelvaroq", chosen))
@@ -506,7 +506,7 @@ def find_value(record, field):
     logged = record.get("logged")
     if "/" in field:
         if xml is None and record.get("xml") is not None:
-            return None, ("%s was put into the data folder before the start (by Kelvaroq's launcher): it shows "
+            return None, ("%s was put into the data folder before the start (by the launcher runner's launcher): it shows "
                           "what the title could load, not what was in force" % (record.get("xml_file") or "settings.xml"))
         if xml is None:
             return None, record.get("xml_problem") or "no settings.xml"
@@ -796,7 +796,7 @@ def check_settings_file(record, pins):
         if record.get("xml_file"):
             return "unknown", "", problem
         if kelvaroq:
-            return "pass", "no settings.xml in Kelvaroq's run folder", \
+            return "pass", "no settings.xml in the launcher runner's run folder", \
                 problem + "; the title had no file to load, like the source runners"
         return "pass", "no settings.xml", problem + "; the title had no file to load and saved none, so every " \
             "setting that is not pinned kept its Series X start value"
@@ -847,8 +847,8 @@ def check_file_applied(record, pins):
     if found["unkeyed"]:
         residual.append("fields no runner can set: " + _pairs(found["unkeyed"], "Series X"))
     if found["pinned"]:
-        residual.append("pinned fields that hold only if Kelvaroq writes its --set values at every settings apply "
-                        "as the source runners do (not seen in Kelvaroq): " + _pairs(found["pinned"], "pin"))
+        residual.append("pinned fields that hold only if the launcher runner writes its --set values at every settings apply "
+                        "as the source runners do (not seen in the launcher runner): " + _pairs(found["pinned"], "pin"))
     if found["console"] and found["console"] != "Xbox Series X":
         residual.append("the file was written on %s" % found["console"])
     if not residual:
@@ -856,10 +856,10 @@ def check_file_applied(record, pins):
             "whether or not the title applies %s, it changes nothing" % record.get("xml_file")
     if TITLE_APPLIES_SETTINGS_XML is True and (not other_console or TITLE_TAKES_OTHER_CONSOLE_XML is True):
         return "unknown", "; ".join(residual), (
-            "the title applies %s (the settings-file experiment): the residual above is in force unless Kelvaroq "
+            "the title applies %s (the settings-file experiment): the residual above is in force unless the launcher runner "
             "writes its --set values at every settings apply, which its logs do not show" % record.get("xml_file"))
     return "unknown", "; ".join(residual), (
-        "Kelvaroq's launcher put %s into the run's data folder. Whether the title applies a settings.xml after "
+        "the launcher runner's launcher put %s into the run's data folder. Whether the title applies a settings.xml after "
         "its first settings apply, and whether it takes a file written on another console, is not known: the "
         "settings-file experiment settles it with two short starts of a runner; the residual "
         "above is in force only if it does" % record.get("xml_file"))
@@ -904,7 +904,7 @@ def check_profile_container(run_dir, run):
         return "warn", name, ("it is not rbench's vendor copy (vendor: %s): the player's profile options may differ "
                               "from the other runs'" % (str(record.get("vendor_sha256") or "not listed")[:12]))
     if runner == "kelvaroq":
-        return "pass", name, "Kelvaroq's run folder holds the same container as rbench's vendor copy"
+        return "pass", name, "the launcher runner's run folder holds the same container as rbench's vendor copy"
     now = container_now(run_dir, record)
     if now is None:
         return "unknown", name, "the container is no longer in the run's data folder"

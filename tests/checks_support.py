@@ -350,7 +350,7 @@ def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, gene
     """Write a synthetic run folder shaped as the Kelvaroq adapter leaves it and return its run.json dict."""
     route = route or synthetic_route()
     run = run_record("kelvaroq", preset_name, schema=schema)
-    run["profile_container"] = {"in_place": True, "source": "Kelvaroq's run folder", "name": "SettingsProfileSettings~x",
+    run["profile_container"] = {"in_place": True, "source": "the launcher runner's run folder", "name": "SettingsProfileSettings~x",
                                 "container": CONTAINER, "versions": ["v8"], "files": 3, "sha256": "a" * 64,
                                 "vendor_sha256": "a" * 64, "same_as_vendor": True}
     write_json(os.path.join(folder, "run.json"), run)

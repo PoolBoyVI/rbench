@@ -324,7 +324,7 @@ def _validate_kelvaroq(cfg):
         raise ConfigError("kelvaroq must be an object")
     for key in kelvaroq:
         if key in _KELVAROQ_TEST_KEYS:
-            raise ConfigError("kelvaroq.%s is not a configuration key (the tests' stand-in for Kelvaroq uses it); "
+            raise ConfigError("kelvaroq.%s is not a configuration key (the tests' stand-in for the launcher runner uses it); "
                               "remove it" % key)
         if key not in _KELVAROQ_KEYS:
             raise ConfigError("kelvaroq.%s: unknown key (known: %s)" % (key, ", ".join(_KELVAROQ_KEYS)))
@@ -336,7 +336,7 @@ def _validate_kelvaroq(cfg):
         raise ConfigError("kelvaroq.game must be a non-empty string")
     timeout = kelvaroq.get("timeout_s")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-        raise ConfigError("kelvaroq.timeout_s must be a number of seconds above 0, or null for Kelvaroq's own "
+        raise ConfigError("kelvaroq.timeout_s must be a number of seconds above 0, or null for the launcher runner's own "
                           "estimate")
 
 

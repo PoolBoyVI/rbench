@@ -920,7 +920,7 @@ def kelvaroq_conditions(run_dir, preset, run):
         source = "kelvaroq\\bench-settings.json"
     engine = read_log(os.path.join(folder, "engine.log"))
     has_engine = bool(engine.lines)
-    no_engine = "Kelvaroq's engine log is not in the run folder (kelvaroq\\engine.log), and no other imported file records this"
+    no_engine = "the launcher runner's engine log is not in the run folder (kelvaroq\\engine.log), and no other imported file records this"
 
     def setting(check_id, key, want, same=None):
         if bench is None:
@@ -1029,7 +1029,7 @@ def kelvaroq_conditions(run_dir, preset, run):
                              engine.line_at(features[0].start())))
         elif all(value.isdigit() and int(value) == 0 for value in seen):
             out.append(entry("conditions.dlss_model", "unknown", "preset %s" % letter,
-                             "preset 0: Kelvaroq's own table chose the model, and its log does not name it",
+                             "preset 0: the launcher runner's own table chose the model, and its log does not name it",
                              policy.group(0) if policy else engine.line_at(features[0].start())))
         else:
             out.append(entry("conditions.dlss_model", "fail", "preset %s" % letter, "preset %s" % ", ".join(seen),

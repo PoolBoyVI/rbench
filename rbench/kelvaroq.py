@@ -92,7 +92,7 @@ CONSOLES = ("series-x", "series-s")
 # Kelvaroq's own default folders, each overridden by the settings kelvaroq.install_dir and kelvaroq.data_dir.
 DEFAULT_INSTALL = ("LOCALAPPDATA", ("Programs", "Kelvaroq"))
 DEFAULT_DATA = ("APPDATA", ("Kelvaroq",))
-NOT_FOUND = "Kelvaroq not found (optional)"
+NOT_FOUND = "launcher runner not found (optional)"
 # A run stopped by a stop request (LIVE-RUN.stop): the app's Stop and rbench-cli stop both write it.
 STOP_REQUESTED_WORDS = "a stop was requested by the user (Stop in the app, or rbench-cli stop)"
 # The (major, minor) series of Kelvaroq this adapter was written and checked against: kelvaroq-cli's bench, status,
@@ -429,7 +429,7 @@ class _Context:
 
     def cli_problem(self):
         if self.off:
-            return "Kelvaroq is switched off in the settings (kelvaroq.mode \"off\")"
+            return "the launcher runner is switched off in the settings (kelvaroq.mode \"off\")"
         program = self.cli[0]
         if self.fake and not self.override and not os.path.isfile(_FAKE_CLI):
             return "the stand-in for kelvaroq-cli is missing: %s" % _FAKE_CLI
@@ -524,7 +524,7 @@ def kelvaroq_version(install):
                     return match.group(1), "RELEASE_NOTES.md heading"
     except OSError:
         pass
-    return None, "not found (no version resource in Kelvaroq.exe, no heading in RELEASE_NOTES.md)"
+    return None, "not found (no version resource in its program, no heading in RELEASE_NOTES.md)"
 
 
 def _series_text():
@@ -539,14 +539,14 @@ def version_support(version):
     if version == "stand-in":
         return True, "the stand-in for kelvaroq-cli"
     if not version:
-        return None, "the version of Kelvaroq is not known: not checked against the supported %s" % _series_text()
+        return None, "the version of the launcher runner is not known: not checked against the supported %s" % _series_text()
     match = re.match(r"\s*v?(\d+)\.(\d+)(?!\d)", str(version))
     if not match:
-        return None, "the version of Kelvaroq (%s) cannot be read: not checked against the supported %s" % (
+        return None, "the version of the launcher runner (%s) cannot be read: not checked against the supported %s" % (
             version, _series_text())
     if (int(match.group(1)), int(match.group(2))) in SUPPORTED_SERIES:
-        return True, "Kelvaroq %s: a supported version (%s)" % (version, _series_text())
-    return False, ("Kelvaroq %s is an unsupported version: this rbench drives Kelvaroq %s (its command line, run "
+        return True, "the launcher runner %s: a supported version (%s)" % (version, _series_text())
+    return False, ("the launcher runner %s is an unsupported version: this rbench drives the launcher runner %s (its command line, run "
                    "folders and game window); its runs are refused until rbench supports that version"
                    % (version, _series_text()))
 
@@ -568,7 +568,7 @@ def detect(cfg, environ=None):
             "version": None, "version_source": None, "supported": None, "support": None, "install_dir": None,
             "cli": None, "engine_exe": None, "data_dir": None, "bundled_save": None, "problems": []}
     if info["mode"] == "off":
-        info["reason"] = "Kelvaroq is switched off in the settings (kelvaroq.mode \"off\")"
+        info["reason"] = "the launcher runner is switched off in the settings (kelvaroq.mode \"off\")"
         return info
     context = _Context(cfg, environ)
     if context.stand_in:
@@ -598,12 +598,12 @@ def detect(cfg, environ=None):
     if os.path.isfile(engine):
         info["engine_exe"] = engine
     else:
-        info["problems"].append("Kelvaroq's engine is missing: %s" % engine)
+        info["problems"].append("the launcher runner's engine is missing: %s" % engine)
     data = data_folder(cfg, environ)
     if data and os.path.isdir(data):
         info["data_dir"] = data
     else:
-        info["problems"].append("Kelvaroq's data folder is missing: %s (settings kelvaroq.data_dir)" % data)
+        info["problems"].append("the launcher runner's data folder is missing: %s (settings kelvaroq.data_dir)" % data)
     save = os.path.join(install, *(VIRAGE_RELATIVE + ("save",)))
     if os.path.isdir(save) and any(names for _base, _dirs, names in os.walk(save)):
         info["bundled_save"] = save
@@ -847,27 +847,27 @@ def kelvaroq_block(preset):
         raise KelvaroqError("the preset's 'kelvaroq' entry must be an object with console, profile and set")
     console = block.get("console") or preset.get("console") or "series-x"
     if console not in CONSOLES:
-        raise KelvaroqError("the preset's Kelvaroq console must be one of %s, not %r" % (", ".join(CONSOLES), console))
+        raise KelvaroqError("the preset's launcher-runner console must be one of %s, not %r" % (", ".join(CONSOLES), console))
     profile = block.get("profile")
     if profile is not None:
         if not isinstance(profile, str) or not profile.strip():
-            raise KelvaroqError("the preset's Kelvaroq profile must be a name or null")
+            raise KelvaroqError("the preset's launcher-runner profile must be a name or null")
         profile = profile.strip()
     raw = block.get("set")
     if raw is None:
         raw = {}
     if not isinstance(raw, dict):
-        raise KelvaroqError("the preset's Kelvaroq 'set' must be an object of setting names and values")
+        raise KelvaroqError("the preset's launcher-runner 'set' must be an object of setting names and values")
     settings = {}
     notes = []
     for key, value in raw.items():
         if not isinstance(key, str) or not _SET_KEY.match(key):
-            raise KelvaroqError("not a Kelvaroq setting name: %r" % (key,))
+            raise KelvaroqError("not a launcher-runner setting name: %r" % (key,))
         if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-            raise KelvaroqError("Kelvaroq setting %s: the value must be text or a number, not %r" % (key, value))
+            raise KelvaroqError("launcher-runner setting %s: the value must be text or a number, not %r" % (key, value))
         text = str(value).strip()
         if not 1 <= len(text) <= 64:
-            raise KelvaroqError("Kelvaroq setting %s: the value must have 1 to 64 characters" % key)
+            raise KelvaroqError("launcher-runner setting %s: the value must have 1 to 64 characters" % key)
         settings[key] = text
     if "frame_rate_cap" in settings:
         # kelvaroq-cli takes frame_rate_cap as another name of frame_rate and refuses both together
@@ -1445,14 +1445,14 @@ def profile_container_record(game_dir, cfg):
     found = find_containers(title) if os.path.isdir(title) else []
     own_sha = rbench_profile_sha256(cfg)
     if len(found) != 1:
-        return {"in_place": False, "source": "Kelvaroq's run folder",
-                "reason": "Kelvaroq's run folder holds %s settings profile container(s) under data\\7952987A"
+        return {"in_place": False, "source": "the launcher runner's run folder",
+                "reason": "the launcher runner's run folder holds %s settings profile container(s) under data\\7952987A"
                 % len(found), "vendor_sha256": own_sha}
     container = found[0]
     files = container_files(container)
     sha = datadir.digest(files)
     versions = sorted(name for name in os.listdir(container) if os.path.isdir(os.path.join(container, name)))
-    return {"in_place": True, "source": "Kelvaroq's run folder", "name": os.path.basename(container),
+    return {"in_place": True, "source": "the launcher runner's run folder", "name": os.path.basename(container),
             "container": os.path.relpath(container, title).replace("\\", "/"), "versions": versions,
             "files": len(files), "sha256": sha, "vendor_sha256": own_sha,
             "same_as_vendor": (sha == own_sha) if own_sha else None}
@@ -1538,7 +1538,7 @@ def map_outcome(exit_code, result, error, passes_planned, passes_finished, folde
         reason = error.get("reason_id")
         details.append("error%s: %s" % (" [%s]" % reason if reason else "", error.get("message")))
     if result:
-        details.append("Kelvaroq status %s" % kelvaroq_status)
+        details.append("launcher-runner status %s" % kelvaroq_status)
         text = _failure_text(result)
         if text:
             details.append(text)
@@ -1561,7 +1561,7 @@ def map_outcome(exit_code, result, error, passes_planned, passes_finished, folde
     if said_complete:
         if not folder_found:
             return "failed", {"code": "kelvaroq_folder_missing",
-                              "detail": "Kelvaroq's run folder was not found; " + detail}
+                              "detail": "the launcher runner's run folder was not found; " + detail}
         if passes_planned and passes_finished >= passes_planned:
             return "complete", None
         return by_passes, {"code": "kelvaroq_passes_missing", "detail": detail}
@@ -1631,12 +1631,12 @@ def status_problems(status, game):
     """Why a benchmark must not start now, from a status line; empty when Kelvaroq is ready."""
     problems = []
     if status.get("engine_running") or status.get("engines"):
-        problems.append("a Kelvaroq engine is running")
+        problems.append("a launcher-runner engine is running")
     if status.get("window") != "closed":
         state = " (%s)" % status["window_state"] if status.get("window_state") else ""
-        problems.append("Kelvaroq's window is %s%s: close Kelvaroq first" % (status.get("window"), state))
+        problems.append("the launcher runner's window is %s%s: close the launcher runner first" % (status.get("window"), state))
     if status.get("job"):
-        problems.append("a Kelvaroq job is under way")
+        problems.append("a launcher-runner job is under way")
     games = [entry for entry in status.get("games") or [] if isinstance(entry, dict)]
     entry = None
     for candidate in games:
@@ -1645,13 +1645,13 @@ def status_problems(status, game):
     if entry is None and len(games) == 1 and not str(game).isdigit():
         entry = games[0]
     if entry is None:
-        problems.append("Kelvaroq's status does not list game %s" % game)
+        problems.append("the launcher runner's status does not list game %s" % game)
         return problems
     if entry.get("shaders") != "ready" or entry.get("prep_incomplete"):
         problems.append("the game's shaders are not prepared (shaders %s, prep_incomplete %s): run "
                         "'kelvaroq-cli warmup %s' first" % (entry.get("shaders"), entry.get("prep_incomplete"), game))
     if entry.get("first_screens") is False:
-        problems.append("the game was never launched past its welcome screens: start it once by hand in Kelvaroq")
+        problems.append("the game was never launched past its welcome screens: start it once by hand in the launcher runner")
     return problems
 
 
@@ -1667,7 +1667,7 @@ def preflight(cfg, preset=None, zones=None, warm=False):
         return [problem]
     problems = []
     if _bench_switched_off():
-        problems.append("KELVAROQ_CLI_BENCH_OUTPUT=0 is set: the player has switched Kelvaroq's bench command off")
+        problems.append("KELVAROQ_CLI_BENCH_OUTPUT=0 is set: the player has switched the launcher runner's bench command off")
     try:
         kelvaroq_block(preset)
         _zone_list(zones)
@@ -1790,7 +1790,7 @@ def choose_route(cfg, preset, zones):
         answer["why"] = "the preset names no profile: its kelvaroq.set goes in as --set, a matrix job"
         return answer
     if route == "plain":
-        answer["why"] = "the preset names neither a profile nor settings: Kelvaroq's own choice"
+        answer["why"] = "the preset names neither a profile nor settings: the launcher runner's own choice"
         return answer
     probe = probe_profile(cfg, preset, zones)
     answer["probe"] = probe
@@ -1798,12 +1798,12 @@ def choose_route(cfg, preset, zones):
         answer["route"] = "matrix"
         answer["flags"].append("kelvaroq_profile_" + probe["state"])
         answer["why"] = ("profile %s %s: the matrix with --set is used instead (two games or more)"
-                         % (block["profile"], "is not saved in Kelvaroq" if probe["state"] == "absent"
+                         % (block["profile"], "is not saved in the launcher runner" if probe["state"] == "absent"
                             else "does not hold the asked values (%s)" % probe["detail"]))
         document = profile_document(preset)
         if document is not None:
             path = write_profile_document(cfg, preset)
-            answer["notes"].append("to use the profile, save it once (Kelvaroq asks in its own dialog), in cmd.exe: "
+            answer["notes"].append("to use the profile, save it once (the launcher runner asks in its own dialog), in cmd.exe: "
                                    + profile_save_command(cfg, document["name"], path))
     elif probe["state"] == "matches":
         answer["why"] = "profile %s holds every asked value: one plain game" % block["profile"]
@@ -1856,7 +1856,7 @@ def describe_event(event):
         return "%s: %s" % (kind, event["message"])
     if kind == "plan":
         roles = [str(game.get("role")) for game in event.get("games") or [] if isinstance(game, dict)]
-        return "plan: %d game(s) (%s), about %s s by Kelvaroq's estimate" % (
+        return "plan: %d game(s) (%s), about %s s by the launcher runner's estimate" % (
             len(roles), ", ".join(roles) or "none", event.get("estimated_s"))
     if kind == "result":
         parts = ["result:"]
@@ -2305,7 +2305,7 @@ class _Run:
             answer = stop_answer(objects)
             self.info["stop_answer"] = answer
             if answer == "none":
-                self.say("Kelvaroq's stop reached no job: it asks only an agent job to stop, not a benchmark "
+                self.say("the launcher runner's stop reached no job: it asks only an agent job to stop, not a benchmark "
                          "started from its command line")
         except KelvaroqError as error:
             self.say("stop: " + str(error))
@@ -2390,7 +2390,7 @@ class _Run:
         if problem:
             return self.answer("failed", {"code": "kelvaroq_unsupported_version", "detail": problem}, passes, command)
         if _bench_switched_off():
-            detail = "KELVAROQ_CLI_BENCH_OUTPUT=0 is set: the player has switched Kelvaroq's bench command off"
+            detail = "KELVAROQ_CLI_BENCH_OUTPUT=0 is set: the player has switched the launcher runner's bench command off"
             return self.answer("failed", {"code": "kelvaroq_not_ready", "detail": detail}, passes, command)
         try:
             problems = status_problems(read_status(self.cfg), context.game)
@@ -2419,7 +2419,7 @@ class _Run:
         if self.route == "matrix":
             self.flag("kelvaroq_matrix_job")
             self.say("a matrix job plays the base at least twice (a reference opens and closes it), and a "
-                     "throwaway game first when Kelvaroq's counter asks for one; one reference is imported")
+                     "throwaway game first when the launcher runner's counter asks for one; one reference is imported")
             if self.warm:
                 self.flag("kelvaroq_warm_by_separate_game")
                 self.say("a job with --set cannot fly a warm lap (--warm is refused): the game before the "
@@ -2725,31 +2725,31 @@ class _Run:
             differing = [row for row in self.info["applied_vs_asked"] if row["match"] is False]
             if differing:
                 self.flag("kelvaroq_settings_differ")
-                self.say("Kelvaroq applied other values than asked: " + ", ".join(
+                self.say("the launcher runner applied other values than asked: " + ", ".join(
                     "%s=%s (asked %s)" % (row["key"], row["applied"], row["asked"]) for row in differing))
             if applied.get("standard"):
-                self.say("Kelvaroq applied its built-in standard '%s'" % applied["standard"])
+                self.say("the launcher runner applied its built-in standard '%s'" % applied["standard"])
             self.info["pure"] = applied.get("pure") if applied else None
             if applied and applied.get("pure") is not True:
                 self.flag("kelvaroq_panel_shown")
-                self.say("pure measure was %s: Kelvaroq drew its performance panel over the measured pictures "
-                         "(the source runners draw nothing); Kelvaroq's benchmark setting 'Pure measure (no "
+                self.say("pure measure was %s: the launcher runner drew its performance panel over the measured pictures "
+                         "(the source runners draw nothing); the launcher runner's benchmark setting 'Pure measure (no "
                          "performance panel)' switches it off" % ("off" if applied.get("pure") is False
                                                                  else "not recorded"))
             self.profile_container = profile_container_record(game_dir, self.cfg)
             if not self.profile_container["in_place"]:
                 self.say("WARNING " + self.profile_container["reason"])
             elif self.profile_container.get("same_as_vendor") is False:
-                self.say("WARNING the settings profile container of Kelvaroq's run (%s) is not the one rbench's "
+                self.say("WARNING the settings profile container of the launcher runner's run (%s) is not the one rbench's "
                          "own runs use (its profile snapshot)" % "/".join(self.profile_container["versions"]))
             if not [name for name in SESSION_LOGS if name in imported["files"]]:
-                self.say("Kelvaroq's session.log of this run was not found: its title settings lines cannot be checked")
+                self.say("the launcher runner's session.log of this run was not found: its title settings lines cannot be checked")
             xml = os.path.join(target, TITLE_SETTINGS_XML.replace("/", os.sep))
             if os.path.isfile(xml):
                 self.info["title_settings_xml"] = {"file": "kelvaroq/" + TITLE_SETTINGS_XML,
                                                    "sha256": _file_sha256(xml), "bytes": os.path.getsize(xml)}
             else:
-                self.say("Kelvaroq's run folder has no %s: the game's own settings of this run are unknown"
+                self.say("the launcher runner's run folder has no %s: the game's own settings of this run are unknown"
                          % TITLE_SETTINGS_XML)
             own = _read_json(os.path.join(target, "results.json")) or {}
             marks = _read_json(os.path.join(target, "cli-marks.json"))
@@ -2800,15 +2800,15 @@ class _Run:
             if status == "complete":
                 status = "incomplete"
                 failure = {"code": "kelvaroq_game_not_complete",
-                           "detail": "Kelvaroq's own status of the imported game is %s (failure %s)"
+                           "detail": "the launcher runner's own status of the imported game is %s (failure %s)"
                                      % (own_status, json.dumps((self.info.get("own") or {}).get("failure")))}
         if failure and failure["code"] == "kelvaroq_profile_missing":
             path = write_profile_document(self.cfg, self.preset)
             if path:
-                failure["detail"] += ("; save the profile once, in cmd.exe (Kelvaroq asks in its own dialog): "
+                failure["detail"] += ("; save the profile once, in cmd.exe (the launcher runner asks in its own dialog): "
                                       + profile_save_command(self.cfg, block["profile"], path))
             else:
-                failure["detail"] += "; save a profile of that name in Kelvaroq once"
+                failure["detail"] += "; save a profile of that name in the launcher runner once"
         if summary["errors"]:
             self.flag("scenario_error")
         self.say(status + (": %s (%s)" % (failure["code"], failure["detail"]) if failure else ""))

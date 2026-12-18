@@ -287,7 +287,7 @@ def _kelvaroq_own(own, measured_windows, zone_entries, overall, mean_of_zones, e
         "notes": [],
     }
     if len(their_zones) != len(measured_windows):
-        block["notes"].append("Kelvaroq's results hold %d zone(s), the events give %d measured window(s); "
+        block["notes"].append("the launcher runner's results hold %d zone(s), the events give %d measured window(s); "
                               "they are paired in order" % (len(their_zones), len(measured_windows)))
     for window, theirs in zip(measured_windows, their_zones):
         item = {"pass": window["pass"], "zone": window["zone"], "name": window["name"]}
@@ -302,7 +302,7 @@ def _stats_check(own, measured_windows, engine_presents):
     """Our statistics applied to Kelvaroq's own frame file must give Kelvaroq's own figures exactly."""
     check = {"exact": None, "values_compared": 0, "largest_relative_error": None, "differences": [], "note": None}
     if any(generated for _, generated in engine_presents):
-        check["note"] = ("the engine's frame file holds generated frames; how Kelvaroq treats them was never "
+        check["note"] = ("the engine's frame file holds generated frames; how the launcher runner treats them was never "
                          "observed, so its figures are not recomputed")
         return check
     stamps = [stamp for stamp, _ in engine_presents]
@@ -341,7 +341,7 @@ def _stats_check(own, measured_windows, engine_presents):
     check["exact"] = check["values_compared"] > 0 and not check["differences"]
     check["largest_relative_error"] = worst if worst != float("inf") else None
     if worst == float("inf"):
-        check["note"] = "a figure of Kelvaroq's results could not be recomputed at all"
+        check["note"] = "a figure of the launcher runner's results could not be recomputed at all"
     return check
 
 
@@ -439,7 +439,7 @@ def _cross_check(measured_windows, capture, engine_presents, engine_info):
         block["zones"].append(item)
     if block["generated_presents"]:
         block["notes"].append("%d presents of the engine's file are generated frames: PresentMon counts them as "
-                              "frames, Kelvaroq's own frame times leave them out" % block["generated_presents"])
+                              "frames, the launcher runner's own frame times leave them out" % block["generated_presents"])
     block["agree"] = agree
     return block
 

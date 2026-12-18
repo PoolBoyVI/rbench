@@ -36,7 +36,7 @@ WINDOWS = sys.platform == "win32"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT, "launcher")
 GAME_AND_RUNNER_IMAGES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe",
-                          "kelvaroq-engine.exe", "Kelvaroq.exe")
+                          "kelvaroq-engine.exe", "the launcher runner.exe")
 MANIFEST_NS = {"v1": "urn:schemas-microsoft-com:asm.v1", "v3": "urn:schemas-microsoft-com:asm.v3"}
 LEVELS = {"rbench.manifest": "asInvoker", "rbench-cli.manifest": "asInvoker",
           "rbench-capture.manifest": "requireAdministrator"}

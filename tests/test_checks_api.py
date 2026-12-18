@@ -473,7 +473,7 @@ class RecordedFields(RunFolder):
         found = cs.by_id(result["checks"])
         self.assertNotIn("runner.integrity", found)
         self.assertNotIn("runner.nvprofile", found)
-        self.assertEqual(found["hook.pack"]["observed"], "Kelvaroq's own")
+        self.assertEqual(found["hook.pack"]["observed"], "the launcher runner's own")
         self.assertEqual(found["save.kind"]["status"], "pass")
         self.assertIn("run.kelvaroq_own_status", found)
         self.assertEqual(result["verdict"], "valid_with_warnings")

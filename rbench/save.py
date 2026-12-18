@@ -581,14 +581,14 @@ def import_kelvaroq_save(cfg, kelvaroq_info):
     records). Kelvaroq's folder is only read. Returns the record with kind "kelvaroq-bundled"."""
     folder = (kelvaroq_info or {}).get("bundled_save")
     if not folder or not os.path.isdir(folder):
-        raise SaveError("Kelvaroq's bundled save was not found (Kelvaroq is optional; its save is only offered "
+        raise SaveError("the launcher runner's bundled save was not found (the launcher runner is optional; its save is only offered "
                         "when it is installed)")
     outside = [name for name in os.listdir(folder) if name.upper() != TITLE_ID]
     if outside:
-        raise SaveError("Kelvaroq's save folder holds more than %s: %s" % (TITLE_ID, ", ".join(sorted(outside))))
+        raise SaveError("the launcher runner's save folder holds more than %s: %s" % (TITLE_ID, ", ".join(sorted(outside))))
     problems = check_save_tree(folder, "kelvaroq-bundled")
     if problems:
-        raise SaveError("Kelvaroq's bundled save is not usable: %s" % "; ".join(problems))
+        raise SaveError("the launcher runner's bundled save is not usable: %s" % "; ".join(problems))
     slots = list_slots(folder)
     manual = [slot for slot in slots if not slot["autosave"]]
     shown = (manual or slots)[0]
@@ -598,7 +598,7 @@ def import_kelvaroq_save(cfg, kelvaroq_info):
         _copy_tree(os.path.join(folder, TITLE_ID), os.path.join(temporary, TITLE_ID))
         copied = tree_sha256(temporary)
         if copied != expected:
-            raise SaveError("the copy of Kelvaroq's bundled save differs from the folder (was it changed while it "
+            raise SaveError("the copy of the launcher runner's bundled save differs from the folder (was it changed while it "
                             "was copied?)")
         return {"schema": SAVE_SCHEMA, "kind": "kelvaroq-bundled", "title": shown["title"], "utc": shown["utc"],
                 "autosave": False, "slots": [{"container": slot["container"], "version": slot["version"],
@@ -617,7 +617,7 @@ def kelvaroq_snapshot(cfg, kelvaroq_info, take=True):
     take is false and none exists yet; SaveError when Kelvaroq's bundled save is not there or not usable."""
     folder = (kelvaroq_info or {}).get("bundled_save")
     if not folder or not os.path.isdir(folder):
-        raise SaveError("Kelvaroq's bundled save was not found (Kelvaroq is optional; its save is only offered "
+        raise SaveError("the launcher runner's bundled save was not found (the launcher runner is optional; its save is only offered "
                         "when it is installed)")
     wanted = _kelvaroq_hash(folder)
     for record in list_snapshots(cfg, "save"):
@@ -637,7 +637,7 @@ def _kelvaroq_hash(folder):
         method = None
     value = method(folder) if method is not None else hosts.tree_sha256(folder)
     if not value:
-        raise SaveError("Kelvaroq's bundled save holds no files")
+        raise SaveError("the launcher runner's bundled save holds no files")
     return value
 
 

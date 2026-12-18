@@ -132,14 +132,14 @@ FLAG_TEXT = {
     "runner_killed": "the runner did not close when asked and was terminated after the flight",
     "no_profile_container": "the settings profile container was not in the data folder (see title.profile_container)",
     "fake": "the fake runner and a synthetic capture: this run tests the tool and measures nothing",
-    "kelvaroq_panel_shown": "Kelvaroq drew its performance panel over the measured pictures",
-    "kelvaroq_matrix_job": "Kelvaroq played the preset as a job of several games; one of them was imported",
-    "kelvaroq_after_earlier_game": "the imported Kelvaroq game followed an earlier game of the same job, "
+    "kelvaroq_panel_shown": "the launcher runner drew its performance panel over the measured pictures",
+    "kelvaroq_matrix_job": "the launcher runner played the preset as a job of several games; one of them was imported",
+    "kelvaroq_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, "
                                    "without a warm lap having been asked for",
-    "kelvaroq_game_not_complete": "Kelvaroq's own verdict on the imported game is not complete "
+    "kelvaroq_game_not_complete": "the launcher runner's own verdict on the imported game is not complete "
                                   "(see run.kelvaroq_own_status)",
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
-    "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
+    "kelvaroq_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
                               "the job)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
                      "and the capture broker stopped PresentMon in order",
@@ -291,7 +291,7 @@ def _kelvaroq_own_entries(run_dir):
     """run.kelvaroq_own_status: Kelvaroq's own verdict on the game that was imported (kelvaroq\\results.json).
     Kelvaroq fails a game for a freeze, stalled pictures or its timing check even when every flight finished;
     such a game is not a measurement for Kelvaroq, so it is none for rbench either."""
-    want = "Kelvaroq's own status of the imported game: complete"
+    want = "the launcher runner's own status of the imported game: complete"
     own, problem = _load(os.path.join(run_dir, "kelvaroq", "results.json"))
     if own is None:
         return [entry("run.kelvaroq_own_status", "unknown", want, "", problem)]
@@ -303,7 +303,7 @@ def _kelvaroq_own_entries(run_dir):
     if status == "complete":
         return [entry("run.kelvaroq_own_status", "pass", want, observed, "kelvaroq\\results.json")]
     return [entry("run.kelvaroq_own_status", "fail", want, observed,
-                  "kelvaroq\\results.json: Kelvaroq did not accept this game itself, so its figures are not a "
+                  "kelvaroq\\results.json: the launcher runner did not accept this game itself, so its figures are not a "
                   "measurement even where its flights finished")]
 
 
@@ -694,13 +694,13 @@ def _record_entries(run, profile, log, kelvaroq):
     save = run.get("save") if isinstance(run.get("save"), dict) else {}
     job = run.get("job") if isinstance(run.get("job"), dict) else {}
     parity = job.get("parity") == "kelvaroq"
-    want = "Kelvaroq's bundled save (Kelvaroq parity job)" if parity else "a recorded save"
+    want = "the launcher runner's bundled save (the parity job with the launcher runner)" if parity else "a recorded save"
     kind, digest = save.get("kind"), save.get("sha256")
     if not kind:
         out.append(entry("save.kind", "unknown", want, "", "run.json records no save kind"))
     elif parity and kind != "kelvaroq-bundled":
         out.append(entry("save.kind", "fail", want, "%s save" % kind,
-                         "the parity job ranks the runners against Kelvaroq only from its bundled save"))
+                         "the parity job ranks the runners against the launcher runner only from its bundled save"))
     else:
         out.append(entry("save.kind", "pass" if digest or kelvaroq else "warn", want,
                          "%s save%s" % (kind, ", sha256 %s" % str(digest)[:12] if digest else ""),
@@ -712,7 +712,7 @@ def _record_entries(run, profile, log, kelvaroq):
     hook = pack.get("hook_sha256") or vendor_block.get("hook_sha256")
     plugin = pack.get("plugin_sha256") or vendor_block.get("plugin_sha256")
     if kelvaroq or pack.get("kelvaroq_own"):
-        out.append(entry("hook.pack", "pass", "Kelvaroq's own hook and plugin", "Kelvaroq's own",
+        out.append(entry("hook.pack", "pass", "the launcher runner's own hook and plugin", "the launcher runner's own",
                          "a comparison names this as a caveat"))
     elif pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
         out.append(entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no hook pack"))

@@ -725,7 +725,7 @@ class AdapterRunTests(unittest.TestCase):
         result = self.run_adapter(preset(), status={"window": "open", "window_state": "library"})
         self.assertEqual(result["status"], "failed")
         self.assertEqual(result["failure"]["code"], "kelvaroq_not_ready")
-        self.assertIn("close Kelvaroq first", result["failure"]["detail"])
+        self.assertIn("close the launcher runner first", result["failure"]["detail"])
         self.assertEqual(self.capture.calls, [])
 
     def test_a_capture_that_cannot_start(self):
@@ -914,7 +914,7 @@ class DetectTests(unittest.TestCase):
                 info = kelvaroq.detect({"kelvaroq": {"mode": "auto", "install_dir": None, "data_dir": None}},
                                        environ=environ)
                 self.assertFalse(info["installed"])
-                self.assertEqual(info["reason"], "Kelvaroq not found (optional)")
+                self.assertEqual(info["reason"], "launcher runner not found (optional)")
                 self.assertEqual(info["install_dir"], install)
                 for key in ("version", "cli", "engine_exe", "data_dir", "bundled_save"):
                     self.assertIsNone(info[key], key)
@@ -936,7 +936,7 @@ class DetectTests(unittest.TestCase):
         if os.name != "nt" or not os.path.isfile(python):
             self.skipTest("needs Windows and the interpreter's python.exe (an executable with a version resource)")
         install, _data = fake_installation(self.temp)
-        shutil.copyfile(python, os.path.join(install, "Kelvaroq.exe"))
+        shutil.copyfile(python, os.path.join(install, "the launcher runner.exe"))
         with NothingStarted(self):
             info = kelvaroq.detect({"kelvaroq": {"install_dir": install}}, environ={})
         self.assertEqual(info["version_source"], "Kelvaroq.exe product version")
@@ -1169,7 +1169,7 @@ class StopPolicyTests(unittest.TestCase):
              self.LAUNCHER: {"name": "kelvaroq-desktop.exe", "started": 1001, "alive": True},
              self.ENGINE: {"name": "kelvaroq-engine.exe", "started": 1002, "alive": True},
              self.OLD_ENGINE: {"name": "kelvaroq-engine.exe", "started": 900, "alive": True},
-             self.STARTER: {"name": "Kelvaroq.exe", "started": 950, "alive": True},
+             self.STARTER: {"name": "the launcher runner.exe", "started": 950, "alive": True},
              self.WATCH: {"name": "kelvaroq-watch.exe", "started": 1003, "alive": True}},
             {self.CLI: [0x1001], self.LAUNCHER: [0x2001, 0x2002], self.ENGINE: [0x3001, 0x3002],
              self.OLD_ENGINE: [0x4001], self.STARTER: [0x5001], self.WATCH: [0x6001]})
@@ -1243,7 +1243,7 @@ class StopPolicyTests(unittest.TestCase):
                      self.listed(kelvaroq_engine_exe="kelvaroq-desktop.exe"),
                      {"kelvaroq_engines": [{"pid": self.LAUNCHER, "started": 1001}],
                       "kelvaroq_engine_exe": "Kelvaroq-Desktop.exe"},
-                     {"kelvaroq_engines": [{"pid": self.STARTER, "started": 950}], "kelvaroq_engine_exe": "Kelvaroq.exe"}):
+                     {"kelvaroq_engines": [{"pid": self.STARTER, "started": 950}], "kelvaroq_engine_exe": "the launcher runner.exe"}):
             with self.subTest(info=info):
                 self.assertEqual(kelvaroq.stop_engines(info, self.lines.append, wait_s=0.2), [])
         self.assertEqual((self.table.posted, self.table.terminated), ([], []))
@@ -1511,7 +1511,7 @@ class EngineWindowTests(unittest.TestCase):
         self.assertEqual(info["exit_code"], 5, "the stand-in's own end after its game was closed")
         self.assertEqual(info["stop_exit_code"], 0, "kelvaroq-cli stop answered, and the job went on")
         self.assertEqual(info["stop_answer"], "none")
-        self.assertTrue(any("Kelvaroq's stop reached no job" in line for line in self.lines))
+        self.assertTrue(any("the launcher runner's stop reached no job" in line for line in self.lines))
         self.assertTrue(info["stop"]["window_closed"])
         self.assertEqual(info["stop"]["killed"], [])
         self.assertEqual(len(info["stop"]["ended"]), 1)

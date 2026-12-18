@@ -606,7 +606,7 @@ class Api:
         try:
             info = _module("kelvaroq").detect(self.cfg)
         except Exception as error:
-            info = {"installed": False, "reason": "Kelvaroq could not be detected: %s" % error}
+            info = {"installed": False, "reason": "the launcher runner could not be detected: %s" % error}
         if info.get("installed") and info.get("supported") is False:
             state, detail = "unsupported version", info.get("support")
         elif info.get("installed"):

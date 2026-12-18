@@ -986,7 +986,7 @@ def _play_runner(cfg, payload):
         raise SetupError("invalid", "runner and build must be text")
     from . import runners
     if runners.is_kelvaroq(runner):
-        raise SetupError("refused", "Kelvaroq is started from its own launcher, not with Play once")
+        raise SetupError("refused", "the launcher runner is started from its own launcher, not with Play once")
     try:
         runners.resolve(cfg, runner, build)
     except KeyError as error:
@@ -1129,7 +1129,7 @@ def _act_save(cfg, payload, emitter, bridge, registry):
     if action == "kelvaroq":
         info = _module("kelvaroq").detect(cfg)
         if not info.get("installed") or not info.get("bundled_save"):
-            raise SetupError("not_found", "Kelvaroq's bundled save is offered only when Kelvaroq is installed "
+            raise SetupError("not_found", "the launcher runner's bundled save is offered only when the launcher runner is installed "
                              "(%s)" % (info.get("reason") or "its save folder was not found"))
         try:
             record = save.import_kelvaroq_save(cfg, info)

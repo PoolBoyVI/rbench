@@ -71,38 +71,38 @@ FLAG_WORDS = {
                               "(flag session_finish_missing)",
     "not_foreground": "the runner's window could not be brought to the front (flag not_foreground)",
     "lost_foreground": "the runner's window was not in front during a flight (flag lost_foreground)",
-    "engine_not_foreground": "Kelvaroq's engine window was not in front during the run (flag engine_not_foreground)",
+    "engine_not_foreground": "the launcher runner's engine window was not in front during the run (flag engine_not_foreground)",
     "build_during_run": "a build (cargo or rustc) ran during the run (flag build_during_run)",
     "stopped_by_command": "the run was ended by the stop command (flag stopped_by_command)",
     "scenario_error": "the flight plugin reported an error (flag scenario_error)",
-    "engine_pid_unknown": "Kelvaroq's engine process could not be identified for the frame capture "
+    "engine_pid_unknown": "the launcher runner's engine process could not be identified for the frame capture "
                           "(flag engine_pid_unknown)",
-    "kelvaroq_matrix_job": "Kelvaroq ran its settings as a job of several games and one of them was imported "
+    "kelvaroq_matrix_job": "the launcher runner ran its settings as a job of several games and one of them was imported "
                            "(flag kelvaroq_matrix_job)",
-    "kelvaroq_panel_shown": "Kelvaroq drew its performance panel over the measured pictures; the source runners "
+    "kelvaroq_panel_shown": "the launcher runner drew its performance panel over the measured pictures; the source runners "
                             "draw nothing (flag kelvaroq_panel_shown)",
-    "kelvaroq_profile_absent": "the Kelvaroq profile the preset names is not saved, so its settings went in by --set "
+    "kelvaroq_profile_absent": "the launcher-runner profile the preset names is not saved, so its settings went in by --set "
                                "(flag kelvaroq_profile_absent)",
-    "kelvaroq_profile_differs": "the Kelvaroq profile the preset names holds other values, so its settings went in "
+    "kelvaroq_profile_differs": "the launcher-runner profile the preset names holds other values, so its settings went in "
                                 "by --set (flag kelvaroq_profile_differs)",
-    "kelvaroq_settings_differ": "Kelvaroq applied other values than asked (flag kelvaroq_settings_differ)",
-    "kelvaroq_import_incomplete": "files of Kelvaroq's run folder could not be imported (flag kelvaroq_import_incomplete)",
-    "kelvaroq_folder_guessed": "Kelvaroq's run folder was found as the newest new folder, not from its result line "
+    "kelvaroq_settings_differ": "the launcher runner applied other values than asked (flag kelvaroq_settings_differ)",
+    "kelvaroq_import_incomplete": "files of the launcher runner's run folder could not be imported (flag kelvaroq_import_incomplete)",
+    "kelvaroq_folder_guessed": "the launcher runner's run folder was found as the newest new folder, not from its result line "
                                "(flag kelvaroq_folder_guessed)",
-    "kelvaroq_plan_unreadable": "Kelvaroq's plan could not be read; the passes come from its events "
+    "kelvaroq_plan_unreadable": "the launcher runner's plan could not be read; the passes come from its events "
                                 "(flag kelvaroq_plan_unreadable)",
-    "kelvaroq_warm_by_separate_game": "the warm lap was an earlier game of Kelvaroq's job, not a lap of the same game "
+    "kelvaroq_warm_by_separate_game": "the warm lap was an earlier game of the launcher runner's job, not a lap of the same game "
                                       "(flag kelvaroq_warm_by_separate_game)",
-    "kelvaroq_no_warm_game": "a warm lap was asked for but Kelvaroq's job had no earlier game "
+    "kelvaroq_no_warm_game": "a warm lap was asked for but the launcher runner's job had no earlier game "
                              "(flag kelvaroq_no_warm_game)",
-    "kelvaroq_stop_requested": "Kelvaroq was asked to stop (flag kelvaroq_stop_requested)",
+    "kelvaroq_stop_requested": "the launcher runner was asked to stop (flag kelvaroq_stop_requested)",
     "kelvaroq_cli_killed": "kelvaroq-cli had to be ended by force (flag kelvaroq_cli_killed)",
-    "kelvaroq_after_earlier_game": "the imported Kelvaroq game followed an earlier game of the same job, so it was "
+    "kelvaroq_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, so it was "
                                    "not flown cold as the source runners' first session is "
                                    "(flag kelvaroq_after_earlier_game)",
-    "kelvaroq_game_not_complete": "Kelvaroq itself did not accept the game that was imported "
+    "kelvaroq_game_not_complete": "the launcher runner itself did not accept the game that was imported "
                                   "(flag kelvaroq_game_not_complete)",
-    "kelvaroq_window_closed": "Kelvaroq's game window was closed to stop the benchmark (its stop command did not end "
+    "kelvaroq_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
                               "the job) (flag kelvaroq_window_closed)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
                      "and the capture broker stopped PresentMon in order (flag session_ended)",
@@ -296,13 +296,13 @@ def validity(run, results, checks):
         warnings.extend(str(item) for item in _list(health.get("warnings")))
         warnings.extend("the run's files: %s" % item for item in _list(results.get("problems")))
         if _dict(results.get("cross_check")).get("agree") is False:
-            warnings.append("the outside capture and Kelvaroq's own frame count do not agree")
+            warnings.append("the outside capture and the launcher runner's own frame count do not agree")
         if _dict(_dict(results.get("kelvaroq_own")).get("stats_check")).get("exact") is False:
-            warnings.append("our statistics do not reproduce Kelvaroq's own figures from its own frame file")
+            warnings.append("our statistics do not reproduce the launcher runner's own figures from its own frame file")
         own_status = _dict(results.get("kelvaroq_own")).get("status")
         if own_status not in (None, "complete"):
             failure_text = _dict(results.get("kelvaroq_own")).get("failure")
-            reasons.append("Kelvaroq itself did not accept the game it played (its status %s%s): its figures are no "
+            reasons.append("the launcher runner itself did not accept the game it played (its status %s%s): its figures are no "
                            "measurement" % (own_status, (", failure %s" % json.dumps(failure_text, sort_keys=True))
                                             if failure_text else ""))
     complete = bool(planned) and len(zones) >= len(planned) and status == "complete"
@@ -554,10 +554,10 @@ def _kelvaroq_section(results):
     cross = _dict(_dict(results).get("cross_check"))
     if not own and not cross:
         return []
-    lines = ["## Our figures beside Kelvaroq's own", ""]
+    lines = ["## Our figures beside the launcher runner's own", ""]
     if own:
-        lines.extend(["Ours come from PresentMon, an outside capture. Kelvaroq's come from the engine's own count of "
-                      "its presents (Kelvaroq %s, its result status: %s)."
+        lines.extend(["Ours come from PresentMon, an outside capture. The launcher runner's come from the engine's own count of "
+                      "its presents (the launcher runner %s, its result status: %s)."
                       % (own.get("launcher") or "version not recorded", own.get("status") or "not recorded"), ""])
         rows = []
         for item in _dicts(own.get("zones")) + [dict(_dict(own.get("overall")), zone="All zones", name="(pooled)")]:
@@ -570,19 +570,19 @@ def _kelvaroq_section(results):
                          _fmt(ours.get("low_1pct_fps")), _fmt(theirs.get("low_1pct_fps")),
                          _signed_percent(relative.get("low_1pct_fps")),
                          _fmt(ours.get("samples")), _fmt(theirs.get("samples"))])
-        lines.extend(_table(["Zone", "FPS ours", "FPS Kelvaroq", "Difference", "p50 ms ours", "p50 ms Kelvaroq",
-                             "Difference", "1% low ours", "1% low Kelvaroq", "Difference", "Frames ours",
-                             "Frames Kelvaroq"], rows))
+        lines.extend(_table(["Zone", "FPS ours", "FPS its own", "Difference", "p50 ms ours", "p50 ms its own",
+                             "Difference", "1% low ours", "1% low its own", "Difference", "Frames ours",
+                             "Frames its own"], rows))
         mean = _dict(own.get("fps_mean_of_zones"))
-        lines.extend(["", "Mean of the zones' FPS: ours %s, Kelvaroq's %s (%s)."
+        lines.extend(["", "Mean of the zones' FPS: ours %s, the launcher runner's %s (%s)."
                       % (_fmt(mean.get("ours")), _fmt(mean.get("kelvaroq")),
                          _signed_percent(mean.get("relative_difference")))])
         check = _dict(own.get("stats_check"))
         if check.get("exact") is True:
-            lines.append("Same arithmetic: our statistics applied to Kelvaroq's own frame file give Kelvaroq's own "
+            lines.append("Same arithmetic: our statistics applied to the launcher runner's own frame file give the launcher runner's own "
                          "figures exactly (%s values compared, largest deviation 0)." % _fmt(check.get("values_compared")))
         elif check.get("exact") is False:
-            lines.append("**Our statistics applied to Kelvaroq's own frame file do NOT give Kelvaroq's figures** "
+            lines.append("**Our statistics applied to the launcher runner's own frame file do NOT give the launcher runner's figures** "
                          "(%s values compared, largest relative deviation %s): the two sets of figures are not "
                          "the same kind of number."
                          % (_fmt(check.get("values_compared")), _fmt(check.get("largest_relative_error"), 6)))
@@ -765,7 +765,7 @@ ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
 DISPLAY_NAMES = {"vodka": "vodka", "kovak": "Kovak", "yotikz": "yotikz", "kelvaroq": "Kelvaroq"}
 KELVAROQ = "kelvaroq"
-KELVAROQ_CAVEAT = "Kelvaroq uses its own hook, plugin and warm-up"
+KELVAROQ_CAVEAT = "the launcher runner uses its own hook, plugin and warm-up"
 # The caveat fields the Kelvaroq sentence above already speaks for.
 KELVAROQ_OWN_FIELDS = ("hook build", "plugin build", "warm state")
 NOT_PROVEN = "not proven"
@@ -849,12 +849,12 @@ def _warm_words(run, route, flags):
     if not _list(route.get("zones")):
         return None
     if "kelvaroq_warm_by_separate_game" in flags:
-        return "an earlier game of Kelvaroq's job"
+        return "an earlier game of the launcher runner's job"
     if route.get("warm_lap"):
         return "warm lap"
     if "kelvaroq_after_earlier_game" in flags:
         before = _dict(_dict(_dict(run.get("runner")).get("kelvaroq")).get("step_choice")).get("games_before")
-        return "%s earlier game(s) of Kelvaroq's job" % (before or "one or more")
+        return "%s earlier game(s) of the launcher runner's job" % (before or "one or more")
     return "none"
 
 
@@ -951,7 +951,7 @@ def _overlay_words(run, kelvaroq, flags):
     if not run:
         return None
     if "kelvaroq_panel_shown" in flags:
-        return "Kelvaroq's performance panel"
+        return "the launcher runner's performance panel"
     if not kelvaroq:
         return "nothing"
     return "nothing" if _dict(_dict(run.get("runner")).get("kelvaroq")).get("pure") is True else "not known"
@@ -966,7 +966,7 @@ def _settings_in_force_words(checks, kelvaroq):
     if kelvaroq and "title.file_applied" in status:
         found = status["title.file_applied"]
         if found == "unknown":
-            return NOT_PROVEN + ": whether the game applies the settings.xml Kelvaroq's launcher put in is not known"
+            return NOT_PROVEN + ": whether the game applies the settings.xml the launcher runner's launcher put in is not known"
     else:
         found = status.get("title.settings_file")
     if found in ("pass", "warn"):
@@ -1464,7 +1464,7 @@ def _compare(run_dirs, include_invalid=False):
                 fields = [field for field, mine, theirs in zip(compared, own, reference) if mine != theirs]
                 reason = "not ranked: %s differ%s" % (_and(fields), "s" if len(fields) == 1 else "")
                 if build["_kelvaroq"]:
-                    reason += "; use the Kelvaroq parity job"
+                    reason += "; use the parity job with the launcher runner"
                 not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
                                    "fields": fields, "reason": reason})
     elif by_size:
@@ -1865,7 +1865,7 @@ def _compare_markdown(data, entries):
     if title_differing:
         lines.extend(["", "**These settings of the game differ between the runs:** %s." % ", ".join(title_differing)])
     if any(row[0] == "Applied by the title?" and "unknown" in row[1:] for row in title_rows):
-        lines.extend(["", "Whether the game applies the settings.xml in Kelvaroq's data folder is not known; the row "
+        lines.extend(["", "Whether the game applies the settings.xml in the launcher runner's data folder is not known; the row "
                       "above says what would then differ. Such a run is ranked with the caveat 'game settings in force "
                       "not proven'."])
     lines.append("")

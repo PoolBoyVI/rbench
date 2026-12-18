@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# For maintainers: the tests of a pushed commit whose message holds "[show-tests]", once, with the whole output of
+# every failed file in the log (ci.yml keeps that output in an artifact). It changes nothing.
+name: show tests
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  show:
+    if: contains(github.event.head_commit.message, '[show-tests]')
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Line ends as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Tests, failed files printed whole
+        run: |
+          $env:RBENCH_TEST_SCRATCH = Join-Path $env:LOCALAPPDATA 'Temp\rbt'
+          python -I tools/run_tests.py --clean-machine --skip proxy
+          if ($LASTEXITCODE) { throw 'tests failed' }

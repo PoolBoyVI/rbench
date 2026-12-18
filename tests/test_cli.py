@@ -62,7 +62,7 @@ class CommandLineTest(unittest.TestCase):
         from rbench import kelvaroq
         empty = os.path.join(self.work, "no-kelvaroq")
         os.makedirs(empty)
-        for mode, expected in (("auto", "[note] kelvaroq: Kelvaroq not found (optional)"), ("off", None)):
+        for mode, expected in (("auto", "[note] kelvaroq: launcher runner not found (optional)"), ("off", None)):
             with self.subTest(mode=mode):
                 cfg = dict(self.cfg, fake=False, kelvaroq={"install_dir": empty, "data_dir": empty, "game": "1",
                                                            "mode": mode})
@@ -265,7 +265,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("still running: kelvaroq-cli of the run, process %d" % stand_in.pid, text)
         self.assertIn("close the game's window (its job ends with it)", text)
-        self.assertIn("never Kelvaroq's launcher", text)
+        self.assertIn("never the launcher runner's launcher", text)
         self.assertNotIn("Escape", text, "Escape does not end Kelvaroq's job (design 5)")
         self.assertIn("NOT everything could be cleaned up", text)
         self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
@@ -449,7 +449,7 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.assertIn(os.path.join(self.work, "snapshots", "play"), text)
         code, text = self.main("--config", self.cfg_path, "play", "kelvaroq")
         self.assertEqual(code, runone.EXIT_REFUSED)
-        self.assertIn("refused: Kelvaroq is started from its own launcher", text)
+        self.assertIn("refused: the launcher runner is started from its own launcher", text)
 
     def test_fake_switch_and_the_default_data_root(self):
         root = os.path.join(self.work, "fresh-root")

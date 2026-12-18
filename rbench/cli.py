@@ -426,7 +426,7 @@ def _kelvaroq_left(info):
         engines = winutil.processes_named((runners.KELVAROQ_ENGINE_EXE,))
     except OSError:
         engines = []
-    left += [(process["pid"], "Kelvaroq's engine (%s)" % process["name"]) for process in engines]
+    left += [(process["pid"], "the launcher runner's engine (%s)" % process["name"]) for process in engines]
     return left
 
 
@@ -446,7 +446,7 @@ def _stop_kelvaroq(cfg, info, log, fake):
         else:
             adapter.emergency_stop(cfg, log)
     except Exception as error:
-        log("WARNING Kelvaroq's stop command could not be run: %s: %s" % (type(error).__name__, error))
+        log("WARNING the launcher runner's stop command could not be run: %s: %s" % (type(error).__name__, error))
     end = time.perf_counter() + (KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
     while time.perf_counter() < end and _kelvaroq_left(info):
         time.sleep(0.5)
@@ -454,9 +454,9 @@ def _stop_kelvaroq(cfg, info, log, fake):
     for pid, words in left:
         log("WARNING still running: %s, process %d" % (words, pid))
     if left:
-        log("WARNING Kelvaroq's benchmark may still be flying: close the game's window (its job ends with it) and "
-            "wait for Kelvaroq to put the player's files back; rbench closes, and as the last resort ends, only the "
-            "engines its run saw start, never Kelvaroq's launcher")
+        log("WARNING the launcher runner's benchmark may still be flying: close the game's window (its job ends with it) and "
+            "wait for the launcher runner to put the player's files back; rbench closes, and as the last resort ends, only the "
+            "engines its run saw start, never the launcher runner's launcher")
     return not left
 
 

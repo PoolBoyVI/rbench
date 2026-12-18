@@ -62,7 +62,7 @@ class Arguments(unittest.TestCase):
         self.assertEqual(timed.runner_name("Some Game (x64).exe"), "some-game-x64")
         self.assertEqual(timed.runner_name("!!!.exe"), "program")
         # A run is Kelvaroq's by its runner name; a timed run never is.
-        self.assertEqual(timed.runner_name("Kelvaroq.exe"), "kelvaroq-exe")
+        self.assertEqual(timed.runner_name("the launcher runner.exe"), "kelvaroq-exe")
         self.assertLessEqual(len(timed.runner_name("a" * 80 + ".exe")), 32)
 
     def test_programs_with_a_window_largest_first_without_the_shells_and_ours(self):

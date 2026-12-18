@@ -181,7 +181,7 @@ def normalize(cfg, request):
     parity = _bool(request, "kelvaroq_parity", False)
     has_kelvaroq = any(runners.is_kelvaroq(item["runner"]) for item in runs)
     if parity and not has_kelvaroq:
-        raise UsageError("kelvaroq_parity applies only to a job that contains Kelvaroq")
+        raise UsageError("kelvaroq_parity applies only to a job that contains the launcher runner")
     return {"schema": SCHEMA, "runs": runs, "preset": preset or None,
             "zones": _zones_text(request.get("zones")) or _zones_text(defaults.get("zones")) or "all",
             "repeats": repeats, "warm": _bool(request, "warm", bool(defaults.get("warm", True))),
@@ -271,22 +271,22 @@ def parity_save(cfg, take=True):
     adapter = runone.optional_module("kelvaroq")
     save = runone.optional_module("save")
     if adapter is None or save is None:
-        return None, ("this build of rbench cannot read Kelvaroq's bundled save (the kelvaroq or save module is "
+        return None, ("this build of rbench cannot read the launcher runner's bundled save (the kelvaroq or save module is "
                       "missing)")
     try:
         info = adapter.detect(cfg) or {}
     except Exception as error:                          # another owner's code: a refusal in words, never a crash
-        return None, "Kelvaroq could not be detected: %s: %s" % (type(error).__name__, error)
+        return None, "the launcher runner could not be detected: %s: %s" % (type(error).__name__, error)
     if not info.get("installed"):
-        return None, "Kelvaroq is not available (%s); the parity job flies its bundled save in every runner" % (
+        return None, "the launcher runner is not available (%s); the parity job flies its bundled save in every runner" % (
             info.get("reason") or "not installed")
     if not info.get("bundled_save"):
-        return None, ("Kelvaroq's bundled save was not found in its installation; the parity job copies it into "
+        return None, ("the launcher runner's bundled save was not found in its installation; the parity job copies it into "
                       "every library runner")
     try:
         return save.kelvaroq_snapshot(cfg, info, take=take), None
     except Exception as error:                          # SaveError, OSError: the job is refused, said in words
-        return None, "Kelvaroq's bundled save cannot be used: %s" % error
+        return None, "the launcher runner's bundled save cannot be used: %s" % error
 
 
 # ---------------------------------------------------------------- the plan

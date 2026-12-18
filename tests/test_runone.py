@@ -763,8 +763,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(result["code"], 0, result["output"])
         output = result["output"]
         self.assertIn("--set grass_lod=1", output)
-        self.assertIn("Kelvaroq's plan (its dry run, nothing played): 2 game(s): 1 reference, 2 reference", output)
-        self.assertIn("Kelvaroq's plan holds every --set value", output)
+        self.assertIn("the launcher runner's plan (its dry run, nothing played): 2 game(s): 1 reference, 2 reference", output)
+        self.assertIn("the launcher runner's plan holds every --set value", output)
         self.assertIn("dry_run", result["record"]["flags"])
         self.assert_clean()
 

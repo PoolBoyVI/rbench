@@ -523,7 +523,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     if kelvaroq:
         cli = os.path.join(cfg["kelvaroq"]["install_dir"], runners.KELVAROQ_CLI_EXE)
         _check(checks, "kelvaroq", "ok" if os.path.isfile(cli) else "fail",
-               cli if os.path.isfile(cli) else "Kelvaroq's command line is missing: %s" % cli)
+               cli if os.path.isfile(cli) else "the launcher runner's command line is missing: %s" % cli)
     elif runner is None:
         _optional_kelvaroq_check(checks, cfg)
     return checks
@@ -539,20 +539,20 @@ def _optional_kelvaroq_check(checks, cfg):
     try:
         info = adapter.detect(cfg) or {}
     except Exception as error:                          # another owner's code: report, never crash
-        _check(checks, "kelvaroq", "note", "Kelvaroq (optional) could not be detected: %s: %s" % (
+        _check(checks, "kelvaroq", "note", "the launcher runner (optional) could not be detected: %s: %s" % (
             type(error).__name__, error))
         return
     if info.get("mode") == "off":
         return
     if not info.get("installed"):
-        _check(checks, "kelvaroq", "note", getattr(adapter, "NOT_FOUND", "Kelvaroq not found (optional)"))
+        _check(checks, "kelvaroq", "note", getattr(adapter, "NOT_FOUND", "launcher runner not found (optional)"))
         return
     problems = [str(text) for text in info.get("problems") or []]
     version = info.get("version") or "version unknown"
     if problems:
-        _check(checks, "kelvaroq", "warn", "Kelvaroq %s (optional): %s" % (version, "; ".join(problems)))
+        _check(checks, "kelvaroq", "warn", "the launcher runner %s (optional): %s" % (version, "; ".join(problems)))
     else:
-        _check(checks, "kelvaroq", "ok", "Kelvaroq %s (optional): %s" % (version, info.get("cli")))
+        _check(checks, "kelvaroq", "ok", "the launcher runner %s (optional): %s" % (version, info.get("cli")))
 
 
 def _all_runners(cfg):
@@ -1620,12 +1620,12 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
     adapter = module("kelvaroq")
     build = getattr(adapter, "build_command", None)
     if build is None:
-        log("Kelvaroq's command line is built by its adapter")
+        log("the launcher runner's command line is built by its adapter")
         return
     try:
         log("command: %s" % subprocess.list2cmdline(build(state.cfg, preset, list(zone_list), bool(warm))))
     except Exception as error:                          # another owner's code: report, never crash
-        log("WARNING Kelvaroq's command line cannot be built: %s: %s" % (type(error).__name__, error))
+        log("WARNING the launcher runner's command line cannot be built: %s: %s" % (type(error).__name__, error))
         return
     for text in _kelvaroq_problems(state.cfg, preset, zone_list, warm):
         log("WARNING a live run would be refused now: %s" % text)
@@ -1636,24 +1636,24 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
             return
         answer = adapter.dry_run(state.cfg, preset, list(zone_list))
     except Exception as error:                          # another owner's code: report, never crash
-        log("WARNING Kelvaroq's own dry run failed: %s: %s" % (type(error).__name__, error))
+        log("WARNING the launcher runner's own dry run failed: %s: %s" % (type(error).__name__, error))
         return
     plan = answer.get("plan") or {}
     if answer.get("exit_code") != 0 or not plan:
-        log("WARNING Kelvaroq's own dry run: exit code %s, %s" % (
+        log("WARNING the launcher runner's own dry run: exit code %s, %s" % (
             answer.get("exit_code"), (answer.get("error") or {}).get("message") or answer.get("stderr") or "no plan"))
         return
     games = [game for game in plan.get("games") or [] if isinstance(game, dict)]
-    log("Kelvaroq's plan (its dry run, nothing played): %d game(s): %s; about %s s" % (
+    log("the launcher runner's plan (its dry run, nothing played): %d game(s): %s; about %s s" % (
         len(games), ", ".join("%s %s" % (game.get("index"), game.get("role")) for game in games),
         plan.get("estimated_s")))
     base = plan.get("base") or {}
     missing = ["%s=%s (plan: %s)" % (key, value, base.get(key)) for key, value in block["set"].items()
                if str(base.get(key)).lower() != str(value).lower()]
-    log("Kelvaroq's plan holds every --set value" if not missing else
-        "WARNING Kelvaroq's plan does not hold: " + ", ".join(missing))
+    log("the launcher runner's plan holds every --set value" if not missing else
+        "WARNING the launcher runner's plan does not hold: " + ", ".join(missing))
     if plan.get("skipped"):
-        log("WARNING Kelvaroq's plan skips: %s" % plan.get("skipped"))
+        log("WARNING the launcher runner's plan skips: %s" % plan.get("skipped"))
 
 
 def _kelvaroq_problems(cfg, preset, zones, warm):
@@ -1712,7 +1712,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             raise UsageError("bad preset name %r" % preset_name)
         if settings_xml:
             if not source:
-                raise UsageError("--settings-xml applies to the source runners only: Kelvaroq's launcher puts its "
+                raise UsageError("--settings-xml applies to the source runners only: the launcher runner's launcher puts its "
                                  "own settings.xml into its runs")
             if not os.path.isfile(settings_xml):
                 raise UsageError("--settings-xml: no such file: %s" % settings_xml)
@@ -1973,7 +1973,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
     if purpose not in PLAY_PURPOSES:
         raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
     if runners.is_kelvaroq(runner_id):
-        raise PlayRefused("Kelvaroq is started from its own launcher, not with Play once")
+        raise PlayRefused("the launcher runner is started from its own launcher, not with Play once")
     try:
         definition = resolve_runner(cfg, runner_id, build_key)
     except KeyError as error:
