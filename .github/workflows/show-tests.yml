@@ -36,6 +36,5 @@ jobs:
 
       - name: Tests, failed files printed whole
         run: |
-          $env:RBENCH_TEST_SCRATCH = Join-Path $env:LOCALAPPDATA 'Temp\rbt'
           python -I tools/run_tests.py --clean-machine --skip proxy
           if ($LASTEXITCODE) { throw 'tests failed' }

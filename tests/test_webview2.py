@@ -21,7 +21,7 @@ from rbench import webview2
 
 WINDOWS = sys.platform == "win32"
 GAME_AND_RUNNER_IMAGES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe",
-                          "kelvaroq-engine.exe", "the launcher runner.exe")
+                          "kelvaroq-engine.exe", "Kelvaroq.exe")
 
 
 def game_or_runner_running():

@@ -936,7 +936,7 @@ class DetectTests(unittest.TestCase):
         if os.name != "nt" or not os.path.isfile(python):
             self.skipTest("needs Windows and the interpreter's python.exe (an executable with a version resource)")
         install, _data = fake_installation(self.temp)
-        shutil.copyfile(python, os.path.join(install, "the launcher runner.exe"))
+        shutil.copyfile(python, os.path.join(install, "Kelvaroq.exe"))
         with NothingStarted(self):
             info = kelvaroq.detect({"kelvaroq": {"install_dir": install}}, environ={})
         self.assertEqual(info["version_source"], "Kelvaroq.exe product version")
@@ -1169,7 +1169,7 @@ class StopPolicyTests(unittest.TestCase):
              self.LAUNCHER: {"name": "kelvaroq-desktop.exe", "started": 1001, "alive": True},
              self.ENGINE: {"name": "kelvaroq-engine.exe", "started": 1002, "alive": True},
              self.OLD_ENGINE: {"name": "kelvaroq-engine.exe", "started": 900, "alive": True},
-             self.STARTER: {"name": "the launcher runner.exe", "started": 950, "alive": True},
+             self.STARTER: {"name": "Kelvaroq.exe", "started": 950, "alive": True},
              self.WATCH: {"name": "kelvaroq-watch.exe", "started": 1003, "alive": True}},
             {self.CLI: [0x1001], self.LAUNCHER: [0x2001, 0x2002], self.ENGINE: [0x3001, 0x3002],
              self.OLD_ENGINE: [0x4001], self.STARTER: [0x5001], self.WATCH: [0x6001]})
@@ -1243,7 +1243,7 @@ class StopPolicyTests(unittest.TestCase):
                      self.listed(kelvaroq_engine_exe="kelvaroq-desktop.exe"),
                      {"kelvaroq_engines": [{"pid": self.LAUNCHER, "started": 1001}],
                       "kelvaroq_engine_exe": "Kelvaroq-Desktop.exe"},
-                     {"kelvaroq_engines": [{"pid": self.STARTER, "started": 950}], "kelvaroq_engine_exe": "the launcher runner.exe"}):
+                     {"kelvaroq_engines": [{"pid": self.STARTER, "started": 950}], "kelvaroq_engine_exe": "Kelvaroq.exe"}):
             with self.subTest(info=info):
                 self.assertEqual(kelvaroq.stop_engines(info, self.lines.append, wait_s=0.2), [])
         self.assertEqual((self.table.posted, self.table.terminated), ([], []))
