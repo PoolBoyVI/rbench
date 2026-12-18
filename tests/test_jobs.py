@@ -176,6 +176,19 @@ class FakeJobs(unittest.TestCase):
     def job_events(self, job_id):
         return events.read_events(os.path.join(self.work, "jobs", job_id, "events.jsonl"))
 
+    def run_story(self, run_id, kinds):
+        """What a failed assertion about a run says: how the run ended and the end of its own log."""
+        ended = [event["data"] for event in kinds if event["run"] == run_id and event["type"] == "run_finished"]
+        text = "%s: run_finished %r" % (run_id, ended)
+        for name in ("harness.log", "runner.log"):
+            try:
+                with open(os.path.join(self.work, "runs", run_id, name), "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    text += "\n--- %s\n%s" % (name, handle.read()[-3000:])
+            except OSError as error:
+                text += "\n--- %s: %s" % (name, error)
+        return text
+
     def test_two_runners_two_repeats_interleaved(self):
         # Acceptance (WP-A): the job completes and events.jsonl holds the 7.3.4 sequence in order.
         emitter = events.Emitter()
@@ -206,7 +219,7 @@ class FakeJobs(unittest.TestCase):
             self.assertEqual(sorted(sequence, key=RUN_ORDER.index), sequence, "out of order: %s" % sequence)
             for required in ("run_created", "preflight", "runner_started", "world_reached", "pass",
                              "runner_stopped", "analysis", "run_finished"):
-                self.assertIn(required, sequence, run_id)
+                self.assertIn(required, sequence, self.run_story(run_id, kinds))
             created = next(event for event in kinds if event["run"] == run_id and event["type"] == "run_created")
             self.assertEqual((created["data"]["index"], created["data"]["of"]), (number, 4))
             for key in ("runner", "build", "build_label", "preset", "zones", "warm"):
