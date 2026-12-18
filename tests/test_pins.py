@@ -122,7 +122,8 @@ class RepositoryPins(unittest.TestCase):
     def test_hook_pack_waits_for_its_ci_release(self):
         hook = self.data["hook_pack"]
         if hook.get("pending"):
-            self.assertIsNone(hook.get("sha256"))
+            # Its hashes may be recorded from the draft release; the download address waits for the published one.
+            self.assertIsNone(hook.get("url"))
             self.assertIn("SHA256SUMS", hook["pending"])
         self.assertEqual(hook["version"], 1)
 

@@ -68,14 +68,73 @@
     "url": null,
     "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
     "file": "hook-pack-1.zip",
-    "bytes": null,
-    "sha256": null,
-    "files": null,
-    "toolchain": null,
-    "source_zip": {"file": "hook-pack-1-source.zip", "url": null, "sha256": null},
+    "bytes": 1399039,
+    "sha256": "68d75e5c661051bbceb30d85369788e1004f2f1828868ed66ff564ac455b5d25",
+    "files": {
+      "LICENSES/CC-BY-4.0.txt": {
+        "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+        "bytes": 18657
+      },
+      "LICENSES/DearImGui-MIT.txt": {
+        "sha256": "173506a2d6f7fb67990d257fb2507f188690eca39060c39469ae7bef43aae2a3",
+        "bytes": 1083
+      },
+      "LICENSES/GPL-3.0-or-later.txt": {
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "bytes": 35149
+      },
+      "LICENSES/MinHook-BSD-2-Clause.txt": {
+        "sha256": "d5c2224982b0b95a16b098a561335fa93f3eaf4d0aa964b7843edb986df78dc8",
+        "bytes": 4365
+      },
+      "LICENSES/VIrage-MIT.txt": {
+        "sha256": "21971e1cc39eacc52e3cf124fde0fa727b228b06cae51086cfc4cc85873733dc",
+        "bytes": 1072
+      },
+      "LICENSES/Zycore-MIT.txt": {
+        "sha256": "7991ec4481a82c51d196f7440fda34c578aab51f8b9c7023935c6e03b57638bd",
+        "bytes": 1122
+      },
+      "LICENSES/Zydis-MIT.txt": {
+        "sha256": "e5e99718209e94baaf3e9cbf6f64aa3329c9e73c63b1ab47e10f29d81974e6f3",
+        "bytes": 1122
+      },
+      "NOTICE.md": {
+        "sha256": "b89cde950252b5eae6adda2985a550069dc45a967f65af804ccdfc1dc9438942",
+        "bytes": 4859
+      },
+      "natives/1794606036.json": {
+        "sha256": "b1895b09fc39b1d81edccec579a0bdcc4c33bbd906b65d4089232ad80614f5c2",
+        "bytes": 26792
+      },
+      "plugins/benchmark_flyover.asi": {
+        "sha256": "e6de9d4944b2dc2e2963880f2e5518b834c9a7c07fc1ec9eb424a8f7a04c33f9",
+        "bytes": 300544
+      },
+      "shvi_core.dll": {
+        "sha256": "3980cb63325e2e12542144c1c4e9953134eff6590bb3a3bffb15e010e4bb8def",
+        "bytes": 999936
+      }
+    },
+    "toolchain": {
+      "runner_image": "windows-2022 20261213.394.1",
+      "vc_component": "Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64",
+      "vcvars_ver": "14.44",
+      "cl_version": "19.44.35230",
+      "generator": "Visual Studio 17 2022",
+      "flags": [
+        "/Brepro",
+        "/PDBALTPATH:%_PDB%"
+      ],
+      "core_flags": [
+        "/experimental:deterministic",
+        "/pathmap:<repository>\\src=\\rbench-hook\\src"
+      ]
+    },
+    "source_zip": {"file": "hook-pack-1-source.zip", "url": null, "sha256": "20546fc7196aa29ae095cdfcca4112cb430b3c8456b2e0b0c3ddee4f2749e740"},
     "licence": "GPL-3.0-or-later, BSD-2-Clause, MIT, CC BY 4.0 (LICENSES/ and NOTICE.md inside the pack)",
     "source": null,
-    "pending": "waits for the first green CI build of tag hook-pack-1 in the hook-pack repository: take the zip's sha256 from that release's SHA256SUMS.txt and files and toolchain from its hook-pack.json (a local build's zip hash differs: its hook-pack.json names another runner image)"
+    "pending": "sha256, bytes, files and toolchain are those of the draft release hook-pack-1 in the hook-pack repository (its SHA256SUMS.txt and hook-pack.json); repo, url, source and source_zip.url wait until that release is published"
   },
   "inno_setup": {
     "name": "Inno Setup (ISCC.exe of the build image)",
