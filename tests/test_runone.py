@@ -537,6 +537,9 @@ class HarnessTest(unittest.TestCase):
         def stop_soon(work):
             if core_support.wait_for(lambda: core_support.lock_exists(work) and
                                      (lock.read_lock(lock.lock_path(work)) or {}).get("runner_pid"), 60):
+                # A fake run looks for a stop many times a second: the stand-in gets the time to open its window
+                # first, so that it is closed in order (exit code 0) and not ended while it starts.
+                time.sleep(1.0)
                 with open(lock.stop_path(work), "w", encoding="utf-8") as handle:
                     handle.write("now\n")
 
