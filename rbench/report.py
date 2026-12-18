@@ -124,7 +124,7 @@ CHECK_GROUPS = {
     "conditions": "rendering conditions", "condition": "rendering conditions",
     "clean": "clean flight", "cleanliness": "clean flight",
     "camera": "camera path", "capture": "frame capture", "cap": "frame-rate cap",
-    "title": "the game's own settings",
+    "title": "the game's own settings", "timed": "timed recording",
 }
 FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 ms", "p95 ms", "p99 ms",
                  "p99.9 ms", "Over 100 ms", "Worst ms"]
@@ -373,6 +373,9 @@ def _preset_words(run):
     """(text, note): the preset in words, from the preset file when it can be read."""
     preset = _dict(_dict(run).get("preset"))
     name = preset.get("name")
+    if is_timed_run(run):
+        return ("none: the game ran with the settings the player chose; a timed run sets and checks none of "
+                "them"), None
     if not _safe_preset_name(name):
         return ("not recorded" if not name else str(name)), None
     loaded = _load_preset(name)
@@ -403,7 +406,16 @@ def _runner_words(run):
     return text
 
 
+def is_timed_run(run):
+    """Whether a run is a timed run (timed.py): a game already running, recorded for a fixed time while played."""
+    return _dict(run).get("mode") == "timed"
+
+
 def _route_words(run):
+    if is_timed_run(run):
+        timed = _dict(_dict(run).get("timed"))
+        return ("no route: the scene %r, played by hand for %s s (a timed run; compare it only with timed runs of "
+                "the same scene and length)" % (timed.get("scene") or "not recorded", timed.get("seconds") or "?"))
     route = _dict(_dict(run).get("route"))
     zones = _list(route.get("zones"))
     text = str(route.get("name") or "not recorded")
@@ -628,8 +640,9 @@ def _facts(run, results):
         facts.append(["Label", run["label"]])
     facts += [
         ["Outcome", outcome],
-        ["Hook and input", "provider %s, input %s" % (run.get("provider") or "not recorded",
-                                                       run.get("input") or "not recorded")],
+        ["Hook and input", "none: rbench recorded a game that was already running and put nothing into it"
+         if is_timed_run(run) else "provider %s, input %s" % (run.get("provider") or "not recorded",
+                                                             run.get("input") or "not recorded")],
         ["Graphics card", "%s, driver %s" % (machine.get("gpu") or "not recorded", machine.get("driver") or "not recorded")],
         ["Display and power", "%s; %s; power plan %s; PC quiet at the start: %s"
          % (machine.get("display") or "display not recorded", power, machine.get("power_plan") or "not recorded",
@@ -657,6 +670,12 @@ def _report_text(loaded):
     lines.extend(_table(["", ""], facts))
     if preset_note:
         lines.extend(["", "Note: %s." % preset_note])
+    if is_timed_run(run_d):
+        lines.extend(["", "Note: this is a timed run. rbench started nothing and put nothing into the game: it "
+                      "recorded a game that was already running while it was played by hand. It works with every "
+                      "runner, but the scene is not repeated exactly from run to run, and the game's settings were "
+                      "not set or checked. A valid verdict means the recording is whole, not that two timed runs "
+                      "showed the same pictures."])
     for flag in run_flags(run_d):
         if flag != "not_quiet":
             lines.extend(["", "Note: %s." % FLAG_WORDS.get(flag, "flag %s" % flag)])
@@ -867,6 +886,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
             return "%s (content sha256 %s)" % (preset.get("name") or "no name", content[:12])
         return named(preset.get("name"), preset.get("sha256"))
 
+    timed = is_timed_run(run)
     fingerprint = route_fingerprint(run, run_dir)
     # The zone set is the zones that have figures (a run that ended early flew fewer), else the planned ones.
     zones = []
@@ -896,16 +916,17 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
         "save": str(save_sha)[:12] if save_sha else None,
         "profile container": _container_words(run),
-        "hook": hook if hook in ("shvi", "vise") else None,
+        "hook": "none (timed run)" if timed else hook if hook in ("shvi", "vise") else None,
         "graphics card": machine.get("gpu") or None,
         "graphics driver": machine.get("driver") or None,
         "display": machine.get("display") or None,
         "power": power,
         "lid": display.lid_words(run),
-        "drawn over the picture": _overlay_words(run, kelvaroq, flags),
+        "drawn over the picture": "not known" if timed else _overlay_words(run, kelvaroq, flags),
         "frame source": results.get("frame_source") or None,
-        SETTINGS_FIELD: _settings_in_force_words(checks, kelvaroq),
-        "warm state": _warm_words(run, route, flags),
+        SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
+        else _settings_in_force_words(checks, kelvaroq),
+        "warm state": "not known (the game was already running)" if timed else _warm_words(run, route, flags),
         "hook build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("hook_sha256")
                                   or vendor.get("hook_sha256"), "hook"),
         "plugin build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("plugin_sha256")
@@ -1560,6 +1581,8 @@ def run_summary(run_dir):
             "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
             "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
             "job": _dict(run.get("job")).get("id"), "kelvaroq": is_kelvaroq_run(run),
+            "mode": "timed" if is_timed_run(run) else "route",
+            "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
         }
     except Exception as error:   # one damaged folder must not take the history down
         return {"id": os.path.basename(os.path.normpath(str(run_dir))), "verdict": "invalid", "fps_mean_of_zones": None,

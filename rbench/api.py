@@ -38,7 +38,7 @@ CAPTURE_TTL_S = 10.0
 UPDATE_CHECK_EVERY_S = 24 * 3600
 RUNNER_UPDATE_EVERY_S = 6 * 3600
 # Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
-HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile")
+HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed")
 VALID_VERDICTS = ("valid", "valid_with_warnings")
 # The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
 ABOUT_COMPONENTS = (
@@ -78,6 +78,8 @@ ROUTES = (
     ("POST", "/api/jobs", "jobs_start"),
     ("GET", "/api/jobs/current", "jobs_current"),
     ("POST", "/api/jobs/current/stop", "jobs_stop"),
+    ("GET", "/api/timed", "timed_targets"),
+    ("POST", "/api/timed", "timed_start"),
     ("GET", "/api/events", "events"),
     ("GET", "/api/runs", "runs_list"),
     ("GET", "/api/runs/<id>", "run_detail"),
@@ -227,6 +229,8 @@ def translate(error):
         return ApiError("busy", str(error), reset_utc=getattr(error, "reset_utc", None))
     if "GitHubError" in names or "FetchError" in names:
         return ApiError("refused", str(error))
+    if name == "TimedRefused":
+        return ApiError(code if code in ERROR_STATUS else "refused", str(error))
     if name in ("PlayRefused", "SaveError", "VendorError", "HookPackError"):
         return ApiError("refused", str(error))
     return ApiError("internal", "%s: %s" % (name, error))
@@ -847,6 +851,50 @@ class Api:
     def jobs_stop(self, params, query, body):
         body = _need_dict(body)
         return _module("jobs").request_stop(self.cfg, force=_flag(body.get("force")), by="user")
+
+    # ------------------------------------------------------------ timed runs (timed.py)
+
+    def timed_targets(self, params, query, body):
+        """What the timed-run card offers: the programs with a window now, the scene suggestions, the limits."""
+        timed = _module("timed")
+        return {"targets": timed.targets(self.cfg), "scenes": list(timed.SCENES),
+                "seconds": {"default": timed.DEFAULT_SECONDS, "min": timed.SECONDS_RANGE[0],
+                            "max": timed.SECONDS_RANGE[1]},
+                "countdown": {"default": timed.DEFAULT_COUNTDOWN_S, "min": timed.COUNTDOWN_RANGE[0],
+                              "max": timed.COUNTDOWN_RANGE[1]},
+                "scene_max_chars": timed.SCENE_MAX_CHARS, "fake": self.fake}
+
+    def timed_start(self, params, query, body):
+        """Record a running game for a fixed time (a task of kind "timed"; cancel it to stop the recording)."""
+        timed = _module("timed")
+        body = _need_dict(body, "a timed-run request")
+        asked = {"process": body.get("process"), "pid": body.get("pid"), "scene": body.get("scene"),
+                 "label": body.get("label"), "seconds": body.get("seconds"), "countdown": body.get("countdown")}
+        current = self._job_running()
+        if current is not None:
+            raise ApiError("busy", "job %s is running: a timed run waits until it has finished" % current["job"])
+        self._refuse_during_job("A timed run")
+        self._refuse_during_tasks("A timed run")
+        ready = timed.prepare(self.cfg, **asked)
+        owner = self._owner()
+
+        def record(progress=None, cancel=None):
+            result = timed.run(self.cfg, pid=ready["target"]["pid"], process=ready["target"]["exe"],
+                               scene=ready["scene"], label=ready["label"], seconds=ready["seconds"],
+                               countdown=ready["countdown"], emit=self.emitter, cancel=cancel,
+                               out=tasks.LineWriter(progress), owner_hwnd=owner)
+            answer = {"run": result["run"], "status": result["status"], "verdict": result["verdict"],
+                      "fps": result["fps"]}
+            if result.get("failure"):
+                answer["message"] = "%s: %s" % (result["failure"]["code"], result["failure"]["detail"])
+            if result["status"] == "aborted":
+                answer["cancelled"] = True
+            return answer
+
+        started = self._start("timed", record, runner=ready["runner"])
+        started.update(runner=ready["runner"], process=ready["target"]["exe"], scene=ready["scene"],
+                       seconds=ready["seconds"], countdown=ready["countdown"])
+        return started
 
     def events(self, params, query, body):           # served by server.py (a stream)
         raise ApiError("invalid", "the event stream is served by the server")

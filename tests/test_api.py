@@ -42,7 +42,7 @@ DESIGN_TABLE = [
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
     ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"), ("GET", "/api/kelvaroq"),
     ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
-    ("POST", "/api/jobs/current/stop"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
+    ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
     ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
     ("GET", "/api/runs/<id>/report.md"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
     ("POST", "/api/runs/<id>/export"), ("POST", "/api/compare"), ("POST", "/api/compare/export"),
@@ -372,6 +372,39 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.wait_task(started["task"])["status"], "cancelled")
         self.assertFalse(self.ok("POST", "/api/tasks/%s/cancel" % started["task"])["cancelled"])
         self.assertEqual(self.env.call("POST", "/api/tasks/T000000000000/cancel")[0], 404)
+
+    def case_timed_targets(self):
+        data = self.ok("GET", "/api/timed")
+        keys(self, data, "targets", "scenes", "seconds", "countdown", "scene_max_chars", "fake")
+        self.assertTrue(data["targets"])
+        for item in data["targets"]:
+            keys(self, item, "pid", "exe", "front")
+        keys(self, data["seconds"], "default", "min", "max")
+        self.assertEqual((data["seconds"]["default"], data["countdown"]["default"]), (60, 10))
+
+    def case_timed_start(self):
+        target = self.ok("GET", "/api/timed")["targets"][0]
+        data = self.ok("POST", "/api/timed", {"pid": target["pid"], "process": target["exe"], "scene": " Beach ",
+                                              "seconds": 20, "countdown": 3, "label": "contract"})
+        keys(self, data, "task", "runner", "process", "scene", "seconds", "countdown")
+        self.assertEqual((data["scene"], data["seconds"], data["countdown"]), ("Beach", 20, 3))
+        # One at a time: a second timed run, and a job, wait for it.
+        self.assertEqual(self.env.call("POST", "/api/timed", {"process": target["exe"], "scene": "Beach"})[0], 409)
+        snapshot = self.task_ends(data)
+        self.assertEqual(snapshot["kind"], "timed")
+        result = snapshot["result"]
+        keys(self, result, "run", "status", "verdict", "fps")
+        self.assertEqual(result["status"], "complete")
+        detail = self.ok("GET", "/api/runs/%s" % result["run"])
+        self.assertEqual((detail["summary"]["mode"], detail["summary"]["scene"]), ("timed", "Beach"))
+        listed = [row for row in self.ok("GET", "/api/runs") if row["id"] == result["run"]]
+        self.assertEqual(len(listed), 1)
+        for body, status in (({"process": target["exe"], "scene": ""}, 400),
+                             ({"process": "not-running.exe", "scene": "Beach"}, 404),
+                             ({"process": target["exe"], "scene": "Beach", "seconds": 5}, 400),
+                             ({"scene": "Beach"}, 400)):
+            code, answer, _ = self.env.call("POST", "/api/timed", body)
+            self.assertEqual(code, status, answer)
 
     def case_kelvaroq(self):
         data = self.ok("GET", "/api/kelvaroq")

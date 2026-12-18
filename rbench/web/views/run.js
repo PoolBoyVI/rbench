@@ -3,6 +3,8 @@
 // Run (design 5, 6): three states. Before start: what to run, and the plan with its preflight from
 // POST /api/jobs/plan. Running: the job's progress rebuilt from the event stream (stage timeline, zone timer, log),
 // Stop and Force stop. Finished: each run's verdict, with links to the run and to the comparison.
+// Below the job form: the timed run (GET and POST /api/timed), which records a game that is already running for a
+// fixed time while it is played; it works with every runner and is a task of kind "timed".
 "use strict";
 (function () {
   const RB = window.RB;
@@ -184,8 +186,87 @@
           h("details", {class: "mt10"}, h("summary", {class: "sub"}, "Advanced"), h("div", {class: "grid g2e mt10"},
             h("div", {class: "field"}, h("label", null, "Flight hook"), RB.select("Flight hook", [["shvi", "Hook pack (default)"], ["vise", "VISE fallback"]], form.provider, value => { form.provider = value; replan(); })),
             h("div", {class: "field"}, h("label", null, "Input"), RB.select("Input", [["keys", "virtual controller (keys)"], ["script", "flight script"]], form.input, value => { form.input = value; replan(); }))))),
-        h("section", {class: "card"}, h("h3", null, "Before start"), planSlot)));
+        h("section", {class: "card"}, h("h3", null, "Before start"), planSlot)),
+      timedCard(ctx));
     replan();
+  }
+
+  // ------------------------------------------------------------------ the timed run
+
+  // What the card's form holds; it survives a change of screen (not a reload).
+  let timedForm = null;
+  const OWN_SCENE = "__own__";
+
+  function timedResult(record) {
+    const result = (record && record.result) || {};
+    if (!result.run) return null;
+    return h("div", {class: "row mt8"},
+      RB.verdictBadge(result.verdict, result.status),
+      h("span", null, result.fps === null || result.fps === undefined ? "no figures" : `${RB.fmt(result.fps, 2)} fps`),
+      RB.button("Open the result", () => RB.go("results", result.run), "primary small"));
+  }
+
+  function timedCard(ctx) {
+    const body = slot();
+    const section = h("section", {class: "card mt16"},
+      h("h3", null, "Timed run: any runner, played by hand"),
+      h("p", {class: "sub"}, "Start the game the way you always do, then record it from here: a countdown, then a fixed time while you play the scene you name. No hook and no route are used, so it works with every runner. A played scene repeats less exactly than the flight above, and the game's settings are not checked: compare timed runs only with timed runs of the same scene."),
+      body);
+    const panels = h("div", null, RB.runningTaskPanels(ctx, ["timed"], {title: "Timed run", recentMs: 10 * 60 * 1000}));
+    const draw = async () => {
+      fill(body, RB.loading("Looking for running programs..."));
+      let info;
+      try { info = await RB.api.get("/api/timed"); } catch (error) { fill(body, RB.errorBox(error, "The running programs could not be listed")); return; }
+      if (!ctx.alive) return;
+      if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: ""};
+      const targets = info.targets || [];
+      if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = targets.length ? targets[0].pid : null;
+      const refresh = RB.button("Look again", () => { draw(); }, "ghost small");
+      const result = slot();
+      const own = h("input", {type: "text", value: timedForm.own, "aria-label": "Your own name for the scene", placeholder: "your own name for the scene", maxlength: info.scene_max_chars || 60});
+      own.hidden = timedForm.scene !== OWN_SCENE;
+      own.addEventListener("input", () => { timedForm.own = own.value; });
+      const scenes = (info.scenes || []).map(name => [name, name]).concat([[OWN_SCENE, "My own name"]]);
+      const numbers = (list, value, unit) => {
+        const options = list.map(n => [String(n), `${n} ${unit}`]);
+        if (!options.some(o => o[0] === String(value))) options.push([String(value), `${value} ${unit}`]);
+        return options;
+      };
+      const label = h("input", {type: "text", value: timedForm.label, "aria-label": "Label", placeholder: "for example: after driver update", maxlength: 120});
+      label.addEventListener("input", () => { timedForm.label = label.value; });
+      const start = RB.action("Start the countdown", async () => {
+        const scene = timedForm.scene === OWN_SCENE ? timedForm.own : timedForm.scene;
+        const target = targets.find(t => String(t.pid) === String(timedForm.pid));
+        fill(result);
+        try {
+          const answer = await RB.api.post("/api/timed", {pid: target ? target.pid : null, process: target ? target.exe : null,
+            scene, seconds: Number(timedForm.seconds), countdown: Number(timedForm.countdown), label: timedForm.label});
+          RB.toast("good", `Go back to the game: recording starts in ${answer.countdown} s`);
+          panels.prepend(RB.taskPanel(ctx, answer.task, {kind: "timed", title: `Timed run of ${answer.process}`,
+            onDone: record => { if (ctx.alive) fill(result, timedResult(record)); }}));
+        } catch (error) {
+          fill(result, RB.errorBox(error, "The timed run did not start"));
+        }
+      }, "primary mt14");
+      if (!targets.length) start.disabled = true;
+      fill(body,
+        targets.length ? null : RB.statusLine("info", "No game is running", "Start the game, wait until you can play, then press Look again."),
+        h("div", {class: "grid g2e mt10"},
+          h("div", {class: "field"}, h("label", null, "Program to record"),
+            h("div", {class: "row"}, RB.select("Program to record", targets.map(t => [String(t.pid), `${t.exe}${t.front ? " (in front)" : ""}`]),
+              timedForm.pid === null ? "" : String(timedForm.pid), value => { timedForm.pid = value; }), refresh)),
+          h("div", {class: "field"}, h("label", null, "Scene you are going to play"),
+            RB.select("Scene you are going to play", scenes, timedForm.scene, value => { timedForm.scene = value; own.hidden = value !== OWN_SCENE; if (!own.hidden) own.focus(); }), own),
+          h("div", {class: "field"}, h("label", null, "Record for"),
+            RB.select("Record for", numbers([30, 60, 120, 300], timedForm.seconds, "s"), String(timedForm.seconds), value => { timedForm.seconds = Number(value); })),
+          h("div", {class: "field"}, h("label", null, "Countdown before it starts"),
+            RB.select("Countdown before it starts", numbers([5, 10, 15, 30], timedForm.countdown, "s"), String(timedForm.countdown), value => { timedForm.countdown = Number(value); }))),
+        h("div", {class: "field"}, h("label", null, "Label (optional)"), label),
+        h("p", {class: "sub small"}, "A tone sounds when the recording starts and again when it ends. Keep the game in front until the second tone."),
+        start, result, panels);
+    };
+    draw();
+    return section;
   }
 
   // ------------------------------------------------------------------ running

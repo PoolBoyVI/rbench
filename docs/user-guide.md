@@ -187,6 +187,33 @@ once. rbench also aborts a run by itself when the game or another runner is star
 
 Each run with its verdict, the mean of zones and links to its page; "Compare these runs" opens them in Compare.
 
+### Timed run: any runner, played by hand
+
+Below the job form. A timed run records a game that is **already running** for a fixed time while you play. rbench
+starts nothing and puts nothing into the game: no hook pack, no route, no save and no settings. It therefore works
+with every runner, also one rbench cannot fly.
+
+1. Start the game the way you always do and play until you are where you want to measure.
+2. In rbench pick the **program to record** (the programs that have a window are listed; "Look again" reads the
+   list anew), name the **scene** you are going to play (a suggestion or your own name), and choose how long to
+   record (60 seconds unless you change it) and the countdown.
+3. Press **Start the countdown** and go back to the game. A tone marks the start of the recording and a second
+   tone its end. Keep the game in front until the second tone. Cancel on the task's panel stops it.
+
+The run appears in Results like any other, with its verdict, figures and charts; its preset reads "timed" and its
+zone is the scene's name. The checks of a timed run are about the recording only: it lasted the seconds asked for,
+the program was still running at the end and in front, no frame was so long that the game stood still (a load or
+a pause), and the capture is whole.
+
+What to keep in mind:
+
+- A scene played by hand is not repeated exactly, so two timed runs agree less well than two flights. Play the
+  same stretch the same way, and repeat it a few times.
+- rbench does not set or check the game's settings in a timed run. Set the same resolution, upscaler and options
+  yourself before you compare.
+- Compare shows timed runs together only when they name the same scene and the same length; a timed run is never
+  ranked against a flight.
+
 ## Results
 
 The history lists every run on this PC: date (UTC), runner, build, preset, zones, label, verdict and mean of zones,
@@ -378,6 +405,7 @@ rbench-cli [--config FILE] [--fake] <command> ...
 | `doctor` | the state of everything a run needs; changes nothing |
 | `setup [--force]` | verify the hook pack and runtimes, build the proxy (source checkout), prepare the hosts of the runners |
 | `runners` | the runners a run may name, with profile and default build |
+| `timed [<program>] [--scene TEXT] [--seconds 60] [--countdown 10] [--label TEXT]` | a timed run of a game that is already running (`timed` alone lists the programs with a window) |
 | `run <runner> [options]` | one benchmark run |
 | `job <file> [--plan]` | several runs as one job; `--plan` prints the order, the preflight and the estimate only |
 | `play <runner> [--build KEY] [--purpose profile\|save] [--data-dir FOLDER]` | Play once; `--data-dir` continues in the folder of an earlier one |

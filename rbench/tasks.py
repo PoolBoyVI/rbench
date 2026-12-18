@@ -31,7 +31,8 @@ import time
 
 from . import events
 
-KINDS = ("download", "unpack", "build", "runtimes", "snapshot", "play", "move", "nvprofile", "vise", "cleanup")
+KINDS = ("download", "unpack", "build", "runtimes", "snapshot", "play", "move", "nvprofile", "vise", "cleanup",
+         "timed")
 STATUSES = ("running", "ok", "failed", "cancelled")
 PROGRESS_FIELDS = ("bytes", "total", "compiled", "line")
 KEEP_FINISHED = 50

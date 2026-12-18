@@ -1,0 +1,489 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""A timed run: record a game that is already running, for a fixed number of seconds, while the user plays.
+
+rbench starts nothing and puts nothing into the game here: no hook, plugin, settings file or save. The user starts
+any runner the way they always do, picks its window in rbench, names the scene they are going to play and presses
+Start. rbench then
+
+1. starts the frame capture for that program (the same capture as a route run: capture.open),
+2. counts down (time to go back to the game), sounds a tone and marks the start,
+3. records `seconds` (60 by default) while the user plays, watching that the game keeps running and stays in front,
+4. marks the end, sounds a tone, stops the capture, and analyses, checks and reports the run as any other run.
+
+The run folder is an ordinary one (runs\<UTC stamp>-<runner>-timed) with `"mode": "timed"` in run.json. The marks are
+written to scenario.jsonl in the flight plugin's own form (one pass, zone 1, named after the scene), so analyse.py
+cuts the capture exactly as it cuts a flight: nothing in the statistics is special to a timed run.
+
+What a timed run is and is not: it works with every runner and needs no hook pack and no route; the scene is played
+by hand, so two timed runs repeat each other less well than two flights, and the game's settings are whatever the
+user set (nothing checks them). The report says so, and a comparison ranks timed runs only with timed runs of the
+same scene and length (their route key, report.comparability_key).
+
+Fake mode ("fake": true): no game; the stand-in program FAKE_EXE "runs" as this process, the capture is synthetic
+and every wait is RBENCH_FAKE_SPEED times shorter.
+"""
+import hashlib
+import json
+import os
+import re
+import time
+
+from . import __version__, config, display, hosts, lock, runone, winutil
+from .events import Progress
+
+MODE = "timed"
+PRESET_NAME = "as-played"
+ROUTE_NAME = "timed"
+FINGERPRINT_SCHEMA = "rbench-timed-1"
+DEFAULT_SECONDS = 60
+DEFAULT_COUNTDOWN_S = 10
+SECONDS_RANGE = (10, 600)
+COUNTDOWN_RANGE = (3, 60)
+SCENE_MAX_CHARS = 60
+# Suggestions for the scene's name; the user may type another. The name is the scene's identity in a comparison.
+SCENES = ("Driving through the city", "Walking in the city", "Open country", "Night or rain", "Indoors")
+FAKE_EXE = "rbench-fake-game.exe"
+# After the end mark the capture runs on for this long, so that its last row is newer than the mark.
+TAIL_S = 1.0
+POLL_S = 0.25
+# Programs with a window that are never the game: the shell's own, and rbench's.
+NOT_A_GAME = frozenset((
+    "explorer.exe", "applicationframehost.exe", "textinputhost.exe", "shellexperiencehost.exe", "searchhost.exe",
+    "startmenuexperiencehost.exe", "systemsettings.exe", "dwm.exe", "lockapp.exe", "taskmgr.exe", "ctfmon.exe",
+    "msedgewebview2.exe", "rbench.exe", "rbench-cli.exe", "rbench-capture.exe",
+))
+TARGETS_LIMIT = 40
+EXE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,120}\.exe$", re.IGNORECASE)
+
+
+class TimedRefused(Exception):
+    """A timed run cannot start now (wrong arguments, the program is not running, a run or a job is live)."""
+
+    def __init__(self, text, code="refused"):
+        Exception.__init__(self, text)
+        self.code = code
+
+
+# ---------------------------------------------------------------- arguments
+
+def _whole(value, name, limits):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or int(value) != value:
+        raise TimedRefused("%s must be a whole number of seconds" % name, "invalid")
+    value = int(value)
+    if not limits[0] <= value <= limits[1]:
+        raise TimedRefused("%s must be between %d and %d seconds, not %d" % (name, limits[0], limits[1], value),
+                           "invalid")
+    return value
+
+
+def clean_scene(scene):
+    """The scene's name as it is recorded: one line, outer blanks removed, inner runs of blanks made one."""
+    if scene is None:
+        scene = ""
+    if not isinstance(scene, str):
+        raise TimedRefused("the scene's name must be text", "invalid")
+    scene = " ".join(scene.split())
+    if not scene:
+        raise TimedRefused("name the scene you are going to play (for example %r): it is what makes two timed runs "
+                           "the same test" % SCENES[0], "invalid")
+    if len(scene) > SCENE_MAX_CHARS or any(ord(char) < 32 or ord(char) == 127 for char in scene):
+        raise TimedRefused("the scene's name must be at most %d printable characters" % SCENE_MAX_CHARS, "invalid")
+    return scene
+
+
+def fingerprint(scene, seconds):
+    """What makes two timed runs the same test: the scene's name (letter case ignored) and the seconds."""
+    text = "%s\n%s\n%d\n" % (FINGERPRINT_SCHEMA, scene.casefold(), seconds)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def runner_name(exe_name):
+    """The runner id of a program: its file name without .exe, in lower case, other characters made a hyphen."""
+    stem = os.path.splitext(os.path.basename(exe_name))[0].lower()
+    name = re.sub(r"[^a-z0-9_-]+", "-", stem).strip("-")[:32].strip("-") or "program"
+    # A run is Kelvaroq's by its runner name (report.is_kelvaroq_run); a timed run never is.
+    return name + "-exe" if name == "kelvaroq" else name
+
+
+# ---------------------------------------------------------------- the program to record
+
+def targets(cfg):
+    """The programs a timed run can record now: [{"pid", "exe", "front"}], largest window first. A program is
+    listed when it has a visible window and is not one of the shell's or rbench's own."""
+    if (cfg or {}).get("fake"):
+        return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True}]
+    areas = winutil.window_processes()
+    front = winutil.foreground_pid()
+    own = {os.getpid(), os.getppid()}
+    found = []
+    for process in winutil.list_processes():
+        pid, name = process["pid"], process["name"]
+        if pid not in areas or pid in own or process.get("ppid") == os.getpid():
+            continue
+        if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
+            continue
+        found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
+    found.sort(key=lambda item: (-item["area"], item["exe"].lower(), item["pid"]))
+    return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"]} for item in found[:TARGETS_LIMIT]]
+
+
+def resolve_target(cfg, process=None, pid=None):
+    """{"pid", "exe"} of the program to record: the one of `targets` with this pid, or the largest window of the
+    program named `process`. Raises TimedRefused when it is not running with a window."""
+    if process is not None and (not isinstance(process, str) or not EXE_NAME.match(process)):
+        raise TimedRefused("the program must be named by its file name, such as game.exe (letters, digits, dot, "
+                           "hyphen, underscore), not %r" % (process,), "invalid")
+    if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
+        raise TimedRefused("pid must be a process id", "invalid")
+    if process is None and pid is None:
+        raise TimedRefused("name the program to record (process) or give its process id (pid)", "invalid")
+    listed = targets(cfg)
+    for item in listed:
+        if pid is not None and item["pid"] != pid:
+            continue
+        if process is not None and item["exe"].lower() != process.lower():
+            continue
+        return {"pid": item["pid"], "exe": item["exe"]}
+    what = process if process is not None else "process %d" % pid
+    raise TimedRefused("%s is not running with a window: start the game first, then start the timed run" % what,
+                       "not_found")
+
+
+# ---------------------------------------------------------------- the marks
+
+class _Marks:
+    """scenario.jsonl of a timed run: the flight plugin's events for one pass, written by rbench itself."""
+
+    def __init__(self, run_dir):
+        self.path = os.path.join(run_dir, "scenario.jsonl")
+        self.hz = winutil.qpc_hz()
+
+    def write(self, event, name):
+        ticks = winutil.qpc()
+        with open(self.path, "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps({"event": event, "name": name, "qpc_ticks": ticks, "qpc_hz": self.hz,
+                                     "source": "rbench-timed"}, separators=(",", ":")) + "\n")
+        return ticks
+
+
+def _tone(fake, frequency):
+    """A short tone the player hears in the game (the countdown is on rbench's window, which is not in front)."""
+    if fake:
+        return
+    try:
+        import winsound
+        winsound.Beep(frequency, 180)
+    except Exception:                               # no sound device: the run goes on without the tone
+        pass
+
+
+class _Stop(Exception):
+    def __init__(self, status, code, detail):
+        Exception.__init__(self, detail)
+        self.status, self.code, self.detail = status, code, detail
+
+
+class _Watch:
+    """What is looked at while waiting: a stop request, the program still running, the program in front."""
+
+    def __init__(self, state, cancel, target, fake):
+        self.state, self.cancel, self.target, self.fake = state, cancel, target, fake
+        self.polls = self.hits = 0
+        self.counting = False
+
+    def look(self):
+        if self.cancel is not None and self.cancel.is_set():
+            raise _Stop("aborted", "user_abort", "stopped by the user")
+        reason = self.state.should_abort()
+        if reason:
+            raise _Stop("aborted", reason[0], reason[1])
+        if self.fake:
+            return
+        if not winutil.pid_alive(self.target["pid"]):
+            raise _Stop("failed", "runner_exited", "%s (process %d) ended before the recording was over"
+                        % (self.target["exe"], self.target["pid"]))
+        if self.counting:
+            self.polls += 1
+            if winutil.foreground_pid() == self.target["pid"]:
+                self.hits += 1
+
+    def wait(self, seconds):
+        until = time.perf_counter() + seconds
+        while True:
+            self.look()
+            left = until - time.perf_counter()
+            if left <= 0:
+                return
+            time.sleep(min(POLL_S, left))
+
+
+# ---------------------------------------------------------------- the run
+
+def run(cfg, process=None, pid=None, scene=None, label="", seconds=DEFAULT_SECONDS, countdown=DEFAULT_COUNTDOWN_S,
+        emit=None, cancel=None, out=None, capture_factory=None, quiet_sample_s=2.0, owner_hwnd=None):
+    """One timed run. Returns {"run", "run_dir", "status", "verdict", "fps", "exit_code"}; raises TimedRefused when
+    nothing was started (wrong arguments, the program is not running, a run or job is live).
+
+    process / pid: the program to record (resolve_target). scene: its name in the results. emit, out: as
+    runone.run. cancel: a threading.Event that stops the run (it ends as aborted). capture_factory(cfg, run_dir,
+    process_name): the capture to use instead of the configured one. owner_hwnd: the window an administrator
+    prompt for the capture belongs to."""
+    log = Progress(out, emit)
+    try:
+        return _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, capture_factory,
+                    quiet_sample_s, owner_hwnd)
+    finally:
+        log.detach()
+
+
+def _record(run_id, label, target, scene, seconds, countdown, machine, display_start, exe_sha256, cfg):
+    name = runner_name(target["exe"])
+    stem = os.path.splitext(target["exe"])[0]
+    build = {"key": "exe-%s" % exe_sha256[:12] if exe_sha256 else None, "kind": "attached",
+             "label": "attached (exe %s)" % exe_sha256[:8] if exe_sha256 else "attached (exe not read)",
+             "repo": None, "tag": None, "commit": None, "exe_sha256": exe_sha256, "toolchain": None}
+    machine = dict(machine or {})
+    machine.setdefault("gpu_vendor", runone.gpu_vendor(machine))
+    return {
+        "schema": runone.RUN_SCHEMA,
+        "tool_version": __version__,
+        "id": run_id,
+        "mode": MODE,
+        "created_utc": winutil.utc_iso(),
+        "label": label or "",
+        "runner": {"name": name, "display_name": stem, "profile": None, "prefix": None, "generic": None,
+                   "exe_name": target["exe"], "integrity": None, "rights_setting": None, "nvprofile": None,
+                   "version": None, "source_commit": None, "exe_sha256": exe_sha256, "host_dir": None,
+                   "process_id": target["pid"]},
+        "build": build,
+        "preset": {"name": PRESET_NAME, "sha256": None, "content_sha256": None},
+        "route": {"name": ROUTE_NAME, "sha256": None, "fingerprint": fingerprint(scene, seconds), "zones": [1],
+                  "warm_lap": False, "scene": scene, "seconds": seconds},
+        "timed": {"scene": scene, "seconds": seconds, "countdown_s": countdown, "foreground": None,
+                  "started_by": "rbench did not start the program: it was already running"},
+        "provider": None,
+        "input": None,
+        "passes": [{"pass": 1, "zone": 1, "name": scene, "seconds": seconds, "measured": True}],
+        "qpc_hz": winutil.qpc_hz(),
+        "clock_sync": [winutil.clock_pair()],
+        "command": [],
+        "env": {},
+        "vendor": {},
+        "hook_pack": {},
+        "save": {},
+        "machine": machine,
+        "job": None,
+        "display_state": {"start": display_start, "end": None},
+        "timeline_qpc": dict.fromkeys(runone.TIMELINE_KEYS, 0),
+        "status": "preparing",
+        "failure": None,
+        "flags": [],
+        "capture": {},
+    }
+
+
+def _refuse_if_live(cfg):
+    if runone._job_in_this_process() is not None:
+        raise TimedRefused("a job is running: a timed run waits until it has finished", "busy")
+    held = lock.busy(cfg["work_dir"])
+    if held is not None:
+        raise TimedRefused("a %s is live (process %s): a timed run waits until it has finished" % (
+            held["what"], held["info"].get("pid", "?")), "busy")
+
+
+def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=DEFAULT_SECONDS,
+            countdown=DEFAULT_COUNTDOWN_S):
+    """What a timed run with these arguments would record: {"target": {"pid", "exe"}, "runner", "scene", "label",
+    "seconds", "countdown"}. Raises TimedRefused (code invalid, not_found, busy or refused) when it cannot start;
+    nothing is started or written."""
+    scene = clean_scene(scene)
+    seconds = _whole(DEFAULT_SECONDS if seconds is None else seconds, "seconds", SECONDS_RANGE)
+    countdown = _whole(DEFAULT_COUNTDOWN_S if countdown is None else countdown, "countdown", COUNTDOWN_RANGE)
+    label = "" if label is None else label
+    if not isinstance(label, str) or len(label) > 200:
+        raise TimedRefused("the label must be text of at most 200 characters", "invalid")
+    target = resolve_target(cfg, process, pid)
+    _refuse_if_live(cfg)
+    return {"target": target, "runner": runner_name(target["exe"]), "scene": scene, "label": label.strip(),
+            "seconds": seconds, "countdown": countdown}
+
+
+def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, capture_factory, quiet_sample_s,
+         owner_hwnd):
+    asked = prepare(cfg, process, pid, scene, label, seconds, countdown)
+    scene, label, seconds, countdown = asked["scene"], asked["label"], asked["seconds"], asked["countdown"]
+    target = asked["target"]
+    fake = bool(cfg.get("fake"))
+    try:
+        config.ensure_data_root(cfg)
+    except OSError as error:
+        raise TimedRefused("the data folder cannot be made: %s" % error)
+    speed = runone.fake_speed() if fake else 1.0
+    name = runner_name(target["exe"])
+
+    state = runone._Run(cfg, log)
+    state.capture_factory = capture_factory
+    try:
+        state.lock.acquire({"runner": name, "timed": True, "fake": fake}, notice=log,
+                           on_stale=lambda found: runone._finish_stale_run(found, log))
+    except lock.LockHeld as error:
+        raise TimedRefused("a run or a play is live: %s" % error, "busy")
+    except OSError as error:
+        raise TimedRefused("%s cannot be created: %s" % (lock.LOCK_NAME, error))
+    state.lock_taken = time.time()
+    status, failure = "failed", None
+    watch = _Watch(state, cancel, target, fake)
+    try:
+        try:
+            runone._clear_stop_request(state)
+            run_id, state.run_dir = runone._new_run_dir(cfg, name, MODE)
+            log.run = run_id
+            log.attach(os.path.join(state.run_dir, "harness.log"))
+            exe_sha256 = None
+            if not fake:
+                image = winutil.process_image(target["pid"])
+                try:
+                    exe_sha256 = hosts.sha256_file(image) if image else None
+                except OSError:
+                    exe_sha256 = None
+            log.event("run_created", index=1, of=1, runner=name, display_name=os.path.splitext(target["exe"])[0],
+                      profile=None, build="exe-%s" % exe_sha256[:12] if exe_sha256 else None,
+                      build_label=None, preset=PRESET_NAME, zones=[1], warm=False, dry_run=False, mode=MODE,
+                      scene=scene, seconds=seconds)
+            log("rbench %s: timed run of %s (process %d), scene %r, %d s after a countdown of %d s%s" % (
+                __version__, target["exe"], target["pid"], scene, seconds, countdown,
+                ", FAKE at speed %g" % speed if fake else ""))
+            log("run folder %s" % state.run_dir)
+            state.lock.update(run_id=run_id, run_dir=state.run_dir)
+            machine = winutil.machine_state(quiet_sample_s)
+            state.display_start = runone.display_state_now(cfg, "start")
+            log("display: %s" % display.describe(state.display_start))
+            state.record = _record(run_id, label, target, scene, seconds, countdown, machine, state.display_start,
+                                   exe_sha256, cfg)
+            if display.FLAG_NOT_SHOWN in display.run_flags(state.display_start, None):
+                log("WARNING %s (flag %s)" % (display.FLAG_WORDS[display.FLAG_NOT_SHOWN], display.FLAG_NOT_SHOWN))
+                state.flags.append(display.FLAG_NOT_SHOWN)
+            if fake:
+                state.record["fake"] = {"speed": speed, "fail": ""}
+                state.record["env"] = {"RBENCH_FAKE_SPEED": "%g" % speed}
+                state.flags.append("fake")
+            state.record["status"] = "prepared"
+            state.save()
+            watch.look()
+
+            # ---- capture: it runs from before the countdown, so its first row is older than the start mark
+            if not fake and owner_hwnd and capture_factory is None:
+                try:
+                    from . import capture
+                    if capture.choose_backend(cfg)[0] == "broker":
+                        capture.ensure_broker(owner_hwnd)
+                except Exception:                   # the capture's own start says what is wrong, below
+                    pass
+            winutil.keep_awake(True)
+            runone._start_capture(state, target["exe"])
+            state.capture.set_process_id(target["pid"])
+            state.record["timeline_qpc"]["runner_started"] = state.record["timeline_qpc"]["capture_started"]
+            state.record["status"] = "running"
+            state.save()
+
+            # ---- countdown, the recording, the tail
+            marks = _Marks(state.run_dir)
+            state.record["timeline_qpc"]["first_event"] = marks.write("anchor", "timed")
+            marks.write("pass", "1")
+            marks.write("setup", "spawn")
+            marks.write("phase", "warmup")
+            log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "started", "planned_s": seconds,
+                                 "flight_s": None, "measured": True})
+            log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "warm-up", "planned_s": seconds,
+                                 "flight_s": None, "measured": True, "countdown_s": countdown})
+            log("countdown: %d s to go back to the game; a tone marks the start" % countdown)
+            for left in range(countdown, 0, -1):
+                log("recording starts in %d s" % left)
+                watch.wait(1.0 / speed)
+            _tone(fake, 880)
+            marks.write("phase", "flight")
+            watch.counting = True
+            log("recording: play %r for %d s; a second tone marks the end" % (scene, seconds))
+            log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "flight", "planned_s": seconds,
+                                 "flight_s": 0.0, "measured": True})
+            started = time.perf_counter()
+            quarter = seconds / 4.0 / speed
+            for index, checkpoint in enumerate(("quarter", "half", "three_quarters")):
+                watch.wait(max(0.0, started + quarter * (index + 1) - time.perf_counter()))
+                marks.write("checkpoint", checkpoint)
+                log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": checkpoint,
+                                     "planned_s": seconds, "flight_s": round(seconds * (index + 1) / 4.0, 1),
+                                     "measured": True})
+            watch.wait(max(0.0, started + quarter * 4 - time.perf_counter()))
+            marks.write("finish", "flyover")
+            watch.counting = False
+            state.record["timeline_qpc"]["finished"] = marks.write("finish", "session")
+            _tone(fake, 660)
+            log("recorded %d s; the capture is being stopped" % seconds)
+            log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "finished", "planned_s": seconds,
+                                 "flight_s": float(seconds), "measured": True})
+            watch.wait(TAIL_S / speed)
+            status = "complete"
+        except _Stop as stop:
+            status, failure = stop.status, {"code": stop.code, "detail": stop.detail}
+            log("%s: %s: %s" % ("ABORTED" if stop.status == "aborted" else "FAILED", stop.code, stop.detail))
+        except runone._Abort as stop:
+            status, failure = "aborted", {"code": stop.code, "detail": stop.detail}
+            log("ABORTED: %s: %s" % (stop.code, stop.detail))
+        except runone._Failure as error:
+            failure = {"code": error.code, "detail": error.detail}
+            log("FAILED: %s: %s" % (error.code, error.detail))
+            log.event("error", code=error.code, message=error.detail)
+        except KeyboardInterrupt:
+            status, failure = "aborted", {"code": "user_abort", "detail": "stopped by the user (Ctrl+C)"}
+            log("ABORTED: stopped by the user")
+        except Exception as error:
+            failure = {"code": "harness_error", "detail": "%s: %s" % (type(error).__name__, error)}
+            log("FAILED: %s: %s" % (type(error).__name__, error))
+            log.event("error", code="harness_error", message=failure["detail"])
+        if state.record is None:
+            runone._finished_event(log, status, runone.EXIT_CODES.get(status, 1))
+            return {"run": None, "run_dir": state.run_dir, "status": status, "verdict": None, "fps": None,
+                    "exit_code": runone.EXIT_CODES.get(status, 1), "failure": failure}
+        if state.record.get("timed") is not None:
+            state.record["timed"]["foreground"] = None if fake else {"polls": watch.polls, "hits": watch.hits}
+            state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
+        runone._stop_capture(state)
+        runone._finish_record(state, status, failure)
+        state.flags += runone.summarize(state.run_dir, log)
+        state.save()
+    finally:
+        _cleanup(state)
+    figures = runone.result_line(state.run_dir)
+    log("timed run %s: %s%s%s" % (state.record["id"], status,
+                                 (" (%s: %s)" % (failure["code"], failure["detail"])) if failure else "",
+                                 ("; " + figures) if figures else ""))
+    log("folder: %s" % state.run_dir)
+    code = runone._finished_event(log, status, runone.EXIT_CODES.get(status, 1), state.run_dir)
+    return {"run": state.record["id"], "run_dir": state.run_dir, "status": status,
+            "verdict": runone.run_verdict(state.run_dir), "fps": runone.fps_mean(state.run_dir),
+            "exit_code": code, "failure": failure}
+
+
+def _cleanup(state):
+    """Always: nothing of ours stays behind (the capture, the awake request, the lock)."""
+    try:
+        if state.capture is not None and state.capture_started and not state.capture_stopped:
+            state.capture.abort()
+            state.capture_stopped = True
+    except Exception:
+        pass
+    try:
+        winutil.keep_awake(False)
+    except Exception:
+        pass
+    try:
+        os.remove(lock.stop_path(state.cfg["work_dir"]))
+    except OSError:
+        pass
+    try:
+        state.lock.release()
+    except Exception:
+        pass
+    state.cleanup_done.set()

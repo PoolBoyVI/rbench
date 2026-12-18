@@ -173,6 +173,14 @@ when the run ends, because PresentMon's file stays locked while it records.
 skipped. "Force stop" appears 60 seconds later and ends the runner at once. A runner with its own launcher is
 stopped by its own stop command and then by closing its game window.
 
+### A runner rbench cannot fly: the timed run
+
+The card "Timed run" on the Run tab records a game that is already running: start the game yourself, pick its
+program, name the scene you are going to play and press Start. After a countdown rbench records 60 seconds while
+you play, with the same capture and the same figures. It needs no hook pack, save or route, so it works with every
+runner. The scene is played by hand and the game's settings are yours, so compare timed runs only with timed runs
+of the same scene; rbench never ranks them against a flight.
+
 ## Read results and compare
 
 Every run gets a **verdict**:
@@ -290,6 +298,7 @@ The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 | `rbench-cli run <runner> [--build KEY] [--preset a] [--zones 1,2] [--warm] [--label TEXT] [--dry-run]` | one benchmark run |
 | `rbench-cli job <file> [--plan]` | several runs as one job, from a job request file |
 | `rbench-cli play <runner> [--purpose profile]` | Play once (`--purpose save` to make a save) |
+| `rbench-cli timed [<program>] --scene TEXT [--seconds 60]` | a timed run of a game that is already running |
 | `rbench-cli list`, `summarize <run>`, `compare [<run> ...] [--latest]` | the runs; a run's report again; a comparison |
 | `rbench-cli stop` | from a second console: stop the live run and clean up |
 | `rbench-cli --fake <command>` | the same with a stand-in runner and synthetic frames: no game, nothing elevated |

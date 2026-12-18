@@ -1,0 +1,347 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""timed.py: the timed run (a game that is already running, recorded for a fixed time while it is played), in fake
+mode and with a stand-in program; its checks (checks_api timed.*), its words in the report and its place in a
+comparison. No game, no runner and no elevated process is started."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import io
+import json
+import threading
+import unittest
+from unittest import mock
+
+import core_support
+from rbench import checks_api, cli, events, lock, presentmon, report, runone, scenario, timed, winutil
+
+SCENE = "Driving through the city"
+
+
+def read_json(folder, name):
+    with open(os.path.join(folder, name), "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg = core_support.fake_config(self.work)
+        patch = mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": "",
+                                             "RBENCH_FAKE_DISPLAY": ""})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fly(self, **options):
+        options.setdefault("process", timed.FAKE_EXE)
+        options.setdefault("scene", SCENE)
+        options.setdefault("quiet_sample_s", 0.0)
+        out = io.StringIO()
+        result = timed.run(self.cfg, out=out, **options)
+        return result, out.getvalue()
+
+
+class Arguments(unittest.TestCase):
+    def test_the_scene_is_one_clean_line(self):
+        self.assertEqual(timed.clean_scene("  Driving   through\tthe city "), SCENE)
+        for bad in ("", "   ", None, 7, "x" * (timed.SCENE_MAX_CHARS + 1), "a\x00b"):
+            with self.assertRaises(timed.TimedRefused) as caught:
+                timed.clean_scene(bad)
+            self.assertEqual(caught.exception.code, "invalid")
+
+    def test_the_fingerprint_is_the_scene_and_the_seconds(self):
+        self.assertEqual(timed.fingerprint("Beach", 60), timed.fingerprint("BEACH", 60))
+        self.assertNotEqual(timed.fingerprint("Beach", 60), timed.fingerprint("Beach", 120))
+        self.assertNotEqual(timed.fingerprint("Beach", 60), timed.fingerprint("Indoors", 60))
+        self.assertRegex(timed.fingerprint("Beach", 60), r"^[0-9a-f]{64}$")
+
+    def test_a_runner_name_from_a_program(self):
+        self.assertEqual(timed.runner_name("My-Runner.exe"), "my-runner")
+        self.assertEqual(timed.runner_name("Some Game (x64).exe"), "some-game-x64")
+        self.assertEqual(timed.runner_name("!!!.exe"), "program")
+        # A run is Kelvaroq's by its runner name; a timed run never is.
+        self.assertEqual(timed.runner_name("Kelvaroq.exe"), "kelvaroq-exe")
+        self.assertLessEqual(len(timed.runner_name("a" * 80 + ".exe")), 32)
+
+    def test_programs_with_a_window_largest_first_without_the_shells_and_ours(self):
+        processes = [{"pid": 10, "ppid": 1, "name": "explorer.exe"}, {"pid": 11, "ppid": 1, "name": "game.exe"},
+                     {"pid": 12, "ppid": 1, "name": "launcher.exe"}, {"pid": 13, "ppid": 1, "name": "no-window.exe"},
+                     {"pid": os.getpid(), "ppid": 1, "name": "python.exe"},
+                     {"pid": 14, "ppid": os.getpid(), "name": "child.exe"},
+                     {"pid": 15, "ppid": 1, "name": "msedgewebview2.exe"}, {"pid": 16, "ppid": 1, "name": "a b.exe"},
+                     {"pid": 17, "ppid": 1, "name": "game.exe"}]
+        areas = {10: 9000, 11: 500, 12: 800, os.getpid(): 700, 14: 700, 15: 700, 16: 700, 17: 100}
+        cfg = {"work_dir": "unused", "fake": False}
+        with mock.patch.object(winutil, "list_processes", return_value=processes), \
+                mock.patch.object(winutil, "window_processes", return_value=areas), \
+                mock.patch.object(winutil, "foreground_pid", return_value=11):
+            found = timed.targets(cfg)
+            self.assertEqual(found, [{"pid": 12, "exe": "launcher.exe", "front": False},
+                                     {"pid": 11, "exe": "game.exe", "front": True},
+                                     {"pid": 17, "exe": "game.exe", "front": False}])
+            self.assertEqual(timed.resolve_target(cfg, process="GAME.exe"), {"pid": 11, "exe": "game.exe"})
+            self.assertEqual(timed.resolve_target(cfg, pid=17), {"pid": 17, "exe": "game.exe"})
+            self.assertEqual(timed.resolve_target(cfg, process="game.exe", pid=17), {"pid": 17, "exe": "game.exe"})
+            for wrong, code in (({"process": "no-window.exe"}, "not_found"), ({"pid": 12, "process": "game.exe"},
+                                                                              "not_found"),
+                                ({}, "invalid"), ({"process": "a b.exe"}, "invalid"), ({"pid": True}, "invalid"),
+                                ({"process": "game"}, "invalid")):
+                with self.assertRaises(timed.TimedRefused) as caught:
+                    timed.resolve_target(cfg, **wrong)
+                self.assertEqual(caught.exception.code, code, wrong)
+
+
+class FakeRun(Base):
+    def test_a_timed_run_is_an_ordinary_run_folder(self):
+        emitter = events.Emitter()
+        result, text = self.fly(scene="  Driving   through the city ", label="first", emit=emitter)
+        self.assertEqual((result["status"], result["exit_code"], result["failure"]), ("complete", 0, None), text)
+        run_dir = result["run_dir"]
+        self.assertEqual(os.path.dirname(run_dir), os.path.join(self.work, "runs"))
+        self.assertTrue(result["run"].endswith("-rbench-fake-game-timed"), result["run"])
+        for name in ("run.json", "scenario.jsonl", "presentmon-frames.csv", "results.json", "checks.json",
+                     "report.md", "harness.log"):
+            self.assertTrue(os.path.isfile(os.path.join(run_dir, name)), name)
+        run = read_json(run_dir, "run.json")
+        self.assertEqual((run["schema"], run["mode"], run["status"], run["label"]),
+                         (runone.RUN_SCHEMA, "timed", "complete", "first"))
+        self.assertEqual(run["passes"], [{"pass": 1, "zone": 1, "name": SCENE, "seconds": 60, "measured": True}])
+        self.assertEqual((run["route"]["name"], run["route"]["fingerprint"]),
+                         ("timed", timed.fingerprint(SCENE, 60)))
+        self.assertEqual(run["runner"]["exe_name"], timed.FAKE_EXE)
+        self.assertEqual(run["runner"]["process_id"], os.getpid())
+        self.assertEqual((run["provider"], run["input"], run["hook_pack"], run["save"]), (None, None, {}, {}))
+        self.assertIn("fake", run["flags"])
+        self.assertEqual(run["capture"]["backend"], "fake")
+        self.assertEqual(len(run["clock_sync"]), 2)
+        self.assertFalse(core_support.lock_exists(self.work))
+
+        # The marks are the flight plugin's own events, so the analysis cuts the capture as it cuts a flight.
+        marks = scenario.read_events(os.path.join(run_dir, "scenario.jsonl"))
+        self.assertEqual([(item["event"], item["name"]) for item in marks], [
+            ("anchor", "timed"), ("pass", "1"), ("setup", "spawn"), ("phase", "warmup"), ("phase", "flight"),
+            ("checkpoint", "quarter"), ("checkpoint", "half"), ("checkpoint", "three_quarters"),
+            ("finish", "flyover"), ("finish", "session")])
+        windows = scenario.windows(marks, run["passes"])
+        self.assertEqual(len(windows), 1)
+        results = read_json(run_dir, "results.json")
+        self.assertEqual(len(results["zones"]), 1)
+        zone = results["zones"][0]
+        self.assertEqual((zone["zone"], zone["name"]), (1, SCENE))
+        self.assertAlmostEqual(zone["window_s"], 60 / 40.0, delta=0.4)
+        self.assertGreater(zone["samples"], 10)
+        self.assertTrue(results["capture_health"]["ok"], results["capture_health"]["problems"])
+        self.assertAlmostEqual(results["fps_mean_of_zones"], presentmon.FakeCapture.fps, delta=3.0)
+        self.assertEqual(result["fps"], results["fps_mean_of_zones"])
+
+        checks = read_json(run_dir, "checks.json")
+        status = {item["id"]: item["status"] for item in checks["checks"]}
+        self.assertEqual(status, {
+            "run.passes": "pass", "run.flags": "warn", "run.power": status["run.power"], "run.display": "pass",
+            "timed.window": "pass", "timed.program": "pass", "timed.foreground": "pass", "timed.stall": "pass",
+            "capture.session": "pass", "capture.lost_events": "pass", "capture.frames": "pass",
+            "cap.frame_interval_share": "pass"})
+        # No group of a flight: there is no preset, route, hook or settings file to check.
+        self.assertEqual([name for name in status if name.split(".")[0] in ("conditions", "clean", "camera", "title",
+                                                                           "hook", "save", "runner")], [])
+
+        types = [item["type"] for item in emitter.replay(0)]
+        self.assertEqual(types[0], "run_created")
+        self.assertEqual(types[-1], "run_finished")
+        phases = [item["data"]["phase"] for item in emitter.replay(0) if item["type"] == "pass"]
+        self.assertEqual(phases, ["started", "warm-up", "flight", "quarter", "half", "three_quarters", "finished"])
+        self.assertIn("capture_ready", types)
+        created = emitter.replay(0)[0]["data"]
+        self.assertEqual((created["mode"], created["scene"], created["seconds"]), ("timed", SCENE, 60))
+        self.assertIn("recording starts in 1 s", text)
+
+    def test_the_report_and_the_comparison_know_a_timed_run(self):
+        first, _ = self.fly(scene="Beach")
+        second, _ = self.fly(scene="beach")
+        other, _ = self.fly(scene="Indoors")
+        with open(os.path.join(first["run_dir"], "report.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertIn("this is a timed run", text)
+        self.assertIn("no route: the scene 'Beach', played by hand for 60 s", text)
+        self.assertIn("a timed run sets and checks none of them", text)
+        self.assertIn("rbench recorded a game that was already running", text)
+        summary = report.run_summary(first["run_dir"])
+        self.assertEqual((summary["mode"], summary["scene"], summary["verdict"]),
+                         ("timed", "Beach", "valid_with_warnings"))
+
+        def key(result):
+            loaded = report.load_run(result["run_dir"])
+            return report.comparability_key(loaded["run"], loaded["results"], loaded["checks"], result["run_dir"])
+
+        one, two, three = key(first), key(second), key(other)
+        self.assertEqual(report._blocking_differences(one, two), [], "the same scene and length rank together")
+        self.assertEqual(report._blocking_differences(one, three), ["route"], "another scene is another test")
+        self.assertTrue(one[report.SETTINGS_FIELD].startswith(report.NOT_PROVEN))
+        self.assertEqual(one["hook"], "none (timed run)")
+        # Against a flight: the route key differs, so they are never ranked together.
+        flight = dict(one, route="virage-reference (fingerprint 0123456789ab)", hook="shvi")
+        self.assertIn("route", report._blocking_differences(one, flight))
+
+    def test_a_stop_ends_it_as_aborted_and_leaves_nothing_behind(self):
+        cancel = threading.Event()
+        timer = threading.Timer(0.35, cancel.set)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        result, text = self.fly(cancel=cancel)
+        self.assertEqual((result["status"], result["failure"]["code"], result["exit_code"]),
+                         ("aborted", "user_abort", runone.EXIT_CODES["aborted"]), text)
+        self.assertEqual(result["verdict"], "invalid")
+        run = read_json(result["run_dir"], "run.json")
+        self.assertEqual(run["status"], "aborted")
+        self.assertTrue(run["capture"], "the capture was stopped and its record kept")
+        self.assertFalse(core_support.lock_exists(self.work))
+
+    def test_refused_with_nothing_started(self):
+        for wrong, code in (({"process": "nope.exe"}, "not_found"), ({"scene": ""}, "invalid"),
+                            ({"seconds": 5}, "invalid"), ({"seconds": 60.5}, "invalid"),
+                            ({"countdown": 1}, "invalid"), ({"label": "x" * 201}, "invalid")):
+            with self.assertRaises(timed.TimedRefused) as caught:
+                self.fly(**wrong)
+            self.assertEqual(caught.exception.code, code, wrong)
+        held = lock.RunLock(self.work)
+        os.makedirs(self.work, exist_ok=True)
+        held.acquire({"runner": "other"})
+        try:
+            with self.assertRaises(timed.TimedRefused) as caught:
+                self.fly()
+            self.assertEqual(caught.exception.code, "busy")
+        finally:
+            held.release()
+        self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
+
+    def test_the_command_line(self):
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_timed(self.cfg, None, None, None, None, "", out), 0)
+        self.assertIn(timed.FAKE_EXE, out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_timed(self.cfg, timed.FAKE_EXE, "", None, None, "", out), runone.EXIT_USAGE)
+        self.assertIn("refused: name the scene", out.getvalue())
+        out = io.StringIO()
+        with mock.patch.object(winutil, "machine_state", wraps=lambda sample_s=2.0: _machine()):
+            self.assertEqual(cli.cmd_timed(self.cfg, timed.FAKE_EXE, "Beach", 20, 3, "cli", out), 0, out.getvalue())
+        self.assertIn("timed run", out.getvalue())
+        arguments = cli.build_parser().parse_args(["timed", "game.exe", "--scene", "Beach", "--seconds", "30"])
+        self.assertEqual((arguments.process, arguments.scene, arguments.seconds, arguments.countdown),
+                         ("game.exe", "Beach", 30, None))
+
+
+def _machine():
+    return {"gpu": "Test adapter", "gpu_vendor": "other", "driver": "1.0", "display": "1920x1080@60",
+            "on_battery": False, "power_plan": "Balanced", "quiet": True, "cpu_load_percent": 1.0,
+            "gpu_utilization_percent": 1.0, "sample_s": 0.0}
+
+
+class RealProgram(Base):
+    """Not fake mode: a stand-in program (constructed process list), the synthetic capture given as a factory."""
+
+    def setUp(self):
+        Base.setUp(self)
+        self.cfg = dict(self.cfg, fake=False)
+        self.image = os.path.join(self.work, "game.exe")
+        os.makedirs(self.work, exist_ok=True)
+        with open(self.image, "wb") as handle:
+            handle.write(b"MZ constructed, never started")
+        self.alive = True
+        self.front = [777]
+        patches = [
+            mock.patch.object(winutil, "list_processes", return_value=[{"pid": 777, "ppid": 1, "name": "game.exe"}]),
+            mock.patch.object(winutil, "window_processes", return_value={777: 100}),
+            mock.patch.object(winutil, "foreground_pid", side_effect=lambda: self.front[0]),
+            mock.patch.object(winutil, "pid_alive", side_effect=lambda pid: self.alive),
+            mock.patch.object(winutil, "process_image", return_value=self.image),
+            mock.patch.object(winutil, "machine_state", side_effect=lambda sample_s=2.0: _machine()),
+            mock.patch.object(timed, "_tone", lambda fake, frequency: None),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def factory(self, cfg, run_dir, process_name):
+        return presentmon.FakeCapture("", "", run_dir, process_name)
+
+    def test_the_program_is_recorded_by_name_and_process(self):
+        # The game is behind another window for a part of the recording.
+        timer = threading.Timer(7.0, lambda: self.front.__setitem__(0, 1))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        result, text = self.fly(process="game.exe", seconds=10, countdown=3, capture_factory=self.factory)
+        self.assertEqual(result["status"], "complete", text)
+        run = read_json(result["run_dir"], "run.json")
+        self.assertEqual((run["runner"]["name"], run["runner"]["exe_name"], run["runner"]["process_id"]),
+                         ("game", "game.exe", 777))
+        self.assertRegex(run["runner"]["exe_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(run["build"]["key"], "exe-" + run["runner"]["exe_sha256"][:12])
+        self.assertNotIn("fake", run["flags"])
+        front = run["timed"]["foreground"]
+        self.assertGreater(front["polls"], 20)
+        self.assertLess(front["hits"], front["polls"])
+        results = read_json(result["run_dir"], "results.json")
+        self.assertAlmostEqual(results["zones"][0]["window_s"], 10.0, delta=0.5)
+        self.assertEqual(results["capture_health"]["process_id"], 777)
+        status = {item["id"]: item["status"] for item in read_json(result["run_dir"], "checks.json")["checks"]}
+        self.assertEqual((status["timed.window"], status["timed.program"], status["timed.foreground"],
+                          status["timed.stall"]), ("pass", "pass", "warn", "pass"))
+        self.assertFalse(core_support.lock_exists(self.work))
+
+    def test_a_program_that_ends_fails_the_run(self):
+        timer = threading.Timer(1.0, lambda: setattr(self, "alive", False))
+        timer.start()
+        self.addCleanup(timer.cancel)
+        result, text = self.fly(process="game.exe", seconds=10, countdown=3, capture_factory=self.factory)
+        self.assertEqual((result["status"], result["failure"]["code"]), ("failed", "runner_exited"), text)
+        self.assertIn("ended before the recording was over", result["failure"]["detail"])
+        self.assertEqual(result["verdict"], "invalid")
+        self.assertFalse(core_support.lock_exists(self.work))
+
+
+class Checks(unittest.TestCase):
+    def entries(self, timed_block=None, zone=None, flags=(), capture=None):
+        run = {"mode": "timed", "flags": list(flags), "capture": capture or {"backend": "direct"},
+               "timed": dict({"seconds": 60, "target_alive_at_end": True, "foreground": {"polls": 240, "hits": 240}},
+                             **(timed_block or {}))}
+        results = {"zones": [dict({"window_s": 60.0, "worst_frame_ms": 40.0}, **(zone or {}))]}
+        return {item["id"]: item for item in checks_api._timed_entries(run, results)}
+
+    def test_a_clean_recording_passes(self):
+        self.assertEqual({key: item["status"] for key, item in self.entries().items()},
+                         {"timed.window": "pass", "timed.program": "pass", "timed.foreground": "pass",
+                          "timed.stall": "pass"})
+
+    def test_what_fails_and_what_warns(self):
+        self.assertEqual(self.entries(zone={"window_s": 58.9})["timed.window"]["status"], "fail")
+        self.assertEqual(self.entries(zone={"window_s": 60.4})["timed.window"]["status"], "pass")
+        self.assertEqual(self.entries({"target_alive_at_end": False})["timed.program"]["status"], "fail")
+        self.assertEqual(self.entries({"target_alive_at_end": None})["timed.program"]["status"], "unknown")
+        self.assertEqual(self.entries({"foreground": {"polls": 240, "hits": 200}})["timed.foreground"]["status"],
+                         "warn")
+        self.assertEqual(self.entries({"foreground": {"polls": 240, "hits": 229}})["timed.foreground"]["status"],
+                         "pass")
+        self.assertEqual(self.entries({"foreground": None})["timed.foreground"]["status"], "unknown")
+        self.assertEqual(self.entries(zone={"worst_frame_ms": 1500.0})["timed.stall"]["status"], "warn")
+        stalled = self.entries(zone={"worst_frame_ms": 9000.0})["timed.stall"]
+        self.assertEqual(stalled["status"], "fail")
+        self.assertIn("9.0 s", stalled["observed"])
+        self.assertEqual(self.entries(zone={"worst_frame_ms": None})["timed.stall"]["status"], "unknown")
+
+    def test_a_fake_run_is_judged_by_its_speed(self):
+        fake = {"flags": ["fake"], "capture": {"backend": "fake"}}
+        run = {"mode": "timed", "flags": ["fake"], "capture": {"backend": "fake"}, "env": {"RBENCH_FAKE_SPEED": "40"},
+               "timed": {"seconds": 60, "target_alive_at_end": True, "foreground": None}}
+        self.assertEqual(checks_api.fake_speed(run), 40.0)
+        found = {item["id"]: item["status"] for item in checks_api._timed_entries(
+            run, {"zones": [{"window_s": 1.5, "worst_frame_ms": 40.0}]})}
+        self.assertEqual(found["timed.window"], "pass")
+        self.assertEqual(found["timed.foreground"], "pass")
+        self.assertTrue(checks_api.is_timed(run))
+        self.assertFalse(checks_api.is_timed(fake))
+
+
+if __name__ == "__main__":
+    unittest.main()

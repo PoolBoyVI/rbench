@@ -253,6 +253,13 @@ runner-specific log lines.
 
    A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block.
 
+   A **timed run** (the Run tab's card "Timed run", or `rbench-cli timed`) has no route: rbench records a game that
+   is already running for a fixed time while it is played by hand, with the same capture and the same figures, and
+   writes the start and end marks itself. Its route key is the scene's name and the seconds, so timed runs of one
+   scene and length are shown together and never with a flight. Its game settings count as not proven, because
+   rbench neither sets nor checks them, and a valid verdict says only that the recording is whole (the seconds
+   asked for, the program running and in front, no frame longer than 8 seconds, a healthy capture).
+
 ## 10. Differences that no setting removes
 
 Each of these makes runs differ in a way that rbench can only record. Where rbench can see the difference in a run's

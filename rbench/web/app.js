@@ -730,7 +730,7 @@
 
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
                       snapshot: "Snapshot", play: "Play once", move: "Data move", nvprofile: "NVIDIA profile",
-                      vise: "VISE download", cleanup: "Clean-up"};
+                      vise: "VISE download", cleanup: "Clean-up", timed: "Timed run"};
   RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
   // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is
   // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a

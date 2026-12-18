@@ -58,6 +58,15 @@ def build_parser():
     play.add_argument("--build", help="build key (default: the runner's default build)")
     play.add_argument("--purpose", choices=runone.PLAY_PURPOSES, default="profile")
     play.add_argument("--data-dir", dest="data_dir", help="continue in this data folder of an earlier Play once")
+    timed = commands.add_parser("timed", help="record a game that is already running, for a fixed time, while "
+                                "you play (works with every runner; no hook, no route)")
+    timed.add_argument("process", nargs="?", help="the game's program by file name, such as game.exe; without it "
+                       "the programs with a window are listed")
+    timed.add_argument("--scene", help="what you are going to play, for example \"Driving through the city\": "
+                       "timed runs are compared by this name")
+    timed.add_argument("--seconds", type=int, default=None, help="how long to record (default 60)")
+    timed.add_argument("--countdown", type=int, default=None, help="seconds to go back to the game (default 10)")
+    timed.add_argument("--label", default="", help="free text stored with the run")
     run = commands.add_parser("run", help="one benchmark run")
     run.add_argument("runner", help="runner id (see: runners), or kelvaroq")
     run.add_argument("--build", help="build key (default: the runner's default build)")
@@ -694,6 +703,26 @@ def cmd_play(cfg, runner, build, purpose, data_dir, out):
     return 0
 
 
+def cmd_timed(cfg, process, scene, seconds, countdown, label, out):
+    from . import timed
+    if not process:
+        found = timed.targets(cfg)
+        if not found:
+            _say(out, "no program with a window is running: start the game first")
+            return runone.EXIT_REFUSED
+        _say(out, "programs with a window (name one: rbench-cli timed <program> --scene \"...\"):")
+        for item in found:
+            _say(out, "  %-40s process %d%s" % (item["exe"], item["pid"], "  (in front)" if item["front"] else ""))
+        return 0
+    try:
+        result = timed.run(cfg, process=process, scene=scene, label=label, seconds=seconds, countdown=countdown,
+                           out=out)
+    except timed.TimedRefused as error:
+        _say(out, "refused: %s" % error)
+        return runone.EXIT_USAGE if error.code == "invalid" else runone.EXIT_REFUSED
+    return result["exit_code"]
+
+
 def main(argv):
     """Entry point of rbench-cli and bench.py. Returns the process exit code."""
     out = sys.stdout
@@ -708,7 +737,7 @@ def main(argv):
         return runone.EXIT_USAGE
     if arguments.fake:
         cfg["fake"] = True
-    if arguments.command in ("setup", "job", "play", "run"):
+    if arguments.command in ("setup", "job", "play", "run", "timed"):
         try:
             config.ensure_data_root(cfg)
         except OSError as error:
@@ -731,6 +760,9 @@ def main(argv):
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
                               settings_xml=arguments.settings_xml, build=arguments.build)
+        if arguments.command == "timed":
+            return cmd_timed(cfg, arguments.process, arguments.scene, arguments.seconds, arguments.countdown,
+                             arguments.label, out)
         if arguments.command == "summarize":
             return cmd_summarize(cfg, arguments.run_folder, out)
         if arguments.command == "compare":

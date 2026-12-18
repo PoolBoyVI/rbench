@@ -36,6 +36,12 @@ The checks, by group (ids in checks.json):
                  driver profile; the save the run started from (Kelvaroq's bundled one for a
                  parity job); the hook pack that hosted the flight.
 - evidence.unknown  one entry that lists the checks that answered `unknown`.
+- timed.*        a timed run only (run.json "mode": "timed", timed.py): the recording lasted the seconds asked
+                 for; the program was still running at the end; it was the window in front; no single frame
+                 was so long that the figures are of a load or a pause instead of the scene. A timed run gets
+                 these, run.*, capture.* and cap.* and none of the other groups: rbench started nothing and
+                 put nothing into the game, so there is no preset, route, hook or settings file to check, and
+                 the report says that the game's settings are the player's own.
 
 The checks dispatch on the run's profile (runners.profile_of_run: vodka, kovak, yotikz,
 larp-generic, kelvaroq) and its environment prefix, not on the runner's name, so a library
@@ -487,6 +493,85 @@ def _cap_entries(results, results_problem, frame_rate):
     return out
 
 
+TIMED_WINDOW_TOLERANCE_S = 0.5
+TIMED_FRONT_SHARE = 0.95
+TIMED_LONG_FRAME_MS = 1000.0
+TIMED_STALL_MS = 8000.0
+
+
+def is_timed(run):
+    return isinstance(run, dict) and run.get("mode") == "timed"
+
+
+def _timed_entries(run, results):
+    """The checks of a timed run (timed.py): its window, its program, the window in front, a stall."""
+    out = []
+    timed = run.get("timed") if isinstance(run.get("timed"), dict) else {}
+    speed = fake_speed(run)
+    zones = results.get("zones") if isinstance(results, dict) else None
+    zone = zones[0] if isinstance(zones, list) and zones and isinstance(zones[0], dict) else None
+    asked = timed.get("seconds")
+    want = "the recording lasted the seconds asked for, within %.1f s" % TIMED_WINDOW_TOLERANCE_S
+    if not isinstance(asked, (int, float)) or isinstance(asked, bool) or asked <= 0:
+        out.append(entry("timed.window", "unknown", want, "", "run.json timed.seconds is not recorded"))
+    elif zone is None or not isinstance(zone.get("window_s"), (int, float)):
+        out.append(entry("timed.window", "unknown", want, "", "results.json has no measured window"))
+    else:
+        expected = asked / speed
+        seen = "%.2f s recorded, %.2f s asked for" % (zone["window_s"], expected)
+        evidence = "results.json zones[0].window_s, run.json timed.seconds"
+        if speed != 1.0:
+            evidence = "fake run at %g times the speed: %s" % (speed, evidence)
+        status = "pass" if abs(zone["window_s"] - expected) <= TIMED_WINDOW_TOLERANCE_S else "fail"
+        out.append(entry("timed.window", status, want, seen, evidence))
+    want = "the program was still running when the recording ended"
+    alive = timed.get("target_alive_at_end")
+    if alive is True:
+        out.append(entry("timed.program", "pass", want, "running", "run.json timed.target_alive_at_end"))
+    elif alive is False:
+        out.append(entry("timed.program", "fail", want, "it had ended", "run.json timed.target_alive_at_end"))
+    else:
+        out.append(entry("timed.program", "unknown", want, "", "run.json does not record it"))
+    want = "the program's window was in front for at least %d %% of the recording" % round(TIMED_FRONT_SHARE * 100)
+    front = timed.get("foreground")
+    looked = isinstance(front, dict) and isinstance(front.get("polls"), int) and front.get("polls", 0) > 0
+    if not looked and "fake" in run_flags(run):
+        out.append(entry("timed.foreground", "pass", want, "not looked at", "a fake run has no window"))
+    elif not looked:
+        out.append(entry("timed.foreground", "unknown", want, "", "run.json timed.foreground has no looks"))
+    else:
+        share = front.get("hits", 0) / float(front["polls"])
+        seen = "in front at %d of %d looks (%.0f %%)" % (front.get("hits", 0), front["polls"], share * 100.0)
+        out.append(entry("timed.foreground", "pass" if share >= TIMED_FRONT_SHARE else "warn", want, seen,
+                         "run.json timed.foreground; a game behind another window may draw fewer or no frames"))
+    want = "no frame longer than %.0f s (a load or a pause is not the scene)" % (TIMED_STALL_MS / 1000.0)
+    worst = zone.get("worst_frame_ms") if zone is not None else None
+    if not isinstance(worst, (int, float)) or isinstance(worst, bool):
+        out.append(entry("timed.stall", "unknown", want, "", "results.json has no worst frame for the recording"))
+    elif worst > TIMED_STALL_MS:
+        out.append(entry("timed.stall", "fail", want, "the longest frame took %.1f s" % (worst / 1000.0),
+                         "results.json zones[0].worst_frame_ms: the game stood still, so the figures are not of "
+                         "one scene"))
+    elif worst > TIMED_LONG_FRAME_MS:
+        out.append(entry("timed.stall", "warn", want, "the longest frame took %.1f s" % (worst / 1000.0),
+                         "results.json zones[0].worst_frame_ms: a hitch this long is in the figures"))
+    else:
+        out.append(entry("timed.stall", "pass", want, "the longest frame took %.0f ms" % worst,
+                         "results.json zones[0].worst_frame_ms"))
+    return out
+
+
+def _timed_checks(run_dir, run, run_id, runner, preset_name):
+    checks = []
+    windows, windows_problem = _windows(run_dir, run, runner)
+    checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
+    results, results_problem = _load(os.path.join(run_dir, "results.json"))
+    checks.extend(_guarded("timed", _timed_entries, run, results))
+    checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
+    checks.extend(_guarded("cap", _cap_entries, results, results_problem, RESULTS_FRAME_RATE))
+    return _finish(run_dir, run_id, runner, preset_name, checks)
+
+
 def _guarded(group, function, *arguments):
     """The entries of one group; a defect in a check becomes an `unknown` entry instead of stopping the others."""
     try:
@@ -666,6 +751,8 @@ def run_checks(run_dir):
     run_id = run.get("id") or os.path.basename(run_dir)
     runner = (run.get("runner") or {}).get("name") if isinstance(run.get("runner"), dict) else None
     preset_name = (run.get("preset") or {}).get("name") if isinstance(run.get("preset"), dict) else None
+    if is_timed(run):
+        return _timed_checks(run_dir, run, run_id, runner, preset_name)
     # Dispatch on the profile (and the prefix), not the name: my-vodka is a vodka, tequila a larp-generic.
     profile, prefix = runners.profile_of_run(run)
     kelvaroq = profile == "kelvaroq" or runner == "kelvaroq"

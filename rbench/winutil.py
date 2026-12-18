@@ -759,6 +759,36 @@ def is_foreground(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
+def foreground_pid():
+    """The process id of the window in front, or None when no window is in front."""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    owner_pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+    return owner_pid.value or None
+
+
+def window_processes():
+    """{pid: area} of every process with a visible top-level window without an owner; area is that of its largest
+    such window in pixels. One pass over the windows (windows_of asks for one process)."""
+    found = {}
+
+    def visit(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and not user32.GetWindow(hwnd, 4):
+            owner_pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+            rect = wt.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            area = max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)
+            if owner_pid.value and area > found.get(owner_pid.value, -1):
+                found[owner_pid.value] = area
+        return True
+
+    user32.EnumWindows(_WNDENUMPROC(visit), 0)
+    return found
+
+
 # ---------------------------------------------------------------- console control
 
 _CTRL_HANDLER = ctypes.WINFUNCTYPE(wt.BOOL, wt.DWORD)

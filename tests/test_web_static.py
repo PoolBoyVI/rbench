@@ -326,6 +326,8 @@ class Scripts(unittest.TestCase):
         self.assertIn(("POST", "/api/jobs/plan"), used)
         self.assertIn(("POST", "/api/compare/export"), used)
         self.assertIn(("POST", "/api/runners/<id>/play"), used)
+        self.assertIn(("GET", "/api/timed"), used)
+        self.assertIn(("POST", "/api/timed"), used)
 
     def test_the_client_sends_the_header_and_json(self):
         code, _literals = scan_js(read("app.js"))
