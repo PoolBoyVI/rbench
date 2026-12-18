@@ -62,6 +62,9 @@ SOURCE_SUFFIXES = (".py", ".pyw", ".c", ".h", ".cpp", ".hpp", ".rc", ".def", ".c
                    ".css", ".html", ".htm", ".iss", ".yml", ".yaml", ".toml", ".spec", ".manifest", ".svg")
 # Never source: licence texts of others, constructed data, the files that only list or mark.
 NOT_SOURCE = ("LICENSE", "LICENSES/*", "tests/fixtures/*", "tests/publishable-*.txt")
+# Microsoft's licence terms of the WebView2 Runtime, verbatim: their own clause forbids to "decompile or disassemble"
+# the software, which is a licence's wording and no trace of an analysis.
+THIRD_PARTY_TERMS = "installer/licenses/WebView2-distribution.txt"
 SKIP_DIRS = {".git", "__pycache__", "build", "dist", ".venv", "venv", "node_modules"}
 
 DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9_%$\\/])([A-Za-z]:(?:\\\\|\\|/)[^\s\"'`,;|<>*?)\]}]*)")
@@ -350,7 +353,8 @@ RULES = [
     ("paths", "drive paths outside the placeholder roots (allow file, kind root)", lambda a: hits_paths(a)),
     ("users", "profile folders of a real account (allow file, kind user)", lambda a: hits_users(a)),
     ("hashes", "64-hex values not explained (allow file, kinds sha256 and pins)", lambda a: hits_hashes(a)),
-    ("analysis", "binary-analysis traces", lambda a: hits_regex(CODE_ADDRESS, ANALYSIS_WORDS)),
+    ("analysis", "binary-analysis traces", lambda a: hits_regex(CODE_ADDRESS, ANALYSIS_WORDS,
+                                                               skip=(SELF, THIRD_PARTY_TERMS))),
     ("provenance", "real-excerpt markers or references to private notes", lambda a: hits_regex(PROVENANCE)),
     ("emails", "e-mail addresses", lambda a: hits_emails()),
     ("hardware", "graphics card models", lambda a: hits_regex(GPU_MODEL)),
