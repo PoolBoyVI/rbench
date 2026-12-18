@@ -382,6 +382,15 @@ def watched_exe(cfg):
     return _Context(cfg).watch_exe
 
 
+def _fake_speed():
+    """How many times faster than the route the offline stand-in flies (RBENCH_FAKE_SPEED, 20 by default), as
+    the fake runner reads it."""
+    try:
+        return max(1.0, float(os.environ.get("RBENCH_FAKE_SPEED") or 20))
+    except ValueError:
+        return 20.0
+
+
 class _Context:
     """Where Kelvaroq is, for one configuration."""
 
@@ -396,6 +405,7 @@ class _Context:
         self.override = bool(override)
         self.stand_in = bool(override) or self.fake
         self.save_dir = None             # the stand-in's bundled save (fake mode only)
+        self.fake_speed = None           # how many times faster than the route the offline stand-in flies
         # The process name watched, closed on a stop and, as the last resort, ended: a stand-in run without an
         # engine name of its own watches a name no Kelvaroq process has.
         self.watch_exe = str(section.get("engine_exe") or (STAND_IN_ENGINE_EXE if self.stand_in else ENGINE_EXE))
@@ -408,8 +418,9 @@ class _Context:
             self.install_dir = os.path.normpath(section.get("install_dir") or "")
             self.data_dir = os.path.join(os.path.normpath(cfg["work_dir"]), "fake", "kelvaroq-data")
             self.save_dir = stand_in_save_dir(cfg)
+            self.fake_speed = _fake_speed()
             self.cli = [paths.python_exe(), "-I", "-B", _FAKE_CLI, "--fake-data", self.data_dir,
-                        "--fake-speed", os.environ.get("RBENCH_FAKE_SPEED", "20")]
+                        "--fake-speed", "%g" % self.fake_speed]
         else:
             self.install_dir = install_folder(cfg, environ) or ""
             self.cli = [os.path.join(self.install_dir, CLI_EXE)]
@@ -2122,6 +2133,12 @@ class _Run:
             "flags": self.flags,
             "capture": self.capture_record,
         }
+        if self.context.fake_speed is not None:
+            # The offline stand-in flew faster than the route: the record says so, as a fake runner's does, so that
+            # the checks judge its quarters by that speed (checks_api.fake_speed) and nothing takes it for a result.
+            fields["env"] = {"RBENCH_FAKE_SPEED": "%g" % self.context.fake_speed}
+            fields["fake"] = {"speed": self.context.fake_speed, "fail": ""}
+            fields["flags"] = self.flags + [name for name in ("fake",) if name not in self.flags]
         if vendor_record:
             fields["vendor"] = vendor_record
         fields.update(getattr(self, "record_parts", None) or {})

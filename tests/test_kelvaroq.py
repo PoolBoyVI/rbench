@@ -24,7 +24,7 @@ import unittest
 import uuid
 from unittest import mock
 
-from rbench import kelvaroq
+from rbench import checks_api, kelvaroq
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(TESTS)
@@ -998,6 +998,19 @@ class DetectTests(unittest.TestCase):
         self.assertEqual((result["save"]["kind"], result["save"]["sha256"]),
                          ("kelvaroq-bundled", kelvaroq._tree_sha256(folder)))
         self.assertTrue(result["hook_pack"]["kelvaroq_own"])
+        # The record says how fast the stand-in flew, as a fake runner's does: the checks judge the quarters by it.
+        self.assertEqual(result["env"], {"RBENCH_FAKE_SPEED": "%g" % float(SPEED)})
+        self.assertEqual(result["fake"]["speed"], float(SPEED))
+        self.assertIn("fake", result["flags"])
+        self.assertEqual(checks_api.fake_speed(result), float(SPEED))
+
+    def test_an_explicit_stand_in_records_no_fake_speed(self):
+        run_dir = os.path.join(self.temp, "runs", "20260101T090000Z-kelvaroq-a-taa2")
+        result = kelvaroq.run_kelvaroq(fake_cfg(self.temp), preset(profile="rbench-a"), [1], False, run_dir,
+                                       StubCapture(), [].append)
+        self.assertEqual(result["env"], {})
+        self.assertNotIn("fake", result)
+        self.assertNotIn("fake", result["flags"])
 
     def test_the_stand_in_runs_from_an_installed_layout(self):
         # Review packaging-5: an installed app has no tests folder and its sys.executable is the launcher; fake
