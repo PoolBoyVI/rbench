@@ -72,9 +72,12 @@ jobs:
         # first, so a maintainer can record it; while the pin is pending the release stops here.
         run: |
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          $have = (Get-Item $iscc).VersionInfo.ProductVersion
+          # ISCC.exe carries no version of its own on the build image (its version resource reads 0.0.0.0), so the
+          # version is the one Windows' list of installed programs holds; the sha256 below is what pins the file.
+          $entry = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1' -ErrorAction SilentlyContinue
+          $have = if ($entry) { [string]$entry.DisplayVersion } else { '' }
           $want = python -I tools/build_dist.py --print inno_setup
-          if (-not $have.StartsWith($want)) { throw "ISCC is $have, packaging/pins.json names Inno Setup $want" }
+          if ($have -ne $want) { throw "Inno Setup is '$have' on this image, packaging/pins.json names $want" }
           python -I tools/build_dist.py --check-inno $iscc
           if ($LASTEXITCODE) { throw 'ISCC.exe is not the Inno Setup packaging/pins.json pins (or the pin is pending)' }
           "ISCC=$iscc" >> $env:GITHUB_ENV

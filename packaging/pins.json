@@ -135,8 +135,9 @@
   "inno_setup": {
     "name": "Inno Setup (ISCC.exe of the build image)",
     "version": "6.7.1",
-    "sha256": null,
-    "pending": "the sha256 of ISCC.exe on the windows-2025 image: the release workflow prints it (step 'Inno Setup is the pinned one', tools/build_dist.py --check-inno) and refuses the release until it is recorded here"
+    "sha256": "eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb",
+    "recorded_utc": "2026-12-18",
+    "note": "ISCC.exe of the windows-2025 image; its version is read from Windows' list of installed programs (the file's own version resource reads 0.0.0.0). A new image with another Inno Setup stops the release until this pin is recorded again (.github/workflows/record-pins.yml prints the values)"
   },
   "vise": {
     "name": "VISE Runner Bundle (downloaded on request, not bundled)",
