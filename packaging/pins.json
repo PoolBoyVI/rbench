@@ -61,8 +61,8 @@
   "hook_pack": {
     "name": "rbench hook pack (ScriptHook VI core, natives table, VIrage flight plugin)",
     "version": 1,
-    "repo": null,
-    "url": null,
+    "repo": "PoolBoyVI/rbench-hook",
+    "url": "https://github.com/PoolBoyVI/rbench-hook/releases/download/hook-pack-1/hook-pack-1.zip",
     "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
     "file": "hook-pack-1.zip",
     "bytes": 1399039,
@@ -128,10 +128,9 @@
         "/pathmap:<repository>\\src=\\rbench-hook\\src"
       ]
     },
-    "source_zip": {"file": "hook-pack-1-source.zip", "url": null, "sha256": "20546fc7196aa29ae095cdfcca4112cb430b3c8456b2e0b0c3ddee4f2749e740"},
+    "source_zip": {"file": "hook-pack-1-source.zip", "url": "https://github.com/PoolBoyVI/rbench-hook/releases/download/hook-pack-1/hook-pack-1-source.zip", "sha256": "20546fc7196aa29ae095cdfcca4112cb430b3c8456b2e0b0c3ddee4f2749e740"},
     "licence": "GPL-3.0-or-later, BSD-2-Clause, MIT, CC BY 4.0 (LICENSES/ and NOTICE.md inside the pack)",
-    "source": null,
-    "pending": "sha256, bytes, files and toolchain are those of the draft release hook-pack-1 in the hook-pack repository (its SHA256SUMS.txt and hook-pack.json); repo, url, source and source_zip.url wait until that release is published"
+    "source": "https://github.com/PoolBoyVI/rbench-hook/tree/hook-pack-1"
   },
   "inno_setup": {
     "name": "Inno Setup (ISCC.exe of the build image)",
