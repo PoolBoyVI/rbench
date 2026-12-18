@@ -43,6 +43,7 @@ DEFAULT_TIMEOUT_S = 1800.0
 # Variables a clean-machine run keeps: opt-in real data, the maintainer's own deny list, scratch and gate mode.
 KEEP_RBENCH = ("RBENCH_REAL_DATA", "RBENCH_PRIVATE_DENYLIST", "RBENCH_TEST_SCRATCH", "RBENCH_PUBLISHABLE_ENFORCE")
 TAIL_LINES = 40
+CREATE_NO_WINDOW = 0x08000000
 
 RX_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RX_RAN = re.compile(r"^Ran (\d+) tests? in [0-9.]+s\s*$", re.M)
@@ -126,6 +127,44 @@ def parse_summary(text):
             "errors": counts["errors"] + counts["unexpected successes"], "skipped": counts["skipped"]}
 
 
+def windows_tool(name):
+    return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", name)
+
+
+def user_sid():
+    """This account's SID (S-1-5-...) from whoami, or None (not Windows, or whoami failed)."""
+    if os.name != "nt":
+        return None
+    try:
+        done = subprocess.run([windows_tool("whoami.exe"), "/user", "/fo", "csv", "/nh"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, errors="replace", timeout=60,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sid = done.stdout.strip().rsplit(",", 1)[-1].strip().strip('"')
+    return sid if done.returncode == 0 and sid.startswith("S-1-") else None
+
+
+def clean_scratch(sid):
+    """The scratch folder of one clean-machine run, and whether this account's SID was given full control of it.
+
+    tempfile.mkdtemp lets in only SYSTEM, Administrators and OWNER RIGHTS (Python 3.12.4 and later). Where what an
+    administrator makes belongs to the Administrators group (Windows Server, the CI runner), a test's child with a
+    filtered token (Administrators deny-only) could then not use the LOCALAPPDATA, APPDATA and data root that point
+    into it, while the same test passes on a Windows client. So the folder also names this account's own SID, as
+    tests/core_support.temp_dir_for_this_user does."""
+    scratch = tempfile.mkdtemp(prefix="rbench-clean-")
+    if not sid:
+        return scratch, False
+    try:
+        done = subprocess.run([windows_tool("icacls.exe"), scratch, "/grant", "*%s:(OI)(CI)F" % sid, "/Q"],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+                              creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return scratch, False
+    return scratch, done.returncode == 0
+
+
 def clean_environment(base, scratch):
     """The environment of a PC without rbench data, runners or Kelvaroq, with empty profile folders."""
     env = {name: value for name, value in base.items()
@@ -180,10 +219,19 @@ def main(argv, out=None):
     print("python %s, %d test file(s) in %s%s" % (
         sys.version.split()[0], len(names), TESTS, ", clean machine" if options["clean"] else ""), file=out, flush=True)
     totals = {"files": 0, "ran": 0, "failed": 0, "skipped": 0}
+    sid = user_sid() if options["clean"] else None
+    warned = False
     failed_files = []
     width = max([len(name) for name in names] + [10])
     for name in names:
-        scratch = tempfile.mkdtemp(prefix="rbench-clean-") if options["clean"] else None
+        scratch = None
+        if options["clean"]:
+            scratch, granted = clean_scratch(sid)
+            if not granted and not warned:
+                warned = True
+                print("note: the clean-machine folders do not name this account's SID; a test child with a filtered "
+                      "token may not be able to use them where Administrators own what an administrator makes",
+                      file=out, flush=True)
         try:
             env = clean_environment(os.environ, scratch) if scratch else dict(os.environ)
             summary, text, seconds, code = run_file(name, options, env)

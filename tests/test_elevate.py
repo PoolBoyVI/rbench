@@ -215,7 +215,9 @@ class Spawn(unittest.TestCase):
     def test_a_standard_rights_child_writes_in_its_folder_whoever_owns_it(self):
         # Where what an administrator makes belongs to the Administrators group (Windows Server's default owner, the
         # CI runner), the child (Administrators deny-only) is let into self.folder only by its entry for this user's
-        # SID. Without it, test_a_child_that_cannot_join_the_job_never_runs could not see a child that ran.
+        # SID. Without it, test_a_child_that_cannot_join_the_job_never_runs could not see a child that ran. (Here the
+        # owner is changed after the folder is made, which also turns its OWNER RIGHTS entry off; the child is let in
+        # only by the same entry.)
         if not winutil.is_elevated():
             self.skipTest("not elevated: the owner cannot be set to Administrators")
         core_support.icacls(self.folder, "/setowner", "*" + winutil.ADMINISTRATORS_SID, "/Q")

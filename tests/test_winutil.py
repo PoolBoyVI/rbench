@@ -230,8 +230,9 @@ class TokenTest(unittest.TestCase):
 
     def test_a_filtered_child_whose_folder_belongs_to_administrators(self):
         # Where what an administrator makes belongs to the Administrators group (Windows Server's default owner, the
-        # CI runner), OWNER RIGHTS does not let the filtered child (Administrators deny-only) in: only the folder's
-        # entry for this user's SID does.
+        # CI runner), OWNER RIGHTS names Administrators and does not let the filtered child (Administrators deny-only)
+        # in: only the folder's entry for this user's SID does. Here the folder is given to Administrators after it is
+        # made, which also turns its OWNER RIGHTS entry off (inherit-only); either way only that entry lets it in.
         result = run_filtered(self, TOKEN_CHILD, owner=winutil.ADMINISTRATORS_SID)
         self.assertIs(result["is_elevated"], False)
         self.assertEqual(result["summary"]["administrators"], "deny_only")
