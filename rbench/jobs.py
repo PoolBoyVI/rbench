@@ -562,8 +562,9 @@ def _execute(cfg, job):
         with _state_lock:
             job["status"] = status
             job["finished_utc"] = winutil.utc_iso()
-        if status == "stopped":
-            lock.clear_stop(cfg["work_dir"])
+        # The request belongs to this job (its runs leave it in place, runone._cleanup): it goes with the job,
+        # however the job ended.
+        lock.clear_stop(cfg["work_dir"])
         try:
             emitter.emit("job_finished", status=status, runs=[entry["run_id"] for entry in job["runs"]
                                                                if entry["run_id"]],

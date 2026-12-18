@@ -764,6 +764,9 @@ class _Run:
         self.hurry = False          # the console is closing: no long waits
         self.cleanup_done = threading.Event()
         self.next_stop_look = 0.0
+        # How often LIVE-RUN.stop is looked for. A fake run is fake_speed() times shorter, so it looks that much
+        # more often: a stop asked for during its flight is seen before the flight is over.
+        self.stop_look_s = max(0.05, 1.0 / fake_speed()) if self.fake else 1.0
         self.supervisor = None
         self.dry_run = False
         self.lock_taken = 0.0
@@ -775,7 +778,7 @@ class _Run:
         if self.abort is None:
             now = time.perf_counter()
             if now >= self.next_stop_look:
-                self.next_stop_look = now + 1.0
+                self.next_stop_look = now + self.stop_look_s
                 request = lock.read_stop(self.cfg["work_dir"])
                 if request is not None:
                     by = request.get("by") or "user"
@@ -1506,6 +1509,11 @@ def _cleanup(run, restore_handlers):
             run.staged = False
 
     def stop_marker():
+        # A run of a job leaves the request to its job, which reads it after every run and removes it when it
+        # stops (jobs._execute): a stop asked for in the last moment of a run, too late for the run to act on,
+        # must still end the job instead of being removed unseen.
+        if run.record is not None and run.record.get("job"):
+            return
         try:
             os.remove(lock.stop_path(run.cfg["work_dir"]))
         except FileNotFoundError:
