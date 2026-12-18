@@ -705,7 +705,7 @@ def _report_text(loaded):
                      "1% low and 0.1% low are the frame rate over the slowest 1 % and 0.1 % of the frames. "
                      "p50 to p99.9 are frame-time percentiles (p50 is the median). "
                      "'Over 100 ms' counts frames longer than 100 ms; 'Worst' is the longest frame. "
-                     "The definitions are Kelvaroq's, so the figures of all four runners are the same kind of number.")
+                     "The definitions are the same for every runner, so their figures are the same kind of number.")
     lines.append("")
 
     missing = [row for row in _list(results_d.get("passes")) if isinstance(row, dict) and not row.get("has_figures")]

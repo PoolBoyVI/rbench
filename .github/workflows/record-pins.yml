@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# For maintainers: prints the values to record in packaging/pins.json for the pins that are still pending or that
+# have to be renewed (tools/fetch_pinned.py --record: the file's sha256 and size, its signer, the hosts it came
+# through), and the sha256 of the build image's Inno Setup compiler. It changes nothing: a maintainer reads the
+# log, checks the values against the publishers' own pages and writes them into the file by hand.
+# Runs by hand, or for a pushed commit whose message holds "[record-pins]". Actions are pinned by commit.
+name: record pins
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[record-pins]')
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: The fetched pins
+        # Each entry alone; one that fails (a redirect to a host that is not named yet) says which host to allow.
+        run: |
+          foreach ($name in 'python_embed', 'webview2_nuget', 'webview2_bootstrapper') {
+            Write-Host "===== $name"
+            python -I tools/fetch_pinned.py --record $name --out "$env:RUNNER_TEMP\record\$name"
+            Write-Host "exit code $LASTEXITCODE"
+          }
+          Write-Host "===== webview2_bootstrapper through the Microsoft download hosts"
+          python -I tools/fetch_pinned.py --record webview2_bootstrapper --out "$env:RUNNER_TEMP\record\boot2" --allow-host msedge.sf.dl.delivery.mp.microsoft.com
+          Write-Host "exit code $LASTEXITCODE"
+          $global:LASTEXITCODE = 0
+
+      - name: What the WebView2 package holds
+        run: |
+          $package = Get-ChildItem "$env:RUNNER_TEMP\record\webview2_nuget" -Filter *.nupkg -Recurse | Select-Object -First 1
+          if ($package) {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($package.FullName)
+            $zip.Entries | Where-Object { $_.FullName -notmatch '/' -or $_.FullName -match 'win-x64/native' } |
+              ForEach-Object { "{0,10}  {1}" -f $_.Length, $_.FullName }
+            $zip.Dispose()
+          } else { Write-Host 'no package was downloaded' }
+
+      - name: Inno Setup of this image
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (Test-Path $iscc) {
+            Write-Host "version $((Get-Item $iscc).VersionInfo.ProductVersion)"
+            Write-Host "sha256  $((Get-FileHash $iscc -Algorithm SHA256).Hash.ToLower())"
+            Write-Host "signer  $((Get-AuthenticodeSignature $iscc).SignerCertificate.Subject)"
+          } else { Write-Host 'this image has no Inno Setup 6' }
