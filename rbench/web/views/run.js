@@ -81,15 +81,19 @@
     const runners = new Set(runs.map(r => r.runner)).size;
     const repeats = Math.max(1, ...runs.map(r => r.repeat || 1));
     const firsts = runs.filter(r => r.first_start).length;
+    const cold = [...new Set(runs.filter(r => r.cold_cache).map(r => r.display_name || RB.nameOf(r.runner)))];
     return h("div", null,
       RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
-        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; each run about ${RB.hm(runs.length ? runs[runs.length - 1].estimate_s : 0)}${firsts ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; each run about ${RB.hm(runs.length ? runs[runs.length - 1].estimate_s : 0)}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+      // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
+      cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
+        `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
       plan.parity ? RB.statusLine("info", `${RB.kelName()} on equal terms`, `preset ${plan.parity.preset} and its bundled save for every runner`) : null,
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
           h("div", null, h("div", null, `${r.display_name || RB.nameOf(r.runner)} ${r.build_label || ""}, repeat ${r.repeat}`),
-            h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.first_start ? ", first start" : ""}`)))))),
+            h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.cold_cache ? ", fills the shader cache (slow, may not count)" : r.first_start ? ", first start" : ""}`)))))),
       h("h3", {class: "mt12"}, "Preflight"),
       preflightLines(plan),
       startButton);

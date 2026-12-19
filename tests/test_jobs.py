@@ -477,5 +477,42 @@ class RealLibrary(unittest.TestCase):
         self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
 
 
+class ColdShaderCache(unittest.TestCase):
+    """Live: the first flight of a newly added runner waited 715 s for the world while the plan said about 7 minutes
+    for the whole run, and then did not count."""
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp(prefix="rbench-test-cold-")
+        self.addCleanup(__import__("shutil").rmtree, self.root, True)
+
+    def cold(self, kind="library", fake=False, make=None):
+        from types import SimpleNamespace
+        from unittest import mock
+        from rbench import jobs
+        cache = os.path.join(self.root, "cache")
+        if make is not None:
+            os.makedirs(cache)
+            for name in make:
+                open(os.path.join(cache, name), "w").close()
+        with mock.patch.object(runone, "cache_dir_of", return_value=cache):
+            return jobs.cold_cache({"fake": fake}, SimpleNamespace(kind=kind, name="some"))
+
+    def test_no_cache_folder_or_an_empty_one_is_cold(self):
+        self.assertTrue(self.cold())
+        self.assertTrue(self.cold(make=[]))
+
+    def test_a_filled_cache_is_not(self):
+        self.assertFalse(self.cold(make=["pipelines.bin"]))
+
+    def test_only_library_runners_of_a_real_run_are_judged(self):
+        self.assertFalse(self.cold(kind="configured"))
+        self.assertFalse(self.cold(fake=True))
+
+    def test_the_estimate_allows_for_it(self):
+        from rbench import jobs
+        self.assertGreaterEqual(jobs.COLD_CACHE_EXTRA_S, 600)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -522,7 +522,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
                    "takes many minutes to fill and falsifies a run)" % cache)
         elif cache:
             _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
-                   "of this runner fills it (a slow start)" % cache)
+                   "of this runner fills it (about 10 to 15 minutes at the loading screen) and is likely not to "
+                   "count; fly it once, then again for a result" % cache)
         if target.profile.name == "yotikz" and cache and os.path.isfile(os.path.join(cache, "pipelines",
                                                                                      "crashed.txt")):
             _check(checks, "yotikz-crashed-list", "warn", "%s exists: yotikz never makes the pipelines "
@@ -626,7 +627,7 @@ def first_start_text(runner):
     if not isinstance(runner, runners.RunnerDef):
         runner = runners.PROFILES.get(runner) or runners.get(runner)
     return ("the first start of a host is slow: the runner describes its pipelines again while the game waits "
-            "at its loading screen (live tests: about 3 to 4 minutes to the world; a cold cache much longer); "
+            "at its loading screen (live tests: about 3 to 4 minutes to the world; with an empty shader cache about 12 minutes); "
             "the start-up deadline is %d s" % runner.startup_timeout_s)
 
 

@@ -54,6 +54,9 @@ REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order",
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
 FIRST_START_DEFAULT_S = 150.0
+# A runner whose shader cache is still empty builds every pipeline before the world appears. Measured on the first
+# live flight of a newly added runner: 715 s to the world (about 10,000 pipelines), against about 60 s afterwards.
+COLD_CACHE_EXTRA_S = 660.0
 WARMUP_S = 14.0
 TELEPORT_S = 1.0
 ANALYSIS_S = 30.0
@@ -211,6 +214,19 @@ def _run_records(cfg, limit=MEASURE_LOOKBACK):
             yield record
 
 
+def cold_cache(cfg, definition):
+    """True when a library runner has no shader cache yet (no folder, or an empty one): its next run builds every
+    pipeline first and may still build some during the laps, so it is slow and likely not to count."""
+    if getattr(definition, "kind", None) != "library" or cfg.get("fake"):
+        return False
+    from . import runone
+    try:
+        folder = runone.cache_dir_of(cfg, definition)
+        return bool(folder) and (not os.path.isdir(folder) or not os.listdir(folder))
+    except (OSError, KeyError, ValueError):
+        return False
+
+
 def measured_startup(cfg, runner_id, build_key):
     """(start-up s, first-start extra s) measured in earlier runs of this build: the time from the runner's
     start to the plugin's first event, of the newest normal start and of the newest first start of a host. None
@@ -322,19 +338,24 @@ def plan(cfg, request, preflight=True):
             raise UsageError(str(error))
     lap = pass_seconds(route_data, zone_list)
     order = _order(list(zip(wanted["runs"], definitions)), wanted["repeats"], wanted["order"])
-    seen_builds = set()
+    seen_builds, cold_seen = set(), set()
     planned, total = [], 0.0
     for index, ((item, definition), repeat) in enumerate(order, 1):
         kelvaroq = definition.kind == "kelvaroq"
         provider = None if kelvaroq else wanted["provider"]
         key = (definition.name, definition.build_key)
         if kelvaroq:
-            startup, first_extra, first = KELVAROQ_STARTUP_S, 0.0, False
+            startup, first_extra, first, cold = KELVAROQ_STARTUP_S, 0.0, False, False
         else:
             normal, extra = measured_startup(cfg, definition.name, definition.build_key)
             startup = normal if normal is not None else STARTUP_DEFAULT_S
             first = key not in seen_builds and never_started(cfg, definition, provider)
             first_extra = (extra if extra is not None else FIRST_START_DEFAULT_S) if first else 0.0
+            # Only the first run of a runner in the job meets the empty cache: it fills it for the ones after.
+            cold = definition.name not in cold_seen and cold_cache(cfg, definition)
+            cold_seen.add(definition.name)
+            if cold:
+                first_extra = max(first_extra, COLD_CACHE_EXTRA_S)
         seen_builds.add(key)
         estimate = startup + first_extra + lap * (2 if wanted["warm"] else 1) + ANALYSIS_S
         total += estimate
@@ -343,6 +364,7 @@ def plan(cfg, request, preflight=True):
                         "build_label": runners.build_label(definition), "repeat": repeat, "preset": preset_name,
                         "zones": list(zone_list), "warm": wanted["warm"], "provider": provider,
                         "input": None if kelvaroq else wanted["input"], "first_start": bool(first),
+                        "cold_cache": bool(cold),
                         "estimate_s": round(estimate)})
     checks, problems = [], []
     parity = None
