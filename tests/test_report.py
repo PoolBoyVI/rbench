@@ -88,9 +88,14 @@ class Report(Folders):
         text = report.write_report(self.run_folder(checks=checks))
         self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
         self.assertIn("- Warning: 1 check(s) gave a warning: ", text)
-        self.assertIn("- Frame-rate cap: share, pass 2 (zone 2 downtown): expected at most 5 %, found 7.5 % [cap.share]", text)
+        # What went wrong and what to do first; the proof on a line of its own.
+        self.assertIn("- **Share differs from what other runs have (the frame-rate limit).** (zone 2 downtown) The "
+                      "result stands, but compare it only with runs made the same way.\n"
+                      "  - Details: expected at most 5 %; found 7.5 % [cap.share]", text)
         self.assertIn("Could not be decided (the log has no line that could tell):", text)
-        self.assertIn("- Rendering conditions: dlss model, whole run: expected K, found (nothing) [conditions.dlss_model]", text)
+        self.assertIn("- **rbench could not tell from the runner's log whether dlss model was as the preset asks.** "
+                      "Nothing to do: the runner's log does not say it, so the result stands with this left open.\n"
+                      "  - Details: expected K [conditions.dlss_model]", text)
 
     def test_failed_checks_make_the_run_invalid(self):
         checks = [PASSING,
@@ -101,9 +106,12 @@ class Report(Folders):
         text = report.write_report(self.run_folder(checks=checks))
         self.assertIn("Verdict: **INVALID**", text)
         self.assertIn("- 2 check(s) failed", text)
-        self.assertIn("- Rendering conditions: render size, whole run: expected 2560x1440, found 1920x1080. "
-                      "Evidence: `DLSS: feature made render=1920x1080 output=3840x2160` [conditions.render_size]", text)
-        self.assertIn("- Clean flight: hitch, pass 1 (zone 1 island-road): expected no hitch line, found 2 lines.", text)
+        self.assertIn("- **The game rendered at another size than the preset asks for.** Run again.\n"
+                      "  - Details: expected 2560x1440; found 1920x1080; evidence `DLSS: feature made "
+                      "render=1920x1080 output=3840x2160` [conditions.render_size]", text)
+        self.assertIn("- **The measured lap was not clean (hitch).** (zone 1 island-road) Run again.\n"
+                      "  - Details: expected no hitch line; found 2 lines; evidence `hitch: 412 ms | second line` "
+                      "[clean.hitch]", text)
         self.assertIn("3 check(s): 1 passed, 0 warning(s), 2 failed, 0 could not be decided.", text)
 
     def test_verdict_of_checks_json_is_not_needed(self):

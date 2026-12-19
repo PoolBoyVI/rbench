@@ -258,6 +258,27 @@ class Profiles(unittest.TestCase):
         self.assertEqual(out["conditions.settings"]["status"], "fail")
 
 
+    def test_a_variable_this_run_set_is_no_override_even_when_the_table_lacks_it(self):
+        # First live flight of a generic runner: its settings line named dlss_preset as fixed by <P>_DLSS_PRESET,
+        # which the harness itself had set, and the check failed because rbench's table has no such option.
+        log = cs.library_log("tequila", "a")
+        self.assertIn("(TEQUILA_RESOLUTION)", log)
+        named = log.replace("(TEQUILA_RESOLUTION)", "(TEQUILA_RESOLUTION), dlss_preset=K (TEQUILA_DLSS_PRESET)", 1)
+        out = cs.by_id(conditions("tequila", named))
+        self.assertEqual(out["conditions.environment_overrides"]["status"], "pass",
+                         out["conditions.environment_overrides"])
+        # A variable this run did not set is still an override, and the finding names it alone.
+        foreign = log.replace("(TEQUILA_RESOLUTION)", "(TEQUILA_RESOLUTION), gamma=22 (TEQUILA_GAMMA)", 1)
+        found = cs.by_id(conditions("tequila", foreign))["conditions.environment_overrides"]
+        self.assertEqual(found["status"], "fail")
+        self.assertEqual(found["observed"], "gamma=22 comes from TEQUILA_GAMMA, which this run did not set")
+        # Another value than the preset's, and a preset variable the runner does not name, fail as before.
+        other = cs.by_id(conditions("tequila", log.replace("resolution=3840x2160 (TEQUILA_RESOLUTION)",
+                                                           "resolution=1920x1080 (TEQUILA_RESOLUTION)", 1)))
+        self.assertEqual(other["conditions.environment_overrides"]["status"], "fail")
+        self.assertIn("resolution=1920x1080, not 3840x2160", other["conditions.environment_overrides"]["observed"])
+
+
 class NoEvidence(unittest.TestCase):
 
     def test_an_empty_log_answers_unknown_everywhere(self):

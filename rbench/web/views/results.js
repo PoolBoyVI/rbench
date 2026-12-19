@@ -91,9 +91,20 @@
     const all = (checks.issues || []).slice().sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
     const issues = all.filter(c => c.status === "fail" || c.status === "warn");
     const unknown = all.filter(c => c.status !== "fail" && c.status !== "warn");
-    const line = c => RB.statusLine(c.status === "fail" ? "crit" : c.status === "warn" ? "warn" : "info",
-      c.text ? c.text.replace(/\s*\[[^\]]+\]$/, "") : `${c.id} in ${String(c.scope || "").replace("pass:", "pass ")}`,
-      c.text ? null : [c.observed ? `observed ${c.observed}` : null, c.expected ? `expected ${c.expected}` : null].filter(Boolean).join(", ") || null);
+    // What went wrong in one plain sentence and what to do; the proof (expected, found, evidence, the check's
+    // name) is behind "Details".
+    const line = c => {
+      const kind = c.status === "fail" ? "crit" : c.status === "warn" ? "warn" : "info";
+      if (!c.headline) {
+        return RB.statusLine(kind, c.text ? c.text.replace(/\s*\[[^\]]+\]$/, "") : `${c.id} in ${String(c.scope || "").replace("pass:", "pass ")}`,
+          c.text ? null : [c.observed ? `observed ${c.observed}` : null, c.expected ? `expected ${c.expected}` : null].filter(Boolean).join(", ") || null);
+      }
+      const where = c.where && c.where !== "whole run" ? ` (${c.where})` : "";
+      return h("div", {class: "check"}, RB.icon(kind, 16), h("div", {class: "t"},
+        h("div", null, `${c.headline}${where}`),
+        c.advice ? h("div", {class: "muted small"}, c.advice) : null,
+        h("details", {class: "mt4"}, h("summary", {class: "sub small"}, "Details"), h("p", {class: "small muted break"}, c.details || ""))));
+    };
     return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Checks"),
         h("span", {class: "sub small"}, `${counts.pass || 0} passed, ${counts.warn || 0} warnings, ${counts.fail || 0} failed${counts.unknown ? ", " + counts.unknown + " not known" : ""}`)),
       (verdict.reasons || []).map(r => RB.statusLine("crit", r)),

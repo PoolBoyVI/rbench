@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+r"""A check that did not pass, in one plain sentence, and what to do about it.
+
+checks.json keeps every check as its proof: what was expected, what was found, the line or number it was found in
+(checks_api.py). That is what a tool and a maintainer read. A person who ran a benchmark wants to know what went
+wrong and what to do next, without the check's name, a variable or a line of the runner's log. This module adds
+that: for a check with the status fail, warn or unknown,
+
+    plain(check) -> {"headline": "...", "advice": "..." or ""}
+
+and `short_evidence(text)`, the evidence cut to what a page can show: no colour codes, no folder of the user's
+profile, and not longer than EVIDENCE_CHARS.
+
+The sentences are per check id and status (WORDS); a check without its own gets one from its group and its
+status, so that a new check never shows a blank. They name no runner and no product. Standard library only.
+"""
+import re
+
+EVIDENCE_CHARS = 160
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_PROFILE_LOCAL = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\"'`:]+[\\/]+appdata[\\/]+local(?=[\\/]|\b)")
+_PROFILE_ROAMING = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\"'`:]+[\\/]+appdata[\\/]+roaming(?=[\\/]|\b)")
+# (A profile folder's name may hold blanks; it ends at the next folder, or at the end of the word.)
+_PROFILE = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?:[^\\/\"'`:]+(?=[\\/])|[^\\/\s\"'`:]+)")
+_RUN_FOLDER = re.compile(r"(?i)%LOCALAPPDATA%[\\/]+rbench[\\/]+runs[\\/]+[^\\/\s\"'`]+[\\/]+")
+
+NOTHING_TO_DO = "Nothing to do: the runner's log does not say it, so the result stands with this left open."
+RUN_AGAIN = "Run again."
+WARM_LAP = "Switch on the warm lap, or run again now that the shaders are built."
+SAME_SETTINGS = "The result stands, but compare it only with runs made the same way."
+
+# id -> {status: (headline, advice)}. "{observed}" is the check's own finding, where that is already plain words.
+WORDS = {
+    "run.passes": {
+        "fail": ("No part of the flight finished, so there is nothing to measure.",
+                 "Open the run's log to see where it stopped, then run again."),
+        "warn": ("Some zones did not finish. The ones that did still count.",
+                 "Run again if you need every zone."),
+        "unknown": ("The run does not say which zones it planned.", "")},
+    "run.flags": {
+        "warn": ("Something unusual happened during the run: {observed}.", "")},
+    "run.power": {
+        "fail": ("The PC ran on battery, which makes it slower than on mains power.",
+                 "Plug in the charger and run again.")},
+    "run.display": {
+        "fail": ("The game's picture could not be seen on any screen, so no frames could be measured properly.",
+                 "Open the laptop's lid or switch the display on, then run again."),
+        "warn": ("The laptop's lid or the display changed during the run.", SAME_SETTINGS)},
+    "run.kelvaroq_own_status": {
+        "fail": ("The runner's own benchmark did not accept this run, so its figures are not a measurement.",
+                 RUN_AGAIN)},
+    "run.record": {
+        "fail": ("The run's record is missing or damaged.", RUN_AGAIN)},
+    "conditions.environment_overrides": {
+        "fail": ("The runner took a setting from somewhere other than this run's preset: {observed}.",
+                 "Close anything that sets the runner's own variables (a launcher or a script), then run again.")},
+    "conditions.settings": {
+        "fail": ("The runner did not use the settings this run gave it.", RUN_AGAIN),
+        "warn": ("This is another version of the runner than the one rbench knows: its list of settings is longer "
+                 "or shorter.",
+                 "The result stands. Settings rbench does not know were left at the runner's own defaults.")},
+    "conditions.environment": {
+        "fail": ("A setting that changes the picture was set outside this run's preset.",
+                 "Close anything that sets the runner's own variables, then run again."),
+        "warn": ("A variable of the runner that the preset does not name was set.", SAME_SETTINGS)},
+    "conditions.output_size": {
+        "fail": ("The game did not draw at the output size the preset asks for.",
+                 "Set Windows' display resolution to the preset's output size, or pick a preset that fits this "
+                 "screen, then run again.")},
+    "conditions.render_size": {
+        "fail": ("The game rendered at another size than the preset asks for.", RUN_AGAIN)},
+    "conditions.upscaler": {
+        "fail": ("The upscaler was not the one the preset asks for.", RUN_AGAIN)},
+    "conditions.upscaler_mode": {
+        "fail": ("The upscaler was not on the quality setting the preset asks for.", RUN_AGAIN)},
+    "conditions.dlss_model": {
+        "fail": ("DLSS used another model than the preset asks for.", RUN_AGAIN)},
+    "conditions.frame_generation": {
+        "fail": ("Frame generation was on. It adds frames the game did not render, so the frame rate cannot be "
+                 "compared.", "Switch frame generation off and run again.")},
+    "conditions.reflex": {
+        "fail": ("Reflex was on, which the preset switches off.", RUN_AGAIN)},
+    "conditions.ray_tracing": {
+        "fail": ("Ray tracing was not as the preset asks for.", RUN_AGAIN)},
+    "conditions.frame_rate": {
+        "fail": ("The game ran with another frame-rate limit than the preset asks for.", RUN_AGAIN)},
+    "conditions.frame_interval": {
+        "fail": ("The game ran with another frame-rate limit than the preset asks for.", RUN_AGAIN)},
+    "conditions.frame_rate_cap": {
+        "fail": ("The runner limited the frame rate in another way than the preset asks for.", RUN_AGAIN)},
+    "conditions.display_mode": {
+        "fail": ("The game's window was not in the mode the preset asks for.", RUN_AGAIN)},
+    "conditions.console": {
+        "fail": ("The game started with another console's settings than the preset asks for.", RUN_AGAIN)},
+    "conditions.presentation": {
+        "warn": ("The frames reached the screen in another way than in the other runs.", SAME_SETTINGS)},
+    "conditions.streamline": {
+        "warn": ("The runner showed its frames without NVIDIA's Streamline layer, which other runs use.",
+                 SAME_SETTINGS)},
+    "conditions.mods": {
+        "warn": ("A mod was loaded during the run.", "Remove it and run again for a result that can be compared.")},
+    "conditions.no_refused_setting": {
+        "fail": ("The runner refused one of the settings this run gave it.",
+                 "This runner's version does not take that setting. Update the runner or rbench.")},
+    "conditions.no_menu_change": {
+        "fail": ("A setting was changed in the runner's own menu during the run.",
+                 "Leave the runner's menu alone during a run, then run again.")},
+    "conditions.data_dir": {
+        "fail": ("The runner did not use this run's own data folder.", RUN_AGAIN)},
+    "conditions.cache_dir": {
+        "fail": ("The runner did not use the shader cache folder this run gave it.", RUN_AGAIN)},
+    "conditions.shader_replace": {
+        "fail": ("The runner did not use the shader folder this run gave it.", RUN_AGAIN)},
+    "conditions.preset": {
+        "warn": ("The preset has been changed since this run was made.",
+                 "Compare this run only with runs made with the same version of the preset."),
+        "unknown": ("The preset of this run could not be read.", "")},
+    "conditions.runner": {
+        "unknown": ("rbench does not know this kind of runner, so it could not check its settings.", "")},
+    "clean.pipelines": {
+        "fail": ("The game was still building shaders during the measured lap, which changes the frame times.",
+                 WARM_LAP)},
+    "clean.dropped_draws": {
+        "fail": ("The runner left parts of the picture out during the measured lap, which makes it look faster "
+                 "than it is.", WARM_LAP),
+        "warn": ("This build of the runner never draws some parts of the picture. It is the same in each of its "
+                 "runs.", "")},
+    "clean.hitches": {
+        "fail": ("The game froze during the measured lap while it waited for shaders.", WARM_LAP),
+        "warn": ("The game hitched during the measured lap. Those long frames are part of the figures.", "")},
+    "clean.exceptions": {
+        "fail": ("The runner reported an error during the measured lap.", RUN_AGAIN)},
+    "camera.track": {
+        "fail": ("The camera did not stay on the route: {evidence}.",
+                 "Run again. If it happens every time, this runner does not follow the route closely enough for "
+                 "its result to be compared with others."),
+        "warn": ("The camera left the route during the warm lap, which is not measured.", ""),
+        "unknown": ("The camera's path could not be checked.", "")},
+    "camera.timing": {
+        "fail": ("The flight ran faster or slower than the route's clock.", RUN_AGAIN),
+        "warn": ("The warm lap, which is not measured, ran faster or slower than the route's clock.", "")},
+    "capture.session": {
+        "fail": ("The frame capture did not end properly.", RUN_AGAIN)},
+    "capture.lost_events": {
+        "fail": ("The frame capture lost data, so frames may be missing.",
+                 "Close other programs that record or overlay the game, then run again."),
+        "warn": ("The frame capture printed a message while it ran.", "")},
+    "capture.frames": {
+        "fail": ("The frame capture is incomplete or mixed up, so the figures cannot be trusted.", RUN_AGAIN),
+        "warn": ("The game drew to more than one surface. The one with the most frames was measured.", "")},
+    "capture.backend": {
+        "warn": ("These frames are made up for a practice run. Nothing was measured.", "")},
+    "capture.presentation": {
+        "warn": ("The way the frames reached the screen changed during the recording, as it does when you switch "
+                 "to another window.", "Keep the game in front for the whole recording.")},
+    "cap.frame_interval_share": {
+        "warn": ("The game's 60 fps limit held part of the time, so the average says less about the runner's "
+                 "speed.", "Use heavier settings if you want to see differences between runners.")},
+    "title.settings": {
+        "fail": ("A game setting the preset fixes had another value.", RUN_AGAIN)},
+    "title.settings_file": {
+        "fail": ("The game loaded settings that are neither the preset's nor its own defaults.",
+                 "Start from a fresh title profile (Setup, Title profile), then run again.")},
+    "title.console_preset": {
+        "fail": ("The game started with another console's settings.", RUN_AGAIN)},
+    "title.profile_container": {
+        "warn": ("The game's profile was missing or changed during the run, so its own options may differ from "
+                 "other runs.", "Make the title profile again (Setup, Title profile).")},
+    "title.temporal_aa": {
+        "warn": ("The game's anti-aliasing setting was not its usual value.", SAME_SETTINGS)},
+    "title.file_applied": {
+        "unknown": ("It is not known whether the game used the settings file the runner's launcher put in.", "")},
+    "title.error": {
+        "unknown": ("The game's own settings could not be read.", "")},
+    "hook.pack": {
+        "fail": ("The flight was not started by rbench's own verified hook pack.",
+                 "Check the hook pack (Settings, Hook), then run again."),
+        "warn": ("The flight used another hook than rbench's own.", SAME_SETTINGS)},
+    "save.kind": {
+        "fail": ("The run started from another save than the job asked for.", RUN_AGAIN)},
+    "runner.integrity": {
+        "warn": ("The runner ran with administrator rights.", SAME_SETTINGS),
+        "fail": ("The runner ran with other rights than the settings ask for.", RUN_AGAIN)},
+    "runner.nvprofile": {
+        "warn": ("The runner's NVIDIA driver profile is not set, which can cost speed.",
+                 "Runners, this runner, Apply NVIDIA profile; then run again.")},
+    "timed.window": {
+        "fail": ("The recording did not last as long as asked.", RUN_AGAIN)},
+    "timed.program": {
+        "fail": ("The game ended before the recording was over.", "Start the game again and record once more.")},
+    "timed.foreground": {
+        "warn": ("The game was not in front for part of the recording: {observed}.",
+                 "Keep the game in front until the second tone.")},
+    "timed.stall": {
+        "fail": ("The game stood still for several seconds (a loading screen or a pause), so the figures are not "
+                 "of one scene.", "Record again once you are in the scene."),
+        "warn": ("One frame took more than a second. That hitch is part of the figures.", "")},
+    "timed.tones": {
+        "warn": ("No sound could be played on this PC, so you could not hear the recording start and end.",
+                 "Watch the clock: the recording starts when the countdown ends.")},
+    "lab.output": {
+        "warn": ("The desktop was not at the 3840x2160 output the PortWatch Lab counts: {observed}.", "")},
+    "lab.log": {
+        "warn": ("The recording is too short for the PortWatch Lab's form, which reads a full minute of frames.",
+                 "Record 70 seconds or longer.")},
+    "evidence.unknown": {
+        "warn": ("Some checks could not be decided from the run's files.",
+                 "They are listed apart. The result stands with those left open.")},
+}
+
+GROUP_TOPICS = {
+    "run": "the run itself", "conditions": "the game's rendering settings", "clean": "a clean measured lap",
+    "camera": "the camera's path", "capture": "the frame capture", "cap": "the frame-rate limit",
+    "title": "the game's own settings", "hook": "the flight hook", "save": "the save", "runner": "the runner",
+    "timed": "the recording", "lab": "the PortWatch Lab standard", "evidence": "the checks",
+}
+GROUP_UNKNOWN = {
+    "conditions": "rbench could not tell from the runner's log whether {what} was as the preset asks.",
+    "clean": "rbench could not tell from the runner's log whether the measured lap was clean.",
+}
+
+
+def _what(check_id):
+    """The check's own item in words: "conditions.render_size" -> "render size"."""
+    return check_id.partition(".")[2].replace("_", " ").replace(".", ", ") or check_id
+
+
+def _clean(text):
+    return " ".join(str(text or "").split()).rstrip(".")
+
+
+def short_evidence(text, limit=EVIDENCE_CHARS):
+    """An evidence text for a page: colour codes out, the user's folders as %LOCALAPPDATA%, %APPDATA% or
+    %USERPROFILE%, a run's own folder as <run>\\, one line, at most `limit` characters."""
+    text = _ANSI.sub("", str(text or ""))
+    text = _PROFILE_LOCAL.sub("%LOCALAPPDATA%", text)
+    text = _PROFILE_ROAMING.sub("%APPDATA%", text)
+    text = _PROFILE.sub("%USERPROFILE%", text)
+    text = _RUN_FOLDER.sub(lambda _match: "<run>\\", text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def plain(check):
+    """{"headline", "advice"} for a check dict (id, status, expected, observed, evidence). A passed check has the
+    headline "" (there is nothing to say)."""
+    check = check if isinstance(check, dict) else {}
+    check_id = str(check.get("id") or "")
+    status = str(check.get("status") or "")
+    if status == "pass" or not check_id:
+        return {"headline": "", "advice": ""}
+    group = check_id.partition(".")[0]
+    own = WORDS.get(check_id, {}).get(status)
+    if own is None and group == "clean" and status in ("fail", "warn"):
+        own = ("The measured lap was not clean (%s)%s." % (
+            _what(check_id), "; that is already in the frame times" if status == "warn" else ""),
+               RUN_AGAIN if status == "fail" else "")
+    if own is None:
+        what = _what(check_id)
+        topic = GROUP_TOPICS.get(group, "this run")
+        if status == "unknown":
+            own = (GROUP_UNKNOWN.get(group, "rbench could not check {what} ({topic}).").format(what=what, topic=topic),
+                   NOTHING_TO_DO)
+        elif status == "fail":
+            own = ("%s was not as this run needs it (%s)." % (what[:1].upper() + what[1:], topic), RUN_AGAIN)
+        else:
+            own = ("%s differs from what other runs have (%s)." % (what[:1].upper() + what[1:], topic),
+                   SAME_SETTINGS)
+    headline, advice = own
+    values = {"observed": short_evidence(_clean(check.get("observed")), 140),
+              "evidence": short_evidence(_clean(check.get("evidence")), 140),
+              "expected": short_evidence(_clean(check.get("expected")), 140)}
+    try:
+        headline = headline.format(**values)
+    except (KeyError, IndexError, ValueError):
+        pass
+    headline = headline.replace(": .", ".").replace("..", ".")
+    if status == "unknown" and not advice:
+        advice = NOTHING_TO_DO
+    return {"headline": headline, "advice": advice}

@@ -119,7 +119,7 @@ import json
 import os
 import re
 
-from rbench import camcheck, display, fileio, gamesettings, logcheck, presets, runners
+from rbench import camcheck, display, fileio, gamesettings, logcheck, plainwords, presets, runners
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -845,6 +845,13 @@ def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
         names = ["%s (%s)" % (item["id"], item["scope"]) if item["scope"] != "run" else item["id"] for item in unknown]
         checks.append(entry("evidence.unknown", "warn", "every check finds its evidence",
                             "%d check(s) could not find their evidence" % len(unknown), ", ".join(names)))
+    # Every check that did not pass also says so in plain words (plainwords.py); the proof stays as it is.
+    for item in checks:
+        if item.get("status") != "pass":
+            try:
+                item.update(plainwords.plain(item))
+            except Exception:                           # words are an extra: the check stands without them
+                pass
     counts = dict((status, sum(1 for item in checks if item["status"] == status))
                   for status in ("pass", "warn", "fail", "unknown"))
     result = {"schema": SCHEMA, "run": run_id, "runner": runner, "preset": preset_name, "checks": checks,

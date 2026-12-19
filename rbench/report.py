@@ -448,6 +448,49 @@ def _figure_rows(zones):
     return rows
 
 
+def check_words(check, passes):
+    """A check that did not pass, for a reader: {"headline" (what went wrong, in one plain sentence), "advice"
+    (what to do, or ""), "where" (whole run, or the pass and zone), "details" (the proof in one line: expected,
+    found, the evidence cut short, the check's id)}. The headline and advice are those of checks.json when it
+    holds them (plainwords.plain), else they are made here, so an older run reads the same."""
+    from rbench import plainwords
+    words = {"headline": check.get("headline"), "advice": check.get("advice")}
+    if not isinstance(words["headline"], str) or not words["headline"]:
+        words = plainwords.plain(check)
+    scope = str(check.get("scope") or "run")
+    where = "whole run"
+    if scope.startswith("pass:"):
+        number = scope[5:]
+        where = "pass %s" % number
+        for entry in passes:
+            if isinstance(entry, dict) and str(entry.get("pass")) == number:
+                where = ("zone %s %s" % (entry.get("zone"), entry.get("name") or "")).strip()
+                if entry.get("measured") is False:
+                    where += " (warm lap)"
+    identifier = str(check.get("id") or "check without a name")
+    parts = []
+    expected, observed = check.get("expected"), check.get("observed")
+    if expected not in (None, ""):
+        parts.append("expected %s" % plainwords.short_evidence(expected))
+    if observed not in (None, ""):
+        parts.append("found %s" % plainwords.short_evidence(observed, 300))
+    if check.get("evidence"):
+        parts.append("evidence `%s`" % plainwords.short_evidence(check["evidence"]).replace("`", "'"))
+    return {"headline": words["headline"] or identifier, "advice": words.get("advice") or "", "where": where,
+            "details": "%s [%s]" % ("; ".join(parts) if parts else "no details recorded", identifier)}
+
+
+def _check_lines(check, passes):
+    """The lines of one check in report.md: its headline with what to do, then its proof, indented."""
+    words = check_words(check, passes)
+    first = "- **%s**" % words["headline"]
+    if words["where"] != "whole run":
+        first += " (%s)" % words["where"]
+    if words["advice"]:
+        first += " %s" % words["advice"]
+    return [first, "  - Details: %s" % words["details"]]
+
+
 def _check_sentence(check, passes):
     identifier = str(check.get("id") or "check without a name")
     group, _, item = identifier.partition(".")
@@ -493,7 +536,8 @@ def _checks_section(checks, run):
     for status, title in titles:
         if grouped[status]:
             lines.extend(["", "%s:" % title, ""])
-            lines.extend("- %s" % _check_sentence(check, passes) for check in grouped[status])
+            for check in grouped[status]:
+                lines.extend(_check_lines(check, passes))
     return lines
 
 
@@ -1697,9 +1741,12 @@ def run_detail(run_dir):
     issues = []
     for status in ("fail", "warn", "unknown"):
         for check in grouped.get(status, []):
+            words = check_words(check, passes)
             issues.append({"id": check.get("id"), "scope": check.get("scope") or "run", "status": status,
                            "expected": check.get("expected"), "observed": check.get("observed"),
-                           "evidence": check.get("evidence"), "text": _check_sentence(check, passes)})
+                           "evidence": check.get("evidence"), "text": _check_sentence(check, passes),
+                           "headline": words["headline"], "advice": words["advice"], "where": words["where"],
+                           "details": words["details"]})
     key = comparability_key(item["run"], item["results"], checks, run_dir)
     capture = _dict(run.get("capture"))
     files = []

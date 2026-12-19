@@ -406,10 +406,23 @@ def source_conditions(log, runner, preset, run, prefix=None):
         else:
             out.append(entry("conditions.settings", "pass", wanted_text, seen_text, settings.group(0)))
         fixed = {key: (value, name) for key, value, name in RX_FIXED.findall(settings.group(6) or "")}
-        status = "pass" if fixed == wanted_fixed else "fail"
-        out.append(entry("conditions.environment_overrides", status, wanted_fixed_text,
-                         ", ".join("%s=%s (%s)" % (key, pair[0], pair[1]) for key, pair in fixed.items()) or "nothing",
-                         settings.group(0)))
+        # What the runner says its environment fixed must be what this run's preset set, and nothing else. The
+        # preset's variables are the measure (presets.runner_env), not only those rbench's table of the runner's
+        # options knows by name: a runner of the family with an option the table lacks (a generic profile) names
+        # it here all the same, and it was the harness that set it.
+        given = presets.runner_env(preset, runner, prefix)
+        differences = ["%s is missing (%s=%s)" % (key, pair[1], pair[0]) for key, pair in wanted_fixed.items()
+                       if key not in fixed]
+        for key, (value, name) in fixed.items():
+            if name not in given:
+                differences.append("%s=%s comes from %s, which this run did not set" % (key, value, name))
+            elif key in wanted_fixed and value != wanted_fixed[key][0]:
+                differences.append("%s=%s, not %s (%s)" % (key, value, wanted_fixed[key][0], name))
+        found_text = ", ".join("%s=%s (%s)" % (key, pair[0], pair[1]) for key, pair in fixed.items()) or "nothing"
+        out.append(entry("conditions.environment_overrides", "fail" if differences else "pass", wanted_fixed_text,
+                         "; ".join(differences) if differences else found_text,
+                         settings.group(0) if not differences else "the runner's settings line names as fixed by "
+                         "the environment: %s" % found_text))
     elif written:
         text = "the runner found no settings.ini and wrote its defaults"
         out.append(entry("conditions.settings", "fail", wanted_text, text, written.group(0)))

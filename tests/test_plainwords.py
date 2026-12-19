@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+"""plainwords.py: a check that did not pass in one plain sentence with what to do, and its evidence cut short.
+The fixtures are the three failed checks of the first live flight (2026-12-19), with constructed paths."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import re
+import unittest
+
+from rbench import plainwords, report
+
+FPS_LINE = ("2026-01-01T04:37:10.746471Z \x1b[32m INFO\x1b[0m bogdy_gpu::host: 25.5 fps, 39.3 ms/frame (5.4 ms "
+            "preparing: 1.2 ms draws, 0.8 ms state, 3.4 ms other; 2 pipelines being made; heap 4.1 GB of 16.0 GB; "
+            + "more detail " * 40 + ")")
+OVERRIDES = {"id": "conditions.environment_overrides", "scope": "run", "status": "fail",
+             "expected": "resolution=3840x2160 (BOGDY_RESOLUTION)",
+             "observed": "gamma=22 comes from BOGDY_GAMMA, which this run did not set",
+             "evidence": "the runner's settings line names as fixed by the environment: resolution=3840x2160 "
+                         "(BOGDY_RESOLUTION), gamma=22 (BOGDY_GAMMA)"}
+PIPELINES = {"id": "clean.pipelines", "scope": "pass:1", "status": "fail", "expected": "no pipeline being made",
+             "observed": "2 fps line(s) with pipelines being made (most 2)", "evidence": FPS_LINE}
+CAMERA = {"id": "camera.track", "scope": "pass:1", "status": "fail",
+          "expected": "within 0.05 m of the route, read-back delay up to 0.5 s",
+          "observed": "largest distance from the route 0.0836 m at 1.0 s; read-back delay median 0.034 s, largest "
+                      "0.07 s; 60 samples, 24 off the route; heading within 0.00 degrees (tolerance 0.1)",
+          "evidence": "24 of 60 camera samples are off the route, the farthest 0.08 m from it at 1.0 s (tolerance "
+                      "0.05 m)"}
+PASSES = [{"pass": 1, "zone": 1, "name": "island-road", "seconds": 60, "measured": True}]
+
+
+class Headlines(unittest.TestCase):
+    def test_the_three_failures_of_the_first_live_flight(self):
+        words = plainwords.plain(OVERRIDES)
+        self.assertEqual(words["headline"], "The runner took a setting from somewhere other than this run's preset: "
+                                            "gamma=22 comes from BOGDY_GAMMA, which this run did not set.")
+        self.assertIn("then run again", words["advice"])
+        words = plainwords.plain(PIPELINES)
+        self.assertEqual(words["headline"], "The game was still building shaders during the measured lap, which "
+                                            "changes the frame times.")
+        self.assertEqual(words["advice"], "Switch on the warm lap, or run again now that the shaders are built.")
+        words = plainwords.plain(CAMERA)
+        self.assertEqual(words["headline"], "The camera did not stay on the route: 24 of 60 camera samples are off "
+                                            "the route, the farthest 0.08 m from it at 1.0 s (tolerance 0.05 m).")
+        self.assertIn("Run again.", words["advice"])
+
+    def test_every_known_check_reads_as_a_sentence_and_names_no_check(self):
+        for check_id, by_status in plainwords.WORDS.items():
+            for status, (headline, advice) in by_status.items():
+                with self.subTest(check=check_id, status=status):
+                    self.assertIn(status, ("fail", "warn", "unknown"))
+                    found = plainwords.plain({"id": check_id, "status": status, "observed": "what was found",
+                                              "evidence": "what shows it", "expected": "what was wanted"})
+                    text = found["headline"]
+                    self.assertTrue(text[:1].isupper() or text.startswith("rbench"), text)
+                    self.assertTrue(text.endswith("."), text)
+                    self.assertNotIn("{", text)
+                    self.assertNotIn(check_id, text)
+                    self.assertNotRegex(text + advice, r"[A-Z]{3,}_[A-Z_]{3,}", "no variable names")
+                    self.assertLessEqual(len(text), 260, text)
+                    for name in ("vodka", "kovak", "yotikz", "kelvaroq"):
+                        self.assertNotIn(name, (text + advice).lower())
+
+    def test_a_check_without_words_of_its_own_still_says_something(self):
+        self.assertEqual(plainwords.plain({"id": "conditions.new_thing", "status": "fail"})["headline"],
+                         "New thing was not as this run needs it (the game's rendering settings).")
+        unknown = plainwords.plain({"id": "conditions.no_ultrawide", "status": "unknown"})
+        self.assertEqual(unknown["headline"], "rbench could not tell from the runner's log whether no ultrawide was "
+                                              "as the preset asks.")
+        self.assertEqual(unknown["advice"], plainwords.NOTHING_TO_DO)
+        self.assertIn("already in the frame times", plainwords.plain({"id": "clean.odd", "status": "warn"})["headline"])
+        self.assertEqual(plainwords.plain({"id": "clean.pipelines", "status": "pass"}), {"headline": "", "advice": ""})
+        self.assertEqual(plainwords.plain(None), {"headline": "", "advice": ""})
+        self.assertEqual(plainwords.plain({"id": "run.flags", "status": "warn", "observed": ""})["headline"],
+                         "Something unusual happened during the run.")
+
+    def test_the_settings_warning_says_what_it_is_about(self):
+        # Live flight: conditions.settings warned with expected equal to found; the reason hid in the evidence.
+        words = plainwords.plain({"id": "conditions.settings", "status": "warn", "expected": "a=1", "observed": "a=1"})
+        self.assertIn("another version of the runner than the one rbench knows", words["headline"])
+        self.assertIn("The result stands", words["advice"])
+
+
+class Evidence(unittest.TestCase):
+    def test_colour_codes_paths_and_length(self):
+        short = plainwords.short_evidence(FPS_LINE)
+        self.assertLessEqual(len(short), plainwords.EVIDENCE_CHARS)
+        self.assertTrue(short.endswith("..."))
+        self.assertNotIn("\x1b", short)
+        self.assertIn("25.5 fps", short)
+        # (The profile folders are put together here: a name with a blank, and the placeholder account.)
+        profile = "\\".join(("C:", "Users", "some one"))
+        path = "settings %s\\AppData\\Local\\rbench\\runs\\20260101T000000Z-x-a\\data\\7952987A\\settings.ini: 14 of 160" % profile
+        self.assertEqual(plainwords.short_evidence(path), "settings <run>\\data\\7952987A\\settings.ini: 14 of 160")
+        self.assertEqual(plainwords.short_evidence("C:\\Users\\someone\\AppData\\Roaming\\thing\\a.log"),
+                         "%APPDATA%\\thing\\a.log")
+        self.assertEqual(plainwords.short_evidence("C:\\Users\\someone\\Documents\\x.txt"),
+                         "%USERPROFILE%\\Documents\\x.txt")
+        self.assertEqual(plainwords.short_evidence(profile + "\\Documents\\x.txt"), "%USERPROFILE%\\Documents\\x.txt")
+        self.assertEqual(plainwords.short_evidence("in C:\\Users\\someone only"), "in %USERPROFILE% only")
+        self.assertEqual(plainwords.short_evidence(None), "")
+        self.assertEqual(plainwords.short_evidence("two\n lines"), "two lines")
+
+
+class InTheReport(unittest.TestCase):
+    def test_headline_first_and_the_proof_on_its_own_line(self):
+        lines = report._check_lines(PIPELINES, PASSES)
+        self.assertEqual(lines[0], "- **The game was still building shaders during the measured lap, which changes "
+                                   "the frame times.** (zone 1 island-road) Switch on the warm lap, or run again "
+                                   "now that the shaders are built.")
+        self.assertTrue(lines[1].startswith("  - Details: expected no pipeline being made; found 2 fps line(s) with "
+                                            "pipelines being made (most 2); evidence `"))
+        self.assertTrue(lines[1].endswith("[clean.pipelines]"))
+        self.assertLess(len(lines[1]), 330, "the raw log line is cut")
+        self.assertNotIn("\x1b", lines[1])
+        words = report.check_words(CAMERA, PASSES)
+        self.assertEqual(words["where"], "zone 1 island-road")
+        self.assertEqual(report.check_words(OVERRIDES, PASSES)["where"], "whole run")
+        warm = report.check_words(dict(CAMERA, status="warn"), [dict(PASSES[0], measured=False)])
+        self.assertEqual(warm["where"], "zone 1 island-road (warm lap)")
+        # checks.json's own words win when it holds them (a later rbench may word a check differently).
+        kept = report.check_words(dict(PIPELINES, headline="Kept.", advice="As written."), PASSES)
+        self.assertEqual((kept["headline"], kept["advice"]), ("Kept.", "As written."))
+        self.assertIsNone(re.search(r"\[[a-z_.]+\]", lines[0]), "no check id in the headline")
+
+
+if __name__ == "__main__":
+    unittest.main()
