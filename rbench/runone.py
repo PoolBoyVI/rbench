@@ -41,6 +41,11 @@ from . import (__version__, config, datadir, display, fileio, hosts, inputs, loc
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
+# The capture's losses are looked at this often while a run flies, and this many dropped trace events end the run:
+# a healthy flight drops none, a PC in the lost state drops several thousand a second.
+CAPTURE_LOSS_LOOK_S = 2.0
+CAPTURE_LOSS_STOP = 20000
+
 EXIT_CODES = {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5}
 EXIT_USAGE = 2
 EXIT_REFUSED = 4
@@ -773,10 +778,37 @@ class _Run:
         self.display_start = None
         self.display_end = None
         self.save_snapshot = None   # a save snapshot id that replaces the active one for this run (parity job)
+        self.next_loss_look = 0.0
+
+    def capture_gone_deaf(self, now):
+        """A stop reason once Windows has dropped so many trace events that the capture is lost (a state a PC can
+        be in for hours, cured by a restart): better said in the first seconds than after the whole flight. None
+        while all is well, and for a capture whose losses cannot be read while it runs."""
+        if now < self.next_loss_look or self.capture is None:
+            return None
+        self.next_loss_look = now + CAPTURE_LOSS_LOOK_S
+        look = getattr(self.capture, "lost_so_far", None)
+        try:
+            lost = look() if look else None
+        except Exception:
+            lost = None
+        if lost is None or lost < CAPTURE_LOSS_STOP:
+            return None
+        return ("capture_not_receiving",
+                "Windows is not handing the frame data to the recorder (%d trace events dropped so far), so this "
+                "flight could not be measured and was stopped early. This is a state of the PC, not of the runner: "
+                "restart the PC and run again" % lost)
 
     def should_abort(self):
         if self.abort is None:
             now = time.perf_counter()
+            deaf = self.capture_gone_deaf(now)
+            if deaf is not None:
+                self.abort = deaf
+                self.stop_said = True           # nobody asked for this stop: the reason is the run's failure text
+                self.flags.append("capture_not_receiving")
+                self.log("STOPPING: %s" % deaf[1])
+                return self.abort
             if now >= self.next_stop_look:
                 self.next_stop_look = now + self.stop_look_s
                 request = lock.read_stop(self.cfg["work_dir"])

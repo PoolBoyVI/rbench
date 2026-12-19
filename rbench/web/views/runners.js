@@ -80,7 +80,29 @@
         version: version.value.trim() || null});
       fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner", onDone: done}));
     }, "primary", {disabled: true});
+    // A game that is running now: its program is found for the user, who then closes the game (rbench starts it
+    // itself for a flight, with the camera route loaded).
+    const running = slot();
+    const findRunning = RB.action("Use a game that is running", async () => {
+      fill(running, RB.loading("Looking for running programs..."));
+      let data;
+      try { data = await RB.api.get("/api/runners/running"); } catch (error) { fill(running, RB.errorBox(error, "The running programs could not be listed")); return; }
+      const programs = (data.programs || []).filter(p => p.path);
+      if (!programs.length) {
+        fill(running, RB.statusLine("info", "No running game was found", data.fake ? "Fake mode: there is no real program to pick." : "Start the game, wait for its window, then press the button again. Or pick the program with Browse."));
+        return;
+      }
+      fill(running, h("div", {class: "sub small mt8 mb6"}, "Programs with a window now. Pick the game:"),
+        h("div", {class: "table-wrap"}, h("table", {class: "compact"}, h("tbody", null, programs.map(p => h("tr", null,
+          h("td", null, p.exe, p.front ? h("span", {class: "tag"}, " in front") : null), h("td", {class: "sub small break"}, p.path),
+          h("td", null, RB.action("Use this", async () => {
+            path.value = p.path;
+            await inspect();
+            fill(running, RB.statusLine("info", `${p.exe} is picked`, "Check the result below and press Add runner. Then close the game: rbench starts it itself for each flight."));
+          }, "small"))))))));
+    }, "ghost");
     fill(body,
+      h("div", {class: "row mb10"}, findRunning, h("span", {class: "sub small"}, "or pick its program yourself:")), running,
       h("div", {class: "field"}, h("label", null, "Runner program"), h("div", {class: "input-row"}, path,
         RB.action("Browse", async () => {
           const picked = await RB.pickFile("runner_exe");

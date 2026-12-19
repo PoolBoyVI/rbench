@@ -60,6 +60,8 @@ FLAG_WORDS = {
     "capture_aborted": "the frame capture was ended without its regular stop (flag capture_aborted)",
     "capture_failed": "the frame capture did not stop cleanly (flag capture_failed)",
     "capture_problems": "the frame capture reported problems when it stopped (flag capture_problems)",
+    "capture_not_receiving": "Windows did not hand the frame data to the recorder, so the run was stopped early: "
+                             "restart the PC and run again (flag capture_not_receiving)",
     "capture_stop_failed": "the frame capture did not stop cleanly (flag capture_stop_failed)",
     "no_capture": "there is no frame capture of this run (flag no_capture)",
     "cleanup_error": "a step of the clean-up failed; see harness.log (flag cleanup_error)",

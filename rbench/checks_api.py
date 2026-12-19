@@ -148,6 +148,8 @@ FLAG_TEXT = {
                        "could not be decided",
     "generic_settings_dropped": "settings this runner does not know were left out of its settings file",
     "capture_problems": "the frame capture reported problems when it stopped (see the frame capture's checks)",
+    "capture_not_receiving": "Windows did not hand the frame data to the recorder, so the run was stopped early "
+                             "(restart the PC and run again)",
     "capture_failed": "the frame capture did not stop cleanly (see the frame capture's checks)",
     "capture_aborted": "the frame capture was ended without its regular stop",
     "runner_elevated": "the runner ran elevated, with the app's rights (see runner.integrity)",

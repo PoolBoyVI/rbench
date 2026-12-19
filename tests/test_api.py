@@ -35,7 +35,7 @@ KOVAK_RUN = "20261102T093000Z-kovak-a"
 # Design 7.3.9, row by row (method, path). api.ROUTES must be exactly this table.
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
-    ("GET", "/api/runners"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
+    ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
     ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("POST", "/api/runners/<id>/update"),
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
@@ -260,6 +260,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(by_id[self.runner]["builds"][0]["key"], self.build)
         self.assertEqual(by_id["kelvaroq"]["kind"], "kelvaroq")
         self.assertEqual(by_id["vodka"]["kind"], "fake")
+
+    def case_runners_running(self):
+        data = self.ok("GET", "/api/runners/running")
+        keys(self, data, "programs", "fake")
+        self.assertTrue(data["programs"])
+        keys(self, data["programs"][0], "pid", "exe", "front", "path")
 
     def case_runners_inspect(self):
         data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})

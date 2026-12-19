@@ -87,7 +87,7 @@ Each card lists its builds. Every result names the exact build it was made with.
 
 "Add runner" opens a dialog with three tabs.
 
-**Pick program.** Choose the runner's `.exe`. rbench inspects the file without starting it: a 64-bit console program
+**Pick program.** Choose the runner's `.exe`. If the game is running, **Use a game that is running** lists the programs with a window and fills the path in for you; after adding it, close the game, because rbench starts it itself for each flight. rbench inspects the file without starting it: a 64-bit console program
 that exports its Direct3D 12 version, imports the game-controller library rbench's proxy stands in for, and names its
 environment-variable prefix. It finds the runner's shader folder (beside the program, or two folders up, as the runner
 itself looks for it; otherwise it asks), and copies the program and the folders it needs into `library\runners\<id>\builds\exe-<hash>\`. The build is named

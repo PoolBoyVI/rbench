@@ -59,6 +59,7 @@ ROUTES = (
     ("POST", "/api/setup/<step>", "setup_act"),
     ("GET", "/api/readiness", "readiness"),
     ("GET", "/api/runners", "runners_list"),
+    ("GET", "/api/runners/running", "runners_running"),
     ("POST", "/api/runners/inspect", "runners_inspect"),
     ("POST", "/api/runners", "runners_add"),
     ("GET", "/api/github/releases", "github_releases"),
@@ -652,6 +653,21 @@ class Api:
                           "nvprofile": {}})
         found.append(self._kelvaroq_entry())
         return found
+
+    def runners_running(self, params, query, body):
+        """The programs with a window now, each with its full path where Windows tells it: what "Use a game that
+        is running" offers, so that nobody has to find the runner's .exe by hand. Reads only."""
+        timed = _module("timed")
+        found = []
+        for item in timed.targets(self.cfg):
+            path = None
+            if not self.fake:
+                try:
+                    path = _module("winutil").process_image(item["pid"])
+                except Exception:
+                    path = None
+            found.append({"pid": item["pid"], "exe": item["exe"], "front": item["front"], "path": path})
+        return {"programs": found, "fake": self.fake}
 
     def runners_inspect(self, params, query, body):
         body = _need_dict(body)

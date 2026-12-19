@@ -415,6 +415,18 @@ class Capture:
         """The session record once stop() or abort() has ended the capture, else None."""
         return dict(self._record) if self._record is not None else None
 
+    def lost_so_far(self):
+        """Trace events Windows has dropped for this capture so far, or None when that cannot be read now (no
+        capture running, or the session cannot be asked). Reads only."""
+        if self._process is None or self._record is not None:
+            return None
+        try:
+            counters = self._tool.query_session(self.session)
+        except Exception:
+            return None
+        lost = counters.get("events_lost") if counters.get("exists") else None
+        return lost if isinstance(lost, int) and not isinstance(lost, bool) else None
+
     # ---- start (wrapper specification 13.2)
 
     def start(self):

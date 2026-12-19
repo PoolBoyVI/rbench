@@ -814,5 +814,40 @@ class HarnessTest(unittest.TestCase):
         self.assert_clean()
 
 
+class CaptureThatReceivesNothing(unittest.TestCase):
+    """Live flights: for hours a PC dropped nearly every trace event, and each flight ran to its end before it was
+    called invalid. The run now ends in its first seconds, with what to do."""
+
+    def look(self, lost, raises=False):
+        from types import SimpleNamespace
+        from rbench import runone
+
+        def lost_so_far():
+            if raises:
+                raise OSError("no session")
+            return lost
+        run = SimpleNamespace(next_loss_look=0.0, capture=SimpleNamespace(lost_so_far=lost_so_far))
+        return runone._Run.capture_gone_deaf(run, 100.0), run
+
+    def test_a_healthy_capture_flies_on(self):
+        for lost in (0, 5, None):
+            self.assertIsNone(self.look(lost)[0])
+        self.assertIsNone(self.look(0, raises=True)[0])
+
+    def test_a_deaf_capture_stops_the_run_with_advice(self):
+        from rbench import runone
+        reason, run = self.look(runone.CAPTURE_LOSS_STOP)
+        self.assertEqual(reason[0], "capture_not_receiving")
+        self.assertIn("restart the PC", reason[1])
+        self.assertGreater(run.next_loss_look, 100.0)       # looked at only every few seconds
+        self.assertIsNone(runone._Run.capture_gone_deaf(run, 100.5))
+
+    def test_a_capture_without_the_reading_is_left_alone(self):
+        from types import SimpleNamespace
+        from rbench import runone
+        run = SimpleNamespace(next_loss_look=0.0, capture=SimpleNamespace())
+        self.assertIsNone(runone._Run.capture_gone_deaf(run, 1.0))
+
+
 if __name__ == "__main__":
     unittest.main()
