@@ -153,16 +153,30 @@
       runnerRows.push(h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn("kelvaroq", null, RB.kelName())),
         h("span", {class: "muted small"}, `${kel.version || ""}: its own hook, plugin and save`)));
     }
+    // Each zone is a chip with a check box drawn in it: ticked and bright when it will be flown, empty and dim when not.
+    const zoneCount = h("span", {class: "muted small", "aria-live": "polite"});
+    const countZones = () => {
+      const n = form.zones.length;
+      zoneCount.textContent = n ? `${n} of ${RB.ZONES.length} zones will be flown` : "No zone selected: pick at least one";
+    };
     const zoneChips = RB.ZONES.map(z => {
-      const chip = h("button", {type: "button", class: "chip", "aria-pressed": form.zones.includes(z.zone) ? "true" : "false"}, `${z.zone} ${z.name}`);
+      const chip = h("button", {type: "button", class: "chip tick", "aria-pressed": form.zones.includes(z.zone) ? "true" : "false"}, `${z.zone} ${z.name}`);
       chip.addEventListener("click", () => {
         const on = chip.getAttribute("aria-pressed") !== "true";
         chip.setAttribute("aria-pressed", on ? "true" : "false");
         form.zones = on ? form.zones.concat([z.zone]) : form.zones.filter(x => x !== z.zone);
+        countZones();
         replan();
       });
       return chip;
     });
+    const setZones = all => {
+      form.zones = all ? RB.ZONES.map(z => z.zone) : [];
+      for (const chip of zoneChips) chip.setAttribute("aria-pressed", all ? "true" : "false");
+      countZones();
+      replan();
+    };
+    countZones();
     const label = h("input", {type: "text", value: form.label, "aria-label": "Label", placeholder: "for example: after driver update", maxlength: 120});
     label.addEventListener("input", () => { form.label = label.value; replan(); });
     const presets = [["", "by graphics card (a on NVIDIA, b elsewhere)"]].concat(RB.PRESETS.map(p => [p.name, `${p.name}: ${p.title}`]));
@@ -179,7 +193,8 @@
           h("div", {class: "grid g2e mt14"},
             h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); })),
             h("div", {class: "field"}, h("label", null, "Repeats per runner"), RB.select("Repeats per runner", repeatOptions, String(form.repeats), value => { form.repeats = Number(value); replan(); }))),
-          h("div", {class: "field"}, h("span", {class: "label"}, "Zones"), h("div", {class: "row", role: "group", "aria-label": "Zones"}, zoneChips)),
+          h("div", {class: "field"}, h("span", {class: "label"}, "Zones"), h("div", {class: "row", role: "group", "aria-label": "Zones"}, zoneChips),
+            h("div", {class: "row mt6"}, zoneCount, RB.button("All", () => setZones(true), "ghost small"), RB.button("None", () => setZones(false), "ghost small"))),
           h("div", {class: "row wide"}, RB.switchEl("Warm lap before measuring", form.warm, value => { form.warm = value; replan(); }),
             h("div", {class: "field m0"}, RB.select("Order", [["interleaved", "Interleaved: each runner once, then again"], ["grouped", "Grouped by runner"]], form.order, value => { form.order = value; replan(); }))),
           h("div", {class: "field mt14"}, h("label", null, "Label (optional)"), label),

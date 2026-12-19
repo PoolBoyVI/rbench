@@ -145,16 +145,18 @@
       RB.statusLine(gpu.vendor === "nvidia" ? "good" : gpu.vendor && gpu.vendor !== "unknown" ? "warn" : "info",
         `Graphics card: ${gpu.name || "not identified"}`,
         `${gpu.vendor === "nvidia" ? "Direct3D 12, DLSS and Streamline are needed" : "Direct3D 12 is needed"}; default preset ${data.preset || "-"}.${data.note ? " " + data.note + "." : ""}`),
-      items.length ? h("div", {class: "table-wrap"}, h("table", null,
-        h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "From"), h("th", null, "Licence"), h("th", null, "State"))),
-        h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
-          h("td", {class: "sub"}, item.source || "-"), h("td", {class: "sub"}, item.license ? item.license.name : "-"),
-          h("td", null, !item.needed ? RB.badge("info", "not needed") : item.verified ? RB.badge("good", "verified")
-            : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded"))))))) :
-        RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null),
-      h("div", {class: "row mt12"}, download(needed.map(item => item.name))),
+      // The download and its progress come first; the list below is one short line per runtime.
+      h("div", {class: "row mt6"}, download(needed.map(item => item.name)),
+        items.length ? h("span", {class: "sub small"}, needed.length ? `${needed.length} of ${items.filter(item => item.needed).length} still to download` : "Everything needed is downloaded and verified") : null),
       taskSlot,
       RB.runningTaskPanels(ctx, ["runtimes"]),
+      items.length ? h("div", {class: "table-wrap mt10"}, h("table", {class: "compact"},
+        h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "State"), h("th", null, "From and licence"))),
+        h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
+          h("td", {class: "state"}, !item.needed ? RB.badge("info", "not needed") : item.verified ? RB.badge("good", "verified")
+            : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded")),
+          h("td", {class: "sub small"}, [item.source, item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :
+        RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null),
       h("p", {class: "note mt10"}, "Licences are shown before the download. Nothing is downloaded without your yes; Cancel stops a download. Third-party frame-generation unlockers are never downloaded.")));
   };
 

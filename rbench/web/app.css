@@ -214,3 +214,8 @@ code.copyable{user-select:all;font-size:12px;color:var(--text-2)}
 fieldset.choices{border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:8px 0 0}
 fieldset.choices legend{padding:0 4px;color:var(--text-2)}
 fieldset.choices label{gap:8px;padding:3px 0;cursor:pointer}
+.chip.tick::before{content:"";flex:none;width:15px;height:15px;border:1.5px solid var(--text-3);border-radius:4px;display:inline-grid;place-items:center;font-size:11px;font-weight:700;line-height:1}
+.chip.tick[aria-pressed="true"]{border-color:var(--good);background:var(--surface-3);color:var(--text)}
+.chip.tick[aria-pressed="true"]::before{content:"\2713";background:var(--good);border-color:var(--good);color:#fff}
+table.compact td{padding:6px 10px}
+table.compact td.state{white-space:nowrap}

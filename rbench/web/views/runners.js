@@ -104,7 +104,11 @@
     const addButton = RB.action("Download and add", async () => {
       if (!chosen || !chosenAsset) return;
       const started = await RB.api.post("/api/runners", {kind: "release", repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
-      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${chosen.tag}`, onDone: done}));
+      RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
+      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${chosen.tag}`, onDone: record => {
+        RB.hold(addButton, false);
+        done(record);
+      }}));
     }, "primary", {disabled: true});
     const fileWords = file => `${file.name}${file.size ? " (" + RB.bytes(file.size) + ")" : ""}`;
     const checksWords = file => file && file.checks && [].concat(file.checks).length ? [].concat(file.checks).join(", ") : "no published SHA-256";
@@ -254,11 +258,20 @@
       RB.loadRunners().catch(() => {});
       if (record && record.status === "ok") {
         RB.toast("good", "Runner added");
+        // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
+        const result = record.result || {};
+        const name = result.display_name || result.name || result.runner || null;
+        fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
+          h("h2", null, name ? `${name} is added` : "The runner is added"),
+          h("div", {class: "sub"}, "It is downloaded, checked and in your library. You can close this window."))),
+          h("div", {class: "row end mt12"}, RB.button("Add another runner", () => show(current), "ghost"), RB.button("Done", RB.closeModal, "primary")));
         if (onAdded) onAdded(record);
         else if (RB.route().tab === "runners") RB.render();
       }
     };
+    let current = "pick";
     const show = id => {
+      current = id;
       for (const b of buttons) b.setAttribute("aria-selected", b.dataset.tab === id ? "true" : "false");
       for (const b of buttons) b.tabIndex = b.dataset.tab === id ? 0 : -1;
       ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done);
