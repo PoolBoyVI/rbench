@@ -53,6 +53,8 @@ jobs:
       # must name the certificate's subject, and the signed setup is checked against it.
       SIGN: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
       TRIAL: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      # "true" only while the hook pack's repository is private and the repository holds a read token for it.
+      HOOK_TOKEN: ${{ secrets.HOOK_PACK_TOKEN != '' }}
     steps:
       - name: Line ends as committed
         run: git config --global core.autocrlf false
@@ -97,9 +99,21 @@ jobs:
           if ($LASTEXITCODE) { throw 'ISCC.exe is not the Inno Setup packaging/pins.json pins (or the pin is pending)' }
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
+      - name: The hook pack of a private repository (only with a token for it)
+        # A public hook-pack release needs none of this: the next step downloads it like every other input. The
+        # files fetched here pass the same checks against packaging/pins.json.
+        if: env.HOOK_TOKEN == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOOK_PACK_TOKEN }}
+        run: |
+          $pin = (Get-Content packaging/pins.json -Raw | ConvertFrom-Json).hook_pack
+          gh release download "hook-pack-$($pin.version)" --repo $pin.repo --dir "$env:RUNNER_TEMP\hook" --pattern '*.zip'
+          if ($LASTEXITCODE) { throw 'the hook pack release could not be downloaded with the token' }
+
       - name: Pinned inputs (download and verify)
         run: |
-          python -I tools/fetch_pinned.py --out "$env:RUNNER_TEMP\fetched"
+          $local = if (Test-Path "$env:RUNNER_TEMP\hook") { @('--local', "hook_pack=$env:RUNNER_TEMP\hook") } else { @() }
+          python -I tools/fetch_pinned.py --out "$env:RUNNER_TEMP\fetched" @local
           if ($LASTEXITCODE) { throw 'a pinned input is pending or failed its check' }
 
       - name: Launchers and proxy

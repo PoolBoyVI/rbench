@@ -37,10 +37,9 @@
     "url": "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
     "hosts": ["go.microsoft.com", "msedge.sf.dl.delivery.mp.microsoft.com"],
     "file": "MicrosoftEdgeWebview2Setup.exe",
-    "bytes": 1993952,
-    "sha256": "aa0d34bc63ae42c4f6164c2ee6ecfdf573004a2d073234ef23394a8d8ada2577",
     "signer": "Microsoft Corporation",
-    "fetched_utc": "2026-12-18T07:48:09Z",
+    "by_signer": true,
+    "about": "Microsoft replaces the file behind this link every few days, so it is pinned by its Authenticode signer alone (no sha256): the build checks that the file is validly signed by this signer and records the sha256 of the one it bundled",
     "licence": "Microsoft WebView2 distribution terms",
     "terms_file": "installer/licenses/WebView2-distribution.txt",
     "source": "https://developer.microsoft.com/microsoft-edge/webview2/"

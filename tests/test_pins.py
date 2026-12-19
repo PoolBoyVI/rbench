@@ -93,7 +93,7 @@ class RepositoryPins(unittest.TestCase):
         pending = pins.pending_entries(self.data)
         # The files that are not on the maintainers' PC (design 8.1) stay pending until recorded.
         for name in ("python_embed", "webview2_nuget", "webview2_bootstrapper", "hook_pack"):
-            if self.data[name].get("sha256") is None:
+            if self.data[name].get("sha256") is None and not pins.by_signer(name, self.data[name]):
                 self.assertIn(name, pending)
         for name, why in pending.items():
             self.assertTrue(why.strip(), name)
@@ -126,6 +126,19 @@ class RepositoryPins(unittest.TestCase):
             self.assertIsNone(hook.get("url"))
             self.assertIn("SHA256SUMS", hook["pending"])
         self.assertEqual(hook["version"], 1)
+
+    def test_only_the_bootstrapper_is_pinned_by_its_signer_alone(self):
+        # Trial release build: the hash recorded the day before no longer fitted, because Microsoft had replaced the
+        # file behind its evergreen link.
+        boot = self.data["webview2_bootstrapper"]
+        self.assertTrue(pins.by_signer("webview2_bootstrapper", boot))
+        self.assertEqual(boot["signer"], "Microsoft Corporation")
+        self.assertNotIn("sha256", boot)
+        self.assertNotIn("webview2_bootstrapper", pins.pending_entries(self.data))
+        self.assertFalse(pins.by_signer("webview2_bootstrapper", dict(boot, signer=None)))
+        self.assertFalse(pins.by_signer("presentmon", {"by_signer": True, "signer": "Intel Corporation"}))
+        other = dict(self.data, presentmon=dict(self.data["presentmon"], by_signer=True))
+        self.assertTrue(any("by_signer" in text for text in pins.validate(other)))
 
     def test_bootstrapper_pending_text_is_a_way_the_pins_accept(self):
         boot = self.data["webview2_bootstrapper"]

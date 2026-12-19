@@ -54,6 +54,11 @@ KNOWN_HOSTS = ("www.python.org", "api.nuget.org", "go.microsoft.com", "github.co
 # Entries whose link only redirects to a download host the publisher changes over time: such an entry may also name
 # hosts inside these domains (never the domain itself, never another entry's).
 REDIRECT_DOMAINS = {"webview2_bootstrapper": ("microsoft.com",)}
+# Entries whose publisher replaces the file behind one fixed link every few days (the WebView2 bootstrapper's
+# evergreen link): a sha256 pin of such a file breaks the build again and again without telling anything. With
+# "by_signer": true the entry is pinned by its Authenticode signer alone, which must then be named; the file's own
+# sha256 is recorded in what the build bundles. No other entry may be pinned this way.
+BY_SIGNER = ("webview2_bootstrapper",)
 HOST_NAME = re.compile(r"^(?=.{4,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
 
@@ -131,12 +136,20 @@ def load(path=None):
 
 # ---------------------------------------------------------------- the rules
 
+def by_signer(name, entry):
+    """True when this entry is pinned by its signer alone (BY_SIGNER, "by_signer": true and a signer named)."""
+    return (name in BY_SIGNER and isinstance(entry, dict) and entry.get("by_signer") is True
+            and isinstance(entry.get("signer"), str) and bool(entry["signer"].strip()))
+
+
 def is_pending(entry):
     """True when the entry says it is pending, or has no usable sha256 where one belongs."""
     if not isinstance(entry, dict):
         return True
     if entry.get("pending"):
         return True
+    if entry.get("by_signer") is True and isinstance(entry.get("signer"), str) and entry["signer"].strip():
+        return False
     return "sha256" in entry and not (isinstance(entry.get("sha256"), str) and HEX64.match(entry["sha256"]))
 
 
@@ -248,8 +261,13 @@ def validate(data):
         if "signer" in entry and entry["signer"] is not None and not (isinstance(entry["signer"], str)
                                                                        and entry["signer"].strip()):
             problems.append("%s.signer must name the signing certificate's holder or be null" % name)
+        if "by_signer" in entry and not by_signer(name, entry):
+            problems.append("%s.by_signer: only %s may be pinned by its signer alone, with \"by_signer\": true and "
+                            "a signer named" % (name, ", ".join(BY_SIGNER)))
         if schema == PINS_SCHEMA and not pending:
             needed = ("url", "sha256") if name in FETCHED else CHECKED.get(name, ())
+            if by_signer(name, entry):
+                needed = tuple(key for key in needed if key != "sha256")
             for key in needed:
                 if not entry.get(key):
                     problems.append("%s.%s is empty, and the pin does not say it is pending" % (name, key))

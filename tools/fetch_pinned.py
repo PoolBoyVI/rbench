@@ -21,6 +21,8 @@ A pending pin (packaging/pins.json "pending", or a missing sha256) is refused: e
 
 --from FOLDER  takes each file from FOLDER (by the pin's file name) instead of the network, with the same checks
                (a maintainer's cache; offline builds).
+--local NAME=FOLDER  takes one entry's files from FOLDER and the others as usual, with the same checks (the hook
+               pack of a repository that is still private, downloaded by a step that has a token for it).
 --record NAME  for a maintainer renewing a pin (the WebView2 bootstrapper's evergreen link serves a new file from
                time to time): downloads NAME without a sha256 pin, checks its signer, and prints the values to record
                (sha256, bytes, fetched_utc, the hosts the download went through, the redirect chain). The hosts must
@@ -50,6 +52,7 @@ from rbench import fetch, pins, unpack  # noqa: E402
 FETCHED_SCHEMA = "rbench-fetched-1"
 FETCHED_NAME = "fetched.json"
 EXIT_OK, EXIT_FAILED, EXIT_PENDING = 0, 1, 2
+BY_SIGNER_MAX_BYTES = 16 * 1024 * 1024      # a file pinned by its signer alone is a small bootstrapper
 
 
 class CheckFailed(Exception):
@@ -181,9 +184,18 @@ def fetch_entry(name, entry, out, source_folder=None):
     keys = ("url", "sha256", "files") if name == "hook_pack" else ("url", "sha256")
     if source_folder is not None:
         keys = tuple(key for key in keys if key != "url")
+    moving = pins.by_signer(name, entry)
+    if moving:
+        # The publisher replaces this file behind its link: its signer is the pin, not a sha256 (rbench/pins.py).
+        keys = tuple(key for key in keys if key != "sha256")
     pins.require({name: entry}, name, keys)
-    record = obtain(name, entry, out, source_folder)
+    record = obtain(name, dict(entry, sha256=None, bytes=None) if moving else entry, out, source_folder)
     record["signer"] = _signer_check(record["path"], entry.get("signer"), "%s (%s)" % (name, record["file"]))
+    if moving and (not record["signer"] or record["bytes"] > BY_SIGNER_MAX_BYTES):
+        os.remove(record["path"])
+        raise CheckFailed("%s: pinned by its signer alone, and %s" % (
+            name, "no signer was checked" if not record["signer"] else "%d bytes is more than such a file may have"
+            % record["bytes"]))
     record["version"] = entry.get("version")
     if name == "webview2_nuget":
         folder = os.path.join(out, name)
@@ -234,6 +246,8 @@ def main(argv=None):
     parser.add_argument("--pins", default=None, help="pins file (default: packaging/pins.json)")
     parser.add_argument("--only", default=None, help="comma-separated entries (default: all bundled ones)")
     parser.add_argument("--from", dest="source", default=None, help="take the files from this folder")
+    parser.add_argument("--local", action="append", default=[], metavar="NAME=FOLDER",
+                        help="take this one entry's files from FOLDER, the others as usual (same checks)")
     parser.add_argument("--record", default=None, help="maintainers: renew one pin (see the module's text)")
     parser.add_argument("--allow-host", action="append", default=[], help="with --record: one more host")
     try:
@@ -265,19 +279,26 @@ def main(argv=None):
     pending = {}
     for name in names:
         try:
-            pins.require(data, name, ("sha256",))
+            pins.require(data, name, () if pins.by_signer(name, data.get(name)) else ("sha256",))
         except pins.PinPending as error:
             pending[name] = str(error)
     if pending:
         for message in pending.values():
             _say("fetch_pinned: refused: %s" % message)
         return EXIT_PENDING
+    local = {}
+    for item in options.local:
+        entry_name, _, folder = item.partition("=")
+        if entry_name not in pins.FETCHED or not folder:
+            _say("fetch_pinned: --local takes NAME=FOLDER with NAME one of %s" % ", ".join(pins.FETCHED))
+            return EXIT_PENDING
+        local[entry_name] = folder
     fetched = {"schema": FETCHED_SCHEMA, "pins": os.path.abspath(options.pins or pins.pins_path(ROOT)),
                "entries": {}}
     status = EXIT_OK
     for name in names:
         try:
-            record = fetch_entry(name, data[name], out, options.source)
+            record = fetch_entry(name, data[name], out, local.get(name, options.source))
         except (CheckFailed, fetch.FetchError, pins.PinError) as error:
             _say("fetch_pinned: %s: FAILED: %s" % (name, error))
             status = EXIT_FAILED
