@@ -81,10 +81,15 @@
     const runners = new Set(runs.map(r => r.runner)).size;
     const repeats = Math.max(1, ...runs.map(r => r.repeat || 1));
     const firsts = runs.filter(r => r.first_start).length;
+    // "Each run about 4 min" is only true when they are alike: a slow first run is named apart.
+    const longest = runs.reduce((a, r) => Math.max(a, r.estimate_s || 0), 0);
+    const usual = runs.length ? runs[runs.length - 1].estimate_s || 0 : 0;
+    const eachWords = runs.length > 1 && longest > usual * 1.5
+      ? `the slowest run about ${RB.hm(longest)}, the others about ${RB.hm(usual)} each` : `each run about ${RB.hm(usual)}`;
     const cold = [...new Set(runs.filter(r => r.cold_cache).map(r => r.display_name || RB.nameOf(r.runner)))];
     return h("div", null,
       RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
-        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; each run about ${RB.hm(runs.length ? runs[runs.length - 1].estimate_s : 0)}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; ${eachWords}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
