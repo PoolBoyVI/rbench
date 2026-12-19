@@ -14,11 +14,18 @@
 #   6. SHA256SUMS.txt, rbench-latest.json, rbench-<version>-source.zip (git archive), the hook pack's source zip;
 #   7. a separate job with contents: write makes a DRAFT release; a maintainer reads and publishes it.
 # Every action is pinned by commit; the token is read-only except in the release job.
+#
+# A trial: a commit on any branch whose message holds "[trial-release]" runs the build job alone, as a rehearsal of a
+# release that needs no tag and makes none. It builds the setup program from the same pinned inputs and puts it
+# through the same install, self-test and uninstall, with two differences: the image is an "unpublished" one
+# (tools/build_dist.py --unpublished: no project page, no update check), and no rbench-latest.json is written. The
+# setup program is kept as the run's artifact "release"; no release, draft or not, is created.
 name: release
 
 on:
   push:
     tags: ["v*.*.*"]
+    branches: ["**"]
 
 permissions:
   contents: read
@@ -29,10 +36,13 @@ concurrency:
 
 jobs:
   ci:
+    if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
 
   build:
     needs: ci
+    # A tag: after its tests. A trial: the tests were not run here (the ci workflow runs them for the same commit).
+    if: ${{ !cancelled() && (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && contains(github.event.head_commit.message, '[trial-release]'))) }}
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
@@ -42,6 +52,7 @@ jobs:
       # "true" only when the repository holds a signing certificate (design 8.6); then pins.signing.publisher
       # must name the certificate's subject, and the signed setup is checked against it.
       SIGN: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
+      TRIAL: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
       - name: Line ends as committed
         run: git config --global core.autocrlf false
@@ -62,9 +73,13 @@ jobs:
           PROJECT: ${{ github.server_url }}/${{ github.repository }}
         run: |
           $version = python -I tools/build_dist.py --print version
-          if ($env:TAG -ne "v$version") { throw "tag $env:TAG is not v$version (rbench/__init__.py)" }
-          python -I tools/build_dist.py --check-release $env:PROJECT
-          if ($LASTEXITCODE) { throw 'the pins do not fit this release' }
+          if ($env:TRIAL -eq 'true') {
+            "TRIAL of rbench $version from $env:GITHUB_SHA: no tag, no release"
+          } else {
+            if ($env:TAG -ne "v$version") { throw "tag $env:TAG is not v$version (rbench/__init__.py)" }
+            python -I tools/build_dist.py --check-release $env:PROJECT
+            if ($LASTEXITCODE) { throw 'the pins do not fit this release' }
+          }
           "VERSION=$version" >> $env:GITHUB_ENV
 
       - name: Inno Setup is the pinned one
@@ -112,8 +127,9 @@ jobs:
 
       - name: Assemble the install image
         run: |
+          $kind = if ($env:TRIAL -eq 'true') { @('--unpublished') } else { @() }
           python -I tools/build_dist.py --out "$env:RUNNER_TEMP\dist\rbench" --fetched "$env:RUNNER_TEMP\fetched" `
-            --launchers "$env:RUNNER_TEMP\launcher" --proxy "$env:RUNNER_TEMP\proxy\xinput1_4.dll"
+            --launchers "$env:RUNNER_TEMP\launcher" --proxy "$env:RUNNER_TEMP\proxy\xinput1_4.dll" @kind
           if ($LASTEXITCODE) { throw 'build_dist failed' }
           python -I tools/build_dist.py --verify "$env:RUNNER_TEMP\dist\rbench"
           if ($LASTEXITCODE) { throw 'the image does not match its install-manifest.json' }
@@ -136,9 +152,9 @@ jobs:
           TIMESTAMP_URL: ${{ vars.SIGNING_TIMESTAMP_URL }}
         run: |
           $iscc = $env:ISCC                    # checked against its pin in "Inno Setup is the pinned one"
-          $project = python -I tools/build_dist.py --print project
-          $arguments = @('/Qp', '/DRelease', "/DDist=$env:RUNNER_TEMP\dist\rbench", "/DOutputDir=$env:RUNNER_TEMP\release",
-                         "/DProjectUrl=$project")
+          $project = if ($env:TRIAL -eq 'true') { '' } else { python -I tools/build_dist.py --print project }
+          $arguments = @('/Qp', '/DRelease', "/DDist=$env:RUNNER_TEMP\dist\rbench", "/DOutputDir=$env:RUNNER_TEMP\release")
+          if ($project -like 'https://*') { $arguments += "/DProjectUrl=$project" }    # none in a trial
           if ($env:SIGN -eq 'true') {
             $arguments += '/DSignTool=rbench'
             $arguments += "/Srbench=`"$env:SIGNTOOL`" sign /fd sha256 /td sha256 /tr $env:TIMESTAMP_URL /f `"$env:RUNNER_TEMP\signing.pfx`" /p $env:PFX_PASSWORD `$f"
@@ -219,8 +235,15 @@ jobs:
           $info = Get-Content "$env:RUNNER_TEMP\dist\rbench-setup\build-info.json" | ConvertFrom-Json
           if (-not $info.hook_pack_source_zip) { throw 'the hook pack source zip was not fetched (pins hook_pack.source_zip)' }
           Copy-Item $info.hook_pack_source_zip $release
-          python -I tools/build_dist.py --release-files $release --setup $env:SETUP
-          if ($LASTEXITCODE) { throw 'the release files could not be written' }
+          if ($env:TRIAL -eq 'true') {
+            # No project page, so no rbench-latest.json: the hashes alone.
+            Get-ChildItem $release -File | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name | ForEach-Object {
+              "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+            } | Set-Content -Encoding ascii "$release\SHA256SUMS.txt"
+          } else {
+            python -I tools/build_dist.py --release-files $release --setup $env:SETUP
+            if ($LASTEXITCODE) { throw 'the release files could not be written' }
+          }
           Get-ChildItem $release | Format-Table Name, Length
           Get-Content "$release\SHA256SUMS.txt"
 
@@ -245,6 +268,7 @@ jobs:
 
   release:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
