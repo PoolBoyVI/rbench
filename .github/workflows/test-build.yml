@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 The rbench contributors
+#
+# For maintainers: the parts of rbench that need a compiler (the three launchers and the controller proxy), built
+# from a pushed commit whose message holds "[test-build]" and kept as the artifact "rbench-built-parts". With them
+# a PC without Visual Studio can assemble an install image of that commit for a test:
+#     python -I tools/fetch_pinned.py --out <fetched>          (or --from <folder> with the pinned files)
+#     python -I tools/build_dist.py --out <image> --fetched <fetched> --launchers <parts> --proxy <parts>\xinput1_4.dll
+# Nothing is released and nothing is signed. Actions are pinned by commit.
+name: test build
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  parts:
+    if: contains(github.event.head_commit.message, '[test-build]')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Line ends as committed
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python 3.14 (the launchers link against its python314.lib)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Launchers and proxy
+        run: |
+          $parts = "$env:RUNNER_TEMP\parts"
+          & .\launcher\build.cmd "$env:pythonLocation" $parts
+          if ($LASTEXITCODE) { throw 'the launcher build failed' }
+          & .\proxy\build.cmd /out "$env:RUNNER_TEMP\proxy"
+          if ($LASTEXITCODE) { throw 'the proxy build failed' }
+          Copy-Item "$env:RUNNER_TEMP\proxy\xinput1_4.dll" $parts
+          "commit $env:GITHUB_SHA" | Set-Content "$parts\BUILT-FROM.txt"
+          Get-ChildItem $parts | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
+
+      - name: Upload the built parts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: rbench-built-parts
+          path: ${{ runner.temp }}/parts
+          if-no-files-found: error
