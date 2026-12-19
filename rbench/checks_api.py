@@ -507,6 +507,24 @@ def is_timed(run):
     return isinstance(run, dict) and run.get("mode") == "timed"
 
 
+def _away_spans(misses, gap_s=0.8, limit=6):
+    """The looks that found another window in front (seconds into the recording), as spans in words:
+    ["from 29.3 to 37.8 s (about 8.5 s)", "at 51.0 s"]. Looks less than gap_s apart are one span."""
+    times = sorted({float(item) for item in misses or [] if isinstance(item, (int, float))
+                    and not isinstance(item, bool)})
+    spans = []
+    for moment in times:
+        if spans and moment - spans[-1][1] <= gap_s:
+            spans[-1][1] = moment
+        else:
+            spans.append([moment, moment])
+    words = ["at %.1f s" % first if last == first else "from %.1f to %.1f s (about %.1f s)" % (first, last, last - first)
+             for first, last in spans[:limit]]
+    if len(spans) > limit:
+        words.append("and %d more time(s)" % (len(spans) - limit))
+    return words
+
+
 def _timed_entries(run, results):
     """The checks of a timed run (timed.py): its window, its program, the window in front, a stall."""
     out = []
@@ -546,9 +564,8 @@ def _timed_entries(run, results):
     else:
         share = front.get("hits", 0) / float(front["polls"])
         seen = "in front at %d of %d looks (%.0f %%)" % (front.get("hits", 0), front["polls"], share * 100.0)
-        misses = front.get("misses_at_s") if isinstance(front.get("misses_at_s"), list) else []
-        when = ("; not in front at %s s of the recording" % ", ".join(str(item) for item in misses[:12])
-                + (" and later" if len(misses) > 12 else "")) if misses else ""
+        spans = _away_spans(front.get("misses_at_s"))
+        when = ("; not in front %s of the recording" % ", ".join(spans)) if spans else ""
         out.append(entry("timed.foreground", "pass" if share >= TIMED_FRONT_SHARE else "warn", want, seen + when,
                          "run.json timed.foreground; a game behind another window may draw fewer or no frames"))
     want = "no frame longer than %.0f s (a load or a pause is not the scene)" % (TIMED_STALL_MS / 1000.0)
@@ -580,9 +597,9 @@ def _lab_entries(run_dir, run):
     else:
         status = "pass" if shown.startswith("%dx%d" % lab.OUTPUT) else "warn"
         evidence = "run.json machine.display (a game may still draw at another size: rbench sees the desktop's)"
-        if status == "warn":
-            evidence += "; " + lab.output_advice(shown)
-        out.append(entry("lab.output", status, want, shown, evidence))
+        # What to do is part of what was found, where a reader looks, not of the evidence.
+        found = shown if status == "pass" else "%s: %s" % (shown, lab.output_advice(shown))
+        out.append(entry("lab.output", status, want, found, evidence))
     want = "a frame-time log the Lab reads: %d frames and %d s of frame times or more, no frame of %d s" % (
         lab.LOG_RULE["min_frames"], lab.LOG_RULE["min_seconds"], lab.LOG_RULE["max_frame_ms"] / 1000.0)
     rows, problem = lab.measured_frames(run_dir, run)

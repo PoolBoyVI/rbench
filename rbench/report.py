@@ -293,7 +293,12 @@ def validity(run, results, checks):
                            % ("; ".join(str(item) for item in problems) if problems else "no health record"))
         if health.get("fake"):
             warnings.append("the frames are synthetic (FakeCapture): this run tests the tool and measures nothing")
-        warnings.extend(str(item) for item in _list(health.get("warnings")))
+        # A timed run's checks hold what the capture warned about (capture.presentation, with its likely cause):
+        # it is named once, by that check, and listed in the Frame capture section.
+        covered = any(_dict(check).get("id") == "capture.presentation"
+                      for check in _list(_dict(checks).get("checks")))
+        if not covered:
+            warnings.extend(str(item) for item in _list(health.get("warnings")))
         warnings.extend("the run's files: %s" % item for item in _list(results.get("problems")))
         if _dict(results.get("cross_check")).get("agree") is False:
             warnings.append("the outside capture and the launcher runner's own frame count do not agree")
@@ -465,7 +470,7 @@ def _check_sentence(check, passes):
         text += ": expected %s, found %s" % (expected if expected not in (None, "") else "(nothing stated)",
                                              observed if observed not in (None, "") else "(nothing)")
     if check.get("evidence"):
-        text += ". Evidence: `%s`" % str(check["evidence"]).replace("`", "'")[:300]
+        text += ". Evidence: `%s`" % str(check["evidence"]).replace("`", "'")[:600]
     return "%s [%s]" % (text, identifier)
 
 
@@ -550,7 +555,10 @@ def _presentation_section(results):
                          "Frames at %s ms" % interval, "GPU active p50 ms", "In Present call p50 ms"], rows))
     lines.extend(["", "These columns are information, never a filter: every present counts as a frame. A large share "
                   "flagged as not displayed means the picture may not have been on screen. A large share of frames at "
-                  "%s ms means the title's 60 fps limit, not the runner, set the frame rate." % interval])
+                  "%s ms means the title's 60 fps limit, not the runner, set the frame rate. Present mode and "
+                  "'Tearing allowed' list every value seen: more than one (for example 'no, yes') means the way "
+                  "the frames reached the screen changed during the run, which is what switching to another window, "
+                  "or a window over the game, does." % interval])
     return lines
 
 

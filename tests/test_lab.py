@@ -102,10 +102,14 @@ class Runs(unittest.TestCase):
         self.assertIn("2560x1440", checks["lab.output"]["observed"])
         detail = report.run_detail(result["run_dir"])
         self.assertTrue(any("2560x1440" in note for note in detail["lab"]["notes"]))
-        self.assertIn("smaller than the standard's output", checks["lab.output"]["evidence"])
+        self.assertIn("smaller than the standard's output", checks["lab.output"]["observed"])
         # Live re-test: a 16:10 panel (3840x2400) is larger than the standard's output, which the rule did not say.
-        self.assertIn("larger than the standard's output (3840x2400", lab.output_advice("3840x2400@120"))
-        self.assertIn("set Windows or the game to 3840x2160", lab.output_advice("3840x2400@120"))
+        advice = lab.output_advice("3840x2400@120")
+        self.assertIn("a borderless game draws at the desktop's size, so its output was most likely 3840x2400",
+                      advice)
+        self.assertIn("Set Windows' display resolution to 3840x2160 for the test", advice)
+        self.assertIn("rbench reads only the desktop and still says this", advice)
+        self.assertLessEqual(len("3840x2400@120: " + advice), 300, "it stands whole in a check's found text")
         self.assertIn("set the desktop to 3840x2160", lab.output_advice("unreadable"))
 
     def test_what_is_refused(self):

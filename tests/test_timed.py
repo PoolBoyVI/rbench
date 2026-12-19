@@ -408,7 +408,37 @@ class Checks(unittest.TestCase):
     def test_the_times_the_game_was_not_in_front_are_named(self):
         found = self.entries({"foreground": {"polls": 100, "hits": 85, "misses_at_s": [12.5, 12.8, 13.0]}})
         self.assertEqual(found["timed.foreground"]["status"], "warn")
-        self.assertIn("not in front at 12.5, 12.8, 13.0 s of the recording", found["timed.foreground"]["observed"])
+        self.assertIn("not in front from 12.5 to 13.0 s (about 0.5 s) of the recording",
+                      found["timed.foreground"]["observed"])
+        # Second live re-test: an alt-tab of 8.5 s was a list of twelve moments "and later", one of them twice.
+        away = [round(29.3 + 0.25 * step, 1) for step in range(35)] + [30.0, 51.0]
+        self.assertEqual(checks_api._away_spans(away), ["from 29.3 to 37.8 s (about 8.5 s)", "at 51.0 s"])
+        self.assertEqual(checks_api._away_spans(None), [])
+        self.assertEqual(checks_api._away_spans([float(n * 5) for n in range(8)])[-1], "and 2 more time(s)")
+
+    def test_the_captures_warning_is_told_once_and_the_advice_is_whole(self):
+        # Second live re-test: the present-mode change stood in the report three times, and the long advice of
+        # lab.output was cut off in the middle of a word.
+        from rbench import lab, report
+        text = "zone 1 (pass 1): the present mode changed inside the window (Composed: Flip; Hardware: Independent Flip)"
+        run = {"mode": "timed", "status": "complete", "flags": [], "timed": {"scene": "Beach", "seconds": 60},
+               "passes": [{"pass": 1, "zone": 1, "name": "Beach", "seconds": 60, "measured": True}]}
+        results = {"zones": [{"pass": 1}], "capture_health": {"ok": True, "warnings": [text]}}
+        check = checks_api._timed_capture_warnings(results)[0]
+        advice = checks_api.entry("lab.output", "warn", "the desktop at 3840x2160",
+                                  "3840x2400@120: " + lab.output_advice("3840x2400@120"), "run.json machine.display")
+        checks = {"verdict": "valid_with_warnings", "checks": [check, advice]}
+        verdict = report.validity(run, results, checks)
+        self.assertEqual(verdict["warnings"], ["2 check(s) gave a warning: capture.presentation, lab.output"])
+        sentence = report._check_sentence(advice, run["passes"])
+        self.assertIn("still says this)", sentence)
+        self.assertNotIn("...", advice["observed"])
+        self.assertTrue(sentence.endswith("[lab.output]"))
+        # Without that check (a flight, or an older timed run) the capture's warning is told as before.
+        self.assertIn(text, report.validity(run, results, {"verdict": "valid", "checks": []})["warnings"])
+        section = "\n".join(report._presentation_section({"zones": [{"pass": 1, "zone": 1, "name": "Beach",
+                                                                     "diagnostics": {}}]}))
+        self.assertIn("'Tearing allowed' list every value seen", section)
         self.assertEqual(self.entries({"foreground": {"polls": 100, "hits": 90}})["timed.foreground"]["status"], "pass")
 
     def test_a_busy_pc_is_no_warning_of_a_timed_run(self):

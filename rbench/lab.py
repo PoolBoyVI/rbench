@@ -55,9 +55,11 @@ def output_advice(display):
     except ValueError:
         return "set the desktop to %dx%d for the test" % OUTPUT
     if width >= OUTPUT[0] and height >= OUTPUT[1]:
-        return ("this screen is larger than the standard's output (%s, for example a 16:10 panel): the Lab counts a "
-                "%dx%d output and checks screenshots for that size, so set Windows or the game to %dx%d for the "
-                "test" % (size, OUTPUT[0], OUTPUT[1], OUTPUT[0], OUTPUT[1]))
+        # (Short enough to stand whole in a check's "found" text, which holds 300 characters.)
+        return ("a borderless game draws at the desktop's size, so its output was most likely %s. Set Windows' "
+                "display resolution to %dx%d for the test (exclusive fullscreen at %dx%d also meets the rule, but "
+                "rbench reads only the desktop and still says this)" % (size, OUTPUT[0], OUTPUT[1], OUTPUT[0],
+                                                                       OUTPUT[1]))
     return ("this screen is smaller than the standard's output: switch on the driver's supersampling so that "
             "Windows can be set to %dx%d, which the standard allows" % OUTPUT)
 
