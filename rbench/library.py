@@ -65,6 +65,8 @@ PROFILE_COLORS = {"vodka": "#338ced", "kovak": "#e76624", "yotikz": "#00a888"}
 # Folder names that say nothing about the runner (a picked program in a cargo output folder).
 GENERIC_FOLDERS = {"release", "debug", "bin", "target", "x86_64-pc-windows-msvc", "build", "dist", "out", "x64",
                    "win64", "windows", "program files", "downloads", "desktop", "documents"}
+# A folder that only names a version ("v1.0.1", "versions", "current") names no runner: the next one up does.
+VERSION_FOLDER = re.compile(r"(?i)^(v?\d+([._-]\d+)*|versions?|current|latest|app)$")
 DLL_NAMES = re.compile(r"(?i)^(sdl3|msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|concrt140|vccorlib140)\.dll$")
 LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|credits|notice|third[-_]party[-_]notices)([-_.][^\\/]*)?$")
 LICENCE_FOLDERS = ("licenses", "licences", "LICENSES")
@@ -445,7 +447,7 @@ def _seed_of_program(exe_path):
         name = os.path.basename(folder)
         if not name or folder == os.path.dirname(folder):
             break
-        if name.lower() not in GENERIC_FOLDERS and slug(name):
+        if name.lower() not in GENERIC_FOLDERS and not VERSION_FOLDER.match(name) and slug(name):
             return name
         folder = os.path.dirname(folder)
     return os.path.splitext(os.path.basename(exe_path))[0]
@@ -879,8 +881,29 @@ def inspect_program(cfg, exe_path, shader_dir=None):
     if plan["problems"]:
         result["reason"] = "; ".join(plan["problems"])
     result["suggested_name"] = os.path.splitext(detection["exe_name"])[0]
+    result["in_library"] = runners_with_program(cfg, detection.get("sha256"))
+    if result["in_library"]:
+        result["warnings"].append("this exact program is already in your library as %s: you can fly that runner "
+                                  "without adding it again" % ", ".join(result["in_library"]))
     result["git_commit"] = _git_commit(os.path.dirname(os.path.abspath(exe_path)))
     return result
+
+
+def runners_with_program(cfg, sha256):
+    """The display names of the library's runners that have a build of exactly this program (by its SHA-256)."""
+    found = []
+    if not sha256:
+        return found
+    for runner_id in runner_ids(cfg):
+        try:
+            record = get_runner(cfg, runner_id)
+        except LibraryError:
+            continue
+        for build in list_builds(cfg, runner_id):
+            if isinstance(build, dict) and str((build.get("exe") or {}).get("sha256") or "").lower() == str(sha256).lower():
+                found.append(record.get("display_name") or record.get("name") or runner_id)
+                break
+    return found
 
 
 def _picked_runner(cfg, exe_path):

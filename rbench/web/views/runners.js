@@ -87,12 +87,12 @@
       fill(running, RB.loading("Looking for running programs..."));
       let data;
       try { data = await RB.api.get("/api/runners/running"); } catch (error) { fill(running, RB.errorBox(error, "The running programs could not be listed")); return; }
-      const programs = (data.programs || []).filter(p => p.path);
+      const programs = (data.programs || []).filter(p => p.path && p.runner);
       if (!programs.length) {
-        fill(running, RB.statusLine("info", "No running game was found", data.fake ? "Fake mode: there is no real program to pick." : "Start the game, wait for its window, then press the button again. Or pick the program with Browse."));
+        fill(running, RB.statusLine("info", "No running game that rbench can fly was found", data.fake ? "Fake mode: there is no real program to pick." : "Start the game through its runner, wait for its window, then press the button again. Other open programs are not listed. Or pick the runner's program with Browse."));
         return;
       }
-      fill(running, h("div", {class: "sub small mt8 mb6"}, "Programs with a window now. Pick the game:"),
+      fill(running, h("div", {class: "sub small mt8 mb6"}, "Running now and of a kind rbench can fly. Pick the game:"),
         h("div", {class: "table-wrap"}, h("table", {class: "compact"}, h("tbody", null, programs.map(p => h("tr", null,
           h("td", null, p.exe, p.front ? h("span", {class: "tag"}, " in front") : null), h("td", {class: "sub small break"}, p.path),
           h("td", null, RB.action("Use this", async () => {
@@ -278,8 +278,8 @@
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
     const body = h("div");
     const names = [["pick", "Pick program"], ["release", "GitHub release"], ["source", "Build from source"]];
-    const done = record => {
-      RB.loadRunners().catch(() => {});
+    const done = async record => {
+      await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
       if (record && record.status === "ok") {
         RB.toast("good", "Runner added");
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
@@ -289,7 +289,7 @@
         const name = shown && shown === id ? id[0].toUpperCase() + id.slice(1) : shown;
         fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, name ? `${name} is added` : "The runner is added"),
-          h("div", {class: "sub"}, "It is downloaded, checked and in your library. You can close this window."))),
+          h("div", {class: "sub"}, "It is checked and in your library. You can close this window."))),
           h("div", {class: "row end mt12"}, RB.button("Add another runner", () => show(current), "ghost"), RB.button("Done", RB.closeModal, "primary")));
         if (onAdded) onAdded(record);
         else if (RB.route().tab === "runners") RB.render();

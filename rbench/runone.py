@@ -504,6 +504,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
                 status["host_dir"], status["detail"], status["starts"]))
         elif status["state"] == "stale":
             _check(checks, identifier, "warn", "%s; the host is copied again when the run starts" % status["detail"])
+        elif status["state"] == "missing" and target.kind == "library":
+            # A library build's host is made by the run itself (sync_host): nothing to refuse, as its text says.
+            _check(checks, identifier, "note", status["detail"])
         elif status["state"] == "missing":
             _check(checks, identifier, hard, status["detail"] + ("" if live else "; a dry run copies it"))
         else:

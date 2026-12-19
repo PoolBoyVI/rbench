@@ -666,7 +666,15 @@ class Api:
                     path = _module("winutil").process_image(item["pid"])
                 except Exception:
                     path = None
-            found.append({"pid": item["pid"], "exe": item["exe"], "front": item["front"], "path": path})
+            # Only a program rbench can fly is a game to offer: a browser or a chat window is none.
+            runner = False
+            if path:
+                try:
+                    runner = bool(_module("inspect_exe").inspect(path).get("ok"))
+                except Exception:
+                    runner = False
+            found.append({"pid": item["pid"], "exe": item["exe"], "front": item["front"], "path": path,
+                          "runner": runner})
         return {"programs": found, "fake": self.fake}
 
     def runners_inspect(self, params, query, body):

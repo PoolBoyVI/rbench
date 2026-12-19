@@ -353,6 +353,17 @@ class Picked(Base):
         self.assertFalse(found["ok"])
         self.assertIn("shader-replace", found["reason"])
 
+    def test_the_check_says_when_the_program_is_already_in_the_library(self):
+        # Live: a running game was added a second time under another name, and nothing said it was the same program.
+        exe = self.runner_folder()
+        self.assertEqual(library.inspect_program(self.cfg, exe)["in_library"], [])
+        added = library.add_picked(self.cfg, exe)
+        found = library.inspect_program(self.cfg, exe)
+        self.assertEqual(len(found["in_library"]), 1)
+        self.assertTrue(any("already in your library" in text for text in found["warnings"]), found["warnings"])
+        self.assertEqual(library.runners_with_program(self.cfg, "0" * 64), [])
+        self.assertTrue(added["runner"])
+
     def test_git_commit_of_a_checkout_is_read_without_git(self):
         checkout = os.path.join(self.root, "src", "checkout")
         pe_builder.write_file(os.path.join(checkout, ".git", "HEAD"), b"ref: refs/heads/main\n")
@@ -1313,6 +1324,15 @@ class NvProfile(Base):
             with self.assertRaises(library.Busy):
                 library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
         self.assertEqual(fake.calls, [])
+
+
+class NameOfAPickedProgram(unittest.TestCase):
+    def test_a_version_folder_names_no_runner(self):
+        # Live: a game running from ...\\SomeRunner\\versions\\v1.0.1\\game.exe became the runner "v1-0-1".
+        from rbench import library
+        path = os.path.join(os.sep, "apps", "SomeRunner", "versions", "v1.0.1", "game.exe")
+        self.assertEqual(library._seed_of_program(path), "SomeRunner")
+        self.assertEqual(library._seed_of_program(os.path.join(os.sep, "apps", "Other", "game.exe")), "Other")
 
 
 if __name__ == "__main__":

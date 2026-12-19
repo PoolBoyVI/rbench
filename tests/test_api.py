@@ -265,7 +265,7 @@ class Contract(unittest.TestCase):
         data = self.ok("GET", "/api/runners/running")
         keys(self, data, "programs", "fake")
         self.assertTrue(data["programs"])
-        keys(self, data["programs"][0], "pid", "exe", "front", "path")
+        keys(self, data["programs"][0], "pid", "exe", "front", "path", "runner")
 
     def case_runners_inspect(self):
         data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})
