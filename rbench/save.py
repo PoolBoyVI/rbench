@@ -230,6 +230,23 @@ def is_autosave(name, title):
     return name in AUTOSAVE_SLOTS or bool(title and AUTOSAVE_TITLE.match(title))
 
 
+_EARLY_TITLE = re.compile(r"prologue", re.IGNORECASE)
+NEW_SAVE_WARNING = ("Do not use this save: it looks brand new (%s). A save this early may not load into the open "
+                    "world, may start at a mission checkpoint, or may leave the world in an early state. Import "
+                    "a save from a folder or use the ready-made save instead.")
+
+
+def new_save_warning(name, title):
+    """Why a slot is a poor benchmark start, as a warning for the page, or None: the game's own autosave, or a
+    save still in the game's opening chapter. The slot's header tells no play time, so its name and title decide."""
+    early = bool(title and _EARLY_TITLE.search(title))
+    if is_autosave(name, title):
+        return NEW_SAVE_WARNING % ("an autosave from the game's opening" if early else "the game's own autosave")
+    if early:
+        return NEW_SAVE_WARNING % "still in the game's opening chapter"
+    return None
+
+
 def list_slots(data_folder):
     """The save slots of a data folder, newest first: [{"container", "title", "utc", "version", "autosave",
     "path", "problems"}]. Profile and player containers are not slots. Reads only."""
@@ -240,7 +257,8 @@ def list_slots(data_folder):
             continue
         info = check_container(path)
         slots.append({"container": info["container"], "title": info["title"], "utc": info["utc"],
-                      "version": info["version"], "autosave": is_autosave(name, info["title"]), "path": path,
+                      "version": info["version"], "autosave": is_autosave(name, info["title"]),
+                      "warning": new_save_warning(name, info["title"]), "path": path,
                       "problems": info["problems"]})
     slots.sort(key=lambda slot: (slot["utc"] or "", slot["container"]), reverse=True)
     return slots

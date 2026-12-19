@@ -514,7 +514,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
 
     if generic:
         out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
-                                    "the ultrawide lines are vodka's and Kovak's own"))
+                                    "only runners rbench knows by name write the ultrawide lines"))
     elif runner in ("vodka", "kovak"):
         found = log.find(RX_ULTRAWIDE)
         if found:
@@ -577,7 +577,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
     wanted_mode = settings_ini.runner_settings(preset, runner).get("display_mode")
     if generic and wanted_mode in (None, "borderless"):
         out.append(_generic_unknown("conditions.display_mode", "borderless",
-                                    "the borderless line is vodka's and Kovak's own"))
+                                    "only runners rbench knows by name write the borderless line"))
     elif runner in ("vodka", "kovak") and wanted_mode in (None, "borderless"):
         found = log.find(RX_BORDERLESS)
         if found:

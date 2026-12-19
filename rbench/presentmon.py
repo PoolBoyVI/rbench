@@ -60,10 +60,38 @@ STOP_COMMAND_TIMEOUT_S = 30.0
 POLL_S = 0.05
 _MAX_PATH = 259
 _CREATE_NO_WINDOW = 0x08000000
+# The capture must read Windows' trace events as fast as they come: what it cannot take in time is lost, and with
+# it the frames. A game that keeps every core busy can starve a reader of normal priority, so it runs above it.
+_HIGH_PRIORITY_CLASS = 0x00000080
 
 
 class CaptureError(Exception):
     pass
+
+
+def _full_speed(process):
+    """Switch Windows' power-saving slowdown off for the started capture. True, False or None (not tried)."""
+    try:
+        from rbench import winutil
+        return winutil.run_at_full_speed(process._handle)
+    except Exception:
+        return None
+
+
+def _processor_share(capture_pid, runner_pid):
+    """How the capture stood against the game for processor time: {"capture_cpu_s", "capture_priority",
+    "runner_priority"}, each None when it cannot be read. A capture that lost events with next to no processor
+    time was starved; one that used a lot was flooded."""
+    found = {"capture_cpu_s": None, "capture_priority": None, "runner_priority": None}
+    try:
+        from rbench import winutil
+        found["capture_cpu_s"] = winutil.process_cpu_seconds(capture_pid)
+        found["capture_priority"] = winutil.process_priority(capture_pid)
+        if runner_pid:
+            found["runner_priority"] = winutil.process_priority(runner_pid)
+    except Exception:
+        pass
+    return found
 
 
 def qpc():
@@ -410,9 +438,11 @@ class Capture:
             with open(self.stdout_path, "wb") as out, open(self.stderr_path, "wb") as err:
                 try:
                     self._process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                                     cwd=self.run_dir, creationflags=_CREATE_NO_WINDOW)
+                                                     cwd=self.run_dir,
+                                                     creationflags=_CREATE_NO_WINDOW | _HIGH_PRIORITY_CLASS)
                 except OSError as error:
                     raise CaptureError("PresentMon could not be started: %s" % error)
+                self._full_speed = _full_speed(self._process)
         finally:
             self._tool.release()        # held from the check until PresentMon runs (or the start failed)
         deadline = time.monotonic() + SESSION_WAIT_S
@@ -478,6 +508,8 @@ class Capture:
         process = self._process
         counters = self._tool.query_session(self.session)   # before the stop: afterwards there is nothing to query
         qpc_stop = qpc()
+        share = _processor_share(process.pid, self._runner_pid)   # before the stop: afterwards it is gone
+        share["capture_full_speed"] = getattr(self, "_full_speed", None)
         if not counters["exists"]:
             problems.append("the trace session was gone before the stop (status %d): the capture had ended by itself "
                             "and its loss counters could not be read" % counters["status"])
@@ -544,6 +576,7 @@ class Capture:
             "qpc_started": self.qpc_started, "qpc_stop_requested": qpc_stop,
             "ok": not problems, "problems": problems,
         })
+        record.update(share)
         return record
 
     def _stop_stray_session(self):

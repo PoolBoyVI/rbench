@@ -166,6 +166,12 @@ class RealCapture(TempDir):
         self.assertEqual(record["runner_process_id"], 1234)
         self.assertFalse(record["killed"] or record["aborted"] or record["fake"])
         self.assertGreater(record["qpc_stop_requested"], record["qpc_started"])
+        # Live flight: the capture lost nearly every event. It now runs above normal priority, and the record
+        # says how much processor time it got, so a starved capture can be told from a flooded one.
+        self.assertEqual(record["capture_priority"], "high")
+        self.assertIsInstance(record["capture_cpu_s"], float)
+        self.assertIn("runner_priority", record)
+        self.assertIn(record["capture_full_speed"], (True, False))
         # Nothing named like that presents, so there is no file, and the record says so instead of passing as good.
         self.assertFalse(record["csv_exists"])
         self.assertFalse(os.path.exists(capture.csv_path))

@@ -103,6 +103,14 @@ class SlotTest(Case):
         self.assertTrue(save.is_autosave("SARC0003", "( Autom. Speichern) Coast"))
         self.assertFalse(save.is_autosave("SARC0003", "Coast (autosave)"))
 
+    def test_a_brand_new_save_gets_a_warning(self):
+        # Asked for after the live flights: a save still in the prologue is a poor benchmark start.
+        self.assertIsNone(save.new_save_warning("SARC0003", "Gone Fishing"))
+        for name, title in (("SARC0015", "Coast"), ("SARC0003", "(Autosave) Prologue"), ("SARC0003", "prologue")):
+            warning = save.new_save_warning(name, title)
+            self.assertTrue(warning.startswith("Do not use this save"), warning)
+            self.assertIn("ready-made save", warning)
+
     def test_header_title_and_time(self):
         with open(self.blob(SLOT, "v10", "1"), "rb") as handle:
             header = save.read_header(handle.read())

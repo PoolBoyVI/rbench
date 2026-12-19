@@ -87,7 +87,13 @@ class Headlines(unittest.TestCase):
                                         "covers_first_marker=true, covers_last_marker=false, events_lost=354678")
         self.assertTrue(cut.endswith("..."))
         self.assertRegex(cut, r"(true|false|\d)\.\.\.$")
-        self.assertIn("leave the PC alone", plainwords.plain({"id": "capture.frames", "status": "fail"})["advice"])
+        # Live flight, hands off: the capture lost data and the advice blamed the person at the PC.
+        for check_id in ("capture.frames", "capture.lost_events"):
+            self.assertNotIn("leave the PC alone", plainwords.plain({"id": check_id, "status": "fail"})["advice"].lower())
+        self.assertIn("not you", plainwords.plain({"id": "capture.lost_events", "status": "fail"})["advice"])
+        # Two notes do not fit one line, and a cut headline read "the frame capture..".
+        many = plainwords.plain({"id": "run.flags", "status": "warn", "observed": "one thing; another thing"})
+        self.assertEqual(many["headline"], "2 unusual things happened during the run. They are listed under Details.")
         self.assertIn("already in the frame times", plainwords.plain({"id": "clean.odd", "status": "warn"})["headline"])
         self.assertEqual(plainwords.plain({"id": "clean.pipelines", "status": "pass"}), {"headline": "", "advice": ""})
         self.assertEqual(plainwords.plain(None), {"headline": "", "advice": ""})

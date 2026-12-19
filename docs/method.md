@@ -116,6 +116,10 @@ of the `Present` call, the same clock as the plugin's events), `msBetweenPresent
 `AllowsTearing`, `msInPresentAPI` and `msGPUActive`. Before the stop command rbench reads the trace session's own
 counters of lost events and buffers, because PresentMon does not report them when it is stopped from outside.
 
+PresentMon runs at high priority, with Windows' power-saving slowdown switched off for it: what it cannot read in
+time Windows drops, and the frames with it. The run record keeps the processor time it used and its priority next
+to the game's (`capture.capture_cpu_s`, `capture_priority`, `runner_priority`).
+
 From the file rbench keeps the rows of the runner's process, and of those the swap chain with the most presents. The
 capture is healthy when PresentMon and its stop command ended with code 0, nothing was lost, the file has the exact
 header, the time stamps rise strictly and agree with `msBetweenPresents`, the rows are from the runner's program, the

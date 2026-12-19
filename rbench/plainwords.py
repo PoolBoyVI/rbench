@@ -150,12 +150,13 @@ WORDS = {
         "fail": ("The frame capture did not end properly.", RUN_AGAIN)},
     "capture.lost_events": {
         "fail": ("The frame capture lost data, so frames may be missing.",
-                 "Leave the PC alone during the flight: close programs that record, overlay or take pictures of "
-                 "the game, keep its window uncovered, then run again."),
+                 "The recorder could not keep up with Windows, most often because the game left it no processor "
+                 "time. Close other programs and run again; if it comes back with the PC left alone, the cause "
+                 "is not you: send the run's folder with a bug report."),
         "warn": ("The frame capture printed a message while it ran.", "")},
     "capture.frames": {
         "fail": ("The frame capture is incomplete or mixed up, so the figures of this run cannot be trusted.",
-                 "Run again, and leave the PC alone during the flight."),
+                 "Run again. If the capture also lost data, that is the cause: see that check."),
         "warn": ("The game drew to more than one surface. The one with the most frames was measured.", "")},
     "capture.backend": {
         "warn": ("These frames are made up for a practice run. Nothing was measured.", "")},
@@ -289,6 +290,10 @@ def plain(check):
             headline = ("An older rbench checked this run and counted settings that rbench itself may have set: "
                         "{observed}.")
             advice = "Run again: the check now tells this run's own settings from others."
+    if check_id == "run.flags" and status == "warn":
+        notes = [part for part in str(check.get("observed") or "").split("; ") if part.strip()]
+        if len(notes) > 1:              # too much for one line: the list is under Details, whole
+            headline = "%d unusual things happened during the run. They are listed under Details." % len(notes)
     values = {"observed": short_evidence(_clean(check.get("observed")), 140),
               "evidence": short_evidence(_clean(check.get("evidence")), 140),
               "expected": short_evidence(_clean(check.get("expected")), 140)}

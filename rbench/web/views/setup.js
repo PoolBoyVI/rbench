@@ -225,20 +225,22 @@
   };
 
   function slotTable(slots, onPick) {
-    let chosen = slots.find(s => !s.autosave && !(s.problems || []).length) || null;
+    let chosen = slots.find(s => !s.autosave && !s.warning && !(s.problems || []).length) || null;
+    const warned = h("div", {class: "mt10"});
+    const pick = s => { chosen = s; fill(warned, s && s.warning ? RB.statusLine("warn", "Brand-new save", s.warning) : null); onPick(s); };
     const rows = slots.map((s, i) => {
       const radio = h("input", {type: "radio", name: "slot", "aria-label": s.title || s.container});
       if (s === chosen) radio.checked = true;
-      radio.addEventListener("change", () => { chosen = s; onPick(s); });
-      const note = (s.problems || []).length ? s.problems.join("; ") : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
-      return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; chosen = s; onPick(s); } }},
+      radio.addEventListener("change", () => pick(s));
+      const note = (s.problems || []).length ? s.problems.join("; ") : s.warning ? "brand new: do not use" : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
+      return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; pick(s); } }},
         h("td", null, radio), h("td", null, s.title || s.container), h("td", {class: "sub"}, RB.stamp(s.utc)),
         h("td", {class: "sub small break"}, s.runner ? `${RB.nameOf(s.runner)} data` : (s.source === "play" ? "Play once folder" : s.folder)),
         h("td", {class: "sub small"}, note), h("td", {class: "mono small"}, s.version || "")) ;
     });
-    if (chosen) onPick(chosen);
-    return h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Slot"),
-      h("th", null, "Saved"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows)));
+    if (chosen) pick(chosen);
+    return h("div", null, h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Slot"),
+      h("th", null, "Saved"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows))), warned);
   }
 
   PANELS.save = async (ctx, box, info) => {

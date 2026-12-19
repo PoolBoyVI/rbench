@@ -659,6 +659,55 @@ def process_start_time(pid):
         kernel32.CloseHandle(handle)
 
 
+def process_cpu_seconds(pid):
+    """Processor time the process has used so far (kernel plus user) in seconds, or None when it cannot be read."""
+    handle = _open(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+    if handle is None:
+        return None
+    try:
+        times = [ctypes.c_uint64() for _ in range(4)]
+        if kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return round((times[2].value + times[3].value) / 1e7, 3)
+        return None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+PRIORITY_NAMES = {0x40: "idle", 0x4000: "below normal", 0x20: "normal", 0x8000: "above normal", 0x80: "high",
+                  0x100: "realtime"}
+
+
+def process_priority(pid):
+    """The priority class of a process in Task Manager's words ("normal", "high", ...), or None."""
+    handle = _open(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+    if handle is None:
+        return None
+    try:
+        kernel32.GetPriorityClass.argtypes = [wt.HANDLE]
+        kernel32.GetPriorityClass.restype = wt.DWORD
+        value = kernel32.GetPriorityClass(handle)
+        return PRIORITY_NAMES.get(value, "class 0x%x" % value) if value else None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+class _POWER_THROTTLING(ctypes.Structure):
+    _fields_ = [("Version", wt.ULONG), ("ControlMask", wt.ULONG), ("StateMask", wt.ULONG)]
+
+
+def run_at_full_speed(process_handle):
+    """Tell Windows never to slow this process to save power (its "efficiency mode", which a laptop may give to
+    a program without a window). True when Windows took it; best effort, never raises."""
+    try:
+        state = _POWER_THROTTLING(1, 0x1, 0)     # control the execution speed, and leave it unthrottled
+        kernel32.SetProcessInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        kernel32.SetProcessInformation.restype = wt.BOOL
+        return bool(kernel32.SetProcessInformation(wt.HANDLE(int(process_handle)), 4, ctypes.byref(state),
+                                                   ctypes.sizeof(state)))
+    except Exception:
+        return False
+
+
 def wait_pid(pid, timeout_s):
     """True when the process has ended within the time (or was already gone)."""
     handle = _open(pid, _SYNCHRONIZE)
