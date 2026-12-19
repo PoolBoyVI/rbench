@@ -636,7 +636,7 @@ def build(options, warn=None):
     copy_file(proxy, os.path.join(out, "proxy", "xinput1_4.dll"))
     bundled["proxy"] = file_record(proxy)
     copy_app(os.path.join(out, "app"))
-    for name in ("vise", "signing", "source", "inno_setup"):
+    for name in ("vise", "benchmark_save", "signing", "source", "inno_setup"):
         if isinstance(data.get(name), dict):
             bundled[name] = {key: value for key, value in data[name].items() if key not in ("about", "pending")}
     # the installer-only part

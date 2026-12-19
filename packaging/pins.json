@@ -139,6 +139,18 @@
     "recorded_utc": "2026-12-18",
     "note": "ISCC.exe of the windows-2025 image; its version is read from Windows' list of installed programs (the file's own version resource reads 0.0.0.0). A new image with another Inno Setup stops the release until this pin is recorded again (.github/workflows/record-pins.yml prints the values)"
   },
+  "benchmark_save": {
+    "name": "Benchmark save (downloaded on request, not bundled)",
+    "version": 1,
+    "url": "https://github.com/PoolBoyVI/rbench-save/raw/1b26ad8332cede88197544da6df92aef2b90735c/benchmark-save-1.zip",
+    "hosts": ["github.com", "raw.githubusercontent.com"],
+    "file": "benchmark-save-1.zip",
+    "bytes": 284663,
+    "sha256": "fb37d91a51765678462d709eb576948c9559df99da6b5b15a88090f254b4418f",
+    "tree_sha256": "071e72afd3f8ee1f858d0c5c1734832107163748246e3fe25d4f2a5b2a250ec3",
+    "title": "Gone Fishing",
+    "source": "https://github.com/PoolBoyVI/rbench-save/tree/1b26ad8332cede88197544da6df92aef2b90735c"
+  },
   "vise": {
     "name": "VISE Runner Bundle (downloaded on request, not bundled)",
     "version": "0.6.2",

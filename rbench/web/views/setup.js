@@ -282,11 +282,27 @@
           h("div", {class: "row mt10"}, RB.action("Use this slot", () => useSlot(pickedSlot), "primary")));
       } catch (error) { fill(imported, RB.errorBox(error, "No save could be imported from that folder")); }
     }, "ghost");
+    // The ready-made save of this build: one small download, checked against the hash rbench was built with.
+    const ready = data.ready_made || {};
+    const readySlot = slot();
+    const useReady = RB.action("Use the ready-made save", async () => {
+      try {
+        const answer = await act("save", {action: "ready_made"});
+        fill(readySlot, RB.taskPanel(ctx, answer.task, {kind: "download", title: "Ready-made save", onDone: record => {
+          if (record && record.status === "ok") { RB.toast("good", "The ready-made save is in use"); RB.views.setup.reload(); }
+        }}));
+      } catch (error) { fill(readySlot, RB.errorBox(error, "The ready-made save could not be fetched")); }
+    }, "primary");
     const active = data.active;
     fill(box, panel(info.index, info.count, "Benchmark save",
       "Every pass teleports to its zone, so any save that loads into free roam works. Pick a manual save made outside a mission. Use the same snapshot for every run you compare.",
       active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Save snapshot in use",
         [active.title || active.container, active.kind ? RB.words(active.kind) : null, (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
+      ready.available ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
+        h("div", null, "Not far into the game yet? Use the ready-made save: it loads straight into the open world."),
+        h("div", {class: "muted small"}, `${ready.title ? "\"" + ready.title + "\", " : ""}${ready.bytes ? RB.bytes(ready.bytes) + ", " : ""}downloaded from the project's page on GitHub and checked before use. Everyone who uses it starts from the same place, which makes results easier to compare.`)),
+        useReady) : null,
+      readySlot,
       slots.length ? slotTable(slots, s => { chosen = s; }) : null,
       !data.usable ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),

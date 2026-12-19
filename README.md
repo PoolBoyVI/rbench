@@ -36,8 +36,8 @@ You need:
    (image time stamp and size) and never changes it.
 3. **A manual save made in free roam**, outside a mission, in any runner's data folder. No such save yet? The setup
    wizard's "Play once" starts a runner for you (no benchmark): play until free roam, save manually in the pause
-   menu, quit, and rbench takes a copy of that save. A save you have from somewhere else can be imported from its
-   folder in the same step.
+   menu, quit, and rbench takes a copy of that save. Or use the ready-made save the same step offers (one small
+   download), or import a save you have from somewhere else from its folder.
 4. **A graphics card that runs the runners.** rbench is tested on NVIDIA cards (default preset a: 4K output, DLSS
    Quality). On AMD and Intel cards rbench uses preset b (the title's own upscaler) and marks every result "graphics
    vendor not verified".

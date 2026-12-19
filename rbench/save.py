@@ -62,7 +62,15 @@ SAVE_SCHEMA = "rbench-save-snapshot-1"
 PROFILE_SCHEMA = "rbench-profile-snapshot-1"
 SAVE_RECORD = "snapshot.json"
 PROFILE_RECORD = "profile.json"
-KINDS = ("own", "kelvaroq-bundled")
+KINDS = ("own", "kelvaroq-bundled", "bundled")
+# The ready-made benchmark save (packaging/pins.json "benchmark_save"): one zip with save.json and a 7952987A folder
+# that holds one manual slot and the player record, downloaded only when the user asks for it.
+BUNDLED_HOSTS = ("github.com", "raw.githubusercontent.com")
+BUNDLED_MEMBER = re.compile(r"^7952987A/saves/[0-9A-Za-z-]{1,64}/[0-9A-Za-z-]{1,64}/[A-Za-z0-9]+~[0-9A-Fa-f]{16}/v\d{1,6}/"
+                            r"(?:0|1|blobs|manifest)$")
+BUNDLED_MANIFEST = "save.json"
+BUNDLED_MAX_FILE = 64 * 1024 * 1024
+BUNDLED_MAX_FILES = 64
 HASH_METHOD = ("SHA-256 of the UTF-8 text made of one line '<path>\\t<size>\\t<sha256>\\n' for every file under the "
                "snapshot's 7952987A folder, the path relative to the snapshot folder with forward slashes "
                "('7952987A/saves/...'), the lines sorted by path")
@@ -573,6 +581,177 @@ def snapshot_save(cfg, data_folder, container):
                 "created_utc": _utc_now(), "sha256": tree_sha256(temporary), "hash_method": HASH_METHOD}
 
     return _store(cfg, "save", fill, "own")
+
+
+def bundled_pin(data=None):
+    """The pin of the ready-made benchmark save ({version, url, sha256, bytes, tree_sha256, title}), or None when
+    this build names none or its pin is not complete."""
+    try:
+        if data is None:
+            from . import pins
+            data = pins.load()
+        entry = data.get("benchmark_save") if isinstance(data, dict) else None
+    except Exception:                   # no pins in this build: there is no ready-made save to offer
+        return None
+    if not isinstance(entry, dict):
+        return None
+    for key in ("url", "sha256", "tree_sha256"):
+        if not isinstance(entry.get(key), str) or not entry[key]:
+            return None
+    if not str(entry["url"]).startswith("https://github.com/"):
+        return None
+    return dict(entry)
+
+
+def bundled_status(cfg, data=None):
+    """What the setup shows about the ready-made save: {"available", "version", "title", "bytes", "installed"
+    (the id of the snapshot made from it, or None), "reason"}."""
+    pin = bundled_pin(data)
+    if pin is None:
+        return {"available": False, "version": None, "title": None, "bytes": None, "installed": None,
+                "reason": "this build of rbench names no ready-made save"}
+    installed = None
+    try:
+        for record in list_snapshots(cfg, "save"):
+            if record.get("kind") == "bundled" and record.get("sha256") == pin["tree_sha256"]:
+                installed = record.get("id")
+    except Exception:
+        installed = None
+    return {"available": True, "version": pin.get("version"), "title": pin.get("title"), "bytes": pin.get("bytes"),
+            "installed": installed, "reason": None}
+
+
+def unpack_bundled_save(zip_path, target, tree_sha256):
+    """Unpack the ready-made save's zip into `target` (which then holds 7952987A) and check it: only the files of
+    a save tree, each of a sane size, and the tree's hash the pinned one. SaveError says what is wrong."""
+    import zipfile
+    try:
+        archive = zipfile.ZipFile(zip_path)
+    except (OSError, zipfile.BadZipFile) as error:
+        raise SaveError("the ready-made save cannot be opened: %s" % error)
+    with archive:
+        members = [info for info in archive.infolist() if not info.filename.endswith("/")]
+        if len(members) > BUNDLED_MAX_FILES:
+            raise SaveError("the ready-made save holds %d files; a save holds a handful" % len(members))
+        kept = 0
+        for info in members:
+            name = info.filename
+            if name == BUNDLED_MANIFEST:
+                continue
+            if not BUNDLED_MEMBER.match(name):
+                raise SaveError("the ready-made save holds %r, which is no file of a save" % name)
+            if info.file_size > BUNDLED_MAX_FILE:
+                raise SaveError("the ready-made save's %s is %d bytes; no save file is that large" % (
+                    name, info.file_size))
+            path = os.path.join(target, *name.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with archive.open(info) as reader, open(path, "xb") as writer:
+                shutil.copyfileobj(reader, writer)
+            kept += 1
+    if not kept:
+        raise SaveError("the ready-made save holds no save file")
+    found = tree_sha256_of(target)
+    if found != str(tree_sha256).lower():
+        raise SaveError("the ready-made save is not the one this rbench pins (its files hash to %s, the pin says "
+                        "%s)" % (found[:12], str(tree_sha256)[:12]))
+    problems = check_save_tree(target, "own")
+    if problems:
+        raise SaveError("the ready-made save is not a usable save: %s" % "; ".join(problems))
+
+
+def tree_sha256_of(folder):
+    """tree_sha256 of a folder that holds 7952987A (the name the callers of the bundled save read better)."""
+    return tree_sha256(folder)
+
+
+def install_bundled_save(cfg, progress=None, cancel=None, download=None, pin=None):
+    """Download the pinned ready-made benchmark save (only on the user's request), check the zip and its files
+    against the pin, and keep it as a snapshot of kind "bundled". download replaces fetch.download (tests, fake
+    mode); pin replaces the build's own. Returns the snapshot's record; SaveError when anything does not fit."""
+    pin = pin if pin is not None else bundled_pin()
+    if pin is None:
+        raise SaveError("this build of rbench names no ready-made save")
+    if download is None:
+        from . import fetch
+        download = fetch.download
+    root = _kind_dir(cfg, "save")
+    os.makedirs(root, exist_ok=True)
+    work = os.path.join(root, ".download-%s" % secrets.token_hex(4))
+    try:
+        os.makedirs(work)
+        try:
+            fetched = download(pin["url"], work, expected_size=pin.get("bytes"), expected_sha256=pin["sha256"],
+                               allowed_hosts=BUNDLED_HOSTS, progress=progress, cancel=cancel)
+        except SaveError:
+            raise
+        except Exception as error:
+            if type(error).__name__ in ("Cancelled", "KeyboardInterrupt"):
+                raise
+            raise SaveError("the ready-made save could not be downloaded: %s" % error)
+        zip_path = fetched["path"] if isinstance(fetched, dict) else fetched
+        if hosts.sha256_file(zip_path) != str(pin["sha256"]).lower():
+            raise SaveError("the downloaded save does not match its pin")
+
+        def fill(temporary):
+            unpack_bundled_save(zip_path, temporary, pin["tree_sha256"])
+            slot = [path for path in containers_in(title_dir(temporary)) if SLOT.match(container_name(path)[0])][0]
+            player = [path for path in containers_in(title_dir(temporary)) if container_name(path)[0] == PLAYER][0]
+            slot_info, player_info = check_container(slot), check_container(player)
+            return {"schema": SAVE_SCHEMA, "kind": "bundled", "title": slot_info["title"], "utc": slot_info["utc"],
+                    "autosave": False,
+                    "slot": {"container": slot_info["container"], "version": slot_info["version"]},
+                    "player": {"container": player_info["container"], "version": player_info["version"]},
+                    "source": {"kind": "bundled", "version": pin.get("version"), "url": pin["url"]},
+                    "created_utc": _utc_now(), "sha256": tree_sha256(temporary), "hash_method": HASH_METHOD}
+
+        return _store(cfg, "save", fill, "bundled")
+    finally:
+        if os.path.isdir(work):
+            _remove_tree(work)
+
+
+CONSTRUCTED_PACK = (("SARC0000~0c0c0c0c0c0c0c0c", "v1", "Ready-made - Open World", 1792000000,
+                     b"constructed slot of the ready-made save's stand-in\n" * 16),
+                    ("Player~0d0d0d0d0d0d0d0d", "v1", "Player", 1792000000,
+                     b"constructed player record of the ready-made save's stand-in\n" * 12))
+
+
+def constructed_pack(folder):
+    """A stand-in for the ready-made save's download, for fake mode and tests: a zip in `folder` with constructed
+    containers (write_container), and the pin that fits it. Returns (pin, download), where download has
+    fetch.download's shape and "downloads" that zip. Nothing of a real save or of the network is used."""
+    import zipfile
+    os.makedirs(folder, exist_ok=True)
+    tree = os.path.join(folder, "tree")
+    if os.path.isdir(tree):
+        _remove_tree(tree)
+    user = os.path.join(tree, TITLE_ID, *CONSTRUCTED_USER)
+    for container, version, title, seconds, payload in CONSTRUCTED_PACK:
+        write_container(os.path.join(user, container), version, title, seconds, payload)
+    zip_path = os.path.join(folder, "constructed-save.zip")
+    names = []
+    for parent, _folders, files in os.walk(os.path.join(tree, TITLE_ID)):
+        names += [os.path.join(parent, name) for name in files]
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo(BUNDLED_MANIFEST, (2026, 1, 1, 0, 0, 0)), "{}\n")
+        for path in sorted(names):
+            member = os.path.relpath(path, tree).replace(os.sep, "/")
+            with open(path, "rb") as handle:
+                archive.writestr(zipfile.ZipInfo(member, (2026, 1, 1, 0, 0, 0)), handle.read())
+    pin = {"version": 0, "title": CONSTRUCTED_PACK[0][2], "bytes": os.path.getsize(zip_path),
+           "url": "https://github.com/example/constructed/raw/0/constructed-save.zip",
+           "sha256": hosts.sha256_file(zip_path), "tree_sha256": tree_sha256(tree)}
+
+    def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_hosts=(), progress=None,
+                 cancel=None, **_more):
+        target = os.path.join(dest_dir, os.path.basename(zip_path))
+        shutil.copyfile(zip_path, target)
+        if progress is not None:
+            progress(bytes=os.path.getsize(target), total=os.path.getsize(target))
+        return {"path": target, "sha256": hosts.sha256_file(target), "bytes": os.path.getsize(target), "url": url,
+                "final_url": url, "chain": []}
+
+    return pin, download
 
 
 def import_kelvaroq_save(cfg, kelvaroq_info):

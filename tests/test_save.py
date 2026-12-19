@@ -8,6 +8,7 @@ import filecmp
 import json
 import shutil
 import struct
+import tempfile
 import unittest
 from unittest import mock
 
@@ -332,6 +333,91 @@ class DataFolderTest(Case):
         profiles = save.find_profile_containers(self.cfg, environ={})
         self.assertEqual([item["data_folder"] for item in profiles][:1], [configured])
         self.assertEqual({item["version"] for item in profiles}, {"v8"})
+
+
+class ReadyMadeSave(unittest.TestCase):
+    """The ready-made save: a pinned download, checked and kept as a snapshot of kind "bundled". The pack here is
+    constructed (save.constructed_pack); nothing is fetched."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="rbench-ready-save-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.cfg = {"work_dir": os.path.join(self.root, "data"), "fake": False}
+        os.makedirs(self.cfg["work_dir"])
+        self.pin, self.download = save.constructed_pack(os.path.join(self.root, "pack"))
+
+    def test_downloaded_checked_and_kept(self):
+        seen = []
+        record = save.install_bundled_save(self.cfg, progress=lambda **fields: seen.append(fields),
+                                           download=self.download, pin=self.pin)
+        self.assertEqual((record["kind"], record["title"], record["autosave"]),
+                         ("bundled", "Ready-made - Open World", False))
+        self.assertEqual(record["sha256"], self.pin["tree_sha256"])
+        self.assertEqual(record["id"], "bundled-" + self.pin["tree_sha256"][:12])
+        self.assertEqual(record["source"], {"kind": "bundled", "version": 0, "url": self.pin["url"]})
+        self.assertEqual(save.verify_snapshot(save.load_snapshot(self.cfg, "save", record["id"])), [])
+        self.assertEqual(save.check_save_tree(record["dir"], "own"), [])
+        self.assertTrue(seen, "the download reports its progress")
+        # Nothing of the download stays behind, and a second request keeps the same snapshot.
+        saves = os.path.join(save.snapshots_dir(self.cfg), "saves")
+        self.assertEqual(os.listdir(saves), [record["id"]])
+        again = save.install_bundled_save(self.cfg, download=self.download, pin=self.pin)
+        self.assertEqual(again["id"], record["id"])
+        status = save.bundled_status(self.cfg, {"benchmark_save": self.pin})
+        self.assertEqual((status["available"], status["installed"], status["title"]),
+                         (True, record["id"], "Ready-made - Open World"))
+
+    def test_a_pack_that_is_not_the_pinned_one_is_refused(self):
+        saves = os.path.join(save.snapshots_dir(self.cfg), "saves")
+        with self.assertRaises(save.SaveError) as caught:
+            save.install_bundled_save(self.cfg, download=self.download, pin=dict(self.pin, tree_sha256="0" * 64))
+        self.assertIn("not the one this rbench pins", str(caught.exception))
+        with self.assertRaises(save.SaveError) as caught:
+            save.install_bundled_save(self.cfg, download=self.download, pin=dict(self.pin, sha256="1" * 64))
+        self.assertIn("does not match its pin", str(caught.exception))
+
+        def failing(*arguments, **options):
+            raise OSError("no network")
+
+        with self.assertRaises(save.SaveError) as caught:
+            save.install_bundled_save(self.cfg, download=failing, pin=self.pin)
+        self.assertIn("could not be downloaded", str(caught.exception))
+        self.assertEqual(os.listdir(saves), [], "nothing is kept of a refused pack")
+
+    def test_only_the_files_of_a_save_are_unpacked(self):
+        import zipfile
+        for name in ("../outside.txt", "7952987A/saves/u/s/SARC0000~0c0c0c0c0c0c0c0c/v1/extra.exe",
+                     "7952987A/storage/settings/settings.xml", "notes.txt"):
+            with self.subTest(member=name):
+                bad = os.path.join(self.root, "bad.zip")
+                with zipfile.ZipFile(bad, "w") as archive:
+                    archive.writestr(name, b"x")
+                target = os.path.join(self.root, "target-%d" % len(os.listdir(self.root)))
+                with self.assertRaises(save.SaveError) as caught:
+                    save.unpack_bundled_save(bad, target, "0" * 64)
+                self.assertIn("no file of a save", str(caught.exception))
+                self.assertFalse(os.path.exists(os.path.join(self.root, "outside.txt")))
+        empty = os.path.join(self.root, "empty.zip")
+        with zipfile.ZipFile(empty, "w") as archive:
+            archive.writestr(save.BUNDLED_MANIFEST, b"{}")
+        with self.assertRaises(save.SaveError):
+            save.unpack_bundled_save(empty, os.path.join(self.root, "target-empty"), "0" * 64)
+        with self.assertRaises(save.SaveError):
+            save.unpack_bundled_save(os.path.join(self.root, "missing.zip"), os.path.join(self.root, "t"), "0" * 64)
+
+    def test_the_pin_of_this_build(self):
+        # packaging/pins.json names the save by an address at one commit, with the zip's and the tree's hash.
+        pin = save.bundled_pin()
+        self.assertIsNotNone(pin, "this build offers a ready-made save")
+        self.assertRegex(pin["url"], r"^https://github\.com/[\w.-]+/[\w.-]+/raw/[0-9a-f]{40}/benchmark-save-\d+\.zip$")
+        for key in ("sha256", "tree_sha256"):
+            self.assertRegex(pin[key], r"^[0-9a-f]{64}$")
+        self.assertIsInstance(pin["bytes"], int)
+        self.assertIsNone(save.bundled_pin({"benchmark_save": {"url": "https://github.com/o/r/raw/0/x.zip"}}))
+        self.assertIsNone(save.bundled_pin({"benchmark_save": dict(pin, url="http://elsewhere.example/x.zip")}))
+        self.assertIsNone(save.bundled_pin({}))
+        self.assertFalse(save.bundled_status(self.cfg, {})["available"])
+        self.assertIn("bundled", save.KINDS)
 
 
 if __name__ == "__main__":

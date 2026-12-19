@@ -97,7 +97,8 @@ setup offers it.
 
 ## Works with, never includes
 
-rbench works with these and includes none of them: the runners; the launcher runner (optional: when it is installed, rbench
+rbench works with these and includes none of them (the ready-made benchmark save is a separate download, made on
+request; it is the game's data and no part of rbench's source): the runners; the launcher runner (optional: when it is installed, rbench
 starts its command-line program, reads its files, imports its results, and copies its bundled save into rbench's data
 folder only when you choose that save); the build tools you install for source builds (git, rustup, cargo, the Visual
 Studio Build Tools, the Windows SDK); the game.

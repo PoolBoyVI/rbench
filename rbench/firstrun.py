@@ -1080,6 +1080,19 @@ def scan_slots(cfg, folders=None):
     return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP}
 
 
+def _ready_made_status(cfg):
+    """save.bundled_status for the setup's save step; in fake mode a constructed stand-in is always on offer."""
+    save = _module("save")
+    if cfg.get("fake"):
+        return {"available": True, "version": 0, "title": save.CONSTRUCTED_PACK[0][2], "bytes": None,
+                "installed": None, "reason": None}
+    try:
+        return save.bundled_status(cfg)
+    except Exception as error:
+        return {"available": False, "version": None, "title": None, "bytes": None, "installed": None,
+                "reason": "%s: %s" % (type(error).__name__, error)}
+
+
 def save_folder_in(folder, depth=3):
     """The data folder (the folder that holds 7952987A\\saves) at or just below a folder the user picked: the
     folder itself, 7952987A itself, or the one data folder found up to `depth` levels below (an unpacked download
@@ -1135,10 +1148,30 @@ def _act_save(cfg, payload, emitter, bridge, registry):
             kelvaroq = _module("kelvaroq").detect(cfg)
         except Exception:
             kelvaroq = {}
+        result["ready_made"] = _ready_made_status(cfg)
         result.update(active=_public_snapshot(record), active_problems=problems,
                       kelvaroq_save=bool(kelvaroq.get("installed") and kelvaroq.get("bundled_save")),
                       runners=[entry for entry in _runner_entries(cfg) if entry["builds"]])
         return result
+    if action == "ready_made":
+        # The ready-made save of this build (save.install_bundled_save): one download on the user's request, as a
+        # task; its snapshot becomes the save in use. Fake mode "downloads" a constructed stand-in.
+        status = _ready_made_status(cfg)
+        if not status["available"]:
+            raise SetupError("not_found", status["reason"] or "no ready-made save is offered")
+        _refuse_if_busy(cfg, registry, "Downloading the ready-made save")
+
+        def fetch_save(progress=None, cancel=None):
+            if cfg.get("fake"):
+                pin, download = save.constructed_pack(os.path.join(paths.snapshots_dir(cfg), ".constructed-pack"))
+                record = save.install_bundled_save(cfg, progress, cancel, download=download, pin=pin)
+            else:
+                record = save.install_bundled_save(cfg, progress, cancel)
+            save.set_active(cfg, "save", record["id"])
+            return {"snapshot": _public_snapshot(record), "message": "the ready-made save is in use: %s" % (
+                record.get("title") or record["id"])}
+
+        return {"task": registry.start_task("download", fetch_save)}
     if action == "import":
         # A save the user got from somewhere else (a friend's, a download, a backup): the slots of the folder they
         # picked. Nothing is copied yet; "use" then snapshots the slot they choose, as for any other folder.
@@ -1187,7 +1220,7 @@ def _act_save(cfg, payload, emitter, bridge, registry):
             raise SetupError("invalid", str(error))
         save.set_active(cfg, "save", record["id"])
         return {"snapshot": _public_snapshot(record)}
-    _unknown("save", action, ("scan", "import", "use", "play", "kelvaroq"))
+    _unknown("save", action, ("scan", "ready_made", "import", "use", "play", "kelvaroq"))
 
 
 def _act_flight(cfg, payload, emitter, bridge, registry):

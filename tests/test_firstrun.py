@@ -507,6 +507,22 @@ class ProfileAndSave(Base):
             os.makedirs(os.path.join(empty, name, save.TITLE_ID, "saves"))
         self.refused("not_found", "save", {"action": "import", "folder": empty})
 
+    def test_the_ready_made_save_is_fetched_as_a_task_and_used(self):
+        # The owner's request: a user still in the game's opening can use a ready-made save. Fake mode "downloads"
+        # a constructed stand-in through the same code.
+        found = self.act("save", {"action": "scan"})
+        self.assertTrue(found["ready_made"]["available"])
+        self.assertNotEqual(self.states()["save"], "done")
+        answer = self.act("save", {"action": "ready_made"})
+        snapshot = self.registry.wait(answer["task"], 60)
+        self.assertEqual((snapshot["status"], snapshot["kind"]), ("ok", "download"), snapshot)
+        self.assertEqual(snapshot["result"]["snapshot"]["kind"], "bundled")
+        self.assertNotIn("dir", snapshot["result"]["snapshot"])
+        self.assertEqual(self.states()["save"], "done")
+        active = save.active(self.cfg)["save"]
+        self.assertEqual((active["kind"], active["title"]), ("bundled", "Ready-made - Open World"))
+        self.assertEqual(self.act("save", {"action": "scan"})["active"]["kind"], "bundled")
+
     def test_the_kelvaroq_save_needs_kelvaroq(self):
         with mock.patch("rbench.kelvaroq.detect", return_value={"installed": False, "reason": "not installed"}):
             self.refused("not_found", "save", {"action": "kelvaroq"})
