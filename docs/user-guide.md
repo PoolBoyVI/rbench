@@ -202,8 +202,10 @@ with every runner, also one rbench cannot fly.
 
 The run appears in Results like any other, with its verdict, figures and charts; its preset reads "timed" and its
 zone is the scene's name. The checks of a timed run are about the recording only: it lasted the seconds asked for,
-the program was still running at the end and in front, no frame was so long that the game stood still (a load or
-a pause), and the capture is whole.
+the program was still running at the end and in front (after the first three seconds, at least nine looks in ten),
+no frame was so long that the game stood still (a load or a pause), the frames reached the screen the same way
+throughout (switching to another window changes that and gives a warning), and the capture is whole. When no
+sound could be played on the PC, the run says so: watch the clock then.
 
 A timed run's page also has a card **Smoothness and memory**: the stutters (frames more than twice as long as the
 recording's median frame, and more than 4 ms longer), the frames over 16.7, 33.3, 50 and 100 ms, the share of time

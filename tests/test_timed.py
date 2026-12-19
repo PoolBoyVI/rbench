@@ -93,6 +93,42 @@ class Arguments(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code, wrong)
 
 
+class Tones(unittest.TestCase):
+    def test_the_tone_is_a_wave_file(self):
+        import io
+        import wave
+        data = timed.tone_wave(880)
+        with wave.open(io.BytesIO(data), "rb") as handle:
+            self.assertEqual((handle.getnchannels(), handle.getsampwidth(), handle.getframerate()), (1, 2, 22050))
+            frames = handle.readframes(handle.getnframes())
+            self.assertEqual(handle.getnframes(), int(22050 * timed.TONE_MS / 1000.0))
+        self.assertEqual(frames[:2], b"\x00\x00", "it starts from silence")
+        self.assertGreater(max(frames), 0)
+
+    def test_the_next_way_is_tried_when_one_fails(self):
+        # Live re-test: winsound.Beep raised "Failed to beep" on a PC and nobody was told.
+        def sound(broken):
+            played = []
+
+            def way(name):
+                def play(*arguments):
+                    if name in broken:
+                        raise RuntimeError("Failed to %s" % name)
+                    played.append(name)
+                return play
+
+            module = mock.Mock(SND_MEMORY=4, MB_OK=0, PlaySound=way("wave"), Beep=way("beep"),
+                               MessageBeep=way("system"))
+            with mock.patch.dict(sys.modules, {"winsound": module}):
+                return timed._tone(False, 880), played
+
+        self.assertEqual(sound(()), ("wave", ["wave"]))
+        self.assertEqual(sound(("wave",)), ("beep", ["beep"]))
+        self.assertEqual(sound(("wave", "beep")), ("system", ["system"]))
+        self.assertEqual(sound(("wave", "beep", "system")), ("none", []))
+        self.assertIsNone(timed._tone(True, 880), "a fake run plays nothing")
+
+
 class FakeRun(Base):
     def test_a_timed_run_is_an_ordinary_run_folder(self):
         emitter = events.Emitter()
@@ -149,8 +185,8 @@ class FakeRun(Base):
         self.assertEqual(status, {
             "run.passes": "pass", "run.flags": "warn", "run.power": status["run.power"], "run.display": "pass",
             "timed.window": "pass", "timed.program": "pass", "timed.foreground": "pass", "timed.stall": "pass",
-            "capture.session": "pass", "capture.lost_events": "pass", "capture.frames": "pass",
-            "cap.frame_interval_share": "pass"})
+            "timed.tones": "pass", "capture.session": "pass", "capture.lost_events": "pass",
+            "capture.frames": "pass", "capture.presentation": "pass", "cap.frame_interval_share": "pass"})
         # No group of a flight: there is no preset, route, hook or settings file to check.
         self.assertEqual([name for name in status if name.split(".")[0] in ("conditions", "clean", "camera", "title",
                                                                            "hook", "save", "runner")], [])
@@ -268,7 +304,7 @@ class RealProgram(Base):
             mock.patch.object(winutil, "pid_alive", side_effect=lambda pid: self.alive),
             mock.patch.object(winutil, "process_image", return_value=self.image),
             mock.patch.object(winutil, "machine_state", side_effect=lambda sample_s=2.0: _machine()),
-            mock.patch.object(timed, "_tone", lambda fake, frequency: None),
+            mock.patch.object(timed, "_tone", lambda fake, frequency: "wave"),
         ]
         for patch in patches:
             patch.start()
@@ -293,6 +329,12 @@ class RealProgram(Base):
         front = run["timed"]["foreground"]
         self.assertGreater(front["polls"], 20)
         self.assertLess(front["hits"], front["polls"])
+        # The first seconds are not looked at (the player is clicking back in); the looks that missed are kept.
+        self.assertEqual(front["grace_s"], timed.FRONT_GRACE_S)
+        self.assertLess(front["polls"], 10 * 4 - 8)
+        self.assertEqual(len(front["misses_at_s"]), front["polls"] - front["hits"])
+        self.assertGreaterEqual(min(front["misses_at_s"]), timed.FRONT_GRACE_S)
+        self.assertEqual(run["timed"]["tones"], {"start": "wave", "end": "wave"})
         results = read_json(result["run_dir"], "results.json")
         self.assertAlmostEqual(results["zones"][0]["window_s"], 10.0, delta=0.5)
         self.assertEqual(results["capture_health"]["process_id"], 777)
@@ -340,6 +382,34 @@ class Checks(unittest.TestCase):
         self.assertEqual(stalled["status"], "fail")
         self.assertIn("9.0 s", stalled["observed"])
         self.assertEqual(self.entries(zone={"worst_frame_ms": None})["timed.stall"]["status"], "unknown")
+
+    def test_what_the_capture_warned_about_is_a_check(self):
+        # Live re-test: after a switch to another window the report said "with warnings" and the checks "valid".
+        text = "zone 1 (pass 1): the present mode changed inside the window (Composed: Flip; Hardware: Independent Flip)"
+        warned = checks_api._timed_capture_warnings({"capture_health": {"warnings": [text]}})[0]
+        self.assertEqual((warned["id"], warned["status"]), ("capture.presentation", "warn"))
+        self.assertIn(text, warned["observed"])
+        self.assertIn("switching to another window", warned["observed"])
+        self.assertEqual(checks_api._timed_capture_warnings({"capture_health": {"warnings": []}})[0]["status"], "pass")
+        self.assertEqual(checks_api._timed_capture_warnings({}), [])
+
+    def test_a_recording_without_a_tone_says_so(self):
+        def tones(block, flags=()):
+            return checks_api._timed_tone_entry({"mode": "timed", "flags": list(flags), "timed": block})
+
+        self.assertEqual(tones({"tones": {"start": "wave", "end": "beep"}})[0]["status"], "pass")
+        silent = tones({"tones": {"start": "none", "end": "none"}})[0]
+        self.assertEqual(silent["status"], "warn")
+        self.assertIn("could not hear the start and the end of the recording", silent["evidence"])
+        self.assertEqual(tones({"tones": {"start": "wave", "end": None}})[0]["status"], "warn")
+        self.assertEqual(tones({}), [], "a run made before tones were recorded")
+        self.assertEqual(tones({"tones": None}, flags=["fake"])[0]["status"], "pass")
+
+    def test_the_times_the_game_was_not_in_front_are_named(self):
+        found = self.entries({"foreground": {"polls": 100, "hits": 85, "misses_at_s": [12.5, 12.8, 13.0]}})
+        self.assertEqual(found["timed.foreground"]["status"], "warn")
+        self.assertIn("not in front at 12.5, 12.8, 13.0 s of the recording", found["timed.foreground"]["observed"])
+        self.assertEqual(self.entries({"foreground": {"polls": 100, "hits": 90}})["timed.foreground"]["status"], "pass")
 
     def test_a_busy_pc_is_no_warning_of_a_timed_run(self):
         # First live run: the game's own load made "the PC was busy" a warning, with the evidence "flags: none".

@@ -89,7 +89,9 @@ class Runs(unittest.TestCase):
         self.assertEqual((status["lab.output"], status["lab.log"]), ("pass", "pass"))
         with open(os.path.join(result["run_dir"], "report.md"), encoding="utf-8") as handle:
             text = handle.read()
-        self.assertIn("The player says they played to the PortWatch Lab standard, with FSR, on Quality", text)
+        self.assertIn("The player says they played to the PortWatch Lab standard, with FSR, on Quality (said, not "
+                      "checked) |", text)
+        self.assertIn("Note: the PortWatch Lab standard reads: Ray tracing on;", text)
         self.assertEqual(report.run_summary(result["run_dir"])["standard"], lab.NAME)
 
     def test_a_desktop_that_is_not_4k_warns(self):
@@ -100,6 +102,11 @@ class Runs(unittest.TestCase):
         self.assertIn("2560x1440", checks["lab.output"]["observed"])
         detail = report.run_detail(result["run_dir"])
         self.assertTrue(any("2560x1440" in note for note in detail["lab"]["notes"]))
+        self.assertIn("smaller than the standard's output", checks["lab.output"]["evidence"])
+        # Live re-test: a 16:10 panel (3840x2400) is larger than the standard's output, which the rule did not say.
+        self.assertIn("larger than the standard's output (3840x2400", lab.output_advice("3840x2400@120"))
+        self.assertIn("set Windows or the game to 3840x2160", lab.output_advice("3840x2400@120"))
+        self.assertIn("set the desktop to 3840x2160", lab.output_advice("unreadable"))
 
     def test_what_is_refused(self):
         for wrong in ({"standard": lab.NAME}, {"standard": lab.NAME, "upscaler": "none"},
@@ -260,7 +267,7 @@ class Memory(unittest.TestCase):
                                   side_effect=lambda pid: self.memory.pop(0) if self.memory else None),
                 mock.patch.object(winutil, "GpuMemorySampler", lambda: self.video),
                 mock.patch.object(winutil, "machine_state", side_effect=lambda sample_s=2.0: machine()),
-                mock.patch.object(timed, "_tone", lambda fake, frequency: None)):
+                mock.patch.object(timed, "_tone", lambda fake, frequency: "wave")):
             patch.start()
             self.addCleanup(patch.stop)
 

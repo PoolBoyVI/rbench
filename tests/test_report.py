@@ -87,7 +87,7 @@ class Report(Folders):
                   {"id": "conditions.dlss_model", "scope": "run", "status": "unknown", "expected": "K", "observed": "", "evidence": ""}]
         text = report.write_report(self.run_folder(checks=checks))
         self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
-        self.assertIn("- Warning: 1 check(s) gave a warning", text)
+        self.assertIn("- Warning: 1 check(s) gave a warning: ", text)
         self.assertIn("- Frame-rate cap: share, pass 2 (zone 2 downtown): expected at most 5 %, found 7.5 % [cap.share]", text)
         self.assertIn("Could not be decided (the log has no line that could tell):", text)
         self.assertIn("- Rendering conditions: dlss model, whole run: expected K, found (nothing) [conditions.dlss_model]", text)

@@ -498,7 +498,7 @@ def _cap_entries(results, results_problem, frame_rate):
 
 
 TIMED_WINDOW_TOLERANCE_S = 0.5
-TIMED_FRONT_SHARE = 0.95
+TIMED_FRONT_SHARE = 0.9
 TIMED_LONG_FRAME_MS = 1000.0
 TIMED_STALL_MS = 8000.0
 
@@ -546,7 +546,10 @@ def _timed_entries(run, results):
     else:
         share = front.get("hits", 0) / float(front["polls"])
         seen = "in front at %d of %d looks (%.0f %%)" % (front.get("hits", 0), front["polls"], share * 100.0)
-        out.append(entry("timed.foreground", "pass" if share >= TIMED_FRONT_SHARE else "warn", want, seen,
+        misses = front.get("misses_at_s") if isinstance(front.get("misses_at_s"), list) else []
+        when = ("; not in front at %s s of the recording" % ", ".join(str(item) for item in misses[:12])
+                + (" and later" if len(misses) > 12 else "")) if misses else ""
+        out.append(entry("timed.foreground", "pass" if share >= TIMED_FRONT_SHARE else "warn", want, seen + when,
                          "run.json timed.foreground; a game behind another window may draw fewer or no frames"))
     want = "no frame longer than %.0f s (a load or a pause is not the scene)" % (TIMED_STALL_MS / 1000.0)
     worst = zone.get("worst_frame_ms") if zone is not None else None
@@ -576,8 +579,10 @@ def _lab_entries(run_dir, run):
         out.append(entry("lab.output", "unknown", want, "", "run.json machine.display is not recorded"))
     else:
         status = "pass" if shown.startswith("%dx%d" % lab.OUTPUT) else "warn"
-        out.append(entry("lab.output", status, want, shown, "run.json machine.display (a game may still draw at "
-                         "another size: rbench sees the desktop's)"))
+        evidence = "run.json machine.display (a game may still draw at another size: rbench sees the desktop's)"
+        if status == "warn":
+            evidence += "; " + lab.output_advice(shown)
+        out.append(entry("lab.output", status, want, shown, evidence))
     want = "a frame-time log the Lab reads: %d frames and %d s of frame times or more, no frame of %d s" % (
         lab.LOG_RULE["min_frames"], lab.LOG_RULE["min_seconds"], lab.LOG_RULE["max_frame_ms"] / 1000.0)
     rows, problem = lab.measured_frames(run_dir, run)
@@ -601,6 +606,41 @@ def _lab_entries(run_dir, run):
 
 
 TIMED_CAP_SHARE_LIMIT = 0.5
+
+
+def _timed_capture_warnings(results):
+    """capture.presentation: what the analysis warned about in the frames of the recording (results.json
+    capture_health.warnings), as a check, so that the checks and the report's verdict say the same."""
+    health = results.get("capture_health") if isinstance(results, dict) else None
+    warnings = [str(item) for item in (health.get("warnings") or []) if item] if isinstance(health, dict) else []
+    want = "the frames reached the screen the same way for the whole recording"
+    if not isinstance(health, dict):
+        return []
+    if not warnings:
+        return [entry("capture.presentation", "pass", want, "nothing to remark", "results.json capture_health")]
+    hint = ""
+    if any("present mode changed" in item or "not displayed" in item for item in warnings):
+        hint = " (this is what switching to another window, or a window over the game, does)"
+    return [entry("capture.presentation", "warn", want, "; ".join(warnings) + hint,
+                  "results.json capture_health.warnings")]
+
+
+def _timed_tone_entry(run):
+    """timed.tones: whether the player could hear when the recording started and ended."""
+    timed = run.get("timed") if isinstance(run.get("timed"), dict) else {}
+    tones = timed.get("tones")
+    want = "a tone at the start and at the end of the recording"
+    if "fake" in run_flags(run):
+        return [entry("timed.tones", "pass", want, "not played", "a fake run plays no tone")]
+    if not isinstance(tones, dict):
+        return []                               # a run made before tones were recorded
+    silent = [name for name in ("start", "end") if tones.get(name) in (None, "none")]
+    seen = "start: %s, end: %s" % (tones.get("start") or "not played", tones.get("end") or "not played")
+    if silent:
+        return [entry("timed.tones", "warn", want, seen,
+                      "run.json timed.tones: no way to play a sound worked on this PC, so the player could not "
+                      "hear the %s of the recording" % " and the ".join(silent))]
+    return [entry("timed.tones", "pass", want, seen, "run.json timed.tones")]
 
 
 def _timed_cap_entries(results, results_problem):
@@ -633,6 +673,8 @@ def _timed_checks(run_dir, run, run_id, runner, preset_name):
     if isinstance(standard, dict) and standard.get("name") == "portwatch-lab":
         checks.extend(_guarded("lab", _lab_entries, run_dir, run))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
+    checks.extend(_guarded("capture", _timed_capture_warnings, results))
+    checks.extend(_guarded("timed", _timed_tone_entry, run))
     checks.extend(_guarded("cap", _timed_cap_entries, results, results_problem))
     return _finish(run_dir, run_id, runner, preset_name, checks)
 

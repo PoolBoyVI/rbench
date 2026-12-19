@@ -47,6 +47,21 @@ LOG_HEADER = ("Application", "ProcessID", "TimeInSeconds", "MsBetweenPresents")
 LOG_SUFFIX = "-lab-frames.csv"
 
 
+def output_advice(display):
+    """What to do about a desktop that is not the standard's output, in words; display is "3840x2400@120"."""
+    size = str(display or "").split("@")[0]
+    try:
+        width, height = (int(part) for part in size.split("x"))
+    except ValueError:
+        return "set the desktop to %dx%d for the test" % OUTPUT
+    if width >= OUTPUT[0] and height >= OUTPUT[1]:
+        return ("this screen is larger than the standard's output (%s, for example a 16:10 panel): the Lab counts a "
+                "%dx%d output and checks screenshots for that size, so set Windows or the game to %dx%d for the "
+                "test" % (size, OUTPUT[0], OUTPUT[1], OUTPUT[0], OUTPUT[1]))
+    return ("this screen is smaller than the standard's output: switch on the driver's supersampling so that "
+            "Windows can be set to %dx%d, which the standard allows" % OUTPUT)
+
+
 def is_standard_run(run):
     """Whether a run was started as a timed run to the Lab's standard."""
     timed = run.get("timed") if isinstance(run, dict) and isinstance(run.get("timed"), dict) else {}
@@ -170,8 +185,8 @@ def lab_report(run_dir, run, detail_verdict=None):
                      % standard.get("upscaler_words"))
     display = str((run.get("machine") or {}).get("display") or "") if isinstance(run.get("machine"), dict) else ""
     if display and not display.startswith("%dx%d" % OUTPUT):
-        notes.append("the desktop was %s, not %dx%d: the Lab counts tests at a 4K output" % (
-            display.split("@")[0], OUTPUT[0], OUTPUT[1]))
+        notes.append("the desktop was %s, not %dx%d: %s" % (
+            display.split("@")[0], OUTPUT[0], OUTPUT[1], output_advice(display)))
     memory = timed.get("memory") if isinstance(timed.get("memory"), dict) else {}
     ram = memory.get("working_set_peak_mb")
     vram = memory.get("vram_peak_mb")

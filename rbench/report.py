@@ -317,7 +317,8 @@ def validity(run, results, checks):
             reasons.append("%d check(s) failed" % len(grouped["fail"]) if grouped["fail"]
                            else "checks.json gives the verdict invalid")
         elif checks_verdict == "valid_with_warnings":
-            warnings.append("%d check(s) gave a warning" % len(grouped["warn"]) if grouped["warn"]
+            warnings.append("%d check(s) gave a warning: %s" % (len(grouped["warn"]), ", ".join(
+                _distinct(str(check.get("id")) for check in grouped["warn"]))) if grouped["warn"]
                             else "checks.json gives the verdict valid_with_warnings")
     if reasons:
         verdict = "invalid"
@@ -376,10 +377,11 @@ def _preset_words(run):
     if is_timed_run(run):
         standard = _dict(_dict(_dict(run).get("timed")).get("standard"))
         if standard.get("name"):
-            return ("none set by rbench. The player says they played to the %s standard, with %s: %s rbench does "
-                    "not check the game's settings" % (standard.get("title") or standard["name"],
-                                                         standard.get("upscaler_words") or "an upscaler",
-                                                         standard.get("rule") or "")), None
+            return ("none set by rbench. The player says they played to the %s standard, with %s (said, not "
+                    "checked)" % (standard.get("title") or standard["name"],
+                                  standard.get("upscaler_words") or "an upscaler"),
+                    "the %s standard reads: %s" % (standard.get("title") or standard["name"],
+                                                    str(standard.get("rule") or "").rstrip(".")))
         return ("none: the game ran with the settings the player chose; a timed run sets and checks none of "
                 "them"), None
     if not _safe_preset_name(name):

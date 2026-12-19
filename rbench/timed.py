@@ -46,6 +46,9 @@ SCENES = ("Driving through the city", "Walking in the city", "Open country", "Ni
 FAKE_EXE = "rbench-fake-game.exe"
 # After the end mark the capture runs on for this long, so that its last row is newer than the mark.
 TAIL_S = 1.0
+# The first seconds of a recording are not looked at for "the game in front": the player is still clicking back in.
+FRONT_GRACE_S = 3.0
+FRONT_MISSES_KEPT = 60
 TAIL_MIN_S = 0.3
 POLL_S = 0.25
 # Programs with a window that are never the game: the shell's own, and rbench's.
@@ -216,15 +219,52 @@ class _Marks:
         return ticks
 
 
+TONE_MS = 250
+
+
+def tone_wave(frequency, milliseconds=TONE_MS, rate=22050):
+    """A short tone as the bytes of a WAV file (16-bit mono, faded in and out so that it does not click)."""
+    import array
+    import io
+    import math
+    import wave
+    count = int(rate * milliseconds / 1000.0)
+    fade = max(1, int(rate * 0.01))
+    samples = array.array("h")
+    for index in range(count):
+        level = min(1.0, index / float(fade), (count - 1 - index) / float(fade))
+        samples.append(int(12000 * level * math.sin(2.0 * math.pi * frequency * index / rate)))
+    if samples.itemsize != 2 or array.array("h", [1]).tobytes() != b"\x01\x00":
+        samples.byteswap()                          # WAV is little-endian
+    out = io.BytesIO()
+    with wave.open(out, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(samples.tobytes())
+    return out.getvalue()
+
+
 def _tone(fake, frequency):
-    """A short tone the player hears in the game (the countdown is on rbench's window, which is not in front)."""
+    """A short tone the player hears in the game (the countdown is on rbench's window, which is not in front).
+    Returns how it was played: "wave" (through the sound device, as any program's sound), "beep" (the system's
+    beep, where there is one), "system" (Windows' default sound), "none" when no way worked, None in a fake run.
+    Never raises: the run goes on without a tone, and its record says so."""
     if fake:
-        return
+        return None
     try:
         import winsound
-        winsound.Beep(frequency, 180)
-    except Exception:                               # no sound device: the run goes on without the tone
-        pass
+    except Exception:
+        return "none"
+    for how, play in (("wave", lambda: winsound.PlaySound(tone_wave(frequency), winsound.SND_MEMORY)),
+                      ("beep", lambda: winsound.Beep(frequency, TONE_MS)),
+                      ("system", lambda: winsound.MessageBeep(winsound.MB_OK))):
+        try:
+            play()
+            return how
+        except Exception:                           # that way is not there on this PC: the next one
+            continue
+    return "none"
 
 
 class _Stop(Exception):
@@ -240,6 +280,9 @@ class _Watch:
         self.state, self.cancel, self.target, self.fake = state, cancel, target, fake
         self.polls = self.hits = 0
         self.counting = False
+        self.count_from = 0.0           # looks before this moment are not counted (the player is clicking back in)
+        self.recording_from = 0.0
+        self.misses = []                # seconds into the recording of the looks that found another window in front
         self.memory = {"working_set_peak_mb": None, "private_peak_mb": None, "vram_peak_mb": None, "samples": 0}
         self.next_memory = 0.0
         self.video = None               # winutil.GpuMemorySampler while the recording runs
@@ -256,9 +299,13 @@ class _Watch:
             raise _Stop("failed", "runner_exited", "%s (process %d) ended before the recording was over"
                         % (self.target["exe"], self.target["pid"]))
         if self.counting:
-            self.polls += 1
-            if winutil.foreground_pid() == self.target["pid"]:
-                self.hits += 1
+            now = time.perf_counter()
+            if now >= self.count_from:
+                self.polls += 1
+                if winutil.foreground_pid() == self.target["pid"]:
+                    self.hits += 1
+                elif len(self.misses) < FRONT_MISSES_KEPT:
+                    self.misses.append(round(now - self.recording_from, 1))
             self.look_at_memory()
 
     def look_at_memory(self):
@@ -355,7 +402,7 @@ def _record(run_id, label, target, scene, seconds, countdown, machine, display_s
         "preset": {"name": PRESET_NAME, "sha256": None, "content_sha256": None},
         "route": {"name": ROUTE_NAME, "sha256": None, "fingerprint": fingerprint(scene, seconds, (standard or {}).get("name")), "zones": [1],
                   "warm_lap": False, "scene": scene, "seconds": seconds},
-        "timed": {"scene": scene, "seconds": seconds, "countdown_s": countdown, "foreground": None,
+        "timed": {"scene": scene, "seconds": seconds, "countdown_s": countdown, "foreground": None, "tones": None,
                   "memory": None, "standard": standard,
                   "started_by": "rbench did not start the program: it was already running"},
         "provider": None,
@@ -519,9 +566,13 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             for left in range(countdown, 0, -1):
                 log("recording starts in %d s" % left)
                 watch.wait(1.0 / speed)
-            _tone(fake, 880)
+            tones = {"start": _tone(fake, 880), "end": None}
             marks.write("phase", "flight")
+            watch.recording_from = time.perf_counter()
+            watch.count_from = watch.recording_from + FRONT_GRACE_S / speed
             watch.counting = True
+            if tones["start"] == "none":
+                log("WARNING no tone could be played on this PC: watch the clock, the recording has started")
             log("recording: play %r for %d s; a second tone marks the end" % (scene, seconds))
             log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "flight", "planned_s": seconds,
                                  "flight_s": 0.0, "measured": True})
@@ -537,7 +588,8 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             marks.write("finish", "flyover")
             watch.counting = False
             state.record["timeline_qpc"]["finished"] = marks.write("finish", "session")
-            _tone(fake, 660)
+            tones["end"] = _tone(fake, 660)
+            state.record["timed"]["tones"] = tones
             log("recorded %d s; the capture is being stopped" % seconds)
             log.event("pass", **{"pass": 1, "zone": 1, "name": scene, "phase": "finished", "planned_s": seconds,
                                  "flight_s": float(seconds), "measured": True})
@@ -567,7 +619,8 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             return {"run": None, "run_dir": state.run_dir, "status": status, "verdict": None, "fps": None,
                     "exit_code": runone.EXIT_CODES.get(status, 1), "failure": failure}
         if state.record.get("timed") is not None:
-            state.record["timed"]["foreground"] = None if fake else {"polls": watch.polls, "hits": watch.hits}
+            state.record["timed"]["foreground"] = None if fake else {
+                "polls": watch.polls, "hits": watch.hits, "grace_s": FRONT_GRACE_S, "misses_at_s": watch.misses}
             state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
             measured = watch.memory["samples"] or watch.memory["vram_peak_mb"] is not None
             state.record["timed"]["memory"] = None if fake or not measured else dict(watch.memory)
