@@ -276,7 +276,9 @@ class CompleteRun(RunFolder):
             "dropped_share": 0.0, "present_modes": ["Hardware: Independent Flip"], "allows_tearing": [1],
             "frame_interval_share": 0.0, "gpu_active_p50_ms": 22.5, "in_present_p50_ms": 0.25, "cpu_busy_p50_ms": 24.75,
             "sync_intervals": [0], "present_flags": [512], "other_swap_chain_presents": 0,
-            "first_present_after_start_ms": 0.0, "last_present_before_end_ms": 15.0})
+            "first_present_after_start_ms": 0.0, "last_present_before_end_ms": 15.0,
+            "frames_cover_share": one["diagnostics"]["frames_cover_share"]})
+        self.assertGreater(one["diagnostics"]["frames_cover_share"], 0.99)
 
         # Zone 2: every 50 ms: 61 presents, 60 frame times.
         two = results["zones"][1]

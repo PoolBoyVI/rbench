@@ -52,6 +52,10 @@ def _empty_figures():
     return figures
 
 
+# Frame times that fill less than this share of a window are no measurement of it (a capture that lost frames).
+FRAMES_COVER_MIN = 0.5
+
+
 def _zone_entry(window, capture, hz):
     figures = stats.zone_figures(capture["qpc"], window["start_qpc"], window["end_qpc"], hz)
     lo, hi = figures["first_index"], figures["end_index"]
@@ -77,6 +81,9 @@ def _zone_entry(window, capture, hz):
                                       - bisect.bisect_left(others, window["start_qpc"])),
         "first_present_after_start_ms": ((qpc[lo] - window["start_qpc"]) * 1000.0 / hz) if presents else None,
         "last_present_before_end_ms": ((window["end_qpc"] - qpc[hi - 1]) * 1000.0 / hz) if presents else None,
+        # How much of the window the frame times fill: 1.0 for a whole capture, next to 0 when frames are missing.
+        "frames_cover_share": (min(1.0, sum(frametimes) / 1000.0 / figures["window_s"])
+                               if samples and figures["window_s"] else 0.0),
     }
     entry = {
         "pass": window["pass"], "zone": window["zone"], "name": window["name"],
@@ -214,6 +221,10 @@ def _capture_health(run, capture, windows, zone_entries, hz):
                             % (label, diagnostics["other_swap_chain_presents"]))
         if entry["samples"] == 0:
             problems.append("%s: the capture has no frame time inside the window" % label)
+        elif diagnostics.get("frames_cover_share", 1.0) < FRAMES_COVER_MIN:
+            problems.append("%s: the capture's %d frame time(s) fill only %.0f %% of the window, so its figures "
+                            "say nothing about the pass" % (label, entry["samples"],
+                                                            100.0 * diagnostics["frames_cover_share"]))
         if diagnostics["dropped_share"] > DROPPED_SHARE_WARNING:
             warnings.append("%s: %.0f %% of the presents were flagged as not displayed: "
                             "was the game window covered or minimised?" % (label, 100.0 * diagnostics["dropped_share"]))

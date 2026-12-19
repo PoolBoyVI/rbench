@@ -1147,5 +1147,18 @@ class RunHistory(Folders):
         with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["label"], "")
 
+class OneFrameIsNoFigure(unittest.TestCase):
+    def test_a_pass_with_almost_no_frames_shows_no_mean(self):
+        # Live flight: the capture lost its frames, one frame was left in the measured lap, and the lists showed
+        # "31.75" as if it were a result.
+        from rbench import report
+        whole = {"fps_mean_of_zones": 31.75, "zones": [{"diagnostics": {"frames_cover_share": 1.0}}]}
+        thin = {"fps_mean_of_zones": 31.75, "zones": [{"diagnostics": {"frames_cover_share": 0.0005}}]}
+        old = {"fps_mean_of_zones": 31.75, "zones": [{"diagnostics": {}}]}
+        self.assertEqual(report.shown_mean(whole), 31.75)
+        self.assertIsNone(report.shown_mean(thin))
+        self.assertEqual(report.shown_mean(old), 31.75)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1626,6 +1626,17 @@ def compare_data(run_dirs, include_invalid=False):
     return _compare(list(run_dirs), include_invalid)[0]
 
 
+def shown_mean(results):
+    """The run's mean of zones for a page, or None when a measured pass holds too few frames to be a figure at all
+    (a capture that lost its frames: one frame is no frame rate)."""
+    results = _dict(results)
+    for zone in _list(results.get("zones")):
+        share = _dict(_dict(zone).get("diagnostics")).get("frames_cover_share")
+        if isinstance(share, (int, float)) and share < 0.5:
+            return None
+    return _number(results.get("fps_mean_of_zones"))
+
+
 def run_summary(run_dir):
     """One row of the run history: id, date, runner, build, preset, zones, label, verdict, mean of zones and the
     check counts. Never raises; an unreadable folder gives a row whose fields are None."""
@@ -1644,7 +1655,7 @@ def run_summary(run_dir):
             "build_label": build["label"] if run else None, "version": _dict(run.get("runner")).get("version"),
             "preset": _dict(run.get("preset")).get("name"), "zones": _list(route.get("zones")),
             "warm_lap": route.get("warm_lap"), "label": run.get("label") or "", "status": run.get("status"),
-            "verdict": verdict["verdict"], "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),
+            "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
             "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
             "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
             "job": _dict(run.get("job")).get("id"), "kelvaroq": is_kelvaroq_run(run),
@@ -1780,7 +1791,7 @@ def run_detail(run_dir):
         "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir), "lab": lab_part, "timed": extras,
         "verdict": verdict,
         "overall": dict(_zone_figures(overall), zone=None, name="all zones (pooled)") if overall else None,
-        "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")),
+        "fps_mean_of_zones": shown_mean(results),
         "zones": [_zone_figures(entry) for entry in _dicts(results.get("zones"))],
         "warm_lap_zones": [_zone_figures(entry) for entry in _dicts(results.get("warm_lap_zones"))],
         "timing": {"world_reached_s": _seconds_between(run, "runner_started", "first_event"),
