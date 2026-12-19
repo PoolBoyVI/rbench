@@ -144,8 +144,12 @@ FLAG_TEXT = {
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
                      "and the capture broker stopped PresentMon in order",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (see runner.nvprofile)",
-    "generic_profile": "the runner has a generic profile: checks that read a named runner's own lines answer unknown",
-    "generic_settings_dropped": "preset settings the generic runner's exe does not know were left out of its file",
+    "generic_profile": "rbench does not know this runner by name, so a few checks that need a known runner's log "
+                       "could not be decided",
+    "generic_settings_dropped": "settings this runner does not know were left out of its settings file",
+    "capture_problems": "the frame capture reported problems when it stopped (see the frame capture's checks)",
+    "capture_failed": "the frame capture did not stop cleanly (see the frame capture's checks)",
+    "capture_aborted": "the frame capture was ended without its regular stop",
     "runner_elevated": "the runner ran elevated, with the app's rights (see runner.integrity)",
     display.FLAG_NOT_SHOWN: display.FLAG_WORDS[display.FLAG_NOT_SHOWN] + " (see run.display)",
     display.FLAG_LID_CHANGED: display.FLAG_WORDS[display.FLAG_LID_CHANGED] + " (see run.display)",
@@ -636,7 +640,8 @@ def _timed_capture_warnings(results):
     if not warnings:
         return [entry("capture.presentation", "pass", want, "nothing to remark", "results.json capture_health")]
     hint = ""
-    if any("present mode changed" in item or "not displayed" in item for item in warnings):
+    if any("not displayed" in item or "present mode" in item for item in warnings) \
+            and not any("another window" in item for item in warnings):
         hint = " (this is what switching to another window, or a window over the game, does)"
     return [entry("capture.presentation", "warn", want, "; ".join(warnings) + hint,
                   "results.json capture_health.warnings")]

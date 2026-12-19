@@ -64,10 +64,30 @@ class Headlines(unittest.TestCase):
     def test_a_check_without_words_of_its_own_still_says_something(self):
         self.assertEqual(plainwords.plain({"id": "conditions.new_thing", "status": "fail"})["headline"],
                          "New thing was not as this run needs it (the game's rendering settings).")
-        unknown = plainwords.plain({"id": "conditions.no_ultrawide", "status": "unknown"})
-        self.assertEqual(unknown["headline"], "rbench could not tell from the runner's log whether no ultrawide was "
+        unknown = plainwords.plain({"id": "conditions.some_option", "status": "unknown"})
+        self.assertEqual(unknown["headline"], "rbench could not tell from the runner's log whether some option was "
                                               "as the preset asks.")
         self.assertEqual(unknown["advice"], plainwords.NOTHING_TO_DO)
+        # Second live flight: "whether no ultrawide was as the preset asks" read badly.
+        self.assertEqual(plainwords.plain({"id": "conditions.no_ultrawide", "status": "unknown"})["headline"],
+                         "This runner's log does not say whether an ultrawide picture was in use.")
+        self.assertEqual(plainwords.plain({"id": "conditions.display_mode", "status": "unknown"})["advice"],
+                         plainwords.NOTHING_TO_DO)
+
+    def test_what_the_second_live_flight_showed(self):
+        # A run checked before the fix lists every value fixed by the environment, the run's own included: the
+        # words must not tell the user to close launchers for values rbench set itself.
+        old = plainwords.plain({"id": "conditions.environment_overrides", "status": "fail",
+                                "observed": "resolution=3840x2160 (BOGDY_RESOLUTION), dlss_preset=K (BOGDY_DLSS_PRESET)"})
+        self.assertTrue(old["headline"].startswith("An older rbench checked this run"), old["headline"])
+        self.assertEqual(old["advice"], "Run again: the check now tells this run's own settings from others.")
+        # Evidence ends at a word, not in the middle of one.
+        cut = plainwords.short_evidence("results.json capture_health: ok=false, rows=1234, swap_chains=1, "
+                                        "qpc_monotonic=true, ms_between_presents_consistent=true, "
+                                        "covers_first_marker=true, covers_last_marker=false, events_lost=354678")
+        self.assertTrue(cut.endswith("..."))
+        self.assertRegex(cut, r"(true|false|\d)\.\.\.$")
+        self.assertIn("leave the PC alone", plainwords.plain({"id": "capture.frames", "status": "fail"})["advice"])
         self.assertIn("already in the frame times", plainwords.plain({"id": "clean.odd", "status": "warn"})["headline"])
         self.assertEqual(plainwords.plain({"id": "clean.pipelines", "status": "pass"}), {"headline": "", "advice": ""})
         self.assertEqual(plainwords.plain(None), {"headline": "", "advice": ""})

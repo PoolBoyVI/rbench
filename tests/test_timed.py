@@ -390,6 +390,11 @@ class Checks(unittest.TestCase):
         self.assertEqual((warned["id"], warned["status"]), ("capture.presentation", "warn"))
         self.assertIn(text, warned["observed"])
         self.assertIn("switching to another window", warned["observed"])
+        # The analysis's own words name the cause since the second live flight: it is then not said twice.
+        own = ("zone 1 (pass 1): the way frames reached the screen changed inside the window, as when another window "
+               "or an overlay comes over the game (present modes Composed: Flip; Hardware: Independent Flip)")
+        self.assertEqual(checks_api._timed_capture_warnings({"capture_health": {"warnings": [own]}})[0]["observed"],
+                         own[:297] + "..." if len(own) > 300 else own)
         self.assertEqual(checks_api._timed_capture_warnings({"capture_health": {"warnings": []}})[0]["status"], "pass")
         self.assertEqual(checks_api._timed_capture_warnings({}), [])
 

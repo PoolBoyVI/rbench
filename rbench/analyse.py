@@ -218,7 +218,8 @@ def _capture_health(run, capture, windows, zone_entries, hz):
             warnings.append("%s: %.0f %% of the presents were flagged as not displayed: "
                             "was the game window covered or minimised?" % (label, 100.0 * diagnostics["dropped_share"]))
         if len(diagnostics["present_modes"]) > 1:
-            warnings.append("%s: the present mode changed inside the window (%s)"
+            warnings.append("%s: the way frames reached the screen changed inside the window, as when another "
+                            "window or an overlay comes over the game (present modes %s)"
                             % (label, "; ".join(diagnostics["present_modes"])))
     health["ok"] = not problems
     return health

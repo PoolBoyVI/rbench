@@ -80,7 +80,11 @@ WORDS = {
         "fail": ("Frame generation was on. It adds frames the game did not render, so the frame rate cannot be "
                  "compared.", "Switch frame generation off and run again.")},
     "conditions.reflex": {
-        "fail": ("Reflex was on, which the preset switches off.", RUN_AGAIN)},
+        "fail": ("Reflex was on, which the preset switches off.", RUN_AGAIN),
+        "unknown": ("This runner's log does not say whether Reflex was off.", "")},
+    "conditions.no_ultrawide": {
+        "fail": ("The picture was set up for an ultrawide screen, which the preset does not use.", RUN_AGAIN),
+        "unknown": ("This runner's log does not say whether an ultrawide picture was in use.", "")},
     "conditions.ray_tracing": {
         "fail": ("Ray tracing was not as the preset asks for.", RUN_AGAIN)},
     "conditions.frame_rate": {
@@ -90,7 +94,8 @@ WORDS = {
     "conditions.frame_rate_cap": {
         "fail": ("The runner limited the frame rate in another way than the preset asks for.", RUN_AGAIN)},
     "conditions.display_mode": {
-        "fail": ("The game's window was not in the mode the preset asks for.", RUN_AGAIN)},
+        "fail": ("The game's window was not in the mode the preset asks for.", RUN_AGAIN),
+        "unknown": ("This runner's log does not say which window mode the game used.", "")},
     "conditions.console": {
         "fail": ("The game started with another console's settings than the preset asks for.", RUN_AGAIN)},
     "conditions.presentation": {
@@ -133,8 +138,9 @@ WORDS = {
         "fail": ("The runner reported an error during the measured lap.", RUN_AGAIN)},
     "camera.track": {
         "fail": ("The camera did not stay on the route: {evidence}.",
-                 "Run again. If it happens every time, this runner does not follow the route closely enough for "
-                 "its result to be compared with others."),
+                 "Run again. If the same numbers come back every time, this runner places the camera a little "
+                 "differently from the route, and its result cannot be ranked against other runners until rbench "
+                 "knows this runner."),
         "warn": ("The camera left the route during the warm lap, which is not measured.", ""),
         "unknown": ("The camera's path could not be checked.", "")},
     "camera.timing": {
@@ -144,10 +150,12 @@ WORDS = {
         "fail": ("The frame capture did not end properly.", RUN_AGAIN)},
     "capture.lost_events": {
         "fail": ("The frame capture lost data, so frames may be missing.",
-                 "Close other programs that record or overlay the game, then run again."),
+                 "Leave the PC alone during the flight: close programs that record, overlay or take pictures of "
+                 "the game, keep its window uncovered, then run again."),
         "warn": ("The frame capture printed a message while it ran.", "")},
     "capture.frames": {
-        "fail": ("The frame capture is incomplete or mixed up, so the figures cannot be trusted.", RUN_AGAIN),
+        "fail": ("The frame capture is incomplete or mixed up, so the figures of this run cannot be trusted.",
+                 "Run again, and leave the PC alone during the flight."),
         "warn": ("The game drew to more than one surface. The one with the most frames was measured.", "")},
     "capture.backend": {
         "warn": ("These frames are made up for a practice run. Nothing was measured.", "")},
@@ -239,7 +247,12 @@ def short_evidence(text, limit=EVIDENCE_CHARS):
     text = _PROFILE.sub("%USERPROFILE%", text)
     text = _RUN_FOLDER.sub(lambda _match: "<run>\\", text)
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 3]
+    if " " in cut[limit // 2:]:                     # end at a word, not in the middle of one
+        cut = cut[:cut.rindex(" ")]
+    return cut.rstrip(" ,;:(") + "..."
 
 
 def plain(check):
@@ -268,6 +281,14 @@ def plain(check):
             own = ("%s differs from what other runs have (%s)." % (what[:1].upper() + what[1:], topic),
                    SAME_SETTINGS)
     headline, advice = own
+    if check_id == "conditions.environment_overrides" and status == "fail":
+        found = str(check.get("observed") or "")
+        if "which this run did not set" not in found and ", not " not in found and "is missing" not in found:
+            # A run checked before rbench learnt to tell its own variables apart: the finding lists every value,
+            # the run's own included, so it cannot say that something else set them.
+            headline = ("An older rbench checked this run and counted settings that rbench itself may have set: "
+                        "{observed}.")
+            advice = "Run again: the check now tells this run's own settings from others."
     values = {"observed": short_evidence(_clean(check.get("observed")), 140),
               "evidence": short_evidence(_clean(check.get("evidence")), 140),
               "expected": short_evidence(_clean(check.get("expected")), 140)}

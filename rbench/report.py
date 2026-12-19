@@ -110,8 +110,8 @@ FLAG_WORDS = {
     "generic_settings_dropped": "settings the runner does not know were left out of its settings file "
                                 "(flag generic_settings_dropped)",
     "runner_elevated": "the runner ran elevated, with the app's rights (flag runner_elevated)",
-    "generic_profile": "the runner has a generic profile: the checks that read a named runner's own log lines answer "
-                       "unknown (flag generic_profile)",
+    "generic_profile": "rbench does not know this runner by name, so a few checks that need a known runner's log "
+                       "could not be decided (flag generic_profile)",
     "harness_gone": "the harness ended without its clean-up; the next run found its lock "
                     "(flag harness_gone)",
     "settings_xml_given": "an experiment: a settings.xml of the game was put into the data folder before the "
@@ -287,7 +287,11 @@ def validity(run, results, checks):
         health = _dict(results.get("capture_health"))
         if not zones:
             reasons.append("no measured pass has figures")
-        if health.get("ok") is not True:
+        # When the capture's own checks failed they say it, in plain words (capture.lost_events, capture.frames):
+        # the raw health record is then not told a second time here; the Frame capture section lists it.
+        told = any(str(_dict(check).get("id") or "").startswith("capture.") and _dict(check).get("status") == "fail"
+                   for check in _list(_dict(checks).get("checks")))
+        if health.get("ok") is not True and not told:
             problems = _list(health.get("problems"))
             reasons.append("the frame capture is not healthy: %s"
                            % ("; ".join(str(item) for item in problems) if problems else "no health record"))
