@@ -1080,6 +1080,37 @@ def scan_slots(cfg, folders=None):
     return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP}
 
 
+def save_folder_in(folder, depth=3):
+    """The data folder (the folder that holds 7952987A\\saves) at or just below a folder the user picked: the
+    folder itself, 7952987A itself, or the one data folder found up to `depth` levels below (an unpacked download
+    often has a folder or two around it). None when there is none, or more than one."""
+    save = _module("save")
+    folder = os.path.normpath(folder)
+    if os.path.isdir(os.path.join(save.title_dir(folder), "saves")):
+        return os.path.dirname(save.title_dir(folder)) if os.path.basename(folder).upper() == save.TITLE_ID \
+            else folder
+    found, level = [], [folder]
+    for _ in range(depth):
+        below = []
+        for parent in level:
+            try:
+                names = sorted(os.listdir(parent))[:200]
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(parent, name)
+                if not os.path.isdir(path):
+                    continue
+                if name.upper() == save.TITLE_ID and os.path.isdir(os.path.join(path, "saves")):
+                    found.append(parent)
+                else:
+                    below.append(path)
+        if found:
+            break
+        level = below
+    return found[0] if len(found) == 1 else None
+
+
 def _latest_play_folder(cfg, runner):
     """The newest Play once data folder of a runner (to continue in it: the profile is already there)."""
     root = os.path.join(paths.snapshots_dir(cfg), "play")
@@ -1107,6 +1138,25 @@ def _act_save(cfg, payload, emitter, bridge, registry):
         result.update(active=_public_snapshot(record), active_problems=problems,
                       kelvaroq_save=bool(kelvaroq.get("installed") and kelvaroq.get("bundled_save")),
                       runners=[entry for entry in _runner_entries(cfg) if entry["builds"]])
+        return result
+    if action == "import":
+        # A save the user got from somewhere else (a friend's, a download, a backup): the slots of the folder they
+        # picked. Nothing is copied yet; "use" then snapshots the slot they choose, as for any other folder.
+        folder = payload.get("folder")
+        if not isinstance(folder, str) or not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise SetupError("invalid", "pick the folder that holds the save: a runner's data folder, the folder "
+                                        "%s in it, or a folder that holds one of them" % save.TITLE_ID)
+        found = save_folder_in(folder)
+        if found is None:
+            raise SetupError("not_found", "no save was found in %s: the folder must hold %s\\saves (a runner's data "
+                                          "folder), be %s itself, or hold one such folder" % (folder, save.TITLE_ID,
+                                                                                            save.TITLE_ID))
+        result = scan_slots(cfg, [found])
+        for slot in result["slots"]:
+            slot["source"] = "import"
+        result["folder"] = found
+        if not result["slots"]:
+            raise SetupError("not_found", "%s holds no save slot" % found)
         return result
     if action == "use":
         folder, container = payload.get("folder"), payload.get("container")
@@ -1137,7 +1187,7 @@ def _act_save(cfg, payload, emitter, bridge, registry):
             raise SetupError("invalid", str(error))
         save.set_active(cfg, "save", record["id"])
         return {"snapshot": _public_snapshot(record)}
-    _unknown("save", action, ("scan", "use", "play", "kelvaroq"))
+    _unknown("save", action, ("scan", "import", "use", "play", "kelvaroq"))
 
 
 def _act_flight(cfg, payload, emitter, bridge, registry):

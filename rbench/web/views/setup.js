@@ -269,6 +269,19 @@
             : RB.statusLine("warn", res.message || "No usable save slot was found in the folder of this play", res.help || data.help));
       }}));
     });
+    // A save from somewhere else (a friend's, a download, a backup): pick its folder, then one of its slots.
+    const imported = slot();
+    const importSave = RB.action("Import a save from a folder", async () => {
+      const path = await RB.pickFolder("data_folder");
+      if (!path) return;
+      try {
+        const found = await act("save", {action: "import", folder: path});
+        let pickedSlot = null;
+        fill(imported, h("h3", {class: "mt12"}, "Slots in the folder you picked"),
+          slotTable(found.slots || [], s => { pickedSlot = s; }),
+          h("div", {class: "row mt10"}, RB.action("Use this slot", () => useSlot(pickedSlot), "primary")));
+      } catch (error) { fill(imported, RB.errorBox(error, "No save could be imported from that folder")); }
+    }, "ghost");
     const active = data.active;
     fill(box, panel(info.index, info.count, "Benchmark save",
       "Every pass teleports to its zone, so any save that loads into free roam works. Pick a manual save made outside a mission. Use the same snapshot for every run you compare.",
@@ -277,7 +290,7 @@
       slots.length ? slotTable(slots, s => { chosen = s; }) : null,
       !data.usable ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),
-        h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here."))) : null,
+        h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here. Or import a save you have from somewhere else: pick the folder that holds its 7952987A folder."))) : null,
       data.kelvaroq_save ? h("div", {class: "banner mt10"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, `Optional: ${RB.kelName()} is installed, so its bundled save can be used instead.`),
         h("div", {class: "muted small"}, "Copied to rbench's folder on this PC only. Needed for the parity job with that runner; never shipped.")),
@@ -286,8 +299,8 @@
           catch (error) { fill(result, RB.errorBox(error, "That save cannot be used")); }
         }, "ghost")) : null,
       result,
-      h("div", {class: "row mt14"}, slots.length ? RB.action("Use this slot", () => useSlot(chosen), "primary") : null, picker, playForSave),
-      taskSlot, played, RB.runningTaskPanels(ctx, ["play"])));
+      h("div", {class: "row mt14"}, slots.length ? RB.action("Use this slot", () => useSlot(chosen), "primary") : null, picker, playForSave, importSave),
+      imported, taskSlot, played, RB.runningTaskPanels(ctx, ["play"])));
   };
 
   PANELS.flight_check = async (ctx, box, info) => {

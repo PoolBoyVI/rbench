@@ -65,7 +65,9 @@ wizard again on the next start.
    with title, date and version; autosaves are marked as a poor choice. Pick a **manual save made in free roam,
    outside a mission**: rbench snapshots the slot. No usable slot? "Play once to make a save" starts the runner with
    your profile already in place: play until free roam (the opening of the game can take a while), save manually in
-   the pause menu, quit, and pick the new slot. When the launcher runner is installed, "Use the launcher runner's save" copies the launcher runner's
+   the pause menu, quit, and pick the new slot. Have a save from somewhere else (another PC, a backup, one a friend
+   gave you)? "Import a save from a folder": pick the folder that holds its `7952987A` folder (a folder or two
+   around it is fine), then one of its slots; rbench keeps its own copy. When the launcher runner is installed, "Use the launcher runner's save" copies the launcher runner's
    bundled save instead. There is no Skip: a benchmark cannot start without a save.
 8. **Flight check.** One run of zone 1 (about 3 minutes) with the runner you choose: the hook loads, the plugin is
    ready, the game reaches the world, zone 1 is flown and the camera stays on the route. A failure names the step,

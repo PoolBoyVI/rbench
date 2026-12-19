@@ -476,6 +476,37 @@ class ProfileAndSave(Base):
         self.assertEqual(self.states()["profile"], "done")
         self.assertEqual(save.active(self.cfg)["profile"]["id"], profile["snapshot"]["id"])
 
+    def test_a_save_from_somewhere_else_is_imported_from_its_folder(self):
+        # The owner's request after the first live flights: a user who has not played far can bring a save.
+        data = self.copy_fixture_data()
+        outer = os.path.join(self.root, "download", "unpacked")
+        os.makedirs(outer)
+        moved = os.path.join(outer, "savegame")
+        shutil.move(data, moved)
+        self.assertEqual(self.act("save", {"action": "scan"})["slots"], [], "rbench knows no folder with a save")
+        # The folder picked may be the data folder, its 7952987A, or a folder or two around it.
+        for picked in (moved, os.path.join(moved, save.TITLE_ID), outer, os.path.dirname(outer)):
+            found = self.act("save", {"action": "import", "folder": picked})
+            self.assertEqual(found["folder"], moved, picked)
+            self.assertTrue(found["usable"])
+            self.assertEqual({slot["source"] for slot in found["slots"]}, {"import"})
+            self.assertIn(MANUAL_SLOT, {slot["container"] for slot in found["slots"]})
+        used = self.act("save", {"action": "use", "folder": moved, "container": MANUAL_SLOT})
+        self.assertEqual(used["snapshot"]["title"], "Downtown - Day 5")
+        self.assertEqual(self.states()["save"], "done")
+        # rbench keeps its own copy: the folder the save came from may go.
+        shutil.rmtree(moved)
+        self.assertEqual(save.active(self.cfg)["save"]["id"], used["snapshot"]["id"])
+        empty = os.path.join(self.root, "no-save-here")
+        os.makedirs(os.path.join(empty, "something"))
+        self.refused("not_found", "save", {"action": "import", "folder": empty})
+        self.refused("invalid", "save", {"action": "import", "folder": os.path.join(self.root, "missing")})
+        self.refused("invalid", "save", {"action": "import"})
+        # Two saves side by side: the user has to pick one of them.
+        for name in ("a", "b"):
+            os.makedirs(os.path.join(empty, name, save.TITLE_ID, "saves"))
+        self.refused("not_found", "save", {"action": "import", "folder": empty})
+
     def test_the_kelvaroq_save_needs_kelvaroq(self):
         with mock.patch("rbench.kelvaroq.detect", return_value={"installed": False, "reason": "not installed"}):
             self.refused("not_found", "save", {"action": "kelvaroq"})
