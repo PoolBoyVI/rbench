@@ -774,7 +774,8 @@
       const amount = [share !== null ? `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}` : null,
                       num(p.compiled) ? `${p.compiled} compiled` : null].filter(Boolean).join(", ");
       if (counts.textContent !== amount) counts.textContent = amount;
-      fillBar.style.width = share === null ? (running ? "8%" : "100%") : `${Math.round(share * 100)}%`;
+      fillBar.style.width = !running && task.status === "ok" ? "100%"      // done is a full bar, whatever was counted
+        : share === null ? (running ? "8%" : "100%") : `${Math.round(share * 100)}%`;
       if (share === null) bar.removeAttribute("aria-valuenow");
       else bar.setAttribute("aria-valuenow", String(Math.round(share * 100)));
       const lines = task.lines || [];

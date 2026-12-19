@@ -92,8 +92,8 @@
           RB.action("Browse", async () => { const picked = await RB.pickFolder("shader_dir"); if (picked) { shader.value = picked; await inspect(); } })))),
       version.field,
       h("p", {class: "note"}, "rbench copies the program and its folders into its library; the original folder is only read."),
-      taskSlot,
-      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton));
+      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton),
+      taskSlot);      // below the button: a progress box that appears must not move the button from under the pointer
   }
 
   function releaseTab(ctx, body, done) {
@@ -172,8 +172,9 @@
     repo.addEventListener("keydown", ev => { if (ev.key === "Enter") lookUp(); });
     fill(body,
       h("div", {class: "field"}, h("label", null, "GitHub repository"), h("div", {class: "input-row"}, repo, RB.action("Look up", lookUp))),
-      h("div", {class: "row mb10"}, pre), list, taskSlot,
-      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton));
+      h("div", {class: "row mb10"}, pre), list,
+      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton),
+      taskSlot);      // below the button: a second click of a double click must not land on the box's Cancel
   }
 
   const SOURCE_NOTICE = "Building runs this project's own build scripts on this PC with your rights; build only projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.";
@@ -243,8 +244,9 @@
     };
     fill(body,
       h("div", {class: "field"}, h("label", null, "GitHub repository"), h("div", {class: "input-row"}, repo, ref, other, RB.action("Check", makePlan))),
-      planSlot, taskSlot,
-      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buildButton));
+      planSlot,
+      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buildButton),
+      taskSlot);
   }
 
   // tab: "pick" | "release" | "source"; onAdded() after a runner was added.
@@ -260,7 +262,9 @@
         RB.toast("good", "Runner added");
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         const result = record.result || {};
-        const name = result.display_name || result.name || result.runner || null;
+        const id = result.runner || result.id || null;
+        const shown = result.display_name || (id ? RB.nameOf(id) : null) || result.name || id;
+        const name = shown && shown === id ? id[0].toUpperCase() + id.slice(1) : shown;
         fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, name ? `${name} is added` : "The runner is added"),
           h("div", {class: "sub"}, "It is downloaded, checked and in your library. You can close this window."))),
