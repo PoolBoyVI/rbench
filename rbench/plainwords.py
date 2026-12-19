@@ -150,9 +150,9 @@ WORDS = {
         "fail": ("The frame capture did not end properly.", RUN_AGAIN)},
     "capture.lost_events": {
         "fail": ("The frame capture lost data, so frames may be missing.",
-                 "The recorder could not keep up with Windows, most often because the game left it no processor "
-                 "time. Close other programs and run again; if it comes back with the PC left alone, the cause "
-                 "is not you: send the run's folder with a bug report."),
+                 "Windows did not hand the frame data to the recorder. This can last for hours on a PC and is "
+                 "not caused by you: restart the PC and run again. If it stays, close other tools that record or "
+                 "show frame rates (overlays, performance monitors) and send the run's folder with a bug report."),
         "warn": ("The frame capture printed a message while it ran.", "")},
     "capture.frames": {
         "fail": ("The frame capture is incomplete or mixed up, so the figures of this run cannot be trusted.",

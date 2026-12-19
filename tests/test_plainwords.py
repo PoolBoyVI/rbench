@@ -90,7 +90,9 @@ class Headlines(unittest.TestCase):
         # Live flight, hands off: the capture lost data and the advice blamed the person at the PC.
         for check_id in ("capture.frames", "capture.lost_events"):
             self.assertNotIn("leave the PC alone", plainwords.plain({"id": check_id, "status": "fail"})["advice"].lower())
-        self.assertIn("not you", plainwords.plain({"id": "capture.lost_events", "status": "fail"})["advice"])
+        lost = plainwords.plain({"id": "capture.lost_events", "status": "fail"})["advice"]
+        self.assertIn("not caused by you", lost)
+        self.assertIn("restart the PC", lost)       # what cleared it on the test PC, after five lost flights
         # Two notes do not fit one line, and a cut headline read "the frame capture..".
         many = plainwords.plain({"id": "run.flags", "status": "warn", "observed": "one thing; another thing"})
         self.assertEqual(many["headline"], "2 unusual things happened during the run. They are listed under Details.")
