@@ -70,6 +70,9 @@ def build_parser():
     timed.add_argument("--lab", metavar="UPSCALER", choices=("dlss", "fsr", "xess", "game"),
                        help="you play to the PortWatch Lab's testing standard, with this upscaler (dlss, fsr, xess "
                        "or game): the run records it and is 120 s long unless --seconds says otherwise")
+    look = commands.add_parser("inspect", help="what a runner's program is and whether rbench can fly it "
+                               "(read from its bytes; the program is not started)")
+    look.add_argument("program", help="the runner's .exe")
     run = commands.add_parser("run", help="one benchmark run")
     run.add_argument("runner", help="runner id (see: runners), or kelvaroq")
     run.add_argument("--build", help="build key (default: the runner's default build)")
@@ -706,6 +709,23 @@ def cmd_play(cfg, runner, build, purpose, data_dir, out):
     return 0
 
 
+def cmd_inspect(program, out):
+    import json
+    from . import inspect_exe
+    if not os.path.isfile(program):
+        _say(out, "no such file: %s" % program)
+        return runone.EXIT_USAGE
+    try:
+        found = inspect_exe.inspect(program)
+    except (OSError, ValueError) as error:
+        _say(out, "not a program rbench can read: %s" % error)
+        return 1
+    _say(out, json.dumps(found, indent=1, sort_keys=True, default=str))
+    _say(out, "rbench can fly this runner (profile %s)" % found.get("profile") if found.get("ok")
+         else "rbench cannot fly this program: %s (a timed run records any program)" % found.get("reason"))
+    return 0 if found.get("ok") else 1
+
+
 def cmd_timed(cfg, process, scene, seconds, countdown, label, out, lab_upscaler=None):
     from . import timed
     if not process:
@@ -764,6 +784,8 @@ def main(argv):
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
                               settings_xml=arguments.settings_xml, build=arguments.build)
+        if arguments.command == "inspect":
+            return cmd_inspect(arguments.program, out)
         if arguments.command == "timed":
             return cmd_timed(cfg, arguments.process, arguments.scene, arguments.seconds, arguments.countdown,
                              arguments.label, out, arguments.lab)

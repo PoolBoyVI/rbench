@@ -7,6 +7,12 @@ Release build (CI, from verified pinned inputs only):
     python -I tools/build_dist.py --out dist\rbench --fetched build\fetched --launchers build\launcher
                                   --proxy build\proxy\xinput1_4.dll
 
+Test build of a project that is not published yet (the same verified pinned inputs as a release; the image says
+that it is no release, names no release page and its update check has nothing to ask):
+
+    python -I tools/build_dist.py --unpublished --out <folder> --fetched <fetched> --launchers <folder>
+                                  --proxy <dll>
+
 Local build (a developer's check; inputs from this PC, each checked as far as a pin exists, bundled.json marked
 "release": false):
 
@@ -476,6 +482,9 @@ def write_source_txt(out, data, hook_manifest):
         source_zip = (hook_manifest.get("source_zip") or {}).get("name") or "hook-pack-%s-source.zip" % number
         lines.append("  hook pack %s: %s, published with the hook-pack release and with this installer" % (
             number, source_zip))
+    if not url:
+        lines.append("  (This build is a test image of a project that is not published yet: it has no release "
+                     "page, and it is not for distribution.)")
     lines += ["", "Every third-party part, its licence and where its source is: LICENSES\\README.txt and NOTICE.md."]
     with open(os.path.join(out, "SOURCE.txt"), "w", encoding="utf-8", newline="\r\n") as handle:
         handle.write("\n".join(lines) + "\n")
@@ -532,9 +541,10 @@ def build(options, warn=None):
             pins.require(data, name, ("sha256",))
         if not options.fetched:
             raise BuildError("a release build needs --fetched (tools/fetch_pinned.py); use --local for a local build")
-        if not pins.source_url(data):
+        if not pins.source_url(data) and not options.unpublished:
             raise BuildError("a release build needs the project's page in packaging/pins.json (source.url): the "
-                             "About page, SOURCE.txt and the update check name it")
+                             "About page, SOURCE.txt and the update check name it. For a test image of a project "
+                             "that is not published yet, add --unpublished")
         inputs = inputs_from_fetched(os.path.abspath(options.fetched), data)
         inputs["bootstrapper_terms"] = options.bootstrapper_terms
     else:
@@ -553,7 +563,12 @@ def build(options, warn=None):
         notice_text = handle.read()
 
     prepare_out(out)
-    bundled = {"schema": pins.BUNDLED_SCHEMA, "version": __version__, "release": release, "stand_ins": []}
+    unpublished = bool(release and getattr(options, "unpublished", False))
+    is_release = release and not unpublished    # the inputs are a release's; an unpublished image is none
+    bundled = {"schema": pins.BUNDLED_SCHEMA, "version": __version__, "release": is_release, "stand_ins": []}
+    if unpublished:
+        bundled["stand_ins"].append("a test build of a project that is not published: no release page, no "
+                                    "update check, not for distribution")
     # runtime
     runtime = os.path.join(out, "runtime")
     if release:
@@ -655,10 +670,10 @@ def build(options, warn=None):
     copy_file(notice_path, os.path.join(out, "NOTICE.md"))
     write_source_txt(out, data, manifest)
     # a first manifest so that every file is assigned to a part (the licence step counts it), then the final one
-    write_install_manifest(out, release)
+    write_install_manifest(out, is_release)
     parts = write_licences(out, inputs, notice_text, bundled, release, warn, extra_parts)
-    files = write_install_manifest(out, release)
-    info = {"schema": BUILD_INFO_SCHEMA, "version": __version__, "release": release, "python_tag": tag,
+    files = write_install_manifest(out, is_release)
+    info = {"schema": BUILD_INFO_SCHEMA, "version": __version__, "release": is_release, "python_tag": tag,
             "python_version": made["version"], "bootstrapper": bool(inputs.get("bootstrapper")),
             "dist": out, "parts": parts, "stand_ins": bundled["stand_ins"],
             "hook_pack_source_zip": inputs.get("hook_pack_source")}
@@ -914,6 +929,8 @@ def make_parser():
     parser.add_argument("--launchers", default=None)
     parser.add_argument("--proxy", default=None)
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--unpublished", action="store_true",
+                        help="a test image from the pinned inputs of a project without a published page yet")
     parser.add_argument("--python-home", default=None)
     parser.add_argument("--presentmon", default=None)
     parser.add_argument("--hook-pack", default=None)

@@ -286,6 +286,24 @@ class Refusals(_Build):
         with self.assertRaises(build_dist.BuildError) as caught:
             self.build(Inputs(self.folder, source=None))
         self.assertIn("source.url", str(caught.exception))
+        self.assertIn("--unpublished", str(caught.exception))
+
+    def test_a_test_image_of_a_project_that_is_not_published(self):
+        # Live test: a tester could not assemble the image at all while the project had no page yet.
+        inputs = Inputs(self.folder, source=None)
+        report = self.build(inputs, "--unpublished")
+        out = report["out"] if "out" in report else inputs.out
+        bundled = pins.read(os.path.join(out, "app", "bundled.json"))
+        self.assertFalse(bundled["release"])
+        self.assertTrue(any("not published" in item for item in bundled["stand_ins"]), bundled["stand_ins"])
+        self.assertIsNone(pins.source_url(bundled))
+        text = read(os.path.join(out, "SOURCE.txt"))
+        self.assertIn("a test image of a project that is not published yet", text)
+        self.assertNotIn("https://github.com/", text)
+        # The inputs are a release's all the same: the embeddable runtime, the pinned loader, the hook pack.
+        self.assertTrue(os.path.isfile(os.path.join(out, "runtime", "python.exe")))
+        self.assertTrue(os.path.isfile(os.path.join(out, build_dist.LOADER_NAME)))
+        self.assertEqual(build_dist.verify_install(out), [])
 
     def test_a_part_without_its_licence_fails(self):
         inputs = Inputs(self.folder)

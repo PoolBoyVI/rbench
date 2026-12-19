@@ -57,6 +57,34 @@ class ProfileTable(unittest.TestCase):
         self.assertEqual(found["profile"], "yotikz")
         self.assertTrue(found["features"]["pipeline_lists"])
 
+    def test_the_command_line_says_whether_a_runner_can_be_flown(self):
+        # Live test: a tester had to call the module by hand to learn whether rbench can fly a runner.
+        import io
+        import json
+        try:
+            from rbench import cli
+        except (ImportError, AttributeError, OSError) as error:
+            self.skipTest("the command line needs Windows: %s" % error)
+        folder = tempfile.mkdtemp(prefix="rbench-inspect-cli-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        good = os.path.join(folder, "tequila.exe")
+        with open(good, "wb") as handle:
+            handle.write(pe_builder.runner_pe("TEQUILA", None))
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_inspect(good, out), 0)
+        text = out.getvalue()
+        self.assertIn("rbench can fly this runner (profile larp-generic)", text)
+        self.assertEqual(json.loads(text[:text.rindex("}") + 1])["prefix"], "TEQUILA")
+        other = os.path.join(folder, "notes.exe")
+        with open(other, "wb") as handle:
+            handle.write(b"not a program")
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_inspect(other, out), 1)
+        self.assertIn("rbench can", out.getvalue())
+        out = io.StringIO()
+        self.assertEqual(cli.cmd_inspect(os.path.join(folder, "missing.exe"), out), 2)
+        self.assertEqual(cli.build_parser().parse_args(["inspect", good]).program, good)
+
     def test_other_prefix_is_generic(self):
         found = inspect(pe_builder.runner_pe("TEQUILA", None), "tequila.exe")
         self.assertTrue(found["ok"], found["reason"])

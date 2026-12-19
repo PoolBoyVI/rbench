@@ -327,6 +327,9 @@ A timed run of a game that is already running needs the least from a checkout: P
 (`%LOCALAPPDATA%\rbench`), and a console started as administrator: `python -I bench.py timed` lists the programs,
 `python -I bench.py timed <program> --scene "..."` records one.
 
+`python -I bench.py inspect <runner>.exe` says whether rbench can fly a runner's program on the route (it reads the
+file and starts nothing).
+
 A real run from a checkout needs a console started as administrator (the capture helper accepts only the installed
 launchers), the hook pack unpacked into `hookpack\`, and rbench's controller proxy built with `proxy\build.cmd`
 (Visual Studio 2022 Build Tools or newer). The launchers are built with `launcher\build.cmd`, the install image with
