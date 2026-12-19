@@ -57,6 +57,13 @@ NOT_A_GAME = frozenset((
     "startmenuexperiencehost.exe", "systemsettings.exe", "dwm.exe", "lockapp.exe", "taskmgr.exe", "ctfmon.exe",
     "msedgewebview2.exe", "rbench.exe", "rbench-cli.exe", "rbench-capture.exe",
 ))
+# Everyday programs that are seldom what a timed run should record: still offered, but after everything else, so
+# that the default is the game and not the largest window on the desktop.
+DESKTOP_APPS = frozenset((
+    "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "claude.exe", "code.exe", "notepad.exe",
+    "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "discord.exe", "slack.exe",
+    "teams.exe", "ms-teams.exe", "spotify.exe", "steam.exe", "steamwebhelper.exe", "obs64.exe", "outlook.exe",
+))
 TARGETS_LIMIT = 40
 EXE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,120}\.exe$", re.IGNORECASE)
 
@@ -131,7 +138,8 @@ def targets(cfg):
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
         found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
-    found.sort(key=lambda item: (-item["area"], item["exe"].lower(), item["pid"]))
+    found.sort(key=lambda item: (item["exe"].lower() in DESKTOP_APPS, -item["area"], item["exe"].lower(),
+                                 item["pid"]))
     return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"]} for item in found[:TARGETS_LIMIT]]
 
 

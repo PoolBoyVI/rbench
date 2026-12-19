@@ -771,7 +771,8 @@
       if (kind !== shownKind) { statusIcon.replaceChildren(icon(kind, 16)); shownKind = kind; }
       const words = [opts.title || RB.taskWords(task.kind), running ? "running" : RB.words(task.status)].join(": ");
       if (what.textContent !== words) what.textContent = words;
-      const amount = [share !== null ? `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}` : null,
+      // A finished task says what it fetched, not a part of a total that was only an estimate.
+      const amount = [share !== null ? (!running && task.status === "ok" ? RB.bytes(p.bytes) : `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}`) : null,
                       num(p.compiled) ? `${p.compiled} compiled` : null].filter(Boolean).join(", ");
       if (counts.textContent !== amount) counts.textContent = amount;
       fillBar.style.width = !running && task.status === "ok" ? "100%"      // done is a full bar, whatever was counted
@@ -788,7 +789,7 @@
         message.hidden = !task.message;
         message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
         if (task.message && message.textContent !== task.message) message.textContent = task.message;
-        if (cancel.isConnected) {
+        if (buttonSlot.contains(cancel)) {       // also for a box drawn after its task ended (not yet on the page)
           const hadFocus = document.activeElement === cancel;
           buttonSlot.replaceChildren(dismiss);
           if (hadFocus) dismiss.focus();

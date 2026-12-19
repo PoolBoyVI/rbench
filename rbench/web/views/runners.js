@@ -438,6 +438,7 @@
         RB.action("Remove runner", async () => {
           const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results.", "Remove runner", {danger: true});
           if (!ok) return;
+          RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle Bin, which can take a moment`, 15000);
           await RB.api.del(`/api/runners/${enc(runner.id)}`);
           RB.toast("good", "Runner removed");
           await RB.loadRunners();

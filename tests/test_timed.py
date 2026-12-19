@@ -477,5 +477,19 @@ class Checks(unittest.TestCase):
         self.assertFalse(checks_api.is_timed(fake))
 
 
+class TheGameComesFirst(unittest.TestCase):
+    def test_everyday_programs_are_listed_after_the_game(self):
+        # Live: "Program to record" defaulted to a chat app, because its window was the largest.
+        from unittest import mock
+        from rbench import timed
+        processes = [{"pid": 11, "name": "claude.exe", "ppid": 1}, {"pid": 12, "name": "game.exe", "ppid": 1},
+                     {"pid": 13, "name": "chrome.exe", "ppid": 1}]
+        with mock.patch.object(timed.winutil, "window_processes", return_value={11: 900, 12: 100, 13: 500}), \
+                mock.patch.object(timed.winutil, "foreground_pid", return_value=11), \
+                mock.patch.object(timed.winutil, "list_processes", return_value=processes):
+            found = timed.targets({})
+        self.assertEqual([item["exe"] for item in found], ["game.exe", "claude.exe", "chrome.exe"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -277,6 +277,12 @@
         tableBox),
       runBox);
     await load();
-    ctx.on(batch => { if (batch.some(ev => ev.type === "run_finished")) load(); });
+    // A finished run, job or timed recording: the list is read again at once, and once more when the run's report
+    // (written just after) is in place.
+    ctx.on(batch => {
+      if (!batch.some(ev => ev.type === "run_finished" || ev.type === "job_finished" || ev.type === "task_finished")) return;
+      load();
+      ctx.later(2500, load);
+    });
   };
 })();

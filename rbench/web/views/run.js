@@ -14,7 +14,17 @@
                        lock: "No other run holds the data folder", processes: "No game, runner or build is running",
                        "work-folder": "Work folder", display: "Display on and shown", game: "Game file",
                        presentmon: "PresentMon", vendor: "Graphics vendor", host: "Runner host folder",
-                       profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power"};
+                       profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power",
+                       "capture-leftover": "No frame capture left over from an earlier run", job: "No other job is running",
+                       "analysis-modules": "Analysis modules", proxy: "Flight hook loader", kelvaroq: "Launcher runner",
+                       "yotikz-crashed-list": "Shaders this runner gave up on"};
+  // Checks made once per runner carry its id after a fixed start: "host-<runner>" is that runner's host folder.
+  const CHECK_PREFIXES = [["host-", "Runner host folder"], ["first-start-", "First start of this build"], ["cache-", "Shader cache"]];
+  const checkTitle = id => {
+    if (CHECK_WORDS[id]) return CHECK_WORDS[id];
+    for (const [start, words] of CHECK_PREFIXES) if (String(id).startsWith(start)) return `${words} (${RB.nameOf(String(id).slice(start.length))})`;
+    return RB.words(String(id).replace(/-/g, " "));
+  };
   const STATE_ORDER = {fail: 4, warn: 3, todo: 2, ok: 1, info: 0, skip: 0};
   const PHASE_SHARE = {started: 0, teleport: 0, "warm-up": 0, flight: 0.02, quarter: 0.25, half: 0.5, three_quarters: 0.75, finished: 1};
   const PHASE_WORDS = {started: "starting", teleport: "teleport", "warm-up": "warm-up", flight: "flight",
@@ -70,7 +80,7 @@
         .map(d => `${RB.nameOf(d.runner)}: ${d.detail}`).join("; ");
       const kind = {ok: "good", fail: "crit", warn: "warn", skip: "info"}[entry.state] || "info";
       lines.push({kind, order: STATE_ORDER[entry.state] || 0, line: RB.statusLine(kind,
-        `${CHECK_WORDS[entry.id] || RB.words(entry.id)}${entry.state === "skip" ? " (not checked)" : ""}`, detail)});
+        `${checkTitle(entry.id)}${entry.state === "skip" ? " (not checked)" : ""}`, detail)});
     }
     lines.sort((a, b) => b.order - a.order);
     return lines.map(l => l.line);
