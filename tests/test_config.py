@@ -36,10 +36,6 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cfg["presentmon_sha256"], config.PRESENTMON_SHA256)
         self.assertEqual(cfg["presentmon_exe"],
                          os.path.join(cfg["work_dir"], "tools", "presentmon", config.PRESENTMON_NAME))
-        self.assertEqual(cfg["hawthorn"]["install_dir"], "C:\\Users\\someone\\AppData\\Local\\Programs\\Hawthorn")
-        self.assertEqual(cfg["hawthorn"]["data_dir"], "C:\\Users\\someone\\AppData\\Roaming\\Hawthorn")
-        self.assertEqual(cfg["hawthorn"]["game"], "1")
-        self.assertEqual(cfg["hawthorn"]["mode"], "auto")
         self.assertEqual(cfg["runners"], {})
         self.assertEqual(cfg["defaults"]["repeats"], 3)
         self.assertIsNone(cfg["defaults"]["preset"])
@@ -55,14 +51,11 @@ class ConfigTest(unittest.TestCase):
     def test_file_of_the_old_form_overrides_defaults_and_expands(self):
         path = self.write({
             "work_dir": "%DATAROOT%", "game_exe": "%DATAROOT%\\game\\game.exe", "fake": True,
-            "hawthorn": {"game": "2"},
             "runners": {"alder": {"exe": "%DATAROOT%\\v\\alder.exe", "cache_dir": "%DATAROOT%\\vc"}}})
         cfg = config.load_config(path, environ=self.env)
         self.assertEqual(cfg["work_dir"], "D:\\data")
         self.assertEqual(cfg["game_exe"], "D:\\data\\game\\game.exe")
         self.assertTrue(cfg["fake"])
-        self.assertEqual(cfg["hawthorn"]["game"], "2")
-        self.assertEqual(cfg["hawthorn"]["install_dir"], "C:\\Users\\someone\\AppData\\Local\\Programs\\Hawthorn")
         self.assertEqual(cfg["runners"]["alder"], {"exe": "D:\\data\\v\\alder.exe", "cache_dir": "D:\\data\\vc"})
         self.assertEqual(cfg["presentmon_exe"], "D:\\data\\tools\\presentmon\\" + config.PRESENTMON_NAME)
         self.assertEqual(cfg["_path"], path)
@@ -84,14 +77,12 @@ class ConfigTest(unittest.TestCase):
             ({"runners": {"alder": {"exe": "C:\\x\\alder.exe"}}}, "cache_dir"),
             ({"runners": {"alder": {"exe": "C:\\x\\alder", "cache_dir": "C:\\c"}}}, ".exe"),
             ({"runners": {"alder": {"exe": "C:\\x\\alder.exe", "cache_dir": "C:\\c", "mods": "C:\\m"}}}, "unknown key"),
-            ({"hawthorn": {"game": ""}}, "hawthorn.game"),
             ({"runners": []}, "runners"),
             ({"defaults": {"repeats": 0}}, "defaults.repeats"),
             ({"defaults": {"order": "random"}}, "defaults.order"),
             ({"defaults": {"zones": "1,x"}}, "defaults.zones"),
             ({"capture": {"backend": "magic"}}, "capture.backend"),
             ({"advanced": {"runner_rights": "admin"}}, "advanced.runner_rights"),
-            ({"hawthorn": {"mode": "always"}}, "hawthorn.mode"),
             ({"library_dir": "relative"}, "library_dir"),
         ]
         for data, word in bad:
@@ -151,21 +142,8 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(config.repo_dir(), "config.example.json")))
         with open(path, "r", encoding="utf-8") as handle:
             text = handle.read()
-        for word in ("Users", "Programs\\\\Hawthorn", "rbench\\\\"):
+        for word in ("Users", "rbench\\\\"):
             self.assertNotIn(word, text, "settings.example.json must not describe one PC")
-
-    def test_hawthorn_keys_are_checked(self):
-        # Review finding S10: hawthorn.cli replaced the program a Hawthorn run starts and nothing checked it.
-        for extra, words in (({"cli": "C:\\elsewhere\\program.exe"}, "hawthorn.cli is not a configuration key"),
-                             ({"engine_exe": "x.exe"}, "hawthorn.engine_exe is not a configuration key"),
-                             ({"colour": "red"}, "hawthorn.colour: unknown key"),
-                             ({"timeout_s": -5}, "hawthorn.timeout_s must be a number")):
-            path = self.write({"hawthorn": dict({"game": "1"}, **extra)})
-            with self.assertRaises(config.ConfigError) as caught:
-                config.load_config(path, environ=self.env)
-            self.assertIn(words, str(caught.exception))
-        cfg = config.load_config(self.write({"hawthorn": {"timeout_s": 3600}}), environ=self.env)
-        self.assertEqual(cfg["hawthorn"]["timeout_s"], 3600)
 
 
 class SettingsFileTest(unittest.TestCase):
@@ -192,7 +170,6 @@ class SettingsFileTest(unittest.TestCase):
                          "runs_dir": "E:\\elsewhere\\runs"})
         settings["defaults"].update({"preset": "b", "repeats": 5, "order": "grouped", "warm": False})
         settings["capture"]["backend"] = "broker"
-        settings["hawthorn"]["mode"] = "off"
         settings["updates"]["last_check_utc"] = "2026-12-16T00:00:00Z"
         saved = config.save_settings(settings)
         self.assertEqual(saved, settings)
@@ -202,11 +179,7 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual(cfg["defaults"]["repeats"], 5)
         self.assertEqual(cfg["runs_dir"], "E:\\elsewhere\\runs")
         self.assertEqual(config.runs_dir(cfg), "E:\\elsewhere\\runs")
-        self.assertEqual(cfg["hawthorn"]["mode"], "off")
-        # Hawthorn's default folders stay null in the settings, though cfg holds the expanded paths.
-        with mock.patch.dict(os.environ, {"LOCALAPPDATA": ENV["LOCALAPPDATA"], "APPDATA": ENV["APPDATA"]}):
-            self.assertIsNone(config.settings_of(cfg)["hawthorn"]["install_dir"])
-            self.assertEqual(config.settings_of(cfg), settings)
+        self.assertEqual(config.settings_of(cfg), settings)
 
     def test_partial_update_and_refusals(self):
         config.update_settings({"defaults": {"repeats": 2}})

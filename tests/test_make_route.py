@@ -118,11 +118,11 @@ class RegenerationTest(unittest.TestCase):
                     self.assertEqual(len(zone["position"]["waypoints"]), zone["path_rows"])
                     self.assertEqual(zone["position"]["waypoints"][-1][0], zone["duration_s"])
 
-    def test_no_hawthorn_data_or_analysis_in_the_file(self):
+    def test_no_foreign_data_or_analysis_in_the_file(self):
         text = mr.route_text(self.made)
         self.assertIsNone(re.search(r"\b0x18[0-9A-Fa-f]{7}\b", text))
         lower = text.lower()
-        for word in ("hawthorn", "dis" + "assembl", "de" + "compil", "tracks.json", "tracks_json", "measured_window",
+        for word in ("dis" + "assembl", "de" + "compil", "tracks.json", "tracks_json", "measured_window",
                      "readback_lag", "\"run1\"", "\"run2\"", "anchor"):
             self.assertNotIn(word, lower)
         sixty_four = set(re.findall(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", lower))

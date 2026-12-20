@@ -46,7 +46,7 @@
 
   function runnersCard(ctx) {
     const list = RB.data.runners || [];
-    const rows = list.filter(r => r.kind !== "hawthorn").map(r => {
+    const rows = list.map(r => {
       const build = RB.defaultBuild(r);
       const update = r.update && r.update.available ? r.update : null;
       return h("div", {class: "check"}, RB.swatch(r.color || RB.colorOf(r.id), "mt"),
@@ -62,13 +62,6 @@
             RB.go("runners");
           }, "ghost small")) : null);
     });
-    const kel = RB.hawthorn();
-    if (kel) {
-      rows.push(h("div", {class: "check"}, RB.swatch(kel.color || RB.colorOf("hawthorn"), "mt"),
-        h("div", {class: "t"}, h("div", null, h("b", null, RB.kelName()), " ",
-          h("span", {class: "sub"}, kel.installed ? `${kel.version || "version unknown"}, ${kel.state}` : kel.state)),
-          h("div", {class: "muted small"}, "Optional runner. Installed separately."))));
-    }
     return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Runners"),
       RB.button("Manage", () => RB.go("runners"), "ghost")),
       rows.length ? rows : RB.empty("No runner yet.", "Add your first runner", () => RB.go("runners", "add", "pick")));

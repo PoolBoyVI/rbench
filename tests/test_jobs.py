@@ -45,7 +45,7 @@ class Requests(unittest.TestCase):
         self.assertEqual(wanted, {"schema": "rbench-job-1", "runs": [{"runner": "alder", "build": None},
                                                                      {"runner": "birch", "build": None}],
                                   "preset": None, "zones": "1,2", "repeats": 2, "warm": False, "order": "grouped",
-                                  "provider": "shvi", "input": "keys", "label": "", "hawthorn_parity": False})
+                                  "provider": "shvi", "input": "keys", "label": ""})
         self.assertEqual(jobs.normalize(self.cfg, {"runs": ["alder"], "zones": [1, 3]})["zones"], "1,3")
         self.assertEqual(jobs.normalize(self.cfg, {"runs": ["alder"]})["repeats"], 3)
 
@@ -63,7 +63,6 @@ class Requests(unittest.TestCase):
                  ({"runs": ["alder", "alder"]}, "named twice"), ({"runs": ["alder"], "repeats": 0}, "repeats"),
                  ({"runs": ["alder"], "repeats": 21}, "repeats"), ({"runs": ["alder"], "repeats": True}, "repeats"),
                  ({"runs": ["alder"], "zones": "1;2"}, "zones"), ({"runs": ["alder"], "order": "random"}, "order"),
-                 ({"runs": ["alder"], "hawthorn_parity": True}, "only to a job that contains the launcher runner"),
                  ({"runs": [{"runner": "alder", "colour": 1}]}, "unknown key"),
                  ({"runs": ["alder"], "preset": "../a"}, "preset"), ({"runs": ["alder"] * 13}, "at most 12")]
         for request, words in cases:
@@ -206,7 +205,6 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(kinds[0]["type"], "job_started")
         self.assertEqual(kinds[-1]["type"], "job_finished")
         self.assertEqual(kinds[-1]["data"]["status"], "complete")
-        self.assertEqual(kinds[0]["data"]["parity"], None)
         self.assertEqual([item["runner"] for item in kinds[0]["data"]["runs"]],
                          ["my-alder", "tequila", "my-alder", "tequila"])
         runs = [event["run"] for event in kinds if event["type"] == "run_created"]
@@ -242,8 +240,7 @@ class FakeJobs(unittest.TestCase):
             with open(os.path.join(self.work, "runs", run_id, "run.json"), "r", encoding="utf-8") as handle:
                 record = json.load(handle)
             self.assertEqual(record["schema"], "rbench-run-2")
-            self.assertEqual(record["job"], {"id": job_id, "index": number, "of": 4, "repeat": (number + 1) // 2,
-                                             "parity": None})
+            self.assertEqual(record["job"], {"id": job_id, "index": number, "of": 4, "repeat": (number + 1) // 2})
             self.assertEqual(record["capture"]["backend"], "fake")
         record = jobs.read_record(self.cfg, job_id)
         self.assertEqual(record["status"], "complete")
@@ -251,78 +248,6 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual([item["run_id"] for item in record["runs"]], runs)
         self.assertEqual(record["request"]["label"], "two by two")
         self.assert_clean()
-
-    def bundled_save(self):
-        """A constructed folder in the shape of Hawthorn's bundled save (only 7952987A: a slot and Player~)."""
-        from rbench import save
-        folder = os.path.join(self.work, "hawthorn-install", "save")
-        user = os.path.join(folder, "7952987A", *save.CONSTRUCTED_USER)
-        save.write_container(os.path.join(user, "SARC0000~0000000000000c01"), "v2", "Bundled - Day 1", 1792000000,
-                             b"constructed bundled slot\n" * 10)
-        save.write_container(os.path.join(user, "Player~0000000000000c02"), "v4", "Player", 1792000000,
-                             b"constructed bundled player\n" * 10)
-        return folder
-
-    @staticmethod
-    def parity_stubs(detected):
-        """Inside stub_modules: the stand-in presets know a-taa1, and the stand-in hawthorn detects `detected`."""
-        presets, hawthorn = sys.modules["rbench.presets"], sys.modules["rbench.hawthorn"]
-        plain = presets.load_preset
-        presets.load_preset = lambda name: dict(plain("a"), name=name) if name == jobs.PARITY_PRESET else plain(name)
-        hawthorn.detect = lambda cfg: dict(detected)
-
-    def test_a_hawthorn_parity_job_flies_the_bundled_save_in_every_library_run(self):
-        # Review contracts-1: the library runs of a parity job copy the snapshot of Hawthorn's bundled save and
-        # record it (save.kind hawthorn-bundled with its sha256); the settings' save.active stays unchanged.
-        from rbench import save
-        folder = self.bundled_save()
-        request = {"runs": ["hawthorn", "alder"], "zones": "6", "repeats": 1, "warm": False,
-                   "hawthorn_parity": True}
-        self.assertIsNone(save.active(self.cfg)["save"])
-        out = io.StringIO()
-        with core_support.stub_modules(capture=True):
-            self.parity_stubs({"installed": True, "bundled_save": folder})
-            checked = jobs.plan(self.cfg, request)
-            self.assertTrue(checked["ok"], checked["problems"])
-            parity = checked["parity"]
-            self.assertEqual((parity["preset"], parity["save"]), ("a-taa1", "hawthorn-bundled"))
-            self.assertTrue(parity["snapshot"].startswith("hawthorn-"), parity)
-            self.assertEqual(parity["sha256"], save.hawthorn_snapshot(self.cfg, {"bundled_save": folder})["sha256"])
-            self.assertEqual(len(save.list_snapshots(self.cfg, "save")), 1, "imported once, then found again")
-            code = jobs.run_job_blocking(self.cfg, request, events.Emitter(), out=out)
-        self.assertEqual(code, jobs.EXIT_COMPLETE, out.getvalue()[-4000:])
-        self.assertEqual(len(save.list_snapshots(self.cfg, "save")), 1)
-        job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
-        record = jobs.read_record(self.cfg, job_id)
-        alder = runone.read_run(os.path.join(self.work, "runs", record["runs"][1]["run_id"]))
-        self.assertEqual(alder["runner"]["name"], "alder")
-        self.assertEqual(alder["job"]["parity"], "hawthorn")
-        self.assertEqual(alder["preset"]["name"], "a-taa1")
-        self.assertEqual((alder["save"]["kind"], alder["save"]["snapshot"], alder["save"]["sha256"]),
-                         ("hawthorn-bundled", parity["snapshot"], parity["sha256"]))
-        copied = os.path.join(self.work, "runs", alder["id"], "data", "7952987A", *save.CONSTRUCTED_USER)
-        self.assertEqual(sorted(os.listdir(copied)), ["Player~0000000000000c02", "SARC0000~0000000000000c01"])
-        self.assertIsNone(save.active(self.cfg)["save"], "the parity job does not change the active save")
-        self.assert_clean()
-
-    def test_a_parity_job_without_hawthorns_bundled_save_is_refused(self):
-        request = {"runs": ["hawthorn", "alder"], "zones": "6", "repeats": 1, "warm": False,
-                   "hawthorn_parity": True}
-        for detected, words in (({"installed": True, "bundled_save": None}, "bundled save was not found"),
-                                ({"installed": False, "reason": "launcher runner not found (optional)"},
-                                 "launcher runner not found (optional)")):
-            with self.subTest(detected=detected), core_support.stub_modules(capture=True):
-                self.parity_stubs(detected)
-                checked = jobs.plan(self.cfg, request)
-                self.assertFalse(checked["ok"])
-                self.assertIsNone(checked["parity"]["snapshot"])
-                self.assertTrue(any(problem.startswith("hawthorn: parity save: ") and words in problem
-                                    for problem in checked["problems"]), checked["problems"])
-                emitter = events.Emitter()
-                self.assertEqual(jobs.run_job_blocking(self.cfg, request, emitter, out=io.StringIO()),
-                                 jobs.EXIT_REFUSED)
-        self.assertFalse(os.path.isdir(os.path.join(self.work, "runs")))
-        self.assertFalse(os.path.isdir(os.path.join(self.work, "jobs")))
 
     def test_a_stop_marker_mid_run_aborts_it_and_skips_the_rest(self):
         # Acceptance (WP-A): run aborted, remaining runs skipped, job_finished{status: "stopped"}.

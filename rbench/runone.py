@@ -4,8 +4,7 @@
 
 The run of a runner of the family (a library runner, a runner of an old configuration file, or a fake one): preflight,
 lock, prepare the run folder and the environment, start the frame capture, start the runner, supervise the flight,
-close the runner, stop the capture, analyse, clean up. Hawthorn gets the same frame around a different middle (its
-own adapter flies the route).
+close the runner, stop the capture, analyse, clean up.
 
 Whatever happens after the lock was taken, clean-up runs: the runner we
 started is gone, the capture is stopped, what the provider put beside the
@@ -20,7 +19,7 @@ play_once starts a runner build the normal way (no proxy, hook, plugin, capture 
 data folder, so that the player can make a settings profile or a free-roam save there.
 
 The other owners' modules (presets, settings_ini, presentmon, capture, elevate, analyse, checks_api, report,
-vendor, save, hawthorn, library) are imported late and by name, so that this module loads without them and a
+vendor, save, library) are imported late and by name, so that this module loads without them and a
 missing one is reported in words.
 """
 import importlib
@@ -54,7 +53,7 @@ TIMELINE_KEYS = ("capture_started", "runner_started", "hook_ready", "first_event
 OTHER_MODULES = {
     "presets": "checks", "settings_ini": "checks", "checks_api": "checks",
     "presentmon": "measure", "analyse": "measure", "report": "measure",
-    "vendor": "B", "hawthorn": "hawthorn",
+    "vendor": "B",
     "capture": "D", "elevate": "D", "save": "B", "library": "E2",
 }
 PRESENTMON_VERSION = "2.6.1"
@@ -182,9 +181,9 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
     """The environment of the runner process (specification 5.1).
 
     Returns (full environment, the variables the harness set). Inherited
-    variables of any runner (the runner's own prefix included), of Hawthorn,
-    of the plugin, of VISE and of this tool are removed first: nothing may
-    leak into a runner's cache identity. runtime_dirs: the host record (its
+    variables of any runner (the runner's own prefix included), of the
+    plugin, of VISE and of this tool are removed first: nothing may leak
+    into a runner's cache identity. runtime_dirs: the host record (its
     dlss_dir and streamline_dir, see runtime_folders)."""
     strip = runners.strip_prefixes(runner)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
@@ -325,17 +324,15 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     state ok, warn, fail or skip. Nothing is changed. bench.py doctor prints
     the same list; a run is refused when any check fails.
 
-    runner: a runner id, a RunnerDef, "hawthorn", or None for every runner of the configuration.
+    runner: a runner id, a RunnerDef, or None for every runner of the configuration.
     purpose "dry" (a dry run starts nothing) turns the checks that only
     matter for a live run into warnings."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
-    hawthorn = runner is not None and runners.is_hawthorn(runner)
-    source = runner is not None and not hawthorn
     hard = "fail" if live else "warn"
     definition = None
-    if source:
+    if runner is not None:
         try:
             definition = resolve_runner(cfg, runner, build)
         except KeyError as error:
@@ -347,12 +344,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
                 " (generic profile)" if definition.profile.generic else "", definition.prefix,
                 runners.build_label(definition)))
 
-    needed = ["presets", "presentmon"]
-    if source or runner is None:
-        needed.append("settings_ini")
-    if runner is None or hawthorn:
-        needed.append("hawthorn")
-    if not fake and (source or runner is None):
+    needed = ["presets", "presentmon", "settings_ini"]
+    if not fake:
         needed.append("vendor")
     missing = []
     for name in needed:
@@ -423,21 +416,19 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     if fake:
         for identifier in ("game", "presentmon", "vendor", "host"):
             _check(checks, identifier, "skip", "not checked with \"fake\": true")
-        if source or runner is None:
-            found = datadir.find_container(cfg)
-            if found["state"] in ("ok", "unlisted"):
-                _check(checks, "profile", "ok", found["detail"])
-            else:
-                _check(checks, "profile", "skip", "not required with \"fake\": true; a fake run records that "
-                       "no settings profile container was in place")
+        found = datadir.find_container(cfg)
+        if found["state"] in ("ok", "unlisted"):
+            _check(checks, "profile", "ok", found["detail"])
+        else:
+            _check(checks, "profile", "skip", "not required with \"fake\": true; a fake run records that "
+                   "no settings profile container was in place")
         return checks
 
-    if runner is None or source:
-        game = cfg.get("game_exe") or ""
-        if game and os.path.isfile(game):
-            _check(checks, "game", "ok", game)
-        else:
-            _check(checks, "game", "fail", "game_exe is not a file: %r" % game)
+    game = cfg.get("game_exe") or ""
+    if game and os.path.isfile(game):
+        _check(checks, "game", "ok", game)
+    else:
+        _check(checks, "game", "fail", "game_exe is not a file: %r" % game)
 
     capture = optional_module("capture")
     if capture is None:
@@ -448,7 +439,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "presentmon", "fail", "PresentMon's SHA-256 is not the pinned one: %s" % exe)
         else:
             _check(checks, "presentmon", "ok", "%s, hash as pinned" % exe)
-    elif hasattr(capture, "status") and (runner is None or source or hawthorn):
+    elif hasattr(capture, "status"):
         # capture.status (WP-D) starts nothing and asks for nothing: is a capture possible here, and how.
         try:
             found = capture.status(cfg) or {}
@@ -459,31 +450,30 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             detail = "backend %s: %s" % (found.get("backend", "?"), found.get("detail") or "")
             _check(checks, "presentmon", "ok" if found.get("ready") else hard, detail.rstrip(": "))
 
-    if runner is None or source:
-        vendor_problems = _vendor_problems(cfg)
-        # The profile container has a check of its own below; it is not said twice.
-        vendor_problems = [text for text in vendor_problems if "profile container" not in text]
-        if provider == "vise":
-            vise = providers.vendor_paths(cfg)["vise_dir"]
-            vendor_problems += ["VISE's %s is missing in %s" % (name, vise)
-                                for name in providers.VISE_ROOT_FILES
-                                if not os.path.isfile(os.path.join(vise, name))]
-        _check(checks, "vendor", "fail" if vendor_problems else "ok",
-               "; ".join(vendor_problems) + " (run: bench.py setup)" if vendor_problems
-               else "hook pack verified")
-        found = datadir.find_container(cfg)
-        if found["state"] == "ok":
-            _check(checks, "profile", "ok", "settings profile container: " + found["detail"])
-        elif found["state"] == "unlisted":
-            _check(checks, "profile", "warn", "settings profile container: %s; its hashes are recorded from the "
-                   "copy" % found["detail"])
-        else:
-            # Without it the game shows its first-run setup, and the accept presses would click through it.
-            _check(checks, "profile", hard, "settings profile container: " + found["detail"])
-        if provider in (None, "shvi"):
-            proxy = providers.proxy_build_path()
-            _check(checks, "proxy", "ok" if os.path.isfile(proxy) else "fail",
-                   proxy if os.path.isfile(proxy) else "the proxy DLL is not built: %s (run: bench.py setup)" % proxy)
+    vendor_problems = _vendor_problems(cfg)
+    # The profile container has a check of its own below; it is not said twice.
+    vendor_problems = [text for text in vendor_problems if "profile container" not in text]
+    if provider == "vise":
+        vise = providers.vendor_paths(cfg)["vise_dir"]
+        vendor_problems += ["VISE's %s is missing in %s" % (name, vise)
+                            for name in providers.VISE_ROOT_FILES
+                            if not os.path.isfile(os.path.join(vise, name))]
+    _check(checks, "vendor", "fail" if vendor_problems else "ok",
+           "; ".join(vendor_problems) + " (run: bench.py setup)" if vendor_problems
+           else "hook pack verified")
+    found = datadir.find_container(cfg)
+    if found["state"] == "ok":
+        _check(checks, "profile", "ok", "settings profile container: " + found["detail"])
+    elif found["state"] == "unlisted":
+        _check(checks, "profile", "warn", "settings profile container: %s; its hashes are recorded from the "
+               "copy" % found["detail"])
+    else:
+        # Without it the game shows its first-run setup, and the accept presses would click through it.
+        _check(checks, "profile", hard, "settings profile container: " + found["detail"])
+    if provider in (None, "shvi"):
+        proxy = providers.proxy_build_path()
+        _check(checks, "proxy", "ok" if os.path.isfile(proxy) else "fail",
+               proxy if os.path.isfile(proxy) else "the proxy DLL is not built: %s (run: bench.py setup)" % proxy)
 
     try:
         building = winutil.processes_named(runners.BUILD_PROCESSES)
@@ -528,40 +518,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
                                                                                      "crashed.txt")):
             _check(checks, "spruce-crashed-list", "warn", "%s exists: spruce never makes the pipelines "
                    "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
-
-    if hawthorn:
-        cli = os.path.join(cfg["hawthorn"]["install_dir"], runners.HAWTHORN_CLI_EXE)
-        _check(checks, "hawthorn", "ok" if os.path.isfile(cli) else "fail",
-               cli if os.path.isfile(cli) else "the launcher runner's command line is missing: %s" % cli)
-    elif runner is None:
-        _optional_hawthorn_check(checks, cfg)
     return checks
-
-
-def _optional_hawthorn_check(checks, cfg):
-    """The doctor's line for Hawthorn, an optional runner (design 5): nothing when it is switched off, a note when
-    it is not installed, a warning only for an installation rbench cannot drive. Files are read, nothing is
-    started (hawthorn.detect)."""
-    adapter = optional_module("hawthorn")
-    if adapter is None or not hasattr(adapter, "detect"):
-        return
-    try:
-        info = (adapter.detect_offered(cfg) if hasattr(adapter, "detect_offered") else adapter.detect(cfg)) or {}
-    except Exception as error:                          # another owner's code: report, never crash
-        _check(checks, "hawthorn", "note", "the launcher runner (optional) could not be detected: %s: %s" % (
-            type(error).__name__, error))
-        return
-    if info.get("mode") == "off":
-        return
-    if not info.get("installed"):
-        _check(checks, "hawthorn", "note", getattr(adapter, "NOT_FOUND", "launcher runner not found (optional)"))
-        return
-    problems = [str(text) for text in info.get("problems") or []]
-    version = info.get("version") or "version unknown"
-    if problems:
-        _check(checks, "hawthorn", "warn", "the launcher runner %s (optional): %s" % (version, "; ".join(problems)))
-    else:
-        _check(checks, "hawthorn", "ok", "the launcher runner %s (optional): %s" % (version, info.get("cli")))
 
 
 def _all_runners(cfg):
@@ -569,8 +526,6 @@ def _all_runners(cfg):
     without a runner (doctor). A runner that does not resolve is left out: its own run names the problem."""
     found = []
     for identifier in runners.runner_ids(cfg):
-        if runners.is_hawthorn(identifier):
-            continue
         try:
             found.append(resolve_runner(cfg, identifier))
         except KeyError:
@@ -766,7 +721,6 @@ class _Run:
         self.capture = None
         self.capture_started = False
         self.capture_stopped = False
-        self.capture_by_adapter = False
         self.timing = supervise.Timing()
         self.flags = []
         self.abort = None           # (code, detail) once someone asked to stop
@@ -781,7 +735,7 @@ class _Run:
         self.lock_taken = 0.0
         self.display_start = None
         self.display_end = None
-        self.save_snapshot = None   # a save snapshot id that replaces the active one for this run (parity job)
+        self.save_snapshot = None   # a save snapshot id that replaces the active one for this run
         self.next_loss_look = 0.0
 
     def capture_gone_deaf(self, now):
@@ -844,7 +798,7 @@ class _Run:
             self.log("a forced stop was requested: no more waiting")
 
     def hurried(self):
-        """The hurry callable for the waits of a stop (supervise.stop_runner, Hawthorn's adapter): true once the
+        """The hurry callable for the waits of a stop (supervise.stop_runner): true once the
         console closes, a second Ctrl+C comes or a forced stop is requested, also after a normal Stop."""
         self.look_for_force()
         return self.hurry
@@ -866,7 +820,7 @@ class _Run:
             write_run(self.run_dir, self.record)
 
 
-def _install_handlers(run, flag_signals):
+def _install_handlers(run):
     """Ctrl+C and Ctrl+Break ask for a controlled stop instead of raising
     somewhere in the middle; a second one cuts the waits short. Closing the
     console window does both at once and holds Windows off until clean-up is
@@ -885,17 +839,10 @@ def _install_handlers(run, flag_signals):
         run.cleanup_done.wait(4.5)
 
     if threading.current_thread() is threading.main_thread():
-        if flag_signals:
-            for name in ("SIGINT", "SIGBREAK"):
-                number = getattr(signal, name, None)
-                if number is not None:
-                    previous[number] = signal.signal(number, on_signal)
-        else:
-            # Hawthorn's adapter stops its benchmark on KeyboardInterrupt. Ctrl+C raises it already; Ctrl+Break
-            # would end the process at once (Python's default), leaving Hawthorn's job and the lock behind.
-            number = getattr(signal, "SIGBREAK", None)
+        for name in ("SIGINT", "SIGBREAK"):
+            number = getattr(signal, name, None)
             if number is not None:
-                previous[number] = signal.signal(number, signal.default_int_handler)
+                previous[number] = signal.signal(number, on_signal)
     token = winutil.add_console_close_handler(on_close)
 
     def restore():
@@ -1064,7 +1011,7 @@ def _hook_pack_block(run, provider, host, run_dir, data):
     """run.json hook_pack and save (rbench-run-2), and the older vendor block, which R still reads."""
     cfg = run.cfg
     vendor = {}
-    hook_pack = {"version": None, "provider": provider, "hawthorn_own": False}
+    hook_pack = {"version": None, "provider": provider}
     save = {"kind": "own", "sha256": data.get("save_sha256"), "snapshot": None}
     if not run.fake:
         hook = (os.path.join(run_dir, "shvi", "shvi_core.dll") if provider == "shvi"
@@ -1099,7 +1046,7 @@ def _hook_pack_block(run, provider, host, run_dir, data):
     used = data.get("save")
     if isinstance(used, dict):
         # What datadir.prepare actually copied into the run has the last word: the snapshot, and the hash of the
-        # copy (a parity job's run copies another snapshot than the active one).
+        # copy (a run that was given a snapshot copies that one, not the active one).
         save.update({key: used[key] for key in ("snapshot", "kind", "title") if used.get(key) is not None})
         if data.get("save_sha256"):
             save["sha256"] = data["save_sha256"]
@@ -1313,11 +1260,11 @@ def _start_runner(run, prepared):
 
 def _stop_capture(run):
     """Stop PresentMon by its specification and keep its record. A capture
-    that the Hawthorn adapter drives, or one caught by a closing console, is
-    only aborted: abort never raises and leaves nothing of ours behind."""
+    caught by a closing console is only aborted: abort never raises and
+    leaves nothing of ours behind."""
     if run.capture is None or not run.capture_started or run.capture_stopped:
         return
-    if run.hurry or run.capture_by_adapter:
+    if run.hurry:
         run.capture.abort()
         run.capture_stopped = True
         if not run.record.get("capture") or list(run.record["capture"]) == ["backend"]:
@@ -1468,55 +1415,6 @@ def _fly_source(run, prepared, passes):
     return outcome
 
 
-def _merge_hawthorn(record, result):
-    """Put the fields the Hawthorn adapter returns into the run's record."""
-    for key, value in (result or {}).items():
-        if key in ("runner", "timeline_qpc") and isinstance(value, dict):
-            record[key].update(value)
-        elif key == "flags":
-            record["flags"] = _unique(record.get("flags", []) + list(value or []))
-        else:
-            record[key] = value
-
-
-def _fly_hawthorn(run, preset, zones, warm):
-    cfg, log = run.cfg, run.log
-    adapter = module("hawthorn")
-    run.capture = open_capture(run, runners.HAWTHORN_ENGINE_EXE)
-    # The adapter starts and stops the capture; clean-up aborts what is left of it.
-    run.capture_started = run.capture_by_adapter = True
-    winutil.keep_awake(True)
-
-    def started(pid):
-        # bench.py stop reads it: hawthorn-cli is not in our job object (Hawthorn's launcher has to put the
-        # player's files back), so a stop must be able to tell whether it still runs.
-        run.lock.update(hawthorn_cli_pid=pid, hawthorn_cli_started=winutil.process_start_time(pid))
-
-    def engines(fields):
-        # WP-F: the engines this run saw start ({hawthorn_engine_exe, hawthorn_engines}); rbench-cli stop gives
-        # the lock to hawthorn.stop_engines, which closes these and no other process.
-        run.lock.update(**fields)
-
-    def typed(type, **data):
-        # The adapter's typed events (design 7.3.4) for the Run screen's stage timeline; the capture's backend is
-        # known here.
-        if type == "capture_ready":
-            data = dict(data, backend=capture_backend(run, run.capture), presentmon=PRESENTMON_VERSION)
-        run.event(type, **data)
-
-    extra = {"on_engine": engines} if _accepts(adapter.run_hawthorn, "on_engine") else {}
-    if _accepts(adapter.run_hawthorn, "on_event"):
-        extra["on_event"] = typed
-    result = adapter.run_hawthorn(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
-                                  should_abort=run.should_abort, hurry=run.hurried, on_started=started,
-                                  **extra)
-    _merge_hawthorn(run.record, result)
-    capture = run.record.get("capture")
-    if isinstance(capture, dict) and capture.get("capture_exit") == 0 and capture.get("stop_exit") == 0:
-        run.capture_stopped = True
-    return result
-
-
 def _cleanup(run, restore_handlers):
     """Step 9: always. Each part runs even when the one before it failed."""
     log = run.log
@@ -1613,12 +1511,12 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
 
-    runner: a runner id (library, old configuration file, fake, or hawthorn); build: one of its build keys (None:
+    runner: a runner id (library, old configuration file, or fake); build: one of its build keys (None:
     its default build). emit: an events.Emitter or a function(type, run=None, **data) that receives the typed
     events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
-    configured one. job: {id, index, of, repeat, parity} when the run is part of a job (run.json job block).
-    save_snapshot: the id of the save snapshot a library run copies instead of the active one (a Hawthorn parity
-    job passes the snapshot of Hawthorn's bundled save; the settings' save.active is not changed).
+    configured one. job: {id, index, of, repeat} when the run is part of a job (run.json job block).
+    save_snapshot: the id of the save snapshot a library run copies instead of the active one (the
+    settings' save.active is not changed).
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
@@ -1649,69 +1547,16 @@ def _status_after_error(state, passes, aborted):
     return "incomplete" if finished > 0 else "failed"
 
 
-def _dry_run_output(state, source, prepared, preset, zone_list, warm):
+def _dry_run_output(state, prepared):
     log = state.log
     log("dry run: nothing is started")
-    if source:
-        log("command: %s" % subprocess.list2cmdline(prepared["command"]))
-        log("working directory: %s" % state.host["host_dir"])
-        log("environment set by the harness (%d variables):" % len(prepared["own_env"]))
-        for name in sorted(prepared["own_env"]):
-            log("  %s=%s" % (name, prepared["own_env"][name]))
-        removed = removed_variables(os.environ, prepared["definition"])
-        log("inherited variables removed: %s" % (", ".join(removed) if removed else "none"))
-        return
-    adapter = module("hawthorn")
-    build = getattr(adapter, "build_command", None)
-    if build is None:
-        log("the launcher runner's command line is built by its adapter")
-        return
-    try:
-        log("command: %s" % subprocess.list2cmdline(build(state.cfg, preset, list(zone_list), bool(warm))))
-    except Exception as error:                          # another owner's code: report, never crash
-        log("WARNING the launcher runner's command line cannot be built: %s: %s" % (type(error).__name__, error))
-        return
-    for text in _hawthorn_problems(state.cfg, preset, zone_list, warm):
-        log("WARNING a live run would be refused now: %s" % text)
-    # Hawthorn's own plan of a --set job: `bench ... --dry-run --json`, which docs\cli.md says plays nothing.
-    try:
-        block = adapter.hawthorn_block(preset)
-        if block["profile"] or not block["set"]:
-            return
-        answer = adapter.dry_run(state.cfg, preset, list(zone_list))
-    except Exception as error:                          # another owner's code: report, never crash
-        log("WARNING the launcher runner's own dry run failed: %s: %s" % (type(error).__name__, error))
-        return
-    plan = answer.get("plan") or {}
-    if answer.get("exit_code") != 0 or not plan:
-        log("WARNING the launcher runner's own dry run: exit code %s, %s" % (
-            answer.get("exit_code"), (answer.get("error") or {}).get("message") or answer.get("stderr") or "no plan"))
-        return
-    games = [game for game in plan.get("games") or [] if isinstance(game, dict)]
-    log("the launcher runner's plan (its dry run, nothing played): %d game(s): %s; about %s s" % (
-        len(games), ", ".join("%s %s" % (game.get("index"), game.get("role")) for game in games),
-        plan.get("estimated_s")))
-    base = plan.get("base") or {}
-    missing = ["%s=%s (plan: %s)" % (key, value, base.get(key)) for key, value in block["set"].items()
-               if str(base.get(key)).lower() != str(value).lower()]
-    log("the launcher runner's plan holds every --set value" if not missing else
-        "WARNING the launcher runner's plan does not hold: " + ", ".join(missing))
-    if plan.get("skipped"):
-        log("WARNING the launcher runner's plan skips: %s" % plan.get("skipped"))
-
-
-def _hawthorn_problems(cfg, preset, zones, warm):
-    """What Hawthorn's adapter says stands in the way of its run (it asks
-    hawthorn-cli status, which only reads). An adapter without the check, or
-    one that fails, is not a reason to refuse: the adapter reports its own
-    problems during the run."""
-    check = getattr(module("hawthorn"), "preflight", None)
-    if check is None:
-        return []
-    try:
-        return [str(text) for text in check(cfg, preset, list(zones), bool(warm))]
-    except Exception:
-        return []
+    log("command: %s" % subprocess.list2cmdline(prepared["command"]))
+    log("working directory: %s" % state.host["host_dir"])
+    log("environment set by the harness (%d variables):" % len(prepared["own_env"]))
+    for name in sorted(prepared["own_env"]):
+        log("  %s=%s" % (name, prepared["own_env"][name]))
+    removed = removed_variables(os.environ, prepared["definition"])
+    log("inherited variables removed: %s" % (", ".join(removed) if removed else "none"))
 
 
 def _preflight_event(log, checks):
@@ -1734,37 +1579,19 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     try:
         if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
             raise UsageError("no runner named")
-        source = not runners.is_hawthorn(runner)
-        if not source:
-            adapter = optional_module("hawthorn")
-            if adapter is not None and hasattr(adapter, "offered") and not adapter.offered(cfg):
-                raise UsageError("%s: add the runner you want to benchmark as a runner of its own"
-                                 % adapter.NOT_OFFERED)
-        if source:
-            try:
-                definition = resolve_runner(cfg, runner, build)
-            except KeyError as error:
-                raise UsageError(str(error))
-            provider = provider or "shvi"
-            input_method = input_method or runners.DEFAULT_INPUT.get(provider, "keys")
-            problem = providers.check_combination(provider, input_method)
-            if problem:
-                raise UsageError(problem)
-        else:
-            if provider or input_method:
-                raise UsageError("--provider and --input do not apply to hawthorn: it flies the route itself")
-            if build not in (None, "hawthorn"):
-                raise UsageError("hawthorn has no builds to choose from")
-            provider = input_method = runners.HAWTHORN
-            definition = runners.hawthorn_def()
+        try:
+            definition = resolve_runner(cfg, runner, build)
+        except KeyError as error:
+            raise UsageError(str(error))
+        provider = provider or "shvi"
+        input_method = input_method or runners.DEFAULT_INPUT.get(provider, "keys")
+        problem = providers.check_combination(provider, input_method)
+        if problem:
+            raise UsageError(problem)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", preset_name or ""):
             raise UsageError("bad preset name %r" % preset_name)
-        if settings_xml:
-            if not source:
-                raise UsageError("--settings-xml applies to the source runners only: the launcher runner's launcher puts its "
-                                 "own settings.xml into its runs")
-            if not os.path.isfile(settings_xml):
-                raise UsageError("--settings-xml: no such file: %s" % settings_xml)
+        if settings_xml and not os.path.isfile(settings_xml):
+            raise UsageError("--settings-xml: no such file: %s" % settings_xml)
         try:
             route_data = route.load_route(runners.ROUTE_NAME)
             zone_list = route.parse_zones(zones, route_data)
@@ -1785,15 +1612,14 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
               build_label=runners.build_label(definition), preset=preset_name, zones=list(zone_list),
               warm=bool(warm), dry_run=bool(dry_run))
     log("rbench %s: run %s%s, preset %s, zones %s%s%s%s" % (
-        __version__, runner_id, "" if not source else " (%s, profile %s, build %s)" % (
+        __version__, runner_id, " (%s, profile %s, build %s)" % (
             definition.display_name, definition.profile.name, runners.build_label(definition)),
         preset_name, ",".join(str(z) for z in zone_list), ", warm lap" if warm else "",
-        ", provider %s, input %s" % (provider, input_method) if source else "",
+        ", provider %s, input %s" % (provider, input_method),
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 
     # ---- 1. preflight: refuse with nothing changed
-    checks = preflight(cfg, definition if source else runner, provider if source else None,
-                       purpose="dry" if dry_run else "run")
+    checks = preflight(cfg, definition, provider, purpose="dry" if dry_run else "run")
     for check in checks:
         if check["state"] in ("fail", "warn", "note"):
             log("preflight " + format_check(check))
@@ -1811,13 +1637,6 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         log.event("error", code="usage", message="preset %r cannot be loaded: %s" % (preset_name, error))
         return _finished_event(log, "refused", EXIT_USAGE)
     preset.setdefault("name", preset_name)
-    if not source and not dry_run:
-        problems = _hawthorn_problems(cfg, preset, zone_list, warm)
-        for text in problems:
-            log("preflight [FAIL] hawthorn: %s" % text)
-        if problems:
-            log("refused at preflight: nothing was started or changed")
-            return _finished_event(log, "refused", EXIT_REFUSED)
     machine = winutil.machine_state(quiet_sample_s)
     log("machine: %s, driver %s, display %s, %s, power plan %s, CPU load %s %%, GPU %s %%" % (
         machine["gpu"], machine["driver"], machine["display"],
@@ -1826,7 +1645,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state = _Run(cfg, log)
     state.definition = definition
     state.capture_factory = capture_factory
-    state.save_snapshot = save_snapshot if source else None
+    state.save_snapshot = save_snapshot
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None
     state.display_start = next((check.get("display_state") for check in checks if check["id"] == "display"), None)
@@ -1858,48 +1677,23 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     status, failure = "failed", None
     try:
         if install_handlers:
-            restore = _install_handlers(state, flag_signals=source)
+            restore = _install_handlers(state)
         _clear_stop_request(state)
         try:
             # ---- 3. prepare
-            if source:
-                prepared = _prepare_source(state, definition, preset, route_data, zone_list, warm, provider,
-                                           input_method, passes, label, machine, job, run_id)
-            else:
-                prepared = None
-                run_id, state.run_dir = _new_run_dir(cfg, runner_id, preset["name"], run_id)
-                log.run = run_id
-                log.attach(os.path.join(state.run_dir, "harness.log"))
-                log("run folder %s" % state.run_dir)
-                state.lock.update(run_id=run_id, run_dir=state.run_dir, provider=provider)
-                block = runner_block(cfg, definition, None)
-                block.update({"exe_name": runners.HAWTHORN_ENGINE_EXE, "prefix": None})
-                state.record = _base_record(run_id, label, block, preset, route_data, zone_list, warm, provider,
-                                            input_method, passes, machine, state.display_start,
-                                            {"key": None, "kind": "hawthorn", "label": "Hawthorn", "repo": None,
-                                             "tag": None, "commit": None, "exe_sha256": None, "toolchain": None},
-                                            job)
-                state.record["hook_pack"] = {"version": None, "provider": None, "hawthorn_own": True}
-                state.record["status"] = "prepared"
-                if state.fake:
-                    state.flags.append("fake")
-                state.save()
+            prepared = _prepare_source(state, definition, preset, route_data, zone_list, warm, provider,
+                                       input_method, passes, label, machine, job, run_id)
             log("prepared")
             if dry_run:
-                _dry_run_output(state, source, prepared, preset, zone_list, warm)
+                _dry_run_output(state, prepared)
                 _finished_event(log, "complete", 0)
                 return 0
 
             # ---- 4 to 7. capture, start, supervise, stop
-            if source:
-                outcome = _fly_source(state, prepared, passes)
-                finished = len(outcome.finished_passes)
-                status = final_status(len(passes), finished, outcome.aborted)
-                failure = None if outcome.code is None else {"code": outcome.code, "detail": outcome.detail}
-            else:
-                result = _fly_hawthorn(state, preset, zone_list, warm) or {}
-                status = result.get("status") if result.get("status") in FINAL_STATES else "failed"
-                failure = result.get("failure")
+            outcome = _fly_source(state, prepared, passes)
+            finished = len(outcome.finished_passes)
+            status = final_status(len(passes), finished, outcome.aborted)
+            failure = None if outcome.code is None else {"code": outcome.code, "detail": outcome.detail}
         except _Abort as stop:
             status, failure = "aborted", {"code": stop.code, "detail": stop.detail}
             log("ABORTED: %s: %s" % (stop.code, stop.detail))
@@ -2021,8 +1815,6 @@ def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, 
 def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
     if purpose not in PLAY_PURPOSES:
         raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
-    if runners.is_hawthorn(runner_id):
-        raise PlayRefused("the launcher runner is started from its own launcher, not with Play once")
     try:
         definition = resolve_runner(cfg, runner_id, build_key)
     except KeyError as error:

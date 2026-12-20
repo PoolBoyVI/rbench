@@ -18,7 +18,7 @@ ACCEPT_FIRST_S = 15
 ACCEPT_EVERY_S = 5
 NUDGE_EVERY_S = 25
 
-# Hawthorn's own key-line format: <Key> <hold seconds> <delay seconds>.
+# The key-line format: <Key> <hold seconds> <delay seconds>.
 ACCEPT_LINE = "Enter 0.200 0.000\n"
 NUDGE_LINES = "J 0.150 0.000\nL 0.150 0.150\n"
 

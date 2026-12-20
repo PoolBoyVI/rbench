@@ -27,7 +27,7 @@ class KeysInputTest(unittest.TestCase):
         self.assertEqual(env, {"RBENCH_KEYS_FILE": os.path.join(self.run_dir, "keys.txt")})
         self.assertEqual(self.read(), b"")
 
-    def test_exact_lines_in_hawthorns_format(self):
+    def test_exact_lines_in_the_key_line_format(self):
         device = inputs.KeysInput(self.run_dir)
         device.prepare({})
         device.accept()

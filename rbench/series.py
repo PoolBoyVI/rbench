@@ -46,8 +46,7 @@ def _windows(run_dir, run, results):
                         "end_qpc": window[1], "qpc_hz": hz})
     if out:
         return out
-    hawthorn = (run.get("runner") or {}).get("name") == "hawthorn" if isinstance(run.get("runner"), dict) else False
-    events = scenario.read_events(os.path.join(run_dir, "hawthorn" if hawthorn else "", "scenario.jsonl"))
+    events = scenario.read_events(os.path.join(run_dir, "scenario.jsonl"))
     passes = run.get("passes") if isinstance(run.get("passes"), list) else []
     return [{"zone": window["zone"], "name": window["name"] or "", "start_qpc": window["start_qpc"],
              "end_qpc": window["end_qpc"], "qpc_hz": window["qpc_hz"]}

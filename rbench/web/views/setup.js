@@ -186,15 +186,13 @@
   PANELS.runner = async (ctx, box, info) => {
     const data = await act("runner", {action: "status"});
     const names = (data.runners || []).map(r => r.display_name || r.id);
-    const kel = data.hawthorn || {};
     fill(box, panel(info.index, info.count, "First runner", "Add the runners you want to compare. You can add more later.",
       h("div", {class: "grid g3"}, [["pick", "Pick program", "Choose a runner .exe you already have, or a game that is running now."],
         ["release", "GitHub release", "Paste a repository URL; rbench downloads the newest release and checks it."],
         ["source", "Build from source", "Paste a repository URL; rbench builds it with your installed tools."]].map(([tab, title, text]) =>
         h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
           h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),
-      h("p", {class: "sub mt12"}, names.length ? `Added: ${names.join(", ")}.` : "No runner yet.",
-        kel.installed ? ` ${RB.kelName()} was found${kel.version ? " (" + kel.version + ")" : ""} and is available as an optional runner.` : ""),
+      h("p", {class: "sub mt12"}, names.length ? `Added: ${names.join(", ")}.` : "No runner yet."),
       RB.runningTaskPanels(ctx, ["download", "unpack", "build"])));
   };
 
@@ -317,13 +315,6 @@
       !data.usable ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),
         h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here. Or import a save you have from somewhere else: pick the folder that holds its 7952987A folder."))) : null,
-      data.hawthorn_save ? h("div", {class: "banner mt10"}, RB.icon("info", 18), h("div", {class: "t"},
-        h("div", null, `Optional: ${RB.kelName()} is installed, so its bundled save can be used instead.`),
-        h("div", {class: "muted small"}, "Copied to rbench's folder on this PC only. Needed for the parity job with that runner; never shipped.")),
-        RB.action("Use the launcher runner's save", async () => {
-          try { await act("save", {action: "hawthorn"}); RB.toast("good", "The save was copied"); RB.views.setup.reload(); }
-          catch (error) { fill(result, RB.errorBox(error, "That save cannot be used")); }
-        }, "ghost")) : null,
       result,
       h("div", {class: "row mt14"}, slots.length ? RB.action("Use this slot", () => useSlot(chosen), "primary") : null, picker, playForSave, importSave),
       imported, taskSlot, played, RB.runningTaskPanels(ctx, ["play"])));

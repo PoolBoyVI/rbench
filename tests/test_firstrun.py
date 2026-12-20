@@ -441,8 +441,7 @@ class ProfileAndSave(Base):
         second = self.registry.wait(self.act("save", {"action": "play", "runner": "alder"})["task"], 120)
         self.assertEqual(first["result"]["play"]["data_dir"], second["result"]["play"]["data_dir"])
 
-    def test_play_once_is_refused_for_hawthorn_unknown_runners_and_while_another_play_runs(self):
-        self.refused("refused", "save", {"action": "play", "runner": "hawthorn"})
+    def test_play_once_is_refused_for_unknown_runners_and_while_another_play_runs(self):
         self.refused("not_found", "profile", {"action": "play", "runner": "no-such-runner"})
         self.registry.start_task("play", tasks.simulated(seconds=30))
         self.refused("busy", "profile", {"action": "play", "runner": "alder"})
@@ -522,10 +521,6 @@ class ProfileAndSave(Base):
         active = save.active(self.cfg)["save"]
         self.assertEqual((active["kind"], active["title"]), ("bundled", "Ready-made - Open World"))
         self.assertEqual(self.act("save", {"action": "scan"})["active"]["kind"], "bundled")
-
-    def test_the_hawthorn_save_needs_hawthorn(self):
-        with mock.patch("rbench.hawthorn.detect", return_value={"installed": False, "reason": "not installed"}):
-            self.refused("not_found", "save", {"action": "hawthorn"})
 
 
 class FlightAndDone(Base):

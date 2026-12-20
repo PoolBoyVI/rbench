@@ -16,7 +16,7 @@
                        presentmon: "PresentMon", vendor: "Graphics vendor", host: "Runner host folder",
                        profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power",
                        "capture-leftover": "No frame capture left over from an earlier run", job: "No other job is running",
-                       "analysis-modules": "Analysis modules", proxy: "Flight hook loader", hawthorn: "Launcher runner",
+                       "analysis-modules": "Analysis modules", proxy: "Flight hook loader",
                        "spruce-crashed-list": "Shaders this runner gave up on"};
   // Checks made once per runner carry its id after a fixed start: "host-<runner>" is that runner's host folder.
   const CHECK_PREFIXES = [["host-", "Runner host folder"], ["first-start-", "First start of this build"], ["cache-", "Shader cache"]];
@@ -42,7 +42,7 @@
     for (const r of RB.benchRunners()) picked[r.id] = {on: true, build: r.default_build || (r.builds[0] && r.builds[0].key)};
     let zones = [1, 2, 3, 4, 5, 6];
     if (typeof d.zones === "string" && d.zones !== "all") zones = d.zones.split(",").map(Number).filter(Boolean);
-    return {picked, hawthorn: false, parity: d.hawthorn_parity !== false, preset: d.preset || "", repeats: d.repeats || 3,
+    return {picked, preset: d.preset || "", repeats: d.repeats || 3,
             zones, warm: d.warm !== false, order: d.order || "interleaved", provider: d.provider || "shvi",
             input: d.input || "keys", label: ""};
   }
@@ -53,12 +53,10 @@
       const p = form.picked[r.id];
       if (p && p.on) runs.push({runner: r.id, build: p.build || null});
     }
-    if (form.hawthorn) runs.push({runner: "hawthorn", build: null});
     const zones = form.zones.slice().sort((a, b) => a - b);
     return {schema: "rbench-job-1", runs, preset: form.preset || null,
             zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
-            warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label,
-            hawthorn_parity: form.hawthorn ? !!form.parity : false};
+            warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label};
   }
 
   // ------------------------------------------------------------------ before start
@@ -110,7 +108,6 @@
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
-      plan.parity ? RB.statusLine("info", `${RB.kelName()} on equal terms`, `preset ${plan.parity.preset} and its bundled save for every runner`) : null,
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
@@ -124,8 +121,6 @@
   async function viewSetupState(ctx, settings) {
     if (!form) form = defaultForm(settings);
     const runners = RB.benchRunners();
-    const kel = RB.hawthorn();
-    const kelShown = kel && kel.installed && !(settings && settings.hawthorn && settings.hawthorn.mode === "off");
     const planSlot = slot();
     let timer = null, generation = 0;
     const startButton = RB.action("Start", async () => {
@@ -160,9 +155,6 @@
         }
       }, 300);
     };
-    const parity = RB.switchEl(`Compare with ${RB.kelName()} on equal terms: preset a-taa1 and its save for every runner`,
-      form.hawthorn && form.parity, value => { form.parity = value; replan(); },
-      {disabled: !form.hawthorn, title: "available when the launcher runner is ticked"});
     const runnerRows = runners.map(r => {
       const p = form.picked[r.id] || (form.picked[r.id] = {on: false, build: r.default_build});
       const box = h("input", {type: "checkbox", "aria-label": r.display_name || r.id});
@@ -172,13 +164,6 @@
         value => { p.build = value; replan(); });
       return h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn(r.id, null, r.display_name)), builds);
     });
-    if (kelShown) {
-      const box = h("input", {type: "checkbox", "aria-label": RB.kelName()});
-      box.checked = !!form.hawthorn;
-      box.addEventListener("change", () => { form.hawthorn = box.checked; parity.setDisabled(!box.checked); parity.setChecked(box.checked && form.parity); replan(); });
-      runnerRows.push(h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn("hawthorn", null, RB.kelName())),
-        h("span", {class: "muted small"}, `${kel.version || ""}: its own hook, plugin and save`)));
-    }
     // Each zone is a chip with a check box drawn in it: ticked and bright when it will be flown, empty and dim when not.
     const zoneCount = h("span", {class: "muted small", "aria-live": "polite"});
     const countZones = () => {
@@ -215,7 +200,6 @@
         h("section", {class: "card"},
           h("h3", null, "Runners and builds"),
           runnerRows.length ? runnerRows : RB.empty("No runner to run.", "Add your first runner", () => RB.go("runners", "add", "pick")),
-          kelShown ? h("div", {class: "mt8"}, parity) : null,
           h("div", {class: "grid g2e mt14"},
             h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); })),
             h("div", {class: "field"}, h("label", null, "Repeats per runner"), RB.select("Repeats per runner", repeatOptions, String(form.repeats), value => { form.repeats = Number(value); replan(); }))),

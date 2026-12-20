@@ -48,8 +48,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
             "name": "my-alder", "profile": "alder"}}), ("alder", "LARP"))
         for name, expected in (("alder", ("alder", "LARP")), ("birch", ("birch", "BIRCH")),
-                               ("spruce", ("spruce", "SPRUCE")), ("hawthorn", ("hawthorn", None)),
-                               ("other", (None, None))):
+                               ("spruce", ("spruce", "SPRUCE")), ("other", (None, None))):
             self.assertEqual(runners.profile_of_run({"schema": "rbench-run-1", "runner": {"name": name}}), expected)
         self.assertEqual(runners.profile_of_run({}), (None, None))
         self.assertEqual(runners.profile_of_run(None), (None, None))
@@ -83,7 +82,7 @@ class Resolve(unittest.TestCase):
             with self.assertRaises(KeyError) as caught:
                 runners.resolve({}, "tequila", "rel-v9.9.9-01234567")
             self.assertIn("has no build rel-v9.9.9-01234567", str(caught.exception))
-            self.assertEqual(runners.runner_ids({}), ["my-alder", "tequila", "hawthorn"])
+            self.assertEqual(runners.runner_ids({}), ["my-alder", "tequila"])
 
     def test_a_runner_record_without_a_profile_takes_the_detections(self):
         records = core_support.library_records()
@@ -106,7 +105,7 @@ class Resolve(unittest.TestCase):
                 runners.resolve({}, "my-alder")
             self.assertIn("prefix is not recorded", str(caught.exception))
 
-    def test_old_configuration_fake_and_hawthorn(self):
+    def test_old_configuration_and_fake(self):
         cfg = {"runners": {"birch": {"exe": "D:\\build\\birch\\birch.exe", "cache_dir": "D:\\cache\\birch"}}}
         birch = runners.resolve(cfg, "birch")
         self.assertEqual((birch.kind, birch.profile.name, birch.prefix, birch.build_key), ("configured", "birch",
@@ -116,15 +115,10 @@ class Resolve(unittest.TestCase):
             runners.resolve(cfg, "birch", "rel-v1.0.0-01234567")
         with self.assertRaises(KeyError) as caught:
             runners.resolve(cfg, "alder")
-        self.assertIn("known: birch, hawthorn", str(caught.exception))
+        self.assertIn("known: birch)", str(caught.exception))
         fake = runners.resolve({"fake": True}, "alder")
         self.assertEqual((fake.kind, fake.build_key, runners.build_label(fake)), ("fake", "fake", "fake build"))
-        self.assertEqual(runners.runner_ids({"fake": True}), ["alder", "birch", "spruce", "hawthorn"])
-        hawthorn = runners.resolve({}, "hawthorn")
-        self.assertTrue(runners.is_hawthorn(hawthorn))
-        self.assertTrue(runners.is_hawthorn("hawthorn"))
-        self.assertFalse(runners.is_hawthorn(fake))
-        self.assertIsNone(hawthorn.build_key)
+        self.assertEqual(runners.runner_ids({"fake": True}), ["alder", "birch", "spruce"])
         self.assertIs(runners.resolve({}, fake), fake)
         for bad in ("", None, 3):
             with self.assertRaises(KeyError):
@@ -139,7 +133,7 @@ class Resolve(unittest.TestCase):
         library = core_support.stub_library_module()
         library.list_runners = mock.Mock(side_effect=RuntimeError("broken"))
         with mock.patch.dict(sys.modules, {"rbench.library": library}):
-            self.assertEqual(runners.runner_ids({"fake": True}), ["alder", "birch", "spruce", "hawthorn"])
+            self.assertEqual(runners.runner_ids({"fake": True}), ["alder", "birch", "spruce"])
 
 
 if __name__ == "__main__":

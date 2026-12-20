@@ -123,7 +123,7 @@ class HostSyncTest(unittest.TestCase):
 
     def test_refusals(self):
         with self.assertRaises(hosts.HostError):
-            hosts.sync_host(self.cfg, "hawthorn", "shvi")
+            hosts.sync_host(self.cfg, "no-such-runner", "shvi")
         with self.assertRaises(hosts.HostError):
             hosts.sync_host(self.cfg, "alder", "luau")
         with self.assertRaises(config.ConfigError):

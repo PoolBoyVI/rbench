@@ -112,8 +112,7 @@ class Ids(Base):
         self.assertEqual(len(library.slug("a" * 60)), 24)
         self.assertEqual(library.slug("abcdefghijklmnopqrstuvw-xyz"), "abcdefghijklmnopqrstuvw")
 
-    def test_new_ids_are_unique_slugs_and_never_hawthorn(self):
-        self.assertEqual(library.new_runner_id(self.cfg, "Hawthorn"), "hawthorn-2")
+    def test_new_ids_are_unique_slugs(self):
         self.assertEqual(library.new_runner_id(self.cfg, "!!!"), "runner")
         os.makedirs(os.path.join(self.lib, "runners", "alder"))
         self.assertEqual(library.new_runner_id(self.cfg, "alder"), "alder-2")
@@ -165,7 +164,7 @@ class Ids(Base):
             library.get_build(self.cfg, added["runner"], "exe-000000000000")
         self.assertEqual(caught.exception.code, "not_found")
 
-    def test_colours_follow_the_profile_then_the_order_and_never_hawthorn(self):
+    def test_colours_follow_the_profile_then_the_order(self):
         colours = []
         for index, (prefix, build_id, name) in enumerate([("BIRCH", BIRCH_ID, "birch.exe"), ("LARP", ALDER_ID, "alder.exe"),
                                                           ("LARP", ALDER_ID, "alder.exe"), ("TEQUILA", None, "t.exe"),
@@ -175,7 +174,6 @@ class Ids(Base):
             colours.append(library.get_runner(self.cfg, added["runner"])["color"])
         self.assertEqual(colours[:3], ["#e76624", "#338ced", "#00a888"])
         self.assertEqual(colours[3:], list(library.EXTRA_COLORS[:2]))
-        self.assertNotIn(library.HAWTHORN_COLOR, colours)
         self.assertEqual(len(set(colours)), 5)
 
 

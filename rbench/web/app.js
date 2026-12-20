@@ -21,13 +21,13 @@
   RB.PRESETS = [
     {name: "a", title: "4K output, DLSS Quality (render 2560x1440), frame generation off", vendor: "nvidia"},
     {name: "b", title: "4K output, upscaler off (the title's own), frame generation off", vendor: "other"},
-    {name: "a-taa1", title: "preset a with the title's temporal anti-aliasing at 1 in every runner (the launcher runner's parity preset)", advanced: true},
+    {name: "a-taa1", title: "preset a with the title's temporal anti-aliasing at 1 in every runner", advanced: true},
   ];
   RB.ZONES = [{zone: 1, name: "island-road", s: 60}, {zone: 2, name: "downtown", s: 60}, {zone: 3, name: "coast", s: 60},
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
   // Runner identity colours (design 6) for runs whose runner is no longer in the library; the library's own colour
   // wins when it has one.
-  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888", hawthorn: "#d28e05"};
+  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888"};
   RB.NEUTRAL = "#a6adbb";
   RB.SURFACE = "#16181d";
   RB.GRID = "#2a2e37";
@@ -390,7 +390,7 @@
   RB.nameOf = (id, fallback) => {
     const found = RB.runner(id);
     if (found) return found.display_name || found.id;
-    return fallback || (id === "hawthorn" ? RB.kelName() : String(id || "-"));
+    return fallback || String(id || "-");
   };
   // A runner that is not in the library (runs kept after it was removed, or imported) gets the next palette colour
   // no library runner uses, the same one for the whole session, so that two such runners never share the grey.
@@ -414,7 +414,7 @@
   };
   const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
-                        hawthorn: "launcher runner", library: "library"};
+                        library: "library"};
   // How a runner (or build) came into the library, in words.
   RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
   RB.runnerSource = runner => (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
@@ -427,11 +427,7 @@
     const text = String(label || "");
     return text.toLowerCase().startsWith(name.toLowerCase() + " ") ? text.slice(name.length + 1) : text;
   };
-  RB.benchRunners = () => (RB.data.runners || []).filter(r => r.kind !== "hawthorn" && (r.builds || []).length);
-  RB.hawthorn = () => (RB.data.runners || []).find(r => r.kind === "hawthorn") || null;
-  // The optional runner that has its own launcher and benchmark: its product's name as the engine reports it for
-  // this PC; the page itself names no product.
-  RB.kelName = () => { const found = RB.hawthorn(); return (found && found.display_name) || "the launcher runner"; };
+  RB.benchRunners = () => (RB.data.runners || []).filter(r => (r.builds || []).length);
 
   // ------------------------------------------------------------------ the event stream (design 7.3.4)
 
@@ -477,7 +473,7 @@
     switch (ev.type) {
       case "job_started":
         live.job = {id: ev.job, seq: ev.seq, t0: ev.t, utc: ev.utc, planned: d.runs || [], estimate_s: d.estimate_s,
-                    parity: d.parity, status: "running", current: null, runs: new Map(), done: [], stop: null,
+                    status: "running", current: null, runs: new Map(), done: [], stop: null,
                     result: null, errors: [], label: null};
         try { sessionStorage.setItem("rb.job", JSON.stringify({id: ev.job, seq: ev.seq})); } catch (_e) { /* private */ }
         return;

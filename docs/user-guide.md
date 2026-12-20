@@ -444,7 +444,7 @@ A job file (`rbench-job-1`); keys left out take the defaults of your settings:
 {"schema": "rbench-job-1",
  "runs": [{"runner": "my-runner", "build": null}, {"runner": "other-runner", "build": null}],
  "preset": "a", "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
- "provider": "shvi", "input": "keys", "label": "after driver update", "hawthorn_parity": false}
+ "provider": "shvi", "input": "keys", "label": "after driver update"}
 ```
 
 The console shows one line per stage with the seconds since the start; the same lines go to the run's `harness.log`.

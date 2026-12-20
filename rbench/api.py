@@ -74,7 +74,6 @@ ROUTES = (
     ("POST", "/api/runners/<id>/play", "runner_play"),
     ("GET", "/api/tasks", "tasks_list"),
     ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
-    ("GET", "/api/hawthorn", "hawthorn"),
     ("POST", "/api/jobs/plan", "jobs_plan"),
     ("POST", "/api/jobs", "jobs_start"),
     ("GET", "/api/jobs/current", "jobs_current"),
@@ -602,31 +601,6 @@ class Api:
 
     # ------------------------------------------------------------ runners
 
-    def _hawthorn_entry(self):
-        library = _module("library")
-        try:
-            info = _module("hawthorn").detect(self.cfg)
-        except Exception as error:
-            info = {"installed": False, "reason": "the launcher runner could not be detected: %s" % error}
-        if info.get("installed") and info.get("supported") is False:
-            state, detail = "unsupported version", info.get("support")
-        elif info.get("installed"):
-            state, detail = "detected", info.get("support")
-        elif info.get("mode") == "off":
-            state, detail = "switched off", info.get("reason")
-        else:
-            state, detail = "not found (optional)", info.get("reason")
-        version = info.get("version")
-        builds = [{"key": None, "label": "Hawthorn %s" % (version or "(version unknown)"), "exe_sha256": None,
-                   "added_utc": None, "kind": "hawthorn", "version": version}] if info.get("installed") else []
-        return {"id": "hawthorn", "display_name": "Hawthorn", "name": "Hawthorn", "kind": "hawthorn",
-                "profile": "hawthorn", "color": library.HAWTHORN_COLOR, "source": {"kind": "hawthorn"},
-                "builds": builds, "default_build": None, "update": None, "cache_bytes": None, "nvprofile": {},
-                "installed": bool(info.get("installed")), "version": version, "supported": info.get("supported"),
-                "support": info.get("support"), "state": state, "detail": detail,
-                "problems": list(info.get("problems") or []), "stand_in": bool(info.get("stand_in")),
-                "bundled_save": bool(info.get("bundled_save"))}
-
     def runners_list(self, params, query, body):
         library = _module("library")
         runners = _module("runners")
@@ -637,7 +611,7 @@ class Api:
             found.append(item)
         known = {item["id"] for item in found}
         for name in runners.runner_ids(self.cfg):
-            if name in known or runners.is_hawthorn(name):
+            if name in known:
                 continue
             try:
                 definition = runners.resolve(self.cfg, name)
@@ -651,8 +625,6 @@ class Api:
                                       "kind": definition.kind, "exe_sha256": None, "added_utc": None}],
                           "default_build": definition.build_key, "update": None, "cache_bytes": None,
                           "nvprofile": {}})
-        if _module("hawthorn").offered(self.cfg):       # the stand-in of practice mode; no real one is shown
-            found.append(self._hawthorn_entry())
         return found
 
     def runners_running(self, params, query, body):
@@ -844,7 +816,7 @@ class Api:
         except Exception:
             return 0
 
-    # ------------------------------------------------------------ tasks, Hawthorn, jobs
+    # ------------------------------------------------------------ tasks, jobs
 
     def tasks_list(self, params, query, body):
         return self.registry.list_tasks()
@@ -854,9 +826,6 @@ class Api:
         if found is None:
             raise ApiError("not_found", "no task %r" % params["id"])
         return {"cancelled": self.registry.cancel_task(params["id"]), "status": found["status"]}
-
-    def hawthorn(self, params, query, body):
-        return _module("hawthorn").detect(self.cfg)
 
     def jobs_plan(self, params, query, body):
         return _module("jobs").plan(self.cfg, _need_dict(body, "a job request"))

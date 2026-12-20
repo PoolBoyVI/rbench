@@ -439,17 +439,8 @@ class ViseTest(Case):
         self.assertEqual(vendor._bundle_prefix(["x", "y/z"]), "")
 
 
-class WithoutHawthornTest(unittest.TestCase):
-    def test_nothing_of_hawthorn_is_left(self):
-        for name in ("hawthorn_version", "install_record", "load_manifest", "hawthorn_vendor_dir", "install_dir",
-                     "find_profile_container", "SAVE_HASH_METHOD"):
-            self.assertFalse(hasattr(vendor, name), name)
-        with open(vendor.__file__, "r", encoding="utf-8") as handle:
-            source = handle.read()
-        self.assertNotIn('"hawthorn"', source)
-        self.assertNotIn("vendor\\\\hawthorn", source)
-
-    def test_this_file_imports_on_a_pc_without_hawthorn(self):
+class CleanMachineTest(unittest.TestCase):
+    def test_this_file_imports_on_a_clean_pc(self):
         empty = tempfile.mkdtemp(prefix="rb-nokv-")
         self.addCleanup(shutil.rmtree, empty, True)
         env = {key: value for key, value in os.environ.items() if not key.startswith("RBENCH_")}

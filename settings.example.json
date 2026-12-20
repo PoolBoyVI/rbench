@@ -6,10 +6,9 @@
  "runs_dir": null,
  "capture": {"backend": "auto"},
  "updates": {"check": true, "last_check_utc": null},
- "hawthorn": {"mode": "auto", "install_dir": null, "data_dir": null},
  "save": {"active": null},
  "profile": {"active": null},
  "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
-              "provider": "shvi", "input": "keys", "hawthorn_parity": true},
+              "provider": "shvi", "input": "keys"},
  "advanced": {"runner_rights": "standard"}
 }

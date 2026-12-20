@@ -116,8 +116,7 @@ def runner_name(exe_name):
     """The runner id of a program: its file name without .exe, in lower case, other characters made a hyphen."""
     stem = os.path.splitext(os.path.basename(exe_name))[0].lower()
     name = re.sub(r"[^a-z0-9_-]+", "-", stem).strip("-")[:32].strip("-") or "program"
-    # A run is Hawthorn's by its runner name (report.is_hawthorn_run); a timed run never is.
-    return name + "-exe" if name == "hawthorn" else name
+    return name
 
 
 # ---------------------------------------------------------------- the program to record

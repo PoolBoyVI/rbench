@@ -7,14 +7,11 @@ A job request (POST /api/jobs, `rbench-cli job <file>`), schema rbench-job-1:
     {"schema": "rbench-job-1",
      "runs": [{"runner": "alder", "build": "rel-v0.7.6-7424562e"}, {"runner": "birch", "build": null}],
      "preset": "a", "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
-     "provider": "shvi", "input": "keys", "label": "after driver update", "hawthorn_parity": false}
+     "provider": "shvi", "input": "keys", "label": "after driver update"}
 
 Keys that are left out take the settings' defaults (settings.json `defaults`); a preset of null takes the preset by
 graphics vendor (a on NVIDIA, b elsewhere). "interleaved" runs repeat 1 of every runner, then repeat 2, ...;
-"grouped" every repeat of one runner, then the next. hawthorn_parity (only with Hawthorn in the job) runs every
-library runner with preset a-taa1 and Hawthorn's bundled save, so that the comparison with Hawthorn is fair: plan()
-finds (or imports once, save.hawthorn_snapshot) the snapshot of that save and refuses the job without it, and every
-library run copies it (runone.run save_snapshot); the settings' save.active is not changed.
+"grouped" every repeat of one runner, then the next.
 
 plan() checks a request and answers with the run order, the preflight of each runner and an estimate:
 
@@ -47,9 +44,7 @@ RECORD_SCHEMA = "rbench-jobrecord-1"
 ORDERS = ("interleaved", "grouped")
 MAX_RUNS = 12
 MAX_REPEATS = config.MAX_REPEATS
-PARITY_PRESET = "a-taa1"
-REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label",
-                "hawthorn_parity")
+REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label")
 
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
@@ -60,7 +55,6 @@ COLD_CACHE_EXTRA_S = 660.0
 WARMUP_S = 14.0
 TELEPORT_S = 1.0
 ANALYSIS_S = 30.0
-HAWTHORN_STARTUP_S = 60.0
 MEASURE_LOOKBACK = 400           # run folders looked at for measured start-up times
 
 EXIT_COMPLETE, EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED, EXIT_STOPPED = 0, 1, 2, 4, 5
@@ -181,17 +175,13 @@ def normalize(cfg, request):
     label = request.get("label") or ""
     if not isinstance(label, str) or len(label) > 120:
         raise UsageError("label must be text of at most 120 characters")
-    parity = _bool(request, "hawthorn_parity", False)
-    has_hawthorn = any(runners.is_hawthorn(item["runner"]) for item in runs)
-    if parity and not has_hawthorn:
-        raise UsageError("hawthorn_parity applies only to a job that contains the launcher runner")
     return {"schema": SCHEMA, "runs": runs, "preset": preset or None,
             "zones": _zones_text(request.get("zones")) or _zones_text(defaults.get("zones")) or "all",
             "repeats": repeats, "warm": _bool(request, "warm", bool(defaults.get("warm", True))),
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
             "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
             "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
-            "label": label, "hawthorn_parity": parity}
+            "label": label}
 
 
 # ---------------------------------------------------------------- measured times
@@ -256,8 +246,6 @@ def measured_startup(cfg, runner_id, build_key):
 
 def never_started(cfg, definition, provider):
     """True when this build has never been started from its host folder (its first start is slow)."""
-    if definition.kind == "hawthorn":
-        return False
     try:
         if cfg.get("fake"):
             record = hosts.read_record(os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (definition.name,
@@ -276,35 +264,6 @@ def pass_seconds(route_data, zone_list):
     return sum(float(route_data["zones"][number - 1]["duration_s"]) + WARMUP_S + TELEPORT_S for number in chosen)
 
 
-# ---------------------------------------------------------------- the Hawthorn parity save
-
-def parity_save(cfg, take=True):
-    """The save of a Hawthorn parity job: the snapshot of Hawthorn's bundled save, which every library run of the
-    job copies (save.hawthorn_snapshot: an existing one, else imported when take). The settings' save.active is not
-    changed. Returns (record or None, problem or None): record None and no problem when take is false and the
-    folder was not imported yet."""
-    from . import runone
-    adapter = runone.optional_module("hawthorn")
-    save = runone.optional_module("save")
-    if adapter is None or save is None:
-        return None, ("this build of rbench cannot read the launcher runner's bundled save (the hawthorn or save module is "
-                      "missing)")
-    try:
-        info = adapter.detect(cfg) or {}
-    except Exception as error:                          # another owner's code: a refusal in words, never a crash
-        return None, "the launcher runner could not be detected: %s: %s" % (type(error).__name__, error)
-    if not info.get("installed"):
-        return None, "the launcher runner is not available (%s); the parity job flies its bundled save in every runner" % (
-            info.get("reason") or "not installed")
-    if not info.get("bundled_save"):
-        return None, ("the launcher runner's bundled save was not found in its installation; the parity job copies it into "
-                      "every library runner")
-    try:
-        return save.hawthorn_snapshot(cfg, info, take=take), None
-    except Exception as error:                          # SaveError, OSError: the job is refused, said in words
-        return None, "the launcher runner's bundled save cannot be used: %s" % error
-
-
 # ---------------------------------------------------------------- the plan
 
 def _order(runs, repeats, order):
@@ -315,11 +274,11 @@ def _order(runs, repeats, order):
 
 def plan(cfg, request, preflight=True):
     """The checked job: {"schema", "request" (normalized), "runs" [...], "estimate_s", "preflight" [...],
-    "ok", "problems", "parity"}. Raises UsageError for a request that cannot be a job (unknown runner or build,
+    "ok", "problems"}. Raises UsageError for a request that cannot be a job (unknown runner or build,
     wrong keys, unknown preset)."""
     from . import presets, route, runone
     wanted = normalize(cfg, request)
-    preset_name = PARITY_PRESET if wanted["hawthorn_parity"] else (wanted["preset"] or default_preset(cfg))
+    preset_name = wanted["preset"] or default_preset(cfg)
     try:
         preset = presets.load_preset(preset_name)
     except Exception as error:
@@ -341,21 +300,17 @@ def plan(cfg, request, preflight=True):
     seen_builds, cold_seen = set(), set()
     planned, total = [], 0.0
     for index, ((item, definition), repeat) in enumerate(order, 1):
-        hawthorn = definition.kind == "hawthorn"
-        provider = None if hawthorn else wanted["provider"]
+        provider = wanted["provider"]
         key = (definition.name, definition.build_key)
-        if hawthorn:
-            startup, first_extra, first, cold = HAWTHORN_STARTUP_S, 0.0, False, False
-        else:
-            normal, extra = measured_startup(cfg, definition.name, definition.build_key)
-            startup = normal if normal is not None else STARTUP_DEFAULT_S
-            first = key not in seen_builds and never_started(cfg, definition, provider)
-            first_extra = (extra if extra is not None else FIRST_START_DEFAULT_S) if first else 0.0
-            # Only the first run of a runner in the job meets the empty cache: it fills it for the ones after.
-            cold = definition.name not in cold_seen and cold_cache(cfg, definition)
-            cold_seen.add(definition.name)
-            if cold:
-                first_extra = max(first_extra, COLD_CACHE_EXTRA_S)
+        normal, extra = measured_startup(cfg, definition.name, definition.build_key)
+        startup = normal if normal is not None else STARTUP_DEFAULT_S
+        first = key not in seen_builds and never_started(cfg, definition, provider)
+        first_extra = (extra if extra is not None else FIRST_START_DEFAULT_S) if first else 0.0
+        # Only the first run of a runner in the job meets the empty cache: it fills it for the ones after.
+        cold = definition.name not in cold_seen and cold_cache(cfg, definition)
+        cold_seen.add(definition.name)
+        if cold:
+            first_extra = max(first_extra, COLD_CACHE_EXTRA_S)
         seen_builds.add(key)
         estimate = startup + first_extra + lap * (2 if wanted["warm"] else 1) + ANALYSIS_S
         total += estimate
@@ -363,35 +318,23 @@ def plan(cfg, request, preflight=True):
                         "profile": definition.profile.name, "build": definition.build_key,
                         "build_label": runners.build_label(definition), "repeat": repeat, "preset": preset_name,
                         "zones": list(zone_list), "warm": wanted["warm"], "provider": provider,
-                        "input": None if hawthorn else wanted["input"], "first_start": bool(first),
+                        "input": wanted["input"], "first_start": bool(first),
                         "cold_cache": bool(cold),
                         "estimate_s": round(estimate)})
     checks, problems = [], []
-    parity = None
-    if wanted["hawthorn_parity"]:
-        # Every library run of the job copies the snapshot of Hawthorn's bundled save (imported once, here); a job
-        # without it is refused, never flown from the user's own save (design 5.1).
-        record, problem = parity_save(cfg, take=preflight)
-        parity = {"preset": PARITY_PRESET, "save": "hawthorn-bundled",
-                  "snapshot": (record or {}).get("id"), "sha256": (record or {}).get("sha256"),
-                  "title": (record or {}).get("title")}
-        if problem:
-            problems.append("hawthorn: parity save: %s" % problem)
     if preflight:
         done = set()
         for definition in definitions:
             if definition.name in done:
                 continue
             done.add(definition.name)
-            hawthorn = definition.kind == "hawthorn"
-            found = runone.preflight(cfg, runners.HAWTHORN if hawthorn else definition,
-                                     None if hawthorn else wanted["provider"])
+            found = runone.preflight(cfg, definition, wanted["provider"])
             checks.append({"runner": definition.name, "checks": found})
             problems += ["%s: %s: %s" % (definition.name, check["id"], check["detail"])
                          for check in runone.refusals(found)]
     return {"schema": PLAN_SCHEMA, "request": wanted, "preset": preset_name, "preset_title": preset.get("title"),
             "runs": planned, "estimate_s": round(total), "preflight": checks, "ok": not problems,
-            "problems": problems, "parity": parity}
+            "problems": problems}
 
 
 # ---------------------------------------------------------------- running a job
@@ -523,14 +466,12 @@ def _execute(cfg, job):
     emitter = job["emitter"]
     checked = job["plan"]
     request = job["request"]
-    parity = "hawthorn" if request["hawthorn_parity"] else None
-    parity_snapshot = (checked.get("parity") or {}).get("snapshot") if parity else None
     status, code = "complete", EXIT_COMPLETE
     try:
         emitter.emit("job_started", runs=[{"index": item["index"], "runner": item["runner"], "build": item["build"],
                                            "preset": item["preset"], "zones": item["zones"], "warm": item["warm"],
                                            "repeat": item["repeat"]} for item in checked["runs"]],
-                     estimate_s=checked["estimate_s"], parity=parity)
+                     estimate_s=checked["estimate_s"])
         total = len(checked["runs"])
         for item, entry in zip(checked["runs"], job["runs"]):
             if _stop_wanted(cfg, job):
@@ -541,14 +482,11 @@ def _execute(cfg, job):
                 job["run_started"] = time.perf_counter()
             entry["status"] = "running"
             _write_record(job)
-            hawthorn = runners.is_hawthorn(item["runner"])
             result = runone.run(cfg, item["runner"], preset_name=item["preset"], zones=request["zones"],
-                                warm=item["warm"], provider=None if hawthorn else item["provider"],
-                                input_method=None if hawthorn else item["input"], label=request["label"],
-                                out=job["out"], build=None if hawthorn else item["build"], emit=emitter,
-                                job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"],
-                                     "parity": parity},
-                                **({"save_snapshot": parity_snapshot} if parity_snapshot and not hawthorn else {}))
+                                warm=item["warm"], provider=item["provider"],
+                                input_method=item["input"], label=request["label"],
+                                out=job["out"], build=item["build"], emit=emitter,
+                                job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"]})
             run_id = _latest_run_of(cfg, job["id"], item["index"])
             entry.update(run_id=run_id, exit_code=result,
                          status={0: "complete", 1: "failed", 2: "refused", 3: "incomplete", 4: "refused",

@@ -13,8 +13,8 @@ Fake mode only: runs use the fake runner, the capture is synthetic, and the netw
 actions are simulated (rbench/api.py). Nothing of this PC's real data is read or written:
 
   * the data root is --data, else a new folder in the system's temp folder (removed at the end unless --keep);
-  * LOCALAPPDATA and APPDATA point into the data root for this process, so the save and profile scans, Hawthorn's
-    detection and the runtimes see an empty, made-up user profile;
+  * LOCALAPPDATA and APPDATA point into the data root for this process, so the save and profile scans and the
+    runtimes see an empty, made-up user profile;
   * no window, Explorer or browser opens unless --open (the start address) or --shell (Open folder, Open logs and
     GitHub links) is given; the pickers answer --pick-folder / --pick-file (else "cancelled").
 
@@ -33,7 +33,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURE_RUN_SETS = (os.path.join("tests", "fixtures", "compare", "repeats"),
                     os.path.join("tests", "fixtures", "compare", "spread"),
                     os.path.join("tests", "fixtures", "compare", "single"),
-                    os.path.join("tests", "fixtures", "compare", "hawthorn"),
                     os.path.join("tests", "fixtures", "series"))
 
 
@@ -71,8 +70,6 @@ def fake_config(root, setup_done=False):
     os.environ.pop("RBENCH_CONFIG", None)
     cfg = config.load_config(environ=os.environ)
     cfg["fake"] = True
-    cfg["hawthorn"] = dict(cfg.get("hawthorn") or {}, install_dir=os.path.join(root, "hawthorn"),
-                           data_dir=os.path.join(root, "hawthorn-data"))
     config.ensure_data_root(cfg, os.environ)
     if setup_done and not cfg.get("setup_done"):
         config.save_cfg_settings(cfg, {"setup_done": True})

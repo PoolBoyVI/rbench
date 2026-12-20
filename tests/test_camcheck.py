@@ -61,13 +61,11 @@ def recorded_track_verdicts(folder):
 def recorded_flights():
     """[(folder, route name, {pass: zone}, {pass: verdict})] of the run folders under RBENCH_REAL_DATA with camera
     files and a verdict recorded for them, told by content: rbench's run.json beside checks.json (the verdict of each
-    pass's camera.track check), or Hawthorn's results.json with status "complete" (Hawthorn completes a run only when
-    its flights followed the route; it flies the reference route's zones in order, so every pass is a "pass")."""
+    pass's camera.track check)."""
     folders = sorted({os.path.dirname(path) for path in real_data_files(
         lambda path: CAMERA_FILE.match(os.path.basename(path)) is not None)})
     out = []
     for folder in folders:
-        numbers = sorted(int(CAMERA_FILE.match(name).group(1)) for name in os.listdir(folder) if CAMERA_FILE.match(name))
         run = _load(os.path.join(folder, "run.json"))
         if run is not None:
             verdicts = recorded_track_verdicts(folder)
@@ -77,11 +75,6 @@ def recorded_flights():
             zones = {entry["pass"]: entry["zone"] for entry in run.get("passes", [])
                      if isinstance(entry, dict) and isinstance(entry.get("pass"), int) and isinstance(entry.get("zone"), int)}
             out.append((folder, name or "virage-reference", zones, verdicts))
-            continue
-        results = _load(os.path.join(folder, "results.json"))
-        if results is not None and results.get("status") == "complete" and not results.get("warmup_pass"):
-            out.append((folder, results.get("route") or "virage-reference", {n: n for n in numbers},
-                        {n: "pass" for n in numbers}))
     return out
 
 

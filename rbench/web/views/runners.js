@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The rbench contributors
-// Runners (design 4, 6): one card per runner with its builds, the launcher runner's card, and the Add runner dialog with its
-// three ways in (pick a program, a GitHub release, a build from source). Adding, updating and building run as
-// tasks with progress and Cancel.
+// Runners (design 4, 6): one card per runner with its builds, and the Add runner dialog with its three ways in
+// (pick a program, a GitHub release, a build from source). Adding, updating and building run as tasks with progress
+// and Cancel.
 "use strict";
 (function () {
   const RB = window.RB;
@@ -446,31 +446,9 @@
         }, "ghost danger"))) : null);
   }
 
-  function hawthornCard(kel, settings) {
-    const shown = !settings || !settings.hawthorn || settings.hawthorn.mode !== "off";
-    const sw = RB.switchEl("Show in Run and Compare", shown && kel.installed, async value => {
-      try {
-        await RB.api.put("/api/settings", {hawthorn: {mode: value ? "auto" : "off"}});
-        await RB.loadRunners();
-        RB.render();
-      } catch (error) { RB.toastError(error); sw.setChecked(!value); }
-    }, {disabled: !kel.installed && shown});
-    return h("section", {class: "card mt16"}, h("div", {class: "card-h"},
-      h("div", null, h("div", {class: "rn big"}, RB.swatch(kel.color || RB.colorOf("hawthorn")), RB.kelName(),
-          h("span", {class: "badge"}, RB.icon(kel.installed && kel.supported !== false ? "good" : kel.installed ? "warn" : "info"), kel.state)),
-        h("div", {class: "sub small mt4"}, kel.installed ? `Optional runner, found on this PC. Version ${kel.version || "unknown"}. rbench only starts its command line; it never changes that product's files.`
-          : `Optional runner. ${kel.detail || "Not found on this PC."}`),
-        kel.stand_in ? h("div", {class: "note mt4"}, "Fake mode: a stand-in for its command line.") : null,
-        (kel.problems || []).map(p => RB.statusLine("warn", p))),
-      sw),
-      h("div", {class: "note"}, "Stop closes its game window; its own launcher then restores its files. Its runs use its own hook, plugin and save: to rank it, run the parity job (preset a-taa1 and its save for every runner); otherwise it is shown but not ranked."));
-  }
-
   RB.views.runners = async ctx => {
     const tasksSlot = slot("tasks");
-    const [runners, settings] = await Promise.all([RB.loadRunners(), RB.api.get("/api/settings").catch(() => null)]);
-    const list = runners.filter(r => r.kind !== "hawthorn");
-    const kel = runners.find(r => r.kind === "hawthorn");
+    const list = await RB.loadRunners();
     const route = ctx.route.parts;
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Runners"), h("div", {class: "sub"}, "Each runner keeps its builds side by side. Results always name the exact build.")),
@@ -481,8 +459,7 @@
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
       tasksSlot,
       list.length ? h("div", {class: "grid g3"}, list.map(r => runnerCard(ctx, r, tasksSlot)))
-        : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))),
-      kel ? hawthornCard(kel, settings) : null);
+        : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
     for (const panel of RB.runningTaskPanels(ctx, ["download", "unpack", "build", "nvprofile", "play"], {recentMs: 60000})) tasksSlot.append(panel);
     if (route[0] === "add") RB.openAddRunner(route[1] || "pick", () => { RB.setHash("runners"); RB.render(); });
   };

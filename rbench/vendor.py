@@ -14,8 +14,6 @@ VISE (letilav0/VISE, MIT) is the optional second provider. install_vise() downlo
 when the user asks, checks the zip against the pin and every file it keeps against the bundle's own
 SHA256SUMS.txt, and keeps `xinput1_4.dll`, `vise_core.dll`, the two profiles and the licences in
 `<data>\\vendor\\vise\\<version>\\`, beside rbench's own `vise.ini` for benchmark runs.
-
-Nothing here reads or copies anything from Hawthorn.
 """
 import hashlib
 import json

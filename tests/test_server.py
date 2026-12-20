@@ -337,8 +337,8 @@ class Log(Base):
 
     def test_a_crash_of_a_route_is_logged_with_its_traceback(self):
         self.client.login()
-        with mock.patch.object(api.Api, "hawthorn", side_effect=ZeroDivisionError("boom")):
-            status, data, _ = self.client.json("GET", "/api/hawthorn")
+        with mock.patch.object(api.Api, "tasks_list", side_effect=ZeroDivisionError("boom")):
+            status, data, _ = self.client.json("GET", "/api/tasks")
         self.assertEqual((status, data["error"]["code"]), (500, "internal"))
         self.server.stop()
         with open(os.path.join(self.logs, server.LOG_NAME), encoding="utf-8") as handle:

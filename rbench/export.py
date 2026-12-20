@@ -286,9 +286,7 @@ def _default_probes(cfg):
         return importlib.import_module("rbench." + name)
 
     probes = [("capture", lambda: module("capture").status(cfg)),
-              ("runtimes", lambda: module("runtimes").runtimes_status(cfg)),
-              ("hawthorn", lambda: {key: value for key, value in module("hawthorn").detect(cfg).items()
-                                    if key in ("installed", "mode", "version", "version_source", "reason")})]
+              ("runtimes", lambda: module("runtimes").runtimes_status(cfg))]
     vendor = None
     try:
         vendor = module("vendor")
@@ -312,8 +310,8 @@ def _log_tail(cfg, lines=LOG_LINES):
 
 
 def diagnostics(cfg, probes=None, environ=None, log_lines=None):
-    """The sanitized text of "Copy diagnostics": versions, settings without paths, capture, hook pack, runtimes and
-    Hawthorn status, and the last 200 lines of logs\\app.log with paths replaced. Starts nothing and asks for
+    """The sanitized text of "Copy diagnostics": versions, settings without paths, capture, hook pack and runtimes
+    status, and the last 200 lines of logs\\app.log with paths replaced. Starts nothing and asks for
     nothing; probes ([(name, function)]) and log_lines replace the real ones in tests."""
     sanitizer = Sanitizer(cfg, environ, hide_hashes=True)
     lines = ["rbench diagnostics", "",

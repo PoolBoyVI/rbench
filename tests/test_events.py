@@ -50,7 +50,7 @@ class EmitterTest(unittest.TestCase):
         emitter = events.Emitter()
         emitter.emit("stage", text="before any job")
         emitter.attach(path, "J1")
-        emitter.emit("job_started", runs=[], estimate_s=0, parity=None)
+        emitter.emit("job_started", runs=[], estimate_s=0)
         emitter.emit("stage", text="caf\u00e9 \u2013 unicode is kept")
         emitter.detach()
         emitter.emit("stage", text="after the job")

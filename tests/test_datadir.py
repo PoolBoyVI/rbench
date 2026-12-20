@@ -167,25 +167,21 @@ class ContainerTest(unittest.TestCase):
         json.dumps(result)
 
     def test_prepare_copies_a_named_save_snapshot_and_leaves_the_active_one(self):
-        # A Hawthorn parity job (review contracts-1): every library run copies the snapshot of Hawthorn's bundled
-        # save, named per run; save.active stays the user's own.
+        # A run may name the save snapshot it copies; save.active stays the user's own.
         own = self.save()
         self.profile()
-        bundled = os.path.join(self.work, "hawthorn-save")
-        shutil.copytree(os.path.join(DATA, "7952987A"), os.path.join(bundled, "7952987A"))
-        # Hawthorn's bundled save holds Player~ and slots, no settings profile (the run adds the active one).
-        shutil.rmtree(os.path.join(bundled, "7952987A", "saves", *USER_DIR.split("/"), PROFILE))
-        imported = save.import_hawthorn_save(self.cfg, {"bundled_save": bundled})
+        pin, download = save.constructed_pack(os.path.join(self.work, "pack"))
+        imported = save.install_bundled_save(self.cfg, download=download, pin=pin)
         run_dir = self.run_dir()
         result = datadir.prepare(self.cfg, run_dir, save_snapshot=imported["id"])
-        self.assertEqual(result["save"]["kind"], "hawthorn-bundled")
+        self.assertEqual(result["save"]["kind"], "bundled")
         self.assertEqual(result["save"]["snapshot"], imported["id"])
         self.assertEqual(result["save_sha256"], imported["sha256"])
         self.assertNotEqual(result["save_sha256"], own["sha256"])
         self.assertTrue(result["profile"]["in_place"])
         self.assertEqual(self.cfg["save"]["active"], own["id"])
         # An unknown or broken id is refused, never replaced by the active save.
-        for wrong in ("hawthorn-000000000000", "not an id"):
+        for wrong in ("bundled-000000000000", "not an id"):
             with self.subTest(wrong=wrong), self.assertRaises(datadir.DataError):
                 datadir.prepare(self.cfg, os.path.join(self.work, "runs", "r-" + wrong[:3]), fake=True,
                                 save_snapshot=wrong)
@@ -204,8 +200,6 @@ class ContainerTest(unittest.TestCase):
         self.assertIn("no settings profile is chosen", result["profile"]["reason"])
 
     def test_missing_save_is_an_error_in_a_real_run_only(self):
-        # An older setup's copy of Hawthorn's save is not read any more.
-        write(os.path.join(self.work, "vendor", "hawthorn", "save", "7952987A", "saves", "x", "0"), b"old")
         run_dir = self.run_dir()
         with self.assertRaises(datadir.DataError) as caught:
             datadir.prepare(self.cfg, run_dir)

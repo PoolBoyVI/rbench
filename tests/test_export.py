@@ -229,7 +229,7 @@ class Diagnostics(unittest.TestCase):
                         "RBENCH_DATA_ROOT": os.path.join(self.root, "data")}
         self.cfg = {"schema": 2, "work_dir": os.path.join(self.root, "work"), "theme": "dark",
                     "runs_dir": os.path.join(self.root, "work", "runs"), "capture_backend": "broker",
-                    "hawthorn": {"install_dir": "D:\\elsewhere\\Hawthorn", "mode": "auto"},
+                    "tools": {"install_dir": "D:\\elsewhere\\Tools", "mode": "auto"},
                     "advanced": {"debug": True}, "label": "", "game": {"exe": HOME + "\\x.exe"}}
 
     def probes(self):
@@ -250,8 +250,8 @@ class Diagnostics(unittest.TestCase):
         self.assertTrue(text.startswith("rbench diagnostics\n"))
         self.assertIn("  theme: \"dark\"", text)
         self.assertIn("  capture_backend: \"broker\"", text)
-        self.assertIn("  hawthorn.install_dir: <set>", text)
-        self.assertIn("  hawthorn.mode: <set>", text)
+        self.assertIn("  tools.install_dir: <set>", text)
+        self.assertIn("  tools.mode: <set>", text)
         self.assertIn("  advanced.debug: true", text)
         self.assertIn("  label: <not set>", text)
         self.assertIn("  game.exe: <set>", text)
@@ -282,7 +282,7 @@ class Diagnostics(unittest.TestCase):
 
     def test_the_default_probes_are_named_and_not_run_here(self):
         names = [name for name, _function in export._default_probes(self.cfg)]
-        self.assertEqual(names, ["capture", "runtimes", "hawthorn", "hook pack"])
+        self.assertEqual(names, ["capture", "runtimes", "hook pack"])
 
 
 if __name__ == "__main__":

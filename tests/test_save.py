@@ -182,7 +182,7 @@ class SaveSnapshotTest(Case):
         self.assertIn("ASAV", str(caught.exception))
         saves = os.path.join(self.work, "snapshots", "saves")
         self.assertFalse(os.path.isdir(saves) and os.listdir(saves))
-        self.assertTrue(any("ASAV" in text for text in save.check_save_tree(self.data, "hawthorn-bundled")))
+        self.assertTrue(any("ASAV" in text for text in save.check_save_tree(self.data, "bundled")))
 
     def test_other_refusals(self):
         with self.assertRaises(save.SaveError):
@@ -199,37 +199,6 @@ class SaveSnapshotTest(Case):
         with open(os.path.join(record["dir"], "7952987A", "saves", *USER, SLOT, "v10", "0"), "ab") as handle:
             handle.write(b"!")
         self.assertTrue(save.verify_snapshot(record))
-
-    def test_hawthorn_bundled_save_keeps_every_container_and_hashes_like_hawthorn(self):
-        bundled = os.path.join(self.work, "hawthorn", "native", "benchmark", "virage", "save")
-        shutil.copytree(os.path.join(DATA, "7952987A"), os.path.join(bundled, "7952987A"))
-        shutil.rmtree(os.path.join(bundled, "7952987A", "saves", *USER, PROFILE))
-        before = hosts.tree_sha256(bundled)
-        record = save.import_hawthorn_save(self.cfg, {"bundled_save": bundled, "version": "9.9.9"})
-        self.assertEqual(record["kind"], "hawthorn-bundled")
-        self.assertEqual(record["sha256"], before)                   # SAVE_HASH_METHOD over the bundled folder
-        try:
-            from rbench import hawthorn
-        except ImportError:
-            hawthorn = None
-        if hawthorn is not None and hasattr(hawthorn, "_tree_sha256"):
-            self.assertEqual(record["sha256"], hawthorn._tree_sha256(bundled))
-        self.assertTrue(record["id"].startswith("hawthorn-"))
-        self.assertEqual(record["title"], "Downtown - Day 5")        # the newest manual slot names it
-        self.assertEqual(len(record["slots"]), 3)
-        self.assertEqual(hosts.tree_sha256(bundled), before)
-        self.assertEqual(save.verify_snapshot(save.load_snapshot(self.cfg, "save", record["id"])), [])
-
-    def test_hawthorn_import_refusals(self):
-        with self.assertRaises(save.SaveError):
-            save.import_hawthorn_save(self.cfg, {"bundled_save": None})
-        with self.assertRaises(save.SaveError):
-            save.import_hawthorn_save(self.cfg, {"bundled_save": os.path.join(self.work, "nothing")})
-        with open(os.path.join(self.data, "settings.ini"), "w", encoding="utf-8") as handle:
-            handle.write("[x]\n")
-        with self.assertRaises(save.SaveError) as caught:
-            save.import_hawthorn_save(self.cfg, {"bundled_save": self.data})
-        self.assertIn("settings.ini", str(caught.exception))
 
 
 class ProfileTest(Case):

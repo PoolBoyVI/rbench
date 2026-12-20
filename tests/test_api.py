@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
 """api.py: the contract of design 7.3.9 (api.ROUTES equals the design's table, and every row answers its documented
-shape in fake mode), the error codes, a job against tasks (409), cancelling a fake download, build and data move,
-and the Hawthorn card. Everything runs in a temporary data root with constructed runs and runners; LOCALAPPDATA and
+shape in fake mode), the error codes, a job against tasks (409), cancelling a fake download, build and data move.
+Everything runs in a temporary data root with constructed runs and runners; LOCALAPPDATA and
 APPDATA point into it; no window, Explorer or browser opens (the bridge only records)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -40,7 +40,7 @@ DESIGN_TABLE = [
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
-    ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"), ("GET", "/api/hawthorn"),
+    ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"),
     ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
     ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
     ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
@@ -90,8 +90,6 @@ class Env:
         os.environ.pop("RBENCH_CONFIG", None)
         cfg = config.load_config(environ=os.environ)
         cfg["fake"] = True
-        cfg["hawthorn"] = dict(cfg["hawthorn"], install_dir=os.path.join(self.root, "hawthorn"),
-                               data_dir=os.path.join(self.root, "hawthorn-data"))
         self.cfg = cfg
         from rbench import library
         self.library = library
@@ -258,7 +256,6 @@ class Contract(unittest.TestCase):
                 keys(self, build, "key", "label", "exe_sha256", "added_utc")
         self.assertEqual(by_id[self.runner]["kind"], "library")
         self.assertEqual(by_id[self.runner]["builds"][0]["key"], self.build)
-        self.assertEqual(by_id["hawthorn"]["kind"], "hawthorn")
         self.assertEqual(by_id["alder"]["kind"], "fake")
 
     def case_runners_running(self):
@@ -428,10 +425,6 @@ class Contract(unittest.TestCase):
                              ({"scene": "Beach"}, 400)):
             code, answer, _ = self.env.call("POST", "/api/timed", body)
             self.assertEqual(code, status, answer)
-
-    def case_hawthorn(self):
-        data = self.ok("GET", "/api/hawthorn")
-        keys(self, data, "installed", "version", "supported", "support", "reason")
 
     def case_jobs_plan(self):
         data = self.ok("POST", "/api/jobs/plan", {"runs": ["alder"], "preset": "a", "zones": "1"})
@@ -702,11 +695,11 @@ class Errors(unittest.TestCase):
     def test_an_internal_error_is_an_answer_and_is_logged(self):
         logged = []
         self.env.api.on_internal = lambda method, path, error: logged.append((method, path, type(error).__name__))
-        with mock.patch.object(api.Api, "hawthorn", side_effect=ZeroDivisionError("boom")):
-            code, data, _ = self.env.call("GET", "/api/hawthorn")
+        with mock.patch.object(api.Api, "tasks_list", side_effect=ZeroDivisionError("boom")):
+            code, data, _ = self.env.call("GET", "/api/tasks")
         self.assertEqual(code, 500)
         error_code(self, data, "internal")
-        self.assertEqual(logged, [("GET", "/api/hawthorn", "ZeroDivisionError")])
+        self.assertEqual(logged, [("GET", "/api/tasks", "ZeroDivisionError")])
 
     def test_old_form_configuration_settings_are_refused(self):
         self.env.cfg["_settings_path"] = None
@@ -852,32 +845,6 @@ class Cancel(unittest.TestCase):
                     and event["data"]["task"] == task_id]
         self.assertEqual([item["status"] for item in finished], ["cancelled"])
         return snapshot
-
-
-class Hawthorn(unittest.TestCase):
-    def setUp(self):
-        self.env = Env(self)
-
-    def card(self, detected):
-        from rbench import hawthorn
-        with mock.patch.object(hawthorn, "detect", return_value=detected):
-            return [item for item in self.env.call("GET", "/api/runners")[1] if item["id"] == "hawthorn"][0]
-
-    def test_an_unsupported_version_shows_its_words(self):
-        card = self.card({"installed": True, "version": "9.9.9", "supported": False,
-                          "support": "Hawthorn 9.9.9 is newer than the versions rbench was checked with",
-                          "bundled_save": True, "problems": []})
-        self.assertEqual(card["state"], "unsupported version")
-        self.assertEqual(card["detail"], "Hawthorn 9.9.9 is newer than the versions rbench was checked with")
-        self.assertIs(card["supported"], False)
-        self.assertEqual(card["builds"][0]["label"], "Hawthorn 9.9.9")
-
-    def test_supported_unknown_and_missing(self):
-        self.assertEqual(self.card({"installed": True, "version": "1.0.0", "supported": None,
-                                    "support": "not checked"})["state"], "detected")
-        missing = self.card({"installed": False, "reason": "not installed"})
-        self.assertEqual((missing["state"], missing["builds"]), ("not found (optional)", []))
-        self.assertEqual(self.card({"installed": False, "mode": "off", "reason": "off"})["state"], "switched off")
 
 
 class UpdatesAndStartup(unittest.TestCase):
