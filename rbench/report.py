@@ -708,7 +708,6 @@ ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
 ROUTE_PLACEHOLDER = "<run>"
 ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
-DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce"}
 NOT_PROVEN = "not proven"
 PROVEN_SETTINGS = "the pins and the Series X values"
 
@@ -759,7 +758,7 @@ def build_of(run):
     run = _dict(run)
     runner, build = _dict(run.get("runner")), _dict(run.get("build"))
     name = str(runner.get("name") or "unknown")
-    display_name = str(runner.get("display_name") or DISPLAY_NAMES.get(name, name))
+    display_name = str(runner.get("display_name") or name)
     version = runner.get("version")
     sha = str(runner.get("exe_sha256") or build.get("exe_sha256") or "")
     key = build.get("key") if isinstance(build.get("key"), str) and build.get("key") else None
@@ -1225,7 +1224,7 @@ def rank(entries, caveats=()):
     builds = []
     for entry in entries:
         build = dict(entry)
-        build.setdefault("_display", DISPLAY_NAMES.get(build.get("runner"), build.get("runner")))
+        build.setdefault("_display", build.get("runner"))
         build.setdefault("label", "%s %s" % (build["_display"], build.get("build")))
         for name in ("spread_pct", "p50_spread_pct", "p50_ms"):
             build.setdefault(name, None)

@@ -1,49 +1,40 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-r"""settings.ini of the runners: what each profile accepts, and how to write one from a preset.
+r"""settings.ini of the runners: what a runner accepts, and how to write one from a preset.
 
-How the runners read the file (one mechanism, read in the sources of alder v0.7.4,
-Birch v1.1.0 and spruce v2.7; paths are relative to each source tree):
+How the runners of the family read the file (one mechanism, read in their sources):
 
 - The file is <data dir>\7952987A\settings.ini. Lines are `key = value`; a line that
   starts with `;`, `#` or `[` is a comment or a section header, and a value ends at the
   first `;` or `#`. A key is found by its name whatever section it stands under.
-  alder crates\larp-hle\src\settings\file.rs:22-30, Birch engine\services\src\settings\file.rs:22-30,
-  spruce crates\spruce-hle\src\settings\file.rs:20-28.
 - A key that is not in the file is at `default`: every option starts as `wanted: None`
-  and only a line of the file changes that. alder crates\larp-hle\src\settings.rs:492-545,
-  Birch engine\services\src\settings.rs:433-485, spruce crates\spruce-hle\src\settings.rs:282-333.
+  and only a line of the file changes that.
 - An unknown key, a value the option does not take, a line that is not `key = value`, and
   the launch-only key `resolution` each give a `WARN ... settings: <path> line N: ...` line
-  and are ignored (the same lines of the three files).
+  and are ignored.
 - The runner writes the file in two cases only: when there is none at the start (it then
   prints `settings       <path> written with its defaults`), and when a value is changed
-  in its F10 menu. alder settings.rs:454-468 and settings\menu.rs:685, Birch settings.rs:407-421
-  and settings\menu.rs:612, spruce settings.rs:256-270 and settings\menu.rs:203.
-- spruce does not take a byte order mark off the first line (its file.rs:39-44 has no
-  such step; alder and Birch file.rs:41-43 have one), so the file is written without one.
+  in its F10 menu.
+- Not every runner of the family takes a byte order mark off the first line, so the file
+  is written without one.
 
 So the file written here holds the preset's keys and nothing else: one comment line, the
 section headers and one line per key. Every other option stays at its default, and the
 runner has no reason to touch the file.
 
-The option tables below were read from the three sources (alder crates\larp-game\src\settings.rs,
-Birch engine\title\src\settings.rs, spruce crates\spruce-game\src\settings.rs). Their sizes
-are the totals the runners print in their `settings` line: 116, 112 and 96 options
-without the launch-only one. tests\test_settings_ini.py compares them with the sources
-again when RBENCH_REAL_DATA names a folder that holds them.
+There is one option table for every runner (the family's, read from its source). Its size is
+the total a runner prints in its `settings` line: 116 options without the launch-only one. A
+fork may have dropped some of them, so the preset's keys are checked against the strings of
+the runner's exe (known_keys): a key the exe does not know is left out of the file and
+reported, so that the run says which conditions it could not set instead of the runner
+warning about lines it ignores.
 
-The tables belong to a runner's profile (runners.PROFILES), not to its id: a runner "my-alder" of
-profile alder gets alder's table. A runner of the generic profile (larp-generic: a fork of the LARP
-family) gets alder's table, and the preset's keys are checked against the strings of its exe
-(known_keys): a key the exe does not know is left out of the file and reported, so that the run says
-which conditions it could not set instead of the runner warning about lines it ignores.
+The functions here take a `runner` argument (a RunnerDef, or any name): it only names the
+runner in the file's comment line; the table is the same for all.
 """
 import os
 
-RUNNERS = ("alder", "birch", "spruce")
-GENERIC = "larp-generic"
-PROFILE_TABLES = {"alder": "alder", "birch": "birch", "spruce": "spruce", GENERIC: "alder"}
+PROFILE = "larp-generic"
 TITLE_FOLDER = "7952987A"
 LAUNCH_ONLY = ("resolution",)
 
@@ -56,9 +47,9 @@ def _span(first, last):
     return "|".join(str(number) for number in range(first, last + 1))
 
 
-# One row per option, in the order of the runner's own table: key, the suffix of the
+# One row per option, in the order of the runners' own table: key, the suffix of the
 # environment variable that overrides it (None: no variable), the values it takes.
-_PICTURE_ALDER = (
+_PICTURE = (
     ("resolution", "RESOLUTION", "3840x2400|3840x2160|3440x1440|2560x1600|2560x1440|1920x1200|1920x1080|1680x1050|1664x936|1280x800|1280x720"),
     ("display_mode", "DISPLAY_MODE", "borderless|windowed"),
     ("hdr", "HDR", "off|on"),
@@ -95,24 +86,6 @@ _PICTURE_ALDER = (
     ("sync_interval", None, "1|2|3|4"),
     ("rain_fix", None, "off|on"),
     ("panel_scale", "PANEL_SCALE", "75%|100%|125%|150%|200%"),
-)
-_PICTURE_SPRUCE = (
-    ("resolution", "RESOLUTION", "3840x2160|2560x1440|1920x1080|1664x936|1280x720|5120x1440|3840x1600|3440x1440|2560x1080"),
-    ("frame_rate", "FRAME_RATE", "30|40|60"),
-    ("upscaler", "UPSCALER", "off|dlss|fsr"),
-    ("upscaler_mode", "UPSCALER_SCALE", "quality|balanced|performance|ultra performance"),
-    ("upscaler_sharpening", "SHARPENING", "off|0.1|0.2|0.3|0.4|0.5|0.6|0.7|0.8|0.9|1"),
-    ("frame_generation", "FRAME_GENERATION", "off|2x|3x|4x"),
-    ("frame_generator", "FRAME_GENERATOR", "dlss|fsr"),
-    ("reflex", "REFLEX", "off|on|boost"),
-    ("texture_detail", "TEXTURE_DETAIL", "full|1 level down|2 levels down"),
-    ("scaling_mode", None, "1/1|1/2|2/3|3/4|4/5|5/6|7/8|9/10|11/12|14/15|29/30"),
-    ("taa", None, "0|1|2"),
-    ("motion_blur", None, "off|on"),
-    ("motion_blur_limit", None, "4|8|12|16|24|32"),
-    ("motion_blur_scale", None, "0.25|0.5|0.75|1|1.5|2"),
-    ("gamma", None, _span(0, 30)),
-    ("sync_interval", None, "1|2|3|4"),
 )
 _UNTESTED = (
     ("desired_fps", None, "30|40|60"),
@@ -198,13 +171,6 @@ _UNTESTED = (
     ("manual_mip_bias", None, "-2|-1|-0.5|0|0.5|1"),
 )
 
-_BIRCH_LACKS = ("neural_rendering", "neural_rendering_scale", "frame_warp_reach", "rain_fix")
-_PICTURE = {
-    "alder": _PICTURE_ALDER,
-    "birch": tuple(row for row in _PICTURE_ALDER if row[0] not in _BIRCH_LACKS),
-    "spruce": _PICTURE_SPRUCE,
-}
-
 
 class Option:
     __slots__ = ("key", "section", "env", "values")
@@ -224,54 +190,28 @@ class Option:
         return None
 
 
-def profile_name(runner):
-    """The profile of a runner: a RunnerDef's profile, or the name itself (alder, birch, spruce, larp-generic)."""
-    profile = getattr(runner, "profile", None)
-    if profile is not None:
-        return getattr(profile, "name", profile)
-    return runner
+def preset_block(preset, runner=None):
+    """The preset's `runners.larp-generic` block: what the runners get that the preset's own keys do not say."""
+    return (preset.get("runners") or {}).get(PROFILE) or {}
 
 
-def table_name(runner):
-    """The option table a runner uses (larp-generic: alder's)."""
-    name = profile_name(runner)
-    if name not in PROFILE_TABLES:
-        raise SettingsError("no settings.ini for runner %r: only the profiles %s have one"
-                            % (name, ", ".join(PROFILE_TABLES)))
-    return PROFILE_TABLES[name]
-
-
-def preset_block(preset, runner):
-    """The preset's `runners.<profile>` block for a runner: larp-generic takes its own block when the preset has
-    one, else alder's (the family it forks)."""
-    blocks = preset.get("runners") or {}
-    name = profile_name(runner)
-    if name == GENERIC and GENERIC not in blocks:
-        name = "alder"
-    return blocks.get(name) or {}
-
-
-def _need_runner(runner):
-    table_name(runner)
-
-
-def options(runner):
-    """Every option of the runner's table by key, in the order of its own table."""
+def options(runner=None):
+    """Every option of the table by key, in the table's order."""
     table = {}
-    for section, rows in (("picture", _PICTURE[table_name(runner)]), ("untested", _UNTESTED)):
+    for section, rows in (("picture", _PICTURE), ("untested", _UNTESTED)):
         for key, env, values in rows:
             table[key] = Option(key, section, env, tuple(values.split("|")))
     return table
 
 
-def option_count(runner):
-    """The total the runner prints in its `settings` line: every option but the launch-only one."""
+def option_count(runner=None):
+    """The total a runner prints in its `settings` line: every option but the launch-only one."""
     return len([key for key in options(runner) if key not in LAUNCH_ONLY])
 
 
 def known_keys_of_exe(path, keys):
     """The keys whose names occur in the exe's bytes (ASCII or UTF-16), or None when the file cannot be read.
-    A generic runner's table is alder's; this is how rbench learns which of its keys the fork still has."""
+    This is how rbench learns which keys of the table a runner still has."""
     try:
         with open(path, "rb") as handle:
             data = handle.read()
@@ -305,8 +245,8 @@ def _wanted(preset, runner):
 
 
 def dropped_settings(preset, runner, known_keys):
-    """The keys of the preset that a generic runner's exe does not know (empty without known_keys)."""
-    if known_keys is None or profile_name(runner) != GENERIC:
+    """The keys of the preset that the runner's exe does not know (empty without known_keys)."""
+    if known_keys is None:
         return []
     return sorted(key for key, value in _wanted(preset, runner).items()
                   if _text(value).lower() != "default" and key not in LAUNCH_ONLY and key not in known_keys)
@@ -317,11 +257,11 @@ def runner_settings(preset, runner, known_keys=None):
 
     The preset's `settings`, without the runner's `settings_remove`, with the runner's own
     `settings` laid over them. A value of `default` means the key is left out. The order is
-    the runner's table order, which is also the order of its `settings` log line. For a generic
-    runner, keys outside known_keys (the strings of its exe) are left out (dropped_settings).
+    the table's order, which is also the order of the runner's `settings` log line. Keys
+    outside known_keys (the strings of the runner's exe) are left out (dropped_settings).
     """
     table = options(runner)
-    shown = profile_name(runner)
+    shown = PROFILE
     dropped = set(dropped_settings(preset, runner, known_keys))
     result = {}
     problems = []
@@ -346,17 +286,12 @@ def runner_settings(preset, runner, known_keys=None):
 
 
 def printed_value(runner, key, value):
-    r"""The value as the runner's `settings` log line prints it.
-
-    alder and Birch print the upscaler's `off` under its menu label (alder
-    crates\larp-hle\src\settings.rs:91-93, Birch engine\services\src\settings.rs:90-92) and the
-    first-person angle with its unit; spruce prints every value as the file has it.
-    """
-    if table_name(runner) in ("alder", "birch"):
-        if key == "upscaler" and value == "off":
-            return "Game Default (TAAU)"
-        if key == "first_person_fov":
-            return "%s deg" % value
+    """The value as the runner's `settings` log line prints it: the upscaler's `off` under its menu label,
+    the first-person angle with its unit, every other value as the file has it."""
+    if key == "upscaler" and value == "off":
+        return "Game Default (TAAU)"
+    if key == "first_person_fov":
+        return "%s deg" % value
     return value
 
 
@@ -380,7 +315,7 @@ def render(preset, runner, known_keys=None):
 
 def write_settings(preset, runner, path, known_keys=None):
     """Write the runner's settings.ini for the preset to `path` (the file itself, not its folder).
-    Returns {"keys": the keys written, "dropped": the keys a generic runner's exe does not know}."""
+    Returns {"keys": the keys written, "dropped": the keys the runner's exe does not know}."""
     text = render(preset, runner, known_keys)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)

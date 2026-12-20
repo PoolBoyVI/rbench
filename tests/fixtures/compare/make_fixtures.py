@@ -22,13 +22,12 @@ SCREEN = {"lid": "open", "console_display": "on", "monitor_power": "on",
           "shown": True, "shown_reason": "the lid is open and the display is on", "reasons": {}, "source": "windows",
           "utc": "2026-11-02T09:00:00Z"}
 BUILDS = {
-    "alder": {"runner": "alder", "display_name": "alder", "profile": "alder", "prefix": "LARP", "version": "v1.0.0",
+    "alder": {"runner": "alder", "display_name": "alder", "prefix": "LARP", "version": "v1.0.0",
               "key": "rel-v1.0.0-0a0a0a0a", "label": "v1.0.0 (release, exe 0a0a0a0a)", "exe": "0a0a0a0a0a0a"},
-    "birch": {"runner": "birch", "display_name": "Birch", "profile": "birch", "prefix": "BIRCH", "version": "v2.0.0",
+    "birch": {"runner": "birch", "display_name": "Birch", "prefix": "BIRCH", "version": "v2.0.0",
               "key": "rel-v2.0.0-0b0b0b0b", "label": "v2.0.0 (release, exe 0b0b0b0b)", "exe": "0b0b0b0b0b0b"},
-    "spruce": {"runner": "spruce", "display_name": "spruce", "profile": "spruce", "prefix": "SPRUCE",
-               "version": "v3.0.0", "key": "rel-v3.0.0-0c0c0c0c", "label": "v3.0.0 (release, exe 0c0c0c0c)",
-               "exe": "0c0c0c0c0c0c"},
+    "spruce": {"runner": "spruce", "display_name": "spruce", "prefix": "SPRUCE", "version": "v3.0.0",
+               "key": "rel-v3.0.0-0c0c0c0c", "label": "v3.0.0 (release, exe 0c0c0c0c)", "exe": "0c0c0c0c0c0c"},
 }
 ZONE_NAMES = {1: "island-road", 2: "downtown"}
 
@@ -53,8 +52,8 @@ def run_record(run_id, build, preset="a", save=SAVE, repeat=None, created=None, 
         "capture": {"backend": "fake", "tool": "PresentMon 2.6.1"},
     }
     item = BUILDS[build]
-    record["runner"] = {"name": item["runner"], "display_name": item["display_name"], "profile": item["profile"],
-                        "prefix": item["prefix"], "generic": False, "exe_name": item["runner"] + ".exe",
+    record["runner"] = {"name": item["runner"], "display_name": item["display_name"], "profile": "larp-generic",
+                        "prefix": item["prefix"], "generic": True, "exe_name": item["runner"] + ".exe",
                         "integrity": "medium", "rights_setting": "standard", "nvprofile": "set",
                         "version": item["version"], "exe_sha256": item["exe"]}
     record["build"] = {"key": item["key"], "kind": "release", "label": item["label"], "exe_sha256": item["exe"]}

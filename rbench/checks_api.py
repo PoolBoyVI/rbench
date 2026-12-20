@@ -44,10 +44,9 @@ The checks, by group (ids in checks.json):
                  there. Both warn and never fail: the run's figures stand, it is only not a report for
                  the Lab as it is. What the player says about the game's settings is recorded, not checked.
 
-The checks dispatch on the run's profile (runners.profile_of_run: alder, birch, spruce,
-larp-generic) and its environment prefix, not on the runner's name, so a library
-runner such as `my-alder` (profile alder) or a generic one with its own prefix gets the same
-checks as alder; an rbench-run-1 run is mapped by its runner's name.
+Every runner gets the same checks, read with the environment prefix its run records
+(runners.profile_of_run), whatever its name. A run that records no prefix rbench can tell is not
+guessed at: its log is not read.
 
 The verdict, and the reasoning for each class, so that the next reader can disagree:
 
@@ -771,7 +770,7 @@ def _record_entries(run, profile, log):
 
 def _title_entries(run_dir, run, record, preset, runner, prefix=None):
     """The title's own settings (gamesettings.py): the pins the preset names, the title's start values,
-    the settings.xml it could load, and the settings profile container. runner: the run's profile."""
+    the settings.xml it could load, and the settings profile container."""
     expect = presets.runner_expect(preset, runner, prefix)
     expected = expect.get("title_settings") or {}
     out = []
@@ -838,9 +837,9 @@ def run_checks(run_dir):
     preset_name = (run.get("preset") or {}).get("name") if isinstance(run.get("preset"), dict) else None
     if is_timed(run):
         return _timed_checks(run_dir, run, run_id, runner, preset_name)
-    # Dispatch on the profile (and the prefix), not the name: my-alder is a alder, tequila a larp-generic.
+    # The checks need the run's environment prefix, not the runner's name.
     profile, prefix = runners.profile_of_run(run)
-    family = profile in presets.PROFILE_NAMES
+    family = profile == presets.PROFILE and bool(prefix)
     checks = []
     windows, windows_problem = _windows(run_dir, run)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
@@ -872,8 +871,8 @@ def run_checks(run_dir):
         if log is not None:
             checks.extend(_guarded("conditions", logcheck.source_conditions, log, profile, preset, run, prefix))
         else:
-            checks.append(entry("conditions.runner", "unknown", "a runner of a known profile", str(runner),
-                                "run.json names no runner profile rbench knows"))
+            checks.append(entry("conditions.runner", "unknown", "a runner with a known environment prefix",
+                                str(runner), "run.json does not say which prefix the runner's variables have"))
 
     title_settings = None
     expect_as = profile if family else None

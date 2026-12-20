@@ -4,7 +4,7 @@
 2026-11-01T09:11:16.407317Z  INFO birch_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\birch\dstorage entries=18513 mb=2253 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
 title          7952987A, storage C:\work\runs\20261101T091116Z-birch\data\7952987A/storage (2048 MB)
 console        Xbox Series X
-settings       C:\work\runs\20261101T091116Z-birch\data\7952987A\settings.ini: 5 of 112 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (BIRCH_RESOLUTION)
+settings       C:\work\runs\20261101T091116Z-birch\data\7952987A\settings.ini: 5 of 116 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (BIRCH_RESOLUTION)
 resolution     the title's output size this run: 3840x2160 from BIRCH_RESOLUTION
 2026-11-01T09:11:16.884854Z  INFO birch::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output, 2 of 2 budgets patched ultrawide_ui=None
 2026-11-01T09:11:21.549908Z  INFO birch_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy

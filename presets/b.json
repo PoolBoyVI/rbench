@@ -6,11 +6,10 @@
     "What is known about the render size in this mode: the sources of the runners say the title's own temporal upscaler renders at two thirds of the output (2560x1440 here). expect.render is therefore null and the render-size check answers unknown.",
     "console: the console profile every runner is started with (--console).",
     "settings: the keys written into settings.ini of the runners; the same as preset a except for the upscaler. Every key that is not named stays at the runner's default.",
-    "settings.upscaler off: the title's own upscaler. alder and Birch print this value as Game Default (TAAU) in their log.",
+    "settings.upscaler off: the title's own upscaler. The runners print this value as Game Default (TAAU) in their log.",
     "settings.upscaler_mode is not set: it is unused while the upscaler is off.",
     "settings.frame_rate 60: the runners cannot run without a cap; 60 is their highest.",
     "env: variables given to the runners, named without the runner's prefix. No DLSS model is given because DLSS is not used.",
-    "runners.spruce: as in preset a: no display_mode key, SPRUCE_FULLSCREEN=1 for a borderless window.",
     "expect: what the checks look for. A FidelityFX context line or a DLSS feature line in a log of this preset means an upscaler was active after all, which fails the upscaler check.",
     "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. The runners would otherwise take whatever settings.xml their data folder holds, which can hold other values for them (a Series S file differs in five of the six) and the player's own brightness. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
     "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...); title.console_preset checks the title's own start values against its Series X values.",
@@ -36,12 +35,6 @@
   },
   "env": {
     "RESOLUTION": "3840x2160"
-  },
-  "runners": {
-    "spruce": {
-      "settings_remove": ["display_mode"],
-      "env": {"FULLSCREEN": "1"}
-    }
   },
   "expect": {
     "output": "3840x2160",

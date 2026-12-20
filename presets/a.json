@@ -5,17 +5,16 @@
     "The default preset. It is the only configuration in which every runner writes its render size into its log, and 2560x1440 is exact on every runner's 16-pixel grid.",
     "console: the console profile every runner is started with (--console).",
     "settings: the keys written into settings.ini of the runners. Every key that is not named stays at the runner's default.",
-    "settings.display_mode borderless: the window of alder and Birch. spruce has no such key (see runners.spruce).",
+    "settings.display_mode borderless: the runner's window, borderless over the whole display.",
     "settings.frame_rate 60: the title's own frame-rate field. It sets the frame interval the title asks for and the least step of its game clock, so it must be the same number in every runner. 60 is the highest value the runners offer, and they hold every frame to that interval.",
     "settings.upscaler dlss with settings.upscaler_mode quality: DLSS Super Resolution at two thirds of the output, 2560x1440 for 3840x2160.",
-    "settings.upscaler_sharpening off: left alone, alder and Birch sharpen at 0.2 and spruce not at all.",
+    "settings.upscaler_sharpening off: left alone, the runners of the family differ (some sharpen at 0.2, some not at all).",
     "settings.frame_generation off and settings.reflex off: Reflex is on by default in every runner and moves the start of each frame.",
     "settings.texture_detail full: the default, written so that the log shows it.",
-    "env: variables given to the runners, named here without the runner's prefix (LARP_, BIRCH_, SPRUCE_).",
+    "env: variables given to the runners, named here without the runner's prefix (LARP_ for a runner whose variables start with LARP_).",
     "env.RESOLUTION: the output size. It is given at the launch only; the runners refuse it in settings.ini.",
-    "env.DLSS_PRESET K: the DLSS model. Left alone, alder and Birch use K and spruce uses M.",
-    "runners.<name>: what one runner needs differently: settings_remove (keys it does not have), settings (keys only it gets), env and env_remove (variables), expect (differences in the proof).",
-    "runners.spruce: it has no display_mode key; SPRUCE_FULLSCREEN=1 makes its window borderless at the start (the bare exe opens a normal window otherwise). Its log has no line that confirms the window mode.",
+    "env.DLSS_PRESET K: the DLSS model. Left alone, the runners of the family differ (K or M).",
+    "runners.larp-generic: an optional block laid over the keys above for the runners: settings_remove (keys to leave out), settings (keys to add), env and env_remove (variables), expect (differences in the proof). This preset has none.",
     "expect: what the checks look for in the files of a run: output and render size, upscaler and mode, DLSS model, frame generation, the title's frame rate, Reflex, console profile, ray tracing.",
     "Not set anywhere, because the default is the same in every runner: ray tracing (on, the title's own values), HDR (off), vsync (off), draw distance and densities (100 %).",
     "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. The runners would otherwise take whatever settings.xml their data folder holds, which can hold other values for them (a Series S file differs in five of the six) and the player's own brightness. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
@@ -44,12 +43,6 @@
   "env": {
     "RESOLUTION": "3840x2160",
     "DLSS_PRESET": "K"
-  },
-  "runners": {
-    "spruce": {
-      "settings_remove": ["display_mode"],
-      "env": {"FULLSCREEN": "1"}
-    }
   },
   "expect": {
     "output": "3840x2160",

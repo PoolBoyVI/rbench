@@ -166,10 +166,10 @@ fps interval), and the median time on the graphics card and inside the `Present`
 
 ## 7. The presets and the game settings they pin
 
-A preset (a file in `presets\`) states the rendering conditions once and how each runner is put into them: keys for
-the runners' `settings.ini`, launch variables, and what the checks expect. Which keys a runner
-understands comes from its **profile**, chosen from what its program says (its environment-variable prefix and build
-id), never from the name you gave it.
+A preset (a file in `presets\`) states the rendering conditions once and how a runner is put into them: keys for
+the runners' `settings.ini`, launch variables, and what the checks expect. Every runner gets the same keys. A key
+whose name is not among the strings of the runner's program is left out of its file, and the run says so. The prefix
+of the launch variables is read from the runner's program, never from the name you gave it.
 
 | Preset | Conditions |
 | --- | --- |
@@ -213,8 +213,8 @@ figures, a failed or aborted run).
 | `hook`, `save` | the verified hook pack hosted the flight; the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
 
 `evidence.unknown` lists the checks that answered `unknown`. Some are `unknown` by design: with preset `b` no runner
-logs its render size, and a runner with the generic profile has no
-runner-specific log lines.
+logs its render size, and no line that every runner writes shows the ultrawide module or the window mode
+(`conditions.no_ultrawide`, `conditions.display_mode`).
 
 ## 9. Comparing runs
 
