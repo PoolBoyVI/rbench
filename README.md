@@ -159,8 +159,6 @@ Run tab. Choose:
   the runner preparing its shaders (runs without it often fail the check for pipelines made during the flight).
 - **Order**: interleaved (each runner once, then again, so that slow drift such as heat hits all of them alike) or
   grouped.
-- **Compare on equal terms** (shown when a runner that flies the route with its own built-in benchmark is ticked):
-  every runner uses preset `a-taa1` and that runner's bundled save, so that its runs can be ranked with the others.
 
 The plan shows the run order, a time estimate and a preflight list before you press Start. One job runs at a time.
 
@@ -171,8 +169,7 @@ camera along the route. The Run tab shows the stages, the zone timer and the run
 when the run ends, because PresentMon's file stays locked while it records.
 
 **Stop** closes the runner's window, stops the capture and marks the run aborted; the remaining runs of the job are
-skipped. "Force stop" appears 60 seconds later and ends the runner at once. A runner with its own launcher is
-stopped by its own stop command and then by closing its game window.
+skipped. "Force stop" appears 60 seconds later and ends the runner at once.
 
 ### A runner rbench cannot fly: the timed run
 

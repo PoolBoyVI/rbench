@@ -9,7 +9,7 @@ body:
       value: |
         Before you attach anything: rbench's files can hold folder names of your PC, often with your Windows user
         name. Replace them (for example with `C:\work`). "Copy diagnostics" (About) and the exports leave them out
-        already. Never attach game files, saves, settings profiles, or files of a runner or of Hawthorn.
+        already. Never attach game files, saves, settings profiles, or files of a runner.
 
         A security problem? Do not open an issue: see SECURITY.md.
   - type: input
@@ -46,7 +46,7 @@ body:
     id: runner
     attributes:
       label: Runner and build
-      description: The build label rbench shows, and how you added it (picked program, GitHub release, built from source, Hawthorn).
+      description: The build label rbench shows, and how you added it (picked program, GitHub release, built from source).
   - type: dropdown
     id: gpu
     attributes:

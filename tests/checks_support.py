@@ -233,7 +233,7 @@ def record_v2(record, runner, profile, prefix, display_name):
     record["save"] = {"kind": "own", "sha256": "5a7e00000001", "snapshot": "S1"}
     record["route"]["fingerprint"] = "a1b2c3d4e5f60718"
     record["machine"]["gpu_vendor"] = "nvidia"
-    record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1, "parity": None}
+    record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1}
     record["capture"]["backend"] = "direct"
     if profile == "larp-generic":
         record["flags"].append("generic_profile")

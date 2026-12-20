@@ -49,7 +49,7 @@ def run_record(run_id, build, preset="a", save=SAVE, repeat=None, created=None, 
         "display_state": {"start": SCREEN, "end": SCREEN},
         "profile_container": {"in_place": True, "versions": ["v8"], "sha256": "c0c0c0c0c0c0"},
         "status": "complete", "failure": None, "flags": [],
-        "job": {"id": "J20261102T090000Z", "index": 1, "of": 1, "repeat": repeat, "parity": None},
+        "job": {"id": "J20261102T090000Z", "index": 1, "of": 1, "repeat": repeat},
         "capture": {"backend": "fake", "tool": "PresentMon 2.6.1"},
     }
     item = BUILDS[build]
