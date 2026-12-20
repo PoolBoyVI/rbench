@@ -6,10 +6,9 @@ A preset is presets\<name>.json. Its `notes` list documents every key in plain s
 This module loads and validates the file, gives the environment variables a runner needs
 for it, and knows which variables must not be set at all.
 
-Everything here follows the runner's profile and prefix (runners.PROFILES), never its id: a
-`runner` argument is a RunnerDef, or a profile name (alder, birch, spruce; larp-generic with
-`prefix=`). A preset's `runners.<profile>` block holds what differs for that profile; a
-larp-generic runner takes `runners.larp-generic` when the preset has it, else alder's block.
+Every runner gets the same from a preset; only the prefix of its environment variables is its
+own. A `runner` argument is a RunnerDef (its prefix is used), or anything else together with
+`prefix=`. A preset may hold one block `runners.larp-generic`, laid over its own keys.
 
 What the harness has to do with a preset for a runner of the family:
 
@@ -20,10 +19,9 @@ What the harness has to do with a preset for a runner of the family:
    problems of an environment block, and the checks run it on the `env` of run.json.
 
 Why "nothing else" matters as much as the values: the runners take an environment variable
-over the file for every option that has one (alder crates\larp-hle\src\settings.rs:210-296),
-Birch v1.1.0 reads LARP_* names as its own (engine\configuration\src\environment.rs:10-59),
-and alder and Birch hash every unknown PREFIX_* name into the identity of their pipeline
-cache, so a stray variable silently changes the conditions or makes the start cold.
+over the file for every option that has one, and runners of the family hash every unknown
+PREFIX_* name into the identity of their pipeline cache, so a stray variable silently changes
+the conditions or makes the start cold.
 """
 import hashlib
 import json
@@ -32,16 +30,17 @@ import re
 
 from rbench import paths, runners, settings_ini
 
-PREFIXES = {"alder": "LARP", "birch": "BIRCH", "spruce": "SPRUCE"}
-SOURCE_RUNNERS = ("alder", "birch", "spruce")
-PROFILE_NAMES = SOURCE_RUNNERS + ("larp-generic",)
+PROFILE = settings_ini.PROFILE
+# Prefixes rbench knows besides a runner's own (the practice runners'): a variable with one of them in a runner's
+# environment belongs to another runner.
+OTHER_PREFIXES = tuple(runners.PRACTICE_PREFIXES.values())
 CONSOLES = ("series-x", "series-s")
 # The preset a job uses when the settings name none (defaults.preset null): a (DLSS) on NVIDIA cards, b elsewhere.
 DEFAULT_PRESET = {"nvidia": "a"}
 FALLBACK_PRESET = "b"
 
 _HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
-_FORBIDDEN = {name: runners.FORBIDDEN_SUFFIXES[name] for name in PROFILE_NAMES}
+_FORBIDDEN = runners.FORBIDDEN_SUFFIXES
 
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -79,17 +78,17 @@ RECORD_KEYS = ("sha256", "content_sha256")
 # Each of these files sets for the runners what today's file sets.
 PREVIOUS_FILES = {
     "6fafc9e66dc29ee38b83675682c56b4be686be677eeda81bb59ef7eeeb147f45":
-        ("a", "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50"),
+        ("a", "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14"),
     "14d72390549f8efbb346ab188239cfafed9194e5c734111514a345f026f4e610":
-        ("b", "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae"),
+        ("b", "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6"),
     "12dcfb03657e6a554eb1610ab0dc262f9ddf4b9e406ac0bb81ede5278738542b":
-        ("a-taa1", "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036"),
+        ("a-taa1", "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83"),
     "e74056a80859e1b647e37f6c6bb4366c58f9798b09dfc117f2257d75a1663944":
-        ("a", "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50"),
+        ("a", "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14"),
     "c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886":
-        ("b", "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae"),
+        ("b", "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6"),
     "605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46":
-        ("a-taa1", "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036"),
+        ("a-taa1", "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83"),
 }
 
 
@@ -108,28 +107,34 @@ def content_sha256(preset):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# The content hashes the presets had while their per-runner blocks were keyed by other names (two renames) and while they
-# held a block that no runner reads any more: what they set for the runners is what today's presets set, so a run recorded
-# with one of them ranks with today's runs.
+# The content hashes the presets had while their per-runner blocks were keyed by other names (two renames), while they
+# held a block that no runner reads any more, and while they held blocks for single runners: what they set for the
+# runners is what today's presets set, so a run recorded with one of them ranks with today's runs.
 EARLIER_CONTENT = {
     "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28":
-        "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50",
+        "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14",
     "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c":
-        "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50",
+        "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14",
     "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9":
-        "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae",
+        "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6",
     "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22":
-        "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae",
+        "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6",
     "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02":
-        "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036",
+        "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83",
     "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204":
-        "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036",
+        "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83",
     "d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca":
-        "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50",
+        "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14",
     "b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019":
-        "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae",
+        "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6",
     "fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082":
-        "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036",
+        "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83",
+    "4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50":
+        "b4654bcbabd244fbe269bf43ae0bae4444903c9708444752ea1b3680252f0f14",
+    "f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae":
+        "87d2f09579b9392282820f5c440ed09d24625b19c2dc35fcc658768416e08ce6",
+    "152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036":
+        "11c84a79ec82f514465d7962f8eac1801d1ff886a1398cb672365bba8641df83",
 }
 
 
@@ -202,9 +207,8 @@ def validate(preset, name=None):
         problems.append("`runners` must be an object")
         blocks = {}
     for runner, own in blocks.items():
-        if runner not in PROFILE_NAMES:
-            problems.append("`runners.%s`: only the profiles %s have settings of their own here"
-                            % (runner, ", ".join(PROFILE_NAMES)))
+        if runner != PROFILE:
+            problems.append("`runners.%s`: the only block here is `runners.%s`" % (runner, PROFILE))
             continue
         if not isinstance(own, dict):
             problems.append("`runners.%s` must be an object" % runner)
@@ -220,12 +224,11 @@ def validate(preset, name=None):
                 problems.append("`runners.%s.%s` must be an object" % (runner, key))
     if problems:
         raise PresetError("preset %s: %s" % (name or preset.get("name") or "?", "; ".join(problems)))
-    for runner in PROFILE_NAMES:
-        try:
-            settings_ini.runner_settings(preset, runner)
-            _suffix_env(preset, runner, _target(runner, "LARP")[1])
-        except (settings_ini.SettingsError, PresetError) as error:
-            problems.append(str(error))
+    try:
+        settings_ini.runner_settings(preset, PROFILE)
+        _suffix_env(preset, PROFILE, "LARP")
+    except (settings_ini.SettingsError, PresetError) as error:
+        problems.append(str(error))
     expect = preset["expect"]
     for key in ("output", "render"):
         if expect.get(key) is not None and not _SIZE.match(str(expect[key])):
@@ -259,26 +262,21 @@ def _title_settings_problems(block, where):
     return []
 
 
-def _target(runner, prefix=None):
-    """(profile, prefix) of a runner: a RunnerDef, or a profile name (larp-generic needs prefix=)."""
-    if isinstance(runner, runners.RunnerDef):
-        return runner.profile.name, (prefix or runner.prefix)
-    if runner in PREFIXES:
-        return runner, (prefix or PREFIXES[runner])
-    if runner == "larp-generic":
-        if not prefix:
-            raise PresetError("a runner of the generic profile needs its environment prefix")
-        return runner, prefix
-    raise PresetError("%r is not a runner profile (%s)" % (runner, ", ".join(PROFILE_NAMES)))
+def _prefix(runner, prefix=None):
+    """The environment prefix of a runner: the one given, else a RunnerDef's own."""
+    prefix = prefix or getattr(runner, "prefix", None)
+    if not prefix:
+        raise PresetError("a runner needs its environment prefix")
+    return prefix
 
 
-def _block(preset, profile):
-    return settings_ini.preset_block(preset, profile)
+def _block(preset):
+    return settings_ini.preset_block(preset)
 
 
 def _suffix_env(preset, runner, prefix=None):
-    profile, prefix = _target(runner, prefix)
-    own = _block(preset, profile)
+    prefix = _prefix(runner, prefix)
+    own = _block(preset)
     merged = {}
     for name, value in (preset.get("env") or {}).items():
         merged[name] = value
@@ -286,7 +284,7 @@ def _suffix_env(preset, runner, prefix=None):
         merged.pop(name, None)
     for name, value in (own.get("env") or {}).items():
         merged[name] = value
-    family = tuple(p + "_" for p in list(PREFIXES.values()) + [prefix])
+    family = tuple(p + "_" for p in OTHER_PREFIXES + (prefix,))
     for name, value in merged.items():
         if not _VARIABLE.match(name):
             raise PresetError("variable name %r: give it in capitals, without the runner's prefix" % name)
@@ -300,17 +298,17 @@ def _suffix_env(preset, runner, prefix=None):
 
 
 def runner_env(preset, runner, prefix=None):
-    """The preset's variables for a runner, with full names: {"LARP_RESOLUTION": "3840x2160", ...}; a generic
-    runner's with its own prefix ({"TEQUILA_RESOLUTION": ...})."""
-    _profile, prefix = _target(runner, prefix)
+    """The preset's variables for a runner, with full names under its own prefix: {"LARP_RESOLUTION":
+    "3840x2160", ...}, or {"TEQUILA_RESOLUTION": ...}."""
+    prefix = _prefix(runner, prefix)
     return {"%s_%s" % (prefix, name): value for name, value in _suffix_env(preset, runner, prefix).items()}
 
 
 def runner_expect(preset, runner, prefix=None):
-    """What the checks expect for this runner: the preset's `expect` with the profile's own differences."""
-    profile, _prefix = _target(runner, prefix or ("LARP" if runner == "larp-generic" else None))
+    """What the checks expect for a runner: the preset's `expect` with the differences of its
+    `runners.larp-generic` block."""
     expect = dict(preset.get("expect") or {})
-    own = _block(preset, profile).get("expect") or {}
+    own = _block(preset).get("expect") or {}
     expect.update(own)
     return expect
 
@@ -323,14 +321,14 @@ def forbidden_prefixes(runner=None):
 
 def harness_variables(runner, prefix=None):
     """The variables with the runner's prefix that the harness itself sets (specification 5.1)."""
-    _profile, prefix = _target(runner, prefix)
+    prefix = _prefix(runner, prefix)
     return tuple("%s_%s" % (prefix, suffix) for suffix in _HARNESS_SUFFIXES)
 
 
 def forbidden_variables(runner, prefix=None):
     """Variables of this runner that change the conditions and may be set only by the preset itself."""
-    profile, prefix = _target(runner, prefix)
-    return tuple("%s_%s" % (prefix, suffix) for suffix in _FORBIDDEN[profile])
+    prefix = _prefix(runner, prefix)
+    return tuple("%s_%s" % (prefix, suffix) for suffix in _FORBIDDEN)
 
 
 def environment_findings(preset, runner, env, prefix=None):
@@ -341,7 +339,7 @@ def environment_findings(preset, runner, env, prefix=None):
     changes the conditions is set. warn: any other variable with a runner's prefix, which
     the preset does not name.
     """
-    profile, prefix = _target(runner, prefix)
+    prefix = _prefix(runner, prefix)
     own_prefix = prefix + "_"
     wanted = runner_env(preset, runner, prefix)
     allowed = set(harness_variables(runner, prefix)) | set(wanted)
@@ -352,7 +350,7 @@ def environment_findings(preset, runner, env, prefix=None):
             findings.append(("fail", "%s is not set (the preset gives %s)" % (name, value)))
         elif str(env[name]) != value:
             findings.append(("fail", "%s is %s but the preset gives %s" % (name, env[name], value)))
-    family = tuple(dict.fromkeys(tuple(p + "_" for p in PREFIXES.values()) + (own_prefix, "VICTORY_", "VKD3D_")))
+    family = tuple(dict.fromkeys(tuple(p + "_" for p in OTHER_PREFIXES) + (own_prefix, "VICTORY_", "VKD3D_")))
     for name in sorted(env):
         if name in allowed or not name.startswith(family):
             continue
@@ -361,8 +359,6 @@ def environment_findings(preset, runner, env, prefix=None):
                              % (name, env[name])))
         elif name.startswith(own_prefix):
             findings.append(("warn", "%s is set (%s): the preset does not name it" % (name, env[name])))
-        elif profile == "birch" and name.startswith("LARP_"):
-            findings.append(("fail", "%s is set (%s): Birch reads LARP_ names as its own" % (name, env[name])))
         else:
             findings.append(("warn", "%s is set (%s): it belongs to another runner" % (name, env[name])))
     return findings

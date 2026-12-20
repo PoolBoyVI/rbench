@@ -14,6 +14,12 @@ import checks_support as cs  # noqa: E402
 from rbench import checks_api, display, gamesettings, presets  # noqa: E402
 
 
+# What every run shows that is not a pass: the two conditions no line of every runner decides, and the entry
+# that lists them.
+UNDECIDED = {("conditions.no_ultrawide", "run"): "unknown", ("conditions.display_mode", "run"): "unknown"}
+GENERIC_ODD = {**UNDECIDED, ("evidence.unknown", "run"): "warn"}
+
+
 class RunFolder(unittest.TestCase):
 
     def setUp(self):
@@ -35,18 +41,20 @@ class RunFolder(unittest.TestCase):
 
 class SourceRuns(RunFolder):
 
-    def test_all_pass(self):
+    def test_a_clean_run(self):
         for runner in ("alder", "birch", "spruce"):
             with self.subTest(runner=runner):
                 folder = self.folder(runner)
                 cs.make_run(folder, runner, "a")
                 result = checks_api.run_checks(folder)
-                self.assertEqual(self.odd(result), {})
-                self.assertEqual(result["verdict"], "valid")
+                self.assertEqual(self.odd(result), GENERIC_ODD)
+                self.assertEqual(result["verdict"], "valid_with_warnings")
+                unknown = cs.by_id(result["checks"])["evidence.unknown"]
+                self.assertEqual(unknown["evidence"], "conditions.no_ultrawide, conditions.display_mode")
                 self.assertEqual(result["schema"], "rbench-checks-1")
                 self.assertEqual(result["counts"]["fail"], 0)
                 groups = set(item["id"].split(".")[0] for item in result["checks"])
-                self.assertEqual(groups, {"run", "conditions", "title", "clean", "camera", "capture", "cap"})
+                self.assertEqual(groups, {"run", "conditions", "title", "clean", "camera", "capture", "cap", "evidence"})
                 title = cs.statuses(result["checks"])
                 self.assertEqual({key: title[key] for key in title if key.startswith("title.")},
                                  {"title.settings": "pass", "title.console_preset": "pass",
@@ -62,8 +70,7 @@ class SourceRuns(RunFolder):
         folder = self.folder()
         cs.make_run(folder, "birch", "b")
         result = checks_api.run_checks(folder)
-        self.assertEqual(self.odd(result), {("conditions.render_size", "run"): "unknown",
-                                            ("evidence.unknown", "run"): "warn"})
+        self.assertEqual(self.odd(result), {**GENERIC_ODD, ("conditions.render_size", "run"): "unknown"})
         self.assertEqual(result["verdict"], "valid_with_warnings")
 
     def test_one_fail(self):
@@ -72,7 +79,7 @@ class SourceRuns(RunFolder):
                                                              "render=1920x1080 output=3840x2160")
         cs.make_run(folder, "alder", "a", log=log)
         result = checks_api.run_checks(folder)
-        self.assertEqual(self.odd(result), {("conditions.render_size", "run"): "fail"})
+        self.assertEqual(self.odd(result), {**GENERIC_ODD, ("conditions.render_size", "run"): "fail"})
         self.assertEqual(result["verdict"], "invalid")
 
     def test_missing_evidence_is_unknown(self):
@@ -118,6 +125,7 @@ class SourceRuns(RunFolder):
         cs.write_json(os.path.join(folder, "run.json"), run)
         result = checks_api.run_checks(folder)
         self.assertEqual(self.odd(result), {
+            **GENERIC_ODD,
             ("run.flags", "run"): "warn",
             ("capture.lost_events", "run"): "fail",
             ("capture.frames", "run"): "warn",
@@ -277,8 +285,8 @@ class SourceRuns(RunFolder):
         self.assertNotIn("clean.pipelines", cs.statuses(result["checks"], "pass:1"))
 
 
-class ProfileDispatch(RunFolder):
-    """Design 7.3.3: the checks dispatch on the run's profile and prefix, not on the runner's name."""
+class RunnersByPrefix(RunFolder):
+    """Design 7.3.3: the checks read a run with its environment prefix, whatever the runner's name."""
 
     def ids(self, result):
         return sorted(set((item["id"], item["scope"]) for item in result["checks"]))
@@ -288,7 +296,7 @@ class ProfileDispatch(RunFolder):
         cs.make_run(folder, runner, preset_name, schema=schema)
         return checks_api.run_checks(folder)
 
-    def test_a_library_runner_of_the_alder_profile_gets_alders_checks(self):
+    def test_a_library_runner_with_the_same_prefix_gets_the_same_checks(self):
         for preset_name in ("a", "b"):
             with self.subTest(preset=preset_name):
                 alder = self.run_of("alder", preset_name)
@@ -298,42 +306,41 @@ class ProfileDispatch(RunFolder):
                 self.assertEqual(mine["runner"], "my-alder")
                 self.assertNotIn("conditions.runner", cs.by_id(mine["checks"]))
 
-    def test_a_generic_runner_with_its_own_prefix(self):
+    def test_a_runner_with_its_own_prefix(self):
         alder = self.run_of("alder")
         tequila = self.run_of("tequila")
         self.assertNotIn("conditions.runner", cs.by_id(tequila["checks"]))
-        # The same checks as alder's; evidence.unknown lists those a generic profile cannot prove.
-        self.assertEqual([key for key in self.ids(tequila) if key[0] != "evidence.unknown"],
-                         [key for key in self.ids(alder) if key[0] != "evidence.unknown"])
+        self.assertEqual(self.ids(tequila), self.ids(alder))
+        self.assertEqual(self.odd(tequila), self.odd(alder))
         found = cs.by_id(tequila["checks"])
         for check_id in ("conditions.no_ultrawide", "conditions.display_mode"):
             self.assertEqual(found[check_id]["status"], "unknown")
             self.assertTrue(found[check_id]["evidence"].startswith("generic profile"))
         # The checks that read the shared lines with the runner's own prefix pass.
-        for check_id in ("conditions.output", "conditions.data_dir", "conditions.cache_dir", "conditions.settings",
-                         "conditions.environment", "conditions.dlss_model"):
-            if check_id in found:
-                self.assertEqual(found[check_id]["status"], "pass", check_id)
+        for check_id in ("conditions.output_size", "conditions.data_dir", "conditions.cache_dir",
+                         "conditions.settings", "conditions.environment", "conditions.dlss_model"):
+            self.assertEqual(found[check_id]["status"], "pass", check_id)
         self.assertIn("TEQUILA", json.dumps(found["conditions.data_dir"]) + json.dumps(found.get("conditions.environment")))
         self.assertEqual(tequila["verdict"], "valid_with_warnings")
         self.assertIn(checks_api.FLAG_TEXT["generic_profile"], found["run.flags"]["observed"])
 
-    def test_the_alder_prefix_in_a_generic_runners_log_is_not_its_own(self):
+    def test_another_prefix_in_a_runners_log_is_not_its_own(self):
         folder = self.folder()
         log = cs.library_log("tequila", "a").replace("TEQUILA_", "LARP_")
         cs.make_run(folder, "tequila", "a", log=log)
         result = checks_api.run_checks(folder)
         self.assertEqual(result["verdict"], "invalid")
 
-    def test_an_old_run_dispatches_on_its_runners_name(self):
+    def test_an_old_run_is_read_with_the_prefix_of_its_runners_name(self):
         old = self.run_of("alder", schema="rbench-run-1")
         new = self.run_of("alder", schema="rbench-run-2")
-        self.assertEqual(old["verdict"], "valid")
+        self.assertEqual(self.odd(old), GENERIC_ODD)
+        self.assertEqual(old["verdict"], "valid_with_warnings")
         added = set(self.ids(new)) - set(self.ids(old))
         self.assertEqual(added, {("capture.backend", "run"), ("runner.integrity", "run"), ("runner.nvprofile", "run"),
                                  ("save.kind", "run"), ("hook.pack", "run")})
         self.assertEqual(set(self.ids(old)) - set(self.ids(new)), set())
-        # An rbench-run-1 run of a name rbench does not know is not guessed at.
+        # An rbench-run-1 run of a name rbench does not know records no prefix, and none is guessed.
         folder = self.folder("unknown-old")
         cs.make_run(folder, "alder", "a")
         with open(os.path.join(folder, "run.json"), "r", encoding="utf-8") as handle:
@@ -342,6 +349,7 @@ class ProfileDispatch(RunFolder):
         cs.write_json(os.path.join(folder, "run.json"), run)
         result = checks_api.run_checks(folder)
         self.assertEqual(cs.by_id(result["checks"])["conditions.runner"]["status"], "unknown")
+        self.assertFalse([item for item in result["checks"] if item["id"].startswith(("clean.", "title."))])
 
 
 class RecordedFields(RunFolder):
@@ -441,8 +449,9 @@ class RecordedFields(RunFolder):
                                           run["capture"].update({"session_ended": True})))
         self.assertEqual(found["run.flags"]["observed"].count("Windows session ended"), 1)
         self.assertNotIn("capture.session_ended", found["run.flags"]["evidence"])
-        self.assertEqual(self.checked(lambda run: run["capture"].update({"session_ended": False}))["run.flags"]["status"],
-                         "pass")
+        found = self.checked(lambda run: run["capture"].update({"session_ended": False}))
+        self.assertNotIn("Windows session ended", found["run.flags"]["observed"])
+        self.assertEqual(found["run.flags"]["observed"], checks_api.FLAG_TEXT["generic_profile"])
 
     def test_a_fake_run_is_timed_at_its_own_speed(self):
         # The fake runner flies RBENCH_FAKE_SPEED times faster than the route (run.json env records it): its quarters
@@ -502,11 +511,11 @@ class SmokeRuns(unittest.TestCase):
         for runner in ("alder", "birch", "spruce"):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner)
-                # The smoke runs had no settings profile container and none of the six title pins: alder and
-                # Birch log the title's values only of the options they put in, spruce all of them. They predate
-                # the display state in run.json.
+                # The smoke runs had no settings profile container and none of the six title pins: two of the
+                # logs name the title's values only of the options the runner put in, spruce's all of them. They
+                # predate the display state in run.json.
                 expected = {("conditions.settings", "run"): "fail", ("title.profile_container", "run"): "warn",
-                            ("run.display", "run"): "unknown"}
+                            ("run.display", "run"): "unknown", **UNDECIDED}
                 if runner == "spruce":
                     expected.update({("clean.pipelines", "pass:1"): "fail", ("clean.hitches", "pass:1"): "warn"})
                 else:
@@ -521,7 +530,7 @@ class SmokeRuns(unittest.TestCase):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner, cs.smoke_preset())
                 self.assertEqual(self.not_passed(result), {("title.profile_container", "run"): "warn",
-                                                           ("run.display", "run"): "unknown"})
+                                                           ("run.display", "run"): "unknown", **UNDECIDED})
                 self.assertEqual(result["verdict"], "valid_with_warnings")
                 camera = cs.by_id(result["checks"], "pass:1")
                 self.assertEqual(camera["camera.track"]["status"], "pass")

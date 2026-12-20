@@ -346,16 +346,16 @@ class Compare(Folders):
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"))
         self.assertTrue(text.isascii())
         # The lead is on the mean of zones (32.32 against 30.00) and needs the median frame time as well.
-        self.assertIn("Lead: Birch leads alder by 7.7 % in the mean of zones; alder's median frame time is 11.1 % "
+        self.assertIn("Lead: birch leads alder by 7.7 % in the mean of zones; alder's median frame time is 11.1 % "
                       "longer: beyond the 3 % noise rule.", text)
         self.assertIn("- Warning: one valid run each: the repeat spread is not known.", text)
         # Zone 1: 44.44 against 40.00 is a lead; zone 2: 20.20 against 20.00 is not.
-        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
-        self.assertIn("- Zone 2 downtown: no lead: Birch and alder are 1.0 % apart, within the noise.", text)
+        self.assertIn("- Zone 1 island-road: birch, +11.1 % over alder.", text)
+        self.assertIn("- Zone 2 downtown: no lead: birch and alder are 1.0 % apart, within the noise.", text)
         self.assertIn("at least 3 % above the runner-up's", text)
-        self.assertIn("| 1 | Birch v0.7.4 (exe 11111111) | 32.32 | 1 of 1 | not known (one run) | leader | 22.50 |", text)
+        self.assertIn("| 1 | birch v0.7.4 (exe 11111111) | 32.32 | 1 of 1 | not known (one run) | leader | 22.50 |", text)
         self.assertIn("| 2 | alder v0.7.4 (exe 11111111) | 30.00 | 1 of 1 | not known (one run) | -7.2 % | 25.00 |", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | Birch, +11.1 % over alder |", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | birch, +11.1 % over alder |", text)
         self.assertIn("- The same in every run (blocking): zones: 1, 2; preset: zz-test", text)
         for heading in ("## Result", "## Ranking", "## Zones", "## Can these builds be compared?", "## Runs",
                         "## Validity of each run"):
@@ -385,7 +385,7 @@ class Compare(Folders):
             return run_dir
 
         text = report.compare([first, today("20261215T063000Z-birch-a", current["content_sha256"])])
-        self.assertIn("Lead: Birch leads alder by", text)
+        self.assertIn("Lead: birch leads alder by", text)
         self.assertIn("preset: a (content sha256 %s)" % current["content_sha256"][:12], text)
         self.assertNotIn("differs in preset", text)
         self.assertIn("Note: the preset file's notes or title have changed since this run, not what it sets",
@@ -415,7 +415,7 @@ class Compare(Folders):
                 self.assertIn("- Different (blocking: builds that differ are not ranked together): %s: " % field, text)
             else:
                 # A caveat field never stops the ranking: it is named beside the lead.
-                self.assertIn("Lead: Birch leads alder by", text, field)
+                self.assertIn("Lead: birch leads alder by", text, field)
                 self.assertIn("; caveat: %s differs (" % field, text, field)
                 self.assertIn("- Different (caveat: named beside the lead, never a block): %s: " % field, text)
             self.assertIn("| 1 island-road | 40.00 | 44.44 |", text, field)      # the numbers are still shown
@@ -460,7 +460,7 @@ class Compare(Folders):
                 self.assertIn("no lead: the builds were not made under the same conditions (%s differs)" % field,
                               text, field)
             elif field == report.SETTINGS_FIELD:
-                self.assertIn("; caveat: game settings in force not proven in Birch", text, field)
+                self.assertIn("; caveat: game settings in force not proven in birch", text, field)
             else:
                 self.assertIn("; caveat: %s differs (none; warm lap)" % field, text, field)
 
@@ -487,7 +487,7 @@ class Compare(Folders):
             self.assertEqual(report.comparability_key(json.load(handle), {})["lid"], "open")
         text = report.compare([first, second])
         self.assertIn("lid: open; drawn over the picture: nothing", text)
-        self.assertIn("Lead: Birch leads alder by 7.7 %", text)
+        self.assertIn("Lead: birch leads alder by 7.7 %", text)
 
     def test_a_damaged_lid_does_not_stop_the_comparison(self):
         first, second = self.pair()
@@ -496,7 +496,7 @@ class Compare(Folders):
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"), text[:300])
         self.assertNotIn("could not be made", text)
         # The damaged start reads as not recorded; the end still says open, so the builds stay equals.
-        self.assertIn("Lead: Birch leads alder by 7.7 %", text)
+        self.assertIn("Lead: birch leads alder by 7.7 %", text)
 
     def test_the_largest_group_of_equal_runs_is_ranked(self):
         first, second = self.pair()
@@ -509,8 +509,8 @@ class Compare(Folders):
                                                "reason": "not ranked: power differs"}])
         text = report.compare([first, second, third])
         self.assertIn("- spruce v0.7.4 (exe 11111111): not ranked: power differs.", text)
-        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | Birch, +11.1 % over alder |", text)
+        self.assertIn("- Zone 1 island-road: birch, +11.1 % over alder.", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | birch, +11.1 % over alder |", text)
         self.assertIn("| - | spruce v0.7.4 (exe 11111111) | 37.50 | 1 of 1 | not known (one run) | not ranked |", text)
         # One build against one: no group is the larger, so nobody is ranked.
         text = report.compare([first, third])
@@ -553,7 +553,7 @@ class Compare(Folders):
         self.assertFalse(data["runs"][2]["used"])
         text = report.compare([first, second, bad])
         self.assertIn("- Left out, run 20261215T064500Z-spruce-a: invalid: conditions.output_size failed.", text)
-        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
+        self.assertIn("- Zone 1 island-road: birch, +11.1 % over alder.", text)
         # The invalid run's driver is not part of the key of the runs that are used.
         self.assertNotIn("another driver", text.split("## Runs")[0])
         self.assertIn("- **spruce** (20261215T064500Z-spruce-a): INVALID\n  - 1 check(s) failed", text)
@@ -837,16 +837,16 @@ class Rank(unittest.TestCase):
         result = report.rank([self.build("birch", 36.0, 27.5, 0.5), self.build("alder", 40.0, 25.0, 12.0)])
         self.assertEqual(result["lead"]["text"], "no lead: repeats of alder spread 12.0 %")
         result = report.rank([self.build("birch", 36.0, 27.5, None, 15.0), self.build("alder", 40.0, 25.0)])
-        self.assertEqual(result["lead"]["text"], "no lead: repeats of Birch spread 15.0 % in the median frame time")
+        self.assertEqual(result["lead"]["text"], "no lead: repeats of birch spread 15.0 % in the median frame time")
         result = report.rank([self.build("birch", 39.0, 27.5), self.build("alder", 40.0, 25.0)])
-        self.assertEqual(result["lead"]["text"], "no lead: alder and Birch are 2.6 % apart in the mean of zones, "
+        self.assertEqual(result["lead"]["text"], "no lead: alder and birch are 2.6 % apart in the mean of zones, "
                                                  "within the noise")
         result = report.rank([self.build("birch", 36.0, 25.2), self.build("alder", 40.0, 25.0)])
-        self.assertIn("but Birch's median frame time is only 0.8 % longer, within the noise", result["lead"]["text"])
+        self.assertIn("but birch's median frame time is only 0.8 % longer, within the noise", result["lead"]["text"])
         result = report.rank([self.build("birch", 36.0, 27.5, 4.0, 4.0), self.build("alder", 40.0, 25.0, 1.0, 1.0)])
         self.assertTrue(result["lead"]["text"].endswith("beyond the noise of the repeats (4.0 % in the mean, 4.0 % "
                                                         "in the median)"), result["lead"]["text"])
-        self.assertEqual(result["lead"]["warnings"], ["repeats of Birch spread 4.0 %"])
+        self.assertEqual(result["lead"]["warnings"], ["repeats of birch spread 4.0 %"])
 
     def test_two_builds_of_one_runner_are_named_by_build(self):
         result = report.rank([self.build("alder", 36.0, 27.5, key="rel-a"), self.build("alder", 40.0, 25.0, key="rel-b")])

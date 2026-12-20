@@ -5,7 +5,7 @@ build          unknown (0123456789abcdef0123456789abcdef0123456789abcdef01234567
 mapped at      0x7ffeb1830000 (preferred 0x140000000)
 title          7952987A, storage C:\work\runs\20261215T061500Z-spruce-b\data\7952987A/storage (2048 MB)
 console        Xbox Series X
-settings       C:\work\runs\20261215T061500Z-spruce-b\data\7952987A\settings.ini: 12 of 96 options set: frame_rate=60, upscaler=off, upscaler_sharpening=off, frame_generation=off, reflex=off, texture_detail=full, gamma=15, decoration_resolution_shift=0, grass_lod=1, shadow_alpha_tinted_shadows=on, vehicle_hd_count=2, manual_mip_bias=0; fixed by the environment: resolution=3840x2160 (SPRUCE_RESOLUTION)
+settings       C:\work\runs\20261215T061500Z-spruce-b\data\7952987A\settings.ini: 13 of 116 options set: display_mode=borderless, frame_rate=60, upscaler=Game Default (TAAU), upscaler_sharpening=off, frame_generation=off, reflex=off, texture_detail=full, gamma=15, decoration_resolution_shift=0, grass_lod=1, shadow_alpha_tinted_shadows=on, vehicle_hd_count=2, manual_mip_bias=0; fixed by the environment: resolution=3840x2160 (SPRUCE_RESOLUTION)
 resolution     the title's output size this run: 3840x2160 from SPRUCE_RESOLUTION
 2026-12-15T06:15:00.900000Z  INFO spruce_gpu::dxgi: display: the mode reported to the title width=3840 height=2160
 2026-12-15T06:15:00.900000Z  INFO spruce::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output (the UI plane at 3840x2160), 2 of 2 budgets patched

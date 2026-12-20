@@ -10,6 +10,8 @@ import checks_support as cs  # noqa: E402
 from rbench import logcheck, presets  # noqa: E402
 
 SOURCE = ("alder", "birch", "spruce")
+# The two conditions no line of every runner decides: each answers unknown and says "generic profile".
+UNDECIDED = {"conditions.no_ultrawide": "unknown", "conditions.display_mode": "unknown"}
 
 
 def conditions(runner, log_text, preset_name="a", preset=None, env=True):
@@ -17,8 +19,7 @@ def conditions(runner, log_text, preset_name="a", preset=None, env=True):
     run = cs.run_record(runner, preset_name)
     if not env:
         run["env"] = {}
-    profile, prefix, _name = cs.LIBRARY_RUNNERS.get(runner, (runner, None, None))
-    return logcheck.source_conditions(logcheck.parse_log(log_text), profile, preset, run, prefix)
+    return logcheck.source_conditions(logcheck.parse_log(log_text), cs.PROFILE, preset, run, cs.prefix_of(runner))
 
 
 def fps_line(utc, plus=0.0, dropped=0, making=0, indirect=0, module="larp_gpu::host"):
@@ -57,7 +58,7 @@ class ConstructedPresetLogs(unittest.TestCase):
         for runner in SOURCE:
             with self.subTest(runner=runner):
                 out = conditions(runner, cs.fixture_text("%s-preset-a.log" % runner))
-                self.assertEqual({item["id"]: item["status"] for item in out if item["status"] != "pass"}, {})
+                self.assertEqual({item["id"]: item["status"] for item in out if item["status"] != "pass"}, UNDECIDED)
                 ids = cs.statuses(out)
                 for check_id in ("conditions.render_size", "conditions.dlss_model", "conditions.upscaler_mode",
                                  "conditions.frame_generation", "conditions.frame_rate", "conditions.console",
@@ -69,12 +70,14 @@ class ConstructedPresetLogs(unittest.TestCase):
             with self.subTest(runner=runner):
                 out = conditions(runner, cs.fixture_text("%s-preset-b.log" % runner), "b")
                 odd = {item["id"]: item["status"] for item in out if item["status"] != "pass"}
-                self.assertEqual(odd, {"conditions.render_size": "unknown"})
+                self.assertEqual(odd, {**UNDECIDED, "conditions.render_size": "unknown"})
 
-    def test_spruce_has_no_ultrawide_or_display_mode_check(self):
-        ids = cs.statuses(conditions("spruce", cs.fixture_text("spruce-preset-a.log")))
-        self.assertNotIn("conditions.no_ultrawide", ids)
-        self.assertNotIn("conditions.display_mode", ids)
+    def test_the_undecided_conditions_say_why(self):
+        for runner in SOURCE:
+            found = cs.by_id(conditions(runner, cs.fixture_text("%s-preset-a.log" % runner)))
+            for check_id in UNDECIDED:
+                self.assertEqual(found[check_id]["status"], "unknown")
+                self.assertTrue(found[check_id]["evidence"].startswith("generic profile: "), runner)
 
 
 class SmokeLogs(unittest.TestCase):
@@ -82,29 +85,28 @@ class SmokeLogs(unittest.TestCase):
 
     def smoke(self, runner, preset=None):
         log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
-        return logcheck.source_conditions(log, runner, preset or presets.load_preset("a"), cs.smoke_run_record(runner))
+        return logcheck.source_conditions(log, cs.PROFILE, preset or presets.load_preset("a"),
+                                          cs.smoke_run_record(runner), cs.prefix_of(runner))
 
     def test_with_the_smoke_runs_own_settings_every_condition_passes(self):
         for runner in SOURCE:
             with self.subTest(runner=runner):
                 out = self.smoke(runner, cs.smoke_preset())
-                self.assertEqual({item["id"]: item["observed"] for item in out if item["status"] != "pass"}, {})
+                self.assertEqual({item["id"]: item["status"] for item in out if item["status"] != "pass"}, UNDECIDED)
                 found = cs.by_id(out)
                 self.assertEqual(found["conditions.render_size"]["observed"][:22], "2560x1440 -> 3840x2160")
                 self.assertIn("preset K", found["conditions.dlss_model"]["observed"])
                 self.assertEqual(found["conditions.frame_interval"]["status"], "pass")
 
     def test_against_preset_a_only_the_settings_file_differs(self):
-        missing = {"alder": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
-                   "birch": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
-                   "spruce": "upscaler_sharpening not set; texture_detail not set"}
+        missing = "display_mode not set; upscaler_sharpening not set; texture_detail not set"
         for runner in SOURCE:
             with self.subTest(runner=runner):
                 out = self.smoke(runner)
-                odd = {item["id"]: item for item in out if item["status"] != "pass"}
+                odd = {item["id"]: item for item in out if item["status"] != "pass" and item["id"] not in UNDECIDED}
                 self.assertEqual(list(odd), ["conditions.settings"])
                 self.assertEqual(odd["conditions.settings"]["status"], "fail")
-                self.assertTrue(odd["conditions.settings"]["observed"].startswith(missing[runner]))
+                self.assertTrue(odd["conditions.settings"]["observed"].startswith(missing))
 
     def test_the_smoke_logs_name_their_folders(self):
         out = cs.by_id(self.smoke("birch"))
@@ -165,7 +167,6 @@ class OneConditionBroken(unittest.TestCase):
          "2026-12-15T06:15:00.700000Z  INFO alder::mods: mod loaded mod_name=reshade path=C:\\x\\mods\\reshade.dll"),
         ("conditions.ray_tracing", None,
          "2026-12-15T06:15:01.700000Z  INFO larp_gpu::rt: host ray tracing: LARP_RT=off, rays trace against an empty TLAS"),
-        ("conditions.no_ultrawide", "ultrawide_ui=None", "ultrawide_ui=Some(3440)"),
     ]
 
     def test_each_case(self):
@@ -178,7 +179,7 @@ class OneConditionBroken(unittest.TestCase):
                     self.assertIn(old, base)
                     text = base.replace(old, new)
                 out = cs.statuses(conditions("alder", text))
-                broken = {key: value for key, value in out.items() if value != "pass"}
+                broken = {key: value for key, value in out.items() if value != "pass" and key not in UNDECIDED}
                 expected = "warn" if check_id == "conditions.mods" else "fail"
                 self.assertEqual(broken, {check_id: expected})
 
@@ -190,17 +191,19 @@ class OneConditionBroken(unittest.TestCase):
         run = cs.run_record("birch", "a")
         run["env"]["BIRCH_FRAME_RATE"] = "30"
         run["env"]["LARP_UPSCALER"] = "off"
-        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(base), "birch", presets.load_preset("a"), run))
+        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(base), cs.PROFILE, presets.load_preset("a"), run,
+                                                  "BIRCH"))
         self.assertEqual(out["conditions.environment"]["status"], "fail")
         self.assertIn("BIRCH_FRAME_RATE", out["conditions.environment"]["observed"])
-        self.assertIn("Birch reads LARP_ names", out["conditions.environment"]["observed"])
+        self.assertIn("LARP_UPSCALER is set (off): it belongs to another runner",
+                      out["conditions.environment"]["observed"])
 
     def test_wrong_folders(self):
         run = cs.run_record("alder", "a")
         run["env"]["LARP_CACHE_DIR"] = "D:\\elsewhere"
         run["env"]["LARP_DATA_DIR"] = "D:\\data"
-        out = cs.statuses(logcheck.source_conditions(logcheck.parse_log(cs.fixture_text("alder-preset-a.log")), "alder",
-                                                     presets.load_preset("a"), run))
+        out = cs.statuses(logcheck.source_conditions(logcheck.parse_log(cs.fixture_text("alder-preset-a.log")),
+                                                     cs.PROFILE, presets.load_preset("a"), run, "LARP"))
         self.assertEqual(out["conditions.cache_dir"], "fail")
         self.assertEqual(out["conditions.data_dir"], "fail")
 
@@ -221,21 +224,19 @@ class OneConditionBroken(unittest.TestCase):
 
 
 class Profiles(unittest.TestCase):
-    """Design 7.3.3: the conditions follow the run's profile and prefix, not the runner's name."""
+    """Design 7.3.3: the conditions follow the run's environment prefix, not the runner's name."""
 
-    def test_the_prefix_of_a_profile(self):
-        self.assertEqual(logcheck.profile_prefix("alder"), "LARP")
-        self.assertEqual(logcheck.profile_prefix("birch"), presets.PREFIXES["birch"])
+    def test_the_prefix_of_a_run(self):
         self.assertEqual(logcheck.profile_prefix("larp-generic"), "LARP")
         self.assertEqual(logcheck.profile_prefix("larp-generic", "TEQUILA"), "TEQUILA")
-        self.assertIsNone(logcheck.profile_prefix("nobody"))
+        self.assertEqual(logcheck.profile_prefix("larp-generic", cs.prefix_of("birch")), "BIRCH")
 
-    def test_a_library_runner_of_a_named_profile(self):
+    def test_a_library_runner_with_the_same_prefix(self):
         alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
         mine = conditions("my-alder", cs.library_log("my-alder", "a"))
         self.assertEqual([(item["id"], item["status"]) for item in mine], [(item["id"], item["status"]) for item in alder])
 
-    def test_the_generic_profile(self):
+    def test_a_runner_with_its_own_prefix(self):
         alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
         generic = conditions("tequila", cs.library_log("tequila", "a"))
         self.assertEqual([item["id"] for item in generic], [item["id"] for item in alder])
@@ -247,7 +248,7 @@ class Profiles(unittest.TestCase):
         found = cs.by_id(generic)
         self.assertIn("TEQUILA_RESOLUTION", found["conditions.output_size"]["expected"])
 
-    def test_the_generic_profile_compares_only_the_settings_written(self):
+    def test_only_the_settings_written_are_compared(self):
         run = cs.run_record("tequila", "a")
         run["settings_generic"]["dropped"] = ["manual_mip_bias"]
         log = cs.library_log("tequila", "a").replace(", manual_mip_bias=0;", ";")
@@ -256,7 +257,6 @@ class Profiles(unittest.TestCase):
         self.assertEqual(out["conditions.settings"]["status"], "pass")
         out = cs.by_id(conditions("alder", log.replace("TEQUILA_", "LARP_")))
         self.assertEqual(out["conditions.settings"]["status"], "fail")
-
 
     def test_a_variable_this_run_set_is_no_override_even_when_the_table_lacks_it(self):
         # First live flight of a generic runner: its settings line named dlss_preset as fixed by <P>_DLSS_PRESET,
@@ -290,7 +290,8 @@ class NoEvidence(unittest.TestCase):
     def test_a_missing_file(self):
         log = logcheck.read_log(os.path.join(cs.HERE, "no-such.log"))
         self.assertIn("cannot be read", log.problem)
-        out = logcheck.source_conditions(log, "spruce", presets.load_preset("a"), cs.run_record("spruce", "a"))
+        out = logcheck.source_conditions(log, cs.PROFILE, presets.load_preset("a"), cs.run_record("spruce", "a"),
+                                         "SPRUCE")
         self.assertIn("cannot be read", cs.by_id(out)["conditions.console"]["evidence"])
 
 
@@ -387,7 +388,7 @@ class Cleanliness(unittest.TestCase):
         first, _second, _out = self.check(with_lines([(0.2, hitch_line(START, 0.2, 300.0))]))
         self.assertEqual(first["clean.hitches"], "warn")
 
-    def test_spruce_hitch_format(self):
+    def test_the_hitch_format_that_names_the_presents(self):
         line = ("%s  INFO spruce_gpu::pipeline::make: hitch: 478 ms between presents; title threads meanwhile: 461 ms "
                 "(summed over threads) on 2 pipelines          not made yet, 2 made by them; host pipelines made "
                 "meanwhile: 2 from their blobs, 0 compiled; 0 queued" % cs.stamp(START, 40.0))

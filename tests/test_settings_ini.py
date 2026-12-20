@@ -9,33 +9,21 @@ import unittest
 
 from rbench import presets, runners, settings_ini
 
-SOURCE_TABLES = {
-    "alder": ("crates", "larp-game", "src", "settings.rs"),
-    "birch": ("engine", "title", "src", "settings.rs"),
-    "spruce": ("crates", "spruce-game", "src", "settings.rs"),
-}
-# The six title settings the presets pin at the title's Series X values, in the order of the runners' tables:
+# Where a source tree of the family keeps its settings table.
+SOURCE_TABLE = ("crates", "larp-game", "src", "settings.rs")
+RUNNERS = runners.PRACTICE_RUNNERS
+# The six title settings the presets pin at the title's Series X values, in the order of the runners' table:
 # gamma in [picture], the other five in [untested].
 TITLE_PINS = ["gamma", "decoration_resolution_shift", "grass_lod", "shadow_alpha_tinted_shadows", "vehicle_hd_count",
               "manual_mip_bias"]
 TITLE_PIN_VALUES = {"gamma": "15", "decoration_resolution_shift": "0", "grass_lod": "1",
                     "shadow_alpha_tinted_shadows": "on", "vehicle_hd_count": "2", "manual_mip_bias": "0"}
 EXPECTED_KEYS = {
-    "a": {
-        "alder": ["display_mode", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
-                  "reflex", "texture_detail"] + TITLE_PINS,
-        "spruce": ["frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation", "reflex",
-                   "texture_detail"] + TITLE_PINS,
-    },
-    "b": {
-        "alder": ["display_mode", "frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex",
-                  "texture_detail"] + TITLE_PINS,
-        "spruce": ["frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex", "texture_detail"]
-        + TITLE_PINS,
-    },
+    "a": ["display_mode", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
+          "reflex", "texture_detail"] + TITLE_PINS,
+    "b": ["display_mode", "frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex",
+          "texture_detail"] + TITLE_PINS,
 }
-for _preset in EXPECTED_KEYS.values():
-    _preset["birch"] = _preset["alder"]
 
 
 def _balanced(text, start, opening, closing):
@@ -162,54 +150,43 @@ def real_data_folders(depth=3):
     return _REAL_FOLDERS
 
 
-# A runner's tree told apart from another fork of its family by the build id its program carries (design 4.2: alder
-# is prefix LARP with build id ALDER); Birch and spruce have trees and prefixes of their own.
-BUILD_ID_MARKERS = {"alder": "ALDER-BUILD-ID:"}
-
-
 def _read_text(path):
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         return handle.read()
 
 
-def _carries(folder, marker):
-    """True when a Rust file of the tree's programs (apps\\) holds marker."""
-    for parent, dirs, files in os.walk(os.path.join(folder, "apps")):
-        dirs[:] = sorted(name for name in dirs if name not in SKIP_DIRS)
-        if any(name.endswith(".rs") and marker in _read_text(os.path.join(parent, name)) for name in sorted(files)):
-            return True
-    return False
+RX_SOURCE_PREFIX = re.compile(r'env: Some\("([A-Z][A-Z0-9]*)_')
 
 
-def source_dirs(runner):
-    """The runner's source checkouts below the RBENCH_REAL_DATA folders, found by their content: the settings table
-    at its place in the runner's tree, with variables of the runner's own prefix and, where the family shares the
-    prefix, the runner's own build id. Never by a folder's name."""
+def source_dirs():
+    """[(folder, prefix)]: the source checkouts below the RBENCH_REAL_DATA folders, found by their content (the
+    settings table at its place in the tree, with variables of one prefix), never by a folder's name."""
     found = []
-    marker = 'env: Some("%s_' % presets.PREFIXES[runner]
     for folder in real_data_folders():
-        path = os.path.join(folder, *SOURCE_TABLES[runner])
+        path = os.path.join(folder, *SOURCE_TABLE)
         if not os.path.isfile(path):
             continue
         text = _read_text(path)
-        if "pub const SETTINGS: &[Setting]" not in text or marker not in text:
-            continue
-        if runner in BUILD_ID_MARKERS and not _carries(folder, BUILD_ID_MARKERS[runner]):
-            continue
-        found.append(folder)
+        prefix = RX_SOURCE_PREFIX.search(text)
+        if "pub const SETTINGS: &[Setting]" in text and prefix:
+            found.append((folder, prefix.group(1)))
     return found
+
+
+TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.GENERIC, "TEQUILA", "tequila.exe", 1200, 600,
+                            "rel-v1.0.0-01234567")
 
 
 class WrittenFiles(unittest.TestCase):
     def test_each_preset_and_runner_parses_back_to_the_preset(self):
         for name in ("a", "b"):
             preset = presets.load_preset(name)
-            for runner in settings_ini.RUNNERS:
+            for runner in RUNNERS:
                 with self.subTest(preset=name, runner=runner):
                     text = settings_ini.render(preset, runner)
                     values, strays = settings_ini.parse(text)
                     self.assertEqual(strays, [])
-                    self.assertEqual(list(values), EXPECTED_KEYS[name][runner])
+                    self.assertEqual(list(values), EXPECTED_KEYS[name])
                     self.assertEqual(values, settings_ini.runner_settings(preset, runner))
                     table = settings_ini.options(runner)
                     for key, value in values.items():
@@ -227,12 +204,11 @@ class WrittenFiles(unittest.TestCase):
             "display_mode": "borderless", "frame_rate": "60", "upscaler": "dlss", "upscaler_mode": "quality",
             "upscaler_sharpening": "off", "frame_generation": "off", "reflex": "off", "texture_detail": "full",
             **TITLE_PIN_VALUES})
-        self.assertEqual(settings_ini.runner_settings(preset, "birch"), settings_ini.runner_settings(preset, "alder"))
 
     def test_title_pins_in_every_runner_and_preset(self):
         for name in ("a", "b"):
             preset = presets.load_preset(name)
-            for runner in settings_ini.RUNNERS:
+            for runner in RUNNERS:
                 values = settings_ini.runner_settings(preset, runner)
                 self.assertEqual({key: values.get(key) for key in TITLE_PINS}, TITLE_PIN_VALUES, (name, runner))
                 text = settings_ini.render(preset, runner)
@@ -240,20 +216,18 @@ class WrittenFiles(unittest.TestCase):
                 self.assertIn("\n[untested]\n", text)
                 self.assertIn("\ngrass_lod = 1\n", text)
 
-    def test_spruce_differs(self):
+    def test_every_runner_gets_the_same(self):
         for name in ("a", "b"):
             preset = presets.load_preset(name)
-            spruce = settings_ini.runner_settings(preset, "spruce")
             alder = settings_ini.runner_settings(preset, "alder")
-            self.assertNotIn("display_mode", spruce)
             self.assertIn("display_mode", alder)
-            del alder["display_mode"]
-            self.assertEqual(spruce, alder)
-        self.assertNotIn("display_mode", settings_ini.options("spruce"))
+            for runner in ("birch", "spruce", "larp-generic", TEQUILA, runners.get("spruce")):
+                self.assertEqual(settings_ini.runner_settings(preset, runner), alder)
+                self.assertEqual(list(settings_ini.options(runner)), list(settings_ini.options()))
 
     def test_preset_b_has_no_upscaler_mode(self):
         preset = presets.load_preset("b")
-        for runner in settings_ini.RUNNERS:
+        for runner in RUNNERS:
             values = settings_ini.runner_settings(preset, runner)
             self.assertEqual(values["upscaler"], "off")
             self.assertNotIn("upscaler_mode", values)
@@ -280,18 +254,15 @@ class Refusals(unittest.TestCase):
         return {"name": "x", "title": "t", "settings": settings}
 
     def test_unknown_key(self):
-        with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'display_mode'"):
-            settings_ini.runner_settings(self.preset(display_mode="borderless"), "spruce")
-        with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'rain_fix'"):
-            settings_ini.runner_settings(self.preset(rain_fix="off"), "birch")
-        self.assertEqual(settings_ini.runner_settings(self.preset(rain_fix="off"), "alder"), {"rain_fix": "off"})
+        with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'window_mode'"):
+            settings_ini.runner_settings(self.preset(window_mode="borderless"), "spruce")
+        self.assertEqual(settings_ini.runner_settings(self.preset(rain_fix="off"), "birch"), {"rain_fix": "off"})
 
     def test_value_the_option_does_not_take(self):
-        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take 'native'"):
-            settings_ini.runner_settings(self.preset(upscaler_mode="native"), "spruce")
+        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take 'sharp'"):
+            settings_ini.runner_settings(self.preset(upscaler_mode="sharp"), "spruce")
         self.assertEqual(settings_ini.runner_settings(self.preset(upscaler_mode="native"), "alder"), {"upscaler_mode": "native"})
-        with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '20'"):
-            settings_ini.runner_settings(self.preset(frame_rate=20), "spruce")
+        self.assertEqual(settings_ini.runner_settings(self.preset(frame_rate=20), "spruce"), {"frame_rate": "20"})
         with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '120'"):
             settings_ini.runner_settings(self.preset(frame_rate=120), "alder")
 
@@ -303,26 +274,23 @@ class Refusals(unittest.TestCase):
         values = settings_ini.runner_settings(self.preset(upscaler="DLSS", reflex="default", frame_rate=60, texture_detail="Full"), "alder")
         self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "texture_detail": "full"})
 
-    def test_no_settings_file_for_an_unknown_profile(self):
-        with self.assertRaises(settings_ini.SettingsError):
-            settings_ini.write_settings(presets.load_preset("a"), "no-such-profile", os.devnull)
-
     def test_all_problems_are_named_at_once(self):
         with self.assertRaises(settings_ini.SettingsError) as caught:
-            settings_ini.runner_settings(self.preset(display_mode="borderless", frame_rate=20, resolution="1280x720"), "spruce")
+            settings_ini.runner_settings(self.preset(window_mode="borderless", frame_rate=120, resolution="1280x720"), "spruce")
         text = str(caught.exception)
-        for part in ("display_mode", "'20'", "resolution"):
+        for part in ("window_mode", "'120'", "resolution"):
             self.assertIn(part, text)
 
 
 class Tables(unittest.TestCase):
-    def test_totals_are_those_the_runners_print(self):
-        self.assertEqual([settings_ini.option_count(runner) for runner in settings_ini.RUNNERS], [116, 112, 96])
+    def test_the_total_is_the_one_the_runners_print(self):
+        self.assertEqual([settings_ini.option_count(runner) for runner in RUNNERS], [116, 116, 116])
+        self.assertEqual(settings_ini.option_count(), 116)
 
     def test_printed_values(self):
-        self.assertEqual(settings_ini.printed_value("alder", "upscaler", "off"), "Game Default (TAAU)")
-        self.assertEqual(settings_ini.printed_value("birch", "upscaler", "off"), "Game Default (TAAU)")
-        self.assertEqual(settings_ini.printed_value("spruce", "upscaler", "off"), "off")
+        for runner in RUNNERS:
+            self.assertEqual(settings_ini.printed_value(runner, "upscaler", "off"), "Game Default (TAAU)")
+        self.assertEqual(settings_ini.printed_value("alder", "first_person_fov", "90"), "90 deg")
         self.assertEqual(settings_ini.printed_value("alder", "upscaler", "dlss"), "dlss")
         self.assertEqual(settings_ini.printed_value("alder", "reflex", "off"), "off")
 
@@ -340,22 +308,21 @@ class Tables(unittest.TestCase):
         self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "taa": "1"})
         self.assertEqual(strays, [9, 10])
 
-    def test_tables_match_the_runners_sources(self):
-        # Opt-in (RBENCH_REAL_DATA=<folder>[;<folder>...]): the source checkouts of the versions the tables follow.
+    def test_the_table_matches_the_runners_sources(self):
+        # Opt-in (RBENCH_REAL_DATA=<folder>[;<folder>...]): source checkouts of the version the table follows.
         checked = 0
-        for runner in settings_ini.RUNNERS:
-            for folder in source_dirs(runner):
-                checked += 1
-                with self.subTest(runner=runner, folder=folder):
-                    self.check_source_table(runner, folder)
+        for folder, prefix in source_dirs():
+            checked += 1
+            with self.subTest(folder=folder):
+                self.check_source_table(folder, prefix)
         if not checked:
             self.skipTest("opt-in: set RBENCH_REAL_DATA to folders that hold the runners' source checkouts")
 
-    def check_source_table(self, runner, folder):
-        found = options_in_source(os.path.join(folder, *SOURCE_TABLES[runner]))
-        table = settings_ini.options(runner)
+    def check_source_table(self, folder, prefix):
+        found = options_in_source(os.path.join(folder, *SOURCE_TABLE))
+        table = settings_ini.options()
         self.assertEqual([item[0] for item in found], list(table))
-        prefix = presets.PREFIXES[runner] + "_"
+        prefix = prefix + "_"
         for key, page, env, values in found:
             option = table[key]
             self.assertEqual(option.values, tuple(values), key)
@@ -363,21 +330,15 @@ class Tables(unittest.TestCase):
             self.assertEqual(option.env, env[len(prefix):] if env else None, key)
 
 
-TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA", "tequila.exe",
-                            1200, 600, "rel-v1.0.0-01234567")
+class KnownKeys(unittest.TestCase):
+    """Design 7.3.3: keys the runner's exe does not know are dropped and named."""
 
-
-class GenericProfile(unittest.TestCase):
-    """larp-generic (design 7.3.3): alder's table, keys the fork's exe does not know are dropped and named."""
-
-    def test_the_table_and_block_are_alders(self):
-        self.assertEqual(settings_ini.table_name(TEQUILA), "alder")
-        self.assertEqual(settings_ini.table_name("larp-generic"), "alder")
-        self.assertEqual(settings_ini.option_count(TEQUILA), settings_ini.option_count("alder"))
+    def test_the_block_of_the_preset(self):
         a = presets.load_preset("a")
-        self.assertEqual(settings_ini.runner_settings(a, TEQUILA), settings_ini.runner_settings(a, "alder"))
-        a["runners"]["larp-generic"] = {"settings": {"reflex": "on"}}
+        self.assertNotIn("runners", a)
+        a["runners"] = {"larp-generic": {"settings": {"reflex": "on"}}}
         self.assertEqual(settings_ini.runner_settings(a, TEQUILA)["reflex"], "on")
+        self.assertEqual(settings_ini.runner_settings(a, "birch")["reflex"], "on")
         self.assertTrue(settings_ini.render(a, TEQUILA).startswith("; rbench preset a for tequila"))
 
     def test_keys_the_exe_does_not_know_are_dropped(self):
@@ -386,7 +347,7 @@ class GenericProfile(unittest.TestCase):
         known = set(every) - {"grass_lod", "manual_mip_bias"}
         self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, known), ["grass_lod", "manual_mip_bias"])
         self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, None), [])
-        self.assertEqual(settings_ini.dropped_settings(a, "alder", known), [], "only a generic runner drops keys")
+        self.assertEqual(settings_ini.dropped_settings(a, "alder", known), ["grass_lod", "manual_mip_bias"])
         with tempfile.TemporaryDirectory() as folder:
             exe = os.path.join(folder, "tequila.exe")
             with open(exe, "wb") as handle:

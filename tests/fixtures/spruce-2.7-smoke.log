@@ -3,7 +3,7 @@
 2026-11-01T09:15:59.860548Z  INFO spruce_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\spruce\dstorage entries=4492 mb=267 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
 title          7952987A, storage C:\work\runs\20261101T091559Z-spruce\data\7952987A/storage (2048 MB)
 console        Xbox Series X
-settings       C:\work\runs\20261101T091559Z-spruce\data\7952987A\settings.ini: 5 of 96 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (SPRUCE_RESOLUTION)
+settings       C:\work\runs\20261101T091559Z-spruce\data\7952987A\settings.ini: 5 of 116 options set: frame_rate=60, upscaler=dlss, upscaler_mode=quality, frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (SPRUCE_RESOLUTION)
 resolution     the title's output size this run: 3840x2160 from SPRUCE_RESOLUTION
 2026-11-01T09:16:05.820666Z  INFO spruce_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy
 dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder C:\work\hosts\smoke-spruce\dlss, preset K, parameter maps with overloads in reverse order

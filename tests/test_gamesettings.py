@@ -13,8 +13,6 @@ import checks_support as cs  # noqa: E402
 from rbench import gamesettings, logcheck, runners  # noqa: E402
 
 REAL_DATA = "RBENCH_REAL_DATA"
-# The data-folder variable of a run's env.json names the runner (runs of a harness without run.json).
-PREFIX_PROFILES = {"LARP": "alder", "BIRCH": "birch", "SPRUCE": "spruce"}
 
 
 def _load_json(path):
@@ -25,24 +23,24 @@ def _load_json(path):
         return None
 
 
-def profile_of_folder(run_dir):
-    """The runner profile of a run folder, from its content: run.json (runners.profile_of_run), else the
-    <PREFIX>_DATA_DIR variable of its env.json; None when neither says."""
+def prefix_of_folder(run_dir):
+    """The environment prefix of a run folder's runner, from its content: run.json (runners.profile_of_run), else
+    the <PREFIX>_DATA_DIR variable of its env.json (runs of a harness without run.json); None when neither says."""
     run = _load_json(os.path.join(run_dir, "run.json"))
     if isinstance(run, dict):
-        profile, _prefix = runners.profile_of_run(run)
-        if profile:
-            return profile
+        _profile, prefix = runners.profile_of_run(run)
+        if prefix:
+            return prefix
     env = _load_json(os.path.join(run_dir, "env.json"))
     if isinstance(env, dict):
         for name in sorted(env):
-            if name.upper().endswith("_DATA_DIR") and name.upper()[:-len("_DATA_DIR")] in PREFIX_PROFILES:
-                return PREFIX_PROFILES[name.upper()[:-len("_DATA_DIR")]]
+            if name.upper().endswith("_DATA_DIR") and name.upper() != "_DATA_DIR":
+                return name.upper()[:-len("_DATA_DIR")]
     return None
 
 
 def real_settings_files(depth=5):
-    """[(run folder, profile, settings.xml)] below the folders named in RBENCH_REAL_DATA (separated by
+    """[(run folder, prefix, settings.xml)] below the folders named in RBENCH_REAL_DATA (separated by
     os.pathsep; the opt-in to this PC's files, as in the other test files): run folders found by their content,
     the title's settings.xml at <run>\\data\\7952987A\\storage\\settings\\settings.xml. Never by a folder's name."""
     found = []
@@ -55,7 +53,7 @@ def real_settings_files(depth=5):
             dirs.sort()
             path = os.path.join(folder, *gamesettings.XML_PARTS)
             if os.path.isfile(path):
-                found.append((folder, profile_of_folder(folder), path))
+                found.append((folder, prefix_of_folder(folder), path))
                 dirs[:] = []
             elif folder.count(os.sep) - top >= depth:
                 dirs[:] = []
@@ -129,22 +127,22 @@ class SettingsXml(unittest.TestCase):
 
     def test_real_settings_files_and_their_differences(self):
         # Opt-in (RBENCH_REAL_DATA=<folder>[;<folder>...]): every title settings.xml of a real run folder parses,
-        # and differences() between the oldest file of each runner names only fields whose values differ.
+        # and differences() between the oldest file of each prefix names only fields whose values differ.
         found = real_settings_files()
         if not found:
             self.skipTest("opt-in: set RBENCH_REAL_DATA to folders that hold run folders with the title's settings.xml")
         oldest = {}
-        for run_dir, profile, path in found:
+        for run_dir, prefix, path in found:
             with self.subTest(run=run_dir):
                 fields = gamesettings.read_settings_xml(path)
                 self.assertIn("graphics/gamma", fields)
-            if profile in runners.NAMED_PROFILES:
+            if prefix:
                 stamp = os.path.getmtime(path)
-                if profile not in oldest or stamp < oldest[profile][0]:
-                    oldest[profile] = (stamp, path)
+                if prefix not in oldest or stamp < oldest[prefix][0]:
+                    oldest[prefix] = (stamp, path)
         if len(oldest) < 2:
             return
-        records = {profile: {"xml": gamesettings.read_settings_xml(path)} for profile, (_stamp, path) in oldest.items()}
+        records = {prefix: {"xml": gamesettings.read_settings_xml(path)} for prefix, (_stamp, path) in oldest.items()}
         differing = set()
         for name in set().union(*(record["xml"] for record in records.values())):
             shown = [record["xml"][name] for record in records.values() if name in record["xml"]]
@@ -158,7 +156,7 @@ class SettingsXml(unittest.TestCase):
 
 class LoggedValues(unittest.TestCase):
 
-    def test_spruce_lists_every_option(self):
+    def test_a_log_that_lists_every_option(self):
         logged = gamesettings.logged_values(cs.fixture_bytes("spruce-2.7-smoke.log"))
         self.assertTrue(logged["own_complete"])
         self.assertEqual(len(logged["own"]), 90)
@@ -170,7 +168,7 @@ class LoggedValues(unittest.TestCase):
         self.assertEqual(gamesettings.effective(logged)["frame_rate"], "60")
         self.assertEqual(len(logged["lines"]), 13)
 
-    def test_alder_and_birch_name_only_what_they_put_in(self):
+    def test_a_log_that_names_only_what_the_runner_put_in(self):
         for name in ("alder-0.7.4-smoke.log", "birch-1.1.0-smoke.log"):
             logged = gamesettings.logged_values(cs.fixture_text(name))
             self.assertFalse(logged["own_complete"])
@@ -225,7 +223,7 @@ class Matching(unittest.TestCase):
         self.assertEqual(status, "unknown")
         self.assertIn("has no field", evidence)
 
-    def test_alder_without_settings_xml_cannot_tell(self):
+    def test_a_log_of_put_in_values_alone_cannot_tell_without_settings_xml(self):
         record = {"xml": None, "xml_problem": "settings.xml does not exist", "logged":
                   gamesettings.logged_values(cs.fixture_bytes("alder-0.7.4-smoke.log"))}
         value, why = gamesettings.find_value(record, "grass_lod")
@@ -351,7 +349,7 @@ class TitleChecks(unittest.TestCase):
         self.assertEqual(gamesettings.check_console_preset({}, "series-x")[0], "unknown")
         self.assertEqual(gamesettings.check_console_preset(record, "series-s")[0], "unknown")
 
-    def test_alder_shows_the_start_values_of_what_it_puts_in(self):
+    def test_the_start_values_of_what_the_runner_puts_in(self):
         log = ("settings       the title's first settings apply: ours put in: resolution 3840x2160 (the title's "
                "3840x2160), frame_rate 60 (the title's 30), grass_lod 1 (the title's 0.8)\n")
         record = {"logged": gamesettings.logged_values(log), "log_file": "runner.log"}

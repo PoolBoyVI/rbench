@@ -119,7 +119,7 @@ WORDS = {
                  "Compare this run only with runs made with the same version of the preset."),
         "unknown": ("The preset of this run could not be read.", "")},
     "conditions.runner": {
-        "unknown": ("rbench does not know this kind of runner, so it could not check its settings.", "")},
+        "unknown": ("This run does not say enough about its runner, so rbench could not check its settings.", "")},
     "clean.pipelines": {
         "fail": ("The game was still building shaders during the measured lap, which changes the frame times.",
                  WARM_LAP)},

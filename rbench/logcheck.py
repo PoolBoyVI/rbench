@@ -6,14 +6,13 @@ Two kinds of lines are read from runner.log (the runners of the family share the
 stage lines without a time (`settings       ...`, `console        ...`, `dlss           ...`)
 and timed lines (`2026-12-15T06:12:14.053864Z  INFO larp_gpu::host: message key=value`).
 Colour codes are removed first. Messages are matched, not module names, so the same
-expressions serve alder, Birch and spruce. Every expression here was compared with the
-format strings of alder v0.7.4, Birch v1.1.0 and spruce v2.7 (tests\fixtures holds constructed
-logs in their formats).
+expressions serve every runner of the family, whatever it calls its modules. Every expression
+here was compared with the format strings in the family's sources (tests\fixtures holds
+constructed logs in their formats).
 
-The checks dispatch on the run's profile (runners.profile_of_run), not on the runner's name: a
-runner of the generic profile (larp-generic, with its own environment prefix) gets the shared
-log markers; a check that reads lines only a named runner writes answers `unknown` for it with
-"generic profile" as the reason.
+Every runner gets the same checks, with its own environment prefix. Two conditions have no
+line that every runner of the family writes (the ultrawide module, the borderless window): their
+checks answer `unknown` with "generic profile" as the reason.
 
 Rules that are easy to get wrong:
 
@@ -26,9 +25,7 @@ Rules that are easy to get wrong:
 - What an fps line covers. The runner empties its counters once a second and prints a line
   only every five seconds, so `dropped per frame` describes about the last second before
   the line's stamp, not the five seconds since the line before, and `(N being made)` is the
-  length of the queue at the moment of printing (alder crates\larp-gpu\src\host.rs:15744,
-  :15936, :16040-16044 and pipeline.rs:989; Birch engine\renderer\src\host.rs:15061, :15238;
-  spruce crates\spruce-gpu\src\host.rs:12592, :12760). So a line counts for a pass when its
+  length of the queue at the moment of printing. So a line counts for a pass when its
   stamp lies in the pass (queue length) or its last FPS_COUNTER_SPAN_S overlap it (dropped
   draws). Four seconds in five are not covered by any dropped-draw counter of a release
   build; the check can find drops, it cannot exclude them.
@@ -49,10 +46,9 @@ FPS_LINE_PERIOD_S = 5.0
 TITLE_FOLDER = settings_ini.TITLE_FOLDER
 
 CONSOLE_NAMES = {"series-x": "Xbox Series X", "series-s": "Xbox Series S"}
-GENERIC_PROFILE = "larp-generic"
-GENERIC_DEFAULT_PREFIX = "LARP"
-# The DLSS quality level a runner hands to NGX for each mode (alder crates\larp-gpu\src\dlss.rs,
-# the `perf_quality` field of its `DLSS: feature made` line).
+DEFAULT_PREFIX = "LARP"
+# The DLSS quality level a runner hands to NGX for each mode (the `perf_quality` field of its
+# `DLSS: feature made` line).
 PERF_QUALITY = {"native": 5, "ultra quality": 2, "quality": 2, "balanced": 1, "performance": 0,
                 "ultra performance": 3}
 UPSCALER_NAMES = {"dlss": "DLSS", "fsr": "FSR", "xess": "XeSS", "off": "the title's own"}
@@ -78,7 +74,6 @@ RX_UI_LAYOUT = re.compile(r"^ui layout\s+output (\d+)x(\d+);", re.M)
 RX_HOOK = re.compile(
     r"hook: back-buffer block of 0x[0-9a-f]+ bytes for a (\d+)x(\d+) output"
     r"(?: \(the UI plane at (\d+)x(\d+)\))?, (\d) of 2 budgets patched(?: ultrawide_ui=(\S+))?")
-RX_ULTRAWIDE = re.compile(r"^.*(?:\bultrawide on\b).*$|^uw:.*$", re.M)
 RX_FIRST_APPLY = re.compile(r"^settings\s+the title's first settings apply: (.*)$", re.M)
 RX_INTERVAL = re.compile(r"frame interval: asked by the title(?:, [^=\n]*)? interval=([0-9.]+)(ms|s)\b")
 RX_FRAME_CAP = re.compile(r"^.*frame interval: asked by the title, the clock ticks at the cap.*$", re.M)
@@ -87,7 +82,6 @@ RX_SWAP = re.compile(
     r"swap chain: presenting to a window width=(\d+) height=(\d+)(?: picture=\[[^\]]*\])? format=(\d+)"
     r"(?: tearing_requested=\w+ tearing_supported=\w+)? tearing=(true|false)"
     r"(?: chain_flags=\d+)?(?: vsync=(true|false))?(?: sync_interval=(\d+))?")
-RX_BORDERLESS = re.compile(r"display mode: borderless fullscreen queued")
 RX_DLSS_CORE = re.compile(r"^dlss\s+DLSS: NGX core (.*?), model folder (.*?), preset ([^,\s]+)", re.M)
 RX_FG_START = re.compile(r"^dlss\s+frame generation (off at the start|by (\w+) at the start, (\d+) generated to each frame \((\d)x[^)]*\))", re.M)
 RX_FG_ON = re.compile(r"^.*\b\w+ frame generation: (?:on|running)\b.*$", re.M)
@@ -104,8 +98,7 @@ RX_FEATURE = re.compile(
     r" preset=\"([^\"]+)\" flags=(0x[0-9a-f]+)(?: ray_reconstruction=(\w+))?")
 RX_TAKEN = re.compile(
     r"upscaler: the settings' choice taken at the title's frame reset upscaler=\"([^\"]+)\" scale=([0-9.]+)")
-# alder apps\larp\src\mods.rs:223-234 and Birch runtime\src\mods.rs:223-234: a mod that loaded, one that
-# failed to, and an .asi left to a plugin host; spruce v2.7 loads no mods.
+# A mod that loaded, one that failed to, and an .asi left to a plugin host.
 RX_MOD = re.compile(r"\bmod (?:loaded|failed to load|left to its plugin host) mod_name=(\S+)")
 
 RX_FPS = re.compile(
@@ -113,7 +106,8 @@ RX_FPS = re.compile(
     r" \((\d+) being made\), (\d+) indirect executions")
 RX_HITCH = re.compile(r"hitch: frame interval exceeded threshold dt_ms=([0-9.]+)")
 RX_HITCH_FIELD = re.compile(r"\b(pso_wait_ms|making)=([0-9.]+)")
-RX_HITCH_SPRUCE = re.compile(
+# The hitch line in its other form: the time between two presents and what was made meanwhile.
+RX_HITCH_PRESENTS = re.compile(
     r"hitch: (\d+) ms between presents; title threads meanwhile: (\d+) ms \(summed over threads\) on (\d+) pipelines\s+"
     r"not made yet, (\d+) made by them; host pipelines made meanwhile: (\d+) from their blobs, (\d+) compiled; (\d+) queued")
 RX_PIPELINE_STALL = re.compile(r"pipeline: stall on draw/dispatch ms=(\d+)")
@@ -311,16 +305,12 @@ def _asked_ms(match):
 
 
 def profile_prefix(profile, prefix=None):
-    """The environment prefix of a profile: the run's own (a generic runner's), else the profile's."""
-    if prefix:
-        return prefix
-    if profile in presets.PREFIXES:
-        return presets.PREFIXES[profile]
-    return GENERIC_DEFAULT_PREFIX if profile == GENERIC_PROFILE else None
+    """The environment prefix the checks read a run with: the run's own, else LARP."""
+    return prefix or DEFAULT_PREFIX
 
 
-def _generic_keys(run, preset, runner):
-    """The settings a generic runner's file got: the preset's, without those its exe does not know (run.json
+def _written_keys(run, preset, runner):
+    """The settings the runner's file got: the preset's, without those its exe does not know (run.json
     settings_generic.dropped, written by the harness), so the settings line is compared with what was written."""
     block = run.get("settings_generic") if isinstance(run.get("settings_generic"), dict) else {}
     dropped = block.get("dropped") if isinstance(block.get("dropped"), list) else []
@@ -334,10 +324,9 @@ def _generic_unknown(check_id, expected, what):
 def source_conditions(log, runner, preset, run, prefix=None):
     """The condition entries of a run of the runner family, from its log and the `env` of run.json.
 
-    runner: the run's profile (alder, birch, spruce, larp-generic; runners.profile_of_run), which for an
-    rbench-run-1 run is its runner's name. prefix: the run's environment prefix (a generic runner's own)."""
+    runner: the run's profile (runners.profile_of_run); every run has the same. prefix: the run's
+    environment prefix."""
     prefix = profile_prefix(runner, prefix)
-    generic = runner == GENERIC_PROFILE
     expect = presets.runner_expect(preset, runner, prefix)
     env = run.get("env") if isinstance(run.get("env"), dict) else {}
     covered = _is_runner_log(log)
@@ -365,7 +354,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
     # the settings line: the file's options, and what the environment fixed
     wanted_settings = {key: settings_ini.printed_value(runner, key, value)
                        for key, value in settings_ini.runner_settings(preset, runner).items()
-                       if not generic or key in _generic_keys(run, preset, runner)}
+                       if key in _written_keys(run, preset, runner)}
     wanted_text = ", ".join("%s=%s" % item for item in wanted_settings.items()) or "every option at default"
     table = settings_ini.options(runner)
     by_variable = {"%s_%s" % (prefix, option.env): option.key for option in table.values() if option.env}
@@ -397,8 +386,8 @@ def source_conditions(log, runner, preset, run, prefix=None):
         fixed = {key: (value, name) for key, value, name in RX_FIXED.findall(settings.group(6) or "")}
         # What the runner says its environment fixed must be what this run's preset set, and nothing else. The
         # preset's variables are the measure (presets.runner_env), not only those rbench's table of the runner's
-        # options knows by name: a runner of the family with an option the table lacks (a generic profile) names
-        # it here all the same, and it was the harness that set it.
+        # options knows by name: a runner of the family with an option the table lacks names it here all the
+        # same, and it was the harness that set it.
         given = presets.runner_env(preset, runner, prefix)
         differences = ["%s is missing (%s=%s)" % (key, pair[1], pair[0]) for key, pair in wanted_fixed.items()
                        if key not in fixed]
@@ -501,23 +490,8 @@ def source_conditions(log, runner, preset, run, prefix=None):
         out.append(entry("conditions.output_size", "unknown", want, "; ".join(seen),
                          nothing if not covered else "no `resolution` line"))
 
-    if generic:
-        out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
-                                    "only runners rbench knows by name write the ultrawide lines"))
-    elif runner in ("alder", "birch"):
-        found = log.find(RX_ULTRAWIDE)
-        if found:
-            out.append(entry("conditions.no_ultrawide", "fail", "the ultrawide module off", "ultrawide lines in the log",
-                             found.group(0)))
-        elif hook and hook.group(6) not in (None, "None"):
-            out.append(entry("conditions.no_ultrawide", "fail", "ultrawide_ui=None", "ultrawide_ui=%s" % hook.group(6),
-                             log.line_at(hook.start())))
-        elif hook:
-            out.append(entry("conditions.no_ultrawide", "pass", "the ultrawide module off", "ultrawide_ui=None",
-                             log.line_at(hook.start())))
-        else:
-            out.append(entry("conditions.no_ultrawide", "unknown", "the ultrawide module off", "",
-                             nothing if not covered else "no back-buffer hook line"))
+    out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
+                                "only runners rbench knows by name write the ultrawide lines"))
 
     # the title's frame rate and the interval it asks for
     rate = expect.get("frame_rate")
@@ -564,19 +538,9 @@ def source_conditions(log, runner, preset, run, prefix=None):
         out.append(entry("conditions.presentation", "fail" if bad else "pass", "format 28 (SDR), vsync off", shown,
                          log.line_at((bad or swaps)[0].start())))
     wanted_mode = settings_ini.runner_settings(preset, runner).get("display_mode")
-    if generic and wanted_mode in (None, "borderless"):
+    if wanted_mode in (None, "borderless"):
         out.append(_generic_unknown("conditions.display_mode", "borderless",
                                     "only runners rbench knows by name write the borderless line"))
-    elif runner in ("alder", "birch") and wanted_mode in (None, "borderless"):
-        found = log.find(RX_BORDERLESS)
-        if found:
-            out.append(entry("conditions.display_mode", "pass", "borderless", "borderless", log.line_at(found.start())))
-        elif swaps:
-            out.append(entry("conditions.display_mode", "fail", "borderless", "no borderless line although a swap chain was made",
-                             log.line_at(swaps[0].start())))
-        else:
-            out.append(entry("conditions.display_mode", "unknown", "borderless", "",
-                             nothing if not covered else "no swap chain was made"))
 
     contexts = log.find_all(RX_CONTEXT)
     features = log.find_all(RX_FEATURE)
@@ -764,7 +728,7 @@ def _events_of(log, runner):
             making = fields.get("pso_wait_ms", 0.0) > 0.0 or fields.get("making", 0.0) > 0.0
             hitches.append((line.utc_us, float(found.group(1)), making, line.text))
             continue
-        found = RX_HITCH_SPRUCE.search(line.message)
+        found = RX_HITCH_PRESENTS.search(line.message)
         if found:
             making = any(int(found.group(index)) > 0 for index in (3, 4, 5, 6, 7))
             hitches.append((line.utc_us, float(found.group(1)), making, line.text))

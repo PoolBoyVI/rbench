@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rbench import camcheck, datadir, display, logcheck, presets  # noqa: E402
+from rbench import camcheck, datadir, display, logcheck, presets, runners  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures")
@@ -28,11 +28,17 @@ END_UTC = "2026-12-15T06:19:20.000000Z"
 FLIGHTS = {1: ("2026-12-15T06:17:00.000000Z", (15.04, 30.09, 45.08, 60.04)),
            2: ("2026-12-15T06:18:15.200000Z", (15.05, 30.11, 45.06, 60.05))}
 CAMERA_HEADER = "seconds,x,y,z,route_error_m,route_yaw_deg,camera_yaw,camera_yaw_error"
-PREFIX = presets.PREFIXES
+PROFILE = "larp-generic"
+PREFIX = runners.PRACTICE_PREFIXES
 DISPLAY = "3840x2160@60"
 SESSION = "rbench_pm_frames"
-# Library runners for the profile-dispatch tests (design 7.3.3): (profile, prefix, display name).
-LIBRARY_RUNNERS = {"my-alder": ("alder", "LARP", "alder (my fork)"), "tequila": ("larp-generic", "TEQUILA", "tequila")}
+# Library runners (design 7.3.3): (environment prefix, display name).
+LIBRARY_RUNNERS = {"my-alder": ("LARP", "alder (my fork)"), "tequila": ("TEQUILA", "tequila")}
+
+
+def prefix_of(runner):
+    """The environment prefix of a runner of these tests: a practice runner's or a library runner's; else None."""
+    return LIBRARY_RUNNERS[runner][0] if runner in LIBRARY_RUNNERS else PREFIX.get(runner)
 
 
 def fixture_bytes(name):
@@ -183,7 +189,8 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
     gets them)."""
     if runner in LIBRARY_RUNNERS:
         schema = "rbench-run-2"
-    profile, prefix, display_name = LIBRARY_RUNNERS.get(runner, (runner, PREFIX.get(runner), runner))
+    prefix = prefix_of(runner)
+    display_name = LIBRARY_RUNNERS[runner][1] if runner in LIBRARY_RUNNERS else runner
     preset = presets.load_preset(preset_name)
     run_id = "20261215T061500Z-%s-%s" % (runner, preset_name)
     record = {
@@ -205,7 +212,7 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
     }
     if prefix:
         host = "%s\\hosts\\%s-shvi" % (WORK_ROOT, runner)
-        env = dict(presets.runner_env(preset, profile, prefix))
+        env = dict(presets.runner_env(preset, runner, prefix))
         env.update({
             prefix + "_DATA_DIR": "%s\\runs\\%s\\data" % (WORK_ROOT, run_id),
             prefix + "_CACHE_DIR": "D:\\cache\\%s" % runner,
@@ -216,15 +223,15 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
         })
         record["env"] = env
     if schema == "rbench-run-2":
-        record_v2(record, runner, profile, prefix, display_name)
+        record_v2(record, runner, prefix, display_name)
     return record
 
 
-def record_v2(record, runner, profile, prefix, display_name):
-    """The fields rbench-run-2 adds (design 7.3.3b), as the harness writes them for a library runner."""
+def record_v2(record, runner, prefix, display_name):
+    """The fields rbench-run-2 adds (design 7.3.3b), as the harness writes them for a runner."""
     record["schema"] = "rbench-run-2"
-    record["runner"].update({"display_name": display_name, "profile": profile,
-                             "prefix": prefix, "generic": profile == "larp-generic", "integrity": "medium",
+    record["runner"].update({"display_name": display_name, "profile": PROFILE,
+                             "prefix": prefix, "generic": True, "integrity": "medium",
                              "rights_setting": "standard", "nvprofile": "set"})
     record["build"] = {"key": "rel-v1.0.0-0a0a0a0a", "kind": "release", "label": "v1.0.0 (release, exe 0a0a0a0a)",
                        "repo": None, "tag": "v1.0.0", "commit": None, "exe_sha256": "0a0a0a0a", "toolchain": None}
@@ -235,9 +242,8 @@ def record_v2(record, runner, profile, prefix, display_name):
     record["machine"]["gpu_vendor"] = "nvidia"
     record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1}
     record["capture"]["backend"] = "direct"
-    if profile == "larp-generic":
-        record["flags"].append("generic_profile")
-        record["settings_generic"] = {"checked_against_exe": True, "dropped": []}
+    record["flags"].append("generic_profile")
+    record["settings_generic"] = {"checked_against_exe": True, "dropped": []}
     return record
 
 
@@ -281,7 +287,7 @@ def write_container(title_dir, version="v1"):
 
 
 def write_settings_ini(folder, runner, preset):
-    """The data folder's settings.ini as the harness writes it for every run of a source runner."""
+    """The data folder's settings.ini as the harness writes it for every run."""
     from rbench import settings_ini
     title = os.path.join(folder, "data", "7952987A")
     os.makedirs(title, exist_ok=True)
@@ -289,10 +295,10 @@ def write_settings_ini(folder, runner, preset):
 
 
 def library_log(runner, preset_name):
-    """The constructed log of a library runner: its profile's runner's log, with its own environment prefix and
-    its own host and run folders (the run's id carries the runner's id)."""
-    profile, prefix, _name = LIBRARY_RUNNERS[runner]
-    named = "alder" if profile == "larp-generic" else profile
+    """The constructed log of a library runner: alder's, with its own environment prefix and its own host and
+    run folders (the run's id carries the runner's id)."""
+    prefix = LIBRARY_RUNNERS[runner][0]
+    named = "alder"
     text = fixture_text("%s-preset-%s.log" % (named, preset_name)).replace(PREFIX[named] + "_", prefix + "_")
     for folder in ("\\hosts\\%s-shvi\\", "T061500Z-%s-" + preset_name + "\\", "\\cache\\%s\\"):
         text = text.replace(folder % named, folder % runner)
@@ -305,8 +311,7 @@ def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, res
     route = route or synthetic_route()
     run = run_record(runner, preset_name, passes, schema)
     run["profile_container"] = write_container(os.path.join(folder, "data", "7952987A"))
-    profile = LIBRARY_RUNNERS.get(runner, (runner,))[0]
-    write_settings_ini(folder, profile, presets.load_preset(preset_name))
+    write_settings_ini(folder, runner, presets.load_preset(preset_name))
     write_json(os.path.join(folder, "run.json"), run)
     if log is None:
         log = library_log(runner, preset_name) if runner in LIBRARY_RUNNERS else \
@@ -391,8 +396,6 @@ def smoke_env(runner):
         prefix + "_INPUT_SCRIPT": "%s\\runs\\%s\\input-script.txt" % (WORK_ROOT, item["id"]),
         "BENCHMARK_PASS_COUNT": "1", "RBENCH_PROXY": "1",
     }
-    if runner == "spruce":
-        env["SPRUCE_FULLSCREEN"] = "1"
     return env
 
 
