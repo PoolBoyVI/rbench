@@ -15,7 +15,8 @@
 #   7. a separate job with contents: write makes a DRAFT release; a maintainer reads and publishes it.
 # Every action is pinned by commit; the token is read-only except in the release job.
 #
-# A trial: a commit on any branch whose message holds "[trial-release]" runs the build job alone, as a rehearsal of a
+# A trial: a commit on any branch whose message holds "[trial-release]", or a start by hand (Run workflow), runs the
+# build job alone, as a rehearsal of a
 # release that needs no tag and makes none. It builds the setup program from the same pinned inputs and puts it
 # through the same install, self-test and uninstall, with two differences: the image is an "unpublished" one
 # (tools/build_dist.py --unpublished: no project page, no update check), and no rbench-latest.json is written. The
@@ -23,6 +24,7 @@
 name: release
 
 on:
+  workflow_dispatch:            # a trial of the chosen branch, started by hand
   push:
     tags: ["v*.*.*"]
     branches: ["**"]
@@ -42,7 +44,7 @@ jobs:
   build:
     needs: ci
     # A tag: after its tests. A trial: the tests were not run here (the ci workflow runs them for the same commit).
-    if: ${{ !cancelled() && (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && contains(github.event.head_commit.message, '[trial-release]'))) }}
+    if: ${{ !cancelled() && (needs.ci.result == 'success' || (needs.ci.result == 'skipped' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[trial-release]')))) }}
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
