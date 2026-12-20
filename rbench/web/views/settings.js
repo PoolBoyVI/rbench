@@ -146,7 +146,11 @@
     const result = slot();
     const updates = settings.updates || {};
     const runnerUpdates = runners.filter(r => r.update && r.update.available).length;
-    const showUpdate = data => fill(result, data.available ? RB.statusLine("info", `rbench ${data.version} is available`, data.in_app ? "It can be installed here." : "Until releases are signed, Update opens the release page.",
+    const showUpdate = data => fill(result, data.available && !data.in_app
+      // The notice alone: rbench says there is a new version and where to get it; the user installs it.
+      ? RB.statusLine("info", `rbench ${data.version} is available`, "Download the new setup program from the release page and run it. Your runs, runners and settings are kept.",
+          data.notes_url ? RB.githubLink(data.notes_url, "Open the release page") : null)
+      : data.available ? RB.statusLine("info", `rbench ${data.version} is available`, "It can be installed here.",
       RB.action("Update", async () => {
         try {
           const answer = await RB.api.post("/api/update/install");

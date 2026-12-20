@@ -1150,7 +1150,7 @@ class Api:
         if not found:
             return None
         return {"available": bool(found.get("available")), "version": found.get("version"),
-                "in_app": bool(found.get("in_app"))}
+                "in_app": bool(found.get("in_app")), "notes_url": found.get("notes_url")}
 
     def check_app_update(self, force=False):
         """updates.check (WP-J): never in fake mode and never during a run, also when forced (a run must not wait

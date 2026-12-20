@@ -631,8 +631,11 @@
       banner.hidden = false;
       fill(banner, h("div", {class: "banner ok"}, icon("info", 18), h("div", {class: "t"},
         h("div", null, `rbench ${update.version} is available.`),
-        h("div", {class: "muted small"}, update.in_app ? "It can be installed from Settings." : "Until releases are signed, Update opens the release page.")),
-        RB.button("Show", () => RB.go("settings"), "ghost")));
+        h("div", {class: "muted small"}, update.in_app ? "It can be installed from Settings."
+          : "Download the new setup program from the release page and run it. Your runs, runners and settings are kept.")),
+        // Without an in-app install the notice leads straight to the download: the release page, in the browser.
+        !update.in_app && update.notes_url ? RB.githubLink(update.notes_url, "Open the release page") : null,
+        RB.button(update.in_app ? "Show" : "Details", () => RB.go("settings"), "ghost")));
     } else {
       banner.hidden = true;
       banner.replaceChildren();

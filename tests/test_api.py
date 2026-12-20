@@ -899,7 +899,7 @@ class UpdatesAndStartup(unittest.TestCase):
         self.assertEqual(code, 409)
         self.assertEqual(data["error"]["url"], url)
         self.assertEqual(self.env.call("GET", "/api/state")[1]["update"], {"available": True, "version": "0.2.0",
-                                                                            "in_app": False})
+                                                                            "in_app": False, "notes_url": url})
 
     def test_an_in_app_update_is_a_task(self):
         with self.stub_updates({"available": True, "version": "0.2.0", "notes_url": None, "installer": {},
