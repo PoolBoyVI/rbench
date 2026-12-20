@@ -259,7 +259,7 @@ begin
     Log('protected ' + Folder);
 end;
 
-{ Whether Folder lies inside Program Files ({autopf}), where only administrators may make or change anything. A path
+{ Whether Folder lies inside Program Files (the autopf constant), where only administrators may make or change anything. A path
   with .. counts as Windows resolves it; another spelling of Program Files (an 8.3 name) is refused. }
 function InsideProgramFiles(const Folder: String): Boolean;
 var

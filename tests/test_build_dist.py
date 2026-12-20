@@ -646,6 +646,28 @@ class InstallerScript(unittest.TestCase):
         # the message never fails the setup: no Abort, no exception, no non-zero exit
         self.assertNotRegex(self.code, r"\bAbort\b|RaiseException|ExitProcess")
 
+    def test_no_comment_is_cut_short_by_a_brace_inside_it(self):
+        # Trial release build: "{ ... ({autopf}) ... }" ended at the constant's own brace, and the compiler read the
+        # rest of the sentence as code ("'BEGIN' expected").
+        code, index, cut = self.code, 0, []
+        while index < len(code):
+            char = code[index]
+            if char == "'":
+                index = code.find("'", index + 1)
+                if index < 0:
+                    break
+            elif code.startswith("//", index):
+                index = code.find("\n", index)
+                if index < 0:
+                    break
+            elif char == "{":
+                end = code.index("}", index)
+                if "{" in code[index + 1:end]:
+                    cut.append(code[index:end + 1][:80])
+                index = end
+            index += 1
+        self.assertEqual(cut, [])
+
     def test_capture_folders(self):
         dirs = "\n".join(self.sections["Dirs"])
         for folder in ("{commonappdata}\\rbench\\capture", "{commonappdata}\\rbench\\logs"):
