@@ -86,6 +86,13 @@
     return lines.map(l => l.line);
   }
 
+  // "Suspect v1.0.1 (release, ...)"; a picked program's build label already starts with its own name, which is
+  // then not said twice.
+  const runLabel = r => {
+    const name = r.display_name || RB.nameOf(r.runner), build = r.build_label || "";
+    return build.toLowerCase().startsWith(String(name).toLowerCase()) ? build : `${name} ${build}`.trim();
+  };
+
   function planCard(plan, startButton) {
     const runs = plan.runs || [];
     const runners = new Set(runs.map(r => r.runner)).size;
@@ -107,7 +114,7 @@
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
-          h("div", null, h("div", null, `${r.display_name || RB.nameOf(r.runner)} ${r.build_label || ""}, repeat ${r.repeat}`),
+          h("div", null, h("div", null, `${runLabel(r)}, repeat ${r.repeat}`),
             h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.cold_cache ? ", fills the shader cache (slow, may not count)" : r.first_start ? ", first start" : ""}`)))))),
       h("h3", {class: "mt12"}, "Preflight"),
       preflightLines(plan),

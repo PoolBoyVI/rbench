@@ -123,6 +123,11 @@
     if (input.value) await check(false);
   };
 
+  const siteOf = source => {
+    if (!source) return null;
+    try { return new URL(source).hostname.replace(/^www\./, ""); } catch (_e) { return String(source); }
+  };
+
   PANELS.runtimes = async (ctx, box, info) => {
     const data = await act("runtimes", {action: "status"});
     const taskSlot = slot();
@@ -155,7 +160,8 @@
         h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
           h("td", {class: "state"}, !item.needed ? RB.badge("info", "not needed") : item.verified ? RB.badge("good", "verified")
             : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded")),
-          h("td", {class: "sub small"}, [item.source, item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :
+          // The site's name is enough to read; the whole address is there on hover.
+          h("td", {class: "sub small", title: item.source || ""}, [siteOf(item.source), item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :
         RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null),
       h("p", {class: "note mt10"}, "Licences are shown before the download. Nothing is downloaded without your yes; Cancel stops a download. Third-party frame-generation unlockers are never downloaded.")));
   };

@@ -203,9 +203,11 @@ def repo_record(data):
 
 # ---------------------------------------------------------------- choosing the asset
 
-# Never a runner build: installers, other systems and architectures, sources, symbols, checksums, other formats.
+# Never a runner build: installers, other systems and architectures, sources, symbols, checksums, licence or
+# documentation archives, other formats.
 _EXCLUDE = re.compile(r"(?i)(setup|installer|vc_redist|linux|macos|darwin|osx|[-_]mac\b|arm64|aarch64|android|"
-                      r"[-_.]ios\b|source|[-_]src\b|symbols|\.pdb|debug|dsym|sha256|sha512|sums|checksum)")
+                      r"[-_.]ios\b|source|[-_]src\b|symbols|\.pdb|debug|dsym|sha256|sha512|sums|checksum|"
+                      r"licen[cs]es?\b|notices?\b|[-_]docs?\b)")
 _PREFER = (("win64", 3), ("windows", 3), ("win", 1), ("x64", 2), ("x86_64", 2), ("amd64", 2))
 _INSTALLER = re.compile(r"(?i)(setup|installer)|\.(msi|msix|appx)$")
 

@@ -1158,6 +1158,12 @@ class OneFrameIsNoFigure(unittest.TestCase):
         self.assertEqual(report.shown_mean(whole), 31.75)
         self.assertIsNone(report.shown_mean(thin))
         self.assertEqual(report.shown_mean(old), 31.75)
+        # A run analysed before the share was recorded is judged by what it holds: 1 frame at 31.75 fps is 0.03 s
+        # of a 60 s window; 1,700 frames at 28.3 fps fill it.
+        early = {"fps_mean_of_zones": 31.75, "zones": [{"samples": 1, "fps_mean": 31.75, "window_s": 60.0}]}
+        full = {"fps_mean_of_zones": 28.3, "zones": [{"samples": 1700, "fps_mean": 28.3, "window_s": 60.0}]}
+        self.assertIsNone(report.shown_mean(early))
+        self.assertEqual(report.shown_mean(full), 28.3)
 
 
 if __name__ == "__main__":

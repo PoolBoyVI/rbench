@@ -1633,7 +1633,14 @@ def shown_mean(results):
     (a capture that lost its frames: one frame is no frame rate)."""
     results = _dict(results)
     for zone in _list(results.get("zones")):
-        share = _dict(_dict(zone).get("diagnostics")).get("frames_cover_share")
+        zone = _dict(zone)
+        share = _dict(zone.get("diagnostics")).get("frames_cover_share")
+        if not isinstance(share, (int, float)) or isinstance(share, bool):
+            # A run analysed before the share was recorded: the same figure from what it does hold (frames at
+            # their mean rate against the length of the window).
+            frames, rate, window = _number(zone.get("samples")), _number(zone.get("fps_mean")), _number(
+                zone.get("window_s"))
+            share = frames / rate / window if frames and rate and window else None
         if isinstance(share, (int, float)) and share < 0.5:
             return None
     return _number(results.get("fps_mean_of_zones"))

@@ -407,5 +407,17 @@ class ReleaseFlow(ServerCase):
         self.assertIn("does not list", expected["problems"][0])
 
 
+class NotABuild(unittest.TestCase):
+    def test_a_licences_archive_is_not_offered_as_a_build(self):
+        # Live: a release with "<name>-v1.1.0.zip" and "<name>-v1.1.0-licenses.zip" offered both as builds to pick.
+        from rbench import github
+        release = {"assets": [{"name": "Some-Runner-v1.1.0.zip", "state": "uploaded"},
+                              {"name": "Some-Runner-v1.1.0-licenses.zip", "state": "uploaded"},
+                              {"name": "Some-Runner-v1.1.0-docs.zip", "state": "uploaded"}]}
+        picked = github.pick_asset(release, None, "Some-Runner")
+        self.assertIsInstance(picked, dict)
+        self.assertEqual(picked["name"], "Some-Runner-v1.1.0.zip")
+
+
 if __name__ == "__main__":
     unittest.main()
