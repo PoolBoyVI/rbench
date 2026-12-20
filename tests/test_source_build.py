@@ -423,7 +423,7 @@ class Builds(ServerBase):
         self.assertEqual(build["label"], "v0.7.6@%s (built here)" % TAG_COMMIT[:7])
         self.assertEqual(build["exe"]["build_id"], "ALDER:%s" % env["ALDER_BUILD_ID"])
         self.assertEqual(sorted(os.listdir(library.payload_dir(self.cfg, "example-runner", result["build"]))),
-                         ["shader-replace", "alder.exe"])
+                         ["alder.exe", "shader-replace"])
         runner = library.get_runner(self.cfg, "example-runner")
         self.assertEqual(runner["source"]["kind"], "github-source")
         self.assertEqual(runner["source"]["repo"], REPO)

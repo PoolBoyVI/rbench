@@ -192,8 +192,9 @@ class Picked(Base):
         self.assertEqual(added["build"], "exe-" + exe_sha[:12])
         self.assertTrue(added["added"])
         payload = library.payload_dir(self.cfg, added["runner"], added["build"])
-        self.assertEqual(tree(payload), ["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "shader-replace/constructed-a.bin",
-                                         "shader-replace/nvidia-od/constructed-b.bin", "vcruntime140.dll", "alder.exe"])
+        self.assertEqual(tree(payload), sorted(["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "alder.exe",
+                                                "shader-replace/constructed-a.bin",
+                                                "shader-replace/nvidia-od/constructed-b.bin", "vcruntime140.dll"]))
         build = library.get_build(self.cfg, added["runner"], added["build"])
         self.assertEqual(build["schema"], "app-build-1")
         self.assertEqual(build["runner"], added["runner"])
@@ -655,8 +656,8 @@ class Releases(ServerBase):
         self.assertEqual(added["runner"], "alder")
         self.assertEqual(added["build"], "rel-v0.7.6-%s" % sha256(data)[:8])
         payload = library.payload_dir(self.cfg, "alder", added["build"])
-        self.assertEqual(tree(payload), ["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "shader-replace/a.bin",
-                                         "shader-replace/nvidia-od/b.bin", "alder.exe"])
+        self.assertEqual(tree(payload), sorted(["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "alder.exe",
+                                                "shader-replace/a.bin", "shader-replace/nvidia-od/b.bin"]))
         build = library.get_build(self.cfg, "alder", added["build"])
         for field in ("schema", "runner", "key", "label", "profile", "source", "exe", "payload",
                       "payload_tree_sha256", "shader_replace", "runtimes", "warnings", "added_utc"):
@@ -737,7 +738,7 @@ class Releases(ServerBase):
         self.assertTrue(self.staging_empty())
         added = library.add_release(self.cfg, REPO, exe="alder-win64/bin/alder-rdna.exe")
         self.assertEqual(tree(library.payload_dir(self.cfg, added["runner"], added["build"])),
-                         ["shader-replace/rdna.bin", "alder-rdna.exe"])
+                         ["alder-rdna.exe", "shader-replace/rdna.bin"])
 
     def test_a_zip_without_a_runner_is_refused(self):
         self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip(runner=False)})
