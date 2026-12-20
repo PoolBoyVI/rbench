@@ -809,8 +809,16 @@ class Api:
         data_dir = body.get("data_dir")
         if data_dir is not None and (not isinstance(data_dir, str) or not os.path.isabs(data_dir)):
             raise ApiError("invalid", "data_dir must be a full path or null")
+        # start: "new" (default), "benchmark" (a copy of the benchmark save) or {"folder": a folder with a save}.
+        start = body.get("start")
+        if start not in (None, "new", "benchmark") and not (
+                isinstance(start, dict) and isinstance(start.get("folder"), str) and os.path.isabs(start["folder"])):
+            raise ApiError("invalid", "start must be new, benchmark or {folder: a full path}")
+        if start not in (None, "new") and data_dir is not None:
+            raise ApiError("invalid", "start does not go with data_dir")
         runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
-        return firstrun.start_play(self.cfg, runner, build, purpose, self.emitter, self.registry, data_dir=data_dir)
+        return firstrun.start_play(self.cfg, runner, build, purpose, self.emitter, self.registry, data_dir=data_dir,
+                                   start=None if start == "new" else start)
 
     def _owner(self):
         try:

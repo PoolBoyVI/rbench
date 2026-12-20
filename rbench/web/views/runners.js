@@ -423,9 +423,23 @@
           RB.render();
         }, "ghost"),
         RB.action("Play once", async () => {
-          const ok = await RB.confirm("Play once", `rbench starts ${runner.display_name} normally (no benchmark, no hook, a fresh data folder). Accept the terms, set the brightness, quit; rbench keeps a copy of the profile.`, "Start");
+          // What the game starts with: a new game, a copy of the benchmark save (where the flights start), or a
+          // copy of a save from a folder. The game always plays on a copy.
+          let start = "new", folder = null;
+          const picked = h("div", {class: "muted small break mt6"});
+          const browse = RB.action("Browse", async () => {
+            const path = await RB.pickFolder("data_folder");
+            if (path) { folder = path; picked.textContent = path; }
+          }, "ghost small hidden");
+          const choice = RB.select("Start with", [["new", "A new game"], ["benchmark", "The benchmark save (a copy)"], ["folder", "A save from a folder (a copy)"]], "new",
+            value => { start = value; browse.classList.toggle("hidden", value !== "folder"); picked.classList.toggle("hidden", value !== "folder"); });
+          const ok = await RB.confirm("Play once", `rbench starts ${runner.display_name} normally: no benchmark, no hook, and a fresh data folder of its own. Quit the game when you are done.`, "Start",
+            {extra: h("div", {class: "field mt10"}, h("label", null, "Start with"), h("div", {class: "row"}, choice, browse), picked,
+              h("p", {class: "note mt8"}, "The benchmark save and the folder you pick are only read: what you do in this play is kept in the play's own folder and never changes them."))});
           if (!ok) return;
-          startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/play`, {build: runner.default_build, purpose: "profile", data_dir: null}), `Play once: ${runner.display_name}`);
+          if (start === "folder" && !folder) { RB.toast("warn", "Pick the folder that holds the save first"); return; }
+          startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/play`, {build: runner.default_build, purpose: "profile", data_dir: null,
+            start: start === "folder" ? {folder} : start}), `Play once: ${runner.display_name}`);
         }, "ghost"),
         RB.action("Clear cache", async () => {
           const ok = await RB.confirm("Clear the shader cache?", "The next run of this runner builds its pipelines again (a slower first start).", "Clear cache");

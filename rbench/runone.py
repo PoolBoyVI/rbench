@@ -1790,24 +1790,72 @@ def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None, ru
     return full, own
 
 
-def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, emit=None, cancel=None, out=None):
+def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, emit=None, cancel=None, out=None,
+              start=None):
     """Start a runner build the normal way, not as a benchmark: no proxy, hook, plugin, capture or settings.ini
     pins, with a fresh data folder snapshots\\play\\<id>\\data (data_dir: continue in that folder). The player
     accepts the terms and sets the brightness (purpose "profile") or plays to free roam and saves (purpose "save")
     and quits; this waits until the runner ends or cancel (a threading.Event) is set, then closes it.
 
+    start: what the fresh data folder holds before the game starts. None (or "new"): nothing, a new game.
+    "benchmark": a copy of the benchmark save and the profile container, as a run gets them (datadir.prepare), so
+    the player stands where the flights start. {"folder": path}: a copy of the game data in that data folder (the
+    folder that holds 7952987A). The game always plays on a copy: neither the benchmark save's snapshot nor the
+    folder named is written to. Not with data_dir (a play that continues keeps what it has).
+
     Returns {"data_dir", "exit_code", "seconds", "play_id", "purpose", "runner", "build"}. Raises PlayRefused while
     a run, a job or another play holds the data root (LIVE-RUN.lock, LIVE-JOB.lock), and for wrong arguments."""
     log = Progress(out, emit)
     try:
-        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel)
+        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start)
     finally:
         log.detach()
 
 
-def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
+def play_start(start):
+    """(kind, folder) of a play's start: ("new", None), ("benchmark", None) or ("folder", <data folder>). Raises
+    PlayRefused for anything else, and for a folder that holds no game data."""
+    if start in (None, "new"):
+        return "new", None
+    if start == "benchmark":
+        return "benchmark", None
+    if isinstance(start, dict) and isinstance(start.get("folder"), str) and start["folder"]:
+        folder = os.path.abspath(start["folder"])
+        if not os.path.isdir(os.path.join(folder, runners.TITLE_ID, "saves")):
+            raise PlayRefused("no game save is in %s (it has no %s\\saves folder)" % (folder, runners.TITLE_ID))
+        return "folder", folder
+    raise PlayRefused("start must be \"new\", \"benchmark\" or {\"folder\": a data folder}, not %r" % (start,))
+
+
+def fill_play_folder(cfg, data_dir, kind, source, fake, log):
+    """Put the start of a play into its fresh, empty data folder: the benchmark save with the profile container
+    (kind "benchmark"), or a copy of another data folder's game data (kind "folder"). Only copies are made."""
+    if kind == "benchmark":
+        os.rmdir(data_dir)                      # datadir.prepare makes it, as for a run
+        try:
+            placed = datadir.prepare(cfg, os.path.dirname(data_dir), fake=fake)
+        except datadir.DataError as error:
+            os.makedirs(data_dir, exist_ok=True)
+            raise PlayRefused("the benchmark save cannot be used for this play: %s" % error)
+        os.makedirs(data_dir, exist_ok=True)
+        used = placed.get("save") or {}
+        log("the play starts from a copy of the benchmark save%s" % (
+            " \"%s\"" % used["title"] if used.get("title") else ""))
+    elif kind == "folder":
+        try:
+            shutil.copytree(os.path.join(source, runners.TITLE_ID), os.path.join(data_dir, runners.TITLE_ID))
+        except OSError as error:
+            raise PlayRefused("the save in %s could not be copied: %s" % (source, error))
+        log("the play starts from a copy of the game data in %s" % source)
+
+
+def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None):
     if purpose not in PLAY_PURPOSES:
         raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
+    start_kind, start_folder = play_start(start)
+    if data_dir is not None and start_kind != "new":
+        raise PlayRefused("a play that continues in its data folder keeps what it has: start does not go with "
+                          "data_dir")
     try:
         definition = resolve_runner(cfg, runner_id, build_key)
     except KeyError as error:
@@ -1848,6 +1896,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
                 raise PlayRefused(error.detail)
         if data_dir is None:
             play_id, data_dir = play_folder(cfg, definition.name)
+            fill_play_folder(cfg, data_dir, start_kind, start_folder, fake, log)
         else:
             play_id = os.path.basename(os.path.dirname(os.path.abspath(data_dir)))
         folder = os.path.dirname(os.path.abspath(data_dir))
@@ -1871,7 +1920,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
             command = [host["exe"], "run", cfg["game_exe"], "--execute", "--console", runners.CONSOLE]
         with open(os.path.join(folder, "play.json"), "w", encoding="utf-8", newline="\n") as handle:
             json.dump({"schema": "rbench-play-1", "id": play_id, "purpose": purpose, "runner": definition.name,
-                       "build": definition.build_key, "profile": definition.profile.name,
+                       "build": definition.build_key, "profile": definition.profile.name, "start": start_kind,
                        "created_utc": winutil.utc_iso(), "command": command, "env": own_env}, handle, indent=1)
         log("play once (%s): %s, build %s, data folder %s" % (purpose, definition.display_name,
                                                               runners.build_label(definition), data_dir))

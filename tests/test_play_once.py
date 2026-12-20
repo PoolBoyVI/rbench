@@ -172,6 +172,51 @@ class PlayOnce(unittest.TestCase):
         self.assert_clean()
 
 
+class WhereAPlayStarts(unittest.TestCase):
+    """Asked for after live use: play from where the flights start, or from a save of one's own, not only a new
+    game. The game always gets a copy."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+
+    def test_the_three_starts_and_what_is_refused(self):
+        self.assertEqual(runone.play_start(None), ("new", None))
+        self.assertEqual(runone.play_start("new"), ("new", None))
+        self.assertEqual(runone.play_start("benchmark"), ("benchmark", None))
+        source = os.path.join(self.work, "mine")
+        os.makedirs(os.path.join(source, "7952987A", "saves"))
+        self.assertEqual(runone.play_start({"folder": source}), ("folder", os.path.abspath(source)))
+        for bad in ("fresh", 3, {"folder": ""}, {"folder": os.path.join(self.work, "nothing-here")}):
+            with self.assertRaises(runone.PlayRefused, msg=repr(bad)):
+                runone.play_start(bad)
+
+    def test_a_save_from_a_folder_is_copied_and_its_folder_left_alone(self):
+        source = os.path.join(self.work, "mine")
+        slot = os.path.join(source, "7952987A", "saves", "user", "scid", "SARC0003", "v1")
+        os.makedirs(slot)
+        with open(os.path.join(slot, "payload"), "wb") as handle:
+            handle.write(b"a save")
+        data = os.path.join(self.work, "play", "data")
+        os.makedirs(data)
+        lines = []
+        runone.fill_play_folder({}, data, "folder", source, True, lines.append)
+        copied = os.path.join(data, "7952987A", "saves", "user", "scid", "SARC0003", "v1", "payload")
+        with open(copied, "rb") as handle:
+            self.assertEqual(handle.read(), b"a save")
+        with open(copied, "wb") as handle:              # the play writes into its copy ...
+            handle.write(b"played on")
+        with open(os.path.join(slot, "payload"), "rb") as handle:
+            self.assertEqual(handle.read(), b"a save")  # ... and the folder it came from keeps what it had
+        self.assertIn("copy", lines[0])
+
+    def test_a_new_game_gets_an_empty_folder(self):
+        data = os.path.join(self.work, "play", "data")
+        os.makedirs(data)
+        runone.fill_play_folder({}, data, "new", None, True, lambda text: None)
+        self.assertEqual(os.listdir(data), [])
+
+
 class InstalledLayout(unittest.TestCase):
     """Acceptance (WP-A): fake mode from <install>\\app (rbench\\, presets\\, routes\\, no tests\\), started by the
     Python of <install>\\runtime as the launcher does (RBENCH_LAUNCHER)."""

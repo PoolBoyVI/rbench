@@ -358,6 +358,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(snapshot["kind"], "play")
         self.assertEqual(snapshot["result"]["play"]["purpose"], "profile")
         self.assertEqual(self.env.call("POST", "/api/runners/alder/play", {"purpose": "race"})[0], 400)
+        # Where the play starts: a new game, the benchmark save, or a save from a folder (a full path).
+        for bad in ("somewhere", {"folder": "relative"}, 7):
+            self.assertEqual(self.env.call("POST", "/api/runners/alder/play", {"start": bad})[0], 400, bad)
+        self.assertEqual(self.env.call("POST", "/api/runners/alder/play",
+                                       {"start": "benchmark", "data_dir": self.env.root})[0], 400)
 
     def case_tasks_list(self):
         data = self.ok("GET", "/api/tasks")

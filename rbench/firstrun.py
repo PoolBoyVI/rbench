@@ -987,8 +987,16 @@ def _play_runner(cfg, payload):
     return runner, build
 
 
-def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, after=None):
-    """Start runone.play_once as a task (kind "play"); after(result) adds to its result (the snapshot)."""
+def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, after=None, start=None):
+    """Start runone.play_once as a task (kind "play"); after(result) adds to its result (the snapshot). start:
+    what the game starts with (runone.play_once): None for a new game, "benchmark", or {"folder": a folder the
+    user picked, with a save at or just below it}."""
+    if isinstance(start, dict) and start.get("folder"):
+        found = save_folder_in(str(start["folder"]))
+        if found is None:
+            raise SetupError("invalid", "no game save was found in %s (rbench looks for a folder that holds "
+                                        "7952987A\\saves, there or up to three folders below)" % start["folder"])
+        start = {"folder": found}
     _refuse_if_busy(cfg, registry, "Play once")
     if data_dir is not None and not os.path.isdir(data_dir):
         raise SetupError("not_found", "the data folder to continue in does not exist: %s" % data_dir)
@@ -996,7 +1004,7 @@ def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, af
     def play(progress=None, cancel=None):
         runone = _module("runone")
         result = runone.play_once(cfg, runner, build, purpose=purpose, data_dir=data_dir, emit=emitter,
-                                  cancel=cancel, out=tasks.LineWriter(progress))
+                                  cancel=cancel, out=tasks.LineWriter(progress), start=start)
         if progress is not None:
             progress(line="the runner ended (exit code %s) after %s s" % (result.get("exit_code"),
                                                                          result.get("seconds")))

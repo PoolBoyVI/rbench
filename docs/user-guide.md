@@ -145,7 +145,9 @@ does not import the controller library or has no prefix is refused with the reas
 - **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
   and says what it did: set, nothing to do, failed, or needs administrator rights.
-- **Play once** starts the build normally, for a profile or a save.
+- **Play once** starts the build normally, for a profile or a save. You choose what it starts with: a new game, a copy of the
+  benchmark save (you stand where the flights start), or a copy of a save from a folder. The game always plays on a
+  copy in the play's own folder, so neither the benchmark save nor the folder you picked is changed.
 - **Open folder** opens the runner's library folder in Explorer.
 
 ## Run
