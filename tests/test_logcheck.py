@@ -10,8 +10,8 @@ import checks_support as cs  # noqa: E402
 from rbench import logcheck, presets  # noqa: E402
 
 SOURCE = ("alder", "birch", "spruce")
-# The two conditions no line of every runner decides: each answers unknown and says "generic profile".
-UNDECIDED = {"conditions.no_ultrawide": "unknown", "conditions.display_mode": "unknown"}
+# No condition is undecided by design: a check that no runner's log could answer is not made at all.
+UNDECIDED = {}
 
 
 def conditions(runner, log_text, preset_name="a", preset=None, env=True):
@@ -72,12 +72,12 @@ class ConstructedPresetLogs(unittest.TestCase):
                 odd = {item["id"]: item["status"] for item in out if item["status"] != "pass"}
                 self.assertEqual(odd, {**UNDECIDED, "conditions.render_size": "unknown"})
 
-    def test_the_undecided_conditions_say_why(self):
+    def test_no_check_is_made_that_no_runner_could_answer(self):
+        # Every flight used to list the ultrawide module and the window mode as undecided, for every runner.
         for runner in SOURCE:
             found = cs.by_id(conditions(runner, cs.fixture_text("%s-preset-a.log" % runner)))
-            for check_id in UNDECIDED:
-                self.assertEqual(found[check_id]["status"], "unknown")
-                self.assertTrue(found[check_id]["evidence"].startswith("generic profile: "), runner)
+            self.assertNotIn("conditions.no_ultrawide", found)
+            self.assertNotIn("conditions.display_mode", found)
 
 
 class SmokeLogs(unittest.TestCase):
@@ -240,11 +240,7 @@ class Profiles(unittest.TestCase):
         alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
         generic = conditions("tequila", cs.library_log("tequila", "a"))
         self.assertEqual([item["id"] for item in generic], [item["id"] for item in alder])
-        odd = {item["id"]: item for item in generic if item["status"] != "pass"}
-        self.assertEqual(sorted(odd), ["conditions.display_mode", "conditions.no_ultrawide"])
-        for item in odd.values():
-            self.assertEqual(item["status"], "unknown")
-            self.assertTrue(item["evidence"].startswith("generic profile: "))
+        self.assertEqual([item["id"] for item in generic if item["status"] != "pass"], [])
         found = cs.by_id(generic)
         self.assertIn("TEQUILA_RESOLUTION", found["conditions.output_size"]["expected"])
 

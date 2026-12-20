@@ -242,7 +242,6 @@ def record_v2(record, runner, prefix, display_name):
     record["machine"]["gpu_vendor"] = "nvidia"
     record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1}
     record["capture"]["backend"] = "direct"
-    record["flags"].append("generic_profile")
     record["settings_generic"] = {"checked_against_exe": True, "dropped": []}
     return record
 

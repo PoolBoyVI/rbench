@@ -10,9 +10,8 @@ expressions serve every runner of the family, whatever it calls its modules. Eve
 here was compared with the format strings in the family's sources (tests\fixtures holds
 constructed logs in their formats).
 
-Every runner gets the same checks, with its own environment prefix. Two conditions have no
-line that every runner of the family writes (the ultrawide module, the borderless window): their
-checks answer `unknown` with "generic profile" as the reason.
+Every runner gets the same checks, with its own environment prefix. A condition that no line of
+every runner of the family proves (the ultrawide module, the borderless window) has no check.
 
 Rules that are easy to get wrong:
 
@@ -317,10 +316,6 @@ def _written_keys(run, preset, runner):
     return [key for key in settings_ini.runner_settings(preset, runner) if key not in dropped]
 
 
-def _generic_unknown(check_id, expected, what):
-    return entry(check_id, "unknown", expected, "", "generic profile: %s" % what)
-
-
 def source_conditions(log, runner, preset, run, prefix=None):
     """The condition entries of a run of the runner family, from its log and the `env` of run.json.
 
@@ -490,9 +485,6 @@ def source_conditions(log, runner, preset, run, prefix=None):
         out.append(entry("conditions.output_size", "unknown", want, "; ".join(seen),
                          nothing if not covered else "no `resolution` line"))
 
-    out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
-                                "only runners rbench knows by name write the ultrawide lines"))
-
     # the title's frame rate and the interval it asks for
     rate = expect.get("frame_rate")
     apply = log.find(RX_FIRST_APPLY)
@@ -537,11 +529,6 @@ def source_conditions(log, runner, preset, run, prefix=None):
         shown = "; ".join(sorted(set("%sx%s format=%s tearing=%s" % m.group(1, 2, 3, 4) for m in swaps)))
         out.append(entry("conditions.presentation", "fail" if bad else "pass", "format 28 (SDR), vsync off", shown,
                          log.line_at((bad or swaps)[0].start())))
-    wanted_mode = settings_ini.runner_settings(preset, runner).get("display_mode")
-    if wanted_mode in (None, "borderless"):
-        out.append(_generic_unknown("conditions.display_mode", "borderless",
-                                    "only runners rbench knows by name write the borderless line"))
-
     contexts = log.find_all(RX_CONTEXT)
     features = log.find_all(RX_FEATURE)
     taken = log.find_all(RX_TAKEN)

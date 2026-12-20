@@ -88,7 +88,7 @@ class ProfileTable(unittest.TestCase):
         self.assertTrue(found["ok"], found["reason"])
         self.assertEqual(found["profile"], "larp-generic")
         self.assertEqual(found["prefix"], "TEQUILA")
-        self.assertIn("generic profile", " ".join(found["warnings"]))
+        self.assertNotIn("generic profile", " ".join(found["warnings"]))     # every runner has it: no warning
 
     def test_larp_with_another_build_id_and_name_is_generic(self):
         found = inspect(pe_builder.runner_pe("LARP", b"LIMITMEZCAL-BUILD-ID:1.0;"), "mezcal.exe")
@@ -216,8 +216,7 @@ class Details(unittest.TestCase):
         self.assertEqual(len(found["sha256"]), 64)
         self.assertEqual(found["bytes"], len(pe_builder.runner_pe("LARP", ALDER_ID)))
         self.assertTrue(found["features"]["execute_flag"])
-        self.assertEqual(len(found["warnings"]), 1)
-        self.assertIn("generic profile (prefix LARP)", found["warnings"][0])
+        self.assertEqual(found["warnings"], [])
 
     def test_other_sdk_version_is_reported(self):
         self.assertEqual(inspect(pe_builder.runner_pe("LARP", ALDER_ID, sdk_version=618))["d3d12_sdk_version"], 618)

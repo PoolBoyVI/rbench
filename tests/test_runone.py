@@ -583,7 +583,7 @@ class HarnessTest(unittest.TestCase):
                 for name in own:
                     self.assertTrue(name.startswith(prefix + "_"), name)
                 self.assertEqual(runners.profile_of_run(record), (profile, prefix))
-                self.assertIn("generic_profile", record["flags"])
+                self.assertNotIn("generic_profile", record["flags"])
                 with open(os.path.join(result["run_dir"], "runner.log"), "r", encoding="utf-8",
                           errors="replace") as handle:
                     self.assertIn("(%s_RESOLUTION)" % prefix, handle.read())

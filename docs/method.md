@@ -212,9 +212,9 @@ figures, a failed or aborted run).
 | `runner` | the runner's rights as the setting asks (`runner.integrity`); whether the runner's NVIDIA driver profile was set (`runner.nvprofile`) | - | other rights than asked; the profile not set (apply it in Runners) |
 | `hook`, `save` | the verified hook pack hosted the flight; the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
 
-`evidence.unknown` lists the checks that answered `unknown`. Some are `unknown` by design: with preset `b` no runner
-logs its render size, and no line that every runner writes shows the ultrawide module or the window mode
-(`conditions.no_ultrawide`, `conditions.display_mode`).
+`evidence.unknown` lists the checks that answered `unknown`. One is `unknown` by design: with preset `b` no runner
+logs its render size. A condition that no runner's log could prove (the ultrawide module, the window mode) has no
+check.
 
 ## 9. Comparing runs
 

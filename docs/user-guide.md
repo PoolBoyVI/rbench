@@ -128,8 +128,7 @@ antivirus program.
 
 rbench knows no runner by name. It reads a runner's program, never the name you give it, and flies every runner
 of the supported family with one profile, `larp-generic`: the prefix the program itself uses, the log lines the
-family shares, and the preset's settings checked against the program's own strings. Its results say "generic
-profile", and the few checks that only a runner's own log lines could answer are `unknown`. A program that does not export its Direct3D 12 version,
+family shares, and the preset's settings checked against the program's own strings. A program that does not export its Direct3D 12 version,
 does not import the controller library or has no prefix is refused with the reason.
 
 ### Builds and actions

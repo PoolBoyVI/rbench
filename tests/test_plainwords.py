@@ -105,7 +105,7 @@ class Headlines(unittest.TestCase):
     def test_the_settings_warning_says_what_it_is_about(self):
         # Live flight: conditions.settings warned with expected equal to found; the reason hid in the evidence.
         words = plainwords.plain({"id": "conditions.settings", "status": "warn", "expected": "a=1", "observed": "a=1"})
-        self.assertIn("another version of the runner than the one rbench knows", words["headline"])
+        self.assertIn("longer or shorter than the list rbench was built with", words["headline"])
         self.assertIn("The result stands", words["advice"])
 
 

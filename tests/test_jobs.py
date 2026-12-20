@@ -397,7 +397,7 @@ class RealLibrary(unittest.TestCase):
                 self.assertEqual(runners.profile_of_run(run), (profile, prefix))
                 self.assertEqual(sorted(name for name in run["env"] if name.endswith("_DATA_DIR")),
                                  ["%s_DATA_DIR" % prefix])
-                self.assertIn("generic_profile", run["flags"])
+                self.assertNotIn("generic_profile", run["flags"])
         self.assertFalse(core_support.lock_exists(self.work))
         self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
 

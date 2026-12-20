@@ -1093,8 +1093,6 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     if run.fake:
         run.record["fake"] = {"speed": fake_speed(), "fail": os.environ.get("RBENCH_FAKE_FAIL") or ""}
         run.flags.append("fake")
-    if definition.profile.generic:
-        run.flags.append("generic_profile")
     run.save()
     run.check()
 

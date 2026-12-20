@@ -54,8 +54,7 @@ WORDS = {
                  "Close anything that sets the runner's own variables (a launcher or a script), then run again.")},
     "conditions.settings": {
         "fail": ("The runner did not use the settings this run gave it.", RUN_AGAIN),
-        "warn": ("This is another version of the runner than the one rbench knows: its list of settings is longer "
-                 "or shorter.",
+        "warn": ("This runner's list of settings is longer or shorter than the list rbench was built with.",
                  "The result stands. Settings rbench does not know were left at the runner's own defaults.")},
     "conditions.environment": {
         "fail": ("A setting that changes the picture was set outside this run's preset.",

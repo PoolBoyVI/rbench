@@ -134,12 +134,10 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
   `cargo build --release --locked --offline`. The build runs with your normal rights; Cancel stops the whole build,
   and nothing enters the library unless the build succeeded and passed the checks. A build never runs during a
   benchmark.
-- **Already installed.** A runner that comes with its own installer and launcher is not added: when it is installed,
-  rbench finds it and lists it as a runner.
 
 rbench recognises a runner from the program itself (its environment-variable prefix and build id), never from its
 name, and flies every runner of the family with one profile: the prefix the program uses, the log lines the family
-shares, and the settings the program itself knows. Its results say "generic profile".
+shares, and the settings the program itself knows.
 
 Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
 build (one administrator prompt) lets the runner set it; results show whether it was set.

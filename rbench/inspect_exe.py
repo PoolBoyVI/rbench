@@ -333,8 +333,6 @@ def inspect_bytes(data, exe_name="program.exe"):
     result["ok"] = True
     result["family"] = "larp"
     result["profile"] = _profile(result)
-    warnings.append("an unknown runner of the family: it runs with the generic profile (prefix %s), and its "
-                    "results are labelled \"generic profile\"" % result["prefix"])
     result["warnings"] = warnings
     return result
 
