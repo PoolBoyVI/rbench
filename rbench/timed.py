@@ -125,7 +125,7 @@ def targets(cfg):
     """The programs a timed run can record now: [{"pid", "exe", "front"}], largest window first. A program is
     listed when it has a visible window and is not one of the shell's or rbench's own."""
     if (cfg or {}).get("fake"):
-        return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True}]
+        return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True, "everyday": False}]
     areas = winutil.window_processes()
     front = winutil.foreground_pid()
     own = {os.getpid(), os.getppid()}
@@ -139,7 +139,9 @@ def targets(cfg):
         found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
     found.sort(key=lambda item: (item["exe"].lower() in DESKTOP_APPS, -item["area"], item["exe"].lower(),
                                  item["pid"]))
-    return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"]} for item in found[:TARGETS_LIMIT]]
+    # "everyday": a browser, a chat or a terminal, offered but never the program picked without being asked.
+    return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"],
+             "everyday": item["exe"].lower() in DESKTOP_APPS} for item in found[:TARGETS_LIMIT]]
 
 
 def resolve_target(cfg, process=None, pid=None):

@@ -381,7 +381,7 @@ class Contract(unittest.TestCase):
         keys(self, data, "targets", "scenes", "seconds", "countdown", "scene_max_chars", "fake")
         self.assertTrue(data["targets"])
         for item in data["targets"]:
-            keys(self, item, "pid", "exe", "front")
+            keys(self, item, "pid", "exe", "front", "everyday")
         keys(self, data["seconds"], "default", "min", "max")
         standard = data["standards"][0]
         keys(self, standard, "name", "title", "rule", "upscalers", "min_seconds", "default_seconds")

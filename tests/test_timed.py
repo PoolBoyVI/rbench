@@ -487,6 +487,8 @@ class TheGameComesFirst(unittest.TestCase):
                 mock.patch.object(timed.winutil, "list_processes", return_value=processes):
             found = timed.targets({})
         self.assertEqual([item["exe"] for item in found], ["game.exe", "claude.exe", "chrome.exe"])
+        # ... and are marked, so that the page never picks one of them by itself.
+        self.assertEqual([item["everyday"] for item in found], [False, True, True])
 
 
 if __name__ == "__main__":

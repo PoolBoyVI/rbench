@@ -246,7 +246,10 @@
       if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: "", lab: false, upscaler: ""};
       const standard = (info.standards || [])[0] || null;
       const targets = info.targets || [];
-      if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = targets.length ? targets[0].pid : null;
+      // The game is picked for the user; a browser or a chat window never is. With only such programs open, nothing
+      // is picked and the card says to start the game.
+      const games = targets.filter(t => !t.everyday);
+      if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = games.length ? games[0].pid : null;
       const refresh = RB.button("Look again", () => { draw(); }, "ghost small");
       const result = slot();
       const own = h("input", {type: "text", value: timedForm.own, "aria-label": "Your own name for the scene", placeholder: "your own name for the scene", maxlength: info.scene_max_chars || 60});
@@ -275,7 +278,8 @@
           fill(result, RB.errorBox(error, "The timed run did not start"));
         }
       }, "primary mt14");
-      if (!targets.length) start.disabled = true;
+      const syncStart = () => { start.disabled = timedForm.pid === null || timedForm.pid === ""; };
+      syncStart();
       // To the PortWatch Lab's standard: the player says which upscaler they use; the run is then long enough for
       // the Lab's frame-time log and its page offers the numbers and the log for the Lab's form.
       let labPart = null;
@@ -291,11 +295,13 @@
         }), rule);
       }
       fill(body,
-        targets.length ? null : RB.statusLine("info", "No game is running", "Start the game, wait until you can play, then press Look again."),
+        games.length ? null : RB.statusLine("info", "No game is running", targets.length
+          ? "Start the game, wait until you can play, then press Look again. Other open programs are listed, but none is picked for you."
+          : "Start the game, wait until you can play, then press Look again."),
         h("div", {class: "grid g2e mt10"},
           h("div", {class: "field"}, h("label", null, "Program to record"),
-            h("div", {class: "row"}, RB.select("Program to record", targets.map(t => [String(t.pid), `${t.exe}${t.front ? " (in front)" : ""}`]),
-              timedForm.pid === null ? "" : String(timedForm.pid), value => { timedForm.pid = value; }), refresh)),
+            h("div", {class: "row"}, RB.select("Program to record", (timedForm.pid === null ? [["", "pick a program"]] : []).concat(targets.map(t => [String(t.pid), `${t.exe}${t.front ? " (in front)" : ""}`])),
+              timedForm.pid === null ? "" : String(timedForm.pid), value => { timedForm.pid = value === "" ? null : value; syncStart(); }), refresh)),
           h("div", {class: "field"}, h("label", null, "Scene you are going to play"),
             RB.select("Scene you are going to play", scenes, timedForm.scene, value => { timedForm.scene = value; own.hidden = value !== OWN_SCENE; if (!own.hidden) own.focus(); }), own),
           h("div", {class: "field"}, h("label", null, "Record for"),
