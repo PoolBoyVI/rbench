@@ -608,6 +608,9 @@ def cmd_runners(cfg, out):
     rows = [("runner", "name", "profile", "prefix", "build", "kind")]
     for identifier in runners.runner_ids(cfg):
         if runners.is_hawthorn(identifier):
+            adapter = runone.optional_module("hawthorn")
+            if adapter is None or not adapter.offered(cfg):
+                continue                    # only practice mode has one (its stand-in): rbench flies no launcher runner
             rows.append((identifier, "Hawthorn", "hawthorn", "-", hawthorn_state(cfg), "hawthorn"))
             continue
         try:

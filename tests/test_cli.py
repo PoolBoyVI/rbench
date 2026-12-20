@@ -62,7 +62,8 @@ class CommandLineTest(unittest.TestCase):
         from rbench import hawthorn
         empty = os.path.join(self.work, "no-hawthorn")
         os.makedirs(empty)
-        for mode, expected in (("auto", "[note] hawthorn: launcher runner not found (optional)"), ("off", None)):
+        # rbench flies no launcher runner: outside practice mode the doctor says nothing about one, in either mode.
+        for mode, expected in (("auto", None), ("off", None)):
             with self.subTest(mode=mode):
                 cfg = dict(self.cfg, fake=False, hawthorn={"install_dir": empty, "data_dir": empty, "game": "1",
                                                            "mode": mode})
@@ -400,9 +401,8 @@ class JobsAndRunnersTest(unittest.TestCase):
                        "hawthorn": {"install_dir": empty, "data_dir": empty, "game": "1", "mode": mode}}
                 out = io.StringIO()
                 self.assertEqual(cli.cmd_runners(cfg, out), 0)
-                row = next(line for line in out.getvalue().splitlines() if line.startswith("hawthorn"))
-                self.assertEqual(row.split()[-3:-1] if mode == "off" else row.split()[-4:-1],
-                                 expected.split(), row)
+                # rbench flies no launcher runner: outside practice mode the list has no row for one.
+                self.assertEqual([line for line in out.getvalue().splitlines() if line.startswith("hawthorn")], [])
 
     def test_job_two_runners_two_repeats_interleaved(self):
         # Acceptance (WP-A): the job completes from rbench-cli job.
