@@ -7,7 +7,7 @@ host bridge, the manifests and (with the Visual Studio Build Tools and a full Py
 started from a small install.
 
 Tests that show windows on the screen (the real file dialogs and questions, the app's self-test through rbench.exe)
-run only with RBENCH_GUI_TESTS=1 and never while the game, a runner or Kelvaroq runs."""
+run only with RBENCH_GUI_TESTS=1 and never while the game, a runner or Hawthorn runs."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -36,7 +36,7 @@ WINDOWS = sys.platform == "win32"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT, "launcher")
 GAME_AND_RUNNER_IMAGES = ("alder.exe", "birch.exe", "spruce.exe", "game_scarlett_master.exe",
-                          "kelvaroq-engine.exe", "Kelvaroq.exe")
+                          "hawthorn-engine.exe", "Hawthorn.exe")
 MANIFEST_NS = {"v1": "urn:schemas-microsoft-com:asm.v1", "v3": "urn:schemas-microsoft-com:asm.v3"}
 LEVELS = {"rbench.manifest": "asInvoker", "rbench-cli.manifest": "asInvoker",
           "rbench-capture.manifest": "requireAdministrator"}
@@ -57,7 +57,7 @@ def gui_tests_allowed():
     if os.environ.get("RBENCH_GUI_TESTS") != "1":
         return False, "shows windows on the screen: set RBENCH_GUI_TESTS=1 to run it"
     if game_or_runner_running():
-        return False, "the game, a runner or Kelvaroq runs: no windows now"
+        return False, "the game, a runner or Hawthorn runs: no windows now"
     return True, ""
 
 

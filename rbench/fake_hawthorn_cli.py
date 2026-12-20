@@ -1,32 +1,32 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Stand-in for kelvaroq-cli.exe, for tests and for offline runs ("fake": true).
+"""Stand-in for hawthorn-cli.exe, for tests and for offline runs ("fake": true).
 
-It answers `status`, `bench` and `stop` the way Kelvaroq's documentation (docs\\cli.md), its
-published source and the dry runs describe, and for a `bench` it creates a synthetic Kelvaroq run
+It answers `status`, `bench` and `stop` the way Hawthorn's documentation (docs\\cli.md), its
+published source and the dry runs describe, and for a `bench` it creates a synthetic Hawthorn run
 folder with the files of a real one: bench-plan.json, bench-settings.json, bench-time.json,
 scenario.jsonl with real QPC stamps, presents.csv, frames.csv, results.json, the camera files,
 shvi\\shvi.log.  Every duration is divided by a speed factor.  Without --fake-engine it starts no
 engine and opens no window.
 
-    python -I -B rbench\\fake_kelvaroq_cli.py --fake-data DIR [--fake-speed N] [--fake-mode MODE]
+    python -I -B rbench\\fake_hawthorn_cli.py --fake-data DIR [--fake-speed N] [--fake-mode MODE]
                                    [--fake-status JSON] [--fake-profiles JSON]
                                    [--fake-engine EXE [--fake-engine-close close|ignore]] <command> ...
 
---fake-engine EXE plays a benchmark the way Kelvaroq's processes do: this command (the starter, the
+--fake-engine EXE plays a benchmark the way Hawthorn's processes do: this command (the starter, the
 adapter's child) runs a second copy of itself as the launcher, a process of its own that plays the
 game and writes the run folder, and the launcher starts EXE (a copy of the Python interpreter under
 another name, made by the tests) running `engine`: the stand-in engine, a process with one visible
 top-level window (off screen, never activated).  The game ends early when the engine ends; the
-launcher then finishes the run as Kelvaroq does ("incomplete", exit code 5) and exits by itself,
+launcher then finishes the run as Hawthorn does ("incomplete", exit code 5) and exits by itself,
 noting it in DIR\\cli\\launcher-exit.json.  The engine logs the window messages it gets to
-DIR\\engine\\messages.jsonl: Escape (WM_KEYDOWN 0x1B) is logged and does nothing, as in Kelvaroq's
+DIR\\engine\\messages.jsonl: Escape (WM_KEYDOWN 0x1B) is logged and does nothing, as in Hawthorn's
 engine during a command line's benchmark; WM_SYSCOMMAND / SC_CLOSE closes the window and ends the
 engine (--fake-engine-close ignore: logged and ignored, an engine that must be ended by force).
 `engine` also ends on DIR\\engine\\quit.flag (the launcher's quit at the end of a complete game) and
 after --fake-engine-life seconds (default 120), so that no window stays behind a failed test.
 
-The keys of the `start`, `started`, `progress` and `game` lines are invented: Kelvaroq's schema
+The keys of the `start`, `started`, `progress` and `game` lines are invented: Hawthorn's schema
 does not list them.  The `plan`, `result` and `error` lines follow the schema and the dry runs seen
 on this PC (a matrix's base is the game's settings, or the profile's, with each --set applied; a
 --matrix factor adds "value" games and leaves the base alone; a missing profile is
@@ -38,9 +38,9 @@ name is known and holds PROFILE_BASE.
 Modes: complete (default), error:<reason_id>, exit:<code>, usage, no-profile, no-folder,
 hidden-folder, hang, hang-hard, stop-after:<n>, fail-after:<n>, throwaway (a matrix begins with a
 throwaway game), step1-differs (a matrix's first reference applied another resolution), own-failed
-(every game flies all its passes, but Kelvaroq fails it itself: a freeze; the job still says done),
+(every game flies all its passes, but Hawthorn fails it itself: a freeze; the job still says done),
 step1-own-failed (only a matrix's first game is failed that way), ignore-stop (`stop` answers as
-Kelvaroq's does for a job started from the command line, status "none", and the job goes on; the
+Hawthorn's does for a job started from the command line, status "none", and the job goes on; the
 call is noted in DIR\\cli\\stop-calls.txt).
 """
 
@@ -83,7 +83,7 @@ PROFILE_BASE = {"resolution": "3840x2160", "frame_rate": "60", "upscaler": "dlss
                 "upscaler_sharpening": "off", "frame_generation": "off", "frame_generator": "dlss", "reflex": "off",
                 "texture_detail": "full", "draw_distance": "100%", "crowd_density": "100%",
                 "traffic_density": "100%", "scaling_mode": "1/1"}
-USAGE_LINE = "kelvaroq-cli <command> --help [--lang en|fr]"
+USAGE_LINE = "hawthorn-cli <command> --help [--lang en|fr]"
 
 
 class Stopped(Exception):
@@ -135,7 +135,7 @@ def append_line(path, text):
         handle.write(text + "\n")
 
 
-# ---------------------------------------------------------------- figures, by Kelvaroq's definitions
+# ---------------------------------------------------------------- figures, by Hawthorn's definitions
 
 def nearest_rank(ordered, share):
     return ordered[max(0, min(len(ordered) - 1, math.ceil(share * len(ordered)) - 1))]
@@ -231,13 +231,13 @@ class Game:
     def prepare(self):
         os.makedirs(os.path.join(self.folder, "shvi"), exist_ok=True)
         write_json(os.path.join(self.folder, "bench-plan.json"), {
-            "format": "kelvaroq-virage-plan", "version": 1, "rounds": 1, "passes": self.passes,
+            "format": "hawthorn-virage-plan", "version": 1, "rounds": 1, "passes": self.passes,
             "route": {"name": ROUTE, "track": ROUTE, "virage_commit": "0" * 40, "track_sha256": "0" * 64,
                       "parts": [{"part": name, "seconds": seconds, "start": "%s %s %s" % start, "motion": "camera"}
                                 for name, seconds, start in PARTS]}})
         write_json(os.path.join(self.folder, "bench-settings.json"), self.settings)
         write_json(os.path.join(self.folder, "graphics.json"), {
-            "format": "kelvaroq-graphics", "version": 1, "upscaler": self.settings["upscaler"],
+            "format": "hawthorn-graphics", "version": 1, "upscaler": self.settings["upscaler"],
             "dlss_mode": self.settings["upscaler_mode"] or "quality",
             "frame_generation": self.settings["frame_generation"], "frame_rate_cap": self.settings["frame_rate_cap"],
             "reflex": self.settings["reflex"], "texture_detail": 0, "sharpen": 0, "draw_distance": 100,
@@ -256,7 +256,7 @@ class Game:
             with open(os.path.join(container, name), "wb") as handle:
                 handle.write(data)
         write_json(os.path.join(self.folder, "capabilities.json"), {
-            "format": "kelvaroq-capabilities", "version": 1,
+            "format": "hawthorn-capabilities", "version": 1,
             "title_own": {"console": self.settings["console"], "values": dict(TITLE_OWN)}})
         self.session_log()
 
@@ -275,8 +275,8 @@ class Game:
         lines.append("settings       the title's first settings apply: %s" % (
             "ours put in: " + ", ".join("%s %s (the title's %s)" % (key, value, TITLE_OWN[key]) for key, value in put)
             if put else "nothing of ours in it"))
-        # Kelvaroq's engine makes the title's temporal anti-aliasing field 1 where the title asks 2 (its real logs).
-        lines.append("%s  INFO kelvaroq_hle::settings: settings: title temporal AA requested=2.0 effective=1.0"
+        # Hawthorn's engine makes the title's temporal anti-aliasing field 1 where the title asks 2 (its real logs).
+        lines.append("%s  INFO hawthorn_hle::settings: settings: title temporal AA requested=2.0 effective=1.0"
                      % utc_text())
         with open(current, "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(lines) + "\n")
@@ -351,7 +351,7 @@ class Game:
         self.start_engine()
         self.start_qpc = qpc()
         engine_log = os.path.join(self.options["data"], "engine.log")
-        append_line(engine_log, "%s  INFO scripted keys (KELVAROQ_KEYS, KELVAROQ_KEYS_FILE) keys=1 file=Some(\"%s\")"
+        append_line(engine_log, "%s  INFO scripted keys (HAWTHORN_KEYS, HAWTHORN_KEYS_FILE) keys=1 file=Some(\"%s\")"
                     % (utc_text(), os.path.join(self.folder, "flight-input.txt").replace("\\", "\\\\")))
         append_line(engine_log, "%s  INFO applied: output=- render=%s upscaler=%s mode=%s rt=dxr frame_cap=%s "
                     "fg=%s console=%s" % (utc_text(), "2560x1440" if self.settings["upscaler"] == "dlss" else "-",
@@ -450,10 +450,10 @@ class Game:
         summary = figures(pooled, pooled_rows, pooled_ticks, hz) if zones else None
         means = [full["fps_mean"] for _zone, full in zones if full["fps_mean"]]
         write_json(os.path.join(self.folder, "bench-time.json"), {
-            "format": "kelvaroq-virage-time", "version": 1, "start_qpc_ns": self.start_qpc * 100,
+            "format": "hawthorn-virage-time", "version": 1, "start_qpc_ns": self.start_qpc * 100,
             "load_seconds": 84.0, "pass_seconds": 20.6, "exit_seconds": 12.0, "end_qpc_ns": self.end_qpc * 100})
         write_json(os.path.join(self.folder, "results.json"), {
-            "format": "kelvaroq-virage-results", "version": 2,
+            "format": "hawthorn-virage-results", "version": 2,
             "frame_source": "engine presents (generated frames left out of frame times)",
             "frame_file": "presents.csv", "track": ROUTE, "route": ROUTE, "track_sha256": "0" * 64,
             "virage_commit": "0" * 40, "launcher": self.settings["launcher"], "status": status,
@@ -501,7 +501,7 @@ class Game:
 def mask(options, path):
     data = options["data"]
     if os.path.normcase(path).startswith(os.path.normcase(data)):
-        return "%KELVAROQ%" + path[len(data):]
+        return "%HAWTHORN%" + path[len(data):]
     return path
 
 
@@ -535,9 +535,9 @@ def command_status(options, arguments):
 
 
 def command_stop(options, _arguments):
-    """`stop` as Kelvaroq's published source has it: it only asks an agent job to stop and, with none under
+    """`stop` as Hawthorn's published source has it: it only asks an agent job to stop and, with none under
     way, answers status "none" ("No agent job under way.") with exit code 0. A benchmark started from the
-    command line is never an agent job, so Kelvaroq's stop leaves it running: mode ignore-stop. In the other
+    command line is never an agent job, so Hawthorn's stop leaves it running: mode ignore-stop. In the other
     modes the stand-in's stop reaches its benchmark (status "requested"), which keeps the tests of the other
     stop paths short."""
     running = os.path.exists(options["bench_pid"])
@@ -658,11 +658,11 @@ def command_bench(options, arguments):
             raise ValueError("--dry-run: a matrix only")
     except ValueError as error:
         print(USAGE_LINE)
-        sys.stderr.write("kelvaroq: %s\n" % error)
+        sys.stderr.write("hawthorn: %s\n" % error)
         return 2
     if mode == "usage":
         print(USAGE_LINE)
-        sys.stderr.write("kelvaroq: bench: which game?\n")
+        sys.stderr.write("hawthorn: bench: which game?\n")
         return 2
     sets = {}
     for item in parsed["set"]:
@@ -723,14 +723,14 @@ def command_bench(options, arguments):
     emit({"event": "start", "schema": 1, "command": "bench", "game": GAME_TITLE, "console": parsed["console"],
           "profile": parsed["profile"], "zones": zones, "warmup_pass": parsed["warm"]})
     if mode.startswith("exit:"):
-        sys.stderr.write("kelvaroq: the game did not start (see launcher.log)\n")
+        sys.stderr.write("hawthorn: the game did not start (see launcher.log)\n")
         return int(mode.partition(":")[2])
     benchmarks = os.path.join(options["data"], "benchmarks")
     stamp = utc_text("%Y%m%d-%H%M%S")
     if mode == "no-folder":
         emit({"event": "result", "schema": 1, "command": "bench", "mode": "run", "game": GAME_TITLE,
               "console": parsed["console"], "profile": parsed["profile"], "status": "complete", "failure": None,
-              "failure_cause": None, "folder": "%KELVAROQ%\\benchmarks\\" + stamp + "-" + "f" * 32,
+              "failure_cause": None, "folder": "%HAWTHORN%\\benchmarks\\" + stamp + "-" + "f" * 32,
               "route": ROUTE, "warmup_pass": parsed["warm"], "zones": [], "overall": None})
         return 0
 
@@ -779,7 +779,7 @@ def command_bench(options, arguments):
             status, failure, code, zone_figures, summary = game.play()
             played.append({"index": entry["index"], "role": entry["role"], "status": status,
                            "fps": round(summary["fps_mean"], 2) if summary and summary["fps_mean"] else None})
-            write_json(os.path.join(job, "matrix.json"), {"format": "kelvaroq-cli-matrix", "version": 1,
+            write_json(os.path.join(job, "matrix.json"), {"format": "hawthorn-cli-matrix", "version": 1,
                                                            "base": base, "games": played})
             if code:
                 break
@@ -816,7 +816,7 @@ def command_engine(options, _arguments):
     """The stand-in engine: one visible top-level window, off screen and never activated, until it is closed
     (see the module text). Writes ready.json (pid, hwnd) once the window exists and exit.json at the end."""
     if os.name != "nt":
-        sys.stderr.write("fake kelvaroq-cli: engine: Windows only\n")
+        sys.stderr.write("fake hawthorn-cli: engine: Windows only\n")
         return 2
     from ctypes import wintypes
     paths = engine_paths(options)
@@ -922,7 +922,7 @@ def main(argv):
     while arguments and arguments[0].startswith("--fake-"):
         name = arguments.pop(0)
         if not arguments:
-            sys.stderr.write("fake kelvaroq-cli: %s needs a value\n" % name)
+            sys.stderr.write("fake hawthorn-cli: %s needs a value\n" % name)
             return 2
         value = arguments.pop(0)
         if name != "--fake-role":
@@ -941,7 +941,7 @@ def main(argv):
             options["engine"] = os.path.normpath(value)
         elif name == "--fake-engine-close":
             if value not in ("close", "ignore"):
-                sys.stderr.write("fake kelvaroq-cli: --fake-engine-close is close or ignore\n")
+                sys.stderr.write("fake hawthorn-cli: --fake-engine-close is close or ignore\n")
                 return 2
             options["engine_close"] = value
         elif name == "--fake-engine-life":
@@ -949,10 +949,10 @@ def main(argv):
         elif name == "--fake-role":
             options["role"] = value
         else:
-            sys.stderr.write("fake kelvaroq-cli: unknown option %s\n" % name)
+            sys.stderr.write("fake hawthorn-cli: unknown option %s\n" % name)
             return 2
     if not options["data"]:
-        sys.stderr.write("fake kelvaroq-cli: --fake-data DIR is required\n")
+        sys.stderr.write("fake hawthorn-cli: --fake-data DIR is required\n")
         return 2
     options["stop_flag"] = os.path.join(options["data"], "cli", "stop.flag")
     options["bench_pid"] = os.path.join(options["data"], "cli", "bench.pid")
@@ -978,7 +978,7 @@ def main(argv):
     if command == "engine":
         return command_engine(options, rest)
     print(USAGE_LINE)
-    sys.stderr.write("kelvaroq: %s: not a command of this stand-in\n" % command)
+    sys.stderr.write("hawthorn: %s: not a command of this stand-in\n" % command)
     return 2
 
 

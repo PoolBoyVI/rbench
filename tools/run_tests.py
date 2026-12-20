@@ -20,7 +20,7 @@ no test. The exit code is 0 when no file failed (and the total reaches --min-tes
                 (CI's tests job skips test_proxy, which its MSVC job runs after building the proxy)
 --out           a folder for one log per file (stdout and stderr as the file printed them)
 --timeout       seconds one file may take (default 1800); a file that takes longer is ended and failed
---clean-machine run each file as on a PC without rbench, runners or Kelvaroq: LOCALAPPDATA, APPDATA and
+--clean-machine run each file as on a PC without rbench, runners or Hawthorn: LOCALAPPDATA, APPDATA and
                 RBENCH_DATA_ROOT point to fresh empty folders, RBENCH_CONFIG and the other RBENCH_*
                 variables are removed (except RBENCH_REAL_DATA, RBENCH_PRIVATE_DENYLIST,
                 RBENCH_TEST_SCRATCH and RBENCH_PUBLISHABLE_ENFORCE)
@@ -166,7 +166,7 @@ def clean_scratch(sid):
 
 
 def clean_environment(base, scratch):
-    """The environment of a PC without rbench data, runners or Kelvaroq, with empty profile folders."""
+    """The environment of a PC without rbench data, runners or Hawthorn, with empty profile folders."""
     env = {name: value for name, value in base.items()
            if not name.upper().startswith("RBENCH_") or name.upper() in KEEP_RBENCH}
     for name in ("LOCALAPPDATA", "APPDATA", "RBENCH_DATA_ROOT"):

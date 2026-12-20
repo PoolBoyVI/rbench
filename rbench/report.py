@@ -79,33 +79,33 @@ FLAG_WORDS = {
     "scenario_error": "the flight plugin reported an error (flag scenario_error)",
     "engine_pid_unknown": "the launcher runner's engine process could not be identified for the frame capture "
                           "(flag engine_pid_unknown)",
-    "kelvaroq_matrix_job": "the launcher runner ran its settings as a job of several games and one of them was imported "
-                           "(flag kelvaroq_matrix_job)",
-    "kelvaroq_panel_shown": "the launcher runner drew its performance panel over the measured pictures; the source runners "
-                            "draw nothing (flag kelvaroq_panel_shown)",
-    "kelvaroq_profile_absent": "the launcher-runner profile the preset names is not saved, so its settings went in by --set "
-                               "(flag kelvaroq_profile_absent)",
-    "kelvaroq_profile_differs": "the launcher-runner profile the preset names holds other values, so its settings went in "
-                                "by --set (flag kelvaroq_profile_differs)",
-    "kelvaroq_settings_differ": "the launcher runner applied other values than asked (flag kelvaroq_settings_differ)",
-    "kelvaroq_import_incomplete": "files of the launcher runner's run folder could not be imported (flag kelvaroq_import_incomplete)",
-    "kelvaroq_folder_guessed": "the launcher runner's run folder was found as the newest new folder, not from its result line "
-                               "(flag kelvaroq_folder_guessed)",
-    "kelvaroq_plan_unreadable": "the launcher runner's plan could not be read; the passes come from its events "
-                                "(flag kelvaroq_plan_unreadable)",
-    "kelvaroq_warm_by_separate_game": "the warm lap was an earlier game of the launcher runner's job, not a lap of the same game "
-                                      "(flag kelvaroq_warm_by_separate_game)",
-    "kelvaroq_no_warm_game": "a warm lap was asked for but the launcher runner's job had no earlier game "
-                             "(flag kelvaroq_no_warm_game)",
-    "kelvaroq_stop_requested": "the launcher runner was asked to stop (flag kelvaroq_stop_requested)",
-    "kelvaroq_cli_killed": "kelvaroq-cli had to be ended by force (flag kelvaroq_cli_killed)",
-    "kelvaroq_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, so it was "
+    "hawthorn_matrix_job": "the launcher runner ran its settings as a job of several games and one of them was imported "
+                           "(flag hawthorn_matrix_job)",
+    "hawthorn_panel_shown": "the launcher runner drew its performance panel over the measured pictures; the source runners "
+                            "draw nothing (flag hawthorn_panel_shown)",
+    "hawthorn_profile_absent": "the launcher-runner profile the preset names is not saved, so its settings went in by --set "
+                               "(flag hawthorn_profile_absent)",
+    "hawthorn_profile_differs": "the launcher-runner profile the preset names holds other values, so its settings went in "
+                                "by --set (flag hawthorn_profile_differs)",
+    "hawthorn_settings_differ": "the launcher runner applied other values than asked (flag hawthorn_settings_differ)",
+    "hawthorn_import_incomplete": "files of the launcher runner's run folder could not be imported (flag hawthorn_import_incomplete)",
+    "hawthorn_folder_guessed": "the launcher runner's run folder was found as the newest new folder, not from its result line "
+                               "(flag hawthorn_folder_guessed)",
+    "hawthorn_plan_unreadable": "the launcher runner's plan could not be read; the passes come from its events "
+                                "(flag hawthorn_plan_unreadable)",
+    "hawthorn_warm_by_separate_game": "the warm lap was an earlier game of the launcher runner's job, not a lap of the same game "
+                                      "(flag hawthorn_warm_by_separate_game)",
+    "hawthorn_no_warm_game": "a warm lap was asked for but the launcher runner's job had no earlier game "
+                             "(flag hawthorn_no_warm_game)",
+    "hawthorn_stop_requested": "the launcher runner was asked to stop (flag hawthorn_stop_requested)",
+    "hawthorn_cli_killed": "hawthorn-cli had to be ended by force (flag hawthorn_cli_killed)",
+    "hawthorn_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, so it was "
                                    "not flown cold as the source runners' first session is "
-                                   "(flag kelvaroq_after_earlier_game)",
-    "kelvaroq_game_not_complete": "the launcher runner itself did not accept the game that was imported "
-                                  "(flag kelvaroq_game_not_complete)",
-    "kelvaroq_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
-                              "the job) (flag kelvaroq_window_closed)",
+                                   "(flag hawthorn_after_earlier_game)",
+    "hawthorn_game_not_complete": "the launcher runner itself did not accept the game that was imported "
+                                  "(flag hawthorn_game_not_complete)",
+    "hawthorn_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
+                              "the job) (flag hawthorn_window_closed)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
                      "and the capture broker stopped PresentMon in order (flag session_ended)",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (flag nvprofile_unset)",
@@ -308,11 +308,11 @@ def validity(run, results, checks):
         warnings.extend("the run's files: %s" % item for item in _list(results.get("problems")))
         if _dict(results.get("cross_check")).get("agree") is False:
             warnings.append("the outside capture and the launcher runner's own frame count do not agree")
-        if _dict(_dict(results.get("kelvaroq_own")).get("stats_check")).get("exact") is False:
+        if _dict(_dict(results.get("hawthorn_own")).get("stats_check")).get("exact") is False:
             warnings.append("our statistics do not reproduce the launcher runner's own figures from its own frame file")
-        own_status = _dict(results.get("kelvaroq_own")).get("status")
+        own_status = _dict(results.get("hawthorn_own")).get("status")
         if own_status not in (None, "complete"):
-            failure_text = _dict(results.get("kelvaroq_own")).get("failure")
+            failure_text = _dict(results.get("hawthorn_own")).get("failure")
             reasons.append("the launcher runner itself did not accept the game it played (its status %s%s): its figures are no "
                            "measurement" % (own_status, (", failure %s" % json.dumps(failure_text, sort_keys=True))
                                             if failure_text else ""))
@@ -612,8 +612,8 @@ def _presentation_section(results):
     return lines
 
 
-def _kelvaroq_section(results):
-    own = _dict(_dict(results).get("kelvaroq_own"))
+def _hawthorn_section(results):
+    own = _dict(_dict(results).get("hawthorn_own"))
     cross = _dict(_dict(results).get("cross_check"))
     if not own and not cross:
         return []
@@ -624,7 +624,7 @@ def _kelvaroq_section(results):
                       % (own.get("launcher") or "version not recorded", own.get("status") or "not recorded"), ""])
         rows = []
         for item in _dicts(own.get("zones")) + [dict(_dict(own.get("overall")), zone="All zones", name="(pooled)")]:
-            ours, theirs = _dict(item.get("ours")), _dict(item.get("kelvaroq"))
+            ours, theirs = _dict(item.get("ours")), _dict(item.get("hawthorn"))
             relative = _dict(item.get("relative_difference"))
             rows.append([_zone_label(item), _fmt(ours.get("fps_mean")), _fmt(theirs.get("fps_mean")),
                          _signed_percent(relative.get("fps_mean")),
@@ -638,7 +638,7 @@ def _kelvaroq_section(results):
                              "Frames its own"], rows))
         mean = _dict(own.get("fps_mean_of_zones"))
         lines.extend(["", "Mean of the zones' FPS: ours %s, the launcher runner's %s (%s)."
-                      % (_fmt(mean.get("ours")), _fmt(mean.get("kelvaroq")),
+                      % (_fmt(mean.get("ours")), _fmt(mean.get("hawthorn")),
                          _signed_percent(mean.get("relative_difference")))])
         check = _dict(own.get("stats_check"))
         if check.get("exact") is True:
@@ -660,9 +660,9 @@ def _kelvaroq_section(results):
         for item in _dicts(cross.get("zones")):
             offset = _dict(item.get("stamp_offset_ms"))
             difference = _dict(item.get("frametime_difference_ms"))
-            rows.append([_zone_label(item), _fmt(item.get("presentmon_presents")), _fmt(item.get("kelvaroq_presents")),
+            rows.append([_zone_label(item), _fmt(item.get("presentmon_presents")), _fmt(item.get("hawthorn_presents")),
                          _fmt(item.get("matched")),
-                         "%s / %s" % (_fmt(item.get("only_presentmon")), _fmt(item.get("only_kelvaroq"))),
+                         "%s / %s" % (_fmt(item.get("only_presentmon")), _fmt(item.get("only_hawthorn"))),
                          _fmt(offset.get("median"), 3),
                          "%s / %s" % (_fmt(difference.get("median_abs"), 3), _fmt(difference.get("max_abs"), 3)),
                          _signed_percent(_dict(item.get("fps_mean")).get("relative_difference"), 3),
@@ -793,7 +793,7 @@ def _report_text(loaded):
 
     lines.extend(_capture_section(results, run))
     lines.append("")
-    for section in (_presentation_section(results), _checks_section(checks, run), _kelvaroq_section(results)):
+    for section in (_presentation_section(results), _checks_section(checks, run), _hawthorn_section(results)):
         if section:
             lines.extend(section)
             lines.append("")
@@ -826,11 +826,11 @@ ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
 ROUTE_PLACEHOLDER = "<run>"
 ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
-DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce", "kelvaroq": "Kelvaroq"}
-KELVAROQ = "kelvaroq"
-KELVAROQ_CAVEAT = "the launcher runner uses its own hook, plugin and warm-up"
-# The caveat fields the Kelvaroq sentence above already speaks for.
-KELVAROQ_OWN_FIELDS = ("hook build", "plugin build", "warm state")
+DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce", "hawthorn": "Hawthorn"}
+HAWTHORN = "hawthorn"
+HAWTHORN_CAVEAT = "the launcher runner uses its own hook, plugin and warm-up"
+# The caveat fields the Hawthorn sentence above already speaks for.
+HAWTHORN_OWN_FIELDS = ("hook build", "plugin build", "warm state")
 NOT_PROVEN = "not proven"
 PROVEN_SETTINGS = "the pins and the Series X values"
 
@@ -875,27 +875,27 @@ def route_fingerprint(run, run_dir=None):
     return digest.hexdigest()
 
 
-def is_kelvaroq_run(run):
-    """Whether a run was made by Kelvaroq (its own hook, plugin and warm-up), in either run.json format."""
+def is_hawthorn_run(run):
+    """Whether a run was made by Hawthorn (its own hook, plugin and warm-up), in either run.json format."""
     run = _dict(run)
     runner = _dict(run.get("runner"))
-    return (runner.get("name") == KELVAROQ or runner.get("profile") == KELVAROQ
-            or _dict(run.get("build")).get("kind") == KELVAROQ or _dict(run.get("hook_pack")).get("kelvaroq_own") is True)
+    return (runner.get("name") == HAWTHORN or runner.get("profile") == HAWTHORN
+            or _dict(run.get("build")).get("kind") == HAWTHORN or _dict(run.get("hook_pack")).get("hawthorn_own") is True)
 
 
 def build_of(run):
     """{"runner", "display", "key", "label"}: the runner build a run belongs to (the unit of a comparison).
-    rbench-run-2 records build.key and build.label; an older run is keyed by its exe's sha256, a Kelvaroq run by
-    Kelvaroq's version."""
+    rbench-run-2 records build.key and build.label; an older run is keyed by its exe's sha256, a Hawthorn run by
+    Hawthorn's version."""
     run = _dict(run)
     runner, build = _dict(run.get("runner")), _dict(run.get("build"))
     name = str(runner.get("name") or "unknown")
     display_name = str(runner.get("display_name") or DISPLAY_NAMES.get(name, name))
     version = runner.get("version")
     sha = str(runner.get("exe_sha256") or build.get("exe_sha256") or "")
-    if is_kelvaroq_run(run):
+    if is_hawthorn_run(run):
         text = str(version or build.get("label") or "version not recorded")
-        return {"runner": name, "display": display_name, "key": "kelvaroq-%s" % text.replace(" ", "-"), "label": text}
+        return {"runner": name, "display": display_name, "key": "hawthorn-%s" % text.replace(" ", "-"), "label": text}
     key = build.get("key") if isinstance(build.get("key"), str) and build.get("key") else None
     label = build.get("label") if isinstance(build.get("label"), str) and build.get("label") else None
     if key is None:
@@ -911,19 +911,19 @@ def build_of(run):
 def _warm_words(run, route, flags):
     if not _list(route.get("zones")):
         return None
-    if "kelvaroq_warm_by_separate_game" in flags:
+    if "hawthorn_warm_by_separate_game" in flags:
         return "an earlier game of the launcher runner's job"
     if route.get("warm_lap"):
         return "warm lap"
-    if "kelvaroq_after_earlier_game" in flags:
-        before = _dict(_dict(_dict(run.get("runner")).get("kelvaroq")).get("step_choice")).get("games_before")
+    if "hawthorn_after_earlier_game" in flags:
+        before = _dict(_dict(_dict(run.get("runner")).get("hawthorn")).get("step_choice")).get("games_before")
         return "%s earlier game(s) of the launcher runner's job" % (before or "one or more")
     return "none"
 
 
-def _build_part(kelvaroq, version, pack, digest, word):
-    if kelvaroq:
-        return "kelvaroq %s" % (version or "version not recorded")
+def _build_part(hawthorn, version, pack, digest, word):
+    if hawthorn:
+        return "hawthorn %s" % (version or "version not recorded")
     if pack.get("fake"):
         return "fake"
     if pack.get("version") is not None:
@@ -940,7 +940,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
     pack, save = _dict(run.get("hook_pack")), _dict(run.get("save"))
     flags = _list(run.get("flags"))
     runner = _dict(run.get("runner"))
-    kelvaroq = is_kelvaroq_run(run)
+    hawthorn = is_hawthorn_run(run)
 
     def named(name, digest):
         if not name and not digest:
@@ -964,8 +964,8 @@ def comparability_key(run, results, checks=None, run_dir=None):
             zones.append(entry["zone"])
     zones = zones or _list(route.get("zones"))
     hook = pack.get("provider") or run.get("provider")
-    if kelvaroq:
-        hook = "shvi"           # Kelvaroq's engine starts the same hook (shvi_core.dll) with its own build of it
+    if hawthorn:
+        hook = "shvi"           # Hawthorn's engine starts the same hook (shvi_core.dll) with its own build of it
     power = None
     if isinstance(machine.get("on_battery"), bool) or machine.get("power_plan"):
         power = "%s, power plan %s" % ({True: "on battery", False: "on mains"}.get(machine.get("on_battery"),
@@ -991,14 +991,14 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "display": machine.get("display") or None,
         "power": power,
         "lid": display.lid_words(run),
-        "drawn over the picture": "not known" if timed else _overlay_words(run, kelvaroq, flags),
+        "drawn over the picture": "not known" if timed else _overlay_words(run, hawthorn, flags),
         "frame source": results.get("frame_source") or None,
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
-        else _settings_in_force_words(checks, kelvaroq),
+        else _settings_in_force_words(checks, hawthorn),
         "warm state": "not known (the game was already running)" if timed else _warm_words(run, route, flags),
-        "hook build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("hook_sha256")
+        "hook build": _build_part(hawthorn, runner.get("version"), pack, pack.get("hook_sha256")
                                   or vendor.get("hook_sha256"), "hook"),
-        "plugin build": _build_part(kelvaroq, runner.get("version"), pack, pack.get("plugin_sha256")
+        "plugin build": _build_part(hawthorn, runner.get("version"), pack, pack.get("plugin_sha256")
                                     or vendor.get("plugin_sha256"), "plugin"),
         "runner rights": rights or None,
         "tool version": run.get("tool_version") or None,
@@ -1008,25 +1008,25 @@ def comparability_key(run, results, checks=None, run_dir=None):
     }
 
 
-def _overlay_words(run, kelvaroq, flags):
+def _overlay_words(run, hawthorn, flags):
     """What is drawn over the measured pictures: nothing in the source runners (the hook's overlay is switched off),
-    Kelvaroq's performance panel unless its 'Pure measure' was on."""
+    Hawthorn's performance panel unless its 'Pure measure' was on."""
     if not run:
         return None
-    if "kelvaroq_panel_shown" in flags:
+    if "hawthorn_panel_shown" in flags:
         return "the launcher runner's performance panel"
-    if not kelvaroq:
+    if not hawthorn:
         return "nothing"
-    return "nothing" if _dict(_dict(run.get("runner")).get("kelvaroq")).get("pure") is True else "not known"
+    return "nothing" if _dict(_dict(run.get("runner")).get("hawthorn")).get("pure") is True else "not known"
 
 
-def _settings_in_force_words(checks, kelvaroq):
+def _settings_in_force_words(checks, hawthorn):
     """Whether the run's files prove that only the pins and the Series X values were in force (checks
-    title.settings_file, and title.file_applied for the settings.xml Kelvaroq's launcher puts into its runs)."""
+    title.settings_file, and title.file_applied for the settings.xml Hawthorn's launcher puts into its runs)."""
     if not isinstance(checks, dict):
         return None
     status = {str(item.get("id")): item.get("status") for item in _dicts(checks.get("checks"))}
-    if kelvaroq and "title.file_applied" in status:
+    if hawthorn and "title.file_applied" in status:
         found = status["title.file_applied"]
         if found == "unknown":
             return NOT_PROVEN + ": whether the game applies the settings.xml the launcher runner's launcher put in is not known"
@@ -1257,7 +1257,7 @@ def _run_entry(item):
         "low_1pct_fps": _number(overall.get("low_1pct_fps")), "zones": zones,
         "_display": build["display"], "_created": str(run.get("created_utc") or ""), "_verdict": verdict,
         "_key": comparability_key(item["run"], item["results"], item["checks"], item["dir"]),
-        "_capped": _capped_zones([item])[0], "_kelvaroq": is_kelvaroq_run(run), "_item": item,
+        "_capped": _capped_zones([item])[0], "_hawthorn": is_hawthorn_run(run), "_item": item,
     }
 
 
@@ -1307,7 +1307,7 @@ def _aggregate(runner, key, runs):
         "low_1pct_fps": _median([entry["low_1pct_fps"] for entry in used]),
         "fps_pooled": _median([entry["fps_pooled"] for entry in used]),
         "zones": zones,
-        "_display": first["_display"], "_kelvaroq": any(entry["_kelvaroq"] for entry in runs),
+        "_display": first["_display"], "_hawthorn": any(entry["_hawthorn"] for entry in runs),
         "_capped": sorted({zone for entry in used for zone in entry["_capped"]}, key=str),
     }
 
@@ -1526,7 +1526,7 @@ def _compare(run_dirs, include_invalid=False):
                 own = signature[(build["runner"], build["build"])]
                 fields = [field for field, mine, theirs in zip(compared, own, reference) if mine != theirs]
                 reason = "not ranked: %s differ%s" % (_and(fields), "s" if len(fields) == 1 else "")
-                if build["_kelvaroq"]:
+                if build["_hawthorn"]:
                     reason += "; use the parity job with the launcher runner"
                 not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
                                    "fields": fields, "reason": reason})
@@ -1597,14 +1597,14 @@ def _key_summary(used_runs, ranked):
 
 
 def _caveats(key, ranked, used_runs):
-    """The sentences appended to the lead: Kelvaroq's own hook, plugin and warm-up, the caveat fields that differ
+    """The sentences appended to the lead: Hawthorn's own hook, plugin and warm-up, the caveat fields that differ
     among the ranked builds and the fields some of their runs do not record."""
     members = {(build["runner"], build["build"]) for build in ranked}
     runs = [entry for entry in used_runs if (entry["runner"], entry["build"]) in members]
-    kelvaroq = any(build["_kelvaroq"] for build in ranked) and len(ranked) > 1
-    out = [KELVAROQ_CAVEAT] if kelvaroq else []
+    hawthorn = any(build["_hawthorn"] for build in ranked) and len(ranked) > 1
+    out = [HAWTHORN_CAVEAT] if hawthorn else []
     for field in CAVEAT_FIELDS + (SETTINGS_FIELD,):
-        if kelvaroq and field in KELVAROQ_OWN_FIELDS:
+        if hawthorn and field in HAWTHORN_OWN_FIELDS:
             continue
         values = _distinct(entry["_key"].get(field) for entry in runs)
         if field == SETTINGS_FIELD:
@@ -1667,7 +1667,7 @@ def run_summary(run_dir):
             "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
             "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
             "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
-            "job": _dict(run.get("job")).get("id"), "kelvaroq": is_kelvaroq_run(run),
+            "job": _dict(run.get("job")).get("id"), "hawthorn": is_hawthorn_run(run),
             "mode": "timed" if is_timed_run(run) else "route",
             "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
             "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,

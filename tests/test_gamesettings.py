@@ -271,8 +271,8 @@ class RunFolders(unittest.TestCase):
         self.assertIsNone(record["xml"])
         self.assertIn("does not exist", record["xml_problem"])
         self.assertIn("cannot be read", record["log_problem"])
-        kelvaroq = gamesettings.run_record(folder, "kelvaroq")
-        self.assertIn(os.path.join("kelvaroq", "data"), kelvaroq["xml_problem"])
+        hawthorn = gamesettings.run_record(folder, "hawthorn")
+        self.assertIn(os.path.join("hawthorn", "data"), hawthorn["xml_problem"])
 
     def test_compare_runs(self):
         folders = [self.smoke_folder("alder", xml_text(gamma="23")), self.smoke_folder("birch", xml_text(gamma="15")),
@@ -362,21 +362,21 @@ class TitleChecks(unittest.TestCase):
         self.assertIn("grass_lod=0.8 (Series X: 1)", observed)
         self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "pass")
 
-    def kelvaroq_record(self, lod="1.000000", session=True):
+    def hawthorn_record(self, lod="1.000000", session=True):
         folder = os.path.join(self.root, "k-%s-%s" % (lod, session))
-        xml = gamesettings.xml_path(folder, "kelvaroq")
+        xml = gamesettings.xml_path(folder, "hawthorn")
         os.makedirs(os.path.dirname(xml))
         with open(xml, "w", encoding="utf-8") as handle:
             handle.write(SERIES_S_XML % {"lod": lod})
         if session:
-            with open(os.path.join(folder, "kelvaroq", "session.log"), "w", encoding="utf-8") as handle:
+            with open(os.path.join(folder, "hawthorn", "session.log"), "w", encoding="utf-8") as handle:
                 handle.write("settings       the title's first settings apply: ours put in: " + ", ".join(
                     "%s %s (the title's %s)" % (key, value, gamesettings.SERIES_X[key]) for key, value in PINS.items())
                     + "\n")
-        return gamesettings.run_record(folder, "kelvaroq")
+        return gamesettings.run_record(folder, "hawthorn")
 
-    def test_kelvaroq_file_of_series_s_with_the_pins(self):
-        record = self.kelvaroq_record()
+    def test_hawthorn_file_of_series_s_with_the_pins(self):
+        record = self.hawthorn_record()
         self.assertFalse(record["xml_is_dump"])
         self.assertEqual(gamesettings.check_expected(record, PINS)[0], "pass")
         value, where = gamesettings.find_value(record, "advancedGraphics/grassLod")
@@ -392,7 +392,7 @@ class TitleChecks(unittest.TestCase):
         self.assertIn("settings-file experiment", evidence)
 
     def test_the_answers_of_the_settings_file_experiment(self):
-        record = self.kelvaroq_record()
+        record = self.hawthorn_record()
         saved = (gamesettings.TITLE_APPLIES_SETTINGS_XML, gamesettings.TITLE_TAKES_OTHER_CONSOLE_XML)
         self.addCleanup(setattr, gamesettings, "TITLE_APPLIES_SETTINGS_XML", saved[0])
         self.addCleanup(setattr, gamesettings, "TITLE_TAKES_OTHER_CONSOLE_XML", saved[1])
@@ -408,15 +408,15 @@ class TitleChecks(unittest.TestCase):
         self.assertEqual(status, "unknown")
         self.assertIn("the title applies", evidence)
 
-    def test_kelvaroq_file_with_an_unpinned_field_off_fails(self):
-        record = self.kelvaroq_record(lod="0.750000")
+    def test_hawthorn_file_with_an_unpinned_field_off_fails(self):
+        record = self.hawthorn_record(lod="0.750000")
         status, observed, evidence = gamesettings.check_settings_file(record, PINS)
         self.assertEqual(status, "fail")
         self.assertEqual(observed, "lod_scale=0.750000 (Series X 1)")
         self.assertIn("pin them", evidence)
 
-    def test_kelvaroq_without_its_session_log_cannot_prove_the_pins(self):
-        record = self.kelvaroq_record(session=False)
+    def test_hawthorn_without_its_session_log_cannot_prove_the_pins(self):
+        record = self.hawthorn_record(session=False)
         status, _observed, evidence = gamesettings.check_expected(record, PINS)
         self.assertEqual(status, "unknown")
         self.assertIn("session.log", evidence)
@@ -425,13 +425,13 @@ class TitleChecks(unittest.TestCase):
         # Review finding F10: in a job of several games the newest session.log is the last game's, while the
         # frames come from the imported one (step-1, whose log became session-previous.log).
         folder = os.path.join(self.root, "matrix")
-        os.makedirs(os.path.join(folder, "kelvaroq"))
+        os.makedirs(os.path.join(folder, "hawthorn"))
         with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as handle:
-            json.dump({"runner": {"name": "kelvaroq", "kelvaroq": {"run_folder": "step-1",
+            json.dump({"runner": {"name": "hawthorn", "hawthorn": {"run_folder": "step-1",
                                                                    "job_folder": "sweep-20200102-1"}}}, handle)
 
         def write(name, step, lod):
-            with open(os.path.join(folder, "kelvaroq", name), "w", encoding="utf-8") as handle:
+            with open(os.path.join(folder, "hawthorn", name), "w", encoding="utf-8") as handle:
                 handle.write("settings       C:\\K\\benchmarks\\sweep-20200102-1\\%s\\data\\7952987A\\settings.ini: 1 of "
                              "101 options set: grass_lod=%s\n" % (step, lod))
                 handle.write("settings       the title's first settings apply: ours put in: grass_lod %s (the "
@@ -440,12 +440,12 @@ class TitleChecks(unittest.TestCase):
 
         write("session.log", "step-2", "0.8")
         write("session-previous.log", "step-1", "1")
-        record = gamesettings.run_record(folder, "kelvaroq")
-        self.assertEqual(record["log_file"], "kelvaroq\\session-previous.log")
+        record = gamesettings.run_record(folder, "hawthorn")
+        self.assertEqual(record["log_file"], "hawthorn\\session-previous.log")
         self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "pass")
         self.assertEqual(gamesettings.temporal_aa(folder, record)["value"], "1")
-        os.remove(os.path.join(folder, "kelvaroq", "session-previous.log"))
-        record = gamesettings.run_record(folder, "kelvaroq")
+        os.remove(os.path.join(folder, "hawthorn", "session-previous.log"))
+        record = gamesettings.run_record(folder, "hawthorn")
         self.assertIsNone(record["log_file"])
         self.assertIn("names the folder of the imported game", record["log_problem"])
         self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "unknown")
@@ -498,14 +498,14 @@ class TitleChecks(unittest.TestCase):
         run = {"runner": {"name": "alder"}, "profile_container": {"in_place": False, "reason": "none in vendor"}}
         self.assertEqual(gamesettings.check_profile_container(folder, run)[0], "warn")
         self.assertEqual(gamesettings.check_profile_container(folder, {"runner": {"name": "alder"}})[0], "unknown")
-        run = {"runner": {"name": "kelvaroq"}, "profile_container": dict(record, manifest_match=None,
+        run = {"runner": {"name": "hawthorn"}, "profile_container": dict(record, manifest_match=None,
                                                                            same_as_vendor=False, vendor_sha256="b" * 64)}
         status, _observed, evidence = gamesettings.check_profile_container(folder, run)
         self.assertEqual(status, "warn")
         self.assertIn("not rbench's vendor copy", evidence)
 
     def test_summary_for_the_comparison(self):
-        record = self.kelvaroq_record()
+        record = self.hawthorn_record()
         summary = gamesettings.summary(record, PINS)
         self.assertEqual(summary["in_force"], PINS)
         self.assertEqual(summary["file"]["console"], "Xbox Series S")

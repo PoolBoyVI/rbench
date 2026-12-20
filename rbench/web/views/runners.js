@@ -446,17 +446,17 @@
         }, "ghost danger"))) : null);
   }
 
-  function kelvaroqCard(kel, settings) {
-    const shown = !settings || !settings.kelvaroq || settings.kelvaroq.mode !== "off";
+  function hawthornCard(kel, settings) {
+    const shown = !settings || !settings.hawthorn || settings.hawthorn.mode !== "off";
     const sw = RB.switchEl("Show in Run and Compare", shown && kel.installed, async value => {
       try {
-        await RB.api.put("/api/settings", {kelvaroq: {mode: value ? "auto" : "off"}});
+        await RB.api.put("/api/settings", {hawthorn: {mode: value ? "auto" : "off"}});
         await RB.loadRunners();
         RB.render();
       } catch (error) { RB.toastError(error); sw.setChecked(!value); }
     }, {disabled: !kel.installed && shown});
     return h("section", {class: "card mt16"}, h("div", {class: "card-h"},
-      h("div", null, h("div", {class: "rn big"}, RB.swatch(kel.color || RB.colorOf("kelvaroq")), RB.kelName(),
+      h("div", null, h("div", {class: "rn big"}, RB.swatch(kel.color || RB.colorOf("hawthorn")), RB.kelName(),
           h("span", {class: "badge"}, RB.icon(kel.installed && kel.supported !== false ? "good" : kel.installed ? "warn" : "info"), kel.state)),
         h("div", {class: "sub small mt4"}, kel.installed ? `Optional runner, found on this PC. Version ${kel.version || "unknown"}. rbench only starts its command line; it never changes that product's files.`
           : `Optional runner. ${kel.detail || "Not found on this PC."}`),
@@ -469,8 +469,8 @@
   RB.views.runners = async ctx => {
     const tasksSlot = slot("tasks");
     const [runners, settings] = await Promise.all([RB.loadRunners(), RB.api.get("/api/settings").catch(() => null)]);
-    const list = runners.filter(r => r.kind !== "kelvaroq");
-    const kel = runners.find(r => r.kind === "kelvaroq");
+    const list = runners.filter(r => r.kind !== "hawthorn");
+    const kel = runners.find(r => r.kind === "hawthorn");
     const route = ctx.route.parts;
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Runners"), h("div", {class: "sub"}, "Each runner keeps its builds side by side. Results always name the exact build.")),
@@ -482,7 +482,7 @@
       tasksSlot,
       list.length ? h("div", {class: "grid g3"}, list.map(r => runnerCard(ctx, r, tasksSlot)))
         : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))),
-      kel ? kelvaroqCard(kel, settings) : null);
+      kel ? hawthornCard(kel, settings) : null);
     for (const panel of RB.runningTaskPanels(ctx, ["download", "unpack", "build", "nvprofile", "play"], {recentMs: 60000})) tasksSlot.append(panel);
     if (route[0] === "add") RB.openAddRunner(route[1] || "pick", () => { RB.setHash("runners"); RB.render(); });
   };

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Frame figures with Kelvaroq's exact definitions.
+"""Frame figures with Hawthorn's exact definitions.
 
-Every rule here was determined on Kelvaroq's own run folders and checked
+Every rule here was determined on Hawthorn's own run folders and checked
 against its published source (launcher Benchmark.cs, Summarize and rate); it
 reproduces its results.json bit for bit. The order of the floating-point
 operations is part of the definition: the frame times are sorted first and
@@ -21,7 +21,7 @@ FIGURE_KEYS = (
 
 
 def naive_sum(values):
-    # math.fsum and sum() in file order differ from Kelvaroq's value in the last bits.
+    # math.fsum and sum() in file order differ from Hawthorn's value in the last bits.
     total = 0.0
     for value in values:
         total += value
@@ -52,7 +52,7 @@ def low_fps(sorted_values, fraction):
 def low_1pct_fps(sorted_values):
     """1 % low: 1000 / (sum / k) over the slowest k = ceil(n * 0.01) frame times of an ascending list.
 
-    Kelvaroq divides by the mean of the slowest frames, which can differ from 1000 * k / sum in the last bit.
+    Hawthorn divides by the mean of the slowest frames, which can differ from 1000 * k / sum in the last bit.
     """
     n = len(sorted_values)
     if n == 0:

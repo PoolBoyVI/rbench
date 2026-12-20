@@ -454,18 +454,18 @@ class Cleanliness(unittest.TestCase):
                 self.assertEqual(out["clean.dropped_draws"]["status"], "pass")
 
 
-class KelvaroqConditions(unittest.TestCase):
+class HawthornConditions(unittest.TestCase):
 
-    def kelvaroq(self, preset_name, engine_name=None, **more):
+    def hawthorn(self, preset_name, engine_name=None, **more):
         import tempfile
         folder = tempfile.mkdtemp(prefix="rbench-lc-")
         self.addCleanup(__import__("shutil").rmtree, folder, True)
         engine = cs.fixture_text(engine_name) if engine_name else None
-        run = cs.make_kelvaroq_run(folder, preset_name, engine_log=engine, **more)
-        return cs.by_id(logcheck.kelvaroq_conditions(folder, presets.load_preset(preset_name), run)), folder, run
+        run = cs.make_hawthorn_run(folder, preset_name, engine_log=engine, **more)
+        return cs.by_id(logcheck.hawthorn_conditions(folder, presets.load_preset(preset_name), run)), folder, run
 
     def test_standard_with_its_engine_log(self):
-        out, _folder, _run = self.kelvaroq("b", "kelvaroq-0.3.1-standard-engine.log")
+        out, _folder, _run = self.hawthorn("b", "hawthorn-0.3.1-standard-engine.log")
         self.assertEqual(out["conditions.output_size"]["status"], "pass")
         self.assertEqual(out["conditions.upscaler"]["status"], "pass")
         self.assertEqual(out["conditions.frame_generation"]["status"], "pass")
@@ -474,25 +474,25 @@ class KelvaroqConditions(unittest.TestCase):
         self.assertEqual(out["conditions.frame_interval"]["status"], "pass")
 
     def test_preset_a_dlss_model_stays_unknown(self):
-        out, _folder, _run = self.kelvaroq("a", "kelvaroq-preset-a-engine.log")
+        out, _folder, _run = self.hawthorn("a", "hawthorn-preset-a-engine.log")
         self.assertEqual(out["conditions.render_size"]["status"], "pass")
         self.assertEqual(out["conditions.upscaler_mode"]["status"], "pass")
         self.assertEqual(out["conditions.dlss_model"]["status"], "unknown")
         self.assertIn("preset 0", out["conditions.dlss_model"]["observed"])
 
     def test_generated_frames_fail(self):
-        out, _folder, _run = self.kelvaroq("b", generated=5)
+        out, _folder, _run = self.hawthorn("b", generated=5)
         self.assertEqual(out["conditions.frame_generation"]["status"], "fail")
         self.assertEqual(out["conditions.frame_interval"]["status"], "unknown")
 
     def test_a_wrong_setting(self):
-        out, _folder, _run = self.kelvaroq("b", bench={"resolution": "2560x1440", "frame_rate_cap": 30})
+        out, _folder, _run = self.hawthorn("b", bench={"resolution": "2560x1440", "frame_rate_cap": 30})
         self.assertEqual(out["conditions.output_size"]["status"], "fail")
         self.assertEqual(out["conditions.frame_rate_cap"]["status"], "fail")
 
     def test_cleanliness_from_results(self):
-        _out, folder, run = self.kelvaroq("b", compiled=3)
-        found = cs.by_id(logcheck.kelvaroq_cleanliness(folder, cs.windows(), logcheck.Clock(run)))
+        _out, folder, run = self.hawthorn("b", compiled=3)
+        found = cs.by_id(logcheck.hawthorn_cleanliness(folder, cs.windows(), logcheck.Clock(run)))
         self.assertEqual(found["clean.pipelines"]["status"], "fail")
 
 

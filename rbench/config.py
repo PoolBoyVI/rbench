@@ -8,23 +8,23 @@ schema rbench-settings-1 (design 7.3.2):
     {"schema": "rbench-settings-1", "setup_done": false, "game_exe": "<absolute path, local only>",
      "library_dir": null, "runs_dir": null, "capture": {"backend": "auto"},
      "updates": {"check": true, "last_check_utc": null},
-     "kelvaroq": {"mode": "auto", "install_dir": null, "data_dir": null},
+     "hawthorn": {"mode": "auto", "install_dir": null, "data_dir": null},
      "save": {"active": null}, "profile": {"active": null},
      "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
-                  "provider": "shvi", "input": "keys", "kelvaroq_parity": true},
+                  "provider": "shvi", "input": "keys", "hawthorn_parity": true},
      "advanced": {"runner_rights": "standard"}}
 
-defaults.preset null means "by graphics vendor" (presets.default_preset_name); kelvaroq paths null mean Kelvaroq's
+defaults.preset null means "by graphics vendor" (presets.default_preset_name); hawthorn paths null mean Hawthorn's
 default folders. cfg = these keys plus work_dir (the data root) and fake, plus the keys the other modules still read
 from the configuration of the command-line tool this grew out of (presentmon_exe, presentmon_sha256,
-profile_container, kelvaroq.game and kelvaroq.timeout_s, runners, vise).
+profile_container, hawthorn.game and hawthorn.timeout_s, runners, vise).
 
 `bench.py --config <file>` (or RBENCH_CONFIG) still names a file, for tests and fake mode. It may be a settings file
 (settings.example.json) or a configuration file of the old form:
 
     {"work_dir": "D:\data\rbench", "game_exe": "D:\Games\Title\game_scarlett_master.exe", "fake": false,
      "presentmon_exe": "...", "presentmon_sha256": "...", "profile_container": "...",
-     "kelvaroq": {"install_dir": "...", "data_dir": "...", "game": "1", "timeout_s": null},
+     "hawthorn": {"install_dir": "...", "data_dir": "...", "game": "1", "timeout_s": null},
      "runners": {"alder": {"exe": "D:\build\alder\alder.exe", "cache_dir": "D:\cache\alder",
                            "shader_replace": "...", "source_dir": "..."}}}
 
@@ -44,7 +44,7 @@ PRESENTMON_NAME = "PresentMon-2.6.1-x64.exe"
 PRESENTMON_SHA256 = "809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A"
 
 CAPTURE_BACKENDS = ("auto", "direct", "broker", "fake")
-KELVAROQ_MODES = ("auto", "off")
+HAWTHORN_MODES = ("auto", "off")
 ORDERS = ("interleaved", "grouped")
 RUNNER_RIGHTS = ("standard", "inherit")
 PROVIDERS = ("shvi", "vise")
@@ -55,14 +55,14 @@ _ENV_REFERENCE = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%")
 _PRESET_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ZONES = re.compile(r"^(all|\d+(,\d+)*)$")
 _RUNNER_KEYS = {"exe": True, "cache_dir": True, "shader_replace": False, "source_dir": False}
-_KELVAROQ_KEYS = ("mode", "install_dir", "data_dir", "game", "timeout_s")
-# Keys the Kelvaroq adapter reads that only its tests set: "cli" replaces the program that is started and
+_HAWTHORN_KEYS = ("mode", "install_dir", "data_dir", "game", "timeout_s")
+# Keys the Hawthorn adapter reads that only its tests set: "cli" replaces the program that is started and
 # "engine_exe" the engine's process name. A configuration file that names them is refused.
-_KELVAROQ_TEST_KEYS = ("cli", "engine_exe")
-_KELVAROQ_DEFAULTS = {"install_dir": "%LOCALAPPDATA%\\Programs\\Kelvaroq", "data_dir": "%APPDATA%\\Kelvaroq"}
-SETTINGS_KEYS = ("schema", "setup_done", "game_exe", "library_dir", "runs_dir", "capture", "updates", "kelvaroq",
+_HAWTHORN_TEST_KEYS = ("cli", "engine_exe")
+_HAWTHORN_DEFAULTS = {"install_dir": "%LOCALAPPDATA%\\Programs\\Hawthorn", "data_dir": "%APPDATA%\\Hawthorn"}
+SETTINGS_KEYS = ("schema", "setup_done", "game_exe", "library_dir", "runs_dir", "capture", "updates", "hawthorn",
                  "save", "profile", "defaults", "advanced")
-_SETTINGS_BLOCKS = ("capture", "updates", "kelvaroq", "save", "profile", "defaults", "advanced")
+_SETTINGS_BLOCKS = ("capture", "updates", "hawthorn", "save", "profile", "defaults", "advanced")
 # Keys of the old configuration form that the engine's other modules still read.
 LEGACY_KEYS = ("work_dir", "presentmon_exe", "presentmon_sha256", "fake", "runners", "profile_container", "vise")
 _TOP_KEYS = tuple(dict.fromkeys(SETTINGS_KEYS + LEGACY_KEYS))
@@ -84,11 +84,11 @@ def default_settings():
         "runs_dir": None,
         "capture": {"backend": "auto"},
         "updates": {"check": True, "last_check_utc": None},
-        "kelvaroq": {"mode": "auto", "install_dir": None, "data_dir": None},
+        "hawthorn": {"mode": "auto", "install_dir": None, "data_dir": None},
         "save": {"active": None},
         "profile": {"active": None},
         "defaults": {"preset": None, "zones": "all", "repeats": 3, "warm": True, "order": "interleaved",
-                     "provider": "shvi", "input": "keys", "kelvaroq_parity": True},
+                     "provider": "shvi", "input": "keys", "hawthorn_parity": True},
         "advanced": {"runner_rights": "standard"},
     }
 
@@ -138,10 +138,10 @@ def settings_problems(settings):
     if "check" in blocks["updates"]:
         _bool(problems, "updates.check", blocks["updates"]["check"])
     _optional_text(problems, "updates.last_check_utc", blocks["updates"].get("last_check_utc"))
-    if "mode" in blocks["kelvaroq"]:
-        _choice(problems, "kelvaroq.mode", blocks["kelvaroq"]["mode"], KELVAROQ_MODES)
+    if "mode" in blocks["hawthorn"]:
+        _choice(problems, "hawthorn.mode", blocks["hawthorn"]["mode"], HAWTHORN_MODES)
     for key in ("install_dir", "data_dir"):
-        _optional_path(problems, "kelvaroq." + key, blocks["kelvaroq"].get(key))
+        _optional_path(problems, "hawthorn." + key, blocks["hawthorn"].get(key))
     for key in ("save", "profile"):
         _optional_text(problems, key + ".active", blocks[key].get("active"))
     default = blocks["defaults"]
@@ -154,7 +154,7 @@ def settings_problems(settings):
         repeats = default["repeats"]
         if isinstance(repeats, bool) or not isinstance(repeats, int) or not 1 <= repeats <= MAX_REPEATS:
             problems.append("defaults.repeats must be a whole number from 1 to %d, not %r" % (MAX_REPEATS, repeats))
-    for key in ("warm", "kelvaroq_parity"):
+    for key in ("warm", "hawthorn_parity"):
         if key in default:
             _bool(problems, "defaults." + key, default[key])
     for key, allowed in (("order", ORDERS), ("provider", PROVIDERS), ("input", INPUTS)):
@@ -181,7 +181,7 @@ def only_settings(data):
         if key not in data or key == "schema":
             continue
         value = data[key]
-        if key == "kelvaroq" and isinstance(value, dict):
+        if key == "hawthorn" and isinstance(value, dict):
             value = {name: value[name] for name in ("mode", "install_dir", "data_dir") if name in value}
         if isinstance(value, dict) and isinstance(settings.get(key), dict):
             _deep_merge(settings[key], value)
@@ -258,8 +258,8 @@ def defaults():
     the old form at their defaults."""
     cfg = default_settings()
     del cfg["schema"]
-    cfg["kelvaroq"] = {"mode": "auto", "install_dir": _KELVAROQ_DEFAULTS["install_dir"],
-                       "data_dir": _KELVAROQ_DEFAULTS["data_dir"], "game": "1"}
+    cfg["hawthorn"] = {"mode": "auto", "install_dir": _HAWTHORN_DEFAULTS["install_dir"],
+                       "data_dir": _HAWTHORN_DEFAULTS["data_dir"], "game": "1"}
     cfg.update({
         "work_dir": paths.data_root(),
         "presentmon_exe": "",
@@ -318,25 +318,25 @@ def presentmon_default(cfg):
     return os.path.join(cfg["work_dir"], "tools", "presentmon", PRESENTMON_NAME)
 
 
-def _validate_kelvaroq(cfg):
-    kelvaroq = cfg.get("kelvaroq")
-    if not isinstance(kelvaroq, dict):
-        raise ConfigError("kelvaroq must be an object")
-    for key in kelvaroq:
-        if key in _KELVAROQ_TEST_KEYS:
-            raise ConfigError("kelvaroq.%s is not a configuration key (the tests' stand-in for the launcher runner uses it); "
+def _validate_hawthorn(cfg):
+    hawthorn = cfg.get("hawthorn")
+    if not isinstance(hawthorn, dict):
+        raise ConfigError("hawthorn must be an object")
+    for key in hawthorn:
+        if key in _HAWTHORN_TEST_KEYS:
+            raise ConfigError("hawthorn.%s is not a configuration key (the tests' stand-in for the launcher runner uses it); "
                               "remove it" % key)
-        if key not in _KELVAROQ_KEYS:
-            raise ConfigError("kelvaroq.%s: unknown key (known: %s)" % (key, ", ".join(_KELVAROQ_KEYS)))
-    kelvaroq.setdefault("mode", "auto")
-    kelvaroq.setdefault("game", "1")
+        if key not in _HAWTHORN_KEYS:
+            raise ConfigError("hawthorn.%s: unknown key (known: %s)" % (key, ", ".join(_HAWTHORN_KEYS)))
+    hawthorn.setdefault("mode", "auto")
+    hawthorn.setdefault("game", "1")
     for key in ("install_dir", "data_dir"):
-        kelvaroq[key] = _path(kelvaroq.get(key), "kelvaroq." + key)
-    if not isinstance(kelvaroq.get("game"), str) or not kelvaroq["game"]:
-        raise ConfigError("kelvaroq.game must be a non-empty string")
-    timeout = kelvaroq.get("timeout_s")
+        hawthorn[key] = _path(hawthorn.get(key), "hawthorn." + key)
+    if not isinstance(hawthorn.get("game"), str) or not hawthorn["game"]:
+        raise ConfigError("hawthorn.game must be a non-empty string")
+    timeout = hawthorn.get("timeout_s")
     if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0):
-        raise ConfigError("kelvaroq.timeout_s must be a number of seconds above 0, or null for the launcher runner's own "
+        raise ConfigError("hawthorn.timeout_s must be a number of seconds above 0, or null for the launcher runner's own "
                           "estimate")
 
 
@@ -382,7 +382,7 @@ def validate(cfg):
     if cfg.get("vise") is not None and not isinstance(cfg["vise"], dict):
         raise ConfigError("vise must be an object")
     for key in _SETTINGS_BLOCKS:
-        if key == "kelvaroq":
+        if key == "hawthorn":
             continue
         block = cfg.get(key)
         if block is None:
@@ -390,7 +390,7 @@ def validate(cfg):
         elif isinstance(block, dict):
             cfg[key] = _deep_merge(copy.deepcopy(default_settings()[key]), block)
     cfg.setdefault("setup_done", False)
-    _validate_kelvaroq(cfg)
+    _validate_hawthorn(cfg)
     problems = settings_problems(only_settings(cfg))
     if problems:
         raise ConfigError("; ".join(problems))
@@ -399,14 +399,14 @@ def validate(cfg):
 
 
 def _settings_over_defaults(cfg, loaded):
-    """Lay a loaded file over the defaults (null Kelvaroq folders of a settings file mean the default ones)."""
+    """Lay a loaded file over the defaults (null Hawthorn folders of a settings file mean the default ones)."""
     loaded = copy.deepcopy(loaded)
     loaded.pop("schema", None)
-    kelvaroq = loaded.get("kelvaroq")
-    if isinstance(kelvaroq, dict):
+    hawthorn = loaded.get("hawthorn")
+    if isinstance(hawthorn, dict):
         for key in ("install_dir", "data_dir"):
-            if key in kelvaroq and kelvaroq[key] in (None, ""):
-                del kelvaroq[key]
+            if key in hawthorn and hawthorn[key] in (None, ""):
+                del hawthorn[key]
     if "game_exe" in loaded and loaded["game_exe"] is None:
         loaded["game_exe"] = ""
     return _merge(cfg, loaded, "config")
@@ -471,27 +471,27 @@ def save_cfg_settings(cfg, partial=None):
     for key in SETTINGS_KEYS:
         if key == "schema":
             continue
-        if key == "kelvaroq":
-            cfg["kelvaroq"]["mode"] = saved["kelvaroq"]["mode"]
+        if key == "hawthorn":
+            cfg["hawthorn"]["mode"] = saved["hawthorn"]["mode"]
             for name in ("install_dir", "data_dir"):
-                if saved["kelvaroq"][name]:
-                    cfg["kelvaroq"][name] = saved["kelvaroq"][name]
+                if saved["hawthorn"][name]:
+                    cfg["hawthorn"][name] = saved["hawthorn"][name]
             continue
         cfg[key] = copy.deepcopy(saved[key])
     return saved
 
 
 def settings_of(cfg):
-    """The settings part of a configuration (what GET /api/settings answers); Kelvaroq's default folders as null."""
+    """The settings part of a configuration (what GET /api/settings answers); Hawthorn's default folders as null."""
     settings = only_settings(cfg)
-    kelvaroq = settings["kelvaroq"]
+    hawthorn = settings["hawthorn"]
     for key in ("install_dir", "data_dir"):
         try:
-            default = os.path.normpath(_expand(_KELVAROQ_DEFAULTS[key], "kelvaroq." + key, os.environ))
+            default = os.path.normpath(_expand(_HAWTHORN_DEFAULTS[key], "hawthorn." + key, os.environ))
         except ConfigError:
             default = None
-        if kelvaroq.get(key) and default and os.path.normcase(kelvaroq[key]) == os.path.normcase(default):
-            kelvaroq[key] = None
+        if hawthorn.get(key) and default and os.path.normcase(hawthorn[key]) == os.path.normcase(default):
+            hawthorn[key] = None
     for key in ("library_dir", "runs_dir"):
         settings[key] = settings.get(key) or None
     return settings

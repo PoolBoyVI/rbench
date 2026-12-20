@@ -235,8 +235,8 @@ def skip_without_real_data(case, found, what):
         case.skipTest("no %s under %s" % (what, REAL_DATA))
 
 
-def is_kelvaroq_results(path):
-    """Kelvaroq's results.json, told by its content: zones and summary, beside presents.csv and scenario.jsonl."""
+def is_hawthorn_results(path):
+    """Hawthorn's results.json, told by its content: zones and summary, beside presents.csv and scenario.jsonl."""
     folder = os.path.dirname(path)
     if os.path.basename(path) != "results.json" or not all(
             os.path.isfile(os.path.join(folder, name)) for name in ("presents.csv", "scenario.jsonl")):
@@ -249,13 +249,13 @@ def is_kelvaroq_results(path):
     return isinstance(data, dict) and isinstance(data.get("zones"), list) and isinstance(data.get("summary"), dict)
 
 
-def kelvaroq_runs():
-    """Kelvaroq run folders under RBENCH_REAL_DATA, found by their files and content (no run id is named here)."""
-    return [os.path.dirname(path) for path in real_data_files(is_kelvaroq_results)]
+def hawthorn_runs():
+    """Hawthorn run folders under RBENCH_REAL_DATA, found by their files and content (no run id is named here)."""
+    return [os.path.dirname(path) for path in real_data_files(is_hawthorn_results)]
 
 
-def recompute_kelvaroq_run(folder):
-    """(pairs, note): every figure of Kelvaroq's results.json beside ours, from its presents.csv and scenario.jsonl."""
+def recompute_hawthorn_run(folder):
+    """(pairs, note): every figure of Hawthorn's results.json beside ours, from its presents.csv and scenario.jsonl."""
     with open(os.path.join(folder, "results.json"), encoding="utf-8-sig") as handle:
         reference = json.load(handle)
     if reference.get("status") != "complete" or not reference.get("zones"):
@@ -299,17 +299,17 @@ def recompute_kelvaroq_run(folder):
     return pairs, None
 
 
-class KelvaroqRuns(unittest.TestCase):
-    """Opt-in: RBENCH_REAL_DATA=<folder> with Kelvaroq run folders (results.json, presents.csv, scenario.jsonl)."""
+class HawthornRuns(unittest.TestCase):
+    """Opt-in: RBENCH_REAL_DATA=<folder> with Hawthorn run folders (results.json, presents.csv, scenario.jsonl)."""
 
-    def test_every_figure_of_kelvaroqs_own_results_is_reproduced_exactly(self):
-        runs = kelvaroq_runs()
-        skip_without_real_data(self, runs, "Kelvaroq run folders")
+    def test_every_figure_of_hawthorns_own_results_is_reproduced_exactly(self):
+        runs = hawthorn_runs()
+        skip_without_real_data(self, runs, "Hawthorn run folders")
         compared = 0
         worst = 0.0
         used = 0
         for folder in runs:
-            pairs, note = recompute_kelvaroq_run(folder)
+            pairs, note = recompute_hawthorn_run(folder)
             if pairs is None:
                 continue
             used += 1
@@ -319,8 +319,8 @@ class KelvaroqRuns(unittest.TestCase):
                     worst = max(worst, abs(mine - theirs) / abs(theirs) if theirs else float("inf"))
                 self.assertEqual(mine, theirs, "run %d: %s" % (used, label))
         if not used:
-            self.skipTest("no complete Kelvaroq run without frame generation under %s" % REAL_DATA)
-        sys.stderr.write("[%d Kelvaroq run(s), %d values compared, largest relative deviation %r] "
+            self.skipTest("no complete Hawthorn run without frame generation under %s" % REAL_DATA)
+        sys.stderr.write("[%d Hawthorn run(s), %d values compared, largest relative deviation %r] "
                          % (used, compared, worst))
         self.assertEqual(worst, 0.0)
 

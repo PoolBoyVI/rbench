@@ -16,7 +16,7 @@ alder) or "tequila" (profile larp-generic, prefix TEQUILA) get the full set.
                                                                    exe's own strings, 1200 s
 
 Where a runner comes from (resolve): the runner library (rbench.library, its records app-runner-1 and app-build-1);
-Kelvaroq (an optional runner with an adapter of its own); a runner of a configuration file in the old form (bench.py
+Hawthorn (an optional runner with an adapter of its own); a runner of a configuration file in the old form (bench.py
 --config, runners.alder.exe ...); and, with "fake": true, the stand-ins alder, birch and spruce.
 
 Liveness of a runner is "new bytes in runner.log", never a parsed line: the markers below only feed the progress
@@ -58,7 +58,7 @@ FORBIDDEN_SUFFIXES["larp-generic"] = tuple(dict.fromkeys(
 
 @dataclass(frozen=True)
 class RunnerProfile:
-    name: str                  # "alder" | "birch" | "spruce" | "larp-generic" (and "kelvaroq" for Kelvaroq)
+    name: str                  # "alder" | "birch" | "spruce" | "larp-generic" (and "hawthorn" for Hawthorn)
     prefix: str                # None for larp-generic: taken from the build's detection
     startup_timeout_s: int     # process start to the first plugin event
     accept_until_s: int        # last scripted accept (input method "script")
@@ -81,10 +81,10 @@ PROFILES = {
                                   generic=True),
 }
 NAMED_PROFILES = ("alder", "birch", "spruce")
-KELVAROQ = "kelvaroq"
-KELVAROQ_ENGINE_EXE = "kelvaroq-engine.exe"
-KELVAROQ_CLI_EXE = "kelvaroq-cli.exe"
-KELVAROQ_PROFILE = RunnerProfile(KELVAROQ, None, 0, 0, "", ())
+HAWTHORN = "hawthorn"
+HAWTHORN_ENGINE_EXE = "hawthorn-engine.exe"
+HAWTHORN_CLI_EXE = "hawthorn-cli.exe"
+HAWTHORN_PROFILE = RunnerProfile(HAWTHORN, None, 0, 0, "", ())
 
 
 @dataclass(frozen=True)
@@ -93,12 +93,12 @@ class RunnerDef:
     name: str                  # runner id: ASCII slug [a-z0-9-]{1,24}; run folder names use it
     display_name: str          # the user's name for it (any text, shown only)
     profile: RunnerProfile
-    prefix: str                # environment prefix without the underscore ("LARP", "TEQUILA"); None for Kelvaroq
+    prefix: str                # environment prefix without the underscore ("LARP", "TEQUILA"); None for Hawthorn
     exe_name: str
     startup_timeout_s: int
     accept_until_s: int
-    build_key: str = None      # None for Kelvaroq and for a runner of an old configuration file
-    kind: str = "library"      # library | configured | fake | kelvaroq
+    build_key: str = None      # None for Hawthorn and for a runner of an old configuration file
+    kind: str = "library"      # library | configured | fake | hawthorn
     build: dict = field(default=None, compare=False, hash=False, repr=False)      # build.json of the library
     record: dict = field(default=None, compare=False, hash=False, repr=False)     # runner.json of the library
 
@@ -114,7 +114,7 @@ def _builtin(name, kind="configured", build_key=None):
 
 # The three runners of an old configuration file (runners.alder.exe ...) and of fake mode, by their profile names.
 SOURCE_RUNNERS = {name: _builtin(name) for name in NAMED_PROFILES}
-ALL_RUNNERS = NAMED_PROFILES + (KELVAROQ,)
+ALL_RUNNERS = NAMED_PROFILES + (HAWTHORN,)
 
 PROVIDERS = ("shvi", "vise")
 INPUT_METHODS = ("keys", "script")
@@ -124,7 +124,7 @@ DEFAULT_INPUT = {"shvi": "keys", "vise": "script"}
 HOST_ITEMS = ("D3D12", "dlss", "streamline", "ultrawide", "pipeline-lists", "bindings.ini")
 
 # A runner or engine of this name that is not ours means the user started a game.
-FOREIGN_PROCESSES = ("alder.exe", "birch.exe", "spruce.exe", "larp.exe", KELVAROQ_ENGINE_EXE)
+FOREIGN_PROCESSES = ("alder.exe", "birch.exe", "spruce.exe", "larp.exe", HAWTHORN_ENGINE_EXE)
 BUILD_PROCESSES = ("cargo.exe", "rustc.exe")
 BLOCKING_PROCESSES = FOREIGN_PROCESSES + BUILD_PROCESSES
 # With "fake": true the real names are not looked at (the user may be playing
@@ -134,12 +134,12 @@ FAKE_FOREIGN_PROCESS = "rbench-fake-foreign.exe"
 # Inherited variables with these prefixes never reach a runner: Birch v1.1.0
 # reads LARP_* as its own, and the runners hash unknown PREFIX_* variables
 # into a cache identity. A runner's own prefix is stripped as well (strip_prefixes).
-ENV_STRIP_PREFIXES = ("LARP_", "BIRCH_", "SPRUCE_", "KELVAROQ_", "VICTORY_", "BENCHMARK_", "VISE_",
+ENV_STRIP_PREFIXES = ("LARP_", "BIRCH_", "SPRUCE_", "HAWTHORN_", "VICTORY_", "BENCHMARK_", "VISE_",
                       "VKD3D_", "RBENCH_")
 # Variable suffixes the harness must never set for a runner (both change the
-# cache identity), and plugin or engine variables that belong to Kelvaroq.
+# cache identity), and plugin or engine variables that belong to Hawthorn.
 FORBIDDEN_RUNNER_SUFFIXES = ("MODS_DIR", "NO_MODS")
-FORBIDDEN_VARIABLES = ("BENCHMARK_FRAME_FILE", "BENCHMARK_POST_PHYSICS_TICK", "KELVAROQ_KEYS_FILE")
+FORBIDDEN_VARIABLES = ("BENCHMARK_FRAME_FILE", "BENCHMARK_POST_PHYSICS_TICK", "HAWTHORN_KEYS_FILE")
 
 
 class UnknownRunner(KeyError):
@@ -197,12 +197,12 @@ def get(name):
     return SOURCE_RUNNERS[name]
 
 
-def is_kelvaroq(runner_id):
-    return getattr(runner_id, "name", runner_id) == KELVAROQ
+def is_hawthorn(runner_id):
+    return getattr(runner_id, "name", runner_id) == HAWTHORN
 
 
 def strip_prefixes(runner=None):
-    """The prefixes of inherited variables that never reach a runner: the family's, Kelvaroq's, the plugin's, this
+    """The prefixes of inherited variables that never reach a runner: the family's, Hawthorn's, the plugin's, this
     tool's, and the runner's own prefix (a generic runner's TEQUILA_ is no less part of its cache identity)."""
     prefixes = list(ENV_STRIP_PREFIXES)
     prefix = getattr(runner, "prefix", None)
@@ -235,8 +235,8 @@ def profile_for(detected):
 
 def profile_of_run(run):
     """(profile name, prefix) of a run from its run.json: rbench-run-2 records them in its runner block; an
-    rbench-run-1 run is mapped by its runner's name (alder, birch, spruce: itself and its prefix; kelvaroq:
-    kelvaroq). (None, None) when it cannot be told."""
+    rbench-run-1 run is mapped by its runner's name (alder, birch, spruce: itself and its prefix; hawthorn:
+    hawthorn). (None, None) when it cannot be told."""
     block = (run or {}).get("runner") if isinstance(run, dict) else None
     block = block if isinstance(block, dict) else {}
     profile = block.get("profile")
@@ -248,8 +248,8 @@ def profile_of_run(run):
     name = block.get("name")
     if name in PROFILES and name in NAMED_PROFILES:
         return name, PROFILES[name].prefix
-    if name == KELVAROQ:
-        return KELVAROQ, None
+    if name == HAWTHORN:
+        return HAWTHORN, None
     return None, None
 
 
@@ -263,8 +263,8 @@ def _library():
         return None
 
 
-def kelvaroq_def():
-    return RunnerDef(KELVAROQ, "Kelvaroq", KELVAROQ_PROFILE, None, KELVAROQ_ENGINE_EXE, 0, 0, None, "kelvaroq")
+def hawthorn_def():
+    return RunnerDef(HAWTHORN, "Hawthorn", HAWTHORN_PROFILE, None, HAWTHORN_ENGINE_EXE, 0, 0, None, "hawthorn")
 
 
 def _library_record(library, cfg, runner_id):
@@ -312,8 +312,8 @@ def resolve(cfg, runner_id, build_key=None):
         return runner_id
     if not isinstance(runner_id, str) or not runner_id:
         raise UnknownRunner("no runner named")
-    if runner_id == KELVAROQ:
-        return kelvaroq_def()
+    if runner_id == HAWTHORN:
+        return hawthorn_def()
     library = _library()
     if library is not None:
         record = _library_record(library, cfg, runner_id)
@@ -335,7 +335,7 @@ def resolve(cfg, runner_id, build_key=None):
 
 def runner_ids(cfg):
     """The ids a run may name: the library's runners, the runners of an old configuration file, the fake stand-ins
-    in fake mode, and kelvaroq."""
+    in fake mode, and hawthorn."""
     ids = []
     library = _library()
     if library is not None:
@@ -349,7 +349,7 @@ def runner_ids(cfg):
     for name in NAMED_PROFILES:
         if name not in ids and (name in ((cfg or {}).get("runners") or {}) or (cfg or {}).get("fake")):
             ids.append(name)
-    ids.append(KELVAROQ)
+    ids.append(HAWTHORN)
     return ids
 
 
@@ -361,8 +361,8 @@ def build_label(runner):
     exe = build.get("exe") or {}
     sha8 = str(exe.get("sha256") or "")[:8]
     kind = source.get("kind")
-    if runner.kind == "kelvaroq":
-        return "Kelvaroq"
+    if runner.kind == "hawthorn":
+        return "Hawthorn"
     if runner.kind == "fake":
         return "fake build"
     if runner.kind == "configured":
@@ -379,7 +379,7 @@ def build_label(runner):
 
 
 def build_kind(runner):
-    if runner.kind in ("kelvaroq", "fake", "configured"):
+    if runner.kind in ("hawthorn", "fake", "configured"):
         return runner.kind
     kind = ((runner.build or {}).get("source") or {}).get("kind")
     return kind if kind in ("release", "source", "picked") else "library"

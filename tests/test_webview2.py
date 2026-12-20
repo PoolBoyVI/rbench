@@ -21,7 +21,7 @@ from rbench import webview2
 
 WINDOWS = sys.platform == "win32"
 GAME_AND_RUNNER_IMAGES = ("alder.exe", "birch.exe", "spruce.exe", "game_scarlett_master.exe",
-                          "kelvaroq-engine.exe", "Kelvaroq.exe")
+                          "hawthorn-engine.exe", "Hawthorn.exe")
 
 
 def game_or_runner_running():
@@ -338,7 +338,7 @@ class LiveWebView(unittest.TestCase):
         if not runtime["installed"]:
             raise unittest.SkipTest("the WebView2 Runtime is not installed on this PC: %s" % runtime["detail"])
         if game_or_runner_running():
-            raise unittest.SkipTest("the game, a runner or Kelvaroq runs: the WebView2 test waits for another time")
+            raise unittest.SkipTest("the game, a runner or Hawthorn runs: the WebView2 test waits for another time")
         from rbench import hostbridge, server, tasks
         cls.root = core_support.temp_dir()
         cls.environ = mock.patch.dict(os.environ, {"LOCALAPPDATA": os.path.join(cls.root, "Local"),

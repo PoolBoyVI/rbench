@@ -179,7 +179,7 @@ def display_record(start="open", end=None):
 
 
 def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
-    """run.json of the synthetic run (specification 7.1). runner: alder, birch, spruce, kelvaroq, or a library
+    """run.json of the synthetic run (specification 7.1). runner: alder, birch, spruce, hawthorn, or a library
     runner of LIBRARY_RUNNERS; schema rbench-run-2 adds the fields design 7.3.3b names (a library runner always
     gets them)."""
     if runner in LIBRARY_RUNNERS:
@@ -217,7 +217,7 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
         })
         record["env"] = env
     else:
-        record["provider"] = record["input"] = "kelvaroq"
+        record["provider"] = record["input"] = "hawthorn"
     if schema == "rbench-run-2":
         record_v2(record, runner, profile, prefix, display_name)
     return record
@@ -226,17 +226,17 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
 def record_v2(record, runner, profile, prefix, display_name):
     """The fields rbench-run-2 adds (design 7.3.3b), as the harness writes them for a library runner."""
     record["schema"] = "rbench-run-2"
-    kelvaroq = runner == "kelvaroq"
-    record["runner"].update({"display_name": display_name, "profile": None if kelvaroq else profile,
+    hawthorn = runner == "hawthorn"
+    record["runner"].update({"display_name": display_name, "profile": None if hawthorn else profile,
                              "prefix": prefix, "generic": profile == "larp-generic", "integrity": "medium",
                              "rights_setting": "standard", "nvprofile": "set"})
-    record["build"] = ({"key": None, "kind": "kelvaroq", "label": "Kelvaroq"} if kelvaroq else
+    record["build"] = ({"key": None, "kind": "hawthorn", "label": "Hawthorn"} if hawthorn else
                        {"key": "rel-v1.0.0-0a0a0a0a", "kind": "release", "label": "v1.0.0 (release, exe 0a0a0a0a)",
                         "repo": None, "tag": "v1.0.0", "commit": None, "exe_sha256": "0a0a0a0a", "toolchain": None})
-    record["hook_pack"] = ({"kelvaroq_own": True} if kelvaroq else
-                           {"version": 1, "provider": "shvi", "kelvaroq_own": False, "hook_sha256": "d0d0d0d0",
+    record["hook_pack"] = ({"hawthorn_own": True} if hawthorn else
+                           {"version": 1, "provider": "shvi", "hawthorn_own": False, "hook_sha256": "d0d0d0d0",
                             "plugin_sha256": "e0e0e0e0", "natives_sha256": None})
-    record["save"] = {"kind": "kelvaroq-bundled" if kelvaroq else "own", "sha256": "5a7e00000001", "snapshot": "S1"}
+    record["save"] = {"kind": "hawthorn-bundled" if hawthorn else "own", "sha256": "5a7e00000001", "snapshot": "S1"}
     record["route"]["fingerprint"] = "a1b2c3d4e5f60718"
     record["machine"]["gpu_vendor"] = "nvidia"
     record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1, "parity": None}
@@ -287,15 +287,15 @@ def write_container(title_dir, version="v1"):
 
 
 def session_log(preset):
-    """Kelvaroq's session.log of a run of the preset: the engine's settings lines (format of its real ones)."""
-    block = presets.kelvaroq_plan(preset)["set"]
+    """Hawthorn's session.log of a run of the preset: the engine's settings lines (format of its real ones)."""
+    block = presets.hawthorn_plan(preset)["set"]
     block.pop("frame_rate_cap", None)
     own = gamesettings.SERIES_X
     put = ["%s %s (the title's %s)" % (key, value, own[key]) for key, value in block.items() if key in own]
     return ("console        Xbox Series X\n"
-            "settings       C:\\work\\kelvaroq\\run\\data\\7952987A\\settings.ini: %d of 101 options set: %s\n"
+            "settings       C:\\work\\hawthorn\\run\\data\\7952987A\\settings.ini: %d of 101 options set: %s\n"
             "settings       the title's first settings apply: ours put in: %s\n"
-            "2026-12-15T06:15:31.044243Z  INFO kelvaroq_hle::settings: settings: title temporal AA requested=2.0 "
+            "2026-12-15T06:15:31.044243Z  INFO hawthorn_hle::settings: settings: title temporal AA requested=2.0 "
             "effective=1.0\n"
             % (len(block), ", ".join("%s=%s" % item for item in block.items()), ", ".join(put)))
 
@@ -345,19 +345,19 @@ def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, res
     return run
 
 
-def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, generated=0, compiled=0, route=None,
+def make_hawthorn_run(folder, preset_name="b", engine_log=None, bench=None, generated=0, compiled=0, route=None,
                       session=True, schema="rbench-run-1"):
-    """Write a synthetic run folder shaped as the Kelvaroq adapter leaves it and return its run.json dict."""
+    """Write a synthetic run folder shaped as the Hawthorn adapter leaves it and return its run.json dict."""
     route = route or synthetic_route()
-    run = run_record("kelvaroq", preset_name, schema=schema)
+    run = run_record("hawthorn", preset_name, schema=schema)
     run["profile_container"] = {"in_place": True, "source": "the launcher runner's run folder", "name": "SettingsProfileSettings~x",
                                 "container": CONTAINER, "versions": ["v8"], "files": 3, "sha256": "a" * 64,
                                 "vendor_sha256": "a" * 64, "same_as_vendor": True}
     write_json(os.path.join(folder, "run.json"), run)
-    inner = os.path.join(folder, "kelvaroq")
+    inner = os.path.join(folder, "hawthorn")
     os.makedirs(inner, exist_ok=True)
     write_json(os.path.join(inner, "capabilities.json"),
-               {"format": "kelvaroq-capabilities", "title_own": {"console": "series-x", "values": gamesettings.SERIES_X}})
+               {"format": "hawthorn-capabilities", "title_own": {"console": "series-x", "values": gamesettings.SERIES_X}})
     if session:
         with open(os.path.join(inner, "session.log"), "w", encoding="utf-8", newline="\n") as handle:
             handle.write(session_log(presets.load_preset(preset_name)))
@@ -370,7 +370,7 @@ def make_kelvaroq_run(folder, preset_name="b", engine_log=None, bench=None, gene
     settings.update(bench or {})
     write_json(os.path.join(inner, "bench-settings.json"), settings)
     write_json(os.path.join(inner, "results.json"),
-               {"format": "kelvaroq-virage-results", "version": 2, "status": "complete", "failure": None,
+               {"format": "hawthorn-virage-results", "version": 2, "status": "complete", "failure": None,
                 "settings": settings, "observed": {"compiled_pipelines": compiled}})
     with open(os.path.join(inner, "scenario.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
         handle.write("\n".join(event_lines(run["passes"])) + "\n")

@@ -11,9 +11,9 @@ The checks, by group (ids in checks.json):
 - run.*          every planned measured pass finished; flags the harness raised (and
                  session_ended when the capture record says the Windows session ended); the PC ran on
                  mains power; the game's frames could be seen on a screen at the start and the end
-                 (run.display); for Kelvaroq, Kelvaroq's own verdict on the game it played.
-- conditions.*   the rendering conditions of the preset held (logcheck.py). For Kelvaroq
-                 they come from the files imported into <run>\kelvaroq\.
+                 (run.display); for Hawthorn, Hawthorn's own verdict on the game it played.
+- conditions.*   the rendering conditions of the preset held (logcheck.py). For Hawthorn
+                 they come from the files imported into <run>\hawthorn\.
 - clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
                  line, no exception report inside the pass (logcheck.py).
 - camera.*       per pass: the camera followed the route, and each quarter of the flight
@@ -24,7 +24,7 @@ The checks, by group (ids in checks.json):
 - title.*        the title's own settings (gamesettings.py): the pins the preset names
                  (expect.title_settings) as the runner put them in; the title's start values
                  are its Series X values; the settings.xml the title could load holds nothing
-                 that is neither pinned nor the Series X value; for Kelvaroq, what would change
+                 that is neither pinned nor the Series X value; for Hawthorn, what would change
                  if the title applied the file its launcher put in (`unknown` until a
                  settings-file experiment has answered); the settings profile container
                  was rbench's copy and unchanged; the title's temporal anti-aliasing field
@@ -33,7 +33,7 @@ The checks, by group (ids in checks.json):
 - capture.backend, runner.integrity, runner.nvprofile, save.kind, hook.pack  (rbench-run-2 runs)
                  how the frames were captured (direct or through the broker; fake measures
                  nothing); the runner's rights against the setting; the runner's NVIDIA
-                 driver profile; the save the run started from (Kelvaroq's bundled one for a
+                 driver profile; the save the run started from (Hawthorn's bundled one for a
                  parity job); the hook pack that hosted the flight.
 - evidence.unknown  one entry that lists the checks that answered `unknown`.
 - timed.*        a timed run only (run.json "mode": "timed", timed.py): the recording lasted the seconds asked
@@ -48,7 +48,7 @@ The checks, by group (ids in checks.json):
                  the Lab as it is. What the player says about the game's settings is recorded, not checked.
 
 The checks dispatch on the run's profile (runners.profile_of_run: alder, birch, spruce,
-larp-generic, kelvaroq) and its environment prefix, not on the runner's name, so a library
+larp-generic, hawthorn) and its environment prefix, not on the runner's name, so a library
 runner such as `my-alder` (profile alder) or a generic one with its own prefix gets the same
 checks as alder; an rbench-run-1 run is mapped by its runner's name.
 
@@ -80,7 +80,7 @@ The verdict, and the reasoning for each class, so that the next reader can disag
 - The game's frames could not be seen on any screen at the start or at the end of the run (the
   laptop's lid closed with no other screen, or the display off): such a run can fly the whole
   route while PresentMon records nothing, and a closed laptop cools differently from an open one.
-- Kelvaroq itself did not accept the game it played (its own results.json status is not
+- Hawthorn itself did not accept the game it played (its own results.json status is not
   complete: a freeze, stalled pictures, its timing check), even if every flight finished.
 - The frame capture is not healthy by results.json capture_health (another swap chain inside
   a measured window, rows of another exe, a window without frame times ...): the report says
@@ -106,12 +106,12 @@ something the reader should know.
   was loaded, Streamline was not in use, a variable of the runner that the preset does
   not name was set, more than one swap chain presented, the preset file has changed
   since the run, a warm-lap pass (not measured) failed its camera check.
-- The title's temporal anti-aliasing field is not the title's own value (Kelvaroq's engine
+- The title's temporal anti-aliasing field is not the title's own value (Hawthorn's engine
   makes it 1 where the title asks 2): what that changes is not known yet.
 - Any check answered `unknown`: part of the proof is missing. That is the standing
   state of three things by design: preset b (with the upscaler off no runner logs a
-  render size), Kelvaroq's DLSS model (its log prints 0, its own table), and whether the
-  title applies the settings.xml Kelvaroq's launcher puts into its runs (title.file_applied).
+  render size), Hawthorn's DLSS model (its log prints 0, its own table), and whether the
+  title applies the settings.xml Hawthorn's launcher puts into its runs (title.file_applied).
 
 `valid`: no `fail`, no `warn`, hence also no `unknown`.
 """
@@ -132,14 +132,14 @@ FLAG_TEXT = {
     "runner_killed": "the runner did not close when asked and was terminated after the flight",
     "no_profile_container": "the settings profile container was not in the data folder (see title.profile_container)",
     "fake": "the fake runner and a synthetic capture: this run tests the tool and measures nothing",
-    "kelvaroq_panel_shown": "the launcher runner drew its performance panel over the measured pictures",
-    "kelvaroq_matrix_job": "the launcher runner played the preset as a job of several games; one of them was imported",
-    "kelvaroq_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, "
+    "hawthorn_panel_shown": "the launcher runner drew its performance panel over the measured pictures",
+    "hawthorn_matrix_job": "the launcher runner played the preset as a job of several games; one of them was imported",
+    "hawthorn_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, "
                                    "without a warm lap having been asked for",
-    "kelvaroq_game_not_complete": "the launcher runner's own verdict on the imported game is not complete "
-                                  "(see run.kelvaroq_own_status)",
+    "hawthorn_game_not_complete": "the launcher runner's own verdict on the imported game is not complete "
+                                  "(see run.hawthorn_own_status)",
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
-    "kelvaroq_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
+    "hawthorn_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
                               "the job)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
                      "and the capture broker stopped PresentMon in order",
@@ -222,7 +222,7 @@ def _load_route(name):
 
 def _windows(run_dir, run, runner):
     """(windows, problem) from the events file by rbench.scenario."""
-    folder = os.path.join(run_dir, "kelvaroq") if runner == "kelvaroq" else run_dir
+    folder = os.path.join(run_dir, "hawthorn") if runner == "hawthorn" else run_dir
     path = os.path.join(folder, "scenario.jsonl")
     if not os.path.isfile(path):
         return [], "%s does not exist" % os.path.relpath(path, run_dir)
@@ -293,23 +293,23 @@ def _power_entry(machine):
     return entry("run.power", "unknown", want, "", "run.json does not record the power source")
 
 
-def _kelvaroq_own_entries(run_dir):
-    """run.kelvaroq_own_status: Kelvaroq's own verdict on the game that was imported (kelvaroq\\results.json).
-    Kelvaroq fails a game for a freeze, stalled pictures or its timing check even when every flight finished;
-    such a game is not a measurement for Kelvaroq, so it is none for rbench either."""
+def _hawthorn_own_entries(run_dir):
+    """run.hawthorn_own_status: Hawthorn's own verdict on the game that was imported (hawthorn\\results.json).
+    Hawthorn fails a game for a freeze, stalled pictures or its timing check even when every flight finished;
+    such a game is not a measurement for Hawthorn, so it is none for rbench either."""
     want = "the launcher runner's own status of the imported game: complete"
-    own, problem = _load(os.path.join(run_dir, "kelvaroq", "results.json"))
+    own, problem = _load(os.path.join(run_dir, "hawthorn", "results.json"))
     if own is None:
-        return [entry("run.kelvaroq_own_status", "unknown", want, "", problem)]
+        return [entry("run.hawthorn_own_status", "unknown", want, "", problem)]
     status = own.get("status")
     failure = own.get("failure")
     observed = "status %s" % status
     if failure:
         observed += "; failure %s" % (failure if isinstance(failure, str) else json.dumps(failure, sort_keys=True))
     if status == "complete":
-        return [entry("run.kelvaroq_own_status", "pass", want, observed, "kelvaroq\\results.json")]
-    return [entry("run.kelvaroq_own_status", "fail", want, observed,
-                  "kelvaroq\\results.json: the launcher runner did not accept this game itself, so its figures are not a "
+        return [entry("run.hawthorn_own_status", "pass", want, observed, "hawthorn\\results.json")]
+    return [entry("run.hawthorn_own_status", "fail", want, observed,
+                  "hawthorn\\results.json: the launcher runner did not accept this game itself, so its figures are not a "
                   "measurement even where its flights finished")]
 
 
@@ -326,8 +326,8 @@ def _camera_entries(run_dir, runner, windows, route, route_problem, speed=1.0):
         zone = camcheck.zone_of(route, window.get("zone")) if route else None
         name = "p%s-flight-camera.csv" % number
         candidates = [os.path.join(run_dir, name)]
-        if runner == "kelvaroq":
-            candidates.insert(0, os.path.join(run_dir, "kelvaroq", name))
+        if runner == "hawthorn":
+            candidates.insert(0, os.path.join(run_dir, "hawthorn", name))
         path = next((item for item in candidates if os.path.isfile(item)), None)
         track = None
         if route is None:
@@ -727,7 +727,7 @@ RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (
 EXPECTED_INTEGRITY = {"standard": ("medium", "low"), "inherit": ("low", "medium", "high", "system")}
 
 
-def _record_entries(run, profile, log, kelvaroq):
+def _record_entries(run, profile, log, hawthorn):
     """The checks of the fields rbench-run-2 records: capture.backend, runner.integrity, runner.nvprofile,
     save.kind and hook.pack. An older run records none of them and gets none of these entries."""
     if run.get("schema") != "rbench-run-2":
@@ -747,7 +747,7 @@ def _record_entries(run, profile, log, kelvaroq):
 
     runner = run.get("runner") if isinstance(run.get("runner"), dict) else {}
     machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
-    if not kelvaroq:
+    if not hawthorn:
         setting = runner.get("rights_setting") or "standard"
         integrity = runner.get("integrity")
         wanted = EXPECTED_INTEGRITY.get(setting, ())
@@ -782,25 +782,25 @@ def _record_entries(run, profile, log, kelvaroq):
 
     save = run.get("save") if isinstance(run.get("save"), dict) else {}
     job = run.get("job") if isinstance(run.get("job"), dict) else {}
-    parity = job.get("parity") == "kelvaroq"
+    parity = job.get("parity") == "hawthorn"
     want = "the launcher runner's bundled save (the parity job with the launcher runner)" if parity else "a recorded save"
     kind, digest = save.get("kind"), save.get("sha256")
     if not kind:
         out.append(entry("save.kind", "unknown", want, "", "run.json records no save kind"))
-    elif parity and kind != "kelvaroq-bundled":
+    elif parity and kind != "hawthorn-bundled":
         out.append(entry("save.kind", "fail", want, "%s save" % kind,
                          "the parity job ranks the runners against the launcher runner only from its bundled save"))
     else:
-        out.append(entry("save.kind", "pass" if digest or kelvaroq else "warn", want,
+        out.append(entry("save.kind", "pass" if digest or hawthorn else "warn", want,
                          "%s save%s" % (kind, ", sha256 %s" % str(digest)[:12] if digest else ""),
-                         "run.json save" if digest or kelvaroq else "run.json records no hash of the save"))
+                         "run.json save" if digest or hawthorn else "run.json records no hash of the save"))
 
     pack = run.get("hook_pack") if isinstance(run.get("hook_pack"), dict) else {}
     vendor_block = run.get("vendor") if isinstance(run.get("vendor"), dict) else {}
     want = "the verified hook pack hosted the flight"
     hook = pack.get("hook_sha256") or vendor_block.get("hook_sha256")
     plugin = pack.get("plugin_sha256") or vendor_block.get("plugin_sha256")
-    if kelvaroq or pack.get("kelvaroq_own"):
+    if hawthorn or pack.get("hawthorn_own"):
         out.append(entry("hook.pack", "pass", "the launcher runner's own hook and plugin", "the launcher runner's own",
                          "a comparison names this as a caveat"))
     elif pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
@@ -831,7 +831,7 @@ def _title_entries(run_dir, run, record, preset, runner, prefix=None):
                      evidence))
     status, observed, evidence = gamesettings.check_settings_file(record, expected)
     want = ("every field of the settings.xml the title could load that a runner option sets is pinned or at its "
-            "Series X value" if runner == "kelvaroq" else "no settings.xml written by the title during the run")
+            "Series X value" if runner == "hawthorn" else "no settings.xml written by the title during the run")
     out.append(entry("title.settings_file", status, want, observed, evidence))
     applied = gamesettings.check_file_applied(record, expected)
     if applied is not None:
@@ -877,8 +877,8 @@ def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
 def run_checks(run_dir):
     """Check the run in `run_dir`, write its checks.json and return the same dict.
 
-    Reads run.json, results.json, the events file, runner.log (the files of <run>\\kelvaroq\\
-    for Kelvaroq) and the camera CSVs. A missing or damaged input never raises: the checks
+    Reads run.json, results.json, the events file, runner.log (the files of <run>\\hawthorn\\
+    for Hawthorn) and the camera CSVs. A missing or damaged input never raises: the checks
     that needed it answer `unknown`. Only a run folder that cannot be written raises OSError.
     """
     run_dir = os.path.abspath(run_dir)
@@ -893,17 +893,17 @@ def run_checks(run_dir):
         return _timed_checks(run_dir, run, run_id, runner, preset_name)
     # Dispatch on the profile (and the prefix), not the name: my-alder is a alder, tequila a larp-generic.
     profile, prefix = runners.profile_of_run(run)
-    kelvaroq = profile == "kelvaroq" or runner == "kelvaroq"
-    family = not kelvaroq and profile in presets.PROFILE_NAMES
-    place = "kelvaroq" if kelvaroq else runner          # where the run's files are (Kelvaroq's own folder)
+    hawthorn = profile == "hawthorn" or runner == "hawthorn"
+    family = not hawthorn and profile in presets.PROFILE_NAMES
+    place = "hawthorn" if hawthorn else runner          # where the run's files are (Hawthorn's own folder)
     checks = []
     windows, windows_problem = _windows(run_dir, run, place)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
-    if kelvaroq:
-        checks.extend(_guarded("run", _kelvaroq_own_entries, run_dir))
+    if hawthorn:
+        checks.extend(_guarded("run", _hawthorn_own_entries, run_dir))
 
     log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
-    checks.extend(_guarded("run", _record_entries, run, profile, log, kelvaroq))
+    checks.extend(_guarded("run", _record_entries, run, profile, log, hawthorn))
     preset = None
     try:
         preset = presets.load_preset(preset_name)
@@ -926,8 +926,8 @@ def run_checks(run_dir):
                                     "what the preset sets has changed since",
                                     "run.json preset content sha256 %s, file now %s (file sha256 %s, now %s)"
                                     % (content[:12], now[:12], str(recorded)[:12], preset["sha256"][:12])))
-        if kelvaroq:
-            checks.extend(_guarded("conditions", logcheck.kelvaroq_conditions, run_dir, preset, run))
+        if hawthorn:
+            checks.extend(_guarded("conditions", logcheck.hawthorn_conditions, run_dir, preset, run))
         elif log is not None:
             checks.extend(_guarded("conditions", logcheck.source_conditions, log, profile, preset, run, prefix))
         else:
@@ -935,7 +935,7 @@ def run_checks(run_dir):
                                 "run.json names no runner profile rbench knows"))
 
     title_settings = None
-    expect_as = "kelvaroq" if kelvaroq else profile if family else None
+    expect_as = "hawthorn" if hawthorn else profile if family else None
     try:
         record = gamesettings.run_record(run_dir, place, log)
         pins = presets.runner_expect(preset, expect_as, prefix).get("title_settings") \
@@ -949,8 +949,8 @@ def run_checks(run_dir):
                             "the title's settings could not be read: %s: %s" % (type(error).__name__, error)))
 
     clock = logcheck.Clock(run)
-    if kelvaroq:
-        checks.extend(_guarded("clean", logcheck.kelvaroq_cleanliness, run_dir, windows, clock))
+    if hawthorn:
+        checks.extend(_guarded("clean", logcheck.hawthorn_cleanliness, run_dir, windows, clock))
     elif log is not None:
         checks.extend(_guarded("clean", logcheck.cleanliness, log, profile, windows, clock))
 

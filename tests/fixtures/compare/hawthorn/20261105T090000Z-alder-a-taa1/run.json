@@ -1,14 +1,15 @@
 {
  "build": {
-  "key": null,
-  "kind": "kelvaroq",
-  "label": "Kelvaroq"
+  "exe_sha256": "0a0a0a0a0a0a",
+  "key": "rel-v1.0.0-0a0a0a0a",
+  "kind": "release",
+  "label": "v1.0.0 (release, exe 0a0a0a0a)"
  },
  "capture": {
   "backend": "fake",
   "tool": "PresentMon 2.6.1"
  },
- "created_utc": "2026-11-05T09:40:00Z",
+ "created_utc": "2026-11-05T09:00:00Z",
  "display_state": {
   "end": {
    "console_display": "on",
@@ -53,14 +54,16 @@
  },
  "env": {},
  "failure": null,
- "flags": [
-  "kelvaroq_warm_by_separate_game"
- ],
+ "flags": [],
  "hook_pack": {
-  "kelvaroq_own": true
+  "hawthorn_own": false,
+  "hook_sha256": "d0d0d0d0",
+  "plugin_sha256": "e0e0e0e0",
+  "provider": "shvi",
+  "version": 1
  },
- "id": "20261105T094000Z-kelvaroq-a",
- "input": "kelvaroq",
+ "id": "20261105T090000Z-alder-a-taa1",
+ "input": "keys",
  "job": {
   "id": "J20261102T090000Z",
   "index": 1,
@@ -95,8 +98,8 @@
   }
  ],
  "preset": {
-  "name": "a",
-  "sha256": "pra"
+  "name": "a-taa1",
+  "sha256": "pra-taa1"
  },
  "profile_container": {
   "in_place": true,
@@ -105,30 +108,34 @@
    "v8"
   ]
  },
- "provider": "kelvaroq",
+ "provider": "shvi",
  "route": {
   "fingerprint": "a1b2c3d4e5f60718",
   "name": "virage-reference",
   "sha256": "0123456789abcdef",
-  "warm_lap": false,
+  "warm_lap": true,
   "zones": [
    1,
    2
   ]
  },
  "runner": {
-  "exe_name": "kelvaroq-engine.exe",
-  "kelvaroq": {
-   "pure": true
-  },
-  "name": "kelvaroq",
-  "source_commit": "0a1b2c3d4e5f",
-  "version": "0.3.9"
+  "display_name": "alder",
+  "exe_name": "alder.exe",
+  "exe_sha256": "0a0a0a0a0a0a",
+  "generic": false,
+  "integrity": "medium",
+  "name": "alder",
+  "nvprofile": "set",
+  "prefix": "LARP",
+  "profile": "alder",
+  "rights_setting": "standard",
+  "version": "v1.0.0"
  },
  "save": {
-  "kind": "kelvaroq-bundled",
+  "kind": "hawthorn-bundled",
   "sha256": "5a7e00000001",
-  "snapshot": null
+  "snapshot": "S1"
  },
  "schema": "rbench-run-2",
  "status": "complete",

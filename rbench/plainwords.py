@@ -47,7 +47,7 @@ WORDS = {
         "fail": ("The game's picture could not be seen on any screen, so no frames could be measured properly.",
                  "Open the laptop's lid or switch the display on, then run again."),
         "warn": ("The laptop's lid or the display changed during the run.", SAME_SETTINGS)},
-    "run.kelvaroq_own_status": {
+    "run.hawthorn_own_status": {
         "fail": ("The runner's own benchmark did not accept this run, so its figures are not a measurement.",
                  RUN_AGAIN)},
     "run.record": {

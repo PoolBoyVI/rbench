@@ -15,7 +15,7 @@ Rules (each one test):
   provenance  no "REAL excerpt" marker and no reference to private notes or briefs
   emails      no e-mail address except no-reply and example addresses
   hardware    no graphics card model (GeForce/RTX/GTX/Radeon RX/Arc with a model number)
-  run ids     no run id in Kelvaroq's form (date-time-32 hex digits) unless listed in the allow file, in a file or
+  run ids     no run id in Hawthorn's form (date-time-32 hex digits) unless listed in the allow file, in a file or
               in a file's path
   spdx        every source file names SPDX-License-Identifier: GPL-3.0-or-later in its first lines
   png         no PNG text or Exif chunk (tEXt, iTXt, zTXt, eXIf): a screenshot tool may write the PC, the user or
@@ -78,7 +78,7 @@ EMAIL_ALLOWED = re.compile(r"(?i)(?:^|[.@])(?:noreply|no-reply)@|@users\.noreply
                            r"|^git@github\.com$")  # the SSH clone address form, not a person's address
 GPU_MODEL = re.compile(r"\b(?:GeForce|Quadro|TITAN)\b[^\n,;]{0,12}?\d{3,4}|\b(?:RTX|GTX)\s?[A-Z]?\d{3,4}\b"
                        r"|\bRadeon\b[^\n,;]{0,8}?\d{3,4}|\bRX\s?\d{4}\b|\bArc\s[AB]\d{3}\b")
-KELVAROQ_RUN_ID = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{32}\b")
+HAWTHORN_RUN_ID = re.compile(r"\b\d{8}-\d{6}-[0-9a-f]{32}\b")
 ASCII_RUN = re.compile(rb"[\t\x20-\x7e]{4,}")
 UTF16_RUN = re.compile(rb"(?:[\t\x20-\x7e]\x00){4,}")
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -292,11 +292,11 @@ def path_hits(pattern, files=None):
 
 
 def hits_run_ids(allowed, files=None):
-    found = [hit for hit in hits_regex(KELVAROQ_RUN_ID, skip=(SELF, ALLOW))] if files is None else [
+    found = [hit for hit in hits_regex(HAWTHORN_RUN_ID, skip=(SELF, ALLOW))] if files is None else [
         (name, line_of(text, match.start()), match.group(0)) for name, text in files
-        for match in KELVAROQ_RUN_ID.finditer(text)]
-    found += [(name, line, text) for name, line, text in path_hits(KELVAROQ_RUN_ID, files)]
-    return [hit for hit in found if KELVAROQ_RUN_ID.search(hit[2]).group(0).lower() not in allowed["run-id"]]
+        for match in HAWTHORN_RUN_ID.finditer(text)]
+    found += [(name, line, text) for name, line, text in path_hits(HAWTHORN_RUN_ID, files)]
+    return [hit for hit in found if HAWTHORN_RUN_ID.search(hit[2]).group(0).lower() not in allowed["run-id"]]
 
 
 def hits_spdx():
@@ -358,7 +358,7 @@ RULES = [
     ("provenance", "real-excerpt markers or references to private notes", lambda a: hits_regex(PROVENANCE)),
     ("emails", "e-mail addresses", lambda a: hits_emails()),
     ("hardware", "graphics card models", lambda a: hits_regex(GPU_MODEL)),
-    ("run ids", "run ids in Kelvaroq's form (allow file, kind run-id)", lambda a: hits_run_ids(a)),
+    ("run ids", "run ids in Hawthorn's form (allow file, kind run-id)", lambda a: hits_run_ids(a)),
     ("spdx", "source files without the SPDX line", lambda a: hits_spdx()),
     ("png", "PNG text or Exif chunks", lambda a: png_hits()),
 ]
@@ -480,8 +480,8 @@ class Rules(unittest.TestCase):
             self.assertFalse(GPU_MODEL.search(text), text)
 
     def test_run_ids(self):
-        self.assertTrue(KELVAROQ_RUN_ID.search("runs\\20260101-000000-" + "0" * 32))
-        self.assertFalse(KELVAROQ_RUN_ID.search("20261215T061500Z-alder-a"))
+        self.assertTrue(HAWTHORN_RUN_ID.search("runs\\20260101-000000-" + "0" * 32))
+        self.assertFalse(HAWTHORN_RUN_ID.search("20261215T061500Z-alder-a"))
 
     def test_binary_files_are_read_as_their_strings(self):
         # Review KF-3: a binary file is no hiding place; its ASCII and UTF-16LE strings of 4 or more characters are

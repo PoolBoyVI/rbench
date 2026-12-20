@@ -156,7 +156,7 @@ class PlayOnce(unittest.TestCase):
             self.assertIn("LIVE-RUN.lock", str(caught.exception))
         finally:
             held.release()
-        for arguments, words in ((("kelvaroq",), "own launcher"), (("no-such",), "unknown runner"),
+        for arguments, words in ((("hawthorn",), "own launcher"), (("no-such",), "unknown runner"),
                                  (("alder", None, "other"), "purpose must be"),
                                  (("alder", None, "save", os.path.join(self.work, "absent")), "does not exist")):
             with self.subTest(arguments=arguments):

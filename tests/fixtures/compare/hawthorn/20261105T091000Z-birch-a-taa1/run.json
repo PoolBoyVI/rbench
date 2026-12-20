@@ -1,15 +1,15 @@
 {
  "build": {
-  "exe_sha256": "0a0a0a0a0a0a",
-  "key": "rel-v1.0.0-0a0a0a0a",
+  "exe_sha256": "0b0b0b0b0b0b",
+  "key": "rel-v2.0.0-0b0b0b0b",
   "kind": "release",
-  "label": "v1.0.0 (release, exe 0a0a0a0a)"
+  "label": "v2.0.0 (release, exe 0b0b0b0b)"
  },
  "capture": {
   "backend": "fake",
   "tool": "PresentMon 2.6.1"
  },
- "created_utc": "2026-11-05T09:00:00Z",
+ "created_utc": "2026-11-05T09:10:00Z",
  "display_state": {
   "end": {
    "console_display": "on",
@@ -56,13 +56,13 @@
  "failure": null,
  "flags": [],
  "hook_pack": {
+  "hawthorn_own": false,
   "hook_sha256": "d0d0d0d0",
-  "kelvaroq_own": false,
   "plugin_sha256": "e0e0e0e0",
   "provider": "shvi",
   "version": 1
  },
- "id": "20261105T090000Z-alder-a-taa1",
+ "id": "20261105T091000Z-birch-a-taa1",
  "input": "keys",
  "job": {
   "id": "J20261102T090000Z",
@@ -120,20 +120,20 @@
   ]
  },
  "runner": {
-  "display_name": "alder",
-  "exe_name": "alder.exe",
-  "exe_sha256": "0a0a0a0a0a0a",
+  "display_name": "Birch",
+  "exe_name": "birch.exe",
+  "exe_sha256": "0b0b0b0b0b0b",
   "generic": false,
   "integrity": "medium",
-  "name": "alder",
+  "name": "birch",
   "nvprofile": "set",
-  "prefix": "LARP",
-  "profile": "alder",
+  "prefix": "BIRCH",
+  "profile": "birch",
   "rights_setting": "standard",
-  "version": "v1.0.0"
+  "version": "v2.0.0"
  },
  "save": {
-  "kind": "kelvaroq-bundled",
+  "kind": "hawthorn-bundled",
   "sha256": "5a7e00000001",
   "snapshot": "S1"
  },

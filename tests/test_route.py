@@ -81,8 +81,8 @@ class RouteFileTest(unittest.TestCase):
         self.assertNotIn("notes_file", text)
         for word in (":\\\\", "Admin" + "istrator", "AppData", "Users\\\\", "20261215-0", "Ge" + "Force", '"fps_mean":'):
             self.assertFalse(word in text, "the route file must not describe one PC or its runs: %r" % word)
-        for word in ("kelvaroq", "dis" + "assembl", "de" + "compil", "run1", "run2", "readback_lag", "tracks_json"):
-            self.assertNotIn(word, text.lower(), "the route file must hold no Kelvaroq data or analysis: %r" % word)
+        for word in ("hawthorn", "dis" + "assembl", "de" + "compil", "run1", "run2", "readback_lag", "tracks_json"):
+            self.assertNotIn(word, text.lower(), "the route file must hold no Hawthorn data or analysis: %r" % word)
         self.assertIsNone(re.search(r"\b0x18[0-9A-Fa-f]{7}\b", text), "no code address")
         sixty_four = set(re.findall(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", text))
         self.assertEqual(sixty_four, {zone["path_sha256"] for zone in self.route["zones"] if zone["path_sha256"]})

@@ -4,7 +4,7 @@
 
 The run of a runner of the family (a library runner, a runner of an old configuration file, or a fake one): preflight,
 lock, prepare the run folder and the environment, start the frame capture, start the runner, supervise the flight,
-close the runner, stop the capture, analyse, clean up. Kelvaroq gets the same frame around a different middle (its
+close the runner, stop the capture, analyse, clean up. Hawthorn gets the same frame around a different middle (its
 own adapter flies the route).
 
 Whatever happens after the lock was taken, clean-up runs: the runner we
@@ -20,7 +20,7 @@ play_once starts a runner build the normal way (no proxy, hook, plugin, capture 
 data folder, so that the player can make a settings profile or a free-roam save there.
 
 The other owners' modules (presets, settings_ini, presentmon, capture, elevate, analyse, checks_api, report,
-vendor, save, kelvaroq, library) are imported late and by name, so that this module loads without them and a
+vendor, save, hawthorn, library) are imported late and by name, so that this module loads without them and a
 missing one is reported in words.
 """
 import importlib
@@ -54,7 +54,7 @@ TIMELINE_KEYS = ("capture_started", "runner_started", "hook_ready", "first_event
 OTHER_MODULES = {
     "presets": "checks", "settings_ini": "checks", "checks_api": "checks",
     "presentmon": "measure", "analyse": "measure", "report": "measure",
-    "vendor": "B", "kelvaroq": "kelvaroq",
+    "vendor": "B", "hawthorn": "hawthorn",
     "capture": "D", "elevate": "D", "save": "B", "library": "E2",
 }
 PRESENTMON_VERSION = "2.6.1"
@@ -182,7 +182,7 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
     """The environment of the runner process (specification 5.1).
 
     Returns (full environment, the variables the harness set). Inherited
-    variables of any runner (the runner's own prefix included), of Kelvaroq,
+    variables of any runner (the runner's own prefix included), of Hawthorn,
     of the plugin, of VISE and of this tool are removed first: nothing may
     leak into a runner's cache identity. runtime_dirs: the host record (its
     dlss_dir and streamline_dir, see runtime_folders)."""
@@ -325,14 +325,14 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     state ok, warn, fail or skip. Nothing is changed. bench.py doctor prints
     the same list; a run is refused when any check fails.
 
-    runner: a runner id, a RunnerDef, "kelvaroq", or None for every runner of the configuration.
+    runner: a runner id, a RunnerDef, "hawthorn", or None for every runner of the configuration.
     purpose "dry" (a dry run starts nothing) turns the checks that only
     matter for a live run into warnings."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
-    kelvaroq = runner is not None and runners.is_kelvaroq(runner)
-    source = runner is not None and not kelvaroq
+    hawthorn = runner is not None and runners.is_hawthorn(runner)
+    source = runner is not None and not hawthorn
     hard = "fail" if live else "warn"
     definition = None
     if source:
@@ -350,8 +350,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     needed = ["presets", "presentmon"]
     if source or runner is None:
         needed.append("settings_ini")
-    if runner is None or kelvaroq:
-        needed.append("kelvaroq")
+    if runner is None or hawthorn:
+        needed.append("hawthorn")
     if not fake and (source or runner is None):
         needed.append("vendor")
     missing = []
@@ -448,7 +448,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "presentmon", "fail", "PresentMon's SHA-256 is not the pinned one: %s" % exe)
         else:
             _check(checks, "presentmon", "ok", "%s, hash as pinned" % exe)
-    elif hasattr(capture, "status") and (runner is None or source or kelvaroq):
+    elif hasattr(capture, "status") and (runner is None or source or hawthorn):
         # capture.status (WP-D) starts nothing and asks for nothing: is a capture possible here, and how.
         try:
             found = capture.status(cfg) or {}
@@ -529,39 +529,39 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "spruce-crashed-list", "warn", "%s exists: spruce never makes the pipelines "
                    "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
 
-    if kelvaroq:
-        cli = os.path.join(cfg["kelvaroq"]["install_dir"], runners.KELVAROQ_CLI_EXE)
-        _check(checks, "kelvaroq", "ok" if os.path.isfile(cli) else "fail",
+    if hawthorn:
+        cli = os.path.join(cfg["hawthorn"]["install_dir"], runners.HAWTHORN_CLI_EXE)
+        _check(checks, "hawthorn", "ok" if os.path.isfile(cli) else "fail",
                cli if os.path.isfile(cli) else "the launcher runner's command line is missing: %s" % cli)
     elif runner is None:
-        _optional_kelvaroq_check(checks, cfg)
+        _optional_hawthorn_check(checks, cfg)
     return checks
 
 
-def _optional_kelvaroq_check(checks, cfg):
-    """The doctor's line for Kelvaroq, an optional runner (design 5): nothing when it is switched off, a note when
+def _optional_hawthorn_check(checks, cfg):
+    """The doctor's line for Hawthorn, an optional runner (design 5): nothing when it is switched off, a note when
     it is not installed, a warning only for an installation rbench cannot drive. Files are read, nothing is
-    started (kelvaroq.detect)."""
-    adapter = optional_module("kelvaroq")
+    started (hawthorn.detect)."""
+    adapter = optional_module("hawthorn")
     if adapter is None or not hasattr(adapter, "detect"):
         return
     try:
-        info = adapter.detect(cfg) or {}
+        info = (adapter.detect_offered(cfg) if hasattr(adapter, "detect_offered") else adapter.detect(cfg)) or {}
     except Exception as error:                          # another owner's code: report, never crash
-        _check(checks, "kelvaroq", "note", "the launcher runner (optional) could not be detected: %s: %s" % (
+        _check(checks, "hawthorn", "note", "the launcher runner (optional) could not be detected: %s: %s" % (
             type(error).__name__, error))
         return
     if info.get("mode") == "off":
         return
     if not info.get("installed"):
-        _check(checks, "kelvaroq", "note", getattr(adapter, "NOT_FOUND", "launcher runner not found (optional)"))
+        _check(checks, "hawthorn", "note", getattr(adapter, "NOT_FOUND", "launcher runner not found (optional)"))
         return
     problems = [str(text) for text in info.get("problems") or []]
     version = info.get("version") or "version unknown"
     if problems:
-        _check(checks, "kelvaroq", "warn", "the launcher runner %s (optional): %s" % (version, "; ".join(problems)))
+        _check(checks, "hawthorn", "warn", "the launcher runner %s (optional): %s" % (version, "; ".join(problems)))
     else:
-        _check(checks, "kelvaroq", "ok", "the launcher runner %s (optional): %s" % (version, info.get("cli")))
+        _check(checks, "hawthorn", "ok", "the launcher runner %s (optional): %s" % (version, info.get("cli")))
 
 
 def _all_runners(cfg):
@@ -569,7 +569,7 @@ def _all_runners(cfg):
     without a runner (doctor). A runner that does not resolve is left out: its own run names the problem."""
     found = []
     for identifier in runners.runner_ids(cfg):
-        if runners.is_kelvaroq(identifier):
+        if runners.is_hawthorn(identifier):
             continue
         try:
             found.append(resolve_runner(cfg, identifier))
@@ -844,7 +844,7 @@ class _Run:
             self.log("a forced stop was requested: no more waiting")
 
     def hurried(self):
-        """The hurry callable for the waits of a stop (supervise.stop_runner, Kelvaroq's adapter): true once the
+        """The hurry callable for the waits of a stop (supervise.stop_runner, Hawthorn's adapter): true once the
         console closes, a second Ctrl+C comes or a forced stop is requested, also after a normal Stop."""
         self.look_for_force()
         return self.hurry
@@ -891,8 +891,8 @@ def _install_handlers(run, flag_signals):
                 if number is not None:
                     previous[number] = signal.signal(number, on_signal)
         else:
-            # Kelvaroq's adapter stops its benchmark on KeyboardInterrupt. Ctrl+C raises it already; Ctrl+Break
-            # would end the process at once (Python's default), leaving Kelvaroq's job and the lock behind.
+            # Hawthorn's adapter stops its benchmark on KeyboardInterrupt. Ctrl+C raises it already; Ctrl+Break
+            # would end the process at once (Python's default), leaving Hawthorn's job and the lock behind.
             number = getattr(signal, "SIGBREAK", None)
             if number is not None:
                 previous[number] = signal.signal(number, signal.default_int_handler)
@@ -1064,7 +1064,7 @@ def _hook_pack_block(run, provider, host, run_dir, data):
     """run.json hook_pack and save (rbench-run-2), and the older vendor block, which R still reads."""
     cfg = run.cfg
     vendor = {}
-    hook_pack = {"version": None, "provider": provider, "kelvaroq_own": False}
+    hook_pack = {"version": None, "provider": provider, "hawthorn_own": False}
     save = {"kind": "own", "sha256": data.get("save_sha256"), "snapshot": None}
     if not run.fake:
         hook = (os.path.join(run_dir, "shvi", "shvi_core.dll") if provider == "shvi"
@@ -1313,7 +1313,7 @@ def _start_runner(run, prepared):
 
 def _stop_capture(run):
     """Stop PresentMon by its specification and keep its record. A capture
-    that the Kelvaroq adapter drives, or one caught by a closing console, is
+    that the Hawthorn adapter drives, or one caught by a closing console, is
     only aborted: abort never raises and leaves nothing of ours behind."""
     if run.capture is None or not run.capture_started or run.capture_stopped:
         return
@@ -1468,8 +1468,8 @@ def _fly_source(run, prepared, passes):
     return outcome
 
 
-def _merge_kelvaroq(record, result):
-    """Put the fields the Kelvaroq adapter returns into the run's record."""
+def _merge_hawthorn(record, result):
+    """Put the fields the Hawthorn adapter returns into the run's record."""
     for key, value in (result or {}).items():
         if key in ("runner", "timeline_qpc") and isinstance(value, dict):
             record[key].update(value)
@@ -1479,22 +1479,22 @@ def _merge_kelvaroq(record, result):
             record[key] = value
 
 
-def _fly_kelvaroq(run, preset, zones, warm):
+def _fly_hawthorn(run, preset, zones, warm):
     cfg, log = run.cfg, run.log
-    adapter = module("kelvaroq")
-    run.capture = open_capture(run, runners.KELVAROQ_ENGINE_EXE)
+    adapter = module("hawthorn")
+    run.capture = open_capture(run, runners.HAWTHORN_ENGINE_EXE)
     # The adapter starts and stops the capture; clean-up aborts what is left of it.
     run.capture_started = run.capture_by_adapter = True
     winutil.keep_awake(True)
 
     def started(pid):
-        # bench.py stop reads it: kelvaroq-cli is not in our job object (Kelvaroq's launcher has to put the
+        # bench.py stop reads it: hawthorn-cli is not in our job object (Hawthorn's launcher has to put the
         # player's files back), so a stop must be able to tell whether it still runs.
-        run.lock.update(kelvaroq_cli_pid=pid, kelvaroq_cli_started=winutil.process_start_time(pid))
+        run.lock.update(hawthorn_cli_pid=pid, hawthorn_cli_started=winutil.process_start_time(pid))
 
     def engines(fields):
-        # WP-F: the engines this run saw start ({kelvaroq_engine_exe, kelvaroq_engines}); rbench-cli stop gives
-        # the lock to kelvaroq.stop_engines, which closes these and no other process.
+        # WP-F: the engines this run saw start ({hawthorn_engine_exe, hawthorn_engines}); rbench-cli stop gives
+        # the lock to hawthorn.stop_engines, which closes these and no other process.
         run.lock.update(**fields)
 
     def typed(type, **data):
@@ -1504,13 +1504,13 @@ def _fly_kelvaroq(run, preset, zones, warm):
             data = dict(data, backend=capture_backend(run, run.capture), presentmon=PRESENTMON_VERSION)
         run.event(type, **data)
 
-    extra = {"on_engine": engines} if _accepts(adapter.run_kelvaroq, "on_engine") else {}
-    if _accepts(adapter.run_kelvaroq, "on_event"):
+    extra = {"on_engine": engines} if _accepts(adapter.run_hawthorn, "on_engine") else {}
+    if _accepts(adapter.run_hawthorn, "on_event"):
         extra["on_event"] = typed
-    result = adapter.run_kelvaroq(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
+    result = adapter.run_hawthorn(cfg, preset, list(zones), bool(warm), run.run_dir, run.capture, log,
                                   should_abort=run.should_abort, hurry=run.hurried, on_started=started,
                                   **extra)
-    _merge_kelvaroq(run.record, result)
+    _merge_hawthorn(run.record, result)
     capture = run.record.get("capture")
     if isinstance(capture, dict) and capture.get("capture_exit") == 0 and capture.get("stop_exit") == 0:
         run.capture_stopped = True
@@ -1613,12 +1613,12 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
 
-    runner: a runner id (library, old configuration file, fake, or kelvaroq); build: one of its build keys (None:
+    runner: a runner id (library, old configuration file, fake, or hawthorn); build: one of its build keys (None:
     its default build). emit: an events.Emitter or a function(type, run=None, **data) that receives the typed
     events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
     configured one. job: {id, index, of, repeat, parity} when the run is part of a job (run.json job block).
-    save_snapshot: the id of the save snapshot a library run copies instead of the active one (a Kelvaroq parity
-    job passes the snapshot of Kelvaroq's bundled save; the settings' save.active is not changed).
+    save_snapshot: the id of the save snapshot a library run copies instead of the active one (a Hawthorn parity
+    job passes the snapshot of Hawthorn's bundled save; the settings' save.active is not changed).
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
@@ -1661,7 +1661,7 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
         removed = removed_variables(os.environ, prepared["definition"])
         log("inherited variables removed: %s" % (", ".join(removed) if removed else "none"))
         return
-    adapter = module("kelvaroq")
+    adapter = module("hawthorn")
     build = getattr(adapter, "build_command", None)
     if build is None:
         log("the launcher runner's command line is built by its adapter")
@@ -1671,11 +1671,11 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
     except Exception as error:                          # another owner's code: report, never crash
         log("WARNING the launcher runner's command line cannot be built: %s: %s" % (type(error).__name__, error))
         return
-    for text in _kelvaroq_problems(state.cfg, preset, zone_list, warm):
+    for text in _hawthorn_problems(state.cfg, preset, zone_list, warm):
         log("WARNING a live run would be refused now: %s" % text)
-    # Kelvaroq's own plan of a --set job: `bench ... --dry-run --json`, which docs\cli.md says plays nothing.
+    # Hawthorn's own plan of a --set job: `bench ... --dry-run --json`, which docs\cli.md says plays nothing.
     try:
-        block = adapter.kelvaroq_block(preset)
+        block = adapter.hawthorn_block(preset)
         if block["profile"] or not block["set"]:
             return
         answer = adapter.dry_run(state.cfg, preset, list(zone_list))
@@ -1700,12 +1700,12 @@ def _dry_run_output(state, source, prepared, preset, zone_list, warm):
         log("WARNING the launcher runner's plan skips: %s" % plan.get("skipped"))
 
 
-def _kelvaroq_problems(cfg, preset, zones, warm):
-    """What Kelvaroq's adapter says stands in the way of its run (it asks
-    kelvaroq-cli status, which only reads). An adapter without the check, or
+def _hawthorn_problems(cfg, preset, zones, warm):
+    """What Hawthorn's adapter says stands in the way of its run (it asks
+    hawthorn-cli status, which only reads). An adapter without the check, or
     one that fails, is not a reason to refuse: the adapter reports its own
     problems during the run."""
-    check = getattr(module("kelvaroq"), "preflight", None)
+    check = getattr(module("hawthorn"), "preflight", None)
     if check is None:
         return []
     try:
@@ -1734,7 +1734,12 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     try:
         if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
             raise UsageError("no runner named")
-        source = not runners.is_kelvaroq(runner)
+        source = not runners.is_hawthorn(runner)
+        if not source:
+            adapter = optional_module("hawthorn")
+            if adapter is not None and hasattr(adapter, "offered") and not adapter.offered(cfg):
+                raise UsageError("%s: add the runner you want to benchmark as a runner of its own"
+                                 % adapter.NOT_OFFERED)
         if source:
             try:
                 definition = resolve_runner(cfg, runner, build)
@@ -1747,11 +1752,11 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                 raise UsageError(problem)
         else:
             if provider or input_method:
-                raise UsageError("--provider and --input do not apply to kelvaroq: it flies the route itself")
-            if build not in (None, "kelvaroq"):
-                raise UsageError("kelvaroq has no builds to choose from")
-            provider = input_method = runners.KELVAROQ
-            definition = runners.kelvaroq_def()
+                raise UsageError("--provider and --input do not apply to hawthorn: it flies the route itself")
+            if build not in (None, "hawthorn"):
+                raise UsageError("hawthorn has no builds to choose from")
+            provider = input_method = runners.HAWTHORN
+            definition = runners.hawthorn_def()
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", preset_name or ""):
             raise UsageError("bad preset name %r" % preset_name)
         if settings_xml:
@@ -1807,9 +1812,9 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         return _finished_event(log, "refused", EXIT_USAGE)
     preset.setdefault("name", preset_name)
     if not source and not dry_run:
-        problems = _kelvaroq_problems(cfg, preset, zone_list, warm)
+        problems = _hawthorn_problems(cfg, preset, zone_list, warm)
         for text in problems:
-            log("preflight [FAIL] kelvaroq: %s" % text)
+            log("preflight [FAIL] hawthorn: %s" % text)
         if problems:
             log("refused at preflight: nothing was started or changed")
             return _finished_event(log, "refused", EXIT_REFUSED)
@@ -1868,13 +1873,13 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                 log("run folder %s" % state.run_dir)
                 state.lock.update(run_id=run_id, run_dir=state.run_dir, provider=provider)
                 block = runner_block(cfg, definition, None)
-                block.update({"exe_name": runners.KELVAROQ_ENGINE_EXE, "prefix": None})
+                block.update({"exe_name": runners.HAWTHORN_ENGINE_EXE, "prefix": None})
                 state.record = _base_record(run_id, label, block, preset, route_data, zone_list, warm, provider,
                                             input_method, passes, machine, state.display_start,
-                                            {"key": None, "kind": "kelvaroq", "label": "Kelvaroq", "repo": None,
+                                            {"key": None, "kind": "hawthorn", "label": "Hawthorn", "repo": None,
                                              "tag": None, "commit": None, "exe_sha256": None, "toolchain": None},
                                             job)
-                state.record["hook_pack"] = {"version": None, "provider": None, "kelvaroq_own": True}
+                state.record["hook_pack"] = {"version": None, "provider": None, "hawthorn_own": True}
                 state.record["status"] = "prepared"
                 if state.fake:
                     state.flags.append("fake")
@@ -1892,7 +1897,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                 status = final_status(len(passes), finished, outcome.aborted)
                 failure = None if outcome.code is None else {"code": outcome.code, "detail": outcome.detail}
             else:
-                result = _fly_kelvaroq(state, preset, zone_list, warm) or {}
+                result = _fly_hawthorn(state, preset, zone_list, warm) or {}
                 status = result.get("status") if result.get("status") in FINAL_STATES else "failed"
                 failure = result.get("failure")
         except _Abort as stop:
@@ -2016,7 +2021,7 @@ def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, 
 def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
     if purpose not in PLAY_PURPOSES:
         raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
-    if runners.is_kelvaroq(runner_id):
+    if runners.is_hawthorn(runner_id):
         raise PlayRefused("the launcher runner is started from its own launcher, not with Play once")
     try:
         definition = resolve_runner(cfg, runner_id, build_key)

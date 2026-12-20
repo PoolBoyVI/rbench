@@ -74,7 +74,7 @@ ROUTES = (
     ("POST", "/api/runners/<id>/play", "runner_play"),
     ("GET", "/api/tasks", "tasks_list"),
     ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
-    ("GET", "/api/kelvaroq", "kelvaroq"),
+    ("GET", "/api/hawthorn", "hawthorn"),
     ("POST", "/api/jobs/plan", "jobs_plan"),
     ("POST", "/api/jobs", "jobs_start"),
     ("GET", "/api/jobs/current", "jobs_current"),
@@ -602,10 +602,10 @@ class Api:
 
     # ------------------------------------------------------------ runners
 
-    def _kelvaroq_entry(self):
+    def _hawthorn_entry(self):
         library = _module("library")
         try:
-            info = _module("kelvaroq").detect(self.cfg)
+            info = _module("hawthorn").detect(self.cfg)
         except Exception as error:
             info = {"installed": False, "reason": "the launcher runner could not be detected: %s" % error}
         if info.get("installed") and info.get("supported") is False:
@@ -617,10 +617,10 @@ class Api:
         else:
             state, detail = "not found (optional)", info.get("reason")
         version = info.get("version")
-        builds = [{"key": None, "label": "Kelvaroq %s" % (version or "(version unknown)"), "exe_sha256": None,
-                   "added_utc": None, "kind": "kelvaroq", "version": version}] if info.get("installed") else []
-        return {"id": "kelvaroq", "display_name": "Kelvaroq", "name": "Kelvaroq", "kind": "kelvaroq",
-                "profile": "kelvaroq", "color": library.KELVAROQ_COLOR, "source": {"kind": "kelvaroq"},
+        builds = [{"key": None, "label": "Hawthorn %s" % (version or "(version unknown)"), "exe_sha256": None,
+                   "added_utc": None, "kind": "hawthorn", "version": version}] if info.get("installed") else []
+        return {"id": "hawthorn", "display_name": "Hawthorn", "name": "Hawthorn", "kind": "hawthorn",
+                "profile": "hawthorn", "color": library.HAWTHORN_COLOR, "source": {"kind": "hawthorn"},
                 "builds": builds, "default_build": None, "update": None, "cache_bytes": None, "nvprofile": {},
                 "installed": bool(info.get("installed")), "version": version, "supported": info.get("supported"),
                 "support": info.get("support"), "state": state, "detail": detail,
@@ -637,7 +637,7 @@ class Api:
             found.append(item)
         known = {item["id"] for item in found}
         for name in runners.runner_ids(self.cfg):
-            if name in known or runners.is_kelvaroq(name):
+            if name in known or runners.is_hawthorn(name):
                 continue
             try:
                 definition = runners.resolve(self.cfg, name)
@@ -651,7 +651,8 @@ class Api:
                                       "kind": definition.kind, "exe_sha256": None, "added_utc": None}],
                           "default_build": definition.build_key, "update": None, "cache_bytes": None,
                           "nvprofile": {}})
-        found.append(self._kelvaroq_entry())
+        if _module("hawthorn").offered(self.cfg):       # the stand-in of practice mode; no real one is shown
+            found.append(self._hawthorn_entry())
         return found
 
     def runners_running(self, params, query, body):
@@ -843,7 +844,7 @@ class Api:
         except Exception:
             return 0
 
-    # ------------------------------------------------------------ tasks, Kelvaroq, jobs
+    # ------------------------------------------------------------ tasks, Hawthorn, jobs
 
     def tasks_list(self, params, query, body):
         return self.registry.list_tasks()
@@ -854,8 +855,8 @@ class Api:
             raise ApiError("not_found", "no task %r" % params["id"])
         return {"cancelled": self.registry.cancel_task(params["id"]), "status": found["status"]}
 
-    def kelvaroq(self, params, query, body):
-        return _module("kelvaroq").detect(self.cfg)
+    def hawthorn(self, params, query, body):
+        return _module("hawthorn").detect(self.cfg)
 
     def jobs_plan(self, params, query, body):
         return _module("jobs").plan(self.cfg, _need_dict(body, "a job request"))

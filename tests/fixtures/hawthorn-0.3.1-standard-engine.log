@@ -1,0 +1,14 @@
+# CONSTRUCTED fixture, not the log of a real run: the line formats of Hawthorn 0.3.1's engine log for its built-in standard benchmark (3840x2160, upscaler off, no frame cap). Times, build id and window size are made up.
+2026-12-15T06:15:01.939854Z  INFO hawthorn_engine: session: hawthorn 0.3.1 0a1b2c3d4e5f, log %USERPROFILE%\AppData\Roaming\Hawthorn\engine.log
+2026-12-15T06:15:04.830758Z  INFO hawthorn_gpu::overlay::bench: benchmark overlay: a VIrage measure runs on=true pure=false
+2026-12-15T06:15:05.336963Z  INFO hawthorn_gpu::presentation::upscale::dlss::quality_lod: samplers: DLSS Quality texture bias (HAWTHORN_DLSS_QUALITY_LOD) on=false
+2026-12-15T06:15:07.109742Z  INFO hawthorn_hle::settings: settings: title temporal AA requested=2.0 effective=1.0
+2026-12-15T06:15:07.156807Z  INFO hawthorn_gpu::device::dxgi: display: the mode reported to the title width=3840 height=2160
+2026-12-15T06:15:07.156911Z  INFO hawthorn_gpu::submission::frame: frame interval: asked by the title interval=16.667ms
+2026-12-15T06:15:07.565789Z  INFO hawthorn_gpu::submission::frame: frame interval: asked by the title interval=16.667ms
+2026-12-15T06:15:07.572041Z  INFO hawthorn_gpu::presentation::display: display: "wide" asked, but the title renders only its own 16:9 sizes (a fixed list); the picture is centred with black bars, as "pillarbox" (said once) picture=[3840, 2160] window=[1920, 1200]
+2026-12-15T06:15:07.622283Z  INFO hawthorn_gpu::host: swap chain: presenting to a window width=1920 height=1200 picture=[0, 60, 1920, 1080] format=28 tearing_requested=true tearing_supported=true tearing=true chain_flags=2048 sync_interval=0 present_flags=512 buffers=4 own_queue=true
+2026-12-15T06:15:07.988254Z  INFO hawthorn_gpu::submission::frame: frame interval: asked by the title interval=16.667ms
+2026-12-15T06:15:11.392808Z  INFO hawthorn_gpu::raytracing::structures: host ray tracing: the device's ray-tracing tier tier=1.2
+2026-12-15T06:15:11.614190Z  INFO hawthorn_gpu::raytracing::structures: host ray tracing: on, the triangles' positions are copied into a pool mb=512
+2026-12-15T06:15:41.173089Z  INFO hawthorn_hle::settings::applied: applied: output=- render=- upscaler=off mode=- rt=dxr frame_cap=unlocked fg=off console=series-x

@@ -18,7 +18,7 @@ SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixture
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
-    "BIRCH_NO_MODS": "1", "SPRUCE_FULLSCREEN": "1", "KELVAROQ_KEYS_FILE": "x", "VICTORY_LOAD_DLLS": "x",
+    "BIRCH_NO_MODS": "1", "SPRUCE_FULLSCREEN": "1", "HAWTHORN_KEYS_FILE": "x", "VICTORY_LOAD_DLLS": "x",
     "BENCHMARK_FLIGHT_START": "1 2 3", "VISE_ROOT": "x", "VKD3D_DEBUG": "x", "RBENCH_PROXY": "1",
     "LARPX_OTHER": "kept: not a listed prefix",
 }
@@ -272,7 +272,7 @@ class HarnessTest(unittest.TestCase):
         cfg = core_support.fake_config(self.work)
         for runner, arguments in (("larp", {}), ("alder", {"zones": "7"}), ("alder", {"zones": "1,1"}),
                                   ("alder", {"provider": "vise", "input_method": "keys"}),
-                                  ("kelvaroq", {"provider": "shvi"}), ("alder", {"preset_name": "../a"})):
+                                  ("hawthorn", {"provider": "shvi"}), ("alder", {"preset_name": "../a"})):
             out = io.StringIO()
             with core_support.stub_modules():
                 self.assertEqual(runone.run(cfg, runner, out=out, **arguments), runone.EXIT_USAGE, arguments)
@@ -432,7 +432,7 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(one.read(), two.read())
         self.assertEqual(result["record"]["settings_xml"]["source"], xml)
         self.assertIn("settings_xml_given", result["record"]["flags"])
-        self.assertEqual(core_support.run_fake(self.work, runner="kelvaroq", dry_run=True,
+        self.assertEqual(core_support.run_fake(self.work, runner="hawthorn", dry_run=True,
                                                settings_xml=xml)["code"], runone.EXIT_USAGE)
         self.assertEqual(core_support.run_fake(self.work, dry_run=True, settings_xml=xml + ".none")["code"],
                          runone.EXIT_USAGE)
@@ -728,41 +728,41 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(lit["record"]["capture"]["problems"],
                          ["no capture file: no process named alder.exe presented a frame (stub)"])
 
-    def test_kelvaroq_through_its_adapter(self):
-        adapter = {"status": "incomplete", "failure": {"code": "kelvaroq_stopped", "detail": "x"},
-                   "flags": ["kelvaroq_flag"], "runner": {"version": "0.3.0", "process_id": 99},
+    def test_hawthorn_through_its_adapter(self):
+        adapter = {"status": "incomplete", "failure": {"code": "hawthorn_stopped", "detail": "x"},
+                   "flags": ["hawthorn_flag"], "runner": {"version": "0.3.0", "process_id": 99},
                    "timeline_qpc": {"runner_started": 5}}
-        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", kelvaroq_result=adapter)
+        result = core_support.run_fake(self.work, runner="hawthorn", zones="1,2", hawthorn_result=adapter)
         record = result["record"]
         self.assertEqual(result["code"], 3, result["output"])
         self.assertEqual(record["status"], "incomplete")
-        self.assertEqual(record["failure"]["code"], "kelvaroq_stopped")
-        self.assertEqual(record["runner"]["name"], "kelvaroq")
+        self.assertEqual(record["failure"]["code"], "hawthorn_stopped")
+        self.assertEqual(record["runner"]["name"], "hawthorn")
         self.assertEqual(record["runner"]["version"], "0.3.0")
         self.assertEqual(record["timeline_qpc"]["runner_started"], 5)
-        self.assertEqual(record["provider"], "kelvaroq")
-        self.assertIn("kelvaroq_flag", record["flags"])
+        self.assertEqual(record["provider"], "hawthorn")
+        self.assertIn("hawthorn_flag", record["flags"])
         self.assertEqual([record["display_state"][moment]["lid"] for moment in ("start", "end")], ["open", "open"])
         self.assertEqual(record["capture"]["stop_exit"], 0)
-        self.assertEqual(core_support.StubCapture.instances[-1].process_name, "kelvaroq-engine.exe")
+        self.assertEqual(core_support.StubCapture.instances[-1].process_name, "hawthorn-engine.exe")
         self.assertEqual(result["calls"], [("analyse", "incomplete"), ("checks", "incomplete"),
                                            ("report", "incomplete")])
         self.assert_clean()
 
-    def test_kelvaroq_run_names_its_cli_and_engines_in_the_lock(self):
+    def test_hawthorn_run_names_its_cli_and_engines_in_the_lock(self):
         # WP-A with WP-F: what the adapter reports through on_started and on_engine goes into the lock, where
-        # rbench-cli stop finds it for kelvaroq.stop_engines.
-        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1")
-        self.assertEqual(len(core_support.KELVAROQ_LOCKS), 1, result["output"])
-        noted = core_support.KELVAROQ_LOCKS[0]
-        self.assertEqual(noted["kelvaroq_cli_pid"], os.getpid())
-        self.assertEqual(noted["kelvaroq_cli_started"], winutil.process_start_time(os.getpid()))
-        self.assertEqual((noted["kelvaroq_engine_exe"], noted["kelvaroq_engines"]), ("rbench-fake-engine.exe", []))
+        # rbench-cli stop finds it for hawthorn.stop_engines.
+        result = core_support.run_fake(self.work, runner="hawthorn", zones="1")
+        self.assertEqual(len(core_support.HAWTHORN_LOCKS), 1, result["output"])
+        noted = core_support.HAWTHORN_LOCKS[0]
+        self.assertEqual(noted["hawthorn_cli_pid"], os.getpid())
+        self.assertEqual(noted["hawthorn_cli_started"], winutil.process_start_time(os.getpid()))
+        self.assertEqual((noted["hawthorn_engine_exe"], noted["hawthorn_engines"]), ("rbench-fake-engine.exe", []))
         self.assert_clean()
 
-    def test_kelvaroq_dry_run_shows_kelvaroqs_own_plan(self):
-        # The real adapter with the stand-in kelvaroq-cli: its `bench ... --dry-run` plays nothing.
-        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1,2", stubs=False, dry_run=True)
+    def test_hawthorn_dry_run_shows_hawthorns_own_plan(self):
+        # The real adapter with the stand-in hawthorn-cli: its `bench ... --dry-run` plays nothing.
+        result = core_support.run_fake(self.work, runner="hawthorn", zones="1,2", stubs=False, dry_run=True)
         self.assertEqual(result["code"], 0, result["output"])
         output = result["output"]
         self.assertIn("--set grass_lod=1", output)
@@ -771,11 +771,11 @@ class HarnessTest(unittest.TestCase):
         self.assertIn("dry_run", result["record"]["flags"])
         self.assert_clean()
 
-    def test_a_kelvaroq_run_sends_the_run_screens_typed_events(self):
-        # Review contracts-3: the real adapter with the stand-in kelvaroq-cli; the run's events hold the stage
+    def test_a_hawthorn_run_sends_the_run_screens_typed_events(self):
+        # Review contracts-3: the real adapter with the stand-in hawthorn-cli; the run's events hold the stage
         # timeline of design 6 in the order of 7.3.4, capture_ready with its backend.
         emitter = events.Emitter()
-        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1", stubs=False, speed=400,
+        result = core_support.run_fake(self.work, runner="hawthorn", zones="1", stubs=False, speed=400,
                                        emit=emitter)
         self.assertEqual(result["code"], 0, result["output"][-3000:])
         typed = [event for event in emitter.replay(0) if event["type"] not in ("stage", "runner_log")]
@@ -786,25 +786,25 @@ class HarnessTest(unittest.TestCase):
         ready = next(event["data"] for event in typed if event["type"] == "capture_ready")
         self.assertEqual(ready, {"backend": "fake", "presentmon": runone.PRESENTMON_VERSION})
         phases = [(event["data"]["pass"], event["data"]["phase"]) for event in typed if event["type"] == "pass"]
-        # Preset a without a saved Kelvaroq profile is a matrix job: each of its games flies pass 1 again.
+        # Preset a without a saved Hawthorn profile is a matrix job: each of its games flies pass 1 again.
         self.assertGreaterEqual(len(phases), 2)
         self.assertEqual(phases, [(1, "started"), (1, "finished")] * (len(phases) // 2))
         self.assert_clean()
 
-    def test_kelvaroq_refused_by_its_adapters_preflight(self):
+    def test_hawthorn_refused_by_its_adapters_preflight(self):
         with core_support.stub_modules():
-            sys.modules["rbench.kelvaroq"].preflight = lambda cfg, preset, zones, warm: ["Kelvaroq is busy (test)"]
+            sys.modules["rbench.hawthorn"].preflight = lambda cfg, preset, zones, warm: ["Hawthorn is busy (test)"]
             out = io.StringIO()
-            code = runone.run(core_support.fake_config(self.work), "kelvaroq", zones="1", out=out,
+            code = runone.run(core_support.fake_config(self.work), "hawthorn", zones="1", out=out,
                               quiet_sample_s=0)
         self.assertEqual(code, runone.EXIT_REFUSED)
-        self.assertIn("Kelvaroq is busy (test)", out.getvalue())
+        self.assertIn("Hawthorn is busy (test)", out.getvalue())
         self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
         self.assert_clean()
 
-    def test_kelvaroq_adapter_that_raises(self):
-        result = core_support.run_fake(self.work, runner="kelvaroq", zones="1",
-                                       kelvaroq_result=RuntimeError("adapter broke (test)"))
+    def test_hawthorn_adapter_that_raises(self):
+        result = core_support.run_fake(self.work, runner="hawthorn", zones="1",
+                                       hawthorn_result=RuntimeError("adapter broke (test)"))
         record = result["record"]
         self.assertEqual(result["code"], 1)
         self.assertEqual(record["status"], "failed")

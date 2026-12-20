@@ -37,8 +37,8 @@ Rules that are easy to get wrong:
 - A `first-chance exception` report has no time of its own. It stands between two timed
   lines and counts for a pass unless both lie on the same side of it.
 
-Kelvaroq writes no such log into its run folder. Its conditions come from the files its
-adapter imports into <run>\kelvaroq\ (bench-settings.json, the `generated` column of
+Hawthorn writes no such log into its run folder. Its conditions come from the files its
+adapter imports into <run>\hawthorn\ (bench-settings.json, the `generated` column of
 presents.csv and frames.csv, results.json) and from engine.log when that was imported too.
 """
 import calendar
@@ -885,7 +885,7 @@ def _load_json(path):
 
 
 def _generated_frames(path):
-    """(rows, rows with generated != 0) of a Kelvaroq presents.csv or frames.csv; None when it cannot tell."""
+    """(rows, rows with generated != 0) of a Hawthorn presents.csv or frames.csv; None when it cannot tell."""
     try:
         with open(path, "r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.reader(handle)
@@ -917,10 +917,10 @@ def _cap_value(value):
     return int(text) if text.isdigit() else None
 
 
-def kelvaroq_conditions(run_dir, preset, run):
-    """The condition entries of a Kelvaroq run, from the files imported into <run>\\kelvaroq\\."""
-    expect = presets.runner_expect(preset, "kelvaroq")
-    folder = os.path.join(run_dir, "kelvaroq")
+def hawthorn_conditions(run_dir, preset, run):
+    """The condition entries of a Hawthorn run, from the files imported into <run>\\hawthorn\\."""
+    expect = presets.runner_expect(preset, "hawthorn")
+    folder = os.path.join(run_dir, "hawthorn")
     out = []
     bench, problem = _load_json(os.path.join(folder, "bench-settings.json"))
     if not isinstance(bench, dict):
@@ -930,10 +930,10 @@ def kelvaroq_conditions(run_dir, preset, run):
         else:
             bench, source = None, problem or "bench-settings.json is not an object"
     else:
-        source = "kelvaroq\\bench-settings.json"
+        source = "hawthorn\\bench-settings.json"
     engine = read_log(os.path.join(folder, "engine.log"))
     has_engine = bool(engine.lines)
-    no_engine = "the launcher runner's engine log is not in the run folder (kelvaroq\\engine.log), and no other imported file records this"
+    no_engine = "the launcher runner's engine log is not in the run folder (hawthorn\\engine.log), and no other imported file records this"
 
     def setting(check_id, key, want, same=None):
         if bench is None:
@@ -963,7 +963,7 @@ def kelvaroq_conditions(run_dir, preset, run):
         setting("conditions.frame_rate_cap", "frame_rate_cap", "%s (0: none)" % want_cap,
                 lambda value: _cap_value(value) == want_cap)
 
-    # frame generation: the setting, and no generated frame in Kelvaroq's own frame files
+    # frame generation: the setting, and no generated frame in Hawthorn's own frame files
     want = str(expect.get("frame_generation", "off"))
     counts = []
     for name in ("presents.csv", "frames.csv"):
@@ -981,7 +981,7 @@ def kelvaroq_conditions(run_dir, preset, run):
             out.append(entry("conditions.frame_generation", "pass", "off", "setting off; " + shown, source))
         elif stated == "off":
             out.append(entry("conditions.frame_generation", "unknown", "off", "setting off",
-                             "neither kelvaroq\\presents.csv nor kelvaroq\\frames.csv could be read for generated frames"))
+                             "neither hawthorn\\presents.csv nor hawthorn\\frames.csv could be read for generated frames"))
         else:
             out.append(entry("conditions.frame_generation", "unknown", "off", shown, source))
     else:
@@ -1050,24 +1050,24 @@ def kelvaroq_conditions(run_dir, preset, run):
     return out
 
 
-def kelvaroq_cleanliness(run_dir, windows, clock):
-    """What Kelvaroq's files say about clean passes: pipelines compiled during the flights, exception reports."""
+def hawthorn_cleanliness(run_dir, windows, clock):
+    """What Hawthorn's files say about clean passes: pipelines compiled during the flights, exception reports."""
     out = []
-    folder = os.path.join(run_dir, "kelvaroq")
+    folder = os.path.join(run_dir, "hawthorn")
     results, problem = _load_json(os.path.join(folder, "results.json"))
     observed = results.get("observed") if isinstance(results, dict) else None
     compiled = observed.get("compiled_pipelines") if isinstance(observed, dict) else None
     want = "no pipeline compiled during the flights"
     if isinstance(compiled, int) and not isinstance(compiled, bool):
         out.append(entry("clean.pipelines", "pass" if compiled == 0 else "fail", want, "%d compiled" % compiled,
-                         "kelvaroq\\results.json observed.compiled_pipelines"))
+                         "hawthorn\\results.json observed.compiled_pipelines"))
     else:
         out.append(entry("clean.pipelines", "unknown", want, "",
-                         problem or "kelvaroq\\results.json has no observed.compiled_pipelines"))
+                         problem or "hawthorn\\results.json has no observed.compiled_pipelines"))
     engine = read_log(os.path.join(folder, "engine.log"))
     if not engine.lines or engine.first_us is None or not clock.usable:
         return out
-    _fps, _hitches, _stalls, exceptions = _events_of(engine, "kelvaroq")
+    _fps, _hitches, _stalls, exceptions = _events_of(engine, "hawthorn")
     for window in windows:
         if not window.get("measured", True):
             continue
@@ -1080,5 +1080,5 @@ def kelvaroq_cleanliness(run_dir, windows, clock):
             out.append(entry("clean.exceptions", "fail", "no exception report", "%d exception report(s)" % len(reports),
                              reports[0][2], scope))
         elif engine.first_us <= start and engine.last_us >= end:
-            out.append(entry("clean.exceptions", "pass", "no exception report", "none", "kelvaroq\\engine.log", scope))
+            out.append(entry("clean.exceptions", "pass", "no exception report", "none", "hawthorn\\engine.log", scope))
     return out

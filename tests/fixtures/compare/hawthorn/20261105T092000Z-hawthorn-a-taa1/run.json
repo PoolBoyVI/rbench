@@ -1,15 +1,14 @@
 {
  "build": {
-  "exe_sha256": "0b0b0b0b0b0b",
-  "key": "rel-v2.0.0-0b0b0b0b",
-  "kind": "release",
-  "label": "v2.0.0 (release, exe 0b0b0b0b)"
+  "key": null,
+  "kind": "hawthorn",
+  "label": "Hawthorn"
  },
  "capture": {
   "backend": "fake",
   "tool": "PresentMon 2.6.1"
  },
- "created_utc": "2026-11-05T09:10:00Z",
+ "created_utc": "2026-11-05T09:20:00Z",
  "display_state": {
   "end": {
    "console_display": "on",
@@ -54,16 +53,14 @@
  },
  "env": {},
  "failure": null,
- "flags": [],
+ "flags": [
+  "hawthorn_warm_by_separate_game"
+ ],
  "hook_pack": {
-  "hook_sha256": "d0d0d0d0",
-  "kelvaroq_own": false,
-  "plugin_sha256": "e0e0e0e0",
-  "provider": "shvi",
-  "version": 1
+  "hawthorn_own": true
  },
- "id": "20261105T091000Z-birch-a-taa1",
- "input": "keys",
+ "id": "20261105T092000Z-hawthorn-a-taa1",
+ "input": "hawthorn",
  "job": {
   "id": "J20261102T090000Z",
   "index": 1,
@@ -108,34 +105,30 @@
    "v8"
   ]
  },
- "provider": "shvi",
+ "provider": "hawthorn",
  "route": {
   "fingerprint": "a1b2c3d4e5f60718",
   "name": "virage-reference",
   "sha256": "0123456789abcdef",
-  "warm_lap": true,
+  "warm_lap": false,
   "zones": [
    1,
    2
   ]
  },
  "runner": {
-  "display_name": "Birch",
-  "exe_name": "birch.exe",
-  "exe_sha256": "0b0b0b0b0b0b",
-  "generic": false,
-  "integrity": "medium",
-  "name": "birch",
-  "nvprofile": "set",
-  "prefix": "BIRCH",
-  "profile": "birch",
-  "rights_setting": "standard",
-  "version": "v2.0.0"
+  "exe_name": "hawthorn-engine.exe",
+  "hawthorn": {
+   "pure": true
+  },
+  "name": "hawthorn",
+  "source_commit": "0a1b2c3d4e5f",
+  "version": "0.3.9"
  },
  "save": {
-  "kind": "kelvaroq-bundled",
+  "kind": "hawthorn-bundled",
   "sha256": "5a7e00000001",
-  "snapshot": "S1"
+  "snapshot": null
  },
  "schema": "rbench-run-2",
  "status": "complete",

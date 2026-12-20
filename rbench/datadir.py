@@ -273,8 +273,8 @@ def _put_save(record, title, data):
 def prepare(cfg, run_dir, fake=False, save_snapshot=None):
     """Make <run>\\data\\7952987A: the active save snapshot, then the profile container.
 
-    save_snapshot: the id of the save snapshot to copy instead of the active one (a Kelvaroq parity job copies the
-    snapshot of Kelvaroq's bundled save into every library run; the settings' save.active stays as it is).
+    save_snapshot: the id of the save snapshot to copy instead of the active one (a Hawthorn parity job copies the
+    snapshot of Hawthorn's bundled save into every library run; the settings' save.active stays as it is).
 
     Returns {"save_sha256", "save", "profile"} for run.json. save is {"snapshot", "kind", "title"} of the save
     used, or None. profile is the container's record with "in_place" true, or {"in_place": false, "reason"} when

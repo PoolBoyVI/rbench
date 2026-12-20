@@ -17,7 +17,7 @@ The game keeps every container as a folder per version (v<N>) with blob files: "
 "ASAV" and the format version 2), "1" the header (the display title as UTF-16 at byte 36, the Unix time of the
 write at byte 16), "manifest" the blob names (each a 32-bit length and ASCII; the first two are the container's
 name). A save snapshot keeps the newest version of one manual slot (SARC000N) and of Player~; an import of
-Kelvaroq's bundled save keeps that folder as it is, so that both hash alike. A profile snapshot keeps the newest
+Hawthorn's bundled save keeps that folder as it is, so that both hash alike. A profile snapshot keeps the newest
 version of SettingsProfileSettings~ and records its format version and the two values that can change what is
 drawn: motionBlurStrength and sharpenIntensity (keys of the payload are Jenkins one-at-a-time hashes of the
 names, "$0x%08x").
@@ -62,7 +62,7 @@ SAVE_SCHEMA = "rbench-save-snapshot-1"
 PROFILE_SCHEMA = "rbench-profile-snapshot-1"
 SAVE_RECORD = "snapshot.json"
 PROFILE_RECORD = "profile.json"
-KINDS = ("own", "kelvaroq-bundled", "bundled")
+KINDS = ("own", "hawthorn-bundled", "bundled")
 # The ready-made benchmark save (packaging/pins.json "benchmark_save"): one zip with save.json and a 7952987A folder
 # that holds one manual slot and the player record, downloaded only when the user asks for it.
 BUNDLED_HOSTS = ("github.com", "raw.githubusercontent.com")
@@ -266,7 +266,7 @@ def list_slots(data_folder):
 
 def check_save_tree(root, kind="own"):
     """Problems of a save tree (the folder that holds 7952987A): every container well formed, one Player~, and
-    exactly one manual slot for an own snapshot (at least one for Kelvaroq's bundled save)."""
+    exactly one manual slot for an own snapshot (at least one for Hawthorn's bundled save)."""
     title = title_dir(root)
     problems = []
     containers = containers_in(title)
@@ -347,7 +347,7 @@ def write_container(container_dir, version, title, seconds, payload):
     """Write one version of a container in the game's layout, from constructed values: "0" (ASAV, format
     version 2, the payload at PAYLOAD_OFFSET_AT's offset), "1" (the header: Unix time at HEADER_TIME_AT, the
     title as UTF-16 at HEADER_TITLE_AT) and "manifest" (the container's name twice, then the blob names). For
-    the stand-ins of fake mode (the fake runner's Play once, the Kelvaroq stand-in's bundled save) and tests:
+    the stand-ins of fake mode (the fake runner's Play once, the Hawthorn stand-in's bundled save) and tests:
     check_container accepts what it writes. Returns the version folder."""
     parts = container_name(container_dir)
     if parts is None:
@@ -772,24 +772,24 @@ def constructed_pack(folder):
     return pin, download
 
 
-def import_kelvaroq_save(cfg, kelvaroq_info):
-    """Snapshot Kelvaroq's bundled save (kelvaroq.detect(cfg)["bundled_save"]) as it is: every container and
-    version, so that the snapshot's sha256 equals kelvaroq.SAVE_HASH_METHOD over that folder (what a Kelvaroq run
-    records). Kelvaroq's folder is only read. Returns the record with kind "kelvaroq-bundled"."""
-    folder = (kelvaroq_info or {}).get("bundled_save")
+def import_hawthorn_save(cfg, hawthorn_info):
+    """Snapshot Hawthorn's bundled save (hawthorn.detect(cfg)["bundled_save"]) as it is: every container and
+    version, so that the snapshot's sha256 equals hawthorn.SAVE_HASH_METHOD over that folder (what a Hawthorn run
+    records). Hawthorn's folder is only read. Returns the record with kind "hawthorn-bundled"."""
+    folder = (hawthorn_info or {}).get("bundled_save")
     if not folder or not os.path.isdir(folder):
         raise SaveError("the launcher runner's bundled save was not found (the launcher runner is optional; its save is only offered "
                         "when it is installed)")
     outside = [name for name in os.listdir(folder) if name.upper() != TITLE_ID]
     if outside:
         raise SaveError("the launcher runner's save folder holds more than %s: %s" % (TITLE_ID, ", ".join(sorted(outside))))
-    problems = check_save_tree(folder, "kelvaroq-bundled")
+    problems = check_save_tree(folder, "hawthorn-bundled")
     if problems:
         raise SaveError("the launcher runner's bundled save is not usable: %s" % "; ".join(problems))
     slots = list_slots(folder)
     manual = [slot for slot in slots if not slot["autosave"]]
     shown = (manual or slots)[0]
-    expected = _kelvaroq_hash(folder)
+    expected = _hawthorn_hash(folder)
 
     def fill(temporary):
         _copy_tree(os.path.join(folder, TITLE_ID), os.path.join(temporary, TITLE_ID))
@@ -797,39 +797,39 @@ def import_kelvaroq_save(cfg, kelvaroq_info):
         if copied != expected:
             raise SaveError("the copy of the launcher runner's bundled save differs from the folder (was it changed while it "
                             "was copied?)")
-        return {"schema": SAVE_SCHEMA, "kind": "kelvaroq-bundled", "title": shown["title"], "utc": shown["utc"],
+        return {"schema": SAVE_SCHEMA, "kind": "hawthorn-bundled", "title": shown["title"], "utc": shown["utc"],
                 "autosave": False, "slots": [{"container": slot["container"], "version": slot["version"],
                                               "autosave": slot["autosave"]} for slot in slots],
-                "source": {"data_folder": folder, "runner": "kelvaroq", "kind": "kelvaroq",
-                           "kelvaroq_version": (kelvaroq_info or {}).get("version")},
+                "source": {"data_folder": folder, "runner": "hawthorn", "kind": "hawthorn",
+                           "hawthorn_version": (hawthorn_info or {}).get("version")},
                 "created_utc": _utc_now(), "sha256": copied, "hash_method": HASH_METHOD}
 
-    return _store(cfg, "save", fill, "kelvaroq")
+    return _store(cfg, "save", fill, "hawthorn")
 
 
-def kelvaroq_snapshot(cfg, kelvaroq_info, take=True):
-    """The snapshot of Kelvaroq's bundled save that a Kelvaroq parity job copies into every library run (design 5):
-    an intact snapshot of kind "kelvaroq-bundled" whose sha256 equals the bundled folder's hash, else (take) a new
-    one from import_kelvaroq_save. The settings' save.active is not changed. Returns the record, or None when
-    take is false and none exists yet; SaveError when Kelvaroq's bundled save is not there or not usable."""
-    folder = (kelvaroq_info or {}).get("bundled_save")
+def hawthorn_snapshot(cfg, hawthorn_info, take=True):
+    """The snapshot of Hawthorn's bundled save that a Hawthorn parity job copies into every library run (design 5):
+    an intact snapshot of kind "hawthorn-bundled" whose sha256 equals the bundled folder's hash, else (take) a new
+    one from import_hawthorn_save. The settings' save.active is not changed. Returns the record, or None when
+    take is false and none exists yet; SaveError when Hawthorn's bundled save is not there or not usable."""
+    folder = (hawthorn_info or {}).get("bundled_save")
     if not folder or not os.path.isdir(folder):
         raise SaveError("the launcher runner's bundled save was not found (the launcher runner is optional; its save is only offered "
                         "when it is installed)")
-    wanted = _kelvaroq_hash(folder)
+    wanted = _hawthorn_hash(folder)
     for record in list_snapshots(cfg, "save"):
-        if record.get("kind") == "kelvaroq-bundled" and record.get("sha256") == wanted \
+        if record.get("kind") == "hawthorn-bundled" and record.get("sha256") == wanted \
                 and not verify_snapshot(record):
             return record
-    return import_kelvaroq_save(cfg, kelvaroq_info) if take else None
+    return import_hawthorn_save(cfg, hawthorn_info) if take else None
 
 
-def _kelvaroq_hash(folder):
-    """The bundled save's hash as a Kelvaroq run records it (kelvaroq.SAVE_HASH_METHOD over the folder), with
-    rbench's equal tree hash when the kelvaroq module is not there."""
+def _hawthorn_hash(folder):
+    """The bundled save's hash as a Hawthorn run records it (hawthorn.SAVE_HASH_METHOD over the folder), with
+    rbench's equal tree hash when the hawthorn module is not there."""
     try:
-        from . import kelvaroq
-        method = getattr(kelvaroq, "_tree_sha256", None)
+        from . import hawthorn
+        method = getattr(hawthorn, "_tree_sha256", None)
     except ImportError:
         method = None
     value = method(folder) if method is not None else hosts.tree_sha256(folder)

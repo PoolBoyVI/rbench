@@ -3,12 +3,12 @@
   "title": "4K output, DLSS Quality (render 2560x1440), frame generation off",
   "notes": [
     "The default preset. It is the only configuration in which all four runners write their render size into their log, and 2560x1440 is exact on every runner's 16-pixel grid.",
-    "console: the console profile every runner is started with (--console). Kelvaroq's own default would be the game's console in its library, which may be Series S.",
+    "console: the console profile every runner is started with (--console). Hawthorn's own default would be the game's console in its library, which may be Series S.",
     "settings: the keys written into settings.ini of the three source runners. Every key that is not named stays at the runner's default.",
     "settings.display_mode borderless: the window of alder and Birch. spruce has no such key (see runners.spruce).",
     "settings.frame_rate 60: the title's own frame-rate field. It sets the frame interval the title asks for and the least step of its game clock, so it must be the same number in all four. 60 is the highest value the three source runners offer, and they hold every frame to that interval.",
     "settings.upscaler dlss with settings.upscaler_mode quality: DLSS Super Resolution at two thirds of the output, 2560x1440 for 3840x2160.",
-    "settings.upscaler_sharpening off: left alone, alder and Birch sharpen at 0.2 and spruce and Kelvaroq not at all.",
+    "settings.upscaler_sharpening off: left alone, alder and Birch sharpen at 0.2 and spruce and Hawthorn not at all.",
     "settings.frame_generation off and settings.reflex off: Reflex is on by default in all four and moves the start of each frame.",
     "settings.texture_detail full: the default, written so that the log shows it.",
     "env: variables given to the three source runners, named here without the runner's prefix (LARP_, BIRCH_, SPRUCE_).",
@@ -16,19 +16,19 @@
     "env.DLSS_PRESET K: the DLSS model. Left alone, alder and Birch use K and spruce uses M.",
     "runners.<name>: what one source runner needs differently: settings_remove (keys it does not have), settings (keys only it gets), env and env_remove (variables), expect (differences in the proof).",
     "runners.spruce: it has no display_mode key; SPRUCE_FULLSCREEN=1 makes its window borderless at the start (the bare exe opens a normal window otherwise). Its log has no line that confirms the window mode.",
-    "kelvaroq.console, kelvaroq.profile, kelvaroq.set: how the conditions reach kelvaroq-cli bench: --console, --profile NAME (null: none) and one --set key=value for each entry of set, with the key names of Kelvaroq's settings catalogue. Both blocks were accepted by kelvaroq-cli settings validate.",
-    "kelvaroq.set.frame_rate and kelvaroq.set.frame_rate_cap: Kelvaroq stores two fields, the title's frame rate and the launcher's cap. The game's own cap would be inherited otherwise, so both are set to 60.",
-    "kelvaroq.set.draw_distance, crowd_density, traffic_density, scaling_mode: the defaults, set so that the game's own values cannot leak in.",
-    "kelvaroq.profile_template: the same settings in Kelvaroq's preset format, for a profile saved once by hand with kelvaroq-cli profile save rbench-a --from - (Kelvaroq asks the player in a dialog). To use it, set kelvaroq.profile to rbench-a and keep kelvaroq.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
-    "kelvaroq.expect: what differs in the proof for Kelvaroq. frame_rate_cap is the value its bench-settings.json must show. Its DLSS model cannot be chosen from the command line and its log prints preset 0 (its own table, which its text gives as K at Quality), so the model stays unproven for Kelvaroq.",
+    "hawthorn.console, hawthorn.profile, hawthorn.set: how the conditions reach hawthorn-cli bench: --console, --profile NAME (null: none) and one --set key=value for each entry of set, with the key names of Hawthorn's settings catalogue. Both blocks were accepted by hawthorn-cli settings validate.",
+    "hawthorn.set.frame_rate and hawthorn.set.frame_rate_cap: Hawthorn stores two fields, the title's frame rate and the launcher's cap. The game's own cap would be inherited otherwise, so both are set to 60.",
+    "hawthorn.set.draw_distance, crowd_density, traffic_density, scaling_mode: the defaults, set so that the game's own values cannot leak in.",
+    "hawthorn.profile_template: the same settings in Hawthorn's preset format, for a profile saved once by hand with hawthorn-cli profile save rbench-a --from - (Hawthorn asks the player in a dialog). To use it, set hawthorn.profile to rbench-a and keep hawthorn.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
+    "hawthorn.expect: what differs in the proof for Hawthorn. frame_rate_cap is the value its bench-settings.json must show. Its DLSS model cannot be chosen from the command line and its log prints preset 0 (its own table, which its text gives as K at Quality), so the model stays unproven for Hawthorn.",
     "expect: what the checks look for in the files of a run: output and render size, upscaler and mode, DLSS model, frame generation, the title's frame rate, Reflex, console profile, ray tracing.",
     "Not set anywhere, because the default is the same in all four: ray tracing (on, the title's own values), HDR (off), vsync (off), draw distance and densities (100 %).",
-    "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. A Kelvaroq profile hands its runs the settings.xml of its own game, which can hold other values for them (a Series S profile differs in five of the six) and the player's own brightness; the three source runners would otherwise take whatever settings.xml their data folder holds. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
-    "kelvaroq.set carries the same six keys (scope title in Kelvaroq's catalogue), so Kelvaroq writes the same values.",
-    "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...), for Kelvaroq in its session.log; title.console_preset checks the title's own start values against its Series X values.",
-    "Every other title setting keeps the title's Series X start value: a source runner's data folder holds the benchmark save and the settings profile container but no storage\\settings\\settings.xml, so the title has no file to load. Kelvaroq's launcher puts its profile's settings.xml into its runs; the check title.settings_file reports which of its fields differ from the Series X values and are not pinned.",
+    "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. A Hawthorn profile hands its runs the settings.xml of its own game, which can hold other values for them (a Series S profile differs in five of the six) and the player's own brightness; the three source runners would otherwise take whatever settings.xml their data folder holds. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
+    "hawthorn.set carries the same six keys (scope title in Hawthorn's catalogue), so Hawthorn writes the same values.",
+    "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...), for Hawthorn in its session.log; title.console_preset checks the title's own start values against its Series X values.",
+    "Every other title setting keeps the title's Series X start value: a source runner's data folder holds the benchmark save and the settings profile container but no storage\\settings\\settings.xml, so the title has no file to load. Hawthorn's launcher puts its profile's settings.xml into its runs; the check title.settings_file reports which of its fields differ from the Series X values and are not pinned.",
     "Cannot be pinned in any runner: fsrQuality (quality of the title's own FidelityFX upscaler, not in use under DLSS or the title's TAAU), fsrSharpen, sharpenEnabled, anisotropicFiltering, the HDR fields, and the title's UI-plane fields, which each source runner sets itself.",
-    "Cannot be made equal by settings: how each runner presents a 3840x2160 picture on a smaller panel, Kelvaroq's value 1 for the title's temporal anti-aliasing field (the others leave the title's 2), and the acceleration-structure build flags of each runner."
+    "Cannot be made equal by settings: how each runner presents a 3840x2160 picture on a smaller panel, Hawthorn's value 1 for the title's temporal anti-aliasing field (the others leave the title's 2), and the acceleration-structure build flags of each runner."
   ],
   "console": "series-x",
   "settings": {
@@ -57,7 +57,7 @@
       "env": {"FULLSCREEN": "1"}
     }
   },
-  "kelvaroq": {
+  "hawthorn": {
     "console": "series-x",
     "profile": null,
     "set": {
@@ -82,7 +82,7 @@
       "manual_mip_bias": "0"
     },
     "profile_template": {
-      "format": "kelvaroq-preset",
+      "format": "hawthorn-preset",
       "version": 1,
       "name": "rbench-a",
       "graphics_version": 1,

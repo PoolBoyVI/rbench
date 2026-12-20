@@ -17,7 +17,7 @@ sample is therefore compared with the model at t - lag for the lag that fits bes
 
 Tolerances come from the route file's `checker.suggested_tolerances` (0.05 m, 0.5 s, yaw
 0.1 degrees on straight zones and 1.0 on way-point zones, 0.01 m at the end point); the
-two Kelvaroq runs the route was taken from stay within 0.0005 m.
+two Hawthorn runs the route was taken from stay within 0.0005 m.
 
 What fails a pass, and why:
 
@@ -25,7 +25,7 @@ What fails a pass, and why:
 - two late or early samples in a row, or more than LATE_SHARE of all samples: the camera
   was behind or ahead of the route's time for a second or longer (a stall, or a wrong
   speed). One late sample alone is what a single long frame leaves behind (one of the
-  Kelvaroq runs has a 3.35 s frame and one sample 3.2 s late); the frame-time figures show
+  Hawthorn runs has a 3.35 s frame and one sample 3.2 s late); the frame-time figures show
   that frame, so it does not fail the camera check;
 - a yaw farther from the model than the tolerance, or a last sample that is not on the
   end point: the camera looked elsewhere or stopped short;

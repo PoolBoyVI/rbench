@@ -18,7 +18,7 @@ source builds and picked programs. A benchmark picks a build; results name the e
       staging\<random>\                          work in progress; nothing enters builds\ until it is complete
 
 Runner ids are ASCII slugs [a-z0-9-]{1,24} made from the repository's or the program folder's name, unique, never
-"kelvaroq", and independent of the display name (which the user may change freely). Build keys: exe-<exe sha256[:12]>
+"hawthorn", and independent of the display name (which the user may change freely). Build keys: exe-<exe sha256[:12]>
 (picked), rel-<tag>-<asset sha256[:8]> (release), src-<commit[:12]>-<flags hash[:6]> (source).
 
 The three ways to add a runner (design 4.1): add_picked (the original folder is only read), list_releases +
@@ -51,16 +51,16 @@ RUNNER_SCHEMA = "app-runner-1"
 BUILD_SCHEMA = "app-build-1"
 RUNNER_ID = re.compile(r"^[a-z0-9-]{1,24}$")
 BUILD_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-RESERVED_IDS = ("kelvaroq",)
+RESERVED_IDS = ("hawthorn",)
 SHADER_REPLACE = "shader-replace"
 PIPELINE_LISTS = "pipeline-lists"
 D3D12_FOLDER = "D3D12"
 D3D12_CORE = "D3D12Core.dll"
 # Runner identity colours (design 6): validated for colour-vision deficiency on the dark surface, assigned once in
-# this order and kept. The profile's own colour is preferred when it is free; Kelvaroq's colour is never given out.
+# this order and kept. The profile's own colour is preferred when it is free; Hawthorn's colour is never given out.
 PALETTE = ("#338ced", "#e76624", "#00a888")
 EXTRA_COLORS = ("#c46fd6", "#c9a227", "#e05d8b")        # beyond three runners; not validated for CVD
-KELVAROQ_COLOR = "#d28e05"
+HAWTHORN_COLOR = "#d28e05"
 PROFILE_COLORS = {"alder": "#338ced", "birch": "#e76624", "spruce": "#00a888"}
 # Folder names that say nothing about the runner (a picked program in a cargo output folder).
 GENERIC_FOLDERS = {"release", "debug", "bin", "target", "x86_64-pc-windows-msvc", "build", "dist", "out", "x64",
@@ -390,7 +390,7 @@ def _public_source(source):
 def list_runners(cfg):
     """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
     color, source, builds: [{key, label, kind, exe_sha256, added_utc, ...}], default_build, update, cache_bytes,
-    nvprofile, unavailable_since}]. Kelvaroq is added by the API from kelvaroq.detect (WP-F)."""
+    nvprofile, unavailable_since}]. Hawthorn is added by the API from hawthorn.detect (WP-F)."""
     found = []
     for runner_id in runner_ids(cfg):
         try:

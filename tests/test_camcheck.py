@@ -61,7 +61,7 @@ def recorded_track_verdicts(folder):
 def recorded_flights():
     """[(folder, route name, {pass: zone}, {pass: verdict})] of the run folders under RBENCH_REAL_DATA with camera
     files and a verdict recorded for them, told by content: rbench's run.json beside checks.json (the verdict of each
-    pass's camera.track check), or Kelvaroq's results.json with status "complete" (Kelvaroq completes a run only when
+    pass's camera.track check), or Hawthorn's results.json with status "complete" (Hawthorn completes a run only when
     its flights followed the route; it flies the reference route's zones in order, so every pass is a "pass")."""
     folders = sorted({os.path.dirname(path) for path in real_data_files(
         lambda path: CAMERA_FILE.match(os.path.basename(path)) is not None)})

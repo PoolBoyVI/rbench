@@ -131,9 +131,10 @@
         value => put({defaults: {zones: value}}))),
       row("Order", "interleaved spreads slow drift over every runner", RB.select("Default order", [["interleaved", "Interleaved"], ["grouped", "Grouped by runner"]], d.order || "interleaved", value => put({defaults: {order: value}}))),
       row("Warm lap", "fly the zones once before measuring", RB.switchEl("Warm lap", d.warm !== false, value => put({defaults: {warm: value}}))),
-      row("Launcher runner", kel ? `${kel.installed ? "found: " + (kel.version || "version unknown") : kel.detail || "not found"}` : "-",
-        RB.select("Launcher runner", [["auto", "Automatic"], ["off", "Off"]], (settings.kelvaroq && settings.kelvaroq.mode) || "auto", value => put({kelvaroq: {mode: value}}).then(() => RB.loadRunners()))),
-      row("Launcher runner on equal terms", "with the launcher runner in a job: preset a-taa1 and its save for every runner", RB.switchEl("Launcher runner parity by default", d.kelvaroq_parity !== false, value => put({defaults: {kelvaroq_parity: value}}))),
+      // Only practice mode has a launcher runner (its stand-in): a real installation shows neither row.
+      !kel ? null : row("Launcher runner", kel ? `${kel.installed ? "found: " + (kel.version || "version unknown") : kel.detail || "not found"}` : "-",
+        RB.select("Launcher runner", [["auto", "Automatic"], ["off", "Off"]], (settings.hawthorn && settings.hawthorn.mode) || "auto", value => put({hawthorn: {mode: value}}).then(() => RB.loadRunners()))),
+      !kel ? null : row("Launcher runner on equal terms", "with the launcher runner in a job: preset a-taa1 and its save for every runner", RB.switchEl("Launcher runner parity by default", d.hawthorn_parity !== false, value => put({defaults: {hawthorn_parity: value}}))),
       h("details", {class: "mt8"}, h("summary", {class: "sub"}, "Advanced"),
         row("Input", "how the flight is driven", RB.select("Input method", [["keys", "virtual controller (keys)"], ["script", "flight script"]], d.input || "keys", value => put({defaults: {input: value}}))),
         row("Flight hook", "hook pack (default) or the VISE fallback", RB.select("Flight hook", [["shvi", "Hook pack"], ["vise", "VISE"]], d.provider || "shvi", value => put({defaults: {provider: value}}))),
@@ -200,7 +201,7 @@
         foldersCard(ctx, paths, tasksSlot),
         captureCard(settings, capture),
         flightCard(ctx, hook, vise, runtimes, app.fake, tasksSlot),
-        runsCard(settings, RB.kelvaroq()),
+        runsCard(settings, RB.hawthorn()),
         updatesCard(ctx, settings, app, runners),
         privacyCard()));
     for (const panel of RB.runningTaskPanels(ctx, ["move", "runtimes", "vise"], {recentMs: 60000})) tasksSlot.append(panel);

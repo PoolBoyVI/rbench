@@ -132,12 +132,12 @@ def build_run(root, run_id="20261215T061500Z-alder-a", runner="alder", zones=DEF
     """Write a run folder and return (run_dir, info). step_ticks gives the present interval inside each pass's window."""
     run_dir = os.path.join(root, run_id)
     os.makedirs(run_dir)
-    kelvaroq = runner == "kelvaroq"
+    hawthorn = runner == "hawthorn"
     passes = plan_passes(zones, warm)
-    exe_name = "kelvaroq-engine.exe" if kelvaroq else "%s.exe" % runner
+    exe_name = "hawthorn-engine.exe" if hawthorn else "%s.exe" % runner
     all_events = make_events(passes, unfinished_pass)
     if events:
-        event_dir = os.path.join(run_dir, "kelvaroq") if kelvaroq else run_dir
+        event_dir = os.path.join(run_dir, "hawthorn") if hawthorn else run_dir
         os.makedirs(event_dir, exist_ok=True)
         with open(os.path.join(event_dir, "scenario.jsonl"), "wb") as handle:
             handle.write(("\n".join(json.dumps(item, separators=(",", ":")) for item in all_events) + "\n").encode("utf-8"))
@@ -180,16 +180,16 @@ def build_run(root, run_id="20261215T061500Z-alder-a", runner="alder", zones=DEF
 
 
 def steady_figures(samples, step_ms):
-    """Kelvaroq-style zone figures of `samples` frames that all took step_ms."""
+    """Hawthorn-style zone figures of `samples` frames that all took step_ms."""
     return {"samples": samples, "fps_mean": 1000.0 * samples / (samples * step_ms), "frametime_p50_ms": step_ms,
             "frametime_p95_ms": step_ms, "frametime_p99_ms": step_ms, "frametime_p99_9_ms": step_ms,
             "frames_over_100ms": 0, "worst_frame_ms": step_ms, "low_1pct_fps": 1000.0 / step_ms,
             "low_0_1pct_fps": 1000.0 / step_ms}
 
 
-def add_kelvaroq_files(run_dir, info, engine_offset=3000, drop_engine_rows=0, results=True, presents=True, tweak=None):
-    """Kelvaroq's own files for a run made by build_run(runner='kelvaroq'): the engine's frame file and its results."""
-    folder = os.path.join(run_dir, "kelvaroq")
+def add_hawthorn_files(run_dir, info, engine_offset=3000, drop_engine_rows=0, results=True, presents=True, tweak=None):
+    """Hawthorn's own files for a run made by build_run(runner='hawthorn'): the engine's frame file and its results."""
+    folder = os.path.join(run_dir, "hawthorn")
     os.makedirs(folder, exist_ok=True)
     stamps = [stamp + engine_offset for stamp in info["stamps"]]
     first_window = info["windows"][1]
@@ -225,7 +225,7 @@ def add_kelvaroq_files(run_dir, info, engine_offset=3000, drop_engine_rows=0, re
                    "frametime_p50_ms": 25.0, "frametime_p95_ms": 50.0, "frametime_p99_ms": 50.0, "frametime_p99_9_ms": 50.0,
                    "frames_over_100ms": 0, "worst_frame_ms": 50.0, "low_1pct_fps": 20.0, "low_0_1pct_fps": 20.0,
                    "displayed_fps": rows / (ticks / HZ), "generated_fps": 0}
-        own = {"format": "kelvaroq-virage-results", "version": 2, "launcher": "0.3.0", "status": "complete",
+        own = {"format": "hawthorn-virage-results", "version": 2, "launcher": "0.3.0", "status": "complete",
                "failure": None, "frame_source": "engine presents (generated frames left out of frame times)",
                "summary": summary, "fps_mean_of_zones": (zones[0]["fps_mean"] + zones[1]["fps_mean"]) / 2, "zones": zones}
         if tweak:
@@ -306,7 +306,7 @@ class CompleteRun(RunFolder):
         self.assertEqual([(row["pass"], row["complete"], row["has_figures"], row["reason"]) for row in results["passes"]],
                          [(1, True, True, None), (2, True, True, None)])
         self.assertEqual(results["warm_lap_zones"], [])
-        self.assertNotIn("kelvaroq_own", results)
+        self.assertNotIn("hawthorn_own", results)
         self.assertNotIn("cross_check", results)
 
     def test_same_input_gives_the_same_file(self):
@@ -628,28 +628,28 @@ class CaptureProblemsAreVisible(RunFolder):
         self.assertTrue(health["fake"])
 
 
-class KelvaroqShapedRun(RunFolder):
-    def test_events_are_read_from_the_kelvaroq_folder_and_both_blocks_are_added(self):
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-kelvaroq-a", runner="kelvaroq", pid=None)
-        add_kelvaroq_files(run_dir, info)
+class HawthornShapedRun(RunFolder):
+    def test_events_are_read_from_the_hawthorn_folder_and_both_blocks_are_added(self):
+        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None)
+        add_hawthorn_files(run_dir, info)
         with open(os.path.join(run_dir, "scenario.jsonl"), "wb") as handle:       # a decoy that must not be read
             handle.write((json.dumps(event("pass", "1", 5)) + "\n").encode("utf-8"))
         results = analyse.analyse_run(run_dir)
         self.assertEqual([(z["zone"], z["fps_mean"]) for z in results["zones"]], [(1, 40.0), (2, 20.0)])
         self.assertTrue(results["capture_health"]["ok"])
-        self.assertEqual(results["capture_health"]["applications"], ["kelvaroq-engine.exe"])
+        self.assertEqual(results["capture_health"]["applications"], ["hawthorn-engine.exe"])
 
-        own = results["kelvaroq_own"]
+        own = results["hawthorn_own"]
         self.assertEqual((own["launcher"], own["status"]), ("0.3.0", "complete"))
         self.assertEqual(len(own["zones"]), 2)
         first = own["zones"][0]
         self.assertEqual((first["pass"], first["zone"], first["name"]), (1, 1, "island-road"))
-        self.assertEqual(first["kelvaroq"]["fps_mean"], 40.0)
+        self.assertEqual(first["hawthorn"]["fps_mean"], 40.0)
         self.assertEqual(first["ours"]["fps_mean"], 40.0)
         self.assertEqual(first["relative_difference"]["fps_mean"], 0.0)
         self.assertEqual(first["relative_difference"]["frames_over_100ms"], 0.0)
         self.assertEqual(own["overall"]["relative_difference"]["samples"], 0.0)
-        self.assertEqual(own["fps_mean_of_zones"], {"kelvaroq": 30.0, "ours": 30.0, "relative_difference": 0.0})
+        self.assertEqual(own["fps_mean_of_zones"], {"hawthorn": 30.0, "ours": 30.0, "relative_difference": 0.0})
         self.assertEqual(own["stats_check"]["exact"], True)
         self.assertEqual(own["stats_check"]["values_compared"], 2 * 11 + 11 + 1)
         self.assertEqual(own["stats_check"]["largest_relative_error"], 0.0)
@@ -659,63 +659,63 @@ class KelvaroqShapedRun(RunFolder):
         self.assertEqual(cross["swap_chain"], "0000012345678000")
         one = cross["zones"][0]
         # The engine stamps 0.3 ms after PresentMon; the present on the start mark therefore falls out of neither window.
-        self.assertEqual((one["presentmon_presents"], one["kelvaroq_presents"], one["matched"]), (122, 122, 122))
-        self.assertEqual((one["only_presentmon"], one["only_kelvaroq"]), (0, 0))
+        self.assertEqual((one["presentmon_presents"], one["hawthorn_presents"], one["matched"]), (122, 122, 122))
+        self.assertEqual((one["only_presentmon"], one["only_hawthorn"]), (0, 0))
         self.assertEqual(one["stamp_offset_ms"], {"median": -0.3, "min": -0.3, "max": -0.3})
         self.assertEqual(one["frametime_difference_ms"], {"median_abs": 0.0, "p99_abs": 0.0, "max_abs": 0.0})
         self.assertEqual(one["fps_mean"]["relative_difference"], 0.0)
         self.assertEqual(results, self.results_file(run_dir))
 
     def test_presents_the_engine_did_not_count_are_noticed(self):
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-kelvaroq-a", runner="kelvaroq", pid=None)
-        add_kelvaroq_files(run_dir, info, drop_engine_rows=5, results=False)
+        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None)
+        add_hawthorn_files(run_dir, info, drop_engine_rows=5, results=False)
         results = analyse.analyse_run(run_dir)
-        self.assertNotIn("kelvaroq_own", results)
+        self.assertNotIn("hawthorn_own", results)
         cross = results["cross_check"]
         self.assertFalse(cross["agree"])
         one, two = cross["zones"]
-        self.assertEqual((one["presentmon_presents"], one["kelvaroq_presents"]), (122, 117))
-        self.assertEqual((one["matched"], one["only_presentmon"], one["only_kelvaroq"]), (117, 5, 0))
+        self.assertEqual((one["presentmon_presents"], one["hawthorn_presents"]), (122, 117))
+        self.assertEqual((one["matched"], one["only_presentmon"], one["only_hawthorn"]), (117, 5, 0))
         self.assertFalse(one["agree"])
         self.assertTrue(two["agree"])
 
     def test_different_arithmetic_would_be_noticed(self):
         def tweak(own):
             own["zones"][1]["low_1pct_fps"] = 19.5
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-kelvaroq-a", runner="kelvaroq", pid=None)
-        add_kelvaroq_files(run_dir, info, tweak=tweak)
-        check = analyse.analyse_run(run_dir)["kelvaroq_own"]["stats_check"]
+        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None)
+        add_hawthorn_files(run_dir, info, tweak=tweak)
+        check = analyse.analyse_run(run_dir)["hawthorn_own"]["stats_check"]
         self.assertEqual(check["exact"], False)
-        self.assertEqual(check["differences"], [{"scope": "zone 2", "figure": "low_1pct_fps", "ours": 20.0, "kelvaroq": 19.5}])
+        self.assertEqual(check["differences"], [{"scope": "zone 2", "figure": "low_1pct_fps", "ours": 20.0, "hawthorn": 19.5}])
         self.assertAlmostEqual(check["largest_relative_error"], 0.5 / 19.5)
 
-    def test_only_one_of_kelvaroqs_files(self):
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-kelvaroq-a", runner="kelvaroq", pid=None)
-        add_kelvaroq_files(run_dir, info, presents=False)
+    def test_only_one_of_hawthorns_files(self):
+        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None)
+        add_hawthorn_files(run_dir, info, presents=False)
         results = analyse.analyse_run(run_dir)
-        self.assertIn("kelvaroq_own", results)
-        self.assertNotIn("stats_check", results["kelvaroq_own"])
+        self.assertIn("hawthorn_own", results)
+        self.assertNotIn("stats_check", results["hawthorn_own"])
         self.assertNotIn("cross_check", results)
 
-    def test_kelvaroq_run_without_a_presentmon_capture(self):
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-kelvaroq-a", runner="kelvaroq", pid=None,
+    def test_hawthorn_run_without_a_presentmon_capture(self):
+        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None,
                                   capture=False, capture_record=dict(GOOD_RECORD, csv_exists=False))
-        add_kelvaroq_files(run_dir, info)
+        add_hawthorn_files(run_dir, info)
         results = analyse.analyse_run(run_dir)
         self.assertEqual(results["zones"], [])
-        self.assertEqual(results["kelvaroq_own"]["zones"][0]["kelvaroq"]["fps_mean"], 40.0)
-        self.assertIsNone(results["kelvaroq_own"]["zones"][0]["ours"]["fps_mean"])
-        self.assertIsNone(results["kelvaroq_own"]["zones"][0]["relative_difference"]["fps_mean"])
-        self.assertTrue(results["kelvaroq_own"]["stats_check"]["exact"])
+        self.assertEqual(results["hawthorn_own"]["zones"][0]["hawthorn"]["fps_mean"], 40.0)
+        self.assertIsNone(results["hawthorn_own"]["zones"][0]["ours"]["fps_mean"])
+        self.assertIsNone(results["hawthorn_own"]["zones"][0]["relative_difference"]["fps_mean"])
+        self.assertTrue(results["hawthorn_own"]["stats_check"]["exact"])
         self.assertIsNone(results["cross_check"]["agree"])
         self.assertTrue(results["cross_check"]["notes"])
 
-    def test_real_kelvaroq_runs_with_a_capture_made_from_their_own_frame_files(self):
-        """Opt-in (RBENCH_REAL_DATA=<folder>): every complete Kelvaroq run folder found there by its content, given
-        the PresentMon capture its own presents would have made, is analysed with Kelvaroq's own figures."""
-        runs = [folder for folder in test_stats.kelvaroq_runs()
+    def test_real_hawthorn_runs_with_a_capture_made_from_their_own_frame_files(self):
+        """Opt-in (RBENCH_REAL_DATA=<folder>): every complete Hawthorn run folder found there by its content, given
+        the PresentMon capture its own presents would have made, is analysed with Hawthorn's own figures."""
+        runs = [folder for folder in test_stats.hawthorn_runs()
                 if os.path.isfile(os.path.join(folder, "bench-plan.json"))]
-        test_stats.skip_without_real_data(self, runs, "Kelvaroq run folders with a bench-plan.json")
+        test_stats.skip_without_real_data(self, runs, "Hawthorn run folders with a bench-plan.json")
         needed = ("scenario.jsonl", "results.json", "presents.csv", "bench-plan.json")
         used = 0
         for index, source in enumerate(runs):
@@ -723,11 +723,11 @@ class KelvaroqShapedRun(RunFolder):
                 if json.load(handle).get("status") != "complete":
                     continue
             with self.subTest(run=index):
-                run_id = "20261101T%06dZ-kelvaroq-b" % index
+                run_id = "20261101T%06dZ-hawthorn-b" % index
                 run_dir = os.path.join(self.root, run_id)
-                os.makedirs(os.path.join(run_dir, "kelvaroq"))
+                os.makedirs(os.path.join(run_dir, "hawthorn"))
                 for name in needed:
-                    shutil.copy(os.path.join(source, name), os.path.join(run_dir, "kelvaroq", name))
+                    shutil.copy(os.path.join(source, name), os.path.join(run_dir, "hawthorn", name))
                 with open(os.path.join(source, "bench-plan.json"), encoding="utf-8-sig") as handle:
                     plan = json.load(handle)
                 parts = plan["route"]["parts"]
@@ -740,17 +740,17 @@ class KelvaroqShapedRun(RunFolder):
                 generator = random.Random(1)
                 write_capture(os.path.join(run_dir, "presentmon-frames.csv"),
                               [stamp - 3000 + generator.randint(-200, 200) for stamp in engine], pid=2900,
-                              application="kelvaroq-engine.exe")
+                              application="hawthorn-engine.exe")
                 with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
                     json.dump({"schema": "rbench-run-1", "id": run_id, "qpc_hz": HZ, "status": "complete",
-                               "runner": {"name": "kelvaroq", "exe_name": "kelvaroq-engine.exe"}, "passes": passes,
+                               "runner": {"name": "hawthorn", "exe_name": "hawthorn-engine.exe"}, "passes": passes,
                                "capture": GOOD_RECORD}, handle)
                 results = analyse.analyse_run(run_dir)
                 self.assertEqual(results["problems"], [])
                 self.assertTrue(results["capture_health"]["ok"])
                 measured = sorted(set(item["zone"] for item in passes if item["measured"]))
                 self.assertEqual([z["zone"] for z in results["zones"]], measured)
-                own = results["kelvaroq_own"]
+                own = results["hawthorn_own"]
                 self.assertTrue(own["stats_check"]["exact"])
                 self.assertEqual(own["stats_check"]["differences"], [])
                 for item in own["zones"] + [own["overall"]]:
@@ -760,13 +760,13 @@ class KelvaroqShapedRun(RunFolder):
                 cross = results["cross_check"]
                 self.assertTrue(cross["agree"])
                 for zone in cross["zones"]:
-                    self.assertEqual(zone["presentmon_presents"], zone["kelvaroq_presents"])
-                    self.assertEqual((zone["only_presentmon"], zone["only_kelvaroq"]), (0, 0))
+                    self.assertEqual(zone["presentmon_presents"], zone["hawthorn_presents"])
+                    self.assertEqual((zone["only_presentmon"], zone["only_hawthorn"]), (0, 0))
                     self.assertAlmostEqual(zone["stamp_offset_ms"]["median"], -0.3, places=2)
                     self.assertLessEqual(zone["frametime_difference_ms"]["max_abs"], 0.0401)
                 used += 1
         if not used:
-            self.skipTest("no complete Kelvaroq run under %s" % test_stats.REAL_DATA)
+            self.skipTest("no complete Hawthorn run under %s" % test_stats.REAL_DATA)
 
 if __name__ == "__main__":
     unittest.main()

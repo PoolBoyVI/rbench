@@ -35,7 +35,7 @@ from rbench import paths, runners, settings_ini
 PREFIXES = {"alder": "LARP", "birch": "BIRCH", "spruce": "SPRUCE"}
 SOURCE_RUNNERS = ("alder", "birch", "spruce")
 PROFILE_NAMES = SOURCE_RUNNERS + ("larp-generic",)
-RUNNERS = SOURCE_RUNNERS + ("kelvaroq",)
+RUNNERS = SOURCE_RUNNERS + ("hawthorn",)
 CONSOLES = ("series-x", "series-s")
 # The preset a job uses when the settings name none (defaults.preset null): a (DLSS) on NVIDIA cards, b elsewhere.
 DEFAULT_PRESET = {"nvidia": "a"}
@@ -80,17 +80,17 @@ RECORD_KEYS = ("sha256", "content_sha256")
 # Each of these files differs from today's only in its notes or title.
 PREVIOUS_FILES = {
     "6fafc9e66dc29ee38b83675682c56b4be686be677eeda81bb59ef7eeeb147f45":
-        ("a", "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c"),
+        ("a", "d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca"),
     "14d72390549f8efbb346ab188239cfafed9194e5c734111514a345f026f4e610":
-        ("b", "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22"),
+        ("b", "b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019"),
     "12dcfb03657e6a554eb1610ab0dc262f9ddf4b9e406ac0bb81ede5278738542b":
-        ("a-taa1", "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204"),
+        ("a-taa1", "fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082"),
     "e74056a80859e1b647e37f6c6bb4366c58f9798b09dfc117f2257d75a1663944":
-        ("a", "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c"),
+        ("a", "d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca"),
     "c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886":
-        ("b", "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22"),
+        ("b", "b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019"),
     "605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46":
-        ("a-taa1", "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204"),
+        ("a-taa1", "fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082"),
 }
 
 
@@ -109,15 +109,21 @@ def content_sha256(preset):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# The content hashes the presets had while their per-runner blocks were keyed by runner names: what they set is what
+# The content hashes the presets had while their per-runner blocks were keyed by other names (two renames): what they set is what
 # today's presets set (only those keys were renamed), so a run recorded with one of them ranks with today's runs.
 EARLIER_CONTENT = {
     "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28":
-        "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c",
+        "d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca",
+    "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c":
+        "d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca",
     "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9":
-        "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22",
+        "b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019",
+    "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22":
+        "b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019",
     "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02":
-        "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204",
+        "fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082",
+    "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204":
+        "fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082",
 }
 
 
@@ -206,18 +212,18 @@ def validate(preset, name=None):
         for key in ("settings", "env", "expect"):
             if not _is_text_map(own.get(key, {})):
                 problems.append("`runners.%s.%s` must be an object" % (runner, key))
-    kelvaroq = preset.get("kelvaroq")
-    if not isinstance(kelvaroq, dict):
-        problems.append("`kelvaroq` must be an object")
+    hawthorn = preset.get("hawthorn")
+    if not isinstance(hawthorn, dict):
+        problems.append("`hawthorn` must be an object")
     else:
-        if kelvaroq.get("console") not in CONSOLES:
-            problems.append("`kelvaroq.console` must be one of %s" % ", ".join(CONSOLES))
-        if kelvaroq.get("profile") is not None and not isinstance(kelvaroq.get("profile"), str):
-            problems.append("`kelvaroq.profile` must be a profile name or null")
-        if not _is_text_map(kelvaroq.get("set", {})):
-            problems.append("`kelvaroq.set` must be an object")
-        if not _is_text_map(kelvaroq.get("expect", {})):
-            problems.append("`kelvaroq.expect` must be an object")
+        if hawthorn.get("console") not in CONSOLES:
+            problems.append("`hawthorn.console` must be one of %s" % ", ".join(CONSOLES))
+        if hawthorn.get("profile") is not None and not isinstance(hawthorn.get("profile"), str):
+            problems.append("`hawthorn.profile` must be a profile name or null")
+        if not _is_text_map(hawthorn.get("set", {})):
+            problems.append("`hawthorn.set` must be an object")
+        if not _is_text_map(hawthorn.get("expect", {})):
+            problems.append("`hawthorn.expect` must be an object")
     if problems:
         raise PresetError("preset %s: %s" % (name or preset.get("name") or "?", "; ".join(problems)))
     for runner in PROFILE_NAMES:
@@ -237,7 +243,7 @@ def validate(preset, name=None):
         problems.append("`expect.frame_rate` must be a whole number of frames a second")
     if expect.get("console") != preset["console"]:
         problems.append("`expect.console` and `console` differ")
-    checked = [("expect", expect), ("kelvaroq.expect", (preset.get("kelvaroq") or {}).get("expect") or {})]
+    checked = [("expect", expect), ("hawthorn.expect", (preset.get("hawthorn") or {}).get("expect") or {})]
     checked += [("runners.%s.expect" % runner, (own or {}).get("expect") or {}) for runner, own in blocks.items()]
     for where, block in checked:
         problems.extend(_title_settings_problems(block.get("title_settings"), where))
@@ -262,11 +268,11 @@ def _title_settings_problems(block, where):
 def _target(runner, prefix=None):
     """(profile, prefix) of a runner: a RunnerDef, or a profile name (larp-generic needs prefix=)."""
     if isinstance(runner, runners.RunnerDef):
-        if runner.kind == "kelvaroq":
-            return "kelvaroq", None
+        if runner.kind == "hawthorn":
+            return "hawthorn", None
         return runner.profile.name, (prefix or runner.prefix)
-    if runner == "kelvaroq":
-        return "kelvaroq", None
+    if runner == "hawthorn":
+        return "hawthorn", None
     if runner in PREFIXES:
         return runner, (prefix or PREFIXES[runner])
     if runner == "larp-generic":
@@ -278,8 +284,8 @@ def _target(runner, prefix=None):
 
 def _need_source(runner, prefix=None):
     profile, prefix = _target(runner, prefix)
-    if profile == "kelvaroq":
-        raise PresetError("kelvaroq is not a runner of the family (%s)" % ", ".join(PROFILE_NAMES))
+    if profile == "hawthorn":
+        raise PresetError("hawthorn is not a runner of the family (%s)" % ", ".join(PROFILE_NAMES))
     return profile, prefix
 
 
@@ -314,11 +320,11 @@ def runner_env(preset, runner, prefix=None):
     """The preset's variables for a runner, with full names: {"LARP_RESOLUTION": "3840x2160", ...}; a generic
     runner's with its own prefix ({"TEQUILA_RESOLUTION": ...}).
 
-    Empty for kelvaroq, which takes its settings on the command line (kelvaroq_plan) and must
-    be started without any KELVAROQ_* variable.
+    Empty for hawthorn, which takes its settings on the command line (hawthorn_plan) and must
+    be started without any HAWTHORN_* variable.
     """
     profile, prefix = _target(runner, prefix)
-    if profile == "kelvaroq":
+    if profile == "hawthorn":
         return {}
     return {"%s_%s" % (prefix, name): value for name, value in _suffix_env(preset, runner, prefix).items()}
 
@@ -327,17 +333,17 @@ def runner_expect(preset, runner, prefix=None):
     """What the checks expect for this runner: the preset's `expect` with the profile's own differences."""
     profile, _prefix = _target(runner, prefix or ("LARP" if runner == "larp-generic" else None))
     expect = dict(preset.get("expect") or {})
-    if profile == "kelvaroq":
-        own = (preset.get("kelvaroq") or {}).get("expect") or {}
+    if profile == "hawthorn":
+        own = (preset.get("hawthorn") or {}).get("expect") or {}
     else:
         own = _block(preset, profile).get("expect") or {}
     expect.update(own)
     return expect
 
 
-def kelvaroq_plan(preset):
-    """How the preset reaches kelvaroq-cli bench: {"console": ..., "profile": name or None, "set": {key: value}}."""
-    block = preset.get("kelvaroq") or {}
+def hawthorn_plan(preset):
+    """How the preset reaches hawthorn-cli bench: {"console": ..., "profile": name or None, "set": {key: value}}."""
+    block = preset.get("hawthorn") or {}
     return {
         "console": block.get("console") or preset.get("console"),
         "profile": block.get("profile"),
@@ -382,7 +388,7 @@ def environment_findings(preset, runner, env, prefix=None):
             findings.append(("fail", "%s is not set (the preset gives %s)" % (name, value)))
         elif str(env[name]) != value:
             findings.append(("fail", "%s is %s but the preset gives %s" % (name, env[name], value)))
-    family = tuple(dict.fromkeys(tuple(p + "_" for p in PREFIXES.values()) + (own_prefix, "KELVAROQ_", "VICTORY_",
+    family = tuple(dict.fromkeys(tuple(p + "_" for p in PREFIXES.values()) + (own_prefix, "HAWTHORN_", "VICTORY_",
                                                                                 "VKD3D_")))
     for name in sorted(env):
         if name in allowed or not name.startswith(family):

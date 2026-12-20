@@ -439,17 +439,17 @@ class ViseTest(Case):
         self.assertEqual(vendor._bundle_prefix(["x", "y/z"]), "")
 
 
-class WithoutKelvaroqTest(unittest.TestCase):
-    def test_nothing_of_kelvaroq_is_left(self):
-        for name in ("kelvaroq_version", "install_record", "load_manifest", "kelvaroq_vendor_dir", "install_dir",
+class WithoutHawthornTest(unittest.TestCase):
+    def test_nothing_of_hawthorn_is_left(self):
+        for name in ("hawthorn_version", "install_record", "load_manifest", "hawthorn_vendor_dir", "install_dir",
                      "find_profile_container", "SAVE_HASH_METHOD"):
             self.assertFalse(hasattr(vendor, name), name)
         with open(vendor.__file__, "r", encoding="utf-8") as handle:
             source = handle.read()
-        self.assertNotIn('"kelvaroq"', source)
-        self.assertNotIn("vendor\\\\kelvaroq", source)
+        self.assertNotIn('"hawthorn"', source)
+        self.assertNotIn("vendor\\\\hawthorn", source)
 
-    def test_this_file_imports_on_a_pc_without_kelvaroq(self):
+    def test_this_file_imports_on_a_pc_without_hawthorn(self):
         empty = tempfile.mkdtemp(prefix="rb-nokv-")
         self.addCleanup(shutil.rmtree, empty, True)
         env = {key: value for key, value in os.environ.items() if not key.startswith("RBENCH_")}

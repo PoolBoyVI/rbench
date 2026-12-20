@@ -24,7 +24,7 @@ class CommandLineTest(unittest.TestCase):
         self.cfg_path = os.path.join(self.work, "config.json")
         with open(self.cfg_path, "w", encoding="utf-8") as handle:
             json.dump({"work_dir": self.work, "fake": True, "game_exe": "",
-                       "kelvaroq": {"install_dir": os.path.join(self.work, "k"),
+                       "hawthorn": {"install_dir": os.path.join(self.work, "k"),
                                     "data_dir": os.path.join(self.work, "kd"), "game": "1"},
                        "runners": {}}, handle)
         self.cfg = core_support.fake_config(self.work)
@@ -57,25 +57,25 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("[skip] profile:", text)
         self.assertEqual(sorted(os.listdir(self.work)), before)
 
-    def test_the_doctor_does_not_warn_about_an_absent_or_switched_off_kelvaroq(self):
-        # Review KF-5: Kelvaroq is optional (design 5): "not found (optional)" is a note, "off" says nothing.
-        from rbench import kelvaroq
-        empty = os.path.join(self.work, "no-kelvaroq")
+    def test_the_doctor_does_not_warn_about_an_absent_or_switched_off_hawthorn(self):
+        # Review KF-5: Hawthorn is optional (design 5): "not found (optional)" is a note, "off" says nothing.
+        from rbench import hawthorn
+        empty = os.path.join(self.work, "no-hawthorn")
         os.makedirs(empty)
-        for mode, expected in (("auto", "[note] kelvaroq: launcher runner not found (optional)"), ("off", None)):
+        for mode, expected in (("auto", "[note] hawthorn: launcher runner not found (optional)"), ("off", None)):
             with self.subTest(mode=mode):
-                cfg = dict(self.cfg, fake=False, kelvaroq={"install_dir": empty, "data_dir": empty, "game": "1",
+                cfg = dict(self.cfg, fake=False, hawthorn={"install_dir": empty, "data_dir": empty, "game": "1",
                                                            "mode": mode})
                 out = io.StringIO()
                 with core_support.stub_modules(), \
-                        unittest.mock.patch.dict(sys.modules, {"rbench.kelvaroq": kelvaroq}), \
+                        unittest.mock.patch.dict(sys.modules, {"rbench.hawthorn": hawthorn}), \
                         unittest.mock.patch.object(winutil, "display_state",
                                                    return_value=display.fake_state("open")):
                     cli.cmd_doctor(cfg, out)
-                lines = [line for line in out.getvalue().splitlines() if "] kelvaroq:" in line]
+                lines = [line for line in out.getvalue().splitlines() if "] hawthorn:" in line]
                 self.assertEqual(lines, [expected] if expected else [], out.getvalue())
                 checks = runone.preflight(cfg, None, None, purpose="doctor")
-                self.assertNotIn("kelvaroq", [check["id"] for check in runone.refusals(checks)])
+                self.assertNotIn("hawthorn", [check["id"] for check in runone.refusals(checks)])
 
     def test_doctor_names_the_display(self):
         # "fake": true: a stand-in, never this PC's lid; a fake configuration only reports a dark screen.
@@ -234,13 +234,13 @@ class CommandLineTest(unittest.TestCase):
         cli.cmd_list(self.cfg, out)
         self.assertIn(" invalid ", out.getvalue().splitlines()[1] + " ")
 
-    def test_stop_names_what_is_left_of_a_kelvaroq_run(self):
-        # Review finding S3: the harness of a Kelvaroq run is gone, its kelvaroq-cli still runs. stop must not say
-        # "nothing of ours is left", and must not end Kelvaroq's processes either.
-        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-kelvaroq-a")
+    def test_stop_names_what_is_left_of_a_hawthorn_run(self):
+        # Review finding S3: the harness of a Hawthorn run is gone, its hawthorn-cli still runs. stop must not say
+        # "nothing of ours is left", and must not end Hawthorn's processes either.
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-hawthorn-a")
         os.makedirs(run_dir)
         runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
-                                   "runner": {"name": "kelvaroq"}})
+                                   "runner": {"name": "hawthorn"}})
         stand_in = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
                                     creationflags=winutil.CREATE_NO_WINDOW)
         self.addCleanup(stand_in.wait)
@@ -250,63 +250,63 @@ class CommandLineTest(unittest.TestCase):
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
             # The stand-in engine's name: the real stop_engines looks only for engines of that name. A name of this
             # test's own, so that the stop never closes a stand-in engine of another suite running at the same time.
-            json.dump({"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
-                       "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
-                       "kelvaroq_engine_exe": "rbench-cli-test-engine-%d.exe" % os.getpid(),
-                       "kelvaroq_engines": []}, handle)
+            json.dump({"pid": harness.pid, "runner": "hawthorn", "run_dir": run_dir, "hawthorn_cli_pid": stand_in.pid,
+                       "hawthorn_cli_started": winutil.process_start_time(stand_in.pid),
+                       "hawthorn_engine_exe": "rbench-cli-test-engine-%d.exe" % os.getpid(),
+                       "hawthorn_engines": []}, handle)
         out = io.StringIO()
-        saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
-        cli.KELVAROQ_STOP_WAIT_FAKE_S = 1.0
+        saved = cli.HAWTHORN_STOP_WAIT_FAKE_S
+        cli.HAWTHORN_STOP_WAIT_FAKE_S = 1.0
         try:
             code = cli.cmd_stop(self.cfg, out)
         finally:
-            cli.KELVAROQ_STOP_WAIT_FAKE_S = saved
+            cli.HAWTHORN_STOP_WAIT_FAKE_S = saved
         text = out.getvalue()
         self.assertEqual(code, 1, text)
-        self.assertIn("still running: kelvaroq-cli of the run, process %d" % stand_in.pid, text)
+        self.assertIn("still running: hawthorn-cli of the run, process %d" % stand_in.pid, text)
         self.assertIn("close the game's window (its job ends with it)", text)
         self.assertIn("never the launcher runner's launcher", text)
-        self.assertNotIn("Escape", text, "Escape does not end Kelvaroq's job (design 5)")
+        self.assertNotIn("Escape", text, "Escape does not end Hawthorn's job (design 5)")
         self.assertIn("NOT everything could be cleaned up", text)
-        self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
+        self.assertIsNone(stand_in.poll(), "rbench never ends Hawthorn's processes")
         self.assertEqual(runone.read_run(run_dir)["status"], "aborted")
 
-    def test_stop_gives_kelvaroqs_stop_the_engines_the_lock_names(self):
-        # WP-A with WP-F: kelvaroq.stop_engines gets the run's lock (the engines the run saw start, its
-        # kelvaroq-cli), not detect()'s description of the installation, which names no engine of the run.
-        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-kelvaroq-a")
+    def test_stop_gives_hawthorns_stop_the_engines_the_lock_names(self):
+        # WP-A with WP-F: hawthorn.stop_engines gets the run's lock (the engines the run saw start, its
+        # hawthorn-cli), not detect()'s description of the installation, which names no engine of the run.
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-hawthorn-a")
         os.makedirs(run_dir)
         runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
-                                   "runner": {"name": "kelvaroq"}})
+                                   "runner": {"name": "hawthorn"}})
         stand_in = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"],
                                     creationflags=winutil.CREATE_NO_WINDOW)
         self.addCleanup(stand_in.wait)
         self.addCleanup(stand_in.kill)
         harness = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
         harness.wait()
-        noted = {"pid": harness.pid, "runner": "kelvaroq", "run_dir": run_dir, "kelvaroq_cli_pid": stand_in.pid,
-                 "kelvaroq_cli_started": winutil.process_start_time(stand_in.pid),
-                 "kelvaroq_engine_exe": "rbench-fake-engine.exe",
-                 "kelvaroq_engines": [{"pid": 999999, "started": 1}]}
+        noted = {"pid": harness.pid, "runner": "hawthorn", "run_dir": run_dir, "hawthorn_cli_pid": stand_in.pid,
+                 "hawthorn_cli_started": winutil.process_start_time(stand_in.pid),
+                 "hawthorn_engine_exe": "rbench-fake-engine.exe",
+                 "hawthorn_engines": [{"pid": 999999, "started": 1}]}
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
             json.dump(noted, handle)
         given = []
         out = io.StringIO()
-        saved = cli.KELVAROQ_STOP_WAIT_FAKE_S
-        cli.KELVAROQ_STOP_WAIT_FAKE_S = 0.5
+        saved = cli.HAWTHORN_STOP_WAIT_FAKE_S
+        cli.HAWTHORN_STOP_WAIT_FAKE_S = 0.5
         try:
             with core_support.stub_modules():
-                sys.modules["rbench.kelvaroq"].stop_engines = (
+                sys.modules["rbench.hawthorn"].stop_engines = (
                     lambda info, log, wait_s=20: given.append((dict(info), wait_s)) or [])
                 cli.cmd_stop(self.cfg, out)
         finally:
-            cli.KELVAROQ_STOP_WAIT_FAKE_S = saved
+            cli.HAWTHORN_STOP_WAIT_FAKE_S = saved
         self.assertEqual(len(given), 1, out.getvalue())
         info, wait_s = given[0]
-        for key in ("kelvaroq_cli_pid", "kelvaroq_cli_started", "kelvaroq_engine_exe", "kelvaroq_engines"):
+        for key in ("hawthorn_cli_pid", "hawthorn_cli_started", "hawthorn_engine_exe", "hawthorn_engines"):
             self.assertEqual(info.get(key), noted[key], key)
         self.assertEqual(wait_s, 0.5)
-        self.assertIsNone(stand_in.poll(), "rbench never ends Kelvaroq's processes")
+        self.assertIsNone(stand_in.poll(), "rbench never ends Hawthorn's processes")
 
     def test_stop_in_a_console_that_is_not_elevated(self):
         # Review finding S5: without elevation the capture's trace session can be neither seen nor stopped.
@@ -359,7 +359,7 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.cfg_path = os.path.join(self.work, "config.json")
         with open(self.cfg_path, "w", encoding="utf-8") as handle:
             json.dump({"work_dir": self.work, "fake": True, "game_exe": "", "runners": {},
-                       "kelvaroq": {"install_dir": os.path.join(self.work, "k"),
+                       "hawthorn": {"install_dir": os.path.join(self.work, "k"),
                                     "data_dir": os.path.join(self.work, "kd"), "game": "1"}}, handle)
         patch = unittest.mock.patch.dict(os.environ, {"RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": ""})
         patch.start()
@@ -387,20 +387,20 @@ class JobsAndRunnersTest(unittest.TestCase):
         for word in ("larp-generic (generic)", "TEQUILA", "v1.0.0 (release, exe 01234567)", "library"):
             self.assertIn(word, tequila)
         self.assertTrue(any(line.startswith("alder ") and "fake build" in line for line in lines), text)
-        # Fake mode: the packaged stand-in for kelvaroq-cli is there.
-        self.assertTrue(any(line.startswith("kelvaroq") and "Kelvaroq stand-in" in line for line in lines), text)
+        # Fake mode: the packaged stand-in for hawthorn-cli is there.
+        self.assertTrue(any(line.startswith("hawthorn") and "Hawthorn stand-in" in line for line in lines), text)
 
-    def test_runners_says_when_kelvaroq_is_absent_or_switched_off(self):
-        # Review KF-6: the command line says what the app's Runners screen says (api._kelvaroq_entry).
-        empty = os.path.join(self.work, "no-kelvaroq")
+    def test_runners_says_when_hawthorn_is_absent_or_switched_off(self):
+        # Review KF-6: the command line says what the app's Runners screen says (api._hawthorn_entry).
+        empty = os.path.join(self.work, "no-hawthorn")
         os.makedirs(empty)
         for mode, expected in (("auto", "not found (optional)"), ("off", "switched off")):
             with self.subTest(mode=mode):
                 cfg = {"work_dir": self.work, "fake": False, "runners": {},
-                       "kelvaroq": {"install_dir": empty, "data_dir": empty, "game": "1", "mode": mode}}
+                       "hawthorn": {"install_dir": empty, "data_dir": empty, "game": "1", "mode": mode}}
                 out = io.StringIO()
                 self.assertEqual(cli.cmd_runners(cfg, out), 0)
-                row = next(line for line in out.getvalue().splitlines() if line.startswith("kelvaroq"))
+                row = next(line for line in out.getvalue().splitlines() if line.startswith("hawthorn"))
                 self.assertEqual(row.split()[-3:-1] if mode == "off" else row.split()[-4:-1],
                                  expected.split(), row)
 
@@ -447,7 +447,7 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn("play once ended after", text)
         self.assertIn(os.path.join(self.work, "snapshots", "play"), text)
-        code, text = self.main("--config", self.cfg_path, "play", "kelvaroq")
+        code, text = self.main("--config", self.cfg_path, "play", "hawthorn")
         self.assertEqual(code, runone.EXIT_REFUSED)
         self.assertIn("refused: the launcher runner is started from its own launcher", text)
 
@@ -474,7 +474,7 @@ class EndToEndTest(unittest.TestCase):
         cfg_path = os.path.join(work, "config.json")
         with open(cfg_path, "w", encoding="utf-8") as handle:
             json.dump({"work_dir": work, "fake": True, "game_exe": "",
-                       "kelvaroq": {"install_dir": os.path.join(work, "k"), "data_dir": os.path.join(work, "kd"),
+                       "hawthorn": {"install_dir": os.path.join(work, "k"), "data_dir": os.path.join(work, "kd"),
                                     "game": "1"}, "runners": {}}, handle)
         env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
         done = subprocess.run([sys.executable, "-I", BENCH, "--config", cfg_path, "run", "alder", "--zones", "1,2"],

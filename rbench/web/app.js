@@ -27,7 +27,7 @@
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
   // Runner identity colours (design 6) for runs whose runner is no longer in the library; the library's own colour
   // wins when it has one.
-  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888", kelvaroq: "#d28e05"};
+  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888", hawthorn: "#d28e05"};
   RB.NEUTRAL = "#a6adbb";
   RB.SURFACE = "#16181d";
   RB.GRID = "#2a2e37";
@@ -390,7 +390,7 @@
   RB.nameOf = (id, fallback) => {
     const found = RB.runner(id);
     if (found) return found.display_name || found.id;
-    return fallback || (id === "kelvaroq" ? RB.kelName() : String(id || "-"));
+    return fallback || (id === "hawthorn" ? RB.kelName() : String(id || "-"));
   };
   // A runner that is not in the library (runs kept after it was removed, or imported) gets the next palette colour
   // no library runner uses, the same one for the whole session, so that two such runners never share the grey.
@@ -414,7 +414,7 @@
   };
   const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
-                        kelvaroq: "launcher runner", library: "library"};
+                        hawthorn: "launcher runner", library: "library"};
   // How a runner (or build) came into the library, in words.
   RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
   RB.runnerSource = runner => (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
@@ -427,11 +427,11 @@
     const text = String(label || "");
     return text.toLowerCase().startsWith(name.toLowerCase() + " ") ? text.slice(name.length + 1) : text;
   };
-  RB.benchRunners = () => (RB.data.runners || []).filter(r => r.kind !== "kelvaroq" && (r.builds || []).length);
-  RB.kelvaroq = () => (RB.data.runners || []).find(r => r.kind === "kelvaroq") || null;
+  RB.benchRunners = () => (RB.data.runners || []).filter(r => r.kind !== "hawthorn" && (r.builds || []).length);
+  RB.hawthorn = () => (RB.data.runners || []).find(r => r.kind === "hawthorn") || null;
   // The optional runner that has its own launcher and benchmark: its product's name as the engine reports it for
   // this PC; the page itself names no product.
-  RB.kelName = () => { const found = RB.kelvaroq(); return (found && found.display_name) || "the launcher runner"; };
+  RB.kelName = () => { const found = RB.hawthorn(); return (found && found.display_name) || "the launcher runner"; };
 
   // ------------------------------------------------------------------ the event stream (design 7.3.4)
 

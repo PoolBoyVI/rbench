@@ -3,25 +3,25 @@
   "title": "4K output, upscaler off (the title's own), frame generation off",
   "notes": [
     "A second figure beside preset a, not the headline comparison: with the upscaler off no runner writes a render size into its log, so the four cannot be shown to render the same number of pixels.",
-    "What is known about the render size in this mode: the sources of the three source runners say the title's own temporal upscaler renders at two thirds of the output (2560x1440 here). Kelvaroq calls its standard native 4K, but its engine recorded no render size either. expect.render is therefore null and the render-size check answers unknown.",
+    "What is known about the render size in this mode: the sources of the three source runners say the title's own temporal upscaler renders at two thirds of the output (2560x1440 here). Hawthorn calls its standard native 4K, but its engine recorded no render size either. expect.render is therefore null and the render-size check answers unknown.",
     "console: the console profile every runner is started with (--console).",
     "settings: the keys written into settings.ini of the three source runners; the same as preset a except for the upscaler. Every key that is not named stays at the runner's default.",
     "settings.upscaler off: the title's own upscaler. alder and Birch print this value as Game Default (TAAU) in their log.",
     "settings.upscaler_mode is not set: it is unused while the upscaler is off.",
-    "settings.frame_rate 60: the three source runners cannot run without a cap; 60 is their highest. Kelvaroq's standard runs without one, with the title asking for the same 16.667 ms interval.",
+    "settings.frame_rate 60: the three source runners cannot run without a cap; 60 is their highest. Hawthorn's standard runs without one, with the title asking for the same 16.667 ms interval.",
     "env: variables given to the three source runners, named without the runner's prefix. No DLSS model is given because DLSS is not used.",
     "runners.spruce: as in preset a: no display_mode key, SPRUCE_FULLSCREEN=1 for a borderless window.",
-    "kelvaroq.console, kelvaroq.profile, kelvaroq.set: as in preset a. The set block gives the values of Kelvaroq's Graphics card standard (3840x2160, upscaler off, no frame cap, frame generation off, Reflex off) by their catalogue names, because the standard itself can only be chosen in the launcher's window. It was accepted by kelvaroq-cli settings validate.",
-    "kelvaroq.set.frame_rate and kelvaroq.set.frame_rate_cap unlocked: no cap, as in the standard. The game's own cap of 30 would be inherited otherwise.",
-    "kelvaroq.profile_template: the same settings in Kelvaroq's preset format, for a profile saved once by hand with kelvaroq-cli profile save rbench-b --from -. To use it, set kelvaroq.profile to rbench-b and keep kelvaroq.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
-    "kelvaroq.expect.frame_rate_cap 0: what Kelvaroq's bench-settings.json shows for a run without a cap.",
+    "hawthorn.console, hawthorn.profile, hawthorn.set: as in preset a. The set block gives the values of Hawthorn's Graphics card standard (3840x2160, upscaler off, no frame cap, frame generation off, Reflex off) by their catalogue names, because the standard itself can only be chosen in the launcher's window. It was accepted by hawthorn-cli settings validate.",
+    "hawthorn.set.frame_rate and hawthorn.set.frame_rate_cap unlocked: no cap, as in the standard. The game's own cap of 30 would be inherited otherwise.",
+    "hawthorn.profile_template: the same settings in Hawthorn's preset format, for a profile saved once by hand with hawthorn-cli profile save rbench-b --from -. To use it, set hawthorn.profile to rbench-b and keep hawthorn.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
+    "hawthorn.expect.frame_rate_cap 0: what Hawthorn's bench-settings.json shows for a run without a cap.",
     "expect: what the checks look for. A FidelityFX context line or a DLSS feature line in a log of this preset means an upscaler was active after all, which fails the upscaler check.",
-    "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. A Kelvaroq profile hands its runs the settings.xml of its own game, which can hold other values for them (a Series S profile differs in five of the six) and the player's own brightness; the three source runners would otherwise take whatever settings.xml their data folder holds. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
-    "kelvaroq.set carries the same six keys (scope title in Kelvaroq's catalogue), so Kelvaroq writes the same values.",
-    "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...), for Kelvaroq in its session.log; title.console_preset checks the title's own start values against its Series X values.",
-    "Every other title setting keeps the title's Series X start value: a source runner's data folder holds the benchmark save and the settings profile container but no storage\\settings\\settings.xml, so the title has no file to load. Kelvaroq's launcher puts its profile's settings.xml into its runs; the check title.settings_file reports which of its fields differ from the Series X values and are not pinned.",
+    "settings.gamma 15, decoration_resolution_shift 0, grass_lod 1, shadow_alpha_tinted_shadows on, vehicle_hd_count 2, manual_mip_bias 0: six of the title's own settings, pinned at the title's start values for Series X. A Hawthorn profile hands its runs the settings.xml of its own game, which can hold other values for them (a Series S profile differs in five of the six) and the player's own brightness; the three source runners would otherwise take whatever settings.xml their data folder holds. A runner writes a pinned value into every settings block the title applies, so a file the title loads later cannot change it. Series S values cannot be pinned instead: two of them are not among the values the runners' tables offer.",
+    "hawthorn.set carries the same six keys (scope title in Hawthorn's catalogue), so Hawthorn writes the same values.",
+    "expect.title_settings: the six pins. The check title.settings finds them in the runner's log (the title's first settings apply: ours put in ...), for Hawthorn in its session.log; title.console_preset checks the title's own start values against its Series X values.",
+    "Every other title setting keeps the title's Series X start value: a source runner's data folder holds the benchmark save and the settings profile container but no storage\\settings\\settings.xml, so the title has no file to load. Hawthorn's launcher puts its profile's settings.xml into its runs; the check title.settings_file reports which of its fields differ from the Series X values and are not pinned.",
     "Cannot be pinned in any runner: fsrQuality (quality of the title's own FidelityFX upscaler, not in use under DLSS or the title's TAAU), fsrSharpen, sharpenEnabled, anisotropicFiltering, the HDR fields, and the title's UI-plane fields, which each source runner sets itself.",
-    "The cap check matters most here: where a source runner sits at 16.67 ms it is held by its 60 fps cap and Kelvaroq is not."
+    "The cap check matters most here: where a source runner sits at 16.67 ms it is held by its 60 fps cap and Hawthorn is not."
   ],
   "console": "series-x",
   "settings": {
@@ -48,7 +48,7 @@
       "env": {"FULLSCREEN": "1"}
     }
   },
-  "kelvaroq": {
+  "hawthorn": {
     "console": "series-x",
     "profile": null,
     "set": {
@@ -71,7 +71,7 @@
       "manual_mip_bias": "0"
     },
     "profile_template": {
-      "format": "kelvaroq-preset",
+      "format": "hawthorn-preset",
       "version": 1,
       "name": "rbench-b",
       "graphics_version": 1,

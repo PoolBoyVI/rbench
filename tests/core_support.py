@@ -80,14 +80,14 @@ def temp_dir_for_this_user(prefix="rb-"):
 def fake_config(work_dir, **overrides):
     cfg = config.defaults()
     cfg.update({"work_dir": work_dir, "fake": True, "game_exe": "", "runners": {}})
-    cfg["kelvaroq"] = {"install_dir": os.path.join(work_dir, "kelvaroq"),
-                       "data_dir": os.path.join(work_dir, "kelvaroq-data"), "game": "1"}
+    cfg["hawthorn"] = {"install_dir": os.path.join(work_dir, "hawthorn"),
+                       "data_dir": os.path.join(work_dir, "hawthorn-data"), "game": "1"}
     cfg.update(overrides)
     return config.validate(cfg)
 
 
-# The run's lock as the stand-in Kelvaroq adapter saw it after its on_started and on_engine calls (one per run).
-KELVAROQ_LOCKS = []
+# The run's lock as the stand-in Hawthorn adapter saw it after its on_started and on_engine calls (one per run).
+HAWTHORN_LOCKS = []
 
 
 class StubCapture:
@@ -135,7 +135,7 @@ class StubCapture:
         cls.fail_stop = False
 
 
-def _stub_modules(analysis_calls, kelvaroq_result=None):
+def _stub_modules(analysis_calls, hawthorn_result=None):
     presets = types.ModuleType("rbench.presets")
 
     def load_preset(name):
@@ -191,31 +191,31 @@ def _stub_modules(analysis_calls, kelvaroq_result=None):
     runtimes.verify_runtimes = lambda cfg, pins=None, vendor=None: {
         name: dict(item) for name, item in runtimes.answer.items()}
 
-    kelvaroq = types.ModuleType("rbench.kelvaroq")
+    hawthorn = types.ModuleType("rbench.hawthorn")
 
-    def run_kelvaroq(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None,
+    def run_hawthorn(cfg, preset, zones, warm, run_dir, capture, log, should_abort=None, hurry=None, on_started=None,
                      on_engine=None):
         log("stub adapter: zones %s" % zones)
         if on_started is not None:
             on_started(os.getpid())
         if on_engine is not None:
             # The lock fields WP-F's adapter gives for rbench-cli stop; no engine process, so nothing to close.
-            on_engine({"kelvaroq_engine_exe": "rbench-fake-engine.exe", "kelvaroq_engines": []})
-        KELVAROQ_LOCKS.append(lock.read_lock(lock.lock_path(cfg["work_dir"])))
-        if isinstance(kelvaroq_result, BaseException):
-            raise kelvaroq_result
+            on_engine({"hawthorn_engine_exe": "rbench-fake-engine.exe", "hawthorn_engines": []})
+        HAWTHORN_LOCKS.append(lock.read_lock(lock.lock_path(cfg["work_dir"])))
+        if isinstance(hawthorn_result, BaseException):
+            raise hawthorn_result
         capture.start()
         record = capture.stop()
-        result = dict(kelvaroq_result or {})
+        result = dict(hawthorn_result or {})
         result.setdefault("capture", record)
         return result
 
-    kelvaroq.run_kelvaroq = run_kelvaroq
-    kelvaroq.detect = lambda cfg: {"installed": False}
-    kelvaroq.stop_engines = lambda info, log, wait_s=20: []
+    hawthorn.run_hawthorn = run_hawthorn
+    hawthorn.detect = lambda cfg: {"installed": False}
+    hawthorn.stop_engines = lambda info, log, wait_s=20: []
     return {"rbench.presets": presets, "rbench.settings_ini": settings_ini, "rbench.presentmon": presentmon,
             "rbench.analyse": analyse, "rbench.checks_api": checks_api, "rbench.report": report,
-            "rbench.vendor": vendor, "rbench.runtimes": runtimes, "rbench.kelvaroq": kelvaroq}
+            "rbench.vendor": vendor, "rbench.runtimes": runtimes, "rbench.hawthorn": hawthorn}
 
 
 def stub_capture_module():
@@ -234,7 +234,7 @@ def stub_capture_module():
 
 
 @contextlib.contextmanager
-def stub_modules(kelvaroq_result=None, without=(), capture=True, library=None):
+def stub_modules(hawthorn_result=None, without=(), capture=True, library=None):
     """Stand-ins for the other owners' modules while the block runs. Yields the
     list of analysis calls, each (step, the run's status at that moment).
     Modules named in without are made unimportable instead. capture: stand in
@@ -242,14 +242,14 @@ def stub_modules(kelvaroq_result=None, without=(), capture=True, library=None):
     use the real presentmon, which is stubbed here); False: no capture.py at all,
     as before WP-D. library: a stub library module (stub_library_module)."""
     calls = []
-    modules = _stub_modules(calls, kelvaroq_result)
+    modules = _stub_modules(calls, hawthorn_result)
     modules["rbench.capture"] = stub_capture_module() if capture else None
     if library is not None:
         modules["rbench.library"] = library
     for name in without:
         modules["rbench." + name] = None        # None in sys.modules makes the import fail
     StubCapture.reset()
-    del KELVAROQ_LOCKS[:]
+    del HAWTHORN_LOCKS[:]
     with mock.patch.dict(sys.modules, modules):
         yield calls
 
@@ -357,7 +357,7 @@ def only_run_dir(work_dir):
     return os.path.join(runs, names[0])
 
 
-def run_fake(work_dir, runner="alder", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
+def run_fake(work_dir, runner="alder", zones="4", fail="", speed=40, stubs=True, hawthorn_result=None,
              without=(), during=None, display="", library=None, capture=True, **arguments):
     """One harness run with the fake runner in work_dir. Returns a dict with
     "code", "run_dir" (None when no folder was made), "record", "output" and
@@ -377,7 +377,7 @@ def run_fake(work_dir, runner="alder", zones="4", fail="", speed=40, stubs=True,
     out = io.StringIO()
     helper = None
     with mock.patch.dict(os.environ, environ):
-        context = stub_modules(kelvaroq_result=kelvaroq_result, without=without, capture=capture,
+        context = stub_modules(hawthorn_result=hawthorn_result, without=without, capture=capture,
                                library=library) if stubs else contextlib.nullcontext([])
         with context as calls:
             if during is not None:

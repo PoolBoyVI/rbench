@@ -13,10 +13,10 @@ Actions by step (payload {"action": ..., ...}; the first action named is the def
     game          check {path} | set {path}                      the game file: x64 PE, build stamp, image size
     runtimes      status | download {names} | cancel {task}      runtimes (E1), by the graphics vendor
     capture       status | test                                  capture.status / check_now (D)
-    runner        status                                         library (E2), kelvaroq.detect (F)
+    runner        status                                         library (E2), hawthorn.detect (F)
     profile       scan | use {path} | play {runner, build}       save.find_profile_containers, play_once (A),
                                                                  save.snapshot_profile (B)
-    save          scan | use {folder, container} | play {runner, build, data_dir} | kelvaroq
+    save          scan | use {folder, container} | play {runner, build, data_dir} | hawthorn
                                                                  save.* (B), play_once(purpose="save")
     flight_check  status | run {runner, build} | skip            a zone-1 job labelled "setup check" (A)
     done          finish | reset                                 settings.setup_done
@@ -662,7 +662,7 @@ def _runner_entries(cfg):
         pass
     known = {entry["id"] for entry in entries}
     for name in runners.runner_ids(cfg):
-        if name in known or runners.is_kelvaroq(name):
+        if name in known or runners.is_hawthorn(name):
             continue
         try:
             definition = runners.resolve(cfg, name)
@@ -966,10 +966,10 @@ def _act_runner(cfg, payload, emitter, bridge, registry):
     if action != "status":
         _unknown("runner", action, ("status",))
     try:
-        kelvaroq = _module("kelvaroq").detect(cfg)
+        hawthorn = _module("hawthorn").detect_offered(cfg)
     except Exception as error:
-        kelvaroq = {"installed": False, "reason": str(error)}
-    return {"runners": _runner_entries(cfg), "kelvaroq": {key: kelvaroq.get(key) for key in (
+        hawthorn = {"installed": False, "reason": str(error)}
+    return {"runners": _runner_entries(cfg), "hawthorn": {key: hawthorn.get(key) for key in (
         "installed", "version", "supported", "support", "reason", "bundled_save")}}
 
 
@@ -985,7 +985,7 @@ def _play_runner(cfg, payload):
     if not isinstance(runner, str) or (build is not None and not isinstance(build, str)):
         raise SetupError("invalid", "runner and build must be text")
     from . import runners
-    if runners.is_kelvaroq(runner):
+    if runners.is_hawthorn(runner):
         raise SetupError("refused", "the launcher runner is started from its own launcher, not with Play once")
     try:
         runners.resolve(cfg, runner, build)
@@ -1145,12 +1145,12 @@ def _act_save(cfg, payload, emitter, bridge, registry):
         result = scan_slots(cfg)
         record, problems = _active(cfg, "save")
         try:
-            kelvaroq = _module("kelvaroq").detect(cfg)
+            hawthorn = _module("hawthorn").detect_offered(cfg)
         except Exception:
-            kelvaroq = {}
+            hawthorn = {}
         result["ready_made"] = _ready_made_status(cfg)
         result.update(active=_public_snapshot(record), active_problems=problems,
-                      kelvaroq_save=bool(kelvaroq.get("installed") and kelvaroq.get("bundled_save")),
+                      hawthorn_save=bool(hawthorn.get("installed") and hawthorn.get("bundled_save")),
                       runners=[entry for entry in _runner_entries(cfg) if entry["builds"]])
         return result
     if action == "ready_made":
@@ -1209,18 +1209,18 @@ def _act_save(cfg, payload, emitter, bridge, registry):
             data_dir = _latest_play_folder(cfg, runner)
         return start_play(cfg, runner, build, "save", emitter, registry, data_dir=data_dir,
                           after=lambda result: scan_slots(cfg, [result["data_dir"]]))
-    if action == "kelvaroq":
-        info = _module("kelvaroq").detect(cfg)
+    if action == "hawthorn":
+        info = _module("hawthorn").detect_offered(cfg)
         if not info.get("installed") or not info.get("bundled_save"):
             raise SetupError("not_found", "the launcher runner's bundled save is offered only when the launcher runner is installed "
                              "(%s)" % (info.get("reason") or "its save folder was not found"))
         try:
-            record = save.import_kelvaroq_save(cfg, info)
+            record = save.import_hawthorn_save(cfg, info)
         except save.SaveError as error:
             raise SetupError("invalid", str(error))
         save.set_active(cfg, "save", record["id"])
         return {"snapshot": _public_snapshot(record)}
-    _unknown("save", action, ("scan", "ready_made", "import", "use", "play", "kelvaroq"))
+    _unknown("save", action, ("scan", "ready_made", "import", "use", "play", "hawthorn"))
 
 
 def _act_flight(cfg, payload, emitter, bridge, registry):

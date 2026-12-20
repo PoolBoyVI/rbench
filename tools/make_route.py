@@ -24,7 +24,7 @@ regeneration against another plugin revision fails instead of writing a wrong mo
                 be compared; change them deliberately)
 --print         write the route to standard output instead of --out
 
-Standard library only; runs on Python 3.12 and later. Nothing in the written file comes from Kelvaroq or from a
+Standard library only; runs on Python 3.12 and later. Nothing in the written file comes from Hawthorn or from a
 measurement of this PC: the one measured constant, START_READBACK_DZ_M, comes from rbench's own flights.
 """
 import argparse

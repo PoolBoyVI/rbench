@@ -303,9 +303,9 @@ class Refusals(unittest.TestCase):
         values = settings_ini.runner_settings(self.preset(upscaler="DLSS", reflex="default", frame_rate=60, texture_detail="Full"), "alder")
         self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "texture_detail": "full"})
 
-    def test_no_settings_file_for_kelvaroq(self):
+    def test_no_settings_file_for_hawthorn(self):
         with self.assertRaises(settings_ini.SettingsError):
-            settings_ini.write_settings(presets.load_preset("a"), "kelvaroq", os.devnull)
+            settings_ini.write_settings(presets.load_preset("a"), "hawthorn", os.devnull)
 
     def test_all_problems_are_named_at_once(self):
         with self.assertRaises(settings_ini.SettingsError) as caught:

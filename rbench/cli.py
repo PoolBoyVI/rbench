@@ -28,11 +28,11 @@ from . import __version__, config, events, hosts, jobs, lock, providers, runners
 
 STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
-# Kelvaroq's adapter ends its benchmark in steps (its stop command, the game window closed, the run's engine ended
+# Hawthorn's adapter ends its benchmark in steps (its stop command, the game window closed, the run's engine ended
 # by force as the last resort): up to about 140 s.
-STOP_GRACE_KELVAROQ_S = 200.0
-KELVAROQ_STOP_WAIT_S = 30.0
-KELVAROQ_STOP_WAIT_FAKE_S = 10.0
+STOP_GRACE_HAWTHORN_S = 200.0
+HAWTHORN_STOP_WAIT_S = 30.0
+HAWTHORN_STOP_WAIT_FAKE_S = 10.0
 RUNNER_ORDER = {name: index for index, name in enumerate(runners.ALL_RUNNERS)}
 STOP_ORIGIN = "rbench-cli stop"          # LIVE-RUN.stop "origin": the stopped run's record says where it was asked
 
@@ -74,7 +74,7 @@ def build_parser():
                                "(read from its bytes; the program is not started)")
     look.add_argument("program", help="the runner's .exe")
     run = commands.add_parser("run", help="one benchmark run")
-    run.add_argument("runner", help="runner id (see: runners), or kelvaroq")
+    run.add_argument("runner", help="runner id (see: runners), or hawthorn")
     run.add_argument("--build", help="build key (default: the runner's default build)")
     run.add_argument("--preset", default="a", help="preset name (default: a)")
     run.add_argument("--zones", default="all", help="zones to fly: 1,2 or all (default: all)")
@@ -85,7 +85,7 @@ def build_parser():
     run.add_argument("--label", default="", help="free text stored with the run")
     run.add_argument("--settings-xml", metavar="FILE", dest="settings_xml",
                      help="an experiment: put this file into the run's data folder as the game's own "
-                          "settings.xml before the start (not for kelvaroq)")
+                          "settings.xml before the start (not for hawthorn)")
     run.add_argument("--dry-run", action="store_true",
                      help="prepare the run folder, print command and environment, start nothing")
     summarize = commands.add_parser("summarize", help="analyse, check and report a run folder again")
@@ -416,44 +416,44 @@ def _end_process(pid, log, wait_s):
     return ended
 
 
-def _kelvaroq_left(info):
-    """[(pid, words)] of Kelvaroq processes that still run: the run's kelvaroq-cli named in the lock (the same
-    process: id and start time) and any Kelvaroq engine."""
+def _hawthorn_left(info):
+    """[(pid, words)] of Hawthorn processes that still run: the run's hawthorn-cli named in the lock (the same
+    process: id and start time) and any Hawthorn engine."""
     left = []
-    pid = info.get("kelvaroq_cli_pid")
+    pid = info.get("hawthorn_cli_pid")
     if isinstance(pid, int) and winutil.pid_alive(pid):
-        started = info.get("kelvaroq_cli_started")
+        started = info.get("hawthorn_cli_started")
         if started is None or winutil.process_start_time(pid) == started:
-            left.append((pid, "kelvaroq-cli of the run"))
+            left.append((pid, "hawthorn-cli of the run"))
     try:
-        engines = winutil.processes_named((runners.KELVAROQ_ENGINE_EXE,))
+        engines = winutil.processes_named((runners.HAWTHORN_ENGINE_EXE,))
     except OSError:
         engines = []
     left += [(process["pid"], "the launcher runner's engine (%s)" % process["name"]) for process in engines]
     return left
 
 
-def _stop_kelvaroq(cfg, info, log, fake):
-    """After the harness of a Kelvaroq run is gone (or did not finish): kelvaroq.stop_engines closes the game
+def _stop_hawthorn(cfg, info, log, fake):
+    """After the harness of a Hawthorn run is gone (or did not finish): hawthorn.stop_engines closes the game
     windows of the engines the run saw start (its lock names them) and, as the last resort, ends those engines;
-    then a short wait, and the Kelvaroq processes still running are reported. Kelvaroq's launcher is never closed
+    then a short wait, and the Hawthorn processes still running are reported. Hawthorn's launcher is never closed
     or ended: it puts the player's files back when its job ends. Returns True when none is left."""
-    if not _kelvaroq_left(info):
+    if not _hawthorn_left(info):
         return True
     try:
-        adapter = runone.module("kelvaroq")
+        adapter = runone.module("hawthorn")
         if hasattr(adapter, "stop_engines"):
-            # WP-F: the window close for the engines the run's lock names (kelvaroq_engine_exe, kelvaroq_engines,
-            # kelvaroq_cli_pid/_started); it reports what still runs and never ends the launcher.
-            adapter.stop_engines(info, log, wait_s=KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
+            # WP-F: the window close for the engines the run's lock names (hawthorn_engine_exe, hawthorn_engines,
+            # hawthorn_cli_pid/_started); it reports what still runs and never ends the launcher.
+            adapter.stop_engines(info, log, wait_s=HAWTHORN_STOP_WAIT_FAKE_S if fake else HAWTHORN_STOP_WAIT_S)
         else:
             adapter.emergency_stop(cfg, log)
     except Exception as error:
         log("WARNING the launcher runner's stop command could not be run: %s: %s" % (type(error).__name__, error))
-    end = time.perf_counter() + (KELVAROQ_STOP_WAIT_FAKE_S if fake else KELVAROQ_STOP_WAIT_S)
-    while time.perf_counter() < end and _kelvaroq_left(info):
+    end = time.perf_counter() + (HAWTHORN_STOP_WAIT_FAKE_S if fake else HAWTHORN_STOP_WAIT_S)
+    while time.perf_counter() < end and _hawthorn_left(info):
         time.sleep(0.5)
-    left = _kelvaroq_left(info)
+    left = _hawthorn_left(info)
     for pid, words in left:
         log("WARNING still running: %s, process %d" % (words, pid))
     if left:
@@ -467,9 +467,9 @@ def cmd_stop(cfg, out):
     """Emergency stop, from a second console while a run is live or after a
     crash. A live harness is asked to stop and given time to clean up by
     itself; whatever it leaves is then ended here. A runner that was started
-    from anywhere but the work folder's hosts is never touched. Of a Kelvaroq
+    from anywhere but the work folder's hosts is never touched. Of a Hawthorn
     run only the engines the run saw start are closed (ended as the last
-    resort), never Kelvaroq's launcher; what of it still runs is named."""
+    resort), never Hawthorn's launcher; what of it still runs is named."""
     log = runone.Progress(out)
     work = cfg["work_dir"]
     fake = bool(cfg.get("fake"))
@@ -481,7 +481,7 @@ def cmd_stop(cfg, out):
     if not elevated:
         log("WARNING this console is not elevated: the frame capture's trace session can be neither seen nor "
             "stopped from here. Run bench.py stop again from an elevated console.")
-    kelvaroq_run = info.get("runner") == runners.KELVAROQ
+    hawthorn_run = info.get("runner") == runners.HAWTHORN
     job_state, job_info = lock.lock_state(lock.job_lock_path(work))
     job_info = job_info or {}
     if job_state == "live":
@@ -493,7 +493,7 @@ def cmd_stop(cfg, out):
         log("a run is live (harness process %s, runner %s, since %s): asking it to stop" % (
             pid, info.get("runner", "?"), info.get("utc", "?")))
         lock.write_stop(work, by="user", origin=STOP_ORIGIN)
-        grace = STOP_GRACE_FAKE_S if fake else (STOP_GRACE_KELVAROQ_S if kelvaroq_run else STOP_GRACE_S)
+        grace = STOP_GRACE_FAKE_S if fake else (STOP_GRACE_HAWTHORN_S if hawthorn_run else STOP_GRACE_S)
         end = time.perf_counter() + grace
         said = time.perf_counter()
         while time.perf_counter() < end and os.path.exists(lock_file) and lock.owner_alive(info):
@@ -517,8 +517,8 @@ def cmd_stop(cfg, out):
     for pid, reason in _our_runner_processes(cfg, info):
         log("ending our runner: process %d (%s)" % (pid, reason))
         clean = _end_process(pid, log, 3.0 if fake else 20.0) and clean
-    if kelvaroq_run or info.get("kelvaroq_cli_pid"):
-        clean = _stop_kelvaroq(cfg, info, log, fake) and clean
+    if hawthorn_run or info.get("hawthorn_cli_pid"):
+        clean = _stop_hawthorn(cfg, info, log, fake) and clean
 
     if not fake and not elevated:
         clean = False
@@ -583,10 +583,10 @@ def cmd_stop(cfg, out):
     return 0 if clean else 1
 
 
-def kelvaroq_state(cfg):
-    """Kelvaroq's state in words, as the app's Runners screen says it (design 5): "Kelvaroq <version>", "not found
+def hawthorn_state(cfg):
+    """Hawthorn's state in words, as the app's Runners screen says it (design 5): "Hawthorn <version>", "not found
     (optional)", "switched off" or "unsupported version ...". Files are read, nothing is started."""
-    adapter = runone.optional_module("kelvaroq")
+    adapter = runone.optional_module("hawthorn")
     if adapter is None or not hasattr(adapter, "detect"):
         return "not found (optional)"
     try:
@@ -600,15 +600,15 @@ def kelvaroq_state(cfg):
     version = info.get("version") or "(version unknown)"
     if info.get("supported") is False:
         return "unsupported version %s" % version
-    return "Kelvaroq %s" % version
+    return "Hawthorn %s" % version
 
 
 def cmd_runners(cfg, out):
     """The runners a run may name: id, display name, profile, prefix and default build."""
     rows = [("runner", "name", "profile", "prefix", "build", "kind")]
     for identifier in runners.runner_ids(cfg):
-        if runners.is_kelvaroq(identifier):
-            rows.append((identifier, "Kelvaroq", "kelvaroq", "-", kelvaroq_state(cfg), "kelvaroq"))
+        if runners.is_hawthorn(identifier):
+            rows.append((identifier, "Hawthorn", "hawthorn", "-", hawthorn_state(cfg), "hawthorn"))
             continue
         try:
             definition = runners.resolve(cfg, identifier)
