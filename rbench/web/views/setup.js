@@ -316,7 +316,8 @@
         useReady) : null,
       readySlot,
       slots.length ? slotTable(slots, s => { chosen = s; }) : null,
-      !data.usable ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
+      // Only while no benchmark save is in use: with one in use, slots that are all "do not use" are no problem.
+      !data.usable && !active ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),
         h("div", {class: "muted small"}, "\"Play once to make a save\" starts a runner normally: play until free roam, save in the pause menu, quit. The new slot then appears here. Or import a save you have from somewhere else: pick the folder that holds its 7952987A folder."))) : null,
       result,
