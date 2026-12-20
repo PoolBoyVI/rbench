@@ -114,7 +114,8 @@ jobs:
 
       - name: Pinned inputs (download and verify)
         run: |
-          $local = if (Test-Path "$env:RUNNER_TEMP\hook") { @('--local', "hook_pack=$env:RUNNER_TEMP\hook") } else { @() }
+          $local = @()
+          if (Test-Path "$env:RUNNER_TEMP\hook") { $local += '--local', "hook_pack=$env:RUNNER_TEMP\hook" }
           python -I tools/fetch_pinned.py --out "$env:RUNNER_TEMP\fetched" @local
           if ($LASTEXITCODE) { throw 'a pinned input is pending or failed its check' }
 
@@ -143,7 +144,8 @@ jobs:
 
       - name: Assemble the install image
         run: |
-          $kind = if ($env:TRIAL -eq 'true') { @('--unpublished') } else { @() }
+          $kind = @()                # a list also with one entry: a single text would be handed over letter by letter
+          if ($env:TRIAL -eq 'true') { $kind += '--unpublished' }
           python -I tools/build_dist.py --out "$env:RUNNER_TEMP\dist\rbench" --fetched "$env:RUNNER_TEMP\fetched" `
             --launchers "$env:RUNNER_TEMP\launcher" --proxy "$env:RUNNER_TEMP\proxy\xinput1_4.dll" @kind
           if ($LASTEXITCODE) { throw 'build_dist failed' }
