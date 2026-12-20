@@ -76,9 +76,9 @@ class Arguments(unittest.TestCase):
                 mock.patch.object(winutil, "window_processes", return_value=areas), \
                 mock.patch.object(winutil, "foreground_pid", return_value=11):
             found = timed.targets(cfg)
-            self.assertEqual(found, [{"pid": 12, "exe": "launcher.exe", "front": False},
-                                     {"pid": 11, "exe": "game.exe", "front": True},
-                                     {"pid": 17, "exe": "game.exe", "front": False}])
+            self.assertEqual(found, [{"pid": 12, "exe": "launcher.exe", "front": False, "everyday": False},
+                                     {"pid": 11, "exe": "game.exe", "front": True, "everyday": False},
+                                     {"pid": 17, "exe": "game.exe", "front": False, "everyday": False}])
             self.assertEqual(timed.resolve_target(cfg, process="GAME.exe"), {"pid": 11, "exe": "game.exe"})
             self.assertEqual(timed.resolve_target(cfg, pid=17), {"pid": 17, "exe": "game.exe"})
             self.assertEqual(timed.resolve_target(cfg, process="game.exe", pid=17), {"pid": 17, "exe": "game.exe"})
