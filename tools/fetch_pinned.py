@@ -205,7 +205,9 @@ def fetch_entry(name, entry, out, source_folder=None):
         _hook_pack_checks(entry, record["path"])
         source_zip = entry.get("source_zip") or {}
         if source_zip.get("sha256") and (source_zip.get("url") or source_folder is not None):
-            record["source_zip"] = obtain(name + ".source_zip", source_zip, out, source_folder)
+            # The source zip is an asset of the same release as the pack: it comes through the pack's hosts.
+            record["source_zip"] = obtain(name + ".source_zip", source_zip, out, source_folder,
+                                          hosts=source_zip.get("hosts") or entry.get("hosts"))
         else:
             record["source_zip"] = None
             _say("hook_pack: the pack's source zip is not pinned; the release must link to the hook-pack release")
