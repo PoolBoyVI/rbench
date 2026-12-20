@@ -54,9 +54,12 @@ sha256 | 12dcfb03657e6a554eb1610ab0dc262f9ddf4b9e406ac0bb81ede5278738542b | rben
 sha256 | e74056a80859e1b647e37f6c6bb4366c58f9798b09dfc117f2257d75a1663944 | rbench/presets.py PREVIOUS_FILES: the file hash of presets/a.json before content_sha256 (this repository's own file)
 sha256 | c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886 | rbench/presets.py PREVIOUS_FILES: the file hash of presets/b.json before content_sha256 (this repository's own file)
 sha256 | 605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46 | rbench/presets.py PREVIOUS_FILES: the file hash of presets/a-taa1.json before content_sha256 (this repository's own file)
-sha256 | 6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28 | rbench/presets.py PREVIOUS_FILES: presets.content_sha256 of presets/a.json (what it sets, computed from this repository's file)
-sha256 | 2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9 | rbench/presets.py PREVIOUS_FILES: presets.content_sha256 of presets/b.json (what it sets, computed from this repository's file)
-sha256 | adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02 | rbench/presets.py PREVIOUS_FILES: presets.content_sha256 of presets/a-taa1.json (what it sets, computed from this repository's file)
+sha256 | 6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a.json before its runner blocks were renamed (computed from this repository's earlier file)
+sha256 | 9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a.json (what it sets, computed from this repository's file)
+sha256 | 2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/b.json before its runner blocks were renamed (computed from this repository's earlier file)
+sha256 | 187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/b.json (what it sets, computed from this repository's file)
+sha256 | adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json before its runner blocks were renamed (computed from this repository's earlier file)
+sha256 | acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json (what it sets, computed from this repository's file)
 
 # ---- pin files: every 64-hex value in them is the hash of a public download, explained by its own entry there
 pins   | packaging/pins.json  | the release build's download pins (name, version, source URL, sha256 of each public file)
