@@ -10,14 +10,14 @@ import unittest
 
 from rbench import plainwords, report
 
-FPS_LINE = ("2026-01-01T04:37:10.746471Z \x1b[32m INFO\x1b[0m bogdy_gpu::host: 25.5 fps, 39.3 ms/frame (5.4 ms "
+FPS_LINE = ("2026-01-01T04:37:10.746471Z \x1b[32m INFO\x1b[0m genr_gpu::host: 25.5 fps, 39.3 ms/frame (5.4 ms "
             "preparing: 1.2 ms draws, 0.8 ms state, 3.4 ms other; 2 pipelines being made; heap 4.1 GB of 16.0 GB; "
             + "more detail " * 40 + ")")
 OVERRIDES = {"id": "conditions.environment_overrides", "scope": "run", "status": "fail",
-             "expected": "resolution=3840x2160 (BOGDY_RESOLUTION)",
-             "observed": "gamma=22 comes from BOGDY_GAMMA, which this run did not set",
+             "expected": "resolution=3840x2160 (GENR_RESOLUTION)",
+             "observed": "gamma=22 comes from GENR_GAMMA, which this run did not set",
              "evidence": "the runner's settings line names as fixed by the environment: resolution=3840x2160 "
-                         "(BOGDY_RESOLUTION), gamma=22 (BOGDY_GAMMA)"}
+                         "(GENR_RESOLUTION), gamma=22 (GENR_GAMMA)"}
 PIPELINES = {"id": "clean.pipelines", "scope": "pass:1", "status": "fail", "expected": "no pipeline being made",
              "observed": "2 fps line(s) with pipelines being made (most 2)", "evidence": FPS_LINE}
 CAMERA = {"id": "camera.track", "scope": "pass:1", "status": "fail",
@@ -33,7 +33,7 @@ class Headlines(unittest.TestCase):
     def test_the_three_failures_of_the_first_live_flight(self):
         words = plainwords.plain(OVERRIDES)
         self.assertEqual(words["headline"], "The runner took a setting from somewhere other than this run's preset: "
-                                            "gamma=22 comes from BOGDY_GAMMA, which this run did not set.")
+                                            "gamma=22 comes from GENR_GAMMA, which this run did not set.")
         self.assertIn("then run again", words["advice"])
         words = plainwords.plain(PIPELINES)
         self.assertEqual(words["headline"], "The game was still building shaders during the measured lap, which "
@@ -78,7 +78,7 @@ class Headlines(unittest.TestCase):
         # A run checked before the fix lists every value fixed by the environment, the run's own included: the
         # words must not tell the user to close launchers for values rbench set itself.
         old = plainwords.plain({"id": "conditions.environment_overrides", "status": "fail",
-                                "observed": "resolution=3840x2160 (BOGDY_RESOLUTION), dlss_preset=K (BOGDY_DLSS_PRESET)"})
+                                "observed": "resolution=3840x2160 (GENR_RESOLUTION), dlss_preset=K (GENR_DLSS_PRESET)"})
         self.assertTrue(old["headline"].startswith("An older rbench checked this run"), old["headline"])
         self.assertEqual(old["advice"], "Run again: the check now tells this run's own settings from others.")
         # Evidence ends at a word, not in the middle of one.

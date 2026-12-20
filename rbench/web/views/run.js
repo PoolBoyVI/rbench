@@ -83,7 +83,7 @@
     return lines.map(l => l.line);
   }
 
-  // "Suspect v1.0.1 (release, ...)"; a picked program's build label already starts with its own name, which is
+  // "Some Runner v1.0.1 (release, ...)"; a picked program's build label already starts with its own name, which is
   // then not said twice.
   const runLabel = r => {
     const name = r.display_name || RB.nameOf(r.runner), build = r.build_label || "";
