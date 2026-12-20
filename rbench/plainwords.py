@@ -135,8 +135,7 @@ WORDS = {
     "camera.track": {
         "fail": ("The camera did not stay on the route: {evidence}.",
                  "Run again. If the same numbers come back every time, this runner places the camera a little "
-                 "differently from the route, and its result cannot be ranked against other runners until rbench "
-                 "knows this runner."),
+                 "differently from the route, and its result cannot be ranked against other runners."),
         "warn": ("The camera left the route during the warm lap, which is not measured.", ""),
         "unknown": ("The camera's path could not be checked.", "")},
     "camera.timing": {
@@ -248,6 +247,15 @@ def short_evidence(text, limit=EVIDENCE_CHARS):
     return cut.rstrip(" ,;:(") + "..."
 
 
+def _only_short_of_the_end(evidence):
+    """True when a camera.track finding names the route's end point and nothing else (the camera did not leave the
+    route: its last sample was taken before the end)."""
+    text = _clean(evidence)
+    text = text.split(": ", 1)[1] if text.startswith("warm lap, not measured: ") else text
+    parts = [part for part in text.split("; ") if part.strip()]
+    return bool(parts) and all("from the route's end point" in part for part in parts)
+
+
 def plain(check):
     """{"headline", "advice"} for a check dict (id, status, expected, observed, evidence). A passed check has the
     headline "" (there is nothing to say)."""
@@ -274,6 +282,16 @@ def plain(check):
             own = ("%s differs from what other runs have (%s)." % (what[:1].upper() + what[1:], topic),
                    SAME_SETTINGS)
     headline, advice = own
+    if check_id == "camera.track" and status in ("fail", "warn") and _only_short_of_the_end(check.get("evidence")):
+        # The camera stayed on the route; only its last recorded position was not yet at the end. That is another
+        # finding than leaving the route, and reads as one.
+        if status == "warn":
+            headline = ("The camera's last recorded position on the warm lap, which is not measured, was short of "
+                        "the route's end.")
+            advice = "Nothing to do: the camera stayed on the route, and the measured lap is not affected."
+        else:
+            headline = "The camera's last recorded position was short of the route's end: {evidence}."
+            advice = RUN_AGAIN
     if check_id == "conditions.environment_overrides" and status == "fail":
         found = str(check.get("observed") or "")
         if "which this run did not set" not in found and ", not " not in found and "is missing" not in found:

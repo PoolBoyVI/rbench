@@ -102,6 +102,25 @@ class Headlines(unittest.TestCase):
         self.assertEqual(plainwords.plain({"id": "run.flags", "status": "warn", "observed": ""})["headline"],
                          "Something unusual happened during the run.")
 
+    def test_stopping_short_of_the_end_is_not_leaving_the_route(self):
+        # Live flight: the warm lap's last camera sample was 0.383 m before the end, the camera never more than
+        # half a millimetre off the route, and the headline said "The camera left the route".
+        short = {"id": "camera.track", "status": "warn", "evidence": "warm lap, not measured: the last camera "
+                 "sample is 0.383 m from the route's end point (tolerance 0.010 m)"}
+        words = plainwords.plain(short)
+        self.assertIn("short of the route's end", words["headline"])
+        self.assertNotIn("left the route", words["headline"])
+        self.assertIn("stayed on the route", words["advice"])
+        measured = plainwords.plain(dict(short, status="fail", evidence="the last camera sample is 0.383 m from the "
+                                         "route's end point (tolerance 0.010 m)"))
+        self.assertIn("short of the route's end", measured["headline"])
+        self.assertIn("0.383 m", measured["headline"])
+        # Off the route as well: that is said, as before.
+        both = plainwords.plain(dict(short, evidence="warm lap, not measured: 12 of 60 samples off the route; the "
+                                     "last camera sample is 0.383 m from the route's end point (tolerance 0.010 m)"))
+        self.assertIn("left the route", both["headline"])
+        self.assertIn("left the route", plainwords.plain({"id": "camera.track", "status": "warn"})["headline"])
+
     def test_the_settings_warning_says_what_it_is_about(self):
         # Live flight: conditions.settings warned with expected equal to found; the reason hid in the evidence.
         words = plainwords.plain({"id": "conditions.settings", "status": "warn", "expected": "a=1", "observed": "a=1"})
