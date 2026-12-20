@@ -422,6 +422,14 @@ def find_data_folders(cfg, environ=None):
         seen.add(key)
         found.append({"path": path, "runner": runner, "source": source})
 
+    def add_play(path, runner, start):
+        before = len(found)
+        add(path, runner, "play")
+        if len(found) > before:
+            # What the play started with ("new", "benchmark", "folder"; None for an earlier play): a play that
+            # started from a save holds a played-on copy of it, which is no save to offer by itself.
+            found[-1]["play_start"] = start if isinstance(start, str) else None
+
     configured = (cfg or {}).get("runners") or {}
     for runner, entry in configured.items():
         if isinstance(entry, dict):
@@ -432,14 +440,15 @@ def find_data_folders(cfg, environ=None):
     if (cfg or {}).get("work_dir"):
         play = os.path.join(snapshots_dir(cfg), "play")
         for folder in _subfolders(play):
-            runner = None
+            runner = start = None
             try:
                 with open(os.path.join(folder, "play.json"), "r", encoding="utf-8") as handle:
                     record = json.load(handle)
                 runner = record.get("runner") if isinstance(record, dict) else None
+                start = record.get("start") if isinstance(record, dict) else None
             except (OSError, ValueError):
                 pass
-            add(os.path.join(folder, "data"), runner if isinstance(runner, str) else None, "play")
+            add_play(os.path.join(folder, "data"), runner if isinstance(runner, str) else None, start)
     for runner, entry in configured.items():
         exe = entry.get("exe") if isinstance(entry, dict) else None
         if isinstance(exe, str) and exe:

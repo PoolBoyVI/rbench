@@ -427,17 +427,33 @@
           // copy of a save from a folder. The game always plays on a copy.
           let start = "new", folder = null;
           const picked = h("div", {class: "muted small break mt6"});
-          const browse = RB.action("Browse", async () => {
+          // The folder is checked when it is picked, so that a folder without a save is said at once and not
+          // after Start; without a usable folder the choice goes back to a new game.
+          const pickFolder = async () => {
             const path = await RB.pickFolder("data_folder");
-            if (path) { folder = path; picked.textContent = path; }
-          }, "ghost small hidden");
+            if (!path) return;
+            try {
+              await RB.api.post("/api/setup/save", {action: "import", folder: path});
+              folder = path;
+              picked.textContent = path;
+            } catch (error) {
+              folder = null;
+              picked.textContent = `No save was found in ${path}: pick the folder that holds the save.`;
+            }
+          };
+          const browse = RB.action("Browse", pickFolder, "ghost small hidden");
           const choice = RB.select("Start with", [["new", "A new game"], ["benchmark", "The benchmark save (a copy)"], ["folder", "A save from a folder (a copy)"]], "new",
-            value => { start = value; browse.classList.toggle("hidden", value !== "folder"); picked.classList.toggle("hidden", value !== "folder"); });
-          const ok = await RB.confirm("Play once", `rbench starts ${runner.display_name} normally: no benchmark, no hook, and a fresh data folder of its own. Quit the game when you are done.`, "Start",
+            value => {
+              start = value;
+              browse.classList.toggle("hidden", value !== "folder");
+              picked.classList.toggle("hidden", value !== "folder");
+              if (value === "folder" && !folder) pickFolder();
+            });
+          const ok = await RB.confirm("Play once", `rbench starts ${runner.display_name} normally: no benchmark and no hook, in a data folder of the play's own. Quit the game when you are done.`, "Start",
             {extra: h("div", {class: "field mt10"}, h("label", null, "Start with"), h("div", {class: "row"}, choice, browse), picked,
               h("p", {class: "note mt8"}, "The benchmark save and the folder you pick are only read: what you do in this play is kept in the play's own folder and never changes them."))});
           if (!ok) return;
-          if (start === "folder" && !folder) { RB.toast("warn", "Pick the folder that holds the save first"); return; }
+          if (start === "folder" && !folder) { RB.toast("warn", "No folder with a save was picked, so nothing was started"); return; }
           startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/play`, {build: runner.default_build, purpose: "profile", data_dir: null,
             start: start === "folder" ? {folder} : start}), `Play once: ${runner.display_name}`);
         }, "ghost"),

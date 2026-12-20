@@ -231,17 +231,21 @@
   };
 
   function slotTable(slots, onPick) {
-    let chosen = slots.find(s => !s.autosave && !s.warning && !(s.problems || []).length) || null;
+    // Never suggested: an autosave, a brand-new save, a broken slot, and the played-on copy of a save that a
+    // "Play once" started from (choosing it by accident would replace the benchmark save with a changed one).
+    let chosen = slots.find(s => !s.autosave && !s.warning && !s.played_copy && !(s.problems || []).length) || null;
     const warned = h("div", {class: "mt10"});
     const pick = s => { chosen = s; fill(warned, s && s.warning ? RB.statusLine("warn", "Brand-new save", s.warning) : null); onPick(s); };
     const rows = slots.map((s, i) => {
       const radio = h("input", {type: "radio", name: "slot", "aria-label": s.title || s.container});
       if (s === chosen) radio.checked = true;
       radio.addEventListener("change", () => pick(s));
-      const note = (s.problems || []).length ? s.problems.join("; ") : s.warning ? "brand new: do not use" : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
+      const note = (s.problems || []).length ? s.problems.join("; ") : s.played_copy ? "a played-on copy of another save" : s.warning ? "brand new: do not use" : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
       return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; pick(s); } }},
         h("td", null, radio), h("td", null, s.title || s.container), h("td", {class: "sub"}, RB.stamp(s.utc)),
-        h("td", {class: "sub small break"}, s.runner ? `${RB.nameOf(s.runner)} data` : (s.source === "play" ? "Play once folder" : s.folder)),
+        h("td", {class: "sub small break"}, s.source === "play"
+          ? `Play once folder${s.runner ? " of " + RB.nameOf(s.runner) : ""}${s.play_start === "benchmark" ? ", started from the benchmark save" : s.play_start === "folder" ? ", started from a folder's save" : ""}`
+          : s.runner ? `${RB.nameOf(s.runner)} data` : s.folder),
         h("td", {class: "sub small"}, note), h("td", {class: "mono small"}, s.version || "")) ;
     });
     if (chosen) pick(chosen);

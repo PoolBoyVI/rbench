@@ -1074,8 +1074,11 @@ def scan_slots(cfg, folders=None):
     slots = []
     for entry in entries:
         for slot in save.list_slots(entry["path"]):
+            # A slot of a play that started from a save is a played-on copy of that save: listed, never suggested.
+            played_copy = entry.get("play_start") in ("benchmark", "folder")
             slots.append(dict(slot, folder=entry["path"], runner=entry.get("runner"), source=entry.get("source"),
-                              poor_choice=bool(slot.get("autosave") or slot.get("warning"))))
+                              play_start=entry.get("play_start"), played_copy=played_copy,
+                              poor_choice=bool(slot.get("autosave") or slot.get("warning") or played_copy)))
     slots.sort(key=lambda slot: (slot.get("utc") or "", slot.get("container") or ""), reverse=True)
     usable = any(not slot["poor_choice"] and not slot.get("problems") for slot in slots)
     return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP}

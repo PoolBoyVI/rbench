@@ -285,6 +285,28 @@ class ActiveTest(Case):
 
 
 class DataFolderTest(Case):
+    def test_a_play_that_started_from_a_save_is_known_as_such(self):
+        # Live: after "Play once" from the benchmark save, the setup suggested the played-on copy as the new
+        # benchmark save, one click from replacing it.
+        for name, start in (("20261220T180000Z-alder", "benchmark"), ("20261220T190000Z-alder", None)):
+            folder = os.path.join(save.snapshots_dir(self.cfg), "play", name)
+            shutil.copytree(self.data, os.path.join(folder, "data"))
+            record = {"schema": "rbench-play-1", "runner": "alder"}
+            if start:
+                record["start"] = start
+            with open(os.path.join(folder, "play.json"), "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+        found = {os.path.basename(os.path.dirname(entry["path"])): entry
+                 for entry in save.find_data_folders(self.cfg, environ={}) if entry["source"] == "play"}
+        self.assertEqual(found["20261220T180000Z-alder"]["play_start"], "benchmark")
+        self.assertIsNone(found["20261220T190000Z-alder"]["play_start"])
+        from rbench import firstrun
+        slots = firstrun.scan_slots(self.cfg)["slots"]
+        copies = [slot for slot in slots if slot.get("played_copy")]
+        self.assertTrue(copies)
+        self.assertTrue(all(slot["poor_choice"] and slot["play_start"] == "benchmark" for slot in copies))
+        self.assertTrue(any(not slot.get("played_copy") and slot["source"] == "play" for slot in slots))
+
     def test_folders_from_the_configuration_beside_the_exe_play_and_defaults(self):
         def data_folder(*parts):
             folder = os.path.join(self.work, *parts)
