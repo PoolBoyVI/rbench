@@ -33,11 +33,11 @@ class LockTest(unittest.TestCase):
 
     def test_acquire_writes_pid_runner_and_time_then_release_removes_it(self):
         held = lock.RunLock(self.work)
-        record = held.acquire({"runner": "vodka"})
+        record = held.acquire({"runner": "alder"})
         self.assertTrue(os.path.isfile(self.path))
         found = lock.read_lock(self.path)
         self.assertEqual(found["pid"], os.getpid())
-        self.assertEqual(found["runner"], "vodka")
+        self.assertEqual(found["runner"], "alder")
         self.assertRegex(found["utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(found["process_started"], winutil.process_start_time(os.getpid()))
         self.assertEqual(record, found)
@@ -52,7 +52,7 @@ class LockTest(unittest.TestCase):
         # Windows refuses to replace or remove a file another process has open (a second console's
         # `bench.py stop` reading it, a scanner): PermissionError for a moment, which is waited out.
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "vodka"})
+        held.acquire({"runner": "alder"})
         real_replace, real_remove = os.replace, os.remove
         busy = {"replace": 2, "remove": 2}
 
@@ -74,23 +74,23 @@ class LockTest(unittest.TestCase):
 
     def test_live_lock_is_refused(self):
         first = lock.RunLock(self.work)
-        first.acquire({"runner": "vodka"})
+        first.acquire({"runner": "alder"})
         self.addCleanup(first.release)
         self.assertEqual(lock.lock_state(self.path)[0], "live")
         with self.assertRaises(lock.LockHeld) as caught:
-            lock.RunLock(self.work).acquire({"runner": "kovak"})
-        self.assertEqual(caught.exception.info["runner"], "vodka")
+            lock.RunLock(self.work).acquire({"runner": "birch"})
+        self.assertEqual(caught.exception.info["runner"], "alder")
         self.assertIn(str(os.getpid()), str(caught.exception))
-        self.assertEqual(lock.read_lock(self.path)["runner"], "vodka")
+        self.assertEqual(lock.read_lock(self.path)["runner"], "alder")
 
     def test_stale_lock_is_removed_with_a_notice(self):
         pid = dead_pid()
-        self.write({"pid": pid, "runner": "yotikz", "utc": "2026-12-15T06:00:00Z"})
+        self.write({"pid": pid, "runner": "spruce", "utc": "2026-12-15T06:00:00Z"})
         self.assertEqual(lock.lock_state(self.path)[0], "stale")
         notices = []
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "vodka"}, notice=notices.append)
-        self.assertEqual(lock.read_lock(self.path)["runner"], "vodka")
+        held.acquire({"runner": "alder"}, notice=notices.append)
+        self.assertEqual(lock.read_lock(self.path)["runner"], "alder")
         self.assertEqual(len(notices), 1)
         self.assertIn(str(pid), notices[0])
         held.release()
@@ -98,30 +98,30 @@ class LockTest(unittest.TestCase):
     def test_two_harnesses_that_judge_the_same_lock_stale_do_not_both_run(self):
         # Review finding S6: B judged the stale lock at the same moment as A, but removes only after A has put its
         # own lock there. B must leave A's lock alone and then find it live.
-        self.write({"pid": dead_pid(), "runner": "yotikz", "utc": "2026-12-15T06:00:00Z"})
+        self.write({"pid": dead_pid(), "runner": "spruce", "utc": "2026-12-15T06:00:00Z"})
         state, judged = lock.lock_state(self.path)
         self.assertEqual(state, "stale")
         first = lock.RunLock(self.work)
-        first.acquire({"runner": "vodka"})
+        first.acquire({"runner": "alder"})
         self.addCleanup(first.release)
         self.assertFalse(lock.remove_stale(self.path, judged))
-        self.assertEqual(lock.read_lock(self.path)["runner"], "vodka")
+        self.assertEqual(lock.read_lock(self.path)["runner"], "alder")
         self.assertEqual([name for name in os.listdir(self.work) if ".stale-" in name], [])
         with self.assertRaises(lock.LockHeld):
-            lock.RunLock(self.work).acquire({"runner": "kovak"})
+            lock.RunLock(self.work).acquire({"runner": "birch"})
 
     def test_the_run_of_a_stale_lock_is_handed_to_on_stale(self):
         # Review finding S7: the harness finishes the run.json the stale lock names (it would say running for good).
-        self.write({"pid": dead_pid(), "runner": "yotikz", "run_dir": "C:\\somewhere"})
+        self.write({"pid": dead_pid(), "runner": "spruce", "run_dir": "C:\\somewhere"})
         seen = []
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "vodka"}, on_stale=seen.append)
+        held.acquire({"runner": "alder"}, on_stale=seen.append)
         self.addCleanup(held.release)
         self.assertEqual([item.get("run_dir") for item in seen], ["C:\\somewhere"])
 
     def test_reused_process_id_counts_as_stale(self):
         # Our own id with another creation time: the process that wrote it is gone.
-        self.write({"pid": os.getpid(), "process_started": 1, "runner": "vodka"})
+        self.write({"pid": os.getpid(), "process_started": 1, "runner": "alder"})
         self.assertEqual(lock.lock_state(self.path)[0], "stale")
 
     def test_unreadable_lock_is_live_while_young_and_stale_when_old(self):
@@ -167,7 +167,7 @@ class LockTest(unittest.TestCase):
 
     def test_release_leaves_a_lock_that_is_not_ours(self):
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "vodka"})
+        held.acquire({"runner": "alder"})
         self.write({"pid": dead_pid(), "runner": "other"})
         held.release()
         self.assertTrue(os.path.exists(self.path))

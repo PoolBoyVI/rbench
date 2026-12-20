@@ -23,10 +23,10 @@ class EmitterTest(unittest.TestCase):
 
     def test_the_envelope(self):
         emitter = events.Emitter(job="J20260101T000000Z")
-        event = emitter.emit("world_reached", run="20260101T000000Z-vodka-a", seconds=58.8, accepts=10)
+        event = emitter.emit("world_reached", run="20260101T000000Z-alder-a", seconds=58.8, accepts=10)
         self.assertEqual(sorted(event), ["data", "job", "run", "seq", "t", "type", "utc", "v"])
         self.assertEqual((event["v"], event["seq"], event["job"], event["run"], event["type"]),
-                         (1, 1, "J20260101T000000Z", "20260101T000000Z-vodka-a", "world_reached"))
+                         (1, 1, "J20260101T000000Z", "20260101T000000Z-alder-a", "world_reached"))
         self.assertEqual(event["data"], {"seconds": 58.8, "accepts": 10})
         self.assertRegex(event["utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
         self.assertGreaterEqual(event["t"], 0)

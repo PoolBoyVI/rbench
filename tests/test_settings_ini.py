@@ -10,9 +10,9 @@ import unittest
 from rbench import presets, runners, settings_ini
 
 SOURCE_TABLES = {
-    "vodka": ("crates", "larp-game", "src", "settings.rs"),
-    "kovak": ("engine", "title", "src", "settings.rs"),
-    "yotikz": ("crates", "yotikz-game", "src", "settings.rs"),
+    "alder": ("crates", "larp-game", "src", "settings.rs"),
+    "birch": ("engine", "title", "src", "settings.rs"),
+    "spruce": ("crates", "spruce-game", "src", "settings.rs"),
 }
 # The six title settings the presets pin at the title's Series X values, in the order of the runners' tables:
 # gamma in [picture], the other five in [untested].
@@ -22,20 +22,20 @@ TITLE_PIN_VALUES = {"gamma": "15", "decoration_resolution_shift": "0", "grass_lo
                     "shadow_alpha_tinted_shadows": "on", "vehicle_hd_count": "2", "manual_mip_bias": "0"}
 EXPECTED_KEYS = {
     "a": {
-        "vodka": ["display_mode", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
+        "alder": ["display_mode", "frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation",
                   "reflex", "texture_detail"] + TITLE_PINS,
-        "yotikz": ["frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation", "reflex",
+        "spruce": ["frame_rate", "upscaler", "upscaler_mode", "upscaler_sharpening", "frame_generation", "reflex",
                    "texture_detail"] + TITLE_PINS,
     },
     "b": {
-        "vodka": ["display_mode", "frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex",
+        "alder": ["display_mode", "frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex",
                   "texture_detail"] + TITLE_PINS,
-        "yotikz": ["frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex", "texture_detail"]
+        "spruce": ["frame_rate", "upscaler", "upscaler_sharpening", "frame_generation", "reflex", "texture_detail"]
         + TITLE_PINS,
     },
 }
 for _preset in EXPECTED_KEYS.values():
-    _preset["kovak"] = _preset["vodka"]
+    _preset["birch"] = _preset["alder"]
 
 
 def _balanced(text, start, opening, closing):
@@ -162,9 +162,9 @@ def real_data_folders(depth=3):
     return _REAL_FOLDERS
 
 
-# A runner's tree told apart from another fork of its family by the build id its program carries (design 4.2: vodka
-# is prefix LARP with build id VODKA); Kovak and yotikz have trees and prefixes of their own.
-BUILD_ID_MARKERS = {"vodka": "VODKA-BUILD-ID:"}
+# A runner's tree told apart from another fork of its family by the build id its program carries (design 4.2: alder
+# is prefix LARP with build id ALDER); Birch and spruce have trees and prefixes of their own.
+BUILD_ID_MARKERS = {"alder": "ALDER-BUILD-ID:"}
 
 
 def _read_text(path):
@@ -223,11 +223,11 @@ class WrittenFiles(unittest.TestCase):
 
     def test_preset_a_values(self):
         preset = presets.load_preset("a")
-        self.assertEqual(settings_ini.runner_settings(preset, "vodka"), {
+        self.assertEqual(settings_ini.runner_settings(preset, "alder"), {
             "display_mode": "borderless", "frame_rate": "60", "upscaler": "dlss", "upscaler_mode": "quality",
             "upscaler_sharpening": "off", "frame_generation": "off", "reflex": "off", "texture_detail": "full",
             **TITLE_PIN_VALUES})
-        self.assertEqual(settings_ini.runner_settings(preset, "kovak"), settings_ini.runner_settings(preset, "vodka"))
+        self.assertEqual(settings_ini.runner_settings(preset, "birch"), settings_ini.runner_settings(preset, "alder"))
 
     def test_title_pins_in_every_runner_and_preset(self):
         for name in ("a", "b"):
@@ -240,16 +240,16 @@ class WrittenFiles(unittest.TestCase):
                 self.assertIn("\n[untested]\n", text)
                 self.assertIn("\ngrass_lod = 1\n", text)
 
-    def test_yotikz_differs(self):
+    def test_spruce_differs(self):
         for name in ("a", "b"):
             preset = presets.load_preset(name)
-            yotikz = settings_ini.runner_settings(preset, "yotikz")
-            vodka = settings_ini.runner_settings(preset, "vodka")
-            self.assertNotIn("display_mode", yotikz)
-            self.assertIn("display_mode", vodka)
-            del vodka["display_mode"]
-            self.assertEqual(yotikz, vodka)
-        self.assertNotIn("display_mode", settings_ini.options("yotikz"))
+            spruce = settings_ini.runner_settings(preset, "spruce")
+            alder = settings_ini.runner_settings(preset, "alder")
+            self.assertNotIn("display_mode", spruce)
+            self.assertIn("display_mode", alder)
+            del alder["display_mode"]
+            self.assertEqual(spruce, alder)
+        self.assertNotIn("display_mode", settings_ini.options("spruce"))
 
     def test_preset_b_has_no_upscaler_mode(self):
         preset = presets.load_preset("b")
@@ -262,16 +262,16 @@ class WrittenFiles(unittest.TestCase):
         preset = presets.load_preset("a")
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "data", settings_ini.TITLE_FOLDER, "settings.ini")
-            settings_ini.write_settings(preset, "kovak", path)
+            settings_ini.write_settings(preset, "birch", path)
             with open(path, "rb") as handle:
                 raw = handle.read()
             self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
             self.assertNotIn(b"\r", raw)
-            self.assertEqual(settings_ini.read_settings(path), settings_ini.runner_settings(preset, "kovak"))
+            self.assertEqual(settings_ini.read_settings(path), settings_ini.runner_settings(preset, "birch"))
 
     def test_untested_keys_go_under_their_own_header(self):
         preset = {"name": "x", "title": "t", "settings": {"taa": 1, "frame_rate": "60", "bvh_quality": "HIGH"}}
-        text = settings_ini.render(preset, "yotikz")
+        text = settings_ini.render(preset, "spruce")
         self.assertEqual(text.splitlines()[1:], ["", "[picture]", "frame_rate = 60", "taa = 1", "", "[untested]", "bvh_quality = high"])
 
 
@@ -281,26 +281,26 @@ class Refusals(unittest.TestCase):
 
     def test_unknown_key(self):
         with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'display_mode'"):
-            settings_ini.runner_settings(self.preset(display_mode="borderless"), "yotikz")
+            settings_ini.runner_settings(self.preset(display_mode="borderless"), "spruce")
         with self.assertRaisesRegex(settings_ini.SettingsError, "no option 'rain_fix'"):
-            settings_ini.runner_settings(self.preset(rain_fix="off"), "kovak")
-        self.assertEqual(settings_ini.runner_settings(self.preset(rain_fix="off"), "vodka"), {"rain_fix": "off"})
+            settings_ini.runner_settings(self.preset(rain_fix="off"), "birch")
+        self.assertEqual(settings_ini.runner_settings(self.preset(rain_fix="off"), "alder"), {"rain_fix": "off"})
 
     def test_value_the_option_does_not_take(self):
         with self.assertRaisesRegex(settings_ini.SettingsError, "does not take 'native'"):
-            settings_ini.runner_settings(self.preset(upscaler_mode="native"), "yotikz")
-        self.assertEqual(settings_ini.runner_settings(self.preset(upscaler_mode="native"), "vodka"), {"upscaler_mode": "native"})
+            settings_ini.runner_settings(self.preset(upscaler_mode="native"), "spruce")
+        self.assertEqual(settings_ini.runner_settings(self.preset(upscaler_mode="native"), "alder"), {"upscaler_mode": "native"})
         with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '20'"):
-            settings_ini.runner_settings(self.preset(frame_rate=20), "yotikz")
+            settings_ini.runner_settings(self.preset(frame_rate=20), "spruce")
         with self.assertRaisesRegex(settings_ini.SettingsError, "does not take '120'"):
-            settings_ini.runner_settings(self.preset(frame_rate=120), "vodka")
+            settings_ini.runner_settings(self.preset(frame_rate=120), "alder")
 
     def test_resolution_is_never_written(self):
         with self.assertRaisesRegex(settings_ini.SettingsError, "RESOLUTION"):
-            settings_ini.runner_settings(self.preset(resolution="3840x2160"), "vodka")
+            settings_ini.runner_settings(self.preset(resolution="3840x2160"), "alder")
 
     def test_default_is_left_out_and_spelling_is_the_runners(self):
-        values = settings_ini.runner_settings(self.preset(upscaler="DLSS", reflex="default", frame_rate=60, texture_detail="Full"), "vodka")
+        values = settings_ini.runner_settings(self.preset(upscaler="DLSS", reflex="default", frame_rate=60, texture_detail="Full"), "alder")
         self.assertEqual(values, {"frame_rate": "60", "upscaler": "dlss", "texture_detail": "full"})
 
     def test_no_settings_file_for_kelvaroq(self):
@@ -309,7 +309,7 @@ class Refusals(unittest.TestCase):
 
     def test_all_problems_are_named_at_once(self):
         with self.assertRaises(settings_ini.SettingsError) as caught:
-            settings_ini.runner_settings(self.preset(display_mode="borderless", frame_rate=20, resolution="1280x720"), "yotikz")
+            settings_ini.runner_settings(self.preset(display_mode="borderless", frame_rate=20, resolution="1280x720"), "spruce")
         text = str(caught.exception)
         for part in ("display_mode", "'20'", "resolution"):
             self.assertIn(part, text)
@@ -320,14 +320,14 @@ class Tables(unittest.TestCase):
         self.assertEqual([settings_ini.option_count(runner) for runner in settings_ini.RUNNERS], [116, 112, 96])
 
     def test_printed_values(self):
-        self.assertEqual(settings_ini.printed_value("vodka", "upscaler", "off"), "Game Default (TAAU)")
-        self.assertEqual(settings_ini.printed_value("kovak", "upscaler", "off"), "Game Default (TAAU)")
-        self.assertEqual(settings_ini.printed_value("yotikz", "upscaler", "off"), "off")
-        self.assertEqual(settings_ini.printed_value("vodka", "upscaler", "dlss"), "dlss")
-        self.assertEqual(settings_ini.printed_value("vodka", "reflex", "off"), "off")
+        self.assertEqual(settings_ini.printed_value("alder", "upscaler", "off"), "Game Default (TAAU)")
+        self.assertEqual(settings_ini.printed_value("birch", "upscaler", "off"), "Game Default (TAAU)")
+        self.assertEqual(settings_ini.printed_value("spruce", "upscaler", "off"), "off")
+        self.assertEqual(settings_ini.printed_value("alder", "upscaler", "dlss"), "dlss")
+        self.assertEqual(settings_ini.printed_value("alder", "reflex", "off"), "off")
 
     def test_environment_names_of_the_options(self):
-        table = settings_ini.options("vodka")
+        table = settings_ini.options("alder")
         self.assertEqual(table["resolution"].env, "RESOLUTION")
         self.assertEqual(table["upscaler_mode"].env, "UPSCALER_SCALE")
         self.assertIsNone(table["taa"].env)
@@ -368,25 +368,25 @@ TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic
 
 
 class GenericProfile(unittest.TestCase):
-    """larp-generic (design 7.3.3): vodka's table, keys the fork's exe does not know are dropped and named."""
+    """larp-generic (design 7.3.3): alder's table, keys the fork's exe does not know are dropped and named."""
 
-    def test_the_table_and_block_are_vodkas(self):
-        self.assertEqual(settings_ini.table_name(TEQUILA), "vodka")
-        self.assertEqual(settings_ini.table_name("larp-generic"), "vodka")
-        self.assertEqual(settings_ini.option_count(TEQUILA), settings_ini.option_count("vodka"))
+    def test_the_table_and_block_are_alders(self):
+        self.assertEqual(settings_ini.table_name(TEQUILA), "alder")
+        self.assertEqual(settings_ini.table_name("larp-generic"), "alder")
+        self.assertEqual(settings_ini.option_count(TEQUILA), settings_ini.option_count("alder"))
         a = presets.load_preset("a")
-        self.assertEqual(settings_ini.runner_settings(a, TEQUILA), settings_ini.runner_settings(a, "vodka"))
+        self.assertEqual(settings_ini.runner_settings(a, TEQUILA), settings_ini.runner_settings(a, "alder"))
         a["runners"]["larp-generic"] = {"settings": {"reflex": "on"}}
         self.assertEqual(settings_ini.runner_settings(a, TEQUILA)["reflex"], "on")
         self.assertTrue(settings_ini.render(a, TEQUILA).startswith("; rbench preset a for tequila"))
 
     def test_keys_the_exe_does_not_know_are_dropped(self):
         a = presets.load_preset("a")
-        every = settings_ini.runner_settings(a, "vodka")
+        every = settings_ini.runner_settings(a, "alder")
         known = set(every) - {"grass_lod", "manual_mip_bias"}
         self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, known), ["grass_lod", "manual_mip_bias"])
         self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, None), [])
-        self.assertEqual(settings_ini.dropped_settings(a, "vodka", known), [], "only a generic runner drops keys")
+        self.assertEqual(settings_ini.dropped_settings(a, "alder", known), [], "only a generic runner drops keys")
         with tempfile.TemporaryDirectory() as folder:
             exe = os.path.join(folder, "tequila.exe")
             with open(exe, "wb") as handle:

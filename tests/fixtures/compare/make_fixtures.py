@@ -23,11 +23,11 @@ SCREEN = {"lid": "open", "console_display": "on", "monitor_power": "on",
           "shown": True, "shown_reason": "the lid is open and the display is on", "reasons": {}, "source": "windows",
           "utc": "2026-11-02T09:00:00Z"}
 BUILDS = {
-    "vodka": {"runner": "vodka", "display_name": "vodka", "profile": "vodka", "prefix": "LARP", "version": "v1.0.0",
+    "alder": {"runner": "alder", "display_name": "alder", "profile": "alder", "prefix": "LARP", "version": "v1.0.0",
               "key": "rel-v1.0.0-0a0a0a0a", "label": "v1.0.0 (release, exe 0a0a0a0a)", "exe": "0a0a0a0a0a0a"},
-    "kovak": {"runner": "kovak", "display_name": "Kovak", "profile": "kovak", "prefix": "KOVAK", "version": "v2.0.0",
+    "birch": {"runner": "birch", "display_name": "Birch", "profile": "birch", "prefix": "BIRCH", "version": "v2.0.0",
               "key": "rel-v2.0.0-0b0b0b0b", "label": "v2.0.0 (release, exe 0b0b0b0b)", "exe": "0b0b0b0b0b0b"},
-    "yotikz": {"runner": "yotikz", "display_name": "yotikz", "profile": "yotikz", "prefix": "YOTIKZ",
+    "spruce": {"runner": "spruce", "display_name": "spruce", "profile": "spruce", "prefix": "SPRUCE",
                "version": "v3.0.0", "key": "rel-v3.0.0-0c0c0c0c", "label": "v3.0.0 (release, exe 0c0c0c0c)",
                "exe": "0c0c0c0c0c0c"},
 }
@@ -118,43 +118,43 @@ def plain(mean, p50, spread=2.0):
 
 # Each set: [(run id, build, figures, options)]; figures = (zone fps, zone p50, mean of zones, overall p50).
 SETS = {
-    # Acceptance 1: two builds x three repeats, the third vodka repeat invalid (and fastest, so it would show).
+    # Acceptance 1: two builds x three repeats, the third alder repeat invalid (and fastest, so it would show).
     "repeats": [
-        ("20261102T090000Z-vodka-a", "vodka", plain(40.0, 24.6) + (None, 24.6), {"repeat": 1}),
-        ("20261102T091000Z-vodka-a", "vodka", plain(40.6, 24.8) + (None, 24.8), {"repeat": 2}),
-        ("20261102T092000Z-vodka-a", "vodka", plain(46.0, 21.0) + (None, 21.0),
+        ("20261102T090000Z-alder-a", "alder", plain(40.0, 24.6) + (None, 24.6), {"repeat": 1}),
+        ("20261102T091000Z-alder-a", "alder", plain(40.6, 24.8) + (None, 24.8), {"repeat": 2}),
+        ("20261102T092000Z-alder-a", "alder", plain(46.0, 21.0) + (None, 21.0),
          {"repeat": 3, "failed": [("clean.pipelines", "pass:2")]}),
-        ("20261102T093000Z-kovak-a", "kovak", plain(36.0, 27.2) + (None, 27.2), {"repeat": 1}),
-        ("20261102T094000Z-kovak-a", "kovak", plain(36.4, 27.6) + (None, 27.6), {"repeat": 2}),
-        ("20261102T095000Z-kovak-a", "kovak", plain(36.2, 27.4) + (None, 27.4), {"repeat": 3}),
+        ("20261102T093000Z-birch-a", "birch", plain(36.0, 27.2) + (None, 27.2), {"repeat": 1}),
+        ("20261102T094000Z-birch-a", "birch", plain(36.4, 27.6) + (None, 27.6), {"repeat": 2}),
+        ("20261102T095000Z-birch-a", "birch", plain(36.2, 27.4) + (None, 27.4), {"repeat": 3}),
     ],
-    # Acceptance 1: vodka's repeats spread 5.0 % (39, 40, 41 around 40); the 3.9 % margin is inside that spread.
+    # Acceptance 1: alder's repeats spread 5.0 % (39, 40, 41 around 40); the 3.9 % margin is inside that spread.
     "spread": [
-        ("20261103T090000Z-vodka-a", "vodka", plain(39.0, 25.0) + (None, 25.0), {}),
-        ("20261103T091000Z-vodka-a", "vodka", plain(40.0, 25.1) + (None, 25.1), {}),
-        ("20261103T092000Z-vodka-a", "vodka", plain(41.0, 25.2) + (None, 25.2), {}),
-        ("20261103T093000Z-kovak-a", "kovak", plain(38.4, 26.3) + (None, 26.3), {}),
-        ("20261103T094000Z-kovak-a", "kovak", plain(38.5, 26.4) + (None, 26.4), {}),
-        ("20261103T095000Z-kovak-a", "kovak", plain(38.6, 26.5) + (None, 26.5), {}),
+        ("20261103T090000Z-alder-a", "alder", plain(39.0, 25.0) + (None, 25.0), {}),
+        ("20261103T091000Z-alder-a", "alder", plain(40.0, 25.1) + (None, 25.1), {}),
+        ("20261103T092000Z-alder-a", "alder", plain(41.0, 25.2) + (None, 25.2), {}),
+        ("20261103T093000Z-birch-a", "birch", plain(38.4, 26.3) + (None, 26.3), {}),
+        ("20261103T094000Z-birch-a", "birch", plain(38.5, 26.4) + (None, 26.4), {}),
+        ("20261103T095000Z-birch-a", "birch", plain(38.6, 26.5) + (None, 26.5), {}),
     ],
     # Acceptance 1: one valid run per build gives the figures of the example in design 7.3.8 (made-up numbers
     # that round to it): mean of zones 39.23 and 31.53 (+24.4 %), median frame time 25.38 and 31.79 ms (25.3 %
-    # longer), zone 1 at +29.0 %, Kovak 19.6 % behind.
+    # longer), zone 1 at +29.0 %, Birch 19.6 % behind.
     "single": [
-        ("20261104T090000Z-vodka-a", "vodka", ([42.57, 35.892], [23.5, 27.9], 39.231, 25.381), {}),
-        ("20261104T091000Z-kovak-a", "kovak", ([33.0, 29.94], [30.3, 33.3], 31.47, 31.8),
+        ("20261104T090000Z-alder-a", "alder", ([42.57, 35.892], [23.5, 27.9], 39.231, 25.381), {}),
+        ("20261104T091000Z-birch-a", "birch", ([33.0, 29.94], [30.3, 33.3], 31.47, 31.8),
          {"failed": [("clean.dropped_draws", "pass:1"), ("clean.pipelines", "pass:1")]}),
-        ("20261104T092000Z-kovak-a", "kovak", ([33.0, 30.16], [30.3, 33.3], 31.58, 31.8),
+        ("20261104T092000Z-birch-a", "birch", ([33.0, 30.16], [30.3, 33.3], 31.58, 31.8),
          {"failed": [("clean.pipelines", "pass:2")]}),
-        ("20261104T093000Z-kovak-a", "kovak", ([33.0, 30.054], [30.3, 33.3], 31.527, 31.794), {}),
-        ("20261104T094000Z-yotikz-a", "yotikz", ([31.0, 24.62], [32.2, 38.7], 27.81, 35.02),
+        ("20261104T093000Z-birch-a", "birch", ([33.0, 30.054], [30.3, 33.3], 31.527, 31.794), {}),
+        ("20261104T094000Z-spruce-a", "spruce", ([31.0, 24.62], [32.2, 38.7], 27.81, 35.02),
          {"failed": [("clean.pipelines", "pass:1"), ("clean.pipelines", "pass:2")]}),
     ],
     # Acceptance 2: Kelvaroq beside two hook-pack builds, all with the same save and preset a-taa1; and two Kelvaroq
     # runs that are not on equal terms: its own save, and preset a.
     "kelvaroq": [
-        ("20261105T090000Z-vodka-a-taa1", "vodka", plain(40.0, 25.0) + (None, 25.0), {"preset": "a-taa1"}),
-        ("20261105T091000Z-kovak-a-taa1", "kovak", plain(36.0, 27.8) + (None, 27.8), {"preset": "a-taa1"}),
+        ("20261105T090000Z-alder-a-taa1", "alder", plain(40.0, 25.0) + (None, 25.0), {"preset": "a-taa1"}),
+        ("20261105T091000Z-birch-a-taa1", "birch", plain(36.0, 27.8) + (None, 27.8), {"preset": "a-taa1"}),
         ("20261105T092000Z-kelvaroq-a-taa1", "kelvaroq", plain(34.0, 29.4) + (None, 29.4),
          {"preset": "a-taa1", "kelvaroq": True}),
         ("20261105T093000Z-kelvaroq-a-taa1", "kelvaroq", plain(34.2, 29.3) + (None, 29.3),

@@ -32,11 +32,11 @@ TAG_COMMIT = hashlib.sha1(b"constructed example-runner v0.7.6").hexdigest()
 MAIN_COMMIT = hashlib.sha1(b"constructed example-runner main").hexdigest()
 OTHER_COMMIT = hashlib.sha1(b"constructed example-runner other").hexdigest()
 BUILD_RS = ('fn main() {\n    println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion");\n'
-            '    println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");\n}\n')
-LAUNCHER_BUILD_RS = 'fn main() {\n    println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");\n}\n'
+            '    println!("cargo:rerun-if-env-changed=ALDER_BUILD_ID");\n}\n')
+LAUNCHER_BUILD_RS = 'fn main() {\n    println!("cargo:rerun-if-env-changed=ALDER_BUILD_ID");\n}\n'
 REPO_FILES = {
     "apps/larp/build.rs": BUILD_RS,
-    "apps/larp/Cargo.toml": '[package]\nname = "larp"\nversion = "0.7.6"\n\n[[bin]]\nname = "vodka"\n'
+    "apps/larp/Cargo.toml": '[package]\nname = "larp"\nversion = "0.7.6"\n\n[[bin]]\nname = "alder"\n'
                             'path = "src/main.rs"\n',
     "apps/larp/src/main.rs": "fn main() {}\n",
     "desktop/src-tauri/build.rs": LAUNCHER_BUILD_RS,
@@ -106,7 +106,7 @@ class ToolsBase(unittest.TestCase):
         self.tools, self.x86, self.home = tools, x86, home
         self.env = {"PATH": tools, "ProgramFiles(x86)": x86, "ProgramFiles": os.path.join(self.root, "pf"),
                     "USERPROFILE": home, "SystemRoot": os.environ.get("SystemRoot", ""),
-                    "LARP_DATA_DIR": "inherited", "KOVAK_CACHE_DIR": "inherited", "OTHER_BUILD_ID": "inherited"}
+                    "LARP_DATA_DIR": "inherited", "BIRCH_CACHE_DIR": "inherited", "OTHER_BUILD_ID": "inherited"}
         patcher = mock.patch.object(source_build, "_free_bytes", return_value=100 << 30)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -172,18 +172,18 @@ class Preflight(ToolsBase):
 class Analysis(unittest.TestCase):
     def test_package_bin_build_id_toolchain_and_crates(self):
         found = source_build.analyse_sources(REPO_FILES)
-        self.assertEqual(found, {"package": "larp", "bin": "vodka", "build_rs": "apps/larp/build.rs",
-                                 "build_id_env": "VODKA_BUILD_ID", "toolchain": "1.98.1", "crates": 6,
+        self.assertEqual(found, {"package": "larp", "bin": "alder", "build_rs": "apps/larp/build.rs",
+                                 "build_id_env": "ALDER_BUILD_ID", "toolchain": "1.98.1", "crates": 6,
                                  "problems": []})
 
     def test_bin_defaults_to_the_package(self):
         files = dict(REPO_FILES)
-        files["apps/larp/Cargo.toml"] = '[package]\nname = "kovak"\n'
+        files["apps/larp/Cargo.toml"] = '[package]\nname = "birch"\n'
         files["rust-toolchain.toml"] = None
         del files["rust-toolchain.toml"]
         files["rust-toolchain"] = "1.97.0\n"
         found = source_build.analyse_sources(files)
-        self.assertEqual((found["package"], found["bin"], found["toolchain"]), ("kovak", "kovak", "1.97.0"))
+        self.assertEqual((found["package"], found["bin"], found["toolchain"]), ("birch", "birch", "1.97.0"))
 
     def test_problems(self):
         files = {path: text for path, text in REPO_FILES.items() if path != "apps/larp/build.rs"}
@@ -237,8 +237,8 @@ class Plans(ServerBase):
     def test_plan_lists_the_exact_commands(self):
         plan = self.plan()
         self.assertEqual((plan["ref"], plan["ref_kind"], plan["commit"]), ("v0.7.6", "tag", TAG_COMMIT))
-        self.assertEqual((plan["package"], plan["bin"], plan["toolchain"]), ("larp", "vodka", "1.98.1"))
-        self.assertEqual(plan["build_id_env"], "VODKA_BUILD_ID")
+        self.assertEqual((plan["package"], plan["bin"], plan["toolchain"]), ("larp", "alder", "1.98.1"))
+        self.assertEqual(plan["build_id_env"], "ALDER_BUILD_ID")
         self.assertEqual(plan["runner"], "example-runner")
         self.assertTrue(plan["ready"])
         self.assertRegex(plan["key"], r"^src-%s-[0-9a-f]{6}$" % TAG_COMMIT[:12])
@@ -257,7 +257,7 @@ class Plans(ServerBase):
         self.assertEqual(plan["env"]["CARGO_PROFILE_RELEASE_LTO"], "fat")
         self.assertEqual(plan["env"]["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
         self.assertEqual(plan["env"]["RUSTUP_AUTO_INSTALL"], "0")
-        self.assertEqual(plan["env"]["VODKA_BUILD_ID"], "%s-<yyyyMMddHHmmss>" % TAG_COMMIT[:12])
+        self.assertEqual(plan["env"]["ALDER_BUILD_ID"], "%s-<yyyyMMddHHmmss>" % TAG_COMMIT[:12])
         self.assertEqual(plan["env"]["CARGO_TARGET_DIR"], os.path.join(self.lib, "runners", "example-runner",
                                                                        "target"))
         self.assertIn("build only projects you trust", plan["notice"])
@@ -351,10 +351,10 @@ class Replay:
         elif step == "verify":
             lines = [self.test.commit]
         elif step == "build":
-            value = self.build_id or env["VODKA_BUILD_ID"]
+            value = self.build_id or env["ALDER_BUILD_ID"]
             target = os.path.join(env["CARGO_TARGET_DIR"], "x86_64-pc-windows-msvc", "release")
-            pe_builder.write_file(os.path.join(target, "vodka.exe"), pe_builder.runner_pe(
-                "LARP", ("LIMITVODKA-BUILD-ID:%s;" % value).encode("ascii"), extra=[b"nvprofile"]))
+            pe_builder.write_file(os.path.join(target, "alder.exe"), pe_builder.runner_pe(
+                "LARP", ("LIMITALDER-BUILD-ID:%s;" % value).encode("ascii"), extra=[b"nvprofile"]))
             pe_builder.write_file(os.path.join(cwd, "target", "shader-replace", "built.bin"), b"constructed shader")
             pe_builder.write_file(os.path.join(cwd, "target", "shader-replace", "nvidia-od", "od.bin"), b"od")
             lines = fixture_lines("cargo-build-ok.txt")
@@ -404,16 +404,16 @@ class Builds(ServerBase):
         self.assertEqual(env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"], "1")
         self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "0")
         self.assertIn("10.0.26100.0", env["DXC"])
-        self.assertRegex(env["VODKA_BUILD_ID"], r"^%s-\d{14}$" % TAG_COMMIT[:12])
-        for name in ("LARP_DATA_DIR", "KOVAK_CACHE_DIR", "OTHER_BUILD_ID"):
+        self.assertRegex(env["ALDER_BUILD_ID"], r"^%s-\d{14}$" % TAG_COMMIT[:12])
+        for name in ("LARP_DATA_DIR", "BIRCH_CACHE_DIR", "OTHER_BUILD_ID"):
             self.assertNotIn(name, env)
         build = library.get_build(self.cfg, "example-runner", result["build"])
         source = build["source"]
         self.assertEqual(source["kind"], "source")
         self.assertEqual((source["repo"], source["ref"], source["commit"]), (REPO, "v0.7.6", TAG_COMMIT))
-        self.assertEqual((source["toolchain"], source["package"], source["bin"]), ("1.98.1", "larp", "vodka"))
+        self.assertEqual((source["toolchain"], source["package"], source["bin"]), ("1.98.1", "larp", "alder"))
         self.assertEqual(source["flags"], source_build.FLAGS)
-        self.assertEqual(source["build_id"], env["VODKA_BUILD_ID"])
+        self.assertEqual(source["build_id"], env["ALDER_BUILD_ID"])
         self.assertEqual(source["compiled"], 6)
         # The tools that made it (design note 6.5), by version only: no path of this PC enters the record.
         self.assertEqual((source["msvc"], source["windows_sdk"]), ("14.44.35207", "10.0.26100.0"))
@@ -421,13 +421,13 @@ class Builds(ServerBase):
         self.assertEqual(source["log"], "logs/" + os.path.basename(result["log"]))
         self.assertNotIn(self.root.lower(), json.dumps(build).lower().replace("\\\\", "\\"))
         self.assertEqual(build["label"], "v0.7.6@%s (built here)" % TAG_COMMIT[:7])
-        self.assertEqual(build["exe"]["build_id"], "VODKA:%s" % env["VODKA_BUILD_ID"])
+        self.assertEqual(build["exe"]["build_id"], "ALDER:%s" % env["ALDER_BUILD_ID"])
         self.assertEqual(sorted(os.listdir(library.payload_dir(self.cfg, "example-runner", result["build"]))),
-                         ["shader-replace", "vodka.exe"])
+                         ["shader-replace", "alder.exe"])
         runner = library.get_runner(self.cfg, "example-runner")
         self.assertEqual(runner["source"]["kind"], "github-source")
         self.assertEqual(runner["source"]["repo"], REPO)
-        self.assertEqual(runner["profile"], "vodka")
+        self.assertEqual(runner["profile"], "alder")
         self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "pending.json")))
         self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "build.lock")))
         compiled = [event["compiled"] for event in events if "compiled" in event]
@@ -642,8 +642,8 @@ class ForgedPlans(ServerBase):
     def test_fields_rbench_never_makes_are_refused_before_anything_runs(self):
         cases = {
             "build_id_env": ["RUSTC_WRAPPER", "GIT_SSH_COMMAND", "x_BUILD_ID", "A_BUILD_ID=1", 7],
-            "package": ["--config=build.rustc-wrapper='x'", "larp vodka", "-p", ""],
-            "bin": ["../vodka", "vodka.exe /c"],
+            "package": ["--config=build.rustc-wrapper='x'", "larp alder", "-p", ""],
+            "bin": ["../alder", "alder.exe /c"],
             "toolchain": ["--force", "1.98.1 extra", "+nightly"],
             "ref": ["v0.7.6 --upload-pack=x", "", "line\nbreak", 5],
             "ref_kind": ["remote"],
@@ -677,7 +677,7 @@ class ForgedPlans(ServerBase):
         self.assertEqual((checked["repo"], checked["commit"], checked["ref"], checked["ref_kind"]),
                          (REPO, TAG_COMMIT, "v0.7.6", "tag"))
         self.assertEqual((checked["package"], checked["bin"], checked["toolchain"], checked["build_id_env"]),
-                         ("larp", "vodka", "1.98.1", "VODKA_BUILD_ID"))
+                         ("larp", "alder", "1.98.1", "ALDER_BUILD_ID"))
         self.assertEqual(len(checked["warnings"]), source_build.MAX_WARNINGS)
         self.assertTrue(all(len(text) == source_build.MAX_WARNING for text in checked["warnings"]))
         self.assertNotIn("runner", checked)
@@ -688,8 +688,8 @@ class ForgedPlans(ServerBase):
     def test_build_env_sets_only_a_build_id_variable(self):
         work = dict(self.plan_, build_id="0123456789ab-20260101000000", build_id_env="GIT_SSH_COMMAND")
         self.assertNotIn("GIT_SSH_COMMAND", source_build.build_env(self.cfg, work, self.env))
-        work["build_id_env"] = "VODKA_BUILD_ID"
-        self.assertEqual(source_build.build_env(self.cfg, work, self.env)["VODKA_BUILD_ID"], work["build_id"])
+        work["build_id_env"] = "ALDER_BUILD_ID"
+        self.assertEqual(source_build.build_env(self.cfg, work, self.env)["ALDER_BUILD_ID"], work["build_id"])
 
 
 class Explain(unittest.TestCase):

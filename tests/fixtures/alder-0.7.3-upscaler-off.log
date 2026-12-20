@@ -1,0 +1,38 @@
+# CONSTRUCTED fixture, not the log of a real run: the line formats of alder v0.7.3 (the build before) started with upscaler off, frame generation off and Reflex off at 3840x2160; the log ends before the world. Folders are neutral; times, frame rates, timings, counts, sizes, pointers and hashes are made up.
+2026-12-15T06:15:00.510369Z  INFO alder: alder build build="ALDER-BUILD-ID:dev;"
+2026-12-15T06:15:00.512740Z  INFO alder::mods: mod loaded mod_name=shvi_core path=C:\work\runs\older\shvi\shvi_core.dll
+build          Series X 1.0.2.1 (0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
+2026-12-15T06:15:00.676972Z  INFO larp_gpu::shader_replace: shader replacements: folder read folder=D:\src\alder\target\shader-replace usable=95 with_structure_views=64 with_interface=6 refused=0
+2026-12-15T06:15:00.682074Z  INFO larp_hle::modules::dstorage::store: dstorage store: read dir=D:\cache\alder\dstorage entries=3146 mb=308 cap_gb=256 bad_records=0 torn_index_bytes=0 unindexed_data_bytes=0
+mapped at      0x7ff6c2400000 (preferred 0x140000000)
+title          7952987A, storage D:\data\alder-older\7952987A/storage (2048 MB)
+console        Xbox Series X
+settings       D:\data\alder-older\7952987A\settings.ini: 4 of 114 options set: frame_rate=60, upscaler=Game Default (TAAU), frame_generation=off, reflex=off; fixed by the environment: resolution=3840x2160 (LARP_RESOLUTION)
+resolution     the title's output size this run: 3840x2160 from LARP_RESOLUTION
+2026-12-15T06:15:01.355825Z  INFO alder::hooks: hook: back-buffer block of 0x4000000 bytes for a 3840x2160 output, 2 of 2 budgets patched ultrawide_ui=None
+2026-12-15T06:15:01.546182Z  INFO larp_gpu::nvprofile: NVIDIA driver profile: the shader heap setting is set setting=0x001abc0f value=0x40000000
+2026-12-15T06:15:06.319753Z  INFO larp_gpu::streamline: Streamline: on; DLSS frame generation and Reflex go through it, the swap chain is its proxy
+dlss           DLSS: NGX core C:\Windows\System32\DriverStore\FileRepository\nvdmi.inf_amd64_0000000000000000\_nvngx.dll, model folder D:\build\alder\release\dlss, preset K, RR available, parameter maps with overloads in reverse order
+dlss           FSR not there: LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)
+dlss           XeSS not there: Could not find libxess.dll beside alder.exe or in its xess subfolder. Set LARP_XESS_PATH to the folder containing libxess.dll.
+dlss           frame generation by DLSS available: at most 1 generated to each frame of the title (2x)
+dlss           frame generation by FSR not there: AMD's FidelityFX runtime is not there: LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)
+dlss           frame generation off at the start; changed in the layer's menu, made at the first present it is on for
+ui layout      output 3840x2160; the title's UI plane as it came: on 0, 0x0
+settings       the title's first settings apply: ours put in: resolution 3840x2160 (the title's 3840x2160), frame_rate 60 (the title's 30)
+2026-12-15T06:15:06.518550Z  INFO larp_gpu::dxgi: display: the mode reported to the title width=3840 height=2160
+2026-12-15T06:15:06.519160Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T06:15:07.034837Z  INFO larp_gpu::reflex: Reflex: through Streamline; the update thread sleeps before each game tick as it says mode=Off
+2026-12-15T06:15:07.042244Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T06:15:07.145550Z  INFO larp_gpu::host: display mode: borderless fullscreen queued
+2026-12-15T06:15:07.147701Z  INFO larp_gpu::host: swap chain: presenting to a window width=3840 height=2160 format=28 tearing=false vsync=false sync_interval=0
+2026-12-15T06:15:07.425208Z  INFO larp_gpu::pipeline::make: pipelines: draws and dispatches wait for every pipeline being made, however long (where the title's watchdog is fed) on=true
+2026-12-15T06:15:07.443455Z  INFO larp_gpu::frame: frame interval: asked by the title interval=16.667ms asked_us=16667
+2026-12-15T06:15:09.593319Z  INFO larp_gpu::rt: host ray tracing: the device's ray-tracing tier tier=1.2
+2026-12-15T06:15:09.847272Z  INFO larp_gpu::rt: host ray tracing: on, the triangles' positions are copied into a pool mb=512
+2026-12-15T06:15:12.168077Z  INFO larp_gpu::host: times between presents over 192 frames: shortest 4.4 ms, median 15.6, 95th percentile 16.0, 99th 100.1, longest 1004.3; change from one to the next: median 0.2 ms, 95th percentile 11.0, largest 1268.2; total interval 4976581 us
+2026-12-15T06:15:12.169067Z  INFO larp_gpu::host: 26.1 fps, 38.2 ms/frame (0.2 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 4 draws/frame; dropped per frame: 0 without a host pipeline (101535 being made), 0 indirect executions
+2026-12-15T06:15:17.227623Z  INFO larp_gpu::host: times between presents over 268 frames: shortest 8.3 ms, median 18.7, 95th percentile 19.0, 99th 19.1, longest 42.9; change from one to the next: median 0.1 ms, 95th percentile 0.8, largest 26.1; total interval 5054785 us
+2026-12-15T06:15:17.229074Z  INFO larp_gpu::host: 60.8 fps, 16.5 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 5 draws/frame; dropped per frame: 0 without a host pipeline (100571 being made), 0 indirect executions
+2026-12-15T06:15:22.261018Z  INFO larp_gpu::host: times between presents over 258 frames: shortest 17.3 ms, median 17.9, 95th percentile 18.2, 99th 18.3, longest 18.4; change from one to the next: median 0.1 ms, 95th percentile 0.7, largest 1.2; total interval 5014273 us
+2026-12-15T06:15:22.262311Z  INFO larp_gpu::host: 55.1 fps, 18.2 ms/frame (0.1 ms preparing: copies 0.0 ms 0.0 MB; 0.0 ms on the GPU; 0.0 ms copying back 0.0 MB), 6 draws/frame; dropped per frame: 0 without a host pipeline (99080 being made), 0 indirect executions

@@ -15,8 +15,8 @@ real QueryPerformanceCounter stamps. It reads the same BENCHMARK_* environment
 as the plugin and refuses what the plugin refuses.
 
 Environment:
-  RBENCH_FAKE_PROFILE   the runner profile it plays (vodka, kovak, yotikz, larp-generic); the harness sets it
-  RBENCH_FAKE_PREFIX    its environment prefix (LARP, KOVAK, YOTIKZ, or any other for a generic runner); without
+  RBENCH_FAKE_PROFILE   the runner profile it plays (alder, birch, spruce, larp-generic); the harness sets it
+  RBENCH_FAKE_PREFIX    its environment prefix (LARP, BIRCH, SPRUCE, or any other for a generic runner); without
                         it the prefix is the one of the <PREFIX>_DATA_DIR variable the harness set
   RBENCH_FAKE_PLAY      1: "play once" (runone.play_once): no hook and no plugin; it writes a settings profile
                         container (and, with RBENCH_FAKE_PLAY_SAVE=1, a save slot) into its data folder as a
@@ -129,12 +129,12 @@ def log(level, module, text):
 
 # ------------------------------------------------------------------ identity
 
-PROFILE_CRATES = {"vodka": ("LARP", "larp"), "kovak": ("KOVAK", "kovak"), "yotikz": ("YOTIKZ", "yotikz")}
+PROFILE_CRATES = {"alder": ("LARP", "larp"), "birch": ("BIRCH", "birch"), "spruce": ("SPRUCE", "spruce")}
 
 
 def runner_identity():
     """(prefix, profile, crate) of the runner this process plays: from RBENCH_FAKE_PROFILE and RBENCH_FAKE_PREFIX
-    when the harness set them, else from the <PREFIX>_DATA_DIR variable it set (LARP, KOVAK, YOTIKZ first)."""
+    when the harness set them, else from the <PREFIX>_DATA_DIR variable it set (LARP, BIRCH, SPRUCE first)."""
     profile = (os.environ.get("RBENCH_FAKE_PROFILE") or "").strip()
     prefix = (os.environ.get("RBENCH_FAKE_PREFIX") or "").strip().upper()
     if not prefix:
@@ -152,7 +152,7 @@ def runner_identity():
 
 
 PREFIX, NAME, CRATE = runner_identity()
-# The exe's own name, as its build id and log lines spell it (vodka's crate is larp, a generic runner's its prefix).
+# The exe's own name, as its build id and log lines spell it (alder's crate is larp, a generic runner's its prefix).
 STEM = NAME if NAME in PROFILE_CRATES else CRATE
 
 # The repository, for the option tables and the title's start values the real runners print from.
@@ -194,7 +194,7 @@ def window_proc(hwnd, message, wparam, lparam):
             state["closing"] = True
         return 0
     if message == WM_CLOSE:
-        # yotikz passes a bare WM_CLOSE on to the game; a harness must not rely on it.
+        # spruce passes a bare WM_CLOSE on to the game; a harness must not rely on it.
         return 0
     return user32.DefWindowProcW(hwnd, message, wparam, lparam)
 
@@ -659,7 +659,7 @@ def first_apply_lines(settings, resolution):
     """The lines of the title's first settings apply: the title's Series X start values, ours put over them."""
     own = gamesettings.SERIES_X
     stage("ui layout      output %s; the title's UI plane as it came: on 0, 0x0" % resolution)
-    if NAME == "yotikz":
+    if NAME == "spruce":
         items = ["%s=%s" % pair for pair in own.items()]
         stage("settings       the title's own values at its first apply: " + ", ".join(items[:8]))
         for start in range(8, len(items), 8):
@@ -688,7 +688,7 @@ def startup_lines(game_exe, console):
     first_apply_lines(settings, resolution)
     log("INFO", "%s_gpu::host" % CRATE, "swap chain: presenting to a window width=%s height=%s format=28 "
         "tearing=true vsync=false sync_interval=0" % (width or "3840", height or "2160"))
-    if NAME in ("vodka", "kovak") and settings.get("display_mode", "borderless") == "borderless":
+    if NAME in ("alder", "birch") and settings.get("display_mode", "borderless") == "borderless":
         log("INFO", "%s_gpu::host" % CRATE, "display mode: borderless fullscreen queued")
     log("INFO", "%s_gpu::pipeline::make" % CRATE, "pipelines: those of the title's creations in earlier "
         "runs are queued listed=88808 queued=88808 ms=1110")

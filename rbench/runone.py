@@ -524,9 +524,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
                    "of this runner fills it (about 10 to 15 minutes at the loading screen) and is likely not to "
                    "count; fly it once, then again for a result" % cache)
-        if target.profile.name == "yotikz" and cache and os.path.isfile(os.path.join(cache, "pipelines",
+        if target.profile.name == "spruce" and cache and os.path.isfile(os.path.join(cache, "pipelines",
                                                                                      "crashed.txt")):
-            _check(checks, "yotikz-crashed-list", "warn", "%s exists: yotikz never makes the pipelines "
+            _check(checks, "spruce-crashed-list", "warn", "%s exists: spruce never makes the pipelines "
                    "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
 
     if kelvaroq:

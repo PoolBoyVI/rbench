@@ -12,15 +12,15 @@ A runner rbench can fly (design 4.2) is a 64-bit Windows console program that
   <P>_SHADER_REPLACE, <P>_DLSS_PATH, <P>_STREAMLINE_DIR and <P>_INPUT_SCRIPT,
 - and may carry a build id "<NAME>-BUILD-ID:<id>;" (a release build: <commit12>-<utc>; a local one: dev).
 
-The profile follows the 4.2 table: prefix LARP with build id VODKA or the name vodka.exe -> vodka; prefix KOVAK ->
-kovak; prefix YOTIKZ -> yotikz; any other prefix (or LARP with another name) -> larp-generic. A program without
+The profile follows the 4.2 table: prefix LARP with build id ALDER or the name alder.exe -> alder; prefix BIRCH ->
+birch; prefix SPRUCE -> spruce; any other prefix (or LARP with another name) -> larp-generic. A program without
 the export, without the static import or without a prefix is refused with the reason.
 
     inspect(path) -> {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id,
                       exe_name, profile, sha256, ...}
 
 Rust string literals are not NUL-terminated, so the text before "-BUILD-ID" runs into the literal before it
-("LIMITVODKA-BUILD-ID:dev;"): only a name that ends the run and is the program's own (its stem, its prefix or a
+("LIMITALDER-BUILD-ID:dev;"): only a name that ends the run and is the program's own (its stem, its prefix or a
 known runner name) is kept. Stray prefix matches ("YLARP_DATA_DIR") are outvoted by the prefix with the most of
 the six variables. Standard library only.
 """
@@ -33,8 +33,8 @@ MACHINES = {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64", 0x1C4: "arm", 0x200: "
 SUBSYSTEMS = {1: "native", 2: "gui", 3: "console", 9: "windows-ce", 10: "efi"}
 HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
 MIN_PREFIX_SUFFIXES = 4
-KNOWN_BUILD_NAMES = ("VODKA", "KOVAK", "YOTIKZ", "LARP")
-PROFILE_NAMES = ("vodka", "kovak", "yotikz", "larp-generic")
+KNOWN_BUILD_NAMES = ("ALDER", "BIRCH", "SPRUCE", "LARP")
+PROFILE_NAMES = ("alder", "birch", "spruce", "larp-generic")
 VC_RUNTIME = re.compile(r"^(msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|concrt140|vccorlib140)\.dll$")
 MAX_BYTES = 1 << 30            # a runner is 15-30 MB; anything above 1 GiB is not read
 IMAGE_FILE_DLL = 0x2000
@@ -48,7 +48,7 @@ _FEATURES = {
     "execute_flag": (b"--execute",),
     "console_flag": (b"series-x", b"series-s"),
     "frame_capture": (b"--frame-capture",),
-    "kovak_env_file": (b"kovak.env",),
+    "birch_env_file": (b"birch.env",),
     "pipeline_lists": (b"pipeline-lists",),
     "nvprofile": (b"nvprofile",),
 }
@@ -250,7 +250,7 @@ def find_strings(path, words):
 # ---------------------------------------------------------------- profile
 
 def profile_name(prefix, build_id=None, exe_name=None):
-    """The 4.2 table: vodka, kovak, yotikz or larp-generic (None without a prefix). The table itself is
+    """The 4.2 table: alder, birch, spruce or larp-generic (None without a prefix). The table itself is
     runners.profile_for, so that detection and runs never disagree."""
     if not prefix:
         return None

@@ -36,11 +36,11 @@ class CommandLineTest(unittest.TestCase):
         return code, out.getvalue() + err.getvalue()
 
     def test_parser(self):
-        arguments = cli.build_parser().parse_args(["run", "kovak", "--zones", "1,2", "--warm", "--input", "script",
+        arguments = cli.build_parser().parse_args(["run", "birch", "--zones", "1,2", "--warm", "--input", "script",
                                                    "--label", "x", "--dry-run"])
         self.assertEqual((arguments.runner, arguments.zones, arguments.warm, arguments.input_method,
                           arguments.provider, arguments.preset, arguments.dry_run),
-                         ("kovak", "1,2", True, "script", None, "a", True))
+                         ("birch", "1,2", True, "script", None, "a", True))
 
     def test_wrong_arguments_and_configuration(self):
         self.assertEqual(self.main("--config", self.cfg_path, "run", "larp")[0], runone.EXIT_USAGE)
@@ -200,14 +200,14 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("nothing of ours is left", out.getvalue())
 
     def test_stop_after_a_crashed_harness(self):
-        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-vodka-a")
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-alder-a")
         os.makedirs(run_dir)
         runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "running", "flags": [],
-                                   "runner": {"name": "vodka"}})
+                                   "runner": {"name": "alder"}})
         child = subprocess.Popen([sys.executable, "-I", "-c", "pass"], creationflags=winutil.CREATE_NO_WINDOW)
         child.wait()
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
-            json.dump({"pid": child.pid, "runner": "vodka", "run_dir": run_dir}, handle)
+            json.dump({"pid": child.pid, "runner": "alder", "run_dir": run_dir}, handle)
         out = io.StringIO()
         self.assertEqual(cli.cmd_stop(self.cfg, out), 0, out.getvalue())
         self.assertFalse(os.path.exists(lock.lock_path(self.work)))
@@ -219,10 +219,10 @@ class CommandLineTest(unittest.TestCase):
     def test_list_and_the_last_line_give_the_report_verdict(self):
         # Review finding F2: checks.json said valid, results.json says the capture is not healthy; the report says
         # INVALID, and so must the console's last line and bench.py list.
-        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-vodka-a")
+        run_dir = os.path.join(self.work, "runs", "20261215T061500Z-alder-a")
         os.makedirs(run_dir)
         runone.write_run(run_dir, {"id": os.path.basename(run_dir), "status": "complete", "flags": [],
-                                   "runner": {"name": "vodka"}, "passes": [{"pass": 1, "zone": 1, "measured": True}]})
+                                   "runner": {"name": "alder"}, "passes": [{"pass": 1, "zone": 1, "measured": True}]})
         for name, value in (("results.json", {"zones": [{"pass": 1, "zone": 1, "fps_mean": 30.0}],
                                               "fps_mean_of_zones": 30.0,
                                               "capture_health": {"ok": False, "problems": ["another swap chain"]}}),
@@ -386,7 +386,7 @@ class JobsAndRunnersTest(unittest.TestCase):
         tequila = next(line for line in lines if line.startswith("tequila"))
         for word in ("larp-generic (generic)", "TEQUILA", "v1.0.0 (release, exe 01234567)", "library"):
             self.assertIn(word, tequila)
-        self.assertTrue(any(line.startswith("vodka ") and "fake build" in line for line in lines), text)
+        self.assertTrue(any(line.startswith("alder ") and "fake build" in line for line in lines), text)
         # Fake mode: the packaged stand-in for kelvaroq-cli is there.
         self.assertTrue(any(line.startswith("kelvaroq") and "Kelvaroq stand-in" in line for line in lines), text)
 
@@ -406,13 +406,13 @@ class JobsAndRunnersTest(unittest.TestCase):
 
     def test_job_two_runners_two_repeats_interleaved(self):
         # Acceptance (WP-A): the job completes from rbench-cli job.
-        path = self.request(runs=[{"runner": "my-vodka"}, {"runner": "tequila"}], preset="a", zones="1", repeats=2,
+        path = self.request(runs=[{"runner": "my-alder"}, {"runner": "tequila"}], preset="a", zones="1", repeats=2,
                             warm=False, order="interleaved")
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()):
             code, text = self.main("--config", self.cfg_path, "job", path)
         self.assertEqual(code, 0, text[-5000:])
         self.assertIn("plan: preset a, zones 1, 4 run(s), order interleaved", text)
-        self.assertRegex(text, r"\n   1\. my-vodka \(vodka\.exe \(picked, exe 01234567\)\), repeat 1")
+        self.assertRegex(text, r"\n   1\. my-alder \(alder\.exe \(picked, exe 01234567\)\), repeat 1")
         self.assertRegex(text, r"\n   4\. tequila \(v1\.0\.0 \(release, exe 01234567\)\), repeat 2")
         self.assertRegex(text, r"job J\d{8}T\d{6}Z: 4 run\(s\), estimate")
         self.assertRegex(text, r"job J\d{8}T\d{6}Z: complete; runs: ")
@@ -420,12 +420,12 @@ class JobsAndRunnersTest(unittest.TestCase):
         with open(os.path.join(self.work, "jobs", job_id, "job.json"), "r", encoding="utf-8") as handle:
             record = json.load(handle)
         self.assertEqual([(item["runner"], item["repeat"], item["status"]) for item in record["runs"]],
-                         [("my-vodka", 1, "complete"), ("tequila", 1, "complete"), ("my-vodka", 2, "complete"),
+                         [("my-alder", 1, "complete"), ("tequila", 1, "complete"), ("my-alder", 2, "complete"),
                           ("tequila", 2, "complete")])
         self.assertFalse(core_support.lock_exists(self.work))
 
     def test_job_plan_only_and_wrong_requests(self):
-        path = self.request(runs=["vodka", "kovak", "yotikz"], preset="a", zones="all", repeats=3, warm=True)
+        path = self.request(runs=["alder", "birch", "spruce"], preset="a", zones="all", repeats=3, warm=True)
         with core_support.stub_modules():
             code, text = self.main("--config", self.cfg_path, "job", path, "--plan")
         self.assertEqual(code, 0, text)
@@ -443,7 +443,7 @@ class JobsAndRunnersTest(unittest.TestCase):
 
     def test_play_once(self):
         with core_support.stub_modules():
-            code, text = self.main("--config", self.cfg_path, "play", "vodka")
+            code, text = self.main("--config", self.cfg_path, "play", "alder")
         self.assertEqual(code, 0, text)
         self.assertIn("play once ended after", text)
         self.assertIn(os.path.join(self.work, "snapshots", "play"), text)
@@ -458,13 +458,13 @@ class JobsAndRunnersTest(unittest.TestCase):
             code, text = self.main("doctor")
             self.assertFalse(os.path.exists(root), "doctor changes nothing, not even the data root")
             with core_support.stub_modules():
-                code, text = self.main("--fake", "run", "kovak", "--zones", "1")
+                code, text = self.main("--fake", "run", "birch", "--zones", "1")
         self.assertEqual(code, 0, text[-4000:])
         self.assertEqual(len(os.listdir(os.path.join(root, "runs"))), 1)
 
 
 class EndToEndTest(unittest.TestCase):
-    """bench.py run vodka --zones 1,2 with "fake": true, through every owner's
+    """bench.py run alder --zones 1,2 with "fake": true, through every owner's
     real module: the fake runner, FakeCapture, the analysis, the checks and the
     report."""
 
@@ -477,7 +477,7 @@ class EndToEndTest(unittest.TestCase):
                        "kelvaroq": {"install_dir": os.path.join(work, "k"), "data_dir": os.path.join(work, "kd"),
                                     "game": "1"}, "runners": {}}, handle)
         env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
-        done = subprocess.run([sys.executable, "-I", BENCH, "--config", cfg_path, "run", "vodka", "--zones", "1,2"],
+        done = subprocess.run([sys.executable, "-I", BENCH, "--config", cfg_path, "run", "alder", "--zones", "1,2"],
                               capture_output=True, timeout=300, env=env, stdin=subprocess.DEVNULL,
                               creationflags=winutil.CREATE_NO_WINDOW)
         output = (done.stdout + done.stderr).decode("utf-8", "replace")

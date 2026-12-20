@@ -33,7 +33,7 @@ DISPLAY = "3840x2160@60"
 SESSION = "rbench_pm_frames"
 ENGINE_ID = "0a1b2c3d4e5f"
 # Library runners for the profile-dispatch tests (design 7.3.3): (profile, prefix, display name).
-LIBRARY_RUNNERS = {"my-vodka": ("vodka", "LARP", "vodka (my fork)"), "tequila": ("larp-generic", "TEQUILA", "tequila")}
+LIBRARY_RUNNERS = {"my-alder": ("alder", "LARP", "alder (my fork)"), "tequila": ("larp-generic", "TEQUILA", "tequila")}
 
 
 def fixture_bytes(name):
@@ -47,7 +47,7 @@ def fixture_text(name):
 
 def _work_root():
     """The work folder the constructed logs name (their hosts and run folders lie below it)."""
-    found = re.search(r"folder=(\S+)\\hosts\\vodka-shvi\\shader-replace", fixture_text("vodka-preset-a.log"))
+    found = re.search(r"folder=(\S+)\\hosts\\alder-shvi\\shader-replace", fixture_text("alder-preset-a.log"))
     return found.group(1)
 
 
@@ -179,7 +179,7 @@ def display_record(start="open", end=None):
 
 
 def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
-    """run.json of the synthetic run (specification 7.1). runner: vodka, kovak, yotikz, kelvaroq, or a library
+    """run.json of the synthetic run (specification 7.1). runner: alder, birch, spruce, kelvaroq, or a library
     runner of LIBRARY_RUNNERS; schema rbench-run-2 adds the fields design 7.3.3b names (a library runner always
     gets them)."""
     if runner in LIBRARY_RUNNERS:
@@ -312,14 +312,14 @@ def library_log(runner, preset_name):
     """The constructed log of a library runner: its profile's runner's log, with its own environment prefix and
     its own host and run folders (the run's id carries the runner's id)."""
     profile, prefix, _name = LIBRARY_RUNNERS[runner]
-    named = "vodka" if profile == "larp-generic" else profile
+    named = "alder" if profile == "larp-generic" else profile
     text = fixture_text("%s-preset-%s.log" % (named, preset_name)).replace(PREFIX[named] + "_", prefix + "_")
     for folder in ("\\hosts\\%s-shvi\\", "T061500Z-%s-" + preset_name + "\\", "\\cache\\%s\\"):
         text = text.replace(folder % named, folder % runner)
     return text
 
 
-def make_run(folder, runner="vodka", preset_name="a", log=None, passes=None, results=True, cameras=True, route=None,
+def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, results=True, cameras=True, route=None,
              schema="rbench-run-1"):
     """Write a complete synthetic run folder of a runner of the family and return its run.json dict."""
     route = route or synthetic_route()
@@ -406,7 +406,7 @@ def statuses(checks, scope=None):
 # folders from the log's settings and shader-replace lines; the clock from the flight's start, whose counter value
 # is in the scenario file and whose UTC time (to the millisecond) is in the log's first line. The pair is moved to
 # the log's first timed line, which changes no conversion.
-SMOKE_NAMES = {"vodka": "vodka-0.7.4-smoke", "kovak": "kovak-1.1.0-smoke", "yotikz": "yotikz-2.7-smoke"}
+SMOKE_NAMES = {"alder": "alder-0.7.4-smoke", "birch": "birch-1.1.0-smoke", "spruce": "spruce-2.7-smoke"}
 
 
 def _smoke_record(runner):
@@ -458,8 +458,8 @@ def smoke_env(runner):
         prefix + "_INPUT_SCRIPT": "%s\\runs\\%s\\input-script.txt" % (WORK_ROOT, item["id"]),
         "BENCHMARK_PASS_COUNT": "1", "RBENCH_PROXY": "1",
     }
-    if runner == "yotikz":
-        env["YOTIKZ_FULLSCREEN"] = "1"
+    if runner == "spruce":
+        env["SPRUCE_FULLSCREEN"] = "1"
     return env
 
 

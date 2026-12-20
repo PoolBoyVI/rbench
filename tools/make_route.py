@@ -62,11 +62,11 @@ ZONE_NAMES = {
 EYE_DZ_M = 0.6
 # The player's read-back z minus FLIGHT_START z: the plugin replaces the first route point by the player's
 # read-back position after the warm-up (benchmark_flyover.cpp:537). The title places the character this much
-# above the teleport target. Measured with rbench's own flights (zone 1 camera files of vodka, kovak and yotikz:
+# above the teleport target. Measured with rbench's own flights (zone 1 camera files of alder, birch and spruce:
 # first row z - 0.6 - FLIGHT_START z); live step 9 of the design measures it again under the hook pack.
 START_READBACK_DZ_M = 1.027
-START_READBACK_PROVENANCE = ("measured with rbench's own flights: the camera files of zone 1 flown by vodka, kovak and "
-                             "yotikz fit FLIGHT_START + (0, 0, %.3f + %.1f) within 0.0001 m; re-measured in the "
+START_READBACK_PROVENANCE = ("measured with rbench's own flights: the camera files of zone 1 flown by alder, birch and "
+                             "spruce fit FLIGHT_START + (0, 0, %.3f + %.1f) within 0.0001 m; re-measured in the "
                              "design's live step 9 (first camera row z - %.1f - FLIGHT_START z) and updated when it "
                              "differs by more than 0.01 m" % (START_READBACK_DZ_M, EYE_DZ_M, EYE_DZ_M))
 HEADING_WINDOW_S = 0.6           # benchmark_flyover.cpp:553-554

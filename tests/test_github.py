@@ -29,20 +29,20 @@ def pkt(text):
 class ParseRepo(unittest.TestCase):
     def test_accepted_forms(self):
         forms = {
-            "https://github.com/owner-a/vodka": ("owner-a/vodka", None, None),
-            "https://github.com/owner-a/vodka/": ("owner-a/vodka", None, None),
-            "http://www.github.com/owner-a/vodka.git": ("owner-a/vodka", None, None),
-            "https://github.com/owner-a/vodka/releases": ("owner-a/vodka", None, None),
-            "https://github.com/owner-a/vodka/releases/latest": ("owner-a/vodka", None, None),
-            "https://github.com/owner-a/vodka/releases/tag/v0.7.6": ("owner-a/vodka", "v0.7.6", None),
-            "https://github.com/owner-a/vodka/releases/tag/v1.0%2Bbuild": ("owner-a/vodka", "v1.0+build", None),
-            "https://github.com/owner-a/vodka/tree/feature/x?tab=readme#top": ("owner-a/vodka", None, "feature/x"),
-            "https://github.com/owner-a/vodka/commit/0123abc": ("owner-a/vodka", None, "0123abc"),
-            "github.com/owner-a/vodka": ("owner-a/vodka", None, None),
-            "  owner-a/vodka  ": ("owner-a/vodka", None, None),
-            "owner-a/vodka.git": ("owner-a/vodka", None, None),
-            SSH_USER + "github.com:owner-a/vodka.git": ("owner-a/vodka", None, None),
-            "ssh://" + SSH_USER + "github.com/owner-a/vodka.git": ("owner-a/vodka", None, None),
+            "https://github.com/owner-a/alder": ("owner-a/alder", None, None),
+            "https://github.com/owner-a/alder/": ("owner-a/alder", None, None),
+            "http://www.github.com/owner-a/alder.git": ("owner-a/alder", None, None),
+            "https://github.com/owner-a/alder/releases": ("owner-a/alder", None, None),
+            "https://github.com/owner-a/alder/releases/latest": ("owner-a/alder", None, None),
+            "https://github.com/owner-a/alder/releases/tag/v0.7.6": ("owner-a/alder", "v0.7.6", None),
+            "https://github.com/owner-a/alder/releases/tag/v1.0%2Bbuild": ("owner-a/alder", "v1.0+build", None),
+            "https://github.com/owner-a/alder/tree/feature/x?tab=readme#top": ("owner-a/alder", None, "feature/x"),
+            "https://github.com/owner-a/alder/commit/0123abc": ("owner-a/alder", None, "0123abc"),
+            "github.com/owner-a/alder": ("owner-a/alder", None, None),
+            "  owner-a/alder  ": ("owner-a/alder", None, None),
+            "owner-a/alder.git": ("owner-a/alder", None, None),
+            SSH_USER + "github.com:owner-a/alder.git": ("owner-a/alder", None, None),
+            "ssh://" + SSH_USER + "github.com/owner-a/alder.git": ("owner-a/alder", None, None),
             "https://github.com/Owner-9/my.repo_2": ("Owner-9/my.repo_2", None, None),
         }
         for text, expected in forms.items():
@@ -52,10 +52,10 @@ class ParseRepo(unittest.TestCase):
                 self.assertEqual(github.parse_repo(text), expected[0])
 
     def test_refused_forms(self):
-        for text in ("", "   ", "vodka", "owner-a/vodka/releases", "https://gitlab.com/owner-a/vodka",
-                     "https://git.example.org/owner-a/vodka", "https://github.com/owner-a",
-                     "https://github.com/-bad/vodka", "https://github.com/owner-a/..", "ftp://github.com/a/b",
-                     "https://github.com/owner a/vodka", "a" * 40 + "/vodka", "Owner_9/vodka"):
+        for text in ("", "   ", "alder", "owner-a/alder/releases", "https://gitlab.com/owner-a/alder",
+                     "https://git.example.org/owner-a/alder", "https://github.com/owner-a",
+                     "https://github.com/-bad/alder", "https://github.com/owner-a/..", "ftp://github.com/a/b",
+                     "https://github.com/owner a/alder", "a" * 40 + "/alder", "Owner_9/alder"):
             with self.subTest(text=text):
                 with self.assertRaises(github.BadRepo):
                     github.parse_repo(text)
@@ -67,8 +67,8 @@ class ParseRepo(unittest.TestCase):
 
 
 class PickAsset(unittest.TestCase):
-    KNOWN = {"vodka": "vodka-win64.zip", "kovak": "kovak-win64.zip", "yotikz": "yotikz-v2.9-windows-x64.zip",
-             "vodka-rdna": "vodka-rdna-win64.zip", "tequila": "tequila-win64.zip"}
+    KNOWN = {"alder": "alder-win64.zip", "birch": "birch-win64.zip", "spruce": "spruce-v2.9-windows-x64.zip",
+             "alder-rdna": "alder-rdna-win64.zip", "tequila": "tequila-win64.zip"}
 
     def test_the_five_known_windows_zips(self):
         for label, expected in self.KNOWN.items():
@@ -112,22 +112,22 @@ class PickAsset(unittest.TestCase):
 
     def test_asset_pattern_follows_the_tag(self):
         import re
-        pattern = github.asset_pattern("yotikz-v2.9-windows-x64.zip", "v2.9")
-        self.assertTrue(re.fullmatch(pattern, "yotikz-v3.0-windows-x64.zip"))
-        self.assertFalse(re.fullmatch(pattern, "yotikz-v3.0-windows-x64.zip.sha256"))
-        self.assertEqual(github.asset_pattern("vodka-win64.zip", "v0.7.6"), "vodka\\-win64\\.zip")
-        newer = fx.releases("yotikz")[1]                 # an older tag form (date tag), same pattern
+        pattern = github.asset_pattern("spruce-v2.9-windows-x64.zip", "v2.9")
+        self.assertTrue(re.fullmatch(pattern, "spruce-v3.0-windows-x64.zip"))
+        self.assertFalse(re.fullmatch(pattern, "spruce-v3.0-windows-x64.zip.sha256"))
+        self.assertEqual(github.asset_pattern("alder-win64.zip", "v0.7.6"), "alder\\-win64\\.zip")
+        newer = fx.releases("spruce")[1]                 # an older tag form (date tag), same pattern
         self.assertEqual(github.pick_asset(newer, pattern=pattern)["name"], newer["assets"][0]["name"])
 
     def test_checksum_sources(self):
-        vodka = github.release_record(fx.releases("vodka")[0])
-        asset = github.pick_asset(vodka)
-        self.assertEqual(github.checksum_sources(vodka, asset), ["github-digest", "SHA256SUMS.txt"])
-        yotikz = github.release_record(fx.releases("yotikz")[0])
-        asset = github.pick_asset(yotikz)
-        self.assertEqual(github.checksum_sources(yotikz, asset), ["github-digest", "yotikz-v2.9-windows-x64.zip.sha256"])
+        alder = github.release_record(fx.releases("alder")[0])
+        asset = github.pick_asset(alder)
+        self.assertEqual(github.checksum_sources(alder, asset), ["github-digest", "SHA256SUMS.txt"])
+        spruce = github.release_record(fx.releases("spruce")[0])
+        asset = github.pick_asset(spruce)
+        self.assertEqual(github.checksum_sources(spruce, asset), ["github-digest", "spruce-v2.9-windows-x64.zip.sha256"])
         asset = dict(asset, digest=None)
-        self.assertEqual(github.checksum_sources(yotikz, asset), ["yotikz-v2.9-windows-x64.zip.sha256"])
+        self.assertEqual(github.checksum_sources(spruce, asset), ["spruce-v2.9-windows-x64.zip.sha256"])
 
 
 class Checksums(unittest.TestCase):
@@ -135,33 +135,33 @@ class Checksums(unittest.TestCase):
     B = "cd" * 32
 
     def test_formats(self):
-        self.assertEqual(github.parse_checksums("%s  vodka-win64.zip\n%s  other.zip\n" % (self.A, self.B),
-                                                "vodka-win64.zip"), self.A)
-        self.assertEqual(github.parse_checksums("%s *dist/vodka-win64.zip" % self.A.upper(), "vodka-win64.zip"),
+        self.assertEqual(github.parse_checksums("%s  alder-win64.zip\n%s  other.zip\n" % (self.A, self.B),
+                                                "alder-win64.zip"), self.A)
+        self.assertEqual(github.parse_checksums("%s *dist/alder-win64.zip" % self.A.upper(), "alder-win64.zip"),
                          self.A)
-        self.assertEqual(github.parse_checksums("SHA256 (vodka-win64.zip) = %s" % self.A, "vodka-win64.zip"), self.A)
+        self.assertEqual(github.parse_checksums("SHA256 (alder-win64.zip) = %s" % self.A, "alder-win64.zip"), self.A)
         self.assertEqual(github.parse_checksums("﻿%s\r\n" % self.A.upper(), "x.zip", bare_ok=True), self.A)
         self.assertIsNone(github.parse_checksums("%s\r\n" % self.A, "x.zip"))
-        self.assertIsNone(github.parse_checksums("%s  other.zip" % self.A, "vodka-win64.zip"))
-        self.assertIsNone(github.parse_checksums("", "vodka-win64.zip", bare_ok=True))
+        self.assertIsNone(github.parse_checksums("%s  other.zip" % self.A, "alder-win64.zip"))
+        self.assertIsNone(github.parse_checksums("", "alder-win64.zip", bare_ok=True))
         with self.assertRaises(ValueError):
             github.parse_checksums("%s  a.zip\n%s  a.zip" % (self.A, self.B), "a.zip")
 
 
 class Records(unittest.TestCase):
     def test_release_record(self):
-        record = github.release_record(fx.releases("vodka")[0])
+        record = github.release_record(fx.releases("alder")[0])
         self.assertEqual(record["tag"], "v0.7.6")
         self.assertFalse(record["prerelease"])
-        zip_asset = [asset for asset in record["assets"] if asset["name"] == "vodka-win64.zip"][0]
-        self.assertEqual(zip_asset["sha256"], fx.constructed_sha256("example-owner/vodka v0.7.6 vodka-win64.zip"))
+        zip_asset = [asset for asset in record["assets"] if asset["name"] == "alder-win64.zip"][0]
+        self.assertEqual(zip_asset["sha256"], fx.constructed_sha256("example-owner/alder v0.7.6 alder-win64.zip"))
         self.assertEqual(zip_asset["url"],
-                         "https://github.com/example-owner/vodka/releases/download/v0.7.6/vodka-win64.zip")
+                         "https://github.com/example-owner/alder/releases/download/v0.7.6/alder-win64.zip")
         self.assertEqual(zip_asset["size"], 20368307)
 
     def test_repo_record(self):
         record = github.repo_record(fx.load("repo"))
-        self.assertEqual(record["repo"], "example-owner/vodka")
+        self.assertEqual(record["repo"], "example-owner/alder")
         self.assertEqual(record["license"], "GPL-3.0")
         self.assertEqual(record["default_branch"], "main")
         self.assertFalse(record["archived"])
@@ -185,14 +185,14 @@ class ServerCase(unittest.TestCase):
 
 class Api(ServerCase):
     def test_repo_info_and_releases(self):
-        self.server.add("/api/repos/example-owner/vodka", 200, {}, fx.load("repo"))
-        info = self.client.repo_info("https://github.com/example-owner/vodka")
-        self.assertEqual(info["repo"], "example-owner/vodka")
-        listing = fx.releases("vodka-rdna")
-        self.server.add("/api/repos/example-owner/vodka-rdna/releases?per_page=30", 200, {}, listing)
-        stable = self.client.releases("example-owner/vodka-rdna")
+        self.server.add("/api/repos/example-owner/alder", 200, {}, fx.load("repo"))
+        info = self.client.repo_info("https://github.com/example-owner/alder")
+        self.assertEqual(info["repo"], "example-owner/alder")
+        listing = fx.releases("alder-rdna")
+        self.server.add("/api/repos/example-owner/alder-rdna/releases?per_page=30", 200, {}, listing)
+        stable = self.client.releases("example-owner/alder-rdna")
         self.assertEqual([release["tag"] for release in stable], ["v1.4.0"])
-        everything = self.client.releases("example-owner/vodka-rdna", include_pre=True)
+        everything = self.client.releases("example-owner/alder-rdna", include_pre=True)
         self.assertEqual([release["tag"] for release in everything], ["v1.4.1-pre.4", "v1.4.0"])
 
     def test_drafts_are_dropped_and_the_newest_comes_first(self):
@@ -202,28 +202,28 @@ class Api(ServerCase):
         self.assertEqual([release["tag"] for release in found], ["v2.0.0", "v1.0.0"])
 
     def test_fresh_answers_are_reused_and_etags_revalidate(self):
-        self.server.add("/api/repos/example-owner/vodka", 200, {"Cache-Control": "public, max-age=60"},
+        self.server.add("/api/repos/example-owner/alder", 200, {"Cache-Control": "public, max-age=60"},
                         fx.load("repo"), etag='W/"constructed-etag-1"')
-        self.client.repo_info("example-owner/vodka")
-        self.client.repo_info("example-owner/vodka")
+        self.client.repo_info("example-owner/alder")
+        self.client.repo_info("example-owner/alder")
         self.assertEqual(len(self.api_paths()), 1)          # the second answer came from the cache
-        self.server.add("/api/repos/example-owner/vodka", 200, {"Cache-Control": "max-age=0"}, fx.load("repo"),
+        self.server.add("/api/repos/example-owner/alder", 200, {"Cache-Control": "max-age=0"}, fx.load("repo"),
                         etag='W/"constructed-etag-1"')
         other = self.server.client(cache_dir=self.cache)
-        cached = other._cache_read(other.api + "/repos/example-owner/vodka")
+        cached = other._cache_read(other.api + "/repos/example-owner/alder")
         cached["fetched"] = time.time() - 3600
-        other._cache_write(other.api + "/repos/example-owner/vodka", cached)
-        info = other.repo_info("example-owner/vodka")
-        self.assertEqual(info["repo"], "example-owner/vodka")
+        other._cache_write(other.api + "/repos/example-owner/alder", cached)
+        info = other.repo_info("example-owner/alder")
+        self.assertEqual(info["repo"], "example-owner/alder")
         last = self.server.requests[-1]
         self.assertEqual(last[2].get("If-None-Match"), 'W/"constructed-etag-1"')
         self.assertEqual(len(self.api_paths()), 2)
 
     def test_no_cache_folder_works_too(self):
-        self.server.add("/api/repos/example-owner/vodka", 200, {}, fx.load("repo"))
+        self.server.add("/api/repos/example-owner/alder", 200, {}, fx.load("repo"))
         client = self.server.client(cache_dir=None)
-        client.repo_info("example-owner/vodka")
-        client.repo_info("example-owner/vodka")
+        client.repo_info("example-owner/alder")
+        client.repo_info("example-owner/alder")
         self.assertEqual(len(self.api_paths()), 2)
 
     def test_not_found(self):
@@ -278,7 +278,7 @@ class Api(ServerCase):
         client = github.Client(api="http://127.0.0.1:%d/api" % port, web="http://127.0.0.1:%d" % port,
                                cache_dir=None, timeout=5)
         with self.assertRaises(github.Unreachable):
-            client.repo_info("example-owner/vodka")
+            client.repo_info("example-owner/alder")
 
     def test_api_redirect_elsewhere_is_refused(self):
         self.server.add("/api/repos/example-owner/moved", 301,
@@ -288,10 +288,10 @@ class Api(ServerCase):
         self.assertIn("pointed somewhere else", str(caught.exception))
 
     def test_module_functions_use_the_configured_client(self):
-        self.server.add("/api/repos/example-owner/vodka", 200, {}, fx.load("repo"))
+        self.server.add("/api/repos/example-owner/alder", 200, {}, fx.load("repo"))
         previous = github.configure(self.client)
         self.addCleanup(github.configure, previous)
-        self.assertEqual(github.repo_info("example-owner/vodka")["repo"], "example-owner/vodka")
+        self.assertEqual(github.repo_info("example-owner/alder")["repo"], "example-owner/alder")
         self.assertIn(self.server.host, github.release_hosts())
         for host in github.RELEASE_HOSTS:
             self.assertIn(host, github.release_hosts())
@@ -299,19 +299,19 @@ class Api(ServerCase):
 
 class LatestTagAndRefs(ServerCase):
     def test_latest_tag_from_the_redirect_without_an_api_request(self):
-        self.server.add("/example-owner/yotikz/releases/latest", 302,
-                        {"Location": self.server.base + "/example-owner/yotikz/releases/tag/v2.9"})
-        self.assertEqual(self.client.latest_tag("example-owner/yotikz"), "v2.9")
+        self.server.add("/example-owner/spruce/releases/latest", 302,
+                        {"Location": self.server.base + "/example-owner/spruce/releases/tag/v2.9"})
+        self.assertEqual(self.client.latest_tag("example-owner/spruce"), "v2.9")
         self.assertEqual(self.api_paths(), [])
 
     def test_no_release_renamed_and_missing(self):
         self.server.add("/example-owner/empty/releases/latest", 302,
                         {"Location": self.server.base + "/example-owner/empty/releases"})
         self.assertIsNone(self.client.latest_tag("example-owner/empty"))
-        self.server.add("/old-owner/vodka/releases/latest", 301, {"Location": "/example-owner/vodka/releases/latest"})
-        self.server.add("/example-owner/vodka/releases/latest", 302,
-                        {"Location": "/example-owner/vodka/releases/tag/v0.7.6"})
-        self.assertEqual(self.client.latest_tag("old-owner/vodka"), "v0.7.6")
+        self.server.add("/old-owner/alder/releases/latest", 301, {"Location": "/example-owner/alder/releases/latest"})
+        self.server.add("/example-owner/alder/releases/latest", 302,
+                        {"Location": "/example-owner/alder/releases/tag/v0.7.6"})
+        self.assertEqual(self.client.latest_tag("old-owner/alder"), "v0.7.6")
         with self.assertRaises(github.NotFound):
             self.client.latest_tag("example-owner/missing")
         self.server.add("/example-owner/away/releases/latest", 302,
@@ -327,10 +327,10 @@ class LatestTagAndRefs(ServerCase):
                 + pkt("%s refs/pull/7/head\n" % dev)
                 + pkt("%s refs/tags/v1.0\n" % tag_object) + pkt("%s refs/tags/v1.0^{}\n" % tag_commit)
                 + pkt("%s refs/tags/v0.9\n" % light) + b"0000")
-        self.server.add("/example-owner/vodka.git/info/refs?service=git-upload-pack", 200,
+        self.server.add("/example-owner/alder.git/info/refs?service=git-upload-pack", 200,
                         {"Content-Type": "application/x-git-upload-pack-advertisement"}, body)
-        refs = self.client.ls_remote("https://github.com/example-owner/vodka")
-        self.assertEqual(refs["repo"], "example-owner/vodka")
+        refs = self.client.ls_remote("https://github.com/example-owner/alder")
+        self.assertEqual(refs["repo"], "example-owner/alder")
         self.assertEqual(refs["head"], head)
         self.assertEqual(refs["default_branch"], "main")
         self.assertEqual(refs["branches"], {"main": head, "dev": dev})

@@ -72,8 +72,8 @@ class PlayOnce(unittest.TestCase):
 
     def test_a_save_and_continuing_in_the_same_folder(self):
         with core_support.stub_modules():
-            first = runone.play_once(self.cfg, "vodka", purpose="profile", out=io.StringIO())
-            second = runone.play_once(self.cfg, "vodka", purpose="save", data_dir=first["data_dir"],
+            first = runone.play_once(self.cfg, "alder", purpose="profile", out=io.StringIO())
+            second = runone.play_once(self.cfg, "alder", purpose="save", data_dir=first["data_dir"],
                                       out=io.StringIO())
         self.assertEqual(second["data_dir"], first["data_dir"])
         self.assertEqual(second["play_id"], first["play_id"])
@@ -89,12 +89,12 @@ class PlayOnce(unittest.TestCase):
         # Play once writes are the game's container layout, which rbench's own checks accept.
         from rbench import firstrun, save
         with core_support.stub_modules():
-            first = runone.play_once(self.cfg, "vodka", purpose="profile", out=io.StringIO())
+            first = runone.play_once(self.cfg, "alder", purpose="profile", out=io.StringIO())
             data_dir = first["data_dir"]
             self.assertEqual(firstrun.scan_slots(self.cfg, [data_dir])["usable"], False)
             profile = firstrun.act(self.cfg, "profile", {"action": "use", "path": data_dir}, None)["snapshot"]
             self.assertEqual((profile["motion_blur"], profile["sharpen"], profile["version"]), (0, 1.0, "v8"))
-            runone.play_once(self.cfg, "vodka", purpose="save", data_dir=data_dir, out=io.StringIO())
+            runone.play_once(self.cfg, "alder", purpose="save", data_dir=data_dir, out=io.StringIO())
             found = firstrun.scan_slots(self.cfg, [data_dir])
             self.assertTrue(found["usable"], found)
             self.assertEqual([(slot["container"], slot["title"], slot["autosave"], slot["problems"])
@@ -114,7 +114,7 @@ class PlayOnce(unittest.TestCase):
         # without saving.
         from rbench import firstrun
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_FAIL": "no_save"}), core_support.stub_modules():
-            played = runone.play_once(self.cfg, "vodka", purpose="save", out=io.StringIO())
+            played = runone.play_once(self.cfg, "alder", purpose="save", out=io.StringIO())
         user = os.path.join(played["data_dir"], *fake_runner.PLAY_USER_DIR)
         self.assertTrue(os.path.isdir(os.path.join(user, fake_runner.PLAY_CONTAINER)))
         self.assertFalse(os.path.exists(os.path.join(user, fake_runner.PLAY_SLOT)))
@@ -138,7 +138,7 @@ class PlayOnce(unittest.TestCase):
         helper = threading.Thread(target=cancel_when_started, daemon=True)
         helper.start()
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "100000"}), core_support.stub_modules():
-            result = runone.play_once(self.cfg, "kovak", emit=emitter, cancel=cancel, out=io.StringIO())
+            result = runone.play_once(self.cfg, "birch", emit=emitter, cancel=cancel, out=io.StringIO())
         helper.join(10)
         self.assertLess(result["seconds"], 60)
         stopped = [event for event in emitter.replay(0) if event["type"] == "runner_stopped"]
@@ -148,25 +148,25 @@ class PlayOnce(unittest.TestCase):
 
     def test_refusals(self):
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "kovak"})
+        held.acquire({"runner": "birch"})
         try:
             with self.assertRaises(runone.PlayRefused) as caught:
-                runone.play_once(self.cfg, "vodka", out=io.StringIO())
+                runone.play_once(self.cfg, "alder", out=io.StringIO())
             self.assertIn("is live", str(caught.exception))
             self.assertIn("LIVE-RUN.lock", str(caught.exception))
         finally:
             held.release()
         for arguments, words in ((("kelvaroq",), "own launcher"), (("no-such",), "unknown runner"),
-                                 (("vodka", None, "other"), "purpose must be"),
-                                 (("vodka", None, "save", os.path.join(self.work, "absent")), "does not exist")):
+                                 (("alder", None, "other"), "purpose must be"),
+                                 (("alder", None, "save", os.path.join(self.work, "absent")), "does not exist")):
             with self.subTest(arguments=arguments):
                 with self.assertRaises(runone.PlayRefused) as caught:
                     runone.play_once(self.cfg, *arguments, out=io.StringIO())
                 self.assertIn(words, str(caught.exception))
-        real = core_support.fake_config(self.work, fake=False, runners={"vodka": {
-            "exe": os.path.join(self.work, "build", "vodka.exe"), "cache_dir": os.path.join(self.work, "cache")}})
+        real = core_support.fake_config(self.work, fake=False, runners={"alder": {
+            "exe": os.path.join(self.work, "build", "alder.exe"), "cache_dir": os.path.join(self.work, "cache")}})
         with self.assertRaises(runone.PlayRefused) as caught:
-            runone.play_once(real, "vodka", out=io.StringIO())
+            runone.play_once(real, "alder", out=io.StringIO())
         self.assertIn("game file", str(caught.exception))
         self.assertFalse(os.path.exists(os.path.join(self.work, "snapshots")))
         self.assert_clean()
@@ -205,7 +205,7 @@ class InstalledLayout(unittest.TestCase):
         data = os.path.join(self.root, "data")
         request = os.path.join(self.root, "job.json")
         with open(request, "w", encoding="utf-8") as handle:
-            json.dump({"runs": ["vodka", "kovak"], "preset": "a", "zones": "1", "repeats": 1, "warm": False},
+            json.dump({"runs": ["alder", "birch"], "preset": "a", "zones": "1", "repeats": 1, "warm": False},
                       handle)
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from rbench import cli, paths; "
                 "print('python:', paths.python_exe()); print('app:', paths.app_root()); "

@@ -28,7 +28,7 @@ PID = 4321
 OTHER_PID = 7788
 CHAIN = "0x000001F4C0DE0010"
 OTHER_CHAIN = "0x000001F4C0DE0020"
-APP = "vodka.exe"
+APP = "alder.exe"
 OUTSIDE_MS = 16
 HEADER = ("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,"
           "msInPresentAPI,msBetweenPresents,AllowsTearing,PresentMode,msUntilRenderComplete,msUntilDisplayed,"
@@ -118,7 +118,7 @@ def run_record():
     return {
         "id": "golden-constructed",
         "constructed": "a constructed run for the golden figures of tests/test_stats.py; no real run",
-        "runner": {"name": "vodka", "process_id": PID},
+        "runner": {"name": "alder", "process_id": PID},
         "qpc_hz": HZ,
         "passes": [{"pass": number, "zone": zone, "name": name, "seconds": seconds, "measured": measured}
                    for number, zone, name, measured, seconds, _start, _length, _lead, _frames in PASSES],

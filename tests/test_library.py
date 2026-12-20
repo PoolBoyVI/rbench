@@ -26,9 +26,9 @@ from rbench import elevate, fetch, github, hosts, library, winutil  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
-VODKA_ID = b"LIMITVODKA-BUILD-ID:dev;"
-KOVAK_ID = b"KOVAK-BUILD-ID:0f331e0aa1b2-20261201120000;"
-REPO = "example-owner/vodka"
+ALDER_ID = b"LIMITALDER-BUILD-ID:dev;"
+BIRCH_ID = b"BIRCH-BUILD-ID:0f331e0aa1b2-20261201120000;"
+REPO = "example-owner/alder"
 TAG_COMMIT = hashlib.sha1(b"constructed tag v0.7.6").hexdigest()
 MAIN_COMMIT = hashlib.sha1(b"constructed main").hexdigest()
 
@@ -86,10 +86,10 @@ class Base(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.lib = library.library_dir(self.cfg)
 
-    def runner_folder(self, name="vodka-0.7.6", **options):
+    def runner_folder(self, name="alder-0.7.6", **options):
         return pe_builder.write_runner_folder(os.path.join(self.root, "src", name), **options)
 
-    def add(self, name="vodka-0.7.6", exe_name="vodka.exe", **options):
+    def add(self, name="alder-0.7.6", exe_name="alder.exe", **options):
         exe = self.runner_folder(name, exe_name=exe_name, **options)
         return library.add_picked(self.cfg, exe), exe
 
@@ -106,8 +106,8 @@ class Base(unittest.TestCase):
 
 class Ids(Base):
     def test_slug(self):
-        self.assertEqual(library.slug("Vodka RDNA!"), "vodka-rdna")
-        self.assertEqual(library.slug("  --Kovak__Fork--  "), "kovak-fork")
+        self.assertEqual(library.slug("Alder RDNA!"), "alder-rdna")
+        self.assertEqual(library.slug("  --Birch__Fork--  "), "birch-fork")
         self.assertEqual(library.slug("ÆØÅ"), "")
         self.assertEqual(len(library.slug("a" * 60)), 24)
         self.assertEqual(library.slug("abcdefghijklmnopqrstuvw-xyz"), "abcdefghijklmnopqrstuvw")
@@ -115,10 +115,10 @@ class Ids(Base):
     def test_new_ids_are_unique_slugs_and_never_kelvaroq(self):
         self.assertEqual(library.new_runner_id(self.cfg, "Kelvaroq"), "kelvaroq-2")
         self.assertEqual(library.new_runner_id(self.cfg, "!!!"), "runner")
-        os.makedirs(os.path.join(self.lib, "runners", "vodka"))
-        self.assertEqual(library.new_runner_id(self.cfg, "vodka"), "vodka-2")
-        os.makedirs(os.path.join(self.lib, "runners", "vodka-2"))
-        self.assertEqual(library.new_runner_id(self.cfg, "vodka"), "vodka-3")
+        os.makedirs(os.path.join(self.lib, "runners", "alder"))
+        self.assertEqual(library.new_runner_id(self.cfg, "alder"), "alder-2")
+        os.makedirs(os.path.join(self.lib, "runners", "alder-2"))
+        self.assertEqual(library.new_runner_id(self.cfg, "alder"), "alder-3")
         long_id = library.new_runner_id(self.cfg, "x" * 40)
         os.makedirs(os.path.join(self.lib, "runners", long_id))
         second = library.new_runner_id(self.cfg, "x" * 40)
@@ -127,32 +127,32 @@ class Ids(Base):
             self.assertRegex(value, r"^[a-z0-9-]{1,24}$")
 
     def test_two_runners_shipping_the_same_exe_name_get_two_ids(self):
-        first, _ = self.add("vodka-0.7.6")
-        second, _ = self.add("vodka-rdna", build_id=b"LIMITVODKA-BUILD-ID:rdna;")
-        self.assertEqual(first["runner"], "vodka-0-7-6")
-        self.assertEqual(second["runner"], "vodka-rdna")
+        first, _ = self.add("alder-0.7.6")
+        second, _ = self.add("alder-rdna", build_id=b"LIMITALDER-BUILD-ID:rdna;")
+        self.assertEqual(first["runner"], "alder-0-7-6")
+        self.assertEqual(second["runner"], "alder-rdna")
         self.assertEqual(sorted(entry["id"] for entry in library.list_runners(self.cfg)),
-                         ["vodka-0-7-6", "vodka-rdna"])
+                         ["alder-0-7-6", "alder-rdna"])
 
     def test_id_from_the_folder_above_cargo_output(self):
-        folder = os.path.join(self.root, "src", "My Vodka", "target", "x86_64-pc-windows-msvc", "release")
+        folder = os.path.join(self.root, "src", "My Alder", "target", "x86_64-pc-windows-msvc", "release")
         exe = pe_builder.write_runner_folder(folder, shader="up")
         added = library.add_picked(self.cfg, exe)
-        # release -> x86_64-pc-windows-msvc -> target are generic; "My Vodka" names it.
-        self.assertEqual(added["runner"], "my-vodka")
+        # release -> x86_64-pc-windows-msvc -> target are generic; "My Alder" names it.
+        self.assertEqual(added["runner"], "my-alder")
 
     def test_id_is_independent_of_the_display_name(self):
-        added, _ = self.add("vodka-0.7.6")
+        added, _ = self.add("alder-0.7.6")
         record = library.rename_runner(self.cfg, added["runner"], "Ünïcode name with spaces \x07 and more")
-        self.assertEqual(record["id"], "vodka-0-7-6")
+        self.assertEqual(record["id"], "alder-0-7-6")
         self.assertEqual(record["display_name"], "Ünïcode name with spaces   and more")
-        self.assertTrue(os.path.isdir(library.runner_dir(self.cfg, "vodka-0-7-6")))
-        self.assertEqual(library.get_runner(self.cfg, "vodka-0-7-6")["display_name"], record["display_name"])
+        self.assertTrue(os.path.isdir(library.runner_dir(self.cfg, "alder-0-7-6")))
+        self.assertEqual(library.get_runner(self.cfg, "alder-0-7-6")["display_name"], record["display_name"])
         with self.assertRaises(library.LibraryError):
-            library.rename_runner(self.cfg, "vodka-0-7-6", "  \t ")
+            library.rename_runner(self.cfg, "alder-0-7-6", "  \t ")
 
     def test_bad_ids_and_keys_are_unknown(self):
-        for bad in ("../x", "Vodka", "", "a" * 25, None, "a\\b"):
+        for bad in ("../x", "Alder", "", "a" * 25, None, "a\\b"):
             with self.assertRaises(KeyError):
                 library.get_runner(self.cfg, bad)
         with self.assertRaises(library.UnknownRunner):
@@ -167,9 +167,9 @@ class Ids(Base):
 
     def test_colours_follow_the_profile_then_the_order_and_never_kelvaroq(self):
         colours = []
-        for index, (prefix, build_id, name) in enumerate([("KOVAK", KOVAK_ID, "kovak.exe"), ("LARP", VODKA_ID, "vodka.exe"),
-                                                          ("LARP", VODKA_ID, "vodka.exe"), ("TEQUILA", None, "t.exe"),
-                                                          ("YOTIKZ", None, "yotikz.exe")]):
+        for index, (prefix, build_id, name) in enumerate([("BIRCH", BIRCH_ID, "birch.exe"), ("LARP", ALDER_ID, "alder.exe"),
+                                                          ("LARP", ALDER_ID, "alder.exe"), ("TEQUILA", None, "t.exe"),
+                                                          ("SPRUCE", None, "spruce.exe")]):
             exe = self.runner_folder("runner-%d" % index, exe_name=name, prefix=prefix, build_id=build_id)
             added = library.add_picked(self.cfg, exe)
             colours.append(library.get_runner(self.cfg, added["runner"])["color"])
@@ -185,7 +185,7 @@ class Picked(Base):
     def test_add_copies_the_payload_and_never_writes_the_source(self):
         exe = self.runner_folder(d3d12=620, stray=True, extra=[b"nvprofile"])
         before = snapshot(os.path.dirname(exe))
-        added = library.add_picked(self.cfg, exe, name="My vodka")
+        added = library.add_picked(self.cfg, exe, name="My alder")
         self.assertEqual(snapshot(os.path.dirname(exe)), before)
         with open(exe, "rb") as handle:
             exe_sha = sha256(handle.read())
@@ -193,28 +193,28 @@ class Picked(Base):
         self.assertTrue(added["added"])
         payload = library.payload_dir(self.cfg, added["runner"], added["build"])
         self.assertEqual(tree(payload), ["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "shader-replace/constructed-a.bin",
-                                         "shader-replace/nvidia-od/constructed-b.bin", "vcruntime140.dll", "vodka.exe"])
+                                         "shader-replace/nvidia-od/constructed-b.bin", "vcruntime140.dll", "alder.exe"])
         build = library.get_build(self.cfg, added["runner"], added["build"])
         self.assertEqual(build["schema"], "app-build-1")
         self.assertEqual(build["runner"], added["runner"])
-        self.assertEqual(build["profile"], "vodka")
+        self.assertEqual(build["profile"], "alder")
         self.assertEqual(build["source"]["kind"], "picked")
         self.assertEqual(build["exe"]["sha256"], exe_sha)
-        self.assertEqual(build["exe"]["build_id"], "VODKA:dev")
+        self.assertEqual(build["exe"]["build_id"], "ALDER:dev")
         self.assertEqual(build["exe"]["d3d12_sdk_version"], 620)
         self.assertTrue(build["exe"]["features"]["nvprofile"])
         self.assertEqual(build["runtimes"], {"d3d12": "payload"})
         self.assertEqual(build["payload"]["files"], 7)
         self.assertEqual(len(build["payload_tree_sha256"]), 64)
         self.assertEqual(build["shader_replace"]["files"], 2)
-        self.assertEqual(build["label"], "vodka.exe (picked, exe %s)" % exe_sha[:8])
+        self.assertEqual(build["label"], "alder.exe (picked, exe %s)" % exe_sha[:8])
         self.assertIn("not copied from beside the program", " ".join(added["warnings"]))
         runner = library.get_runner(self.cfg, added["runner"])
         self.assertEqual(runner["schema"], "app-runner-1")
-        self.assertEqual(runner["display_name"], "My vodka")
+        self.assertEqual(runner["display_name"], "My alder")
         self.assertEqual(runner["default_build"], added["build"])
-        self.assertEqual(runner["detected"], {"prefix": "LARP", "exe_name": "vodka.exe", "family": "larp",
-                                              "build_id": "VODKA:dev"})
+        self.assertEqual(runner["detected"], {"prefix": "LARP", "exe_name": "alder.exe", "family": "larp",
+                                              "build_id": "ALDER:dev"})
         self.assertEqual(runner["source"]["original_path"], exe)
         self.assertTrue(self.staging_empty())
         listed = library.list_runners(self.cfg)
@@ -238,11 +238,11 @@ class Picked(Base):
             added, _ = self.add()
         self.assertTrue(added["added"])
         self.assertEqual([os.path.basename(target) for target in held], ["payload", added["build"]])
-        self.assertIn("vodka.exe", tree(library.payload_dir(self.cfg, added["runner"], added["build"])))
+        self.assertIn("alder.exe", tree(library.payload_dir(self.cfg, added["runner"], added["build"])))
         self.assertTrue(self.staging_empty())
 
     def test_shader_folder_two_levels_up(self):
-        folder = os.path.join(self.root, "src", "vodka", "target", "release")
+        folder = os.path.join(self.root, "src", "alder", "target", "release")
         exe = pe_builder.write_runner_folder(folder, shader="up")
         added = library.add_picked(self.cfg, exe)
         self.assertIn("shader-replace/constructed-a.bin", tree(library.payload_dir(self.cfg, added["runner"],
@@ -303,14 +303,14 @@ class Picked(Base):
         again = library.add_picked(self.cfg, exe)
         self.assertEqual((again["runner"], again["build"], again["added"]), (added["runner"], added["build"], False))
         self.assertEqual(library.check_updates(self.cfg, added["runner"])[0]["available"], None)
-        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITVODKA-BUILD-ID:next;"))
+        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITALDER-BUILD-ID:next;"))
         # The rewrite keeps the size and can land in the same mtime tick; move the mtime on so that check_updates'
         # size and mtime check sees the change on every run.
         st = os.stat(exe)
         os.utime(exe, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
         found = library.check_updates(self.cfg, added["runner"])
         self.assertEqual(found[0]["kind"], "picked-changed")
-        self.assertIn("vodka.exe changed since it was added", found[0]["text"])
+        self.assertIn("alder.exe changed since it was added", found[0]["text"])
         changed = library.add_picked(self.cfg, exe)
         self.assertEqual(changed["runner"], added["runner"])
         self.assertNotEqual(changed["build"], added["build"])
@@ -344,8 +344,8 @@ class Picked(Base):
         exe = self.runner_folder(stray=True)
         found = library.inspect_program(self.cfg, exe)
         self.assertTrue(found["ok"])
-        self.assertEqual(found["profile"], "vodka")
-        self.assertEqual(found["suggested_name"], "vodka")
+        self.assertEqual(found["profile"], "alder")
+        self.assertEqual(found["suggested_name"], "alder")
         self.assertTrue(found["shader_dir"].endswith("shader-replace"))
         self.assertEqual(found["d3d12"], "runtime")
         self.assertFalse(os.path.isdir(self.lib))
@@ -379,7 +379,7 @@ class Picked(Base):
 class Records(Base):
     def test_list_default_and_set_default(self):
         first, exe = self.add()
-        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITVODKA-BUILD-ID:two;"))
+        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITALDER-BUILD-ID:two;"))
         second = library.add_picked(self.cfg, exe)
         listed = library.list_runners(self.cfg)
         self.assertEqual(len(listed), 1)
@@ -387,7 +387,7 @@ class Records(Base):
         self.assertEqual(entry["kind"], "library")
         self.assertEqual(entry["default_build"], second["build"])
         self.assertEqual({build["key"] for build in entry["builds"]}, {first["build"], second["build"]})
-        self.assertEqual(entry["profile"], "vodka")
+        self.assertEqual(entry["profile"], "alder")
         library.set_default_build(self.cfg, first["runner"], first["build"])
         self.assertEqual(library.default_build(self.cfg, first["runner"]), first["build"])
         with self.assertRaises(library.UnknownBuild):
@@ -416,7 +416,7 @@ class Records(Base):
 class Removal(Base):
     def test_remove_build_recycles_the_build_and_its_hosts(self):
         first, exe = self.add()
-        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITVODKA-BUILD-ID:two;"))
+        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITALDER-BUILD-ID:two;"))
         second = library.add_picked(self.cfg, exe)
         hosts_root = library.hosts_dir(self.cfg, first["runner"])
         for name in ("%s-shvi" % second["build"], "%s-vise" % second["build"], "%s-shvi" % first["build"]):
@@ -587,7 +587,7 @@ def release_answer(tag, names, prerelease=False, published="2026-03-01T10:00:00Z
     base = "https://github.com/%s/releases/download/%s/" % (repo, tag)
     return {
         "url": "https://api.github.com/repos/%s/releases/%d" % (repo, number), "id": number, "tag_name": tag,
-        "target_commitish": "main", "name": "vodka %s" % tag, "draft": False, "immutable": False,
+        "target_commitish": "main", "name": "alder %s" % tag, "draft": False, "immutable": False,
         "prerelease": prerelease, "created_at": published, "published_at": published,
         "html_url": "https://github.com/%s/releases/tag/%s" % (repo, tag), "body": "Constructed release notes.",
         "assets": [{"url": "https://api.github.com/repos/%s/releases/assets/%d" % (repo, number + index + 1),
@@ -605,10 +605,10 @@ def zip_bytes(entries):
     return buffer.getvalue()
 
 
-def release_zip(extra=(), runner=True, big=0, top="vodka-win64"):
+def release_zip(extra=(), runner=True, big=0, top="alder-win64"):
     entries = []
     if runner:
-        entries.append((top + "/vodka.exe", pe_builder.runner_pe("LARP", VODKA_ID, extra=[b"nvprofile"])))
+        entries.append((top + "/alder.exe", pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"nvprofile"])))
     entries += [(top + "/shader-replace/a.bin", b"constructed shader" * 50),
                 (top + "/shader-replace/nvidia-od/b.bin", b"constructed shader b"),
                 (top + "/D3D12/D3D12Core.dll", pe_builder.d3d12_core_pe(620)),
@@ -631,7 +631,7 @@ class ServerBase(Base):
         self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 200,
                         {"Content-Type": "application/x-git-upload-pack-advertisement"},
                         refs_body({"v0.7.6": TAG_COMMIT, "v0.7.7": MAIN_COMMIT}, {"main": MAIN_COMMIT}))
-        self.server.add("/api/repos/%s" % REPO, 200, {}, {"full_name": REPO, "name": "vodka",
+        self.server.add("/api/repos/%s" % REPO, 200, {}, {"full_name": REPO, "name": "alder",
                                                           "owner": {"login": "example-owner"},
                                                           "default_branch": "main",
                                                           "license": {"spdx_id": "GPL-3.0-only", "name": "GPL"}})
@@ -646,18 +646,18 @@ class ServerBase(Base):
 class Releases(ServerBase):
     def test_add_release_gives_rel_key_and_a_complete_record(self):
         data = release_zip()
-        sums = ("%s  vodka-win64.zip\n" % sha256(data)).encode()
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip", "SHA256SUMS.txt"])],
-                     {"vodka-win64.zip": data, "SHA256SUMS.txt": sums})
+        sums = ("%s  alder-win64.zip\n" % sha256(data)).encode()
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip", "SHA256SUMS.txt"])],
+                     {"alder-win64.zip": data, "SHA256SUMS.txt": sums})
         lines = []
         added = library.add_release(self.cfg, "https://github.com/%s" % REPO,
                                     progress=lambda **fields: lines.append(fields))
-        self.assertEqual(added["runner"], "vodka")
+        self.assertEqual(added["runner"], "alder")
         self.assertEqual(added["build"], "rel-v0.7.6-%s" % sha256(data)[:8])
-        payload = library.payload_dir(self.cfg, "vodka", added["build"])
+        payload = library.payload_dir(self.cfg, "alder", added["build"])
         self.assertEqual(tree(payload), ["D3D12/D3D12Core.dll", "LICENSE", "SDL3.dll", "shader-replace/a.bin",
-                                         "shader-replace/nvidia-od/b.bin", "vodka.exe"])
-        build = library.get_build(self.cfg, "vodka", added["build"])
+                                         "shader-replace/nvidia-od/b.bin", "alder.exe"])
+        build = library.get_build(self.cfg, "alder", added["build"])
         for field in ("schema", "runner", "key", "label", "profile", "source", "exe", "payload",
                       "payload_tree_sha256", "shader_replace", "runtimes", "warnings", "added_utc"):
             self.assertIn(field, build)
@@ -666,15 +666,15 @@ class Releases(ServerBase):
         self.assertEqual(source["repo"], REPO)
         self.assertEqual(source["tag"], "v0.7.6")
         self.assertEqual(source["commit"], TAG_COMMIT)
-        self.assertEqual(source["asset"], "vodka-win64.zip")
+        self.assertEqual(source["asset"], "alder-win64.zip")
         self.assertEqual(source["asset_sha256"], sha256(data))
         self.assertEqual(source["asset_bytes"], len(data))
         self.assertEqual(source["checked_by"], ["github-digest", "SHA256SUMS.txt"])
         self.assertFalse(source["prerelease"])
-        self.assertEqual(build["profile"], "vodka")
-        self.assertEqual(build["exe"]["name"], "vodka.exe")
+        self.assertEqual(build["profile"], "alder")
+        self.assertEqual(build["exe"]["name"], "alder.exe")
         self.assertEqual(build["label"], "v0.7.6 (release, exe %s)" % build["exe"]["sha256"][:8])
-        runner = library.get_runner(self.cfg, "vodka")
+        runner = library.get_runner(self.cfg, "alder")
         self.assertEqual(runner["source"]["kind"], "github-release")
         self.assertEqual(runner["source"]["repo"], REPO)
         self.assertTrue(runner["source"]["asset_pattern"])
@@ -688,30 +688,30 @@ class Releases(ServerBase):
         self.assertEqual(len(self.asset_requests("/1?sig=constructed&se=2026")), before)
 
     def test_newest_stable_by_default_and_a_tag_on_request(self):
-        old, new, pre = release_zip(), release_zip(extra=[("vodka-win64/NOTES", b"v0.7.7")]), release_zip(
-            extra=[("vodka-win64/NOTES", b"pre")])
-        self.publish([release_answer("v0.8.0-pre", ["vodka-pre-win64.zip"], prerelease=True, number=300100),
-                      release_answer("v0.7.7", ["vodka-win64.zip"], number=300050,
+        old, new, pre = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"v0.7.7")]), release_zip(
+            extra=[("alder-win64/NOTES", b"pre")])
+        self.publish([release_answer("v0.8.0-pre", ["alder-pre-win64.zip"], prerelease=True, number=300100),
+                      release_answer("v0.7.7", ["alder-win64.zip"], number=300050,
                                      published="2026-04-01T10:00:00Z"),
-                      release_answer("v0.7.6", ["vodka-old-win64.zip"], number=300001)],
-                     {"vodka-win64.zip": new, "vodka-old-win64.zip": old, "vodka-pre-win64.zip": pre})
+                      release_answer("v0.7.6", ["alder-old-win64.zip"], number=300001)],
+                     {"alder-win64.zip": new, "alder-old-win64.zip": old, "alder-pre-win64.zip": pre})
         self.assertEqual(library.add_release(self.cfg, REPO)["build"], "rel-v0.7.7-%s" % sha256(new)[:8])
         added = library.add_release(self.cfg, REPO, tag="v0.8.0-pre")
         self.assertEqual(added["build"], "rel-v0.8.0-pre-%s" % sha256(pre)[:8])
-        self.assertTrue(library.get_build(self.cfg, "vodka", added["build"])["source"]["prerelease"])
-        self.assertEqual(len(library.list_builds(self.cfg, "vodka")), 2)
+        self.assertTrue(library.get_build(self.cfg, "alder", added["build"])["source"]["prerelease"])
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 2)
         with self.assertRaises(library.Refused):
             library.add_release(self.cfg, REPO, tag="v9.9.9")
 
     def test_only_prereleases_needs_a_choice(self):
-        self.publish([release_answer("v1.0-pre", ["vodka-win64.zip"], prerelease=True)],
-                     {"vodka-win64.zip": release_zip()})
+        self.publish([release_answer("v1.0-pre", ["alder-win64.zip"], prerelease=True)],
+                     {"alder-win64.zip": release_zip()})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertIn("no stable release", str(caught.exception))
 
     def test_installers_only_are_refused(self):
-        self.publish([release_answer("v1.0.0", ["Vodka-Setup.exe"])], {"Vodka-Setup.exe": b"MZ constructed"})
+        self.publish([release_answer("v1.0.0", ["Alder-Setup.exe"])], {"Alder-Setup.exe": b"MZ constructed"})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertIn("installer", str(caught.exception).lower())
@@ -719,28 +719,28 @@ class Releases(ServerBase):
 
     def test_checksum_conflict_refuses_the_file(self):
         data = release_zip()
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip", "SHA256SUMS.txt"])],
-                     {"vodka-win64.zip": data, "SHA256SUMS.txt": ("%s  vodka-win64.zip\n" % ("0" * 64)).encode()})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip", "SHA256SUMS.txt"])],
+                     {"alder-win64.zip": data, "SHA256SUMS.txt": ("%s  alder-win64.zip\n" % ("0" * 64)).encode()})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertIn("checksums disagree", str(caught.exception))
-        self.assertEqual(self.asset_requests("vodka-win64.zip"), [])
+        self.assertEqual(self.asset_requests("alder-win64.zip"), [])
         self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")))
 
     def test_two_runner_programs_need_a_choice(self):
-        data = release_zip(extra=[("vodka-win64/bin/vodka-rdna.exe", pe_builder.runner_pe("LARP", VODKA_ID)),
-                                  ("vodka-win64/bin/shader-replace/rdna.bin", b"constructed rdna shader")])
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": data})
+        data = release_zip(extra=[("alder-win64/bin/alder-rdna.exe", pe_builder.runner_pe("LARP", ALDER_ID)),
+                                  ("alder-win64/bin/shader-replace/rdna.bin", b"constructed rdna shader")])
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
         with self.assertRaises(library.Ambiguous) as caught:
             library.add_release(self.cfg, REPO)
-        self.assertEqual(caught.exception.choices, ["vodka-win64/vodka.exe", "vodka-win64/bin/vodka-rdna.exe"])
+        self.assertEqual(caught.exception.choices, ["alder-win64/alder.exe", "alder-win64/bin/alder-rdna.exe"])
         self.assertTrue(self.staging_empty())
-        added = library.add_release(self.cfg, REPO, exe="vodka-win64/bin/vodka-rdna.exe")
+        added = library.add_release(self.cfg, REPO, exe="alder-win64/bin/alder-rdna.exe")
         self.assertEqual(tree(library.payload_dir(self.cfg, added["runner"], added["build"])),
-                         ["shader-replace/rdna.bin", "vodka-rdna.exe"])
+                         ["shader-replace/rdna.bin", "alder-rdna.exe"])
 
     def test_a_zip_without_a_runner_is_refused(self):
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip(runner=False)})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip(runner=False)})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertIn("no program in this release is a runner", str(caught.exception))
@@ -749,25 +749,25 @@ class Releases(ServerBase):
 
     def test_unsafe_zip_is_refused(self):
         data = zip_bytes([("../evil.exe", b"MZ")])
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": data})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertIn("zip was refused", str(caught.exception))
         self.assertTrue(self.staging_empty())
 
     def test_a_picked_build_added_to_a_release_runner_keeps_its_kind(self):
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         library.add_release(self.cfg, REPO)
-        exe = self.runner_folder("local", build_id=b"LIMITVODKA-BUILD-ID:local;")
-        added = library.add_picked(self.cfg, exe, runner_id="vodka")
-        self.assertEqual(added["runner"], "vodka")
-        source = library.get_runner(self.cfg, "vodka")["source"]
+        exe = self.runner_folder("local", build_id=b"LIMITALDER-BUILD-ID:local;")
+        added = library.add_picked(self.cfg, exe, runner_id="alder")
+        self.assertEqual(added["runner"], "alder")
+        source = library.get_runner(self.cfg, "alder")["source"]
         self.assertEqual((source["kind"], source["repo"], source["original_path"]), ("github-release", REPO, exe))
-        self.assertEqual(len(library.list_builds(self.cfg, "vodka")), 2)
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 2)
 
     def test_cancel_during_download_leaves_nothing(self):
         data = release_zip(big=3 << 20)
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": data})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
         cancel = threading.Event()
         phase = {"line": ""}
 
@@ -784,7 +784,7 @@ class Releases(ServerBase):
 
     def test_cancel_during_unpack_leaves_nothing_in_builds(self):
         data = release_zip(big=3 << 20)
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": data})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
         cancel = threading.Event()
         phase = {"line": ""}
 
@@ -802,31 +802,31 @@ class Releases(ServerBase):
 
     def test_list_releases(self):
         data = release_zip()
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip", "SHA256SUMS.txt"]),
-                      release_answer("v0.7.5", ["Vodka-Setup.exe"], number=200001)],
-                     {"vodka-win64.zip": data, "SHA256SUMS.txt": ("%s  vodka-win64.zip\n" % sha256(data)).encode(),
-                      "Vodka-Setup.exe": b"MZ"})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip", "SHA256SUMS.txt"]),
+                      release_answer("v0.7.5", ["Alder-Setup.exe"], number=200001)],
+                     {"alder-win64.zip": data, "SHA256SUMS.txt": ("%s  alder-win64.zip\n" % sha256(data)).encode(),
+                      "Alder-Setup.exe": b"MZ"})
         listed = library.list_releases(self.cfg, REPO)
         self.assertEqual(listed["repo"], REPO)
         self.assertIsNone(listed["runner"])
         first, second = listed["releases"]
-        self.assertEqual(first["asset"]["name"], "vodka-win64.zip")
+        self.assertEqual(first["asset"]["name"], "alder-win64.zip")
         self.assertEqual(first["in_library"], [])
         self.assertIsNone(second["asset"])
         self.assertTrue(second["reason"])
         added = library.add_release(self.cfg, REPO)
         listed = library.list_releases(self.cfg, REPO)
-        self.assertEqual(listed["runner"], "vodka")
+        self.assertEqual(listed["runner"], "alder")
         self.assertEqual(listed["releases"][0]["in_library"], [added["build"]])
 
     def test_check_updates_of_a_release_runner(self):
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         library.add_release(self.cfg, REPO)
         self.server.add("/%s/releases/latest" % REPO, 302,
                         {"Location": self.server.base + "/%s/releases/tag/v0.7.7" % REPO})
         found = library.check_updates(self.cfg)
-        self.assertEqual(found, [{"runner": "vodka", "kind": "release", "current": "v0.7.6", "available": "v0.7.7"}])
-        record = library.get_runner(self.cfg, "vodka")
+        self.assertEqual(found, [{"runner": "alder", "kind": "release", "current": "v0.7.6", "available": "v0.7.7"}])
+        record = library.get_runner(self.cfg, "alder")
         self.assertEqual(record["update"]["available"], "v0.7.7")
         self.assertEqual(library.list_runners(self.cfg)[0]["update"]["available"], "v0.7.7")
         # Within max_age the last answer is given without asking GitHub again.
@@ -835,7 +835,7 @@ class Releases(ServerBase):
         self.assertEqual(len(self.server.requests), count)
 
     def test_no_update_check_during_a_run(self):
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         library.add_release(self.cfg, REPO)
         self.server.add("/%s/releases/latest" % REPO, 302,
                         {"Location": self.server.base + "/%s/releases/tag/v0.7.7" % REPO})
@@ -843,23 +843,23 @@ class Releases(ServerBase):
         with mock.patch.object(library, "run_live", return_value=True):
             self.assertEqual(library.check_updates(self.cfg), [], "never checked: nothing to answer yet")
         self.assertEqual(len(self.server.requests), count, "no request while a run is live")
-        self.assertIsNone(library.get_runner(self.cfg, "vodka")["update"])
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["update"])
         found = library.check_updates(self.cfg)
         self.assertEqual(found[0]["available"], "v0.7.7")
         count = len(self.server.requests)
         with mock.patch.object(library, "run_live", return_value=True):
-            self.assertEqual(library.check_updates(self.cfg, "vodka"), found, "the last answer, not a new one")
+            self.assertEqual(library.check_updates(self.cfg, "alder"), found, "the last answer, not a new one")
         self.assertEqual(len(self.server.requests), count)
 
     def test_a_replaced_release_is_a_new_build(self):
         first = release_zip()
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": first})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": first})
         old = library.add_release(self.cfg, REPO)
         listed = library.list_releases(self.cfg, REPO)["releases"][0]
         self.assertEqual((listed["in_library"], listed["replaced"], listed["note"]), ([old["build"]], False, None))
         # The publisher uploads another file under the same tag (gh release upload --clobber).
-        second = release_zip(extra=[("vodka-win64/NOTES", b"rebuilt and uploaded again")])
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": second})
+        second = release_zip(extra=[("alder-win64/NOTES", b"rebuilt and uploaded again")])
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": second})
         # Later, when the cached answer of the release list is no longer fresh (github.FRESH_S).
         shutil.rmtree(os.path.join(self.root, "gh-cache"))
         listed = library.list_releases(self.cfg, REPO)["releases"][0]
@@ -871,23 +871,23 @@ class Releases(ServerBase):
         self.assertEqual(new["build"], "rel-v0.7.6-%s" % sha256(second)[:8])
         self.assertNotEqual(new["build"], old["build"])
         self.assertTrue(any("the publisher replaced release v0.7.6" in text for text in new["warnings"]))
-        record = library.get_build(self.cfg, "vodka", new["build"])
+        record = library.get_build(self.cfg, "alder", new["build"])
         self.assertIn("the publisher replaced", " ".join(record["warnings"]))
         both = {old["build"], new["build"]}
-        self.assertEqual({build["key"] for build in library.list_builds(self.cfg, "vodka")}, both)
+        self.assertEqual({build["key"] for build in library.list_builds(self.cfg, "alder")}, both)
         listed = library.list_releases(self.cfg, REPO)["releases"][0]
         self.assertEqual((set(listed["in_library"]), listed["replaced"]), (both, False))
 
     def test_a_vanished_repository_keeps_its_builds(self):
-        self.publish([release_answer("v0.7.6", ["vodka-win64.zip"])], {"vodka-win64.zip": release_zip()})
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         added = library.add_release(self.cfg, REPO)
         self.server.add("/%s/releases/latest" % REPO, 404, {}, b"")
         self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 404, {}, b"")
-        found = library.check_updates(self.cfg, "vodka")
+        found = library.check_updates(self.cfg, "alder")
         self.assertTrue(found[0].get("error"))
-        record = library.get_runner(self.cfg, "vodka")
+        record = library.get_runner(self.cfg, "alder")
         self.assertTrue(record["unavailable_since"])
-        self.assertEqual(library.get_build(self.cfg, "vodka", added["build"])["key"], added["build"])
+        self.assertEqual(library.get_build(self.cfg, "alder", added["build"])["key"], added["build"])
 
 
 # ---------------------------------------------------------------- moving the data folders
@@ -973,7 +973,7 @@ class MoveData(Base):
         with mock.patch.object(library, "run_live", return_value=True):
             with self.assertRaises(library.Busy):
                 library.move_data(self.cfg, "library", os.path.join(self.root, "newlib"))
-        with library.activity("downloading example-owner/vodka"):
+        with library.activity("downloading example-owner/alder"):
             with self.assertRaises(library.Busy):
                 library.move_data(self.cfg, "library", os.path.join(self.root, "newlib"))
         self.assertEqual(self.settings(), {})
@@ -1242,7 +1242,7 @@ class NvProfile(Base):
                 self.assertEqual(args, ["nvprofile"])
                 self.assertEqual(owner, 1234)
                 self.assertEqual(exe, os.path.join(library.hosts_dir(self.cfg, self.added["runner"]),
-                                                   "%s-shvi" % self.added["build"], "vodka.exe"))
+                                                   "%s-shvi" % self.added["build"], "alder.exe"))
         self.assertIn("administrator", library.NVPROFILE_TEXT[2][1])
         record = library.get_runner(self.cfg, self.added["runner"])["nvprofile"][self.added["build"]]
         self.assertEqual((record["state"], record["code"]), ("nothing_to_do", 3))

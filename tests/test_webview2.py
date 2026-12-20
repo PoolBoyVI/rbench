@@ -20,7 +20,7 @@ import core_support
 from rbench import webview2
 
 WINDOWS = sys.platform == "win32"
-GAME_AND_RUNNER_IMAGES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe",
+GAME_AND_RUNNER_IMAGES = ("alder.exe", "birch.exe", "spruce.exe", "game_scarlett_master.exe",
                           "kelvaroq-engine.exe", "Kelvaroq.exe")
 
 

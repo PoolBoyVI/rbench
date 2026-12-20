@@ -21,7 +21,7 @@ sys.dont_write_bytecode = True
 
 import test_analyse  # noqa: E402
 
-RUN_ID = "20261107T090000Z-vodka-a"
+RUN_ID = "20261107T090000Z-alder-a"
 ZONES = ((1, "island-road", 6.0), (2, "downtown", 3.0))
 
 
@@ -44,7 +44,7 @@ def write(target=HERE):
         with open(os.path.join(folder, "presentmon-frames.csv"), "wb") as handle:
             handle.write(b"\r\n".join(kept) + b"\r\n")
         record = {"schema": "rbench-run-1", "id": RUN_ID, "created_utc": "2026-11-07T09:00:00Z",
-                  "runner": {"name": "vodka", "exe_name": "vodka.exe", "process_id": info["run"]["runner"]["process_id"]},
+                  "runner": {"name": "alder", "exe_name": "alder.exe", "process_id": info["run"]["runner"]["process_id"]},
                   "passes": info["passes"], "qpc_hz": test_analyse.HZ, "status": "complete"}
         with open(os.path.join(folder, "run.json"), "w", encoding="utf-8", newline="\n") as handle:
             json.dump(record, handle, indent=1, sort_keys=True)

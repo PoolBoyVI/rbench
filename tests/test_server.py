@@ -139,7 +139,7 @@ class Security(Base):
 
     def test_a_change_without_the_header_is_403(self):
         self.client.login()
-        body = {"runs": ["vodka"], "preset": "a", "zones": "1"}
+        body = {"runs": ["alder"], "preset": "a", "zones": "1"}
         self.assertEqual(self.client.request("POST", "/api/jobs/plan", body)[0], 403)
         self.assertEqual(self.client.request("POST", "/api/jobs/plan", body, {"X-Rbench": "0"})[0], 403)
         self.assertEqual(self.client.request("PUT", "/api/settings", {})[0], 403)
@@ -153,9 +153,9 @@ class Security(Base):
         for headers in ({"Origin": "http://evil.example"}, {"Origin": "http://localhost:%d" % self.server.port},
                         {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}):
             with self.subTest(headers=headers):
-                self.assertEqual(self.client.json("POST", "/api/jobs/plan", {"runs": ["vodka"]}, headers)[0], 403)
+                self.assertEqual(self.client.json("POST", "/api/jobs/plan", {"runs": ["alder"]}, headers)[0], 403)
         same = {"Origin": self.server.origin, "Sec-Fetch-Site": "same-origin"}
-        self.assertEqual(self.client.json("POST", "/api/jobs/plan", {"runs": ["vodka"], "preset": "a"}, same)[0],
+        self.assertEqual(self.client.json("POST", "/api/jobs/plan", {"runs": ["alder"], "preset": "a"}, same)[0],
                          200)
 
     def test_no_cors_and_the_csp_on_every_answer(self):
@@ -216,7 +216,7 @@ class Files(Base):
                                               headers={"X-Rbench": "1", "Content-Type": "application/json"})
         self.assertEqual(status, 400)
         self.assertEqual(json.loads(body)["error"]["code"], "invalid")
-        status, _, _ = self.client.request("POST", "/api/jobs/plan", raw_body=b"runs=vodka",
+        status, _, _ = self.client.request("POST", "/api/jobs/plan", raw_body=b"runs=alder",
                                            headers={"X-Rbench": "1",
                                                     "Content-Type": "application/x-www-form-urlencoded"})
         self.assertEqual(status, 415)

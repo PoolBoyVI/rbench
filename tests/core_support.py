@@ -6,8 +6,8 @@ other owners' modules, and helpers that look for left-over processes.
 The stand-ins make the harness tests independent of the real presets,
 capture and analysis modules: those have their own tests. They are put into
 sys.modules only for the duration of a test. stub_library() stands in for the
-runner library (WP-E2, design 7.3.5) with constructed records: "my-vodka" (a
-picked vodka build, profile vodka) and "tequila" (a release of a LARP fork whose
+runner library (WP-E2, design 7.3.5) with constructed records: "my-alder" (a
+picked alder build, profile alder) and "tequila" (a release of a LARP fork whose
 detection found the prefix TEQUILA, profile larp-generic). Every value here is
 made up; nothing comes from a real PC, runner or game file.
 """
@@ -262,16 +262,16 @@ FAKE_EXE_SHA256 = "0123456789abcdef" * 4
 def library_records():
     """Constructed runner.json and build.json records (app-runner-1, app-build-1)."""
     return {
-        "my-vodka": {
-            "runner": {"schema": "app-runner-1", "id": "my-vodka", "name": "vodka (my fork)", "profile": "vodka",
+        "my-alder": {
+            "runner": {"schema": "app-runner-1", "id": "my-alder", "name": "alder (my fork)", "profile": "alder",
                        "source": {"kind": "picked"},
-                       "detected": {"prefix": "LARP", "exe_name": "vodka.exe", "family": "larp"},
+                       "detected": {"prefix": "LARP", "exe_name": "alder.exe", "family": "larp"},
                        "added_utc": "2026-12-16T00:00:00Z", "default_build": "exe-0123456789ab"},
             "builds": {"exe-0123456789ab": {
-                "schema": "app-build-1", "runner": "my-vodka", "key": "exe-0123456789ab",
-                "source": {"kind": "picked", "file_name": "vodka.exe"},
-                "exe": {"name": "vodka.exe", "sha256": FAKE_EXE_SHA256, "bytes": 1024,
-                        "build_id": "VODKA-BUILD-ID:dev", "prefix": "LARP"}}},
+                "schema": "app-build-1", "runner": "my-alder", "key": "exe-0123456789ab",
+                "source": {"kind": "picked", "file_name": "alder.exe"},
+                "exe": {"name": "alder.exe", "sha256": FAKE_EXE_SHA256, "bytes": 1024,
+                        "build_id": "ALDER-BUILD-ID:dev", "prefix": "LARP"}}},
         },
         "tequila": {
             "runner": {"schema": "app-runner-1", "id": "tequila", "name": "Tequila (a LARP fork)",
@@ -357,7 +357,7 @@ def only_run_dir(work_dir):
     return os.path.join(runs, names[0])
 
 
-def run_fake(work_dir, runner="vodka", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
+def run_fake(work_dir, runner="alder", zones="4", fail="", speed=40, stubs=True, kelvaroq_result=None,
              without=(), during=None, display="", library=None, capture=True, **arguments):
     """One harness run with the fake runner in work_dir. Returns a dict with
     "code", "run_dir" (None when no folder was made), "record", "output" and

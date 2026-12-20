@@ -81,7 +81,7 @@ class Refusals(TempDir):
     """start() must refuse before anything is started."""
 
     def test_process_name_must_be_a_plain_file_name(self):
-        for name in ("", None, "vodka.exe --process_id 1", "a b.exe", "..\\vodka.exe", "C:\\x\\vodka.exe"):
+        for name in ("", None, "alder.exe --process_id 1", "a b.exe", "..\\alder.exe", "C:\\x\\alder.exe"):
             capture = presentmon.Capture(os.path.join(self.dir, "pm.exe"), "00", self.dir, name)
             with self.assertRaises(presentmon.CaptureError):
                 capture.start()
@@ -432,7 +432,7 @@ class StandIn(TempDir):
 
 class Fake(TempDir):
     def test_file_is_in_presentmons_format_and_covers_start_to_stop(self):
-        capture = presentmon.FakeCapture("unused.exe", "unused", os.path.join(self.dir, "run"), "vodka.exe")
+        capture = presentmon.FakeCapture("unused.exe", "unused", os.path.join(self.dir, "run"), "alder.exe")
         capture.set_process_id(4321)
         capture.start()
         time.sleep(0.5)
@@ -451,7 +451,7 @@ class Fake(TempDir):
         health = data["health"]
         self.assertEqual(health["problems"], [])
         self.assertTrue(health["usable"] and health["ms_between_presents_consistent"] and health["qpc_monotonic"])
-        self.assertEqual(health["applications"], ["vodka.exe"])
+        self.assertEqual(health["applications"], ["alder.exe"])
         self.assertEqual(health["rows"], record["rows"])
         elapsed = (record["qpc_stop_requested"] - record["qpc_started"]) / presentmon.qpc_hz()
         self.assertGreater(health["rows"], 0.6 * 30 * elapsed)
@@ -461,7 +461,7 @@ class Fake(TempDir):
         self.assertEqual(capture.stop(), record)
 
     def test_about_thirty_presents_a_second_with_a_few_long_frames(self):
-        capture = presentmon.FakeCapture("", "", self.dir, "vodka.exe")
+        capture = presentmon.FakeCapture("", "", self.dir, "alder.exe")
         capture.set_process_id(7)
         hz = 10_000_000
         rows = capture._write(1_000_000_000, 1_000_000_000 + 60 * hz, hz)
@@ -479,7 +479,7 @@ class Fake(TempDir):
             self.assertEqual(handle.read(), first)      # the same stamps give the same file
 
     def test_abort_keeps_what_was_captured(self):
-        capture = presentmon.FakeCapture("", "", self.dir, "vodka.exe")
+        capture = presentmon.FakeCapture("", "", self.dir, "alder.exe")
         capture.abort()                                  # before a start: nothing happens
         self.assertFalse(os.path.exists(capture.csv_path))
         capture.start()
@@ -489,14 +489,14 @@ class Fake(TempDir):
         self.assertTrue(capture.stop()["aborted"])
 
     def test_misuse(self):
-        capture = presentmon.FakeCapture("", "", self.dir, "vodka.exe")
+        capture = presentmon.FakeCapture("", "", self.dir, "alder.exe")
         with self.assertRaises(presentmon.CaptureError):
             capture.stop()
         capture.start()
         with self.assertRaises(presentmon.CaptureError):
             capture.start()
         capture.stop()
-        again = presentmon.FakeCapture("", "", self.dir, "vodka.exe")
+        again = presentmon.FakeCapture("", "", self.dir, "alder.exe")
         with self.assertRaisesRegex(presentmon.CaptureError, "already exists"):
             again.start()
 

@@ -56,14 +56,14 @@ class ConfigTest(unittest.TestCase):
         path = self.write({
             "work_dir": "%DATAROOT%", "game_exe": "%DATAROOT%\\game\\game.exe", "fake": True,
             "kelvaroq": {"game": "2"},
-            "runners": {"vodka": {"exe": "%DATAROOT%\\v\\vodka.exe", "cache_dir": "%DATAROOT%\\vc"}}})
+            "runners": {"alder": {"exe": "%DATAROOT%\\v\\alder.exe", "cache_dir": "%DATAROOT%\\vc"}}})
         cfg = config.load_config(path, environ=self.env)
         self.assertEqual(cfg["work_dir"], "D:\\data")
         self.assertEqual(cfg["game_exe"], "D:\\data\\game\\game.exe")
         self.assertTrue(cfg["fake"])
         self.assertEqual(cfg["kelvaroq"]["game"], "2")
         self.assertEqual(cfg["kelvaroq"]["install_dir"], "C:\\Users\\someone\\AppData\\Local\\Programs\\Kelvaroq")
-        self.assertEqual(cfg["runners"]["vodka"], {"exe": "D:\\data\\v\\vodka.exe", "cache_dir": "D:\\data\\vc"})
+        self.assertEqual(cfg["runners"]["alder"], {"exe": "D:\\data\\v\\alder.exe", "cache_dir": "D:\\data\\vc"})
         self.assertEqual(cfg["presentmon_exe"], "D:\\data\\tools\\presentmon\\" + config.PRESENTMON_NAME)
         self.assertEqual(cfg["_path"], path)
         self.assertEqual(cfg["_unknown_keys"], [])
@@ -81,9 +81,9 @@ class ConfigTest(unittest.TestCase):
             ({"fake": "yes"}, "fake"),
             ({"presentmon_sha256": "abc"}, "presentmon_sha256"),
             ({"runners": {"larp": {"exe": "C:\\x\\larp.exe", "cache_dir": "C:\\c"}}}, "unknown runner"),
-            ({"runners": {"vodka": {"exe": "C:\\x\\vodka.exe"}}}, "cache_dir"),
-            ({"runners": {"vodka": {"exe": "C:\\x\\vodka", "cache_dir": "C:\\c"}}}, ".exe"),
-            ({"runners": {"vodka": {"exe": "C:\\x\\vodka.exe", "cache_dir": "C:\\c", "mods": "C:\\m"}}}, "unknown key"),
+            ({"runners": {"alder": {"exe": "C:\\x\\alder.exe"}}}, "cache_dir"),
+            ({"runners": {"alder": {"exe": "C:\\x\\alder", "cache_dir": "C:\\c"}}}, ".exe"),
+            ({"runners": {"alder": {"exe": "C:\\x\\alder.exe", "cache_dir": "C:\\c", "mods": "C:\\m"}}}, "unknown key"),
             ({"kelvaroq": {"game": ""}}, "kelvaroq.game"),
             ({"runners": []}, "runners"),
             ({"defaults": {"repeats": 0}}, "defaults.repeats"),
@@ -132,7 +132,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.hosts_dir(cfg), "D:\\data\\hosts")
         self.assertEqual(config.vendor_dir(cfg), "D:\\data\\vendor")
         with self.assertRaises(config.ConfigError):
-            config.runner_config(cfg, "vodka")
+            config.runner_config(cfg, "alder")
         moved = config.load_config(self.write({"work_dir": "D:\\data", "runs_dir": "E:\\elsewhere\\runs"}),
                                    environ=self.env)
         self.assertEqual(config.runs_dir(moved), "E:\\elsewhere\\runs")

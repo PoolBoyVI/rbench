@@ -119,7 +119,7 @@ class RealFlights(unittest.TestCase):
 
     def test_smoke_flights_pass(self):
         the_route = real_route()
-        for runner in ("vodka", "kovak", "yotikz"):
+        for runner in ("alder", "birch", "spruce"):
             with self.subTest(runner=runner):
                 rows, problems = camcheck.read_camera_csv(
                     os.path.join(cs.FIXTURES, cs.SMOKE[runner]["name"] + "-p1-flight-camera.csv"))
@@ -128,12 +128,12 @@ class RealFlights(unittest.TestCase):
                 self.assertEqual(result["status"], "pass", result["reasons"])
                 self.assertLess(result["max_error_m"], 0.001)
                 self.assertLess(result["end_error_m"], 0.001)
-        # yotikz's 1132 ms hitch left one sample late, and one alone is no failure
+        # spruce's 1132 ms hitch left one sample late, and one alone is no failure
         self.assertEqual(result["late_rows"], 1)
         self.assertGreater(result["lag_max_s"], 1.0)
 
     def test_smoke_quarters(self):
-        for runner in ("vodka", "kovak", "yotikz"):
+        for runner in ("alder", "birch", "spruce"):
             window = cs.smoke_windows(runner)[0]
             result = camcheck.check_quarters(window["start_qpc"], window["checkpoints_qpc"], window["end_qpc"],
                                              window["qpc_hz"], 60)

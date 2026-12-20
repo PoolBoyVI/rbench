@@ -826,7 +826,7 @@ ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
 ROUTE_PLACEHOLDER = "<run>"
 ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
-DISPLAY_NAMES = {"vodka": "vodka", "kovak": "Kovak", "yotikz": "yotikz", "kelvaroq": "Kelvaroq"}
+DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce", "kelvaroq": "Kelvaroq"}
 KELVAROQ = "kelvaroq"
 KELVAROQ_CAVEAT = "the launcher runner uses its own hook, plugin and warm-up"
 # The caveat fields the Kelvaroq sentence above already speaks for.

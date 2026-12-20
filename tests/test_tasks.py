@@ -35,12 +35,12 @@ class Registry(unittest.TestCase):
             progress(bytes=20, total=20, compiled=None)
             return {"build": "exe-0123456789ab", "sum": a + b, "extra": extra, "kept": {1, 2}}
 
-        task_id = self.registry.start_task("unpack", work, 1, 2, runner="my-vodka", extra="x")
+        task_id = self.registry.start_task("unpack", work, 1, 2, runner="my-alder", extra="x")
         self.assertRegex(task_id, r"^T\d{6}[0-9a-f]{6}$")
         snapshot = self.registry.wait(task_id, 10)
         self.assertEqual(snapshot["status"], "ok")
         self.assertEqual(snapshot["result"], {"build": "exe-0123456789ab", "sum": 3, "extra": "x", "kept": [1, 2]})
-        self.assertEqual((snapshot["kind"], snapshot["runner"], snapshot["task"]), ("unpack", "my-vodka", task_id))
+        self.assertEqual((snapshot["kind"], snapshot["runner"], snapshot["task"]), ("unpack", "my-alder", task_id))
         self.assertTrue(seen["thread"].startswith("rbench-task-"))
         self.assertIsInstance(seen["cancel"], threading.Event)
         self.assertEqual(snapshot["progress"]["line"], "starting")
@@ -50,7 +50,7 @@ class Registry(unittest.TestCase):
         self.assertEqual(kinds[-1], "task_finished")
         self.assertIn("task_progress", kinds)
         started = self.emitter.replay(0)[0]["data"]
-        self.assertEqual(started, {"task": task_id, "kind": "unpack", "runner": "my-vodka"})
+        self.assertEqual(started, {"task": task_id, "kind": "unpack", "runner": "my-alder"})
         end = finished(self.emitter, task_id)[0]["data"]
         self.assertEqual(end, {"task": task_id, "status": "ok", "build": "exe-0123456789ab", "message": None})
         self.assertNotIn("compiled", self.emitter.replay(0)[-2]["data"])

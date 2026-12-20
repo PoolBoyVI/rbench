@@ -28,9 +28,9 @@ import pe_builder  # noqa: E402
 FIXTURE_RUN_SETS = (os.path.join(TESTS, "fixtures", "compare", "repeats"),
                     os.path.join(TESTS, "fixtures", "compare", "single"),
                     os.path.join(TESTS, "fixtures", "series"))
-SERIES_RUN = "20261107T090000Z-vodka-a"
-VODKA_RUN = "20261102T090000Z-vodka-a"
-KOVAK_RUN = "20261102T093000Z-kovak-a"
+SERIES_RUN = "20261107T090000Z-alder-a"
+ALDER_RUN = "20261102T090000Z-alder-a"
+BIRCH_RUN = "20261102T093000Z-birch-a"
 
 # Design 7.3.9, row by row (method, path). api.ROUTES must be exactly this table.
 DESIGN_TABLE = [
@@ -120,7 +120,7 @@ class Env:
                     report.write_report(os.path.join(runs, name))
         return runs
 
-    def add_runner(self, folder, exe_name="vodka.exe", prefix="LARP", **options):
+    def add_runner(self, folder, exe_name="alder.exe", prefix="LARP", **options):
         exe = pe_builder.write_runner_folder(os.path.join(self.root, "src", folder), exe_name=exe_name,
                                              prefix=prefix, **options)
         return self.library.add_picked(self.cfg, exe), exe
@@ -170,7 +170,7 @@ class Contract(unittest.TestCase):
     def test_every_route_answers_its_documented_shape(self):
         env = Env(self)
         env.copy_runs()
-        added, exe = env.add_runner("my-vodka")
+        added, exe = env.add_runner("my-alder")
         self.runner, self.build = added["runner"], added["build"]
         spare, _ = env.add_runner("tequila", exe_name="tequila.exe", prefix="TEQUILA",
                                   build_id=b"TEQUILA-BUILD-ID:dev;")
@@ -259,7 +259,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(by_id[self.runner]["kind"], "library")
         self.assertEqual(by_id[self.runner]["builds"][0]["key"], self.build)
         self.assertEqual(by_id["kelvaroq"]["kind"], "kelvaroq")
-        self.assertEqual(by_id["vodka"]["kind"], "fake")
+        self.assertEqual(by_id["alder"]["kind"], "fake")
 
     def case_runners_running(self):
         data = self.ok("GET", "/api/runners/running")
@@ -274,10 +274,10 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.call("POST", "/api/runners/inspect", {"path": "relative.exe"})[0], 400)
 
     def case_runners_add(self):
-        again = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", "kovak-fork"),
-                                               exe_name="kovak.exe", prefix="LARP")
+        again = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", "birch-fork"),
+                                               exe_name="birch.exe", prefix="LARP")
         snapshot = self.task_ends(self.ok("POST", "/api/runners", {"kind": "picked", "path": again,
-                                                                    "display_name": "kovak fork"}))
+                                                                    "display_name": "birch fork"}))
         self.assertEqual(snapshot["kind"], "unpack")
         self.assertTrue(snapshot["result"]["runner"])
         release = self.task_ends(self.ok("POST", "/api/runners", {"kind": "release", "repo": "example/runner",
@@ -326,9 +326,9 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.call("POST", "/api/runners/no-such/update", {"kind": "release"})[0], 404)
 
     def case_runner_put(self):
-        data = self.ok("PUT", "/api/runners/%s" % self.runner, {"display_name": "Vodka (mine)"})
+        data = self.ok("PUT", "/api/runners/%s" % self.runner, {"display_name": "Alder (mine)"})
         keys(self, data, "id", "display_name", "builds", "default_build")
-        self.assertEqual(data["display_name"], "Vodka (mine)")
+        self.assertEqual(data["display_name"], "Alder (mine)")
         self.assertEqual(self.env.call("PUT", "/api/runners/%s" % self.runner, {"display_name": 3})[0], 400)
 
     def case_runner_remove_build(self):
@@ -356,11 +356,11 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.call("POST", "/api/runners/%s/builds/none/nvprofile" % self.runner)[0], 404)
 
     def case_runner_play(self):
-        data = self.ok("POST", "/api/runners/vodka/play", {"build": None, "purpose": "profile", "data_dir": None})
+        data = self.ok("POST", "/api/runners/alder/play", {"build": None, "purpose": "profile", "data_dir": None})
         snapshot = self.task_ends(data)
         self.assertEqual(snapshot["kind"], "play")
         self.assertEqual(snapshot["result"]["play"]["purpose"], "profile")
-        self.assertEqual(self.env.call("POST", "/api/runners/vodka/play", {"purpose": "race"})[0], 400)
+        self.assertEqual(self.env.call("POST", "/api/runners/alder/play", {"purpose": "race"})[0], 400)
 
     def case_tasks_list(self):
         data = self.ok("GET", "/api/tasks")
@@ -414,7 +414,7 @@ class Contract(unittest.TestCase):
         saved = self.ok("POST", "/api/runs/%s/export" % result["run"], {"fmt": "lab"})
         self.assertTrue(saved["path"].endswith("-lab-frames.csv"), saved)
         self.assertTrue(os.path.isfile(saved["path"]))
-        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "xlsx"})[0], 400)
+        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % ALDER_RUN, {"fmt": "xlsx"})[0], 400)
         again = self.ok("POST", "/api/timed", {"process": target["exe"], "scene": "Beach", "countdown": 3,
                                                "standard": "portwatch-lab", "upscaler": "dlss"})
         self.assertEqual((again["standard"], again["seconds"]), ("portwatch-lab", 120))
@@ -434,7 +434,7 @@ class Contract(unittest.TestCase):
         keys(self, data, "installed", "version", "supported", "support", "reason")
 
     def case_jobs_plan(self):
-        data = self.ok("POST", "/api/jobs/plan", {"runs": ["vodka"], "preset": "a", "zones": "1"})
+        data = self.ok("POST", "/api/jobs/plan", {"runs": ["alder"], "preset": "a", "zones": "1"})
         keys(self, data, "schema", "request", "runs")
         self.assertEqual(data["schema"], "rbench-plan-1")
         code, data, _ = self.env.call("POST", "/api/jobs/plan", {"runs": []})
@@ -444,7 +444,7 @@ class Contract(unittest.TestCase):
     def case_jobs_start(self):
         watcher = self.env.emitter.subscribe()
         self.addCleanup(self.env.emitter.unsubscribe, watcher)
-        request = {"runs": ["kovak"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        request = {"runs": ["birch"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
         with core_support.stub_modules(capture=True):
             data = self.ok("POST", "/api/jobs", request)
             self.assertEqual(set(data), {"job"})
@@ -500,23 +500,23 @@ class Contract(unittest.TestCase):
     def case_runs_list(self):
         data = self.ok("GET", "/api/runs")
         self.assertIsInstance(data, list)
-        self.assertIn(VODKA_RUN, [row["id"] for row in data])
+        self.assertIn(ALDER_RUN, [row["id"] for row in data])
         for row in data:
             keys(self, row, "id", "runner", "verdict", "label", "created_utc")
-        only = self.ok("GET", "/api/runs", query={"runner": ["kovak"], "limit": ["2"]})
+        only = self.ok("GET", "/api/runs", query={"runner": ["birch"], "limit": ["2"]})
         self.assertEqual(len(only), 2)
-        self.assertEqual({row["runner"] for row in only}, {"kovak"})
+        self.assertEqual({row["runner"] for row in only}, {"birch"})
         self.assertEqual(self.env.call("GET", "/api/runs", query={"limit": ["many"]})[0], 400)
 
     def case_run_detail(self):
-        data = self.ok("GET", "/api/runs/%s" % VODKA_RUN)
+        data = self.ok("GET", "/api/runs/%s" % ALDER_RUN)
         keys(self, data, "schema", "summary")
-        self.assertEqual(data["summary"]["id"], VODKA_RUN)
+        self.assertEqual(data["summary"]["id"], ALDER_RUN)
         for wrong in ("20991231T000000Z-none-a", "..", "a%5C..%5Cb"):
             self.assertEqual(self.env.call("GET", "/api/runs/%s" % wrong)[0], 404, wrong)
 
     def case_run_checks(self):
-        data = self.ok("GET", "/api/runs/%s/checks" % VODKA_RUN)
+        data = self.ok("GET", "/api/runs/%s/checks" % ALDER_RUN)
         keys(self, data, "verdict")
 
     def case_run_frames(self):
@@ -531,41 +531,41 @@ class Contract(unittest.TestCase):
         self.assertEqual(data["schema"], "rbench-histogram-1")
 
     def case_run_report(self):
-        code, text, response = self.env.call("GET", "/api/runs/%s/report.md" % VODKA_RUN)
+        code, text, response = self.env.call("GET", "/api/runs/%s/report.md" % ALDER_RUN)
         self.assertEqual(code, 200)
         self.assertTrue(response.content_type.startswith("text/markdown"))
-        self.assertIn(VODKA_RUN, text)
+        self.assertIn(ALDER_RUN, text)
 
     def case_run_label(self):
-        data = self.ok("PUT", "/api/runs/%s" % VODKA_RUN, {"label": "before the driver update"})
+        data = self.ok("PUT", "/api/runs/%s" % ALDER_RUN, {"label": "before the driver update"})
         self.assertIn("before the driver update", json.dumps(data))
-        self.assertEqual(self.env.call("PUT", "/api/runs/%s" % VODKA_RUN, {})[0], 400)
+        self.assertEqual(self.env.call("PUT", "/api/runs/%s" % ALDER_RUN, {})[0], 400)
 
     def case_run_open_folder(self):
-        self.assertEqual(self.ok("POST", "/api/runs/%s/open-folder" % VODKA_RUN), {})
+        self.assertEqual(self.ok("POST", "/api/runs/%s/open-folder" % ALDER_RUN), {})
         self.assertEqual(self.env.bridge.calls[-1][0], "open_path")
 
     def case_run_export(self):
-        data = self.ok("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "csv"})
+        data = self.ok("POST", "/api/runs/%s/export" % ALDER_RUN, {"fmt": "csv"})
         self.assertEqual(set(data), {"path"})
         self.assertTrue(os.path.isfile(data["path"]))
         self.assertTrue(data["path"].startswith(self.env.export_dir))
         self.env.bridge.answer("folder", None)
         try:
-            self.assertEqual(self.ok("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "md"}), {"path": None})
+            self.assertEqual(self.ok("POST", "/api/runs/%s/export" % ALDER_RUN, {"fmt": "md"}), {"path": None})
         finally:
             self.env.bridge.answer("folder", self.env.export_dir)
-        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % VODKA_RUN, {"fmt": "pdf"})[0], 400)
+        self.assertEqual(self.env.call("POST", "/api/runs/%s/export" % ALDER_RUN, {"fmt": "pdf"})[0], 400)
 
     def case_compare(self):
-        data = self.ok("POST", "/api/compare", {"runs": [VODKA_RUN, KOVAK_RUN], "include_invalid": False})
+        data = self.ok("POST", "/api/compare", {"runs": [ALDER_RUN, BIRCH_RUN], "include_invalid": False})
         keys(self, data, "schema", "runs")
         self.assertEqual(data["schema"], "rbench-compare-1")
         latest = self.ok("POST", "/api/compare", {})
         self.assertTrue(latest["picked"])
 
     def case_compare_export(self):
-        data = self.ok("POST", "/api/compare/export", {"runs": [VODKA_RUN, KOVAK_RUN], "include_invalid": False,
+        data = self.ok("POST", "/api/compare/export", {"runs": [ALDER_RUN, BIRCH_RUN], "include_invalid": False,
                                                        "fmt": "md"})
         self.assertTrue(os.path.isfile(data["path"]))
 
@@ -588,7 +588,7 @@ class Contract(unittest.TestCase):
         snapshot = self.task_ends(self.ok("POST", "/api/data/move", {"what": "runs", "dest": dest}))
         self.assertEqual(snapshot["kind"], "move")
         self.assertEqual(os.path.normcase(paths.runs_dir(self.env.cfg)), os.path.normcase(dest))
-        self.assertIn(VODKA_RUN, [row["id"] for row in self.ok("GET", "/api/runs")])
+        self.assertIn(ALDER_RUN, [row["id"] for row in self.ok("GET", "/api/runs")])
         self.assertEqual(self.env.call("POST", "/api/data/move", {"what": "everything"})[0], 400)
 
     def case_runtimes_status(self):
@@ -722,7 +722,7 @@ class PickedVersion(unittest.TestCase):
         self.env = Env(self)
 
     def add(self, folder, **extra):
-        exe = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", folder), exe_name="kovak.exe",
+        exe = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", folder), exe_name="birch.exe",
                                              prefix="LARP", build_id=("LARP-BUILD-ID:%s;" % folder).encode())
         code, data, _ = self.env.call("POST", "/api/runners", dict({"kind": "picked", "path": exe}, **extra))
         self.assertEqual(code, 200, data)
@@ -733,7 +733,7 @@ class PickedVersion(unittest.TestCase):
     def test_a_version_given_is_in_the_build_label(self):
         result = self.add("with-version", version="  v1.2.3 ")
         self.assertTrue(result["added"])
-        self.assertRegex(result["label"], r"^kovak\.exe v1\.2\.3 \(picked, exe [0-9a-f]{8}\)$")
+        self.assertRegex(result["label"], r"^birch\.exe v1\.2\.3 \(picked, exe [0-9a-f]{8}\)$")
         build = self.env.library.get_build(self.env.cfg, result["runner"], result["build"])
         self.assertEqual(build["source"]["version"], "v1.2.3")
 
@@ -742,7 +742,7 @@ class PickedVersion(unittest.TestCase):
                               ("number-version", {"version": 7})):
             with self.subTest(folder=folder):
                 result = self.add(folder, **extra)
-                self.assertRegex(result["label"], r"^kovak\.exe \(picked, exe [0-9a-f]{8}\)$")
+                self.assertRegex(result["label"], r"^birch\.exe \(picked, exe [0-9a-f]{8}\)$")
 
 
 class JobsAndTasks(unittest.TestCase):
@@ -754,7 +754,7 @@ class JobsAndTasks(unittest.TestCase):
     def test_a_job_refuses_a_second_job_and_heavy_tasks(self):
         watcher = self.env.emitter.subscribe()
         self.addCleanup(self.env.emitter.unsubscribe, watcher)
-        request = {"runs": ["yotikz"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        request = {"runs": ["spruce"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
         with core_support.stub_modules(capture=True):
             code, data, _ = self.env.call("POST", "/api/jobs", request)
             self.assertEqual(code, 200, data)
@@ -766,7 +766,7 @@ class JobsAndTasks(unittest.TestCase):
                                            ("POST", "/api/vise/install", None),
                                            ("POST", "/api/data/move", {"what": "runs",
                                                                        "dest": os.path.join(self.env.root, "x")}),
-                                           ("POST", "/api/runners/vodka/play", {"purpose": "save"}),
+                                           ("POST", "/api/runners/alder/play", {"purpose": "save"}),
                                            ("POST", "/api/runners", {"kind": "release", "repo": "example/r"})):
                     with self.subTest(path=path):
                         code, answer, _ = self.env.call(method, path, body)
@@ -783,7 +783,7 @@ class JobsAndTasks(unittest.TestCase):
     def test_a_job_waits_for_a_download(self):
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"}):
             started = self.env.call("POST", "/api/runtimes/install", {"names": ["d3d12"]})[1]
-        code, data, _ = self.env.call("POST", "/api/jobs", {"runs": ["vodka"], "preset": "a", "zones": "1"})
+        code, data, _ = self.env.call("POST", "/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"})
         self.assertEqual(code, 409)
         self.assertIn(started["task"], data["error"]["message"])
         self.assertEqual(self.env.api.close_question()["text"], "Cancel the runtimes task and close?")
@@ -842,7 +842,7 @@ class Cancel(unittest.TestCase):
         self.assertEqual(snapshot["kind"], "move")
         self.assertFalse(os.path.exists(dest), "a cancelled move removes its copy")
         self.assertEqual(os.path.normcase(paths.runs_dir(self.env.cfg)), os.path.normcase(runs))
-        self.assertIn(VODKA_RUN, os.listdir(runs))
+        self.assertIn(ALDER_RUN, os.listdir(runs))
         self.assertEqual(self.env.trash.items, [])
 
     def cancel_finished(self, task_id):

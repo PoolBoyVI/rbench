@@ -76,10 +76,10 @@ HASH_METHOD = ("SHA-256 of the UTF-8 text made of one line '<path>\\t<size>\\t<s
                "('7952987A/saves/...'), the lines sorted by path")
 PROFILE_HASH_METHOD = "datadir.digest: the same lines for the container's files, paths relative to the container"
 
-# Where a runner keeps its data without <P>_DATA_DIR: <exe dir>\data when it exists (vodka, Kovak), else
+# Where a runner keeps its data without <P>_DATA_DIR: <exe dir>\data when it exists (alder, Birch), else
 # %LOCALAPPDATA%\<folder>\data.
-DEFAULT_DATA = {"vodka": "larp", "kovak": "kovak", "yotikz": "yotikz"}
-BESIDE_EXE = ("vodka", "kovak")
+DEFAULT_DATA = {"alder": "larp", "birch": "birch", "spruce": "spruce"}
+BESIDE_EXE = ("alder", "birch")
 _BUSY_RETRY_S = 10.0
 
 

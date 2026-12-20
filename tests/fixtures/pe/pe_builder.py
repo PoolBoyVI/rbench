@@ -4,7 +4,7 @@
 images are built field by field in memory, with made-up strings, and are never started.
 
     build_pe(exports={"D3D12SDKVersion": 620}, imports=["xinput1_4.dll"], strings=[b"LARP_DATA_DIR", ...])
-    runner_pe("LARP", build_id=b"VODKA-BUILD-ID:dev;")       -> the bytes of a constructed runner of the family
+    runner_pe("LARP", build_id=b"ALDER-BUILD-ID:dev;")       -> the bytes of a constructed runner of the family
 
 The layout is a valid PE32+ (or PE32) header, a .text section with one `ret`, and a .rdata section holding the
 export directory, the import and delay-import directories, D3D12SDKVersion (a DWORD), D3D12SDKPath (a pointer to
@@ -161,7 +161,7 @@ def harness_strings(prefix, suffixes=HARNESS_SUFFIXES):
 def runner_pe(prefix, build_id=None, extra=(), sdk_version=620, xinput=True, delay_xinput=False, dll=False,
               machine=0x8664, pe32_plus=True, subsystem=3, suffixes=HARNESS_SUFFIXES, vc=True, sdk_path=True):
     """A constructed runner of the family: the export, the static import, the prefix's variables, --execute,
-    series-x and, when given, a build id (bytes such as b"LIMITVODKA-BUILD-ID:dev;")."""
+    series-x and, when given, a build id (bytes such as b"LIMITALDER-BUILD-ID:dev;")."""
     exports = {}
     if sdk_version is not None:
         exports["D3D12SDKVersion"] = sdk_version
@@ -195,7 +195,7 @@ def write_file(path, data):
     return path
 
 
-def write_runner_folder(folder, exe_name="vodka.exe", prefix="LARP", build_id=b"LIMITVODKA-BUILD-ID:dev;",
+def write_runner_folder(folder, exe_name="alder.exe", prefix="LARP", build_id=b"LIMITALDER-BUILD-ID:dev;",
                         shader="beside", d3d12=None, extra=(), stray=False, dlls=True, licence=True, **pe_options):
     """A constructed runner folder like a release or a cargo output: the program, shader-replace (beside it,
     "up" two folders above, or None), D3D12\\D3D12Core.dll of version d3d12 (None: no folder), SDL3.dll and a VC
@@ -218,7 +218,7 @@ def write_runner_folder(folder, exe_name="vodka.exe", prefix="LARP", build_id=b"
     if licence:
         write_file(os.path.join(folder, "LICENSE"), b"constructed licence text")
     if stray:
-        write_file(os.path.join(folder, "kovak.env"), b"CONSTRUCTED=1")
+        write_file(os.path.join(folder, "birch.env"), b"CONSTRUCTED=1")
         write_file(os.path.join(folder, "xinput1_4.dll"), b"MZ constructed proxy stand-in")
         write_file(os.path.join(folder, "mods", "constructed.mod"), b"constructed mod")
         write_file(os.path.join(folder, "cache", "constructed.bin"), b"constructed cache")

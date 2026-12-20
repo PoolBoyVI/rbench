@@ -42,6 +42,12 @@ class LoadPresets(unittest.TestCase):
         renamed["console"] = "series-s"
         self.assertNotEqual(presets.content_sha256(renamed), preset["content_sha256"])
 
+    def test_a_run_made_before_the_runner_blocks_were_renamed_ranks_with_todays(self):
+        for earlier, today in presets.EARLIER_CONTENT.items():
+            self.assertEqual(presets.recorded_content({"name": "a", "content_sha256": earlier}), today)
+        self.assertEqual({presets.load_preset(name)["content_sha256"] for name in ("a", "b", "a-taa1")},
+                         set(presets.EARLIER_CONTENT.values()))
+
     def test_the_files_of_earlier_releases_map_to_todays_presets(self):
         # The preset files of rbench 0.1.0 (main) differ from today's only in notes and title: a run that recorded
         # one of their file hashes ran with what today's file sets.
@@ -52,6 +58,7 @@ class LoadPresets(unittest.TestCase):
             current = presets.load_preset(name)
             self.assertEqual(content, current["content_sha256"], name)
             self.assertEqual(presets.recorded_content({"name": name, "sha256": digest}), content)
+            self.assertEqual(presets.recorded_content({"name": name, "content_sha256": content}), content)
             self.assertIsNone(presets.recorded_content({"name": "zz-other", "sha256": digest}),
                               "a file hash places a run only under the preset name it belongs to")
         current = presets.load_preset("b")
@@ -78,7 +85,7 @@ class LoadPresets(unittest.TestCase):
         self.assertEqual(taa1["kelvaroq"]["set"], dict(a["kelvaroq"]["set"], taa="1"))
         self.assertIsNone(taa1["kelvaroq"]["profile"])
         self.assertEqual(taa1["expect"], dict(a["expect"], title_settings=dict(a["expect"]["title_settings"], taa="1")))
-        for runner in ("vodka", "kovak", "yotikz"):
+        for runner in ("alder", "birch", "spruce"):
             self.assertEqual(presets.runner_expect(taa1, runner)["title_settings"]["taa"], "1")
 
     def test_the_presets_name_no_private_notes_and_b_not_kelvaroq(self):
@@ -127,8 +134,8 @@ class Validation(unittest.TestCase):
         self.assertIn("`name`", self.problems(lambda p: p.update(name="x")))
         self.assertIn("`console`", self.problems(lambda p: p.update(console="xbox")))
         self.assertIn("`notes`", self.problems(lambda p: p.update(notes="text")))
-        self.assertIn("unknown keys: colour", self.problems(lambda p: p["runners"]["yotikz"].update(colour=1)))
-        self.assertIn("only the profiles vodka, kovak, yotikz, larp-generic",
+        self.assertIn("unknown keys: colour", self.problems(lambda p: p["runners"]["spruce"].update(colour=1)))
+        self.assertIn("only the profiles alder, birch, spruce, larp-generic",
                       self.problems(lambda p: p["runners"].update(kelvaroq={})))
         self.assertIn("without the runner's prefix", self.problems(lambda p: p["env"].update(LARP_RESOLUTION="1")))
         self.assertIn("belongs to the harness", self.problems(lambda p: p["env"].update(DATA_DIR="C:\\x")))
@@ -146,7 +153,7 @@ class Validation(unittest.TestCase):
     def test_title_settings_may_be_named(self):
         preset = copy.deepcopy(self.preset)
         preset["expect"]["title_settings"] = {"advancedGraphics/grassLod": "1.0", "vehicle_hd_count": 2}
-        preset["runners"]["yotikz"]["expect"] = {"title_settings": {"grass_lod": "1"}}
+        preset["runners"]["spruce"]["expect"] = {"title_settings": {"grass_lod": "1"}}
         presets.validate(preset, "a")
 
 
@@ -154,42 +161,42 @@ class Environment(unittest.TestCase):
 
     def test_runner_variables(self):
         a = presets.load_preset("a")
-        self.assertEqual(presets.runner_env(a, "vodka"), {"LARP_RESOLUTION": "3840x2160", "LARP_DLSS_PRESET": "K"})
-        self.assertEqual(presets.runner_env(a, "kovak"), {"KOVAK_RESOLUTION": "3840x2160", "KOVAK_DLSS_PRESET": "K"})
-        self.assertEqual(presets.runner_env(a, "yotikz"), {"YOTIKZ_RESOLUTION": "3840x2160", "YOTIKZ_DLSS_PRESET": "K",
-                                                           "YOTIKZ_FULLSCREEN": "1"})
+        self.assertEqual(presets.runner_env(a, "alder"), {"LARP_RESOLUTION": "3840x2160", "LARP_DLSS_PRESET": "K"})
+        self.assertEqual(presets.runner_env(a, "birch"), {"BIRCH_RESOLUTION": "3840x2160", "BIRCH_DLSS_PRESET": "K"})
+        self.assertEqual(presets.runner_env(a, "spruce"), {"SPRUCE_RESOLUTION": "3840x2160", "SPRUCE_DLSS_PRESET": "K",
+                                                           "SPRUCE_FULLSCREEN": "1"})
         self.assertEqual(presets.runner_env(a, "kelvaroq"), {})
         b = presets.load_preset("b")
-        self.assertEqual(presets.runner_env(b, "vodka"), {"LARP_RESOLUTION": "3840x2160"})
+        self.assertEqual(presets.runner_env(b, "alder"), {"LARP_RESOLUTION": "3840x2160"})
 
     def test_env_remove(self):
         a = presets.load_preset("a")
-        a["runners"]["kovak"] = {"env_remove": ["DLSS_PRESET"]}
-        self.assertEqual(presets.runner_env(a, "kovak"), {"KOVAK_RESOLUTION": "3840x2160"})
+        a["runners"]["birch"] = {"env_remove": ["DLSS_PRESET"]}
+        self.assertEqual(presets.runner_env(a, "birch"), {"BIRCH_RESOLUTION": "3840x2160"})
 
     def test_harness_and_forbidden_variables(self):
-        self.assertIn("LARP_DATA_DIR", presets.harness_variables("vodka"))
-        self.assertIn("YOTIKZ_INPUT_SCRIPT", presets.harness_variables("yotikz"))
-        self.assertIn("KOVAK_FRAME_RATE", presets.forbidden_variables("kovak"))
-        self.assertIn("YOTIKZ_FRAME_CAP", presets.forbidden_variables("yotikz"))
-        self.assertNotIn("YOTIKZ_ULTRAWIDE", presets.forbidden_variables("yotikz"))
-        self.assertEqual(presets.forbidden_prefixes()[:3], ("LARP_", "KOVAK_", "YOTIKZ_"))
+        self.assertIn("LARP_DATA_DIR", presets.harness_variables("alder"))
+        self.assertIn("SPRUCE_INPUT_SCRIPT", presets.harness_variables("spruce"))
+        self.assertIn("BIRCH_FRAME_RATE", presets.forbidden_variables("birch"))
+        self.assertIn("SPRUCE_FRAME_CAP", presets.forbidden_variables("spruce"))
+        self.assertNotIn("SPRUCE_ULTRAWIDE", presets.forbidden_variables("spruce"))
+        self.assertEqual(presets.forbidden_prefixes()[:3], ("LARP_", "BIRCH_", "SPRUCE_"))
         with self.assertRaises(presets.PresetError):
             presets.harness_variables("kelvaroq")
 
     def test_environment_findings(self):
         a = presets.load_preset("a")
-        good = dict(presets.runner_env(a, "kovak"))
-        good.update({"KOVAK_DATA_DIR": "C:\\r\\data", "KOVAK_CACHE_DIR": "D:\\cache\\kovak", "BENCHMARK_PASS_COUNT": "6",
+        good = dict(presets.runner_env(a, "birch"))
+        good.update({"BIRCH_DATA_DIR": "C:\\r\\data", "BIRCH_CACHE_DIR": "D:\\cache\\birch", "BENCHMARK_PASS_COUNT": "6",
                      "RBENCH_PROXY": "1", "PATH": "C:\\Windows"})
-        self.assertEqual(presets.check_environment(a, "kovak", good), [])
+        self.assertEqual(presets.check_environment(a, "birch", good), [])
         cases = [
-            ({"KOVAK_DLSS_PRESET": None}, "fail", "KOVAK_DLSS_PRESET is not set"),
-            ({"KOVAK_RESOLUTION": "2560x1440"}, "fail", "KOVAK_RESOLUTION is 2560x1440"),
-            ({"KOVAK_REFLEX": "on"}, "fail", "changes the conditions"),
-            ({"KOVAK_LOG": "debug"}, "warn", "the preset does not name it"),
-            ({"LARP_UPSCALER": "off"}, "fail", "Kovak reads LARP_ names"),
-            ({"YOTIKZ_FULLSCREEN": "1"}, "warn", "belongs to another runner"),
+            ({"BIRCH_DLSS_PRESET": None}, "fail", "BIRCH_DLSS_PRESET is not set"),
+            ({"BIRCH_RESOLUTION": "2560x1440"}, "fail", "BIRCH_RESOLUTION is 2560x1440"),
+            ({"BIRCH_REFLEX": "on"}, "fail", "changes the conditions"),
+            ({"BIRCH_LOG": "debug"}, "warn", "the preset does not name it"),
+            ({"LARP_UPSCALER": "off"}, "fail", "Birch reads LARP_ names"),
+            ({"SPRUCE_FULLSCREEN": "1"}, "warn", "belongs to another runner"),
         ]
         for change, level, text in cases:
             with self.subTest(change=change):
@@ -199,20 +206,20 @@ class Environment(unittest.TestCase):
                         env.pop(name)
                     else:
                         env[name] = value
-                findings = presets.environment_findings(a, "kovak", env)
+                findings = presets.environment_findings(a, "birch", env)
                 self.assertEqual(len(findings), 1, findings)
                 self.assertEqual(findings[0][0], level)
                 self.assertIn(text, findings[0][1])
 
     def test_a_runner_follows_its_profile_and_prefix_not_its_id(self):
-        # Design 7.3.3: "my-vodka" (profile vodka) gets vodka's variables; "tequila" (larp-generic, prefix TEQUILA)
+        # Design 7.3.3: "my-alder" (profile alder) gets alder's variables; "tequila" (larp-generic, prefix TEQUILA)
         # gets the preset's variables with its own prefix and the union of the forbidden suffixes.
         a = presets.load_preset("a")
-        mine = runners.RunnerDef("my-vodka", "vodka (my fork)", runners.PROFILES["vodka"], "LARP", "vodka.exe",
+        mine = runners.RunnerDef("my-alder", "alder (my fork)", runners.PROFILES["alder"], "LARP", "alder.exe",
                                  600, 150, "exe-0123456789ab")
         tequila = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA",
                                     "tequila.exe", 1200, 600, "rel-v1.0.0-01234567")
-        self.assertEqual(presets.runner_env(a, mine), presets.runner_env(a, "vodka"))
+        self.assertEqual(presets.runner_env(a, mine), presets.runner_env(a, "alder"))
         self.assertEqual(presets.runner_env(a, tequila), {"TEQUILA_RESOLUTION": "3840x2160",
                                                           "TEQUILA_DLSS_PRESET": "K"})
         self.assertEqual(presets.runner_env(a, "larp-generic", "TEQUILA"), presets.runner_env(a, tequila))
@@ -224,15 +231,15 @@ class Environment(unittest.TestCase):
         self.assertEqual(presets.check_environment(a, tequila, env), [])
         findings = presets.environment_findings(a, tequila, dict(env, TEQUILA_REFLEX="on", TEQUILA_LOG="debug"))
         self.assertEqual(sorted(level for level, _ in findings), ["fail", "warn"])
-        self.assertEqual(presets.runner_expect(a, tequila), presets.runner_expect(a, "vodka"))
+        self.assertEqual(presets.runner_expect(a, tequila), presets.runner_expect(a, "alder"))
         self.assertEqual(presets.forbidden_prefixes(tequila)[-1], "TEQUILA_")
         with self.assertRaises(presets.PresetError):
             presets.runner_env(a, "larp-generic")
 
-    def test_larp_names_in_vodka_are_its_own(self):
+    def test_larp_names_in_alder_are_its_own(self):
         a = presets.load_preset("a")
-        env = dict(presets.runner_env(a, "vodka"), LARP_UPSCALER="off")
-        self.assertEqual(presets.environment_findings(a, "vodka", env)[0][0], "fail")
+        env = dict(presets.runner_env(a, "alder"), LARP_UPSCALER="off")
+        self.assertEqual(presets.environment_findings(a, "alder", env)[0][0], "fail")
 
 
 class ExpectAndPlan(unittest.TestCase):
@@ -240,10 +247,10 @@ class ExpectAndPlan(unittest.TestCase):
     def test_runner_expect_overrides(self):
         a = presets.load_preset("a")
         self.assertEqual(presets.runner_expect(a, "kelvaroq")["frame_rate_cap"], 60)
-        self.assertNotIn("frame_rate_cap", presets.runner_expect(a, "vodka"))
-        a["runners"]["yotikz"]["expect"] = {"dlss_preset": "M"}
-        self.assertEqual(presets.runner_expect(a, "yotikz")["dlss_preset"], "M")
-        self.assertEqual(presets.runner_expect(a, "vodka")["dlss_preset"], "K")
+        self.assertNotIn("frame_rate_cap", presets.runner_expect(a, "alder"))
+        a["runners"]["spruce"]["expect"] = {"dlss_preset": "M"}
+        self.assertEqual(presets.runner_expect(a, "spruce")["dlss_preset"], "M")
+        self.assertEqual(presets.runner_expect(a, "alder")["dlss_preset"], "K")
 
     def test_kelvaroq_plan(self):
         plan = presets.kelvaroq_plan(presets.load_preset("a"))
@@ -255,9 +262,9 @@ class ExpectAndPlan(unittest.TestCase):
 
     def test_settings_of_each_runner(self):
         a = presets.load_preset("a")
-        self.assertIn("display_mode", settings_ini.runner_settings(a, "vodka"))
-        self.assertNotIn("display_mode", settings_ini.runner_settings(a, "yotikz"))
-        self.assertEqual(settings_ini.runner_settings(a, "kovak")["upscaler_mode"], "quality")
+        self.assertIn("display_mode", settings_ini.runner_settings(a, "alder"))
+        self.assertNotIn("display_mode", settings_ini.runner_settings(a, "spruce"))
+        self.assertEqual(settings_ini.runner_settings(a, "birch")["upscaler_mode"], "quality")
 
 
 class PresetFolder(unittest.TestCase):

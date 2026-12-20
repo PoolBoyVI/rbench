@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
 from rbench import logcheck, presets  # noqa: E402
 
-SOURCE = ("vodka", "kovak", "yotikz")
+SOURCE = ("alder", "birch", "spruce")
 
 
 def conditions(runner, log_text, preset_name="a", preset=None, env=True):
@@ -71,8 +71,8 @@ class ConstructedPresetLogs(unittest.TestCase):
                 odd = {item["id"]: item["status"] for item in out if item["status"] != "pass"}
                 self.assertEqual(odd, {"conditions.render_size": "unknown"})
 
-    def test_yotikz_has_no_ultrawide_or_display_mode_check(self):
-        ids = cs.statuses(conditions("yotikz", cs.fixture_text("yotikz-preset-a.log")))
+    def test_spruce_has_no_ultrawide_or_display_mode_check(self):
+        ids = cs.statuses(conditions("spruce", cs.fixture_text("spruce-preset-a.log")))
         self.assertNotIn("conditions.no_ultrawide", ids)
         self.assertNotIn("conditions.display_mode", ids)
 
@@ -95,9 +95,9 @@ class SmokeLogs(unittest.TestCase):
                 self.assertEqual(found["conditions.frame_interval"]["status"], "pass")
 
     def test_against_preset_a_only_the_settings_file_differs(self):
-        missing = {"vodka": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
-                   "kovak": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
-                   "yotikz": "upscaler_sharpening not set; texture_detail not set"}
+        missing = {"alder": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
+                   "birch": "display_mode not set; upscaler_sharpening not set; texture_detail not set",
+                   "spruce": "upscaler_sharpening not set; texture_detail not set"}
         for runner in SOURCE:
             with self.subTest(runner=runner):
                 out = self.smoke(runner)
@@ -107,9 +107,9 @@ class SmokeLogs(unittest.TestCase):
                 self.assertTrue(odd["conditions.settings"]["observed"].startswith(missing[runner]))
 
     def test_the_smoke_logs_name_their_folders(self):
-        out = cs.by_id(self.smoke("kovak"))
+        out = cs.by_id(self.smoke("birch"))
         self.assertEqual(out["conditions.data_dir"]["status"], "pass")
-        self.assertEqual(out["conditions.cache_dir"]["observed"], "D:\\cache\\kovak\\dstorage")
+        self.assertEqual(out["conditions.cache_dir"]["observed"], "D:\\cache\\birch\\dstorage")
         self.assertEqual(out["conditions.shader_replace"]["status"], "pass")
 
 
@@ -118,8 +118,8 @@ class PlayLogs(unittest.TestCase):
     Reflex on)."""
 
     def test_each_wrong_condition_is_named(self):
-        for runner, name in (("vodka", "vodka-0.7.4-play.log"), ("kovak", "kovak-1.1.0-play.log"),
-                             ("yotikz", "yotikz-2.7-play.log")):
+        for runner, name in (("alder", "alder-0.7.4-play.log"), ("birch", "birch-1.1.0-play.log"),
+                             ("spruce", "spruce-2.7-play.log")):
             with self.subTest(runner=runner):
                 out = cs.statuses(conditions(runner, cs.fixture_text(name), env=False))
                 for check_id in ("conditions.settings", "conditions.output_size", "conditions.render_size",
@@ -129,25 +129,25 @@ class PlayLogs(unittest.TestCase):
                 self.assertEqual(out["conditions.console"], "pass")
                 self.assertEqual(out["conditions.ray_tracing"], "pass")
 
-    def test_yotikz_default_model_is_m(self):
-        out = cs.by_id(conditions("yotikz", cs.fixture_text("yotikz-2.7-play.log"), env=False))
+    def test_spruce_default_model_is_m(self):
+        out = cs.by_id(conditions("spruce", cs.fixture_text("spruce-2.7-play.log"), env=False))
         self.assertEqual(out["conditions.dlss_model"]["status"], "fail")
         self.assertIn("the runner's model is M", out["conditions.dlss_model"]["observed"])
 
     def test_a_menu_change_and_ray_reconstruction_are_seen(self):
-        out = cs.by_id(conditions("kovak", cs.fixture_text("kovak-1.1.0-play.log"), env=False))
+        out = cs.by_id(conditions("birch", cs.fixture_text("birch-1.1.0-play.log"), env=False))
         self.assertEqual(out["conditions.no_menu_change"]["status"], "fail")
         self.assertIn("ray reconstruction is on", out["conditions.dlss_model"]["observed"])
 
     def test_a_log_that_ends_before_the_world_leaves_the_upscaler_unknown(self):
-        out = cs.statuses(conditions("vodka", cs.fixture_text("vodka-0.7.3-upscaler-off.log"), env=False))
+        out = cs.statuses(conditions("alder", cs.fixture_text("alder-0.7.3-upscaler-off.log"), env=False))
         for check_id in ("conditions.upscaler", "conditions.upscaler_mode", "conditions.render_size"):
             self.assertEqual(out[check_id], "unknown")
         self.assertEqual(out["conditions.mods"], "warn")
 
 
 class OneConditionBroken(unittest.TestCase):
-    """The constructed preset-a log of vodka with one line changed each time: that check, and only it, fails."""
+    """The constructed preset-a log of alder with one line changed each time: that check, and only it, fails."""
 
     CASES = [
         ("conditions.render_size", "render=2560x1440 output=3840x2160 perf_quality=2", "render=2240x1260 output=3840x2160 perf_quality=2"),
@@ -162,14 +162,14 @@ class OneConditionBroken(unittest.TestCase):
         ("conditions.no_menu_change", None,
          "settings       menu: upscaler dlss -> Game Default (TAAU), at the title's frame reset; saved"),
         ("conditions.mods", None,
-         "2026-12-15T06:15:00.700000Z  INFO vodka::mods: mod loaded mod_name=reshade path=C:\\x\\mods\\reshade.dll"),
+         "2026-12-15T06:15:00.700000Z  INFO alder::mods: mod loaded mod_name=reshade path=C:\\x\\mods\\reshade.dll"),
         ("conditions.ray_tracing", None,
          "2026-12-15T06:15:01.700000Z  INFO larp_gpu::rt: host ray tracing: LARP_RT=off, rays trace against an empty TLAS"),
         ("conditions.no_ultrawide", "ultrawide_ui=None", "ultrawide_ui=Some(3440)"),
     ]
 
     def test_each_case(self):
-        base = cs.fixture_text("vodka-preset-a.log")
+        base = cs.fixture_text("alder-preset-a.log")
         for check_id, old, new in self.CASES:
             with self.subTest(check=check_id):
                 if old is None:
@@ -177,45 +177,45 @@ class OneConditionBroken(unittest.TestCase):
                 else:
                     self.assertIn(old, base)
                     text = base.replace(old, new)
-                out = cs.statuses(conditions("vodka", text))
+                out = cs.statuses(conditions("alder", text))
                 broken = {key: value for key, value in out.items() if value != "pass"}
                 expected = "warn" if check_id == "conditions.mods" else "fail"
                 self.assertEqual(broken, {check_id: expected})
 
     def test_a_settings_value_and_an_environment_variable(self):
-        base = cs.fixture_text("kovak-preset-a.log")
-        out = cs.by_id(conditions("kovak", base.replace("reflex=off", "reflex=boost", 1)))
+        base = cs.fixture_text("birch-preset-a.log")
+        out = cs.by_id(conditions("birch", base.replace("reflex=off", "reflex=boost", 1)))
         self.assertEqual(out["conditions.settings"]["status"], "fail")
         self.assertIn("reflex=boost, not off", out["conditions.settings"]["observed"])
-        run = cs.run_record("kovak", "a")
-        run["env"]["KOVAK_FRAME_RATE"] = "30"
+        run = cs.run_record("birch", "a")
+        run["env"]["BIRCH_FRAME_RATE"] = "30"
         run["env"]["LARP_UPSCALER"] = "off"
-        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(base), "kovak", presets.load_preset("a"), run))
+        out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(base), "birch", presets.load_preset("a"), run))
         self.assertEqual(out["conditions.environment"]["status"], "fail")
-        self.assertIn("KOVAK_FRAME_RATE", out["conditions.environment"]["observed"])
-        self.assertIn("Kovak reads LARP_ names", out["conditions.environment"]["observed"])
+        self.assertIn("BIRCH_FRAME_RATE", out["conditions.environment"]["observed"])
+        self.assertIn("Birch reads LARP_ names", out["conditions.environment"]["observed"])
 
     def test_wrong_folders(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         run["env"]["LARP_CACHE_DIR"] = "D:\\elsewhere"
         run["env"]["LARP_DATA_DIR"] = "D:\\data"
-        out = cs.statuses(logcheck.source_conditions(logcheck.parse_log(cs.fixture_text("vodka-preset-a.log")), "vodka",
+        out = cs.statuses(logcheck.source_conditions(logcheck.parse_log(cs.fixture_text("alder-preset-a.log")), "alder",
                                                      presets.load_preset("a"), run))
         self.assertEqual(out["conditions.cache_dir"], "fail")
         self.assertEqual(out["conditions.data_dir"], "fail")
 
     def test_a_missing_settings_file_was_written_with_defaults(self):
-        base = cs.fixture_text("vodka-preset-a.log")
+        base = cs.fixture_text("alder-preset-a.log")
         lines = [line for line in base.splitlines() if not logcheck.RX_SETTINGS.match(line)]
         lines.insert(3, "settings       C:\\work\\runs\\x\\data\\7952987A\\settings.ini written with its defaults")
-        out = cs.statuses(conditions("vodka", "\n".join(lines)))
+        out = cs.statuses(conditions("alder", "\n".join(lines)))
         self.assertEqual(out["conditions.settings"], "fail")
         self.assertEqual(out["conditions.environment_overrides"], "unknown")
 
     def test_a_stale_option_table_warns(self):
-        base = cs.fixture_text("vodka-preset-a.log")
+        base = cs.fixture_text("alder-preset-a.log")
         self.assertIn(" of 116 options set", base)
-        out = cs.by_id(conditions("vodka", base.replace(" of 116 options set", " of 118 options set")))
+        out = cs.by_id(conditions("alder", base.replace(" of 116 options set", " of 118 options set")))
         self.assertEqual(out["conditions.settings"]["status"], "warn")
         self.assertIn("rbench's table of them 116", out["conditions.settings"]["evidence"])
 
@@ -224,21 +224,21 @@ class Profiles(unittest.TestCase):
     """Design 7.3.3: the conditions follow the run's profile and prefix, not the runner's name."""
 
     def test_the_prefix_of_a_profile(self):
-        self.assertEqual(logcheck.profile_prefix("vodka"), "LARP")
-        self.assertEqual(logcheck.profile_prefix("kovak"), presets.PREFIXES["kovak"])
+        self.assertEqual(logcheck.profile_prefix("alder"), "LARP")
+        self.assertEqual(logcheck.profile_prefix("birch"), presets.PREFIXES["birch"])
         self.assertEqual(logcheck.profile_prefix("larp-generic"), "LARP")
         self.assertEqual(logcheck.profile_prefix("larp-generic", "TEQUILA"), "TEQUILA")
         self.assertIsNone(logcheck.profile_prefix("nobody"))
 
     def test_a_library_runner_of_a_named_profile(self):
-        vodka = conditions("vodka", cs.fixture_text("vodka-preset-a.log"))
-        mine = conditions("my-vodka", cs.library_log("my-vodka", "a"))
-        self.assertEqual([(item["id"], item["status"]) for item in mine], [(item["id"], item["status"]) for item in vodka])
+        alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
+        mine = conditions("my-alder", cs.library_log("my-alder", "a"))
+        self.assertEqual([(item["id"], item["status"]) for item in mine], [(item["id"], item["status"]) for item in alder])
 
     def test_the_generic_profile(self):
-        vodka = conditions("vodka", cs.fixture_text("vodka-preset-a.log"))
+        alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
         generic = conditions("tequila", cs.library_log("tequila", "a"))
-        self.assertEqual([item["id"] for item in generic], [item["id"] for item in vodka])
+        self.assertEqual([item["id"] for item in generic], [item["id"] for item in alder])
         odd = {item["id"]: item for item in generic if item["status"] != "pass"}
         self.assertEqual(sorted(odd), ["conditions.display_mode", "conditions.no_ultrawide"])
         for item in odd.values():
@@ -254,7 +254,7 @@ class Profiles(unittest.TestCase):
         out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(log), "larp-generic", presets.load_preset("a"), run,
                                                   "TEQUILA"))
         self.assertEqual(out["conditions.settings"]["status"], "pass")
-        out = cs.by_id(conditions("vodka", log.replace("TEQUILA_", "LARP_")))
+        out = cs.by_id(conditions("alder", log.replace("TEQUILA_", "LARP_")))
         self.assertEqual(out["conditions.settings"]["status"], "fail")
 
 
@@ -282,7 +282,7 @@ class Profiles(unittest.TestCase):
 class NoEvidence(unittest.TestCase):
 
     def test_an_empty_log_answers_unknown_everywhere(self):
-        out = conditions("vodka", "")
+        out = conditions("alder", "")
         self.assertTrue(out)
         statuses = set(item["status"] for item in out if item["id"] != "conditions.environment")
         self.assertEqual(statuses, {"unknown"})
@@ -290,35 +290,35 @@ class NoEvidence(unittest.TestCase):
     def test_a_missing_file(self):
         log = logcheck.read_log(os.path.join(cs.HERE, "no-such.log"))
         self.assertIn("cannot be read", log.problem)
-        out = logcheck.source_conditions(log, "yotikz", presets.load_preset("a"), cs.run_record("yotikz", "a"))
+        out = logcheck.source_conditions(log, "spruce", presets.load_preset("a"), cs.run_record("spruce", "a"))
         self.assertIn("cannot be read", cs.by_id(out)["conditions.console"]["evidence"])
 
 
 class ClockTests(unittest.TestCase):
 
     def test_two_pairs(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         clock = logcheck.Clock(run)
         self.assertTrue(clock.usable)
         self.assertEqual(logcheck.format_utc(clock.utc_us(cs.qpc_of(START))), "2026-12-15T06:17:00.000Z")
         self.assertIn("two clock pairs", clock.note)
 
     def test_one_pair_uses_the_frequency(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         run["clock_sync"] = run["clock_sync"][:1]
         clock = logcheck.Clock(run)
         self.assertEqual(clock.utc_us(cs.qpc_of(START, 1.5)), logcheck.parse_utc(START) + 1500000)
         self.assertIn("one clock pair", clock.note)
 
     def test_pairs_that_disagree_with_the_frequency(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         run["clock_sync"][1]["qpc"] += 10000000
         clock = logcheck.Clock(run)
         self.assertIn("disagree", clock.note)
         self.assertEqual(clock.utc_us(cs.qpc_of(START)), logcheck.parse_utc(START))
 
     def test_no_pair(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         run["clock_sync"] = []
         self.assertFalse(logcheck.Clock(run).usable)
         run["clock_sync"] = [{"qpc": 5, "utc": "yesterday"}]
@@ -332,7 +332,7 @@ class ClockTests(unittest.TestCase):
 class Cleanliness(unittest.TestCase):
     """Synthetic logs on the timeline of checks_support: pass 1 from 06:17:00 for 60.04 s, pass 2 from 06:18:15.2."""
 
-    def check(self, text, runner="vodka"):
+    def check(self, text, runner="alder"):
         run = cs.run_record(runner, "a")
         out = logcheck.cleanliness(logcheck.parse_log(text), runner, cs.windows(), logcheck.Clock(run))
         return cs.statuses(out, "pass:1"), cs.statuses(out, "pass:2"), out
@@ -387,19 +387,19 @@ class Cleanliness(unittest.TestCase):
         first, _second, _out = self.check(with_lines([(0.2, hitch_line(START, 0.2, 300.0))]))
         self.assertEqual(first["clean.hitches"], "warn")
 
-    def test_yotikz_hitch_format(self):
-        line = ("%s  INFO yotikz_gpu::pipeline::make: hitch: 478 ms between presents; title threads meanwhile: 461 ms "
+    def test_spruce_hitch_format(self):
+        line = ("%s  INFO spruce_gpu::pipeline::make: hitch: 478 ms between presents; title threads meanwhile: 461 ms "
                 "(summed over threads) on 2 pipelines          not made yet, 2 made by them; host pipelines made "
                 "meanwhile: 2 from their blobs, 0 compiled; 0 queued" % cs.stamp(START, 40.0))
-        lines = [(plus, fps_line(START, plus, module="yotikz_gpu::host")) for plus in range(-30, 150, 5)]
+        lines = [(plus, fps_line(START, plus, module="spruce_gpu::host")) for plus in range(-30, 150, 5)]
         text = "\n".join(item[1] for item in sorted(lines + [(40.0, line)]))
-        first, second, _out = self.check(text, "yotikz")
+        first, second, _out = self.check(text, "spruce")
         self.assertEqual(first["clean.pipelines"], "fail")
         self.assertEqual(first["clean.hitches"], "warn")
         self.assertEqual(second["clean.hitches"], "pass")
         quiet = line.replace("461 ms", "0 ms").replace("on 2 pipelines", "on 0 pipelines").replace(
             "2 made by them", "0 made by them").replace("2 from their blobs", "0 from their blobs")
-        first, _second, _out = self.check(text.replace(line, quiet), "yotikz")
+        first, _second, _out = self.check(text.replace(line, quiet), "spruce")
         self.assertEqual(first["clean.pipelines"], "pass")
         self.assertEqual(first["clean.hitches"], "warn")
 
@@ -411,8 +411,8 @@ class Cleanliness(unittest.TestCase):
         first, second, _out = self.check(with_lines([(67.0, report)]))
         self.assertEqual(first["clean.exceptions"], "pass")
         self.assertEqual(second["clean.exceptions"], "pass")
-        panic = "kovak: panic on thread Some(\"render\"): index out of bounds"
-        first, _second, _out = self.check(with_lines([(27.0, panic)]), "kovak")
+        panic = "birch: panic on thread Some(\"render\"): index out of bounds"
+        first, _second, _out = self.check(with_lines([(27.0, panic)]), "birch")
         self.assertEqual(first["clean.exceptions"], "fail")
 
     def test_a_log_that_stops_inside_a_pass(self):
@@ -423,16 +423,16 @@ class Cleanliness(unittest.TestCase):
         self.assertEqual(set(second.values()), {"unknown"})
 
     def test_no_clock(self):
-        run = cs.run_record("vodka", "a")
+        run = cs.run_record("alder", "a")
         run["clock_sync"] = []
-        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "vodka", cs.windows(), logcheck.Clock(run))
+        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "alder", cs.windows(), logcheck.Clock(run))
         self.assertEqual(set(item["status"] for item in out), {"unknown"})
 
     def test_warm_lap_passes_are_not_checked(self):
         windows = cs.windows()
         windows[0]["measured"] = False
-        run = cs.run_record("vodka", "a")
-        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "vodka", windows, logcheck.Clock(run))
+        run = cs.run_record("alder", "a")
+        out = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "alder", windows, logcheck.Clock(run))
         self.assertEqual(set(item["scope"] for item in out), {"pass:2"})
 
     def test_the_smoke_flights(self):
@@ -441,7 +441,7 @@ class Cleanliness(unittest.TestCase):
                 log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
                 clock = logcheck.Clock(cs.smoke_run_record(runner))
                 out = cs.by_id(logcheck.cleanliness(log, runner, cs.smoke_windows(runner), clock))
-                if runner == "yotikz":
+                if runner == "spruce":
                     # two hitches in the flight while the title waited on pipelines not made yet (478 and 1132 ms)
                     self.assertEqual(out["clean.pipelines"]["status"], "fail")
                     self.assertIn("2 hitch line(s)", out["clean.pipelines"]["observed"])
@@ -507,15 +507,15 @@ class Patterns(unittest.TestCase):
 
     def test_ray_tracing_off_in_each_runner(self):
         for text in ("host ray tracing: LARP_RT=off, rays trace against an empty TLAS",
-                     "host ray tracing: KOVAK_RT=off, rays trace against an empty TLAS",
-                     "host ray tracing: off (YOTIKZ_RAY_TRACING=0)",
+                     "host ray tracing: BIRCH_RT=off, rays trace against an empty TLAS",
+                     "host ray tracing: off (SPRUCE_RAY_TRACING=0)",
                      "host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats)"):
             self.assertTrue(logcheck.RX_RT_OFF.search("2026-12-15T06:15:01.000000Z  WARN x: " + text), text)
 
     def test_frame_cap_and_live_rate(self):
         self.assertTrue(logcheck.RX_FRAME_CAP.search(
-            "2026-12-15T06:15:01.000000Z  INFO yotikz_gpu::frame: frame interval: asked by the title, the clock ticks at "
-            "the cap (YOTIKZ_FRAME_CAP) asked=16.667ms interval=33.333ms"))
+            "2026-12-15T06:15:01.000000Z  INFO spruce_gpu::frame: frame interval: asked by the title, the clock ticks at "
+            "the cap (SPRUCE_FRAME_CAP) asked=16.667ms interval=33.333ms"))
         self.assertEqual(logcheck.RX_LIVE_RATE.search(
             "frame interval: applied live frame_rate setting fps=30 interval=33.333ms").group(1), "30")
 
@@ -525,12 +525,12 @@ class Patterns(unittest.TestCase):
             self.assertTrue(logcheck.RX_MOD.search(text), text)
 
     def test_exception_lines_of_each_runner(self):
-        for prefix in ("larp", "kovak", "yotikz"):
+        for prefix in ("larp", "birch", "spruce"):
             self.assertTrue(logcheck.RX_EXCEPTION.match("%s: first-chance exception 0xc0000005 at title+0x10 (read 0x0: ?)" % prefix))
             self.assertTrue(logcheck.RX_EXCEPTION.match("%s: unhandled exception 0xc0000409 at title+0x10" % prefix))
 
     def test_colour_codes_are_removed(self):
-        log = logcheck.parse_log(cs.fixture_bytes("vodka-0.7.4-play.log"))
+        log = logcheck.parse_log(cs.fixture_bytes("alder-0.7.4-play.log"))
         self.assertTrue(all("\x1b" not in line.text for line in log.lines))
         self.assertTrue(any(line.utc_us for line in log.lines))
 

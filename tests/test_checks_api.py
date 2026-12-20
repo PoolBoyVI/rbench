@@ -36,7 +36,7 @@ class RunFolder(unittest.TestCase):
 class SourceRuns(RunFolder):
 
     def test_all_pass(self):
-        for runner in ("vodka", "kovak", "yotikz"):
+        for runner in ("alder", "birch", "spruce"):
             with self.subTest(runner=runner):
                 folder = self.folder(runner)
                 cs.make_run(folder, runner, "a")
@@ -60,7 +60,7 @@ class SourceRuns(RunFolder):
 
     def test_preset_b_leaves_the_render_size_unknown(self):
         folder = self.folder()
-        cs.make_run(folder, "kovak", "b")
+        cs.make_run(folder, "birch", "b")
         result = checks_api.run_checks(folder)
         self.assertEqual(self.odd(result), {("conditions.render_size", "run"): "unknown",
                                             ("evidence.unknown", "run"): "warn"})
@@ -68,16 +68,16 @@ class SourceRuns(RunFolder):
 
     def test_one_fail(self):
         folder = self.folder()
-        log = cs.fixture_text("vodka-preset-a.log").replace("render=2560x1440 output=3840x2160",
+        log = cs.fixture_text("alder-preset-a.log").replace("render=2560x1440 output=3840x2160",
                                                              "render=1920x1080 output=3840x2160")
-        cs.make_run(folder, "vodka", "a", log=log)
+        cs.make_run(folder, "alder", "a", log=log)
         result = checks_api.run_checks(folder)
         self.assertEqual(self.odd(result), {("conditions.render_size", "run"): "fail"})
         self.assertEqual(result["verdict"], "invalid")
 
     def test_missing_evidence_is_unknown(self):
         folder = self.folder()
-        cs.make_run(folder, "yotikz", "a", log=False, results=False, cameras=False)
+        cs.make_run(folder, "spruce", "a", log=False, results=False, cameras=False)
         result = checks_api.run_checks(folder)
         statuses = set(status for (check_id, _scope), status in self.odd(result).items() if check_id != "evidence.unknown")
         self.assertEqual(statuses, {"unknown"})
@@ -91,7 +91,7 @@ class SourceRuns(RunFolder):
 
     def test_damaged_inputs_do_not_stop_the_checks(self):
         folder = self.folder()
-        cs.make_run(folder, "vodka", "a")
+        cs.make_run(folder, "alder", "a")
         with open(os.path.join(folder, "results.json"), "w", encoding="utf-8") as handle:
             handle.write("{\"zones\": [")
         with open(os.path.join(folder, "p2-flight-camera.csv"), "w", encoding="utf-8") as handle:
@@ -109,7 +109,7 @@ class SourceRuns(RunFolder):
 
     def test_cap_capture_and_flags(self):
         folder = self.folder()
-        run = cs.make_run(folder, "vodka", "a")
+        run = cs.make_run(folder, "alder", "a")
         results = cs.results_record(run, share=0.2)
         results["capture_health"]["swap_chains"] = 2
         cs.write_json(os.path.join(folder, "results.json"), results)
@@ -129,7 +129,7 @@ class SourceRuns(RunFolder):
         # Review finding F2: analyse.py found another swap chain inside a window and set ok false; the report
         # said INVALID while checks.json, the console and `bench.py list` said valid_with_warnings.
         folder = self.folder()
-        run = cs.make_run(folder, "vodka", "a")
+        run = cs.make_run(folder, "alder", "a")
         results = cs.results_record(run)
         problem = ("zone 2 (pass 2): 300 presents of another swap chain of the runner lie inside the window; "
                    "the frame times of this zone may be from the wrong picture")
@@ -147,7 +147,7 @@ class SourceRuns(RunFolder):
     def test_a_run_on_battery_fails(self):
         # Review finding F3: on battery the clocks are lower; it used to be a warning only.
         folder = self.folder()
-        run = cs.make_run(folder, "vodka", "a")
+        run = cs.make_run(folder, "alder", "a")
         run["machine"] = {"quiet": True, "on_battery": True, "power_plan": "Balanced"}
         cs.write_json(os.path.join(folder, "run.json"), run)
         result = checks_api.run_checks(folder)
@@ -161,7 +161,7 @@ class SourceRuns(RunFolder):
     def test_the_display_state(self):
         # 2026-12-15: lid closed, no other screen; the flight went well, PresentMon recorded nothing.
         folder = self.folder()
-        run = cs.make_run(folder, "vodka", "a")
+        run = cs.make_run(folder, "alder", "a")
         self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["run.display"]["status"], "pass")
         cases = (("open", "lid_closed", ["display_not_shown", "lid_changed"], "fail", "invalid"),
                  ("lid_closed", "lid_closed", ["display_not_shown"], "fail", "invalid"),
@@ -216,7 +216,7 @@ class SourceRuns(RunFolder):
 
     def test_temporal_aa_set_in_settings_ini(self):
         folder = self.folder()
-        cs.make_run(folder, "kovak", "a")
+        cs.make_run(folder, "birch", "a")
         with open(os.path.join(folder, "data", "7952987A", "settings.ini"), "a", encoding="utf-8") as handle:
             handle.write("taa = 1\n")
         result = checks_api.run_checks(folder)
@@ -230,7 +230,7 @@ class SourceRuns(RunFolder):
 
     def test_a_missing_pass_and_a_changed_preset(self):
         folder = self.folder()
-        run = cs.make_run(folder, "vodka", "a")
+        run = cs.make_run(folder, "alder", "a")
         with open(os.path.join(folder, "scenario.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
             handle.write("\n".join(cs.event_lines(run["passes"], drop=((2, "finish"),))) + "\n")
         run["preset"]["sha256"] = "0" * 64
@@ -252,7 +252,7 @@ class SourceRuns(RunFolder):
                  ({"sha256": "cd" * 32}, "whether what it sets changed is not known"))
         for index, (recorded, found) in enumerate(cases):
             folder = self.folder("run%d" % index)
-            run = cs.make_run(folder, "vodka", "a")
+            run = cs.make_run(folder, "alder", "a")
             run["preset"] = dict({"name": "a"}, **recorded)
             cs.write_json(os.path.join(folder, "run.json"), run)
             entries = cs.by_id(checks_api.run_checks(folder)["checks"])
@@ -266,7 +266,7 @@ class SourceRuns(RunFolder):
         folder = self.folder()
         passes = cs.default_passes()
         passes[0]["measured"] = False
-        cs.make_run(folder, "vodka", "a", passes=passes)
+        cs.make_run(folder, "alder", "a", passes=passes)
         zone = self.route["zones"][0]
         cs.write_camera_csv(os.path.join(folder, "p1-flight-camera.csv"),
                             cs.camera_rows(zone, offset=(0.0, 0.0, 3.0), offset_between=(10.0, 20.0)))
@@ -325,23 +325,23 @@ class ProfileDispatch(RunFolder):
         cs.make_run(folder, runner, preset_name, schema=schema)
         return checks_api.run_checks(folder)
 
-    def test_a_library_runner_of_the_vodka_profile_gets_vodkas_checks(self):
+    def test_a_library_runner_of_the_alder_profile_gets_alders_checks(self):
         for preset_name in ("a", "b"):
             with self.subTest(preset=preset_name):
-                vodka = self.run_of("vodka", preset_name)
-                mine = self.run_of("my-vodka", preset_name)
-                self.assertEqual(self.ids(mine), self.ids(vodka))
-                self.assertEqual(self.odd(mine), self.odd(vodka))
-                self.assertEqual(mine["runner"], "my-vodka")
+                alder = self.run_of("alder", preset_name)
+                mine = self.run_of("my-alder", preset_name)
+                self.assertEqual(self.ids(mine), self.ids(alder))
+                self.assertEqual(self.odd(mine), self.odd(alder))
+                self.assertEqual(mine["runner"], "my-alder")
                 self.assertNotIn("conditions.runner", cs.by_id(mine["checks"]))
 
     def test_a_generic_runner_with_its_own_prefix(self):
-        vodka = self.run_of("vodka")
+        alder = self.run_of("alder")
         tequila = self.run_of("tequila")
         self.assertNotIn("conditions.runner", cs.by_id(tequila["checks"]))
-        # The same checks as vodka's; evidence.unknown lists those a generic profile cannot prove.
+        # The same checks as alder's; evidence.unknown lists those a generic profile cannot prove.
         self.assertEqual([key for key in self.ids(tequila) if key[0] != "evidence.unknown"],
-                         [key for key in self.ids(vodka) if key[0] != "evidence.unknown"])
+                         [key for key in self.ids(alder) if key[0] != "evidence.unknown"])
         found = cs.by_id(tequila["checks"])
         for check_id in ("conditions.no_ultrawide", "conditions.display_mode"):
             self.assertEqual(found[check_id]["status"], "unknown")
@@ -355,7 +355,7 @@ class ProfileDispatch(RunFolder):
         self.assertEqual(tequila["verdict"], "valid_with_warnings")
         self.assertIn(checks_api.FLAG_TEXT["generic_profile"], found["run.flags"]["observed"])
 
-    def test_the_vodka_prefix_in_a_generic_runners_log_is_not_its_own(self):
+    def test_the_alder_prefix_in_a_generic_runners_log_is_not_its_own(self):
         folder = self.folder()
         log = cs.library_log("tequila", "a").replace("TEQUILA_", "LARP_")
         cs.make_run(folder, "tequila", "a", log=log)
@@ -363,8 +363,8 @@ class ProfileDispatch(RunFolder):
         self.assertEqual(result["verdict"], "invalid")
 
     def test_an_old_run_dispatches_on_its_runners_name(self):
-        old = self.run_of("vodka", schema="rbench-run-1")
-        new = self.run_of("vodka", schema="rbench-run-2")
+        old = self.run_of("alder", schema="rbench-run-1")
+        new = self.run_of("alder", schema="rbench-run-2")
         self.assertEqual(old["verdict"], "valid")
         added = set(self.ids(new)) - set(self.ids(old))
         self.assertEqual(added, {("capture.backend", "run"), ("runner.integrity", "run"), ("runner.nvprofile", "run"),
@@ -372,10 +372,10 @@ class ProfileDispatch(RunFolder):
         self.assertEqual(set(self.ids(old)) - set(self.ids(new)), set())
         # An rbench-run-1 run of a name rbench does not know is not guessed at.
         folder = self.folder("unknown-old")
-        cs.make_run(folder, "vodka", "a")
+        cs.make_run(folder, "alder", "a")
         with open(os.path.join(folder, "run.json"), "r", encoding="utf-8") as handle:
             run = json.load(handle)
-        run["runner"]["name"] = "my-vodka"
+        run["runner"]["name"] = "my-alder"
         cs.write_json(os.path.join(folder, "run.json"), run)
         result = checks_api.run_checks(folder)
         self.assertEqual(cs.by_id(result["checks"])["conditions.runner"]["status"], "unknown")
@@ -384,7 +384,7 @@ class ProfileDispatch(RunFolder):
 class RecordedFields(RunFolder):
     """The checks of the fields rbench-run-2 records (design 7.3.3b)."""
 
-    def checked_all(self, change, runner="vodka", preset_name="a", log=None):
+    def checked_all(self, change, runner="alder", preset_name="a", log=None):
         """The checks of a synthetic rbench-run-2 run whose run.json `change` edited, every scope."""
         self.count = getattr(self, "count", 0) + 1
         folder = self.folder("run%d" % self.count)
@@ -396,7 +396,7 @@ class RecordedFields(RunFolder):
         cs.write_json(path, run)
         return checks_api.run_checks(folder)["checks"]
 
-    def checked(self, change, runner="vodka", preset_name="a", log=None):
+    def checked(self, change, runner="alder", preset_name="a", log=None):
         """The checks of such a run by id (for an id checked per pass: its last pass)."""
         return cs.by_id(self.checked_all(change, runner, preset_name, log))
 
@@ -427,7 +427,7 @@ class RecordedFields(RunFolder):
 
     def test_nvidia_profile(self):
         # The log's own line decides; without it, run.json's record; without both, an AMD or Intel card needs none.
-        with_line = cs.fixture_text("vodka-preset-a.log")
+        with_line = cs.fixture_text("alder-preset-a.log")
         line = next(item for item in with_line.splitlines() if "NVIDIA driver profile" in item)
         without = with_line.replace(line + "\n", "")
         not_set = with_line.replace("the shader heap setting is set", "the shader heap setting is not set")
@@ -554,15 +554,15 @@ class SmokeRuns(unittest.TestCase):
                 if item["status"] != "pass" and not item["id"].startswith(("capture.", "cap.", "evidence."))}
 
     def test_against_preset_a(self):
-        for runner in ("vodka", "kovak", "yotikz"):
+        for runner in ("alder", "birch", "spruce"):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner)
-                # The smoke runs had no settings profile container and none of the six title pins: vodka and
-                # Kovak log the title's values only of the options they put in, yotikz all of them. They predate
+                # The smoke runs had no settings profile container and none of the six title pins: alder and
+                # Birch log the title's values only of the options they put in, spruce all of them. They predate
                 # the display state in run.json.
                 expected = {("conditions.settings", "run"): "fail", ("title.profile_container", "run"): "warn",
                             ("run.display", "run"): "unknown"}
-                if runner == "yotikz":
+                if runner == "spruce":
                     expected.update({("clean.pipelines", "pass:1"): "fail", ("clean.hitches", "pass:1"): "warn"})
                 else:
                     expected[("title.settings", "run")] = "unknown"
@@ -572,7 +572,7 @@ class SmokeRuns(unittest.TestCase):
                 self.assertEqual(set(capture.values()), {"unknown"})
 
     def test_with_the_settings_the_smoke_runs_had(self):
-        for runner in ("vodka", "kovak"):
+        for runner in ("alder", "birch"):
             with self.subTest(runner=runner):
                 result = self.run_smoke(runner, cs.smoke_preset())
                 self.assertEqual(self.not_passed(result), {("title.profile_container", "run"): "warn",
@@ -585,25 +585,25 @@ class SmokeRuns(unittest.TestCase):
     def test_title_settings_named_by_the_preset(self):
         preset = cs.smoke_preset()
         preset["expect"]["title_settings"] = {"grass_lod": "1", "vehicle_hd_count": 2, "manual_mip_bias": "0"}
-        result = self.run_smoke("yotikz", preset)
+        result = self.run_smoke("spruce", preset)
         found = cs.by_id(result["checks"])
         self.assertEqual(found["title.settings"]["status"], "pass", found["title.settings"])
         self.assertTrue(result["title_settings"]["logged_own_complete"])
         preset["expect"]["title_settings"] = {"grass_lod": "0.8"}
-        found = cs.by_id(self.run_smoke("kovak", preset)["checks"])
+        found = cs.by_id(self.run_smoke("birch", preset)["checks"])
         self.assertEqual(found["title.settings"]["status"], "unknown")
         self.assertIn("only of the options it puts in", found["title.settings"]["evidence"])
-        shutil.rmtree(os.path.join(self.root, cs.SMOKE["yotikz"]["id"]))
-        found = cs.by_id(self.run_smoke("yotikz", preset)["checks"])
+        shutil.rmtree(os.path.join(self.root, cs.SMOKE["spruce"]["id"]))
+        found = cs.by_id(self.run_smoke("spruce", preset)["checks"])
         self.assertEqual(found["title.settings"]["status"], "fail")
         self.assertEqual(found["title.settings"]["observed"][:24], "grass_lod=1, not 0.8 (ru")
 
     def test_title_settings_from_settings_xml(self):
         preset = cs.smoke_preset()
         preset["expect"]["title_settings"] = {"advancedGraphics/grassLod": "1.0"}
-        folder = os.path.join(self.root, cs.SMOKE["vodka"]["id"])
+        folder = os.path.join(self.root, cs.SMOKE["alder"]["id"])
         os.makedirs(os.path.dirname(gamesettings.xml_path(folder)))
-        cs.make_smoke_run(folder, "vodka")
+        cs.make_smoke_run(folder, "alder")
         with open(gamesettings.xml_path(folder), "w", encoding="utf-8") as handle:
             handle.write("<c><advancedGraphics><grassLod value=\"0.800000\" /></advancedGraphics></c>")
         with mock.patch.object(presets, "load_preset", return_value=preset):

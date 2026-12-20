@@ -36,7 +36,7 @@ REAL_DATA_FOLDERS = [folder for folder in os.environ.get("RBENCH_REAL_DATA", "")
 REAL_KELVAROQ = os.environ.get("RBENCH_REAL_KELVAROQ", "").strip() == "1"
 SPEED = "400"
 # What a player may be running; while one of them runs, no test opens a window.
-PLAYER_PROCESSES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe", "kelvaroq-engine.exe",
+PLAYER_PROCESSES = ("alder.exe", "birch.exe", "spruce.exe", "game_scarlett_master.exe", "kelvaroq-engine.exe",
                     "kelvaroq.exe")
 STAND_IN_ENGINE = "rbench-fake-engine.exe"
 

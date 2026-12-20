@@ -6,11 +6,11 @@
     "What is known about the render size in this mode: the sources of the three source runners say the title's own temporal upscaler renders at two thirds of the output (2560x1440 here). Kelvaroq calls its standard native 4K, but its engine recorded no render size either. expect.render is therefore null and the render-size check answers unknown.",
     "console: the console profile every runner is started with (--console).",
     "settings: the keys written into settings.ini of the three source runners; the same as preset a except for the upscaler. Every key that is not named stays at the runner's default.",
-    "settings.upscaler off: the title's own upscaler. vodka and Kovak print this value as Game Default (TAAU) in their log.",
+    "settings.upscaler off: the title's own upscaler. alder and Birch print this value as Game Default (TAAU) in their log.",
     "settings.upscaler_mode is not set: it is unused while the upscaler is off.",
     "settings.frame_rate 60: the three source runners cannot run without a cap; 60 is their highest. Kelvaroq's standard runs without one, with the title asking for the same 16.667 ms interval.",
     "env: variables given to the three source runners, named without the runner's prefix. No DLSS model is given because DLSS is not used.",
-    "runners.yotikz: as in preset a: no display_mode key, YOTIKZ_FULLSCREEN=1 for a borderless window.",
+    "runners.spruce: as in preset a: no display_mode key, SPRUCE_FULLSCREEN=1 for a borderless window.",
     "kelvaroq.console, kelvaroq.profile, kelvaroq.set: as in preset a. The set block gives the values of Kelvaroq's Graphics card standard (3840x2160, upscaler off, no frame cap, frame generation off, Reflex off) by their catalogue names, because the standard itself can only be chosen in the launcher's window. It was accepted by kelvaroq-cli settings validate.",
     "kelvaroq.set.frame_rate and kelvaroq.set.frame_rate_cap unlocked: no cap, as in the standard. The game's own cap of 30 would be inherited otherwise.",
     "kelvaroq.profile_template: the same settings in Kelvaroq's preset format, for a profile saved once by hand with kelvaroq-cli profile save rbench-b --from -. To use it, set kelvaroq.profile to rbench-b and keep kelvaroq.set: the adapter then reads the profile by a dry run first, uses set as the values the run must show, and falls back to --set when the profile is missing or holds other values.",
@@ -43,7 +43,7 @@
     "RESOLUTION": "3840x2160"
   },
   "runners": {
-    "yotikz": {
+    "spruce": {
       "settings_remove": ["display_mode"],
       "env": {"FULLSCREEN": "1"}
     }

@@ -5,7 +5,7 @@ r"""Jobs: several runs of several runner builds, planned, estimated and run one 
 A job request (POST /api/jobs, `rbench-cli job <file>`), schema rbench-job-1:
 
     {"schema": "rbench-job-1",
-     "runs": [{"runner": "vodka", "build": "rel-v0.7.6-7424562e"}, {"runner": "kovak", "build": null}],
+     "runs": [{"runner": "alder", "build": "rel-v0.7.6-7424562e"}, {"runner": "birch", "build": null}],
      "preset": "a", "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
      "provider": "shvi", "input": "keys", "label": "after driver update", "kelvaroq_parity": false}
 

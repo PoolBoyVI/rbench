@@ -77,7 +77,7 @@ class ScriptInputTest(unittest.TestCase):
             self.assertEqual(len(nudges), len(range(25, 2000 - 2, 25)), name)
 
     def test_accept_and_nudge_do_nothing_after_the_start(self):
-        device = inputs.ScriptInput(self.run_dir, runners.get("vodka"), 100)
+        device = inputs.ScriptInput(self.run_dir, runners.get("alder"), 100)
         device.prepare({})
         before = os.path.getmtime(os.path.join(self.run_dir, "input-script.txt"))
         device.accept()
@@ -86,7 +86,7 @@ class ScriptInputTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.run_dir, "keys.txt")))
 
     def test_make_input(self):
-        definition = runners.get("kovak")
+        definition = runners.get("birch")
         self.assertIsInstance(inputs.make_input("keys", self.run_dir, definition, 100), inputs.KeysInput)
         self.assertIsInstance(inputs.make_input("script", self.run_dir, definition, 100), inputs.ScriptInput)
         with self.assertRaises(ValueError):
@@ -96,10 +96,10 @@ class ScriptInputTest(unittest.TestCase):
 class RunnerDefinitionTest(unittest.TestCase):
     def test_deadlines_of_the_continuation(self):
         self.assertEqual({name: d.startup_timeout_s for name, d in runners.SOURCE_RUNNERS.items()},
-                         {"vodka": 600, "kovak": 600, "yotikz": 1200})
+                         {"alder": 600, "birch": 600, "spruce": 1200})
         self.assertEqual({name: d.accept_until_s for name, d in runners.SOURCE_RUNNERS.items()},
-                         {"vodka": 150, "kovak": 300, "yotikz": 600})
-        self.assertEqual([d.prefix for d in runners.SOURCE_RUNNERS.values()], ["LARP", "KOVAK", "YOTIKZ"])
+                         {"alder": 150, "birch": 300, "spruce": 600})
+        self.assertEqual([d.prefix for d in runners.SOURCE_RUNNERS.values()], ["LARP", "BIRCH", "SPRUCE"])
 
     def test_progress_markers(self):
         self.assertEqual(runners.progress_marker("x title: suspending (window closed) routines=2")[1],

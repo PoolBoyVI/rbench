@@ -6,8 +6,8 @@ Two kinds of lines are read from runner.log (the runners of the family share the
 stage lines without a time (`settings       ...`, `console        ...`, `dlss           ...`)
 and timed lines (`2026-12-15T06:12:14.053864Z  INFO larp_gpu::host: message key=value`).
 Colour codes are removed first. Messages are matched, not module names, so the same
-expressions serve vodka, Kovak and yotikz. Every expression here was compared with the
-format strings of vodka v0.7.4, Kovak v1.1.0 and yotikz v2.7 (tests\fixtures holds constructed
+expressions serve alder, Birch and spruce. Every expression here was compared with the
+format strings of alder v0.7.4, Birch v1.1.0 and spruce v2.7 (tests\fixtures holds constructed
 logs in their formats).
 
 The checks dispatch on the run's profile (runners.profile_of_run), not on the runner's name: a
@@ -26,9 +26,9 @@ Rules that are easy to get wrong:
 - What an fps line covers. The runner empties its counters once a second and prints a line
   only every five seconds, so `dropped per frame` describes about the last second before
   the line's stamp, not the five seconds since the line before, and `(N being made)` is the
-  length of the queue at the moment of printing (vodka crates\larp-gpu\src\host.rs:15744,
-  :15936, :16040-16044 and pipeline.rs:989; Kovak engine\renderer\src\host.rs:15061, :15238;
-  yotikz crates\yotikz-gpu\src\host.rs:12592, :12760). So a line counts for a pass when its
+  length of the queue at the moment of printing (alder crates\larp-gpu\src\host.rs:15744,
+  :15936, :16040-16044 and pipeline.rs:989; Birch engine\renderer\src\host.rs:15061, :15238;
+  spruce crates\spruce-gpu\src\host.rs:12592, :12760). So a line counts for a pass when its
   stamp lies in the pass (queue length) or its last FPS_COUNTER_SPAN_S overlap it (dropped
   draws). Four seconds in five are not covered by any dropped-draw counter of a release
   build; the check can find drops, it cannot exclude them.
@@ -57,7 +57,7 @@ TITLE_FOLDER = settings_ini.TITLE_FOLDER
 CONSOLE_NAMES = {"series-x": "Xbox Series X", "series-s": "Xbox Series S"}
 GENERIC_PROFILE = "larp-generic"
 GENERIC_DEFAULT_PREFIX = "LARP"
-# The DLSS quality level a runner hands to NGX for each mode (vodka crates\larp-gpu\src\dlss.rs,
+# The DLSS quality level a runner hands to NGX for each mode (alder crates\larp-gpu\src\dlss.rs,
 # the `perf_quality` field of its `DLSS: feature made` line).
 PERF_QUALITY = {"native": 5, "ultra quality": 2, "quality": 2, "balanced": 1, "performance": 0,
                 "ultra performance": 3}
@@ -110,8 +110,8 @@ RX_FEATURE = re.compile(
     r" preset=\"([^\"]+)\" flags=(0x[0-9a-f]+)(?: ray_reconstruction=(\w+))?")
 RX_TAKEN = re.compile(
     r"upscaler: the settings' choice taken at the title's frame reset upscaler=\"([^\"]+)\" scale=([0-9.]+)")
-# vodka apps\larp\src\mods.rs:223-234 and Kovak runtime\src\mods.rs:223-234: a mod that loaded, one that
-# failed to, and an .asi left to a plugin host; yotikz v2.7 loads no mods.
+# alder apps\larp\src\mods.rs:223-234 and Birch runtime\src\mods.rs:223-234: a mod that loaded, one that
+# failed to, and an .asi left to a plugin host; spruce v2.7 loads no mods.
 RX_MOD = re.compile(r"\bmod (?:loaded|failed to load|left to its plugin host) mod_name=(\S+)")
 
 RX_FPS = re.compile(
@@ -119,7 +119,7 @@ RX_FPS = re.compile(
     r" \((\d+) being made\), (\d+) indirect executions")
 RX_HITCH = re.compile(r"hitch: frame interval exceeded threshold dt_ms=([0-9.]+)")
 RX_HITCH_FIELD = re.compile(r"\b(pso_wait_ms|making)=([0-9.]+)")
-RX_HITCH_YOTIKZ = re.compile(
+RX_HITCH_SPRUCE = re.compile(
     r"hitch: (\d+) ms between presents; title threads meanwhile: (\d+) ms \(summed over threads\) on (\d+) pipelines\s+"
     r"not made yet, (\d+) made by them; host pipelines made meanwhile: (\d+) from their blobs, (\d+) compiled; (\d+) queued")
 RX_PIPELINE_STALL = re.compile(r"pipeline: stall on draw/dispatch ms=(\d+)")
@@ -345,7 +345,7 @@ def _generic_unknown(check_id, expected, what):
 def source_conditions(log, runner, preset, run, prefix=None):
     """The condition entries of a run of the runner family, from its log and the `env` of run.json.
 
-    runner: the run's profile (vodka, kovak, yotikz, larp-generic; runners.profile_of_run), which for an
+    runner: the run's profile (alder, birch, spruce, larp-generic; runners.profile_of_run), which for an
     rbench-run-1 run is its runner's name. prefix: the run's environment prefix (a generic runner's own)."""
     prefix = profile_prefix(runner, prefix)
     generic = runner == GENERIC_PROFILE
@@ -515,7 +515,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
     if generic:
         out.append(_generic_unknown("conditions.no_ultrawide", "the ultrawide module off",
                                     "only runners rbench knows by name write the ultrawide lines"))
-    elif runner in ("vodka", "kovak"):
+    elif runner in ("alder", "birch"):
         found = log.find(RX_ULTRAWIDE)
         if found:
             out.append(entry("conditions.no_ultrawide", "fail", "the ultrawide module off", "ultrawide lines in the log",
@@ -578,7 +578,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
     if generic and wanted_mode in (None, "borderless"):
         out.append(_generic_unknown("conditions.display_mode", "borderless",
                                     "only runners rbench knows by name write the borderless line"))
-    elif runner in ("vodka", "kovak") and wanted_mode in (None, "borderless"):
+    elif runner in ("alder", "birch") and wanted_mode in (None, "borderless"):
         found = log.find(RX_BORDERLESS)
         if found:
             out.append(entry("conditions.display_mode", "pass", "borderless", "borderless", log.line_at(found.start())))
@@ -775,7 +775,7 @@ def _events_of(log, runner):
             making = fields.get("pso_wait_ms", 0.0) > 0.0 or fields.get("making", 0.0) > 0.0
             hitches.append((line.utc_us, float(found.group(1)), making, line.text))
             continue
-        found = RX_HITCH_YOTIKZ.search(line.message)
+        found = RX_HITCH_SPRUCE.search(line.message)
         if found:
             making = any(int(found.group(index)) > 0 for index in (3, 4, 5, 6, 7))
             hitches.append((line.utc_us, float(found.group(1)), making, line.text))

@@ -41,7 +41,7 @@ class HostSyncTest(unittest.TestCase):
         self.base = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, self.base)
         self.install = os.path.join(self.base, "installed", "release")
-        self.exe = os.path.join(self.install, "vodka.exe")
+        self.exe = os.path.join(self.install, "alder.exe")
         write(self.exe, b"MZ fake runner one")
         write(os.path.join(self.install, "D3D12", "D3D12Core.dll"), b"d3d12")
         write(os.path.join(self.install, "dlss", "nvngx_dlss.dll"), b"dlss")
@@ -52,7 +52,7 @@ class HostSyncTest(unittest.TestCase):
         write(os.path.join(self.replace, "a.hlsl"), b"shader")
         self.work = os.path.join(self.base, "work")
         os.makedirs(self.work)
-        self.cfg = core_support.fake_config(self.work, runners={"vodka": {
+        self.cfg = core_support.fake_config(self.work, runners={"alder": {
             "exe": self.exe, "cache_dir": os.path.join(self.base, "cache"), "shader_replace": self.replace}})
         self.installed_before = snapshot(os.path.join(self.base, "installed")) | snapshot(
             os.path.join(self.base, "src"))
@@ -63,18 +63,18 @@ class HostSyncTest(unittest.TestCase):
         self.assertEqual(after, self.installed_before if not getattr(self, "changed_install", False) else after)
 
     def test_first_sync_copies_the_runner_and_records_it(self):
-        record = hosts.sync_host(self.cfg, "vodka", "shvi")
-        folder = os.path.join(self.work, "hosts", "vodka-shvi")
+        record = hosts.sync_host(self.cfg, "alder", "shvi")
+        folder = os.path.join(self.work, "hosts", "alder-shvi")
         self.assertEqual(record["host_dir"], folder)
         self.assertTrue(record["copied_now"])
         self.assertEqual(sorted(snapshot(folder)), sorted([
-            hosts.RECORD_NAME, "vodka.exe", os.path.join("D3D12", "D3D12Core.dll"),
+            hosts.RECORD_NAME, "alder.exe", os.path.join("D3D12", "D3D12Core.dll"),
             os.path.join("dlss", "nvngx_dlss.dll"), os.path.join("streamline", "sl.interposer.dll"), "bindings.ini",
             os.path.join("shader-replace", "a.hlsl")]))
         self.assertEqual(record["exe_sha256"], hashlib.sha256(b"MZ fake runner one").hexdigest())
-        self.assertEqual(record["exe_name"], "vodka.exe")
+        self.assertEqual(record["exe_name"], "alder.exe")
         self.assertEqual(record["sources"]["shader-replace"], self.replace)
-        self.assertEqual(record["sources"]["vodka.exe"], self.exe)
+        self.assertEqual(record["sources"]["alder.exe"], self.exe)
         self.assertEqual(record["starts"], 0)
         self.assertIsNone(record["version"])          # no source folder configured
         with open(os.path.join(folder, hosts.RECORD_NAME), "r", encoding="utf-8") as handle:
@@ -85,71 +85,71 @@ class HostSyncTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.work)), ["hosts"])
 
     def test_copies_again_only_when_the_installed_exe_changed(self):
-        hosts.sync_host(self.cfg, "vodka", "shvi")
-        folder = os.path.join(self.work, "hosts", "vodka-shvi")
+        hosts.sync_host(self.cfg, "alder", "shvi")
+        folder = os.path.join(self.work, "hosts", "alder-shvi")
         write(os.path.join(folder, "xinput1_4.dll"), b"our proxy")
-        again = hosts.sync_host(self.cfg, "vodka", "shvi")
+        again = hosts.sync_host(self.cfg, "alder", "shvi")
         self.assertFalse(again["copied_now"])
         self.assertTrue(os.path.isfile(os.path.join(folder, "xinput1_4.dll")))
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "current")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "current")
 
         self.changed_install = True
         write(self.exe, b"MZ fake runner two")
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "stale")
-        third = hosts.sync_host(self.cfg, "vodka", "shvi")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "stale")
+        third = hosts.sync_host(self.cfg, "alder", "shvi")
         self.assertTrue(third["copied_now"])
         self.assertEqual(third["exe_sha256"], hashlib.sha256(b"MZ fake runner two").hexdigest())
         self.assertFalse(os.path.exists(os.path.join(folder, "xinput1_4.dll")))   # an exact copy again
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "current")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "current")
 
     def test_a_changed_host_exe_is_copied_again(self):
-        hosts.sync_host(self.cfg, "vodka", "shvi")
-        write(os.path.join(self.work, "hosts", "vodka-shvi", "vodka.exe"), b"tampered")
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "stale")
-        self.assertTrue(hosts.sync_host(self.cfg, "vodka", "shvi")["copied_now"])
+        hosts.sync_host(self.cfg, "alder", "shvi")
+        write(os.path.join(self.work, "hosts", "alder-shvi", "alder.exe"), b"tampered")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "stale")
+        self.assertTrue(hosts.sync_host(self.cfg, "alder", "shvi")["copied_now"])
 
     def test_force_copies_again(self):
-        hosts.sync_host(self.cfg, "vodka", "shvi")
-        self.assertTrue(hosts.sync_host(self.cfg, "vodka", "shvi", force=True)["copied_now"])
+        hosts.sync_host(self.cfg, "alder", "shvi")
+        self.assertTrue(hosts.sync_host(self.cfg, "alder", "shvi", force=True)["copied_now"])
 
     def test_status_of_missing_and_unconfigured_hosts(self):
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "missing")
-        self.assertEqual(hosts.host_status(self.cfg, "kovak", "shvi")["state"], "no-source")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "missing")
+        self.assertEqual(hosts.host_status(self.cfg, "birch", "shvi")["state"], "no-source")
         os.remove(self.exe)
         self.changed_install = True
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["state"], "no-source")
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "no-source")
         with self.assertRaises(hosts.HostError):
-            hosts.sync_host(self.cfg, "vodka", "shvi")
+            hosts.sync_host(self.cfg, "alder", "shvi")
 
     def test_refusals(self):
         with self.assertRaises(hosts.HostError):
             hosts.sync_host(self.cfg, "kelvaroq", "shvi")
         with self.assertRaises(hosts.HostError):
-            hosts.sync_host(self.cfg, "vodka", "luau")
+            hosts.sync_host(self.cfg, "alder", "luau")
         with self.assertRaises(config.ConfigError):
-            hosts.sync_host(self.cfg, "kovak", "shvi")
+            hosts.sync_host(self.cfg, "birch", "shvi")
         with self.assertRaises(hosts.HostError):
             hosts._remove_tree(self.install, config.hosts_dir(self.cfg))
         self.assertTrue(os.path.isfile(self.exe))
 
     def test_missing_shader_replace_folder_is_an_error(self):
-        self.cfg["runners"]["vodka"]["shader_replace"] = os.path.join(self.base, "nowhere")
+        self.cfg["runners"]["alder"]["shader_replace"] = os.path.join(self.base, "nowhere")
         with self.assertRaises(hosts.HostError):
-            hosts.sync_host(self.cfg, "vodka", "shvi")
+            hosts.sync_host(self.cfg, "alder", "shvi")
 
     def test_start_count(self):
-        record = hosts.sync_host(self.cfg, "vodka", "shvi")
+        record = hosts.sync_host(self.cfg, "alder", "shvi")
         folder = record["host_dir"]
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["starts"], 0)
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["starts"], 0)
         self.assertEqual(hosts.note_start(folder, "run-1"), 0)
         self.assertEqual(hosts.note_start(folder, "run-2"), 1)
-        status = hosts.host_status(self.cfg, "vodka", "shvi")
+        status = hosts.host_status(self.cfg, "alder", "shvi")
         self.assertEqual(status["starts"], 2)
         self.assertEqual(status["record"]["last_run"], "run-2")
-        self.assertFalse(hosts.sync_host(self.cfg, "vodka", "shvi")["copied_now"])
-        self.assertEqual(hosts.host_status(self.cfg, "vodka", "shvi")["starts"], 2)
+        self.assertFalse(hosts.sync_host(self.cfg, "alder", "shvi")["copied_now"])
+        self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["starts"], 2)
         # A new copy is a new host: its first start is slow again.
-        self.assertEqual(hosts.sync_host(self.cfg, "vodka", "shvi", force=True)["starts"], 0)
+        self.assertEqual(hosts.sync_host(self.cfg, "alder", "shvi", force=True)["starts"], 0)
         self.assertIsNone(hosts.note_start(os.path.join(self.base, "no-host"), "run-3"))
 
 
@@ -183,7 +183,7 @@ class LibraryHostTest(unittest.TestCase):
         self.cfg = core_support.fake_config(self.work)
         self.lib = library.library_dir(self.cfg)
         self.runtime = pe_builder.install_d3d12_runtime(self.lib)
-        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "vodka"))
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "alder"))
         added = library.add_picked(self.cfg, exe)
         self.runner, self.key = added["runner"], added["build"]
         self.payload_before = snapshot(library.payload_dir(self.cfg, self.runner, self.key))
@@ -198,7 +198,7 @@ class LibraryHostTest(unittest.TestCase):
         self.assertEqual(record["host_dir"], folder)
         self.assertEqual(hosts.host_dir(self.cfg, self.runner, self.key, "shvi"), folder)
         self.assertTrue(record["copied_now"])
-        self.assertEqual(record["exe"], os.path.join(folder, "vodka.exe"))
+        self.assertEqual(record["exe"], os.path.join(folder, "alder.exe"))
         self.assertEqual(record["schema"], "rbench-host-1")
         self.assertEqual(record["build_key"], self.key)
         self.assertEqual(record["provider"], "shvi")
@@ -211,7 +211,7 @@ class LibraryHostTest(unittest.TestCase):
         self.assertIn("streamline_dir", record)
         self.assertEqual(record["cache_dir"], library.cache_dir(self.cfg, self.runner))
         copied = sorted(snapshot(folder))
-        self.assertEqual(copied, sorted([hosts.RECORD_NAME, "vodka.exe", "LICENSE", "SDL3.dll", "vcruntime140.dll",
+        self.assertEqual(copied, sorted([hosts.RECORD_NAME, "alder.exe", "LICENSE", "SDL3.dll", "vcruntime140.dll",
                                          os.path.join("shader-replace", "constructed-a.bin"),
                                          os.path.join("shader-replace", "nvidia-od", "constructed-b.bin"),
                                          os.path.join("D3D12", "D3D12Core.dll"), os.path.join("D3D12", "LICENSE.txt"),
@@ -233,11 +233,11 @@ class LibraryHostTest(unittest.TestCase):
         self.assertEqual(hosts.host_dirs(self.cfg), [])
         shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
         vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")
-        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "kovak"), exe_name="kovak.exe",
-                                             prefix="KOVAK", build_id=b"KOVAK-BUILD-ID:dev;")
+        exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "birch"), exe_name="birch.exe",
+                                             prefix="BIRCH", build_id=b"BIRCH-BUILD-ID:dev;")
         other = library.add_picked(self.cfg, exe)
         third = hosts.sync_host(self.cfg, other["runner"], other["build"], "shvi")
-        old_form = os.path.join(config.hosts_dir(self.cfg), "vodka-shvi")
+        old_form = os.path.join(config.hosts_dir(self.cfg), "alder-shvi")
         os.makedirs(old_form)
         write(os.path.join(config.hosts_dir(self.cfg), "stray.txt"), b"not a host")
         self.assertEqual(hosts.host_dirs(self.cfg), [old_form] + sorted(
@@ -273,7 +273,7 @@ class LibraryHostTest(unittest.TestCase):
     def test_a_build_that_ships_d3d12_needs_no_runtime(self):
         shutil.rmtree(self.runtime)
         exe = pe_builder.write_runner_folder(os.path.join(self.base, "src", "shipped"), d3d12=620,
-                                             build_id=b"LIMITVODKA-BUILD-ID:shipped;")
+                                             build_id=b"LIMITALDER-BUILD-ID:shipped;")
         added = library.add_picked(self.cfg, exe)
         record = hosts.sync_host(self.cfg, added["runner"], added["build"], "shvi")
         self.assertEqual(record["d3d12"], {"source": "payload", "sha256": None})
@@ -306,8 +306,8 @@ class LibraryHostTest(unittest.TestCase):
         self.assertFalse(os.path.isdir(library.hosts_dir(long_cfg, added["runner"])))
 
     def test_the_payload_must_still_match_its_record(self):
-        payload_exe = os.path.join(library.payload_dir(self.cfg, self.runner, self.key), "vodka.exe")
-        original = self.payload_before["vodka.exe"]
+        payload_exe = os.path.join(library.payload_dir(self.cfg, self.runner, self.key), "alder.exe")
+        original = self.payload_before["alder.exe"]
         try:
             with open(payload_exe, "ab") as handle:
                 handle.write(b"tampered")

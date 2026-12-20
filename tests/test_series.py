@@ -2,7 +2,7 @@
 # Copyright (C) 2026 The rbench contributors
 """rbench.series: the frame-time buckets and the histogram of the Results screen (WP-R acceptance 5).
 
-The fixture tests/fixtures/series/20261107T090000Z-vodka-a is written by make_fixture.py beside it: zone 1 is 6 s
+The fixture tests/fixtures/series/20261107T090000Z-alder-a is written by make_fixture.py beside it: zone 1 is 6 s
 with a present every 25 ms and one frame of 120 ms, zone 2 is 3 s with one every 40 ms and one frame of 150 ms.
 """
 import os, sys
@@ -18,7 +18,7 @@ import unittest
 
 from rbench import analyse, series  # noqa: E402
 
-FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "series", "20261107T090000Z-vodka-a")
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "series", "20261107T090000Z-alder-a")
 
 
 class Buckets(unittest.TestCase):

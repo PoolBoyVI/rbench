@@ -121,7 +121,7 @@
   },
   "start_readback_dz_m": {
    "value": 1.027,
-   "provenance": "measured with rbench's own flights: the camera files of zone 1 flown by vodka, kovak and yotikz fit FLIGHT_START + (0, 0, 1.027 + 0.6) within 0.0001 m; re-measured in the design's live step 9 (first camera row z - 0.6 - FLIGHT_START z) and updated when it differs by more than 0.01 m"
+   "provenance": "measured with rbench's own flights: the camera files of zone 1 flown by alder, birch and spruce fit FLIGHT_START + (0, 0, 1.027 + 0.6) within 0.0001 m; re-measured in the design's live step 9 (first camera row z - 0.6 - FLIGHT_START z) and updated when it differs by more than 0.01 m"
   }
  },
  "attribution": {

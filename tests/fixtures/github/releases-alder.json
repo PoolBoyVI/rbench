@@ -1,0 +1,287 @@
+[
+ {
+  "url": "https://api.github.com/repos/example-owner/alder/releases/100001",
+  "assets_url": "https://api.github.com/repos/example-owner/alder/releases/100001/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/alder/releases/100001/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/alder/releases/tag/v0.7.6",
+  "id": 100001,
+  "author": {
+   "login": "example-owner",
+   "id": 1,
+   "node_id": "U_constructed",
+   "type": "User",
+   "site_admin": false
+  },
+  "node_id": "RE_constructed100001",
+  "tag_name": "v0.7.6",
+  "target_commitish": "main",
+  "name": "alder v0.7.6",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-16T01:10:37Z",
+  "updated_at": "2026-12-16T01:11:11Z",
+  "published_at": "2026-12-16T01:11:11Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100002",
+    "id": 100002,
+    "node_id": "RA_constructed100002",
+    "name": "SHA256SUMS.txt",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "text/plain; charset=utf-8",
+    "state": "uploaded",
+    "size": 166,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.6 SHA256SUMS.txt}",
+    "download_count": 0,
+    "created_at": "2026-12-16T01:10:43Z",
+    "updated_at": "2026-12-16T01:10:43Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.6/SHA256SUMS.txt"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100003",
+    "id": 100003,
+    "node_id": "RA_constructed100003",
+    "name": "ALDER-Setup.exe",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/x-msdownload",
+    "state": "uploaded",
+    "size": 15140437,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.6 ALDER-Setup.exe}",
+    "download_count": 0,
+    "created_at": "2026-12-16T01:10:43Z",
+    "updated_at": "2026-12-16T01:11:06Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.6/ALDER-Setup.exe"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100004",
+    "id": 100004,
+    "node_id": "RA_constructed100004",
+    "name": "alder-win64.zip",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/zip",
+    "state": "uploaded",
+    "size": 20368307,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.6 alder-win64.zip}",
+    "download_count": 0,
+    "created_at": "2026-12-16T01:10:43Z",
+    "updated_at": "2026-12-16T01:11:10Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.6/alder-win64.zip"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/example-owner/alder/tarball/v0.7.6",
+  "zipball_url": "https://api.github.com/repos/example-owner/alder/zipball/v0.7.6",
+  "body": "Constructed release notes for alder v0.7.6."
+ },
+ {
+  "url": "https://api.github.com/repos/example-owner/alder/releases/100005",
+  "assets_url": "https://api.github.com/repos/example-owner/alder/releases/100005/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/alder/releases/100005/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/alder/releases/tag/v0.7.3",
+  "id": 100005,
+  "author": {
+   "login": "example-owner",
+   "id": 1,
+   "node_id": "U_constructed",
+   "type": "User",
+   "site_admin": false
+  },
+  "node_id": "RE_constructed100005",
+  "tag_name": "v0.7.3",
+  "target_commitish": "main",
+  "name": "alder v0.7.3",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-14T17:35:47Z",
+  "updated_at": "2026-12-14T17:36:21Z",
+  "published_at": "2026-12-14T17:36:21Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100006",
+    "id": 100006,
+    "node_id": "RA_constructed100006",
+    "name": "SHA256SUMS.txt",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "text/plain; charset=utf-8",
+    "state": "uploaded",
+    "size": 259,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.3 SHA256SUMS.txt}",
+    "download_count": 0,
+    "created_at": "2026-12-14T17:35:52Z",
+    "updated_at": "2026-12-14T17:35:52Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.3/SHA256SUMS.txt"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100007",
+    "id": 100007,
+    "node_id": "RA_constructed100007",
+    "name": "alder-linux-x86_64.tar.gz",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/x-gtar",
+    "state": "uploaded",
+    "size": 22147571,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.3 alder-linux-x86_64.tar.gz}",
+    "download_count": 0,
+    "created_at": "2026-12-14T17:35:52Z",
+    "updated_at": "2026-12-14T17:36:20Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.3/alder-linux-x86_64.tar.gz"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100008",
+    "id": 100008,
+    "node_id": "RA_constructed100008",
+    "name": "ALDER-Setup.exe",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/x-msdownload",
+    "state": "uploaded",
+    "size": 14938226,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.3 ALDER-Setup.exe}",
+    "download_count": 0,
+    "created_at": "2026-12-14T17:35:52Z",
+    "updated_at": "2026-12-14T17:36:11Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.3/ALDER-Setup.exe"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100009",
+    "id": 100009,
+    "node_id": "RA_constructed100009",
+    "name": "alder-win64.zip",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/zip",
+    "state": "uploaded",
+    "size": 20104631,
+    "digest": "sha256:{sha256:example-owner/alder v0.7.3 alder-win64.zip}",
+    "download_count": 0,
+    "created_at": "2026-12-14T17:35:52Z",
+    "updated_at": "2026-12-14T17:36:18Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.7.3/alder-win64.zip"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/example-owner/alder/tarball/v0.7.3",
+  "zipball_url": "https://api.github.com/repos/example-owner/alder/zipball/v0.7.3",
+  "body": "Constructed release notes for alder v0.7.3."
+ },
+ {
+  "url": "https://api.github.com/repos/example-owner/alder/releases/100010",
+  "assets_url": "https://api.github.com/repos/example-owner/alder/releases/100010/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/alder/releases/100010/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/alder/releases/tag/v0.5.5",
+  "id": 100010,
+  "author": {
+   "login": "example-owner",
+   "id": 1,
+   "node_id": "U_constructed",
+   "type": "User",
+   "site_admin": false
+  },
+  "node_id": "RE_constructed100010",
+  "tag_name": "v0.5.5",
+  "target_commitish": "main",
+  "name": "alder v0.5.5",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-11T05:06:39Z",
+  "updated_at": "2026-12-11T13:52:26Z",
+  "published_at": "2026-12-11T05:06:46Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100011",
+    "id": 100011,
+    "node_id": "RA_constructed100011",
+    "name": "SHA256SUMS.txt",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "text/plain; charset=utf-8",
+    "state": "uploaded",
+    "size": 83,
+    "digest": "sha256:{sha256:example-owner/alder v0.5.5 SHA256SUMS.txt}",
+    "download_count": 0,
+    "created_at": "2026-12-11T05:06:43Z",
+    "updated_at": "2026-12-11T05:06:43Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.5.5/SHA256SUMS.txt"
+   },
+   {
+    "url": "https://api.github.com/repos/example-owner/alder/releases/assets/100012",
+    "id": 100012,
+    "node_id": "RA_constructed100012",
+    "name": "alder-win64.zip",
+    "label": "",
+    "uploader": {
+     "login": "example-owner",
+     "id": 1,
+     "node_id": "U_constructed",
+     "type": "User",
+     "site_admin": false
+    },
+    "content_type": "application/zip",
+    "state": "uploaded",
+    "size": 17181336,
+    "digest": "sha256:{sha256:example-owner/alder v0.5.5 alder-win64.zip}",
+    "download_count": 0,
+    "created_at": "2026-12-11T05:06:43Z",
+    "updated_at": "2026-12-11T05:06:45Z",
+    "browser_download_url": "https://github.com/example-owner/alder/releases/download/v0.5.5/alder-win64.zip"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/example-owner/alder/tarball/v0.5.5",
+  "zipball_url": "https://api.github.com/repos/example-owner/alder/zipball/v0.5.5",
+  "body": "Constructed release notes for alder v0.5.5."
+ }
+]

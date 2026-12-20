@@ -18,20 +18,20 @@ SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixture
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
-    "KOVAK_NO_MODS": "1", "YOTIKZ_FULLSCREEN": "1", "KELVAROQ_KEYS_FILE": "x", "VICTORY_LOAD_DLLS": "x",
+    "BIRCH_NO_MODS": "1", "SPRUCE_FULLSCREEN": "1", "KELVAROQ_KEYS_FILE": "x", "VICTORY_LOAD_DLLS": "x",
     "BENCHMARK_FLIGHT_START": "1 2 3", "VISE_ROOT": "x", "VKD3D_DEBUG": "x", "RBENCH_PROXY": "1",
     "LARPX_OTHER": "kept: not a listed prefix",
 }
 
 
 class EnvironmentTest(unittest.TestCase):
-    def build(self, runner="vodka", preset_env=None, provider_env=None, plugin=None):
+    def build(self, runner="alder", preset_env=None, provider_env=None, plugin=None):
         definition = runners.get(runner)
         preset_env = {definition.var("RESOLUTION"): "3840x2160", definition.var("DLSS_PRESET"): "K"} \
             if preset_env is None else preset_env
         plugin = {"BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "D:\\data\\runs\\r"} if plugin is None else plugin
-        return runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka",
-                                "D:\\data\\hosts\\vodka-shvi", preset_env, plugin,
+        return runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\alder",
+                                "D:\\data\\hosts\\alder-shvi", preset_env, plugin,
                                 provider_env if provider_env is not None else {"RBENCH_PROXY": "1"})
 
     def test_nothing_leaks_in(self):
@@ -46,37 +46,37 @@ class EnvironmentTest(unittest.TestCase):
     def test_the_runner_variables(self):
         full, own = self.build()
         self.assertEqual(own, {
-            "LARP_DATA_DIR": "D:\\data\\runs\\r\\data", "LARP_CACHE_DIR": "D:\\cache\\vodka",
-            "LARP_SHADER_REPLACE": "D:\\data\\hosts\\vodka-shvi\\shader-replace",
-            "LARP_DLSS_PATH": "D:\\data\\hosts\\vodka-shvi\\dlss",
-            "LARP_STREAMLINE_DIR": "D:\\data\\hosts\\vodka-shvi\\streamline",
+            "LARP_DATA_DIR": "D:\\data\\runs\\r\\data", "LARP_CACHE_DIR": "D:\\cache\\alder",
+            "LARP_SHADER_REPLACE": "D:\\data\\hosts\\alder-shvi\\shader-replace",
+            "LARP_DLSS_PATH": "D:\\data\\hosts\\alder-shvi\\dlss",
+            "LARP_STREAMLINE_DIR": "D:\\data\\hosts\\alder-shvi\\streamline",
             "LARP_RESOLUTION": "3840x2160", "LARP_DLSS_PRESET": "K",
             "BENCHMARK_PASS_COUNT": "1", "BENCHMARK_RUN_DIR": "D:\\data\\runs\\r", "RBENCH_PROXY": "1"})
         for name, value in own.items():
             self.assertEqual(full[name], value)
 
-    def test_kovak_does_not_get_larp_variables(self):
-        full, own = self.build("kovak", preset_env={"KOVAK_RESOLUTION": "3840x2160"})
+    def test_birch_does_not_get_larp_variables(self):
+        full, own = self.build("birch", preset_env={"BIRCH_RESOLUTION": "3840x2160"})
         self.assertFalse([name for name in full if name.upper().startswith("LARP_")])
-        self.assertEqual(own["KOVAK_DATA_DIR"], "D:\\data\\runs\\r\\data")
+        self.assertEqual(own["BIRCH_DATA_DIR"], "D:\\data\\runs\\r\\data")
 
     def test_dlss_and_streamline_come_from_the_shared_runtime_folders_of_a_library_host(self):
-        definition = runners.get("vodka")
-        host = {"host_dir": "D:\\data\\library\\runners\\vodka\\hosts\\exe-0123456789ab-shvi",
+        definition = runners.get("alder")
+        host = {"host_dir": "D:\\data\\library\\runners\\alder\\hosts\\exe-0123456789ab-shvi",
                 "dlss_dir": "D:\\data\\library\\runtimes\\dlss\\310.1.0",
                 "streamline_dir": "D:\\data\\library\\runtimes\\streamline\\2.7.2"}
-        full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka", host["host_dir"],
+        full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\alder", host["host_dir"],
                                      {}, {}, {}, runtime_dirs=host)
         self.assertEqual(own["LARP_DLSS_PATH"], host["dlss_dir"])
         self.assertEqual(own["LARP_STREAMLINE_DIR"], host["streamline_dir"])
         self.assertEqual(own["LARP_SHADER_REPLACE"], host["host_dir"] + "\\shader-replace")
-        _full, played = runone.play_env(BASE_ENV, definition, "D:\\data\\play\\data", "D:\\cache\\vodka",
+        _full, played = runone.play_env(BASE_ENV, definition, "D:\\data\\play\\data", "D:\\cache\\alder",
                                         host["host_dir"], runtime_dirs=host)
         self.assertEqual(played["LARP_DLSS_PATH"], host["dlss_dir"])
         self.assertEqual(played["LARP_STREAMLINE_DIR"], host["streamline_dir"])
         # Not needed or not installed (None), or a host record without them: the folders beside the host's exe.
         for record in ({"dlss_dir": None, "streamline_dir": None}, {}, None):
-            _full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\vodka",
+            _full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\alder",
                                           host["host_dir"], {}, {}, {}, runtime_dirs=record)
             self.assertEqual(own["LARP_DLSS_PATH"], host["host_dir"] + "\\dlss")
             self.assertEqual(own["LARP_STREAMLINE_DIR"], host["host_dir"] + "\\streamline")
@@ -199,8 +199,8 @@ class RecordBlocksTest(unittest.TestCase):
     """Fields of rbench-run-2 that come from another owner's record (design 7.3.3b)."""
 
     def definition(self, nvprofile=None, build=None):
-        record = {"id": "my-vodka", "nvprofile": nvprofile} if nvprofile is not None else {"id": "my-vodka"}
-        return runners.RunnerDef("my-vodka", "vodka (my fork)", runners.PROFILES["vodka"], "LARP", "vodka.exe", 600,
+        record = {"id": "my-alder", "nvprofile": nvprofile} if nvprofile is not None else {"id": "my-alder"}
+        return runners.RunnerDef("my-alder", "alder (my fork)", runners.PROFILES["alder"], "LARP", "alder.exe", 600,
                                  150, "exe-0123456789ab", "library", build or {}, record)
 
     def test_nvprofile_is_what_the_library_recorded_for_the_build(self):
@@ -218,11 +218,11 @@ class RecordBlocksTest(unittest.TestCase):
         self.assertEqual(runone.nvprofile_state(self.definition(other_build), "nvidia"), "unknown")
         self.assertEqual(runone.nvprofile_state(self.definition(), "nvidia"), "unknown")
         self.assertEqual(runone.nvprofile_state(self.definition(build={"nvprofile": "unset"}), "nvidia"), "unset")
-        self.assertEqual(runone.nvprofile_state(runners.get("vodka"), "nvidia"), "unknown")
+        self.assertEqual(runone.nvprofile_state(runners.get("alder"), "nvidia"), "unknown")
         block = runone.runner_block({"advanced": {"runner_rights": "inherit"}},
                                     self.definition({"exe-0123456789ab": {"state": "set"}}), None, "nvidia")
         self.assertEqual((block["nvprofile"], block["rights_setting"], block["display_name"]),
-                         ("set", "inherit", "vodka (my fork)"))
+                         ("set", "inherit", "alder (my fork)"))
 
     def test_the_hook_pack_record_is_the_one_of_the_runs_provider(self):
         # vendor.run_record(cfg, provider) (WP-B) records VISE's own core and natives for a VISE run.
@@ -270,28 +270,28 @@ class HarnessTest(unittest.TestCase):
 
     def test_wrong_arguments(self):
         cfg = core_support.fake_config(self.work)
-        for runner, arguments in (("larp", {}), ("vodka", {"zones": "7"}), ("vodka", {"zones": "1,1"}),
-                                  ("vodka", {"provider": "vise", "input_method": "keys"}),
-                                  ("kelvaroq", {"provider": "shvi"}), ("vodka", {"preset_name": "../a"})):
+        for runner, arguments in (("larp", {}), ("alder", {"zones": "7"}), ("alder", {"zones": "1,1"}),
+                                  ("alder", {"provider": "vise", "input_method": "keys"}),
+                                  ("kelvaroq", {"provider": "shvi"}), ("alder", {"preset_name": "../a"})):
             out = io.StringIO()
             with core_support.stub_modules():
                 self.assertEqual(runone.run(cfg, runner, out=out, **arguments), runone.EXIT_USAGE, arguments)
             self.assertIn("wrong arguments", out.getvalue())
         with core_support.stub_modules():
-            self.assertEqual(runone.run(cfg, "vodka", preset_name="zz", out=io.StringIO(), quiet_sample_s=0),
+            self.assertEqual(runone.run(cfg, "alder", preset_name="zz", out=io.StringIO(), quiet_sample_s=0),
                              runone.EXIT_USAGE)
         self.assertFalse(os.path.exists(os.path.join(self.work, "runs")))
         self.assert_clean()
 
     def test_refused_while_another_run_holds_the_lock(self):
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "kovak"})
+        held.acquire({"runner": "birch"})
         self.addCleanup(held.release)
         result = core_support.run_fake(self.work)
         self.assertEqual(result["code"], runone.EXIT_REFUSED)
         self.assertIn("a run is live", result["output"])
         self.assertIsNone(result["run_dir"])
-        self.assertEqual(lock.read_lock(lock.lock_path(self.work))["runner"], "kovak")
+        self.assertEqual(lock.read_lock(lock.lock_path(self.work))["runner"], "birch")
 
     def test_refused_without_the_other_modules(self):
         result = core_support.run_fake(self.work, without=("presets",))
@@ -303,7 +303,7 @@ class HarnessTest(unittest.TestCase):
     def test_preflight_in_a_fake_configuration(self):
         cfg = core_support.fake_config(self.work)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["elevated"]["state"], "skip")
         self.assertEqual(checks["lock"]["state"], "ok")
         self.assertEqual(checks["processes"]["state"], "ok")
@@ -313,12 +313,12 @@ class HarnessTest(unittest.TestCase):
         with open(stale, "w", encoding="utf-8") as handle:
             json.dump({"pid": 4, "process_started": 1}, handle)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["lock"]["state"], "warn")
         self.assertIn("[WARN] lock:", runone.format_check(checks["lock"]))
 
     def test_the_fake_runner_writes_no_bytecode_into_the_app(self):
-        command = runone.fake_command(core_support.fake_config(self.work), runners.get("vodka"), "console.log")
+        command = runone.fake_command(core_support.fake_config(self.work), runners.get("alder"), "console.log")
         self.assertEqual(command[1:4], ["-I", "-B", runone.fake_runner_path()])
 
     def test_a_fake_foreign_process_counts_only_from_the_work_folder(self):
@@ -330,13 +330,13 @@ class HarnessTest(unittest.TestCase):
         self.addCleanup(theirs.wait, 60)
         self.addCleanup(theirs.kill)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["processes"]["state"], "ok", checks["processes"])
         ours = core_support.start_foreign(self.work)
         self.addCleanup(ours.wait, 60)
         self.addCleanup(ours.kill)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["processes"]["state"], "fail")
         self.assertIn("(process %d)" % ours.pid, checks["processes"]["detail"])
         self.assertNotIn("(process %d)" % theirs.pid, checks["processes"]["detail"])
@@ -344,42 +344,42 @@ class HarnessTest(unittest.TestCase):
     def test_real_preflight_asks_the_capture_module_when_there_is_one(self):
         cfg = self.real_config()
         with core_support.stub_modules(capture=True):
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
             self.assertEqual(checks["presentmon"]["state"], "ok")
             self.assertEqual(checks["presentmon"]["detail"], "backend direct: stand-in capture")
             self.assertEqual(checks["elevated"]["state"], "ok")
             sys.modules["rbench.capture"].status = lambda cfg: {"backend": "none", "ready": False,
                                                                 "detail": "the capture broker is not installed"}
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
             self.assertEqual(checks["presentmon"]["state"], "fail")
             self.assertIn(checks["presentmon"], runone.refusals(checks.values()))
             self.assertIn("not installed", checks["presentmon"]["detail"])
-            dry = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi", purpose="dry")}
+            dry = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi", purpose="dry")}
             self.assertEqual(dry["presentmon"]["state"], "warn")
 
             def broken(cfg):
                 raise RuntimeError("no ETW")
 
             sys.modules["rbench.capture"].status = broken
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
             self.assertEqual(checks["presentmon"]["state"], "warn")
             self.assertIn("RuntimeError: no ETW", checks["presentmon"]["detail"])
 
     def test_real_preflight_needs_the_profile_container(self):
         cfg = core_support.fake_config(self.work, fake=False)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["profile"]["state"], "fail")
         self.assertIn(checks["profile"], runone.refusals(checks.values()))
         core_support.make_profile_vendor(self.work)
         with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["profile"]["state"], "ok", checks["profile"])
 
     def real_config(self):
-        """A real (not fake) configuration of the old form naming the runner vodka; nothing of it exists."""
-        return core_support.fake_config(self.work, fake=False, runners={"vodka": {
-            "exe": os.path.join(self.work, "build", "vodka.exe"), "cache_dir": os.path.join(self.work, "cache")}})
+        """A real (not fake) configuration of the old form naming the runner alder; nothing of it exists."""
+        return core_support.fake_config(self.work, fake=False, runners={"alder": {
+            "exe": os.path.join(self.work, "build", "alder.exe"), "cache_dir": os.path.join(self.work, "cache")}})
 
     def test_real_preflight_reports_a_capture_left_running_and_a_build(self):
         # Review findings S4 and S12.
@@ -387,7 +387,7 @@ class HarnessTest(unittest.TestCase):
         core_support.make_profile_vendor(self.work)
         with core_support.stub_modules():
             sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": True, "process_ids": [12020]}
-            checks = {check["id"]: check for check in runone.preflight(cfg, "vodka", "shvi")}
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["capture-leftover"]["state"], "warn")
         self.assertIn("bench.py stop", checks["capture-leftover"]["detail"])
         self.assertIn("12020", checks["capture-leftover"]["detail"])
@@ -401,15 +401,15 @@ class HarnessTest(unittest.TestCase):
                 side_effect=lambda names: building if "cargo.exe" in names else []):
             sys.modules["rbench.presentmon"].leftovers = lambda exe: {"session": False, "process_ids": []}
             checks = {check["id"]: check for check in runone.preflight(cfg, None, None, purpose="doctor")}
-        self.assertIn("not checked while a build runs (cargo.exe)", checks["host-vodka"]["detail"])
+        self.assertIn("not checked while a build runs (cargo.exe)", checks["host-alder"]["detail"])
         self.assertEqual(checks["capture-leftover"]["state"], "ok")
 
     def test_a_run_finishes_the_record_of_a_run_whose_harness_died(self):
         # Review finding S7: the old run said "running" for good once the next run had removed its stale lock.
-        old = os.path.join(self.work, "runs", "20261215T050000Z-vodka-a")
+        old = os.path.join(self.work, "runs", "20261215T050000Z-alder-a")
         os.makedirs(old)
         runone.write_run(old, {"id": os.path.basename(old), "status": "running", "flags": [],
-                               "runner": {"name": "vodka"}})
+                               "runner": {"name": "alder"}})
         with open(lock.lock_path(self.work), "w", encoding="utf-8") as handle:
             json.dump({"pid": 4, "process_started": 1, "run_id": os.path.basename(old), "run_dir": old}, handle)
         result = core_support.run_fake(self.work, dry_run=True)
@@ -514,7 +514,7 @@ class HarnessTest(unittest.TestCase):
         with core_support.stub_modules() as calls:
             sys.modules["rbench.settings_ini"].write_settings = broken
             out = io.StringIO()
-            code = runone.run(core_support.fake_config(self.work), "vodka", zones="4", out=out, quiet_sample_s=0)
+            code = runone.run(core_support.fake_config(self.work), "alder", zones="4", out=out, quiet_sample_s=0)
         run_dir = core_support.only_run_dir(self.work)
         record = runone.read_run(run_dir)
         self.assertEqual(code, 1)
@@ -550,15 +550,15 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(second["record"]["runner"]["exit_code"], 0)
         self.assertNotIn("this is the first start", second["output"])
         self.assertFalse(second["record"]["runner"]["host_first_start"])
-        record = hosts.read_record(os.path.join(self.work, "hosts", "fake-vodka-shvi"))
+        record = hosts.read_record(os.path.join(self.work, "hosts", "fake-alder-shvi"))
         self.assertEqual(record["starts"], 2)
         self.assert_clean()
 
     def test_library_runners_use_their_profile_and_prefix(self):
-        # Acceptance (WP-A): "my-vodka" (profile vodka) and "tequila" (larp-generic, prefix TEQUILA from the build's
+        # Acceptance (WP-A): "my-alder" (profile alder) and "tequila" (larp-generic, prefix TEQUILA from the build's
         # detection) run with their profile's prefix and write rbench-run-2 with the 7.3.3b blocks.
         library = core_support.stub_library_module()
-        for runner, profile, prefix, build in (("my-vodka", "vodka", "LARP", "exe-0123456789ab"),
+        for runner, profile, prefix, build in (("my-alder", "alder", "LARP", "exe-0123456789ab"),
                                                ("tequila", "larp-generic", "TEQUILA", "rel-v1.0.0-01234567")):
             with self.subTest(runner=runner):
                 result = core_support.run_fake(self.work, runner=runner, zones="1", library=library, capture=True,
@@ -615,7 +615,7 @@ class HarnessTest(unittest.TestCase):
             with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=state):
                 return {check["id"]: check for check in runone.preflight(cfg, **arguments)}
 
-        live = checks_with(dark, runner="vodka", provider="shvi")
+        live = checks_with(dark, runner="alder", provider="shvi")
         self.assertEqual(live["display"]["state"], "fail")
         self.assertIn("With the lid closed and no other screen the game's frames are never shown, PresentMon records "
                       "nothing, and a closed laptop cools differently: open the lid (or connect a screen)",
@@ -623,19 +623,19 @@ class HarnessTest(unittest.TestCase):
         self.assertIs(live["display"]["display_state"], dark)
         self.assertEqual(checks_with(dark, runner=None, provider=None, purpose="doctor")["display"]["state"], "fail")
         # With the lid open the same preflight refuses for exactly one reason fewer.
-        opened = checks_with(lit, runner="vodka", provider="shvi")
+        opened = checks_with(lit, runner="alder", provider="shvi")
         self.assertEqual(opened["display"]["state"], "ok")
         self.assertEqual({check["id"] for check in runone.refusals(live.values())}
                          - {check["id"] for check in runone.refusals(opened.values())}, {"display"})
         # A dry run reports it and goes on.
-        dry = checks_with(dark, runner="vodka", provider="shvi", purpose="dry")
+        dry = checks_with(dark, runner="alder", provider="shvi", purpose="dry")
         self.assertEqual(dry["display"]["state"], "warn")
         self.assertIn("(a dry run goes on)", dry["display"]["detail"])
         self.assertNotIn(dry["display"], runone.refusals(dry.values()))
         # The real run: refused with exit code 4 before anything exists, as for every other refusal.
         out = io.StringIO()
         with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=dark):
-            code = runone.run(cfg, "vodka", zones="1", out=out, quiet_sample_s=0)
+            code = runone.run(cfg, "alder", zones="1", out=out, quiet_sample_s=0)
         self.assertEqual(code, runone.EXIT_REFUSED)
         self.assertIn("preflight [FAIL] display: the lid is closed and no other screen is active", out.getvalue())
         self.assertIn("refused at preflight: nothing was started or changed", out.getvalue())
@@ -649,7 +649,7 @@ class HarnessTest(unittest.TestCase):
 
         def display_check(state):
             with core_support.stub_modules(), mock.patch.object(runone.winutil, "display_state", return_value=state):
-                checks = {check["id"]: check for check in runone.preflight(cfg, runner="vodka", provider="shvi")}
+                checks = {check["id"]: check for check in runone.preflight(cfg, runner="alder", provider="shvi")}
             return checks["display"], runone.refusals(checks.values())
 
         # The lid closed and the displays unreadable: whether frames are seen cannot be told, the cooling differs.
@@ -715,18 +715,18 @@ class HarnessTest(unittest.TestCase):
             return {"tool": "stub", "session": "bench_pm_frames", "csv": "presentmon-frames.csv", "capture_exit": 0,
                     "stop_exit": 0, "events_lost": 0, "buffers_lost": 0, "realtime_buffers_lost": 0, "stderr": "",
                     "csv_exists": False, "ok": False,
-                    "problems": ["no capture file: no process named vodka.exe presented a frame (stub)"]}
+                    "problems": ["no capture file: no process named alder.exe presented a frame (stub)"]}
 
         with mock.patch.object(core_support.StubCapture, "stop", stop_without_a_file):
             dark = core_support.run_fake(self.work, display="lid_closes")
             lit = core_support.run_fake(self.work)
         self.assertEqual(dark["record"]["capture"]["problems"],
                          ["no capture file: the lid was closed and no other screen was active, so no frame was shown",
-                          "no capture file: no process named vodka.exe presented a frame (stub)"])
+                          "no capture file: no process named alder.exe presented a frame (stub)"])
         self.assertIn("capture stopped with problems: no capture file: the lid was closed", dark["output"])
         self.assertLess(dark["output"].index("display at the end"), dark["output"].index("capture stopped with"))
         self.assertEqual(lit["record"]["capture"]["problems"],
-                         ["no capture file: no process named vodka.exe presented a frame (stub)"])
+                         ["no capture file: no process named alder.exe presented a frame (stub)"])
 
     def test_kelvaroq_through_its_adapter(self):
         adapter = {"status": "incomplete", "failure": {"code": "kelvaroq_stopped", "detail": "x"},

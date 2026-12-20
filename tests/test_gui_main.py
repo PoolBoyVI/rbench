@@ -35,7 +35,7 @@ from rbench import gui_main, host_dialogs, hostbridge, jobs, lock, paths, tasks,
 WINDOWS = sys.platform == "win32"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAUNCHER = os.path.join(ROOT, "launcher")
-GAME_AND_RUNNER_IMAGES = ("vodka.exe", "kovak.exe", "yotikz.exe", "game_scarlett_master.exe",
+GAME_AND_RUNNER_IMAGES = ("alder.exe", "birch.exe", "spruce.exe", "game_scarlett_master.exe",
                           "kelvaroq-engine.exe", "Kelvaroq.exe")
 MANIFEST_NS = {"v1": "urn:schemas-microsoft-com:asm.v1", "v3": "urn:schemas-microsoft-com:asm.v3"}
 LEVELS = {"rbench.manifest": "asInvoker", "rbench-cli.manifest": "asInvoker",
@@ -387,7 +387,7 @@ class EndOfSession(DataRoot):
             post = webview2.api().PostMessageW
             emitter = app.server.api.emitter
             watcher = emitter.subscribe()
-            request = {"runs": ["yotikz"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+            request = {"runs": ["spruce"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
             job_id = jobs.start(cfg, request, emitter, owner_hwnd=window.hwnd, out=io.StringIO())
             self.addCleanup(jobs.wait, 120)
             while watcher.get(timeout=120)["type"] != "runner_started":

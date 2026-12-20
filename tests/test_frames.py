@@ -18,7 +18,7 @@ CHAIN_B = "0x00000002AAAA0000"
 REAL_DATA = "RBENCH_REAL_DATA"
 
 
-def line(qpc, between_ms, pid=4242, chain=CHAIN_A, app="vodka.exe", dropped=0, mode="Hardware: Independent Flip",
+def line(qpc, between_ms, pid=4242, chain=CHAIN_A, app="alder.exe", dropped=0, mode="Hardware: Independent Flip",
          tearing=1, in_present=0.25, gpu=12.5):
     return ("%s,%d,%s,DXGI,0,512,%d,%.14f,%.14f,%.14f,%d,%s,2.00000000000000,3.00000000000000,%.14f,"
             "0.00000000000000,-1.00000000000000,%.14f,0.00000000000000,%d"
@@ -65,7 +65,7 @@ class Fixtures(unittest.TestCase):
         self.assertTrue(health["usable"] and health["header_ok"] and health["qpc_monotonic"]
                         and health["ms_between_presents_consistent"])
         self.assertEqual((health["rows"], health["rows_total"], health["swap_chains"], health["process_id"]), (5, 5, 1, 4242))
-        self.assertEqual(health["applications"], ["vodka.exe"])
+        self.assertEqual(health["applications"], ["alder.exe"])
         self.assertEqual((health["first_qpc"], health["last_qpc"]), (1_000_000, 2_333_332))
 
     def test_first_row_is_not_cross_checked(self):
@@ -89,7 +89,7 @@ class Fixtures(unittest.TestCase):
 
     def test_short_last_row_means_presentmon_was_killed(self):
         rows = steady(1_000_000, 4)
-        rows.append("vodka.exe,4242,0x0000000288DEA010,DXGI,0,512,0,0.2333")
+        rows.append("alder.exe,4242,0x0000000288DEA010,DXGI,0,512,0,0.2333")
         self.write(rows, end="")
         data = self.read()
         self.assertEqual(len(data["qpc"]), 4)
@@ -109,7 +109,7 @@ class Fixtures(unittest.TestCase):
 
     def test_short_row_in_the_middle(self):
         rows = steady(1_000_000, 5)
-        rows[2] = "vodka.exe,4242,0x0000000288DEA010"
+        rows[2] = "alder.exe,4242,0x0000000288DEA010"
         self.write(rows)
         data = self.read()
         self.assertEqual(len(data["qpc"]), 4)

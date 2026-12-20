@@ -13,7 +13,7 @@ import core_support
 from rbench import hosts, paths, providers, vendor
 from test_vendor import PACK_FILES, make_hook_pack, no_pins
 
-SHVI_READY = """[22:22:35.366] ScriptHook VI core, ABI 1.10. Runner C:\\work\\hosts\\vodka-shvi\\vodka.exe; looking for the title on its command line
+SHVI_READY = """[22:22:35.366] ScriptHook VI core, ABI 1.10. Runner C:\\work\\hosts\\alder-shvi\\alder.exe; looking for the title on its command line
 [22:22:35.991] ScriptHook VI core, ABI 1.10. Host game_scarlett_master.exe 0.0.0.0 (runner start)
 [22:22:35.992] crash reports: not started: CreateProcess failed (2)
 [22:22:35.992] overlay: off (shvi\\overlay.off)
@@ -97,8 +97,8 @@ class StageTest(unittest.TestCase):
         self.addCleanup(core_support.remove_dir, self.work)
         self.run_dir = os.path.join(self.work, "runs", "r1")
         os.makedirs(self.run_dir)
-        self.host = {"host_dir": os.path.join(self.work, "hosts", "vodka-shvi")}
-        write(os.path.join(self.host["host_dir"], "vodka.exe"), b"MZ")
+        self.host = {"host_dir": os.path.join(self.work, "hosts", "alder-shvi")}
+        write(os.path.join(self.host["host_dir"], "alder.exe"), b"MZ")
         self.pack = os.path.join(self.work, "hookpack")
         self.proxy = os.path.join(self.work, "proxy", "build", providers.PROXY_NAME)
         write(self.proxy, b"MZ constructed rbench proxy")
@@ -223,7 +223,7 @@ class StageTest(unittest.TestCase):
             self.assertEqual(json.load(handle)["run_dir"], self.run_dir)
         write(os.path.join(folder, providers.VISE_LOG), "[INFO] vise log\n")
         providers.unstage("vise", cfg, self.host, self.run_dir)
-        self.assertEqual(sorted(os.listdir(folder)), ["vodka.exe"])
+        self.assertEqual(sorted(os.listdir(folder)), ["alder.exe"])
         with open(os.path.join(self.run_dir, "hook.log"), "r", encoding="utf-8") as handle:
             self.assertEqual(handle.read(), "[INFO] vise log\n")
         providers.unstage("vise", cfg, self.host, self.run_dir)      # twice is harmless
@@ -233,21 +233,21 @@ class StageTest(unittest.TestCase):
         with self.assertRaises(providers.ProviderError) as caught:
             providers.stage("vise", self.cfg(), self.host, self.run_dir, "script")
         self.assertIn("VISE is not ready", str(caught.exception))
-        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["alder.exe"])
 
     def test_leftovers_of_a_crashed_vise_run_are_removed(self):
         self.vendor()
         cfg = self.cfg()
         providers.stage("vise", cfg, self.host, self.run_dir, "script")
         self.assertEqual(providers.unstage_leftovers(cfg), [])
-        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["alder.exe"])
 
     def library_host(self):
         """A library build's host (<library>\\runners\\<id>\\hosts\\<key>-vise) with a runner exe in it."""
-        runner = os.path.join(self.work, "library", "runners", "my-vodka")
+        runner = os.path.join(self.work, "library", "runners", "my-alder")
         write(os.path.join(runner, "runner.json"), "{}")
         host = {"host_dir": os.path.join(runner, "hosts", "rel-v1.0-0123abcd-vise")}
-        write(os.path.join(host["host_dir"], "vodka.exe"), b"MZ")
+        write(os.path.join(host["host_dir"], "alder.exe"), b"MZ")
         return host
 
     def stage_both(self, cfg):
@@ -269,7 +269,7 @@ class StageTest(unittest.TestCase):
         with mock.patch.object(hosts, "host_dirs", None, create=True):
             self.assertEqual(providers.unstage_leftovers(cfg), [])
         for host, run_dir in ((self.host, self.run_dir), (library_host, library_run)):
-            self.assertEqual(sorted(os.listdir(host["host_dir"])), ["vodka.exe"])
+            self.assertEqual(sorted(os.listdir(host["host_dir"])), ["alder.exe"])
             with open(os.path.join(run_dir, "hook.log"), "r", encoding="utf-8") as handle:
                 self.assertEqual(handle.read(), "[INFO] log of %s\n" % os.path.basename(run_dir))
 
@@ -286,7 +286,7 @@ class StageTest(unittest.TestCase):
         with mock.patch.object(hosts, "host_dirs", host_dirs, create=True):
             self.assertEqual(providers.unstage_leftovers(cfg), [])
         self.assertEqual(listed, [cfg])
-        self.assertEqual(sorted(os.listdir(library_host["host_dir"])), ["vodka.exe"])
+        self.assertEqual(sorted(os.listdir(library_host["host_dir"])), ["alder.exe"])
         self.assertIn(providers.STAGED_RECORD, os.listdir(self.host["host_dir"]))     # not listed, not touched
 
         def broken(given):
@@ -296,7 +296,7 @@ class StageTest(unittest.TestCase):
             problems = providers.unstage_leftovers(cfg)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("could not be listed", problems[0])
-        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])  # cleaned by the own rule
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["alder.exe"])  # cleaned by the own rule
 
     def test_an_unreadable_library_does_not_stop_the_clean_up(self):
         self.vendor()
@@ -308,7 +308,7 @@ class StageTest(unittest.TestCase):
             problems = providers.unstage_leftovers(cfg)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("the runner library could not be read", problems[0])
-        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["vodka.exe"])
+        self.assertEqual(sorted(os.listdir(self.host["host_dir"])), ["alder.exe"])
 
 
 if __name__ == "__main__":

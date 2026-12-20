@@ -15,7 +15,7 @@ whole archive, before writing anything, when any entry
 While writing, the zip library stops each file at its declared size and checks its CRC, so a header that lies
 about a size is caught too. Any failure (or a cancel) removes everything this call wrote.
 
-    safe_extract(zip_path, dest)                     -> ["shader-replace/a.bin", "vodka.exe", ...]
+    safe_extract(zip_path, dest)                     -> ["shader-replace/a.bin", "alder.exe", ...]
     extract_files(zip_path, {"bin/x64/a.dll": "a.dll"}, dest)   -> {"a.dll": <path>}
 
 Standard library only.

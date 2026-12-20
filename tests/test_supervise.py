@@ -81,7 +81,7 @@ class OutcomeTest(unittest.TestCase):
         stub = [c for c in core_support.StubCapture.instances if c.run_dir == result["run_dir"]][0]
         self.assertEqual(stub.calls, ["start", "stop"])
         self.assertEqual(stub.process_id, record["runner"]["process_id"])
-        self.assertEqual(stub.process_name, "vodka.exe")
+        self.assertEqual(stub.process_name, "alder.exe")
 
     def test_typed_events_of_the_supervisor(self):
         # Design 7.3.4: runner_log, loading, world_reached and every pass phase in order, for each pass.

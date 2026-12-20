@@ -30,8 +30,8 @@ COMMIT = "67c564ae59797324b91905f79396ffd505b72144"
 # camcheck.check_track on the committed smoke camera files of zone 1 with the route as committed before the
 # regeneration (status pass for all three): max_error_m per runner. The regenerated route must give the same
 # status and max_error_m within 0.001 m (design 7.2 row B).
-BEFORE = {"vodka-0.7.4": 6.707240330668869e-05, "kovak-1.1.0": 7.200290381621189e-05,
-          "yotikz-2.7": 7.120437706190993e-05}
+BEFORE = {"alder-0.7.4": 6.707240330668869e-05, "birch-1.1.0": 7.200290381621189e-05,
+          "spruce-2.7": 7.120437706190993e-05}
 
 
 def load_tool():

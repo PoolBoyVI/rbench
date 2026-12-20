@@ -6,7 +6,7 @@ checks, the analysis and the report.
 winutil.display_state() reads the state from Windows; everything here works on the dict it returns (or on a
 stand-in of the same shape), so it needs no Windows call and can be tested anywhere.
 
-The reason this matters (2026-12-15): two runs of vodka with the laptop's lid closed and no other screen flew the
+The reason this matters (2026-12-15): two runs of alder with the laptop's lid closed and no other screen flew the
 whole route, but PresentMon wrote no capture file, and two more PresentMon sessions for every process recorded
 nothing either, not even the desktop compositor. Windows still reported the console display as on. The cause, no
 frame shown on any screen, is inferred from those runs; it has not been proven with the lid open. A closed laptop

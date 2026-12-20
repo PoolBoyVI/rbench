@@ -7,9 +7,9 @@ This module loads and validates the file, gives the environment variables a runn
 for it, and knows which variables must not be set at all.
 
 Everything here follows the runner's profile and prefix (runners.PROFILES), never its id: a
-`runner` argument is a RunnerDef, or a profile name (vodka, kovak, yotikz; larp-generic with
+`runner` argument is a RunnerDef, or a profile name (alder, birch, spruce; larp-generic with
 `prefix=`). A preset's `runners.<profile>` block holds what differs for that profile; a
-larp-generic runner takes `runners.larp-generic` when the preset has it, else vodka's block.
+larp-generic runner takes `runners.larp-generic` when the preset has it, else alder's block.
 
 What the harness has to do with a preset for a runner of the family:
 
@@ -20,9 +20,9 @@ What the harness has to do with a preset for a runner of the family:
    problems of an environment block, and the checks run it on the `env` of run.json.
 
 Why "nothing else" matters as much as the values: the runners take an environment variable
-over the file for every option that has one (vodka crates\larp-hle\src\settings.rs:210-296),
-Kovak v1.1.0 reads LARP_* names as its own (engine\configuration\src\environment.rs:10-59),
-and vodka and Kovak hash every unknown PREFIX_* name into the identity of their pipeline
+over the file for every option that has one (alder crates\larp-hle\src\settings.rs:210-296),
+Birch v1.1.0 reads LARP_* names as its own (engine\configuration\src\environment.rs:10-59),
+and alder and Birch hash every unknown PREFIX_* name into the identity of their pipeline
 cache, so a stray variable silently changes the conditions or makes the start cold.
 """
 import hashlib
@@ -32,8 +32,8 @@ import re
 
 from rbench import paths, runners, settings_ini
 
-PREFIXES = {"vodka": "LARP", "kovak": "KOVAK", "yotikz": "YOTIKZ"}
-SOURCE_RUNNERS = ("vodka", "kovak", "yotikz")
+PREFIXES = {"alder": "LARP", "birch": "BIRCH", "spruce": "SPRUCE"}
+SOURCE_RUNNERS = ("alder", "birch", "spruce")
 PROFILE_NAMES = SOURCE_RUNNERS + ("larp-generic",)
 RUNNERS = SOURCE_RUNNERS + ("kelvaroq",)
 CONSOLES = ("series-x", "series-s")
@@ -80,17 +80,17 @@ RECORD_KEYS = ("sha256", "content_sha256")
 # Each of these files differs from today's only in its notes or title.
 PREVIOUS_FILES = {
     "6fafc9e66dc29ee38b83675682c56b4be686be677eeda81bb59ef7eeeb147f45":
-        ("a", "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28"),
+        ("a", "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c"),
     "14d72390549f8efbb346ab188239cfafed9194e5c734111514a345f026f4e610":
-        ("b", "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9"),
+        ("b", "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22"),
     "12dcfb03657e6a554eb1610ab0dc262f9ddf4b9e406ac0bb81ede5278738542b":
-        ("a-taa1", "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02"),
+        ("a-taa1", "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204"),
     "e74056a80859e1b647e37f6c6bb4366c58f9798b09dfc117f2257d75a1663944":
-        ("a", "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28"),
+        ("a", "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c"),
     "c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886":
-        ("b", "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9"),
+        ("b", "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22"),
     "605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46":
-        ("a-taa1", "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02"),
+        ("a-taa1", "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204"),
 }
 
 
@@ -109,6 +109,18 @@ def content_sha256(preset):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# The content hashes the presets had while their per-runner blocks were keyed by runner names: what they set is what
+# today's presets set (only those keys were renamed), so a run recorded with one of them ranks with today's runs.
+EARLIER_CONTENT = {
+    "6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28":
+        "9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c",
+    "2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9":
+        "187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22",
+    "adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02":
+        "acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204",
+}
+
+
 def recorded_content(record, current=None):
     """The content_sha256 a run's preset block (run.json `preset`) ran with, or None when it cannot be known.
 
@@ -118,7 +130,7 @@ def recorded_content(record, current=None):
     record = record if isinstance(record, dict) else {}
     content = record.get("content_sha256")
     if isinstance(content, str) and content:
-        return content.lower()
+        return EARLIER_CONTENT.get(content.lower(), content.lower())
     digest = str(record.get("sha256") or "").lower()
     if not digest:
         return None
@@ -380,8 +392,8 @@ def environment_findings(preset, runner, env, prefix=None):
                              % (name, env[name])))
         elif name.startswith(own_prefix):
             findings.append(("warn", "%s is set (%s): the preset does not name it" % (name, env[name])))
-        elif profile == "kovak" and name.startswith("LARP_"):
-            findings.append(("fail", "%s is set (%s): Kovak reads LARP_ names as its own" % (name, env[name])))
+        elif profile == "birch" and name.startswith("LARP_"):
+            findings.append(("fail", "%s is set (%s): Birch reads LARP_ names as its own" % (name, env[name])))
         else:
             findings.append(("warn", "%s is set (%s): it belongs to another runner" % (name, env[name])))
     return findings

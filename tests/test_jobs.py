@@ -41,13 +41,13 @@ class Requests(unittest.TestCase):
     def test_defaults_come_from_the_settings(self):
         cfg = dict(self.cfg, defaults={"preset": None, "zones": "1,2", "repeats": 2, "warm": False,
                                        "order": "grouped", "provider": "shvi", "input": "keys"})
-        wanted = jobs.normalize(cfg, {"runs": ["vodka", {"runner": "kovak", "build": None}]})
-        self.assertEqual(wanted, {"schema": "rbench-job-1", "runs": [{"runner": "vodka", "build": None},
-                                                                     {"runner": "kovak", "build": None}],
+        wanted = jobs.normalize(cfg, {"runs": ["alder", {"runner": "birch", "build": None}]})
+        self.assertEqual(wanted, {"schema": "rbench-job-1", "runs": [{"runner": "alder", "build": None},
+                                                                     {"runner": "birch", "build": None}],
                                   "preset": None, "zones": "1,2", "repeats": 2, "warm": False, "order": "grouped",
                                   "provider": "shvi", "input": "keys", "label": "", "kelvaroq_parity": False})
-        self.assertEqual(jobs.normalize(self.cfg, {"runs": ["vodka"], "zones": [1, 3]})["zones"], "1,3")
-        self.assertEqual(jobs.normalize(self.cfg, {"runs": ["vodka"]})["repeats"], 3)
+        self.assertEqual(jobs.normalize(self.cfg, {"runs": ["alder"], "zones": [1, 3]})["zones"], "1,3")
+        self.assertEqual(jobs.normalize(self.cfg, {"runs": ["alder"]})["repeats"], 3)
 
     def test_the_default_preset_follows_the_settings_then_the_graphics_vendor(self):
         self.assertEqual(jobs.default_preset(dict(self.cfg, defaults={"preset": "b"})), "b")
@@ -57,15 +57,15 @@ class Requests(unittest.TestCase):
             self.assertEqual(jobs.default_preset(self.cfg), "b")
 
     def test_wrong_requests(self):
-        cases = [([], "a JSON object"), ({"runs": []}, "at least one runner"), ({"runs": ["vodka"], "colour": 1},
+        cases = [([], "a JSON object"), ({"runs": []}, "at least one runner"), ({"runs": ["alder"], "colour": 1},
                                                                                   "unknown key"),
-                 ({"runs": ["vodka"], "schema": "rbench-job-0"}, "schema"),
-                 ({"runs": ["vodka", "vodka"]}, "named twice"), ({"runs": ["vodka"], "repeats": 0}, "repeats"),
-                 ({"runs": ["vodka"], "repeats": 21}, "repeats"), ({"runs": ["vodka"], "repeats": True}, "repeats"),
-                 ({"runs": ["vodka"], "zones": "1;2"}, "zones"), ({"runs": ["vodka"], "order": "random"}, "order"),
-                 ({"runs": ["vodka"], "kelvaroq_parity": True}, "only to a job that contains the launcher runner"),
-                 ({"runs": [{"runner": "vodka", "colour": 1}]}, "unknown key"),
-                 ({"runs": ["vodka"], "preset": "../a"}, "preset"), ({"runs": ["vodka"] * 13}, "at most 12")]
+                 ({"runs": ["alder"], "schema": "rbench-job-0"}, "schema"),
+                 ({"runs": ["alder", "alder"]}, "named twice"), ({"runs": ["alder"], "repeats": 0}, "repeats"),
+                 ({"runs": ["alder"], "repeats": 21}, "repeats"), ({"runs": ["alder"], "repeats": True}, "repeats"),
+                 ({"runs": ["alder"], "zones": "1;2"}, "zones"), ({"runs": ["alder"], "order": "random"}, "order"),
+                 ({"runs": ["alder"], "kelvaroq_parity": True}, "only to a job that contains the launcher runner"),
+                 ({"runs": [{"runner": "alder", "colour": 1}]}, "unknown key"),
+                 ({"runs": ["alder"], "preset": "../a"}, "preset"), ({"runs": ["alder"] * 13}, "at most 12")]
         for request, words in cases:
             with self.subTest(request=request):
                 with self.assertRaises(jobs.UsageError) as caught:
@@ -73,8 +73,8 @@ class Requests(unittest.TestCase):
                 self.assertIn(words, str(caught.exception))
         with core_support.stub_modules():
             for request, words in (({"runs": ["no-such-runner"], "preset": "a"}, "unknown runner"),
-                                   ({"runs": ["vodka"], "preset": "a", "zones": "9"}, "zone"),
-                                   ({"runs": [{"runner": "vodka", "build": "rel-x"}], "preset": "a"}, "no build")):
+                                   ({"runs": ["alder"], "preset": "a", "zones": "9"}, "zone"),
+                                   ({"runs": [{"runner": "alder", "build": "rel-x"}], "preset": "a"}, "no build")):
                 with self.subTest(request=request):
                     with self.assertRaises(jobs.UsageError) as caught:
                         jobs.plan(self.cfg, request)
@@ -89,32 +89,32 @@ class Plans(unittest.TestCase):
 
     def test_three_runners_three_repeats_six_zones_warm(self):
         # Acceptance (WP-A): within 5 % of 9 x 1,145 s plus the first start of each build that never ran.
-        request = {"runs": ["vodka", "kovak", "yotikz"], "preset": "a", "zones": "all", "repeats": 3, "warm": True}
+        request = {"runs": ["alder", "birch", "spruce"], "preset": "a", "zones": "all", "repeats": 3, "warm": True}
         with core_support.stub_modules():
             checked = jobs.plan(self.cfg, request)
         expected = 9 * ROUTE_SIX_ZONES_WARM_S + 3 * jobs.FIRST_START_DEFAULT_S
         self.assertLess(abs(checked["estimate_s"] - expected) / expected, 0.05, (checked["estimate_s"], expected))
         self.assertTrue(checked["ok"], checked["problems"])
         self.assertEqual(len(checked["runs"]), 9)
-        self.assertEqual([item["runner"] for item in checked["runs"]], ["vodka", "kovak", "yotikz"] * 3)
+        self.assertEqual([item["runner"] for item in checked["runs"]], ["alder", "birch", "spruce"] * 3)
         self.assertEqual([item["repeat"] for item in checked["runs"]], [1, 1, 1, 2, 2, 2, 3, 3, 3])
         self.assertEqual([item["first_start"] for item in checked["runs"]], [True] * 3 + [False] * 6)
         self.assertEqual([item["index"] for item in checked["runs"]], list(range(1, 10)))
         self.assertEqual(checked["runs"][0]["zones"], [1, 2, 3, 4, 5, 6])
         self.assertEqual(sum(item["estimate_s"] for item in checked["runs"]), checked["estimate_s"])
         self.assertEqual(checked["schema"], "rbench-plan-1")
-        self.assertEqual([entry["runner"] for entry in checked["preflight"]], ["vodka", "kovak", "yotikz"])
+        self.assertEqual([entry["runner"] for entry in checked["preflight"]], ["alder", "birch", "spruce"])
         one = checked["runs"][3]["estimate_s"]
         self.assertLess(abs(one - ROUTE_SIX_ZONES_WARM_S) / ROUTE_SIX_ZONES_WARM_S, 0.05, one)
 
     def test_grouped_order_and_a_build_that_ran_before(self):
-        request = {"runs": ["vodka", "kovak"], "preset": "a", "zones": "1", "repeats": 2, "warm": False,
+        request = {"runs": ["alder", "birch"], "preset": "a", "zones": "1", "repeats": 2, "warm": False,
                    "order": "grouped"}
         with core_support.stub_modules(), mock.patch.object(
-                jobs, "never_started", side_effect=lambda cfg, definition, provider: definition.name == "kovak"):
+                jobs, "never_started", side_effect=lambda cfg, definition, provider: definition.name == "birch"):
             checked = jobs.plan(self.cfg, request, preflight=False)
         self.assertEqual([(item["runner"], item["repeat"], item["first_start"]) for item in checked["runs"]],
-                         [("vodka", 1, False), ("vodka", 2, False), ("kovak", 1, True), ("kovak", 2, False)])
+                         [("alder", 1, False), ("alder", 2, False), ("birch", 1, True), ("birch", 2, False)])
         self.assertEqual(checked["preflight"], [])
         lap = jobs.pass_seconds({"zones": [{"duration_s": 60}]}, [1])
         self.assertEqual(lap, 60 + jobs.WARMUP_S + jobs.TELEPORT_S)
@@ -124,17 +124,17 @@ class Plans(unittest.TestCase):
 
     def test_measured_start_up_times_are_used(self):
         hz = 10000000
-        for name, first, seconds in (("20261216T000001Z-vodka-a", True, 200.0), ("20261216T000002Z-vodka-a", False,
+        for name, first, seconds in (("20261216T000001Z-alder-a", True, 200.0), ("20261216T000002Z-alder-a", False,
                                                                                  45.0)):
             folder = os.path.join(self.work, "runs", name)
             os.makedirs(folder)
-            runone.write_run(folder, {"id": name, "runner": {"name": "vodka", "host_first_start": first},
+            runone.write_run(folder, {"id": name, "runner": {"name": "alder", "host_first_start": first},
                                       "build": {"key": "fake"}, "flags": [], "qpc_hz": hz,
                                       "timeline_qpc": {"runner_started": 1000, "first_event": 1000 + int(seconds * hz)}})
-        self.assertEqual(jobs.measured_startup(self.cfg, "vodka", "fake"), (45.0, 155.0))
-        self.assertEqual(jobs.measured_startup(self.cfg, "kovak", "fake"), (None, None))
+        self.assertEqual(jobs.measured_startup(self.cfg, "alder", "fake"), (45.0, 155.0))
+        self.assertEqual(jobs.measured_startup(self.cfg, "birch", "fake"), (None, None))
         with core_support.stub_modules():
-            checked = jobs.plan(self.cfg, {"runs": ["vodka"], "preset": "a", "zones": "1", "repeats": 2,
+            checked = jobs.plan(self.cfg, {"runs": ["alder"], "preset": "a", "zones": "1", "repeats": 2,
                                            "warm": False}, preflight=False)
         lap = checked["runs"][1]["estimate_s"] - 45 - jobs.ANALYSIS_S
         self.assertEqual(checked["runs"][0]["estimate_s"] - checked["runs"][1]["estimate_s"], 155)
@@ -143,11 +143,11 @@ class Plans(unittest.TestCase):
     def test_a_failed_preflight_check_makes_the_plan_not_ok(self):
         failing = [{"id": "game", "state": "fail", "detail": "game_exe is not a file"}]
         with core_support.stub_modules(), mock.patch.object(runone, "preflight", return_value=failing):
-            checked = jobs.plan(self.cfg, {"runs": ["vodka"], "preset": "a", "zones": "1", "repeats": 1})
+            checked = jobs.plan(self.cfg, {"runs": ["alder"], "preset": "a", "zones": "1", "repeats": 1})
             self.assertFalse(checked["ok"])
-            self.assertEqual(checked["problems"], ["vodka: game: game_exe is not a file"])
+            self.assertEqual(checked["problems"], ["alder: game: game_exe is not a file"])
             emitter = events.Emitter()
-            self.assertEqual(jobs.run_job_blocking(self.cfg, {"runs": ["vodka"], "preset": "a", "zones": "1",
+            self.assertEqual(jobs.run_job_blocking(self.cfg, {"runs": ["alder"], "preset": "a", "zones": "1",
                                                               "repeats": 1}, emitter, out=io.StringIO()),
                              jobs.EXIT_REFUSED)
         self.assertEqual([(event["type"], event["data"]["code"]) for event in emitter.replay(0)],
@@ -193,7 +193,7 @@ class FakeJobs(unittest.TestCase):
         # Acceptance (WP-A): the job completes and events.jsonl holds the 7.3.4 sequence in order.
         emitter = events.Emitter()
         out = io.StringIO()
-        request = {"runs": [{"runner": "my-vodka"}, {"runner": "tequila"}], "preset": "a", "zones": "1",
+        request = {"runs": [{"runner": "my-alder"}, {"runner": "tequila"}], "preset": "a", "zones": "1",
                    "repeats": 2, "warm": False, "order": "interleaved", "label": "two by two"}
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()):
             code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
@@ -208,7 +208,7 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(kinds[-1]["data"]["status"], "complete")
         self.assertEqual(kinds[0]["data"]["parity"], None)
         self.assertEqual([item["runner"] for item in kinds[0]["data"]["runs"]],
-                         ["my-vodka", "tequila", "my-vodka", "tequila"])
+                         ["my-alder", "tequila", "my-alder", "tequila"])
         runs = [event["run"] for event in kinds if event["type"] == "run_created"]
         self.assertEqual(len(runs), 4)
         self.assertEqual(kinds[-1]["data"]["runs"], runs)
@@ -276,7 +276,7 @@ class FakeJobs(unittest.TestCase):
         # record it (save.kind kelvaroq-bundled with its sha256); the settings' save.active stays unchanged.
         from rbench import save
         folder = self.bundled_save()
-        request = {"runs": ["kelvaroq", "vodka"], "zones": "6", "repeats": 1, "warm": False,
+        request = {"runs": ["kelvaroq", "alder"], "zones": "6", "repeats": 1, "warm": False,
                    "kelvaroq_parity": True}
         self.assertIsNone(save.active(self.cfg)["save"])
         out = io.StringIO()
@@ -294,19 +294,19 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(len(save.list_snapshots(self.cfg, "save")), 1)
         job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
         record = jobs.read_record(self.cfg, job_id)
-        vodka = runone.read_run(os.path.join(self.work, "runs", record["runs"][1]["run_id"]))
-        self.assertEqual(vodka["runner"]["name"], "vodka")
-        self.assertEqual(vodka["job"]["parity"], "kelvaroq")
-        self.assertEqual(vodka["preset"]["name"], "a-taa1")
-        self.assertEqual((vodka["save"]["kind"], vodka["save"]["snapshot"], vodka["save"]["sha256"]),
+        alder = runone.read_run(os.path.join(self.work, "runs", record["runs"][1]["run_id"]))
+        self.assertEqual(alder["runner"]["name"], "alder")
+        self.assertEqual(alder["job"]["parity"], "kelvaroq")
+        self.assertEqual(alder["preset"]["name"], "a-taa1")
+        self.assertEqual((alder["save"]["kind"], alder["save"]["snapshot"], alder["save"]["sha256"]),
                          ("kelvaroq-bundled", parity["snapshot"], parity["sha256"]))
-        copied = os.path.join(self.work, "runs", vodka["id"], "data", "7952987A", *save.CONSTRUCTED_USER)
+        copied = os.path.join(self.work, "runs", alder["id"], "data", "7952987A", *save.CONSTRUCTED_USER)
         self.assertEqual(sorted(os.listdir(copied)), ["Player~0000000000000c02", "SARC0000~0000000000000c01"])
         self.assertIsNone(save.active(self.cfg)["save"], "the parity job does not change the active save")
         self.assert_clean()
 
     def test_a_parity_job_without_kelvaroqs_bundled_save_is_refused(self):
-        request = {"runs": ["kelvaroq", "vodka"], "zones": "6", "repeats": 1, "warm": False,
+        request = {"runs": ["kelvaroq", "alder"], "zones": "6", "repeats": 1, "warm": False,
                    "kelvaroq_parity": True}
         for detected, words in (({"installed": True, "bundled_save": None}, "bundled save was not found"),
                                 ({"installed": False, "reason": "launcher runner not found (optional)"},
@@ -338,7 +338,7 @@ class FakeJobs(unittest.TestCase):
 
         helper = threading.Thread(target=stop_when_flying, daemon=True)
         helper.start()
-        request = {"runs": ["vodka", "kovak"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        request = {"runs": ["alder", "birch"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
         out = io.StringIO()
         with core_support.stub_modules(capture=True):
             code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
@@ -366,7 +366,7 @@ class FakeJobs(unittest.TestCase):
     def test_start_on_a_thread_current_and_request_stop(self):
         emitter = events.Emitter()
         watcher = emitter.subscribe()
-        request = {"runs": ["yotikz"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
+        request = {"runs": ["spruce"], "preset": "a", "zones": "6", "repeats": 2, "warm": False}
         with core_support.stub_modules(capture=True):
             job_id = jobs.start(self.cfg, request, emitter, owner_hwnd=1234, out=io.StringIO())
             with self.assertRaises(jobs.Busy):
@@ -399,11 +399,11 @@ class FakeJobs(unittest.TestCase):
 
     def test_a_job_is_refused_while_a_run_holds_the_lock(self):
         held = lock.RunLock(self.work)
-        held.acquire({"runner": "kovak"})
+        held.acquire({"runner": "birch"})
         self.addCleanup(held.release)
         emitter = events.Emitter()
         with core_support.stub_modules():
-            code = jobs.run_job_blocking(self.cfg, {"runs": ["vodka"], "preset": "a", "zones": "1"}, emitter)
+            code = jobs.run_job_blocking(self.cfg, {"runs": ["alder"], "preset": "a", "zones": "1"}, emitter)
         self.assertEqual(code, jobs.EXIT_REFUSED)
         self.assertEqual(emitter.replay(0)[0]["data"]["code"], "busy")
         self.assertFalse(os.path.isdir(os.path.join(self.work, "jobs")))
@@ -427,28 +427,28 @@ class RealLibrary(unittest.TestCase):
                                              prefix=prefix, **options)
         return library.add_picked(self.cfg, exe)
 
-    def test_my_vodka_and_tequila_from_the_library(self):
+    def test_my_alder_and_tequila_from_the_library(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
         import pe_builder
         from rbench import elevate, library, runners, winutil
         pe_builder.install_d3d12_runtime(library.library_dir(self.cfg))
-        vodka = self.add(library, pe_builder, "my-vodka", "vodka.exe", "LARP", extra=[b"nvprofile"])
+        alder = self.add(library, pe_builder, "my-alder", "alder.exe", "LARP", extra=[b"nvprofile"])
         tequila = self.add(library, pe_builder, "tequila", "tequila.exe", "TEQUILA",
                            build_id=b"TEQUILA-BUILD-ID:dev;")
-        # "Apply NVIDIA profile" of the vodka build, with stand-ins for WP-D's elevation: nothing is started. The
+        # "Apply NVIDIA profile" of the alder build, with stand-ins for WP-D's elevation: nothing is started. The
         # library calls elevate and winutil through their modules, so the stand-ins replace those functions there.
         started, closed = [], []
         with mock.patch.object(elevate, "run_elevated", lambda exe, args, owner_hwnd=None: started.append(
                     (os.path.basename(exe), list(args))) or 7), \
                 mock.patch.object(elevate, "wait_handle", lambda handle, timeout_s: 0), \
                 mock.patch.object(winutil, "close_handle", closed.append):
-            self.assertEqual(library.apply_nvprofile(self.cfg, vodka["runner"], vodka["build"])["state"], "set")
-        self.assertEqual(started, [("vodka.exe", ["nvprofile"])])
+            self.assertEqual(library.apply_nvprofile(self.cfg, alder["runner"], alder["build"])["state"], "set")
+        self.assertEqual(started, [("alder.exe", ["nvprofile"])])
         self.assertEqual(closed, [7])
 
         emitter = events.Emitter()
         out = io.StringIO()
-        request = {"runs": [vodka["runner"], tequila["runner"]], "preset": "a", "zones": "1", "repeats": 1,
+        request = {"runs": [alder["runner"], tequila["runner"]], "preset": "a", "zones": "1", "repeats": 1,
                    "warm": False}
         with core_support.stub_modules(capture=True):
             code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
@@ -456,7 +456,7 @@ class RealLibrary(unittest.TestCase):
         job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
         record = jobs.read_record(self.cfg, job_id)
         self.assertEqual([item["status"] for item in record["runs"]], ["complete", "complete"])
-        expected = ((vodka, "vodka", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
+        expected = ((alder, "alder", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
         for item, (added, profile, prefix, nvprofile) in zip(record["runs"], expected):
             with self.subTest(runner=added["runner"]):
                 run = runone.read_run(os.path.join(self.work, "runs", item["run_id"]))

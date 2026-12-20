@@ -5,19 +5,19 @@
 A runner in a run is a library entry (an ASCII id and a display name the user chose), one of its builds, and the
 profile the build's exe asked for (design 4.2, 7.3.3). The profile carries what differs between runners of the family:
 the settings table, the variables that must not be set, the start-up deadline. The checks, settings tables and
-expectations follow the profile and the build's environment prefix, never the runner's id, so "my-vodka" (profile
-vodka) or "tequila" (profile larp-generic, prefix TEQUILA) get the full set.
+expectations follow the profile and the build's environment prefix, never the runner's id, so "my-alder" (profile
+alder) or "tequila" (profile larp-generic, prefix TEQUILA) get the full set.
 
-    vodka         prefix LARP and build id VODKA or exe vodka.exe   option table of 117 keys, start-up 600 s
-    kovak         prefix KOVAK                                      113 keys, KOVAK_PROFILE forbidden, 600 s
-    yotikz        prefix YOTIKZ                                     97 keys, settings without a BOM, 1200 s
+    alder         prefix LARP and build id ALDER or exe alder.exe   option table of 117 keys, start-up 600 s
+    birch         prefix BIRCH                                      113 keys, BIRCH_PROFILE forbidden, 600 s
+    spruce        prefix SPRUCE                                     97 keys, settings without a BOM, 1200 s
     larp-generic  any other prefix, or LARP with another exe       the detected prefix, the union of the forbidden
-                                                                   suffixes, vodka's table checked against the
+                                                                   suffixes, alder's table checked against the
                                                                    exe's own strings, 1200 s
 
 Where a runner comes from (resolve): the runner library (rbench.library, its records app-runner-1 and app-build-1);
 Kelvaroq (an optional runner with an adapter of its own); a runner of a configuration file in the old form (bench.py
---config, runners.vodka.exe ...); and, with "fake": true, the stand-ins vodka, kovak and yotikz.
+--config, runners.alder.exe ...); and, with "fake": true, the stand-ins alder, birch and spruce.
 
 Liveness of a runner is "new bytes in runner.log", never a parsed line: the markers below only feed the progress
 output.
@@ -32,13 +32,13 @@ CONSOLE = "series-x"
 RUNNER_ID = re.compile(r"^[a-z0-9-]{1,24}$")
 
 # Variables of the runner family that change what is rendered, how it is presented, or what the game simulates, by
-# suffix (names as in vodka v0.7.4, Kovak v1.1.0 and yotikz v2.7). Any of them may be set only when the preset itself
+# suffix (names as in alder v0.7.4, Birch v1.1.0 and spruce v2.7). Any of them may be set only when the preset itself
 # names it in its `env`.
 _COMMON_FORBIDDEN = (
     "UPSCALER", "UPSCALER_SCALE", "FRAME_RATE", "FRAME_GENERATION", "FRAME_GENERATOR", "REFLEX",
     "SHARPENING", "TEXTURE_DETAIL", "PERF_OVERLAY", "GAME_DIR",
 )
-_VODKA_KOVAK_FORBIDDEN = (
+_ALDER_BIRCH_FORBIDDEN = (
     "ULTRAWIDE", "MODS_DIR", "NO_MODS", "SHARPENER", "DISPLAY_MODE", "HDR", "RR", "RT", "RT_FAST_TRACE",
     "VSYNC", "NO_TEARING", "MIP_BIAS", "DRAW_SCALE", "CROWD_DENSITY", "TRAFFIC_DENSITY",
     "BORDERLESS_STRETCH", "BORDERLESS_EXACT", "BORDERLESS_COMPOSED", "DEPTH_OF_FIELD", "VIGNETTE",
@@ -46,19 +46,19 @@ _VODKA_KOVAK_FORBIDDEN = (
     "FRAME_WARP_MAX_DEG",
 )
 FORBIDDEN_SUFFIXES = {
-    "vodka": _COMMON_FORBIDDEN + _VODKA_KOVAK_FORBIDDEN + ("RAIN_FIX", "ADAPTIVE_MIP_LIMITS", "AMD_FAST_FP",
+    "alder": _COMMON_FORBIDDEN + _ALDER_BIRCH_FORBIDDEN + ("RAIN_FIX", "ADAPTIVE_MIP_LIMITS", "AMD_FAST_FP",
                                                            "REPLAY_UNPACED"),
-    "kovak": _COMMON_FORBIDDEN + _VODKA_KOVAK_FORBIDDEN + ("PROFILE",),
-    "yotikz": _COMMON_FORBIDDEN + ("FRAME_CAP", "FAST_MATH", "RAY_TRACING", "HOST_MAX_WAVE", "SHADER_WAIT",
+    "birch": _COMMON_FORBIDDEN + _ALDER_BIRCH_FORBIDDEN + ("PROFILE",),
+    "spruce": _COMMON_FORBIDDEN + ("FRAME_CAP", "FAST_MATH", "RAY_TRACING", "HOST_MAX_WAVE", "SHADER_WAIT",
                                    "D3D12_DRED"),
 }
 FORBIDDEN_SUFFIXES["larp-generic"] = tuple(dict.fromkeys(
-    FORBIDDEN_SUFFIXES["vodka"] + FORBIDDEN_SUFFIXES["kovak"] + FORBIDDEN_SUFFIXES["yotikz"]))
+    FORBIDDEN_SUFFIXES["alder"] + FORBIDDEN_SUFFIXES["birch"] + FORBIDDEN_SUFFIXES["spruce"]))
 
 
 @dataclass(frozen=True)
 class RunnerProfile:
-    name: str                  # "vodka" | "kovak" | "yotikz" | "larp-generic" (and "kelvaroq" for Kelvaroq)
+    name: str                  # "alder" | "birch" | "spruce" | "larp-generic" (and "kelvaroq" for Kelvaroq)
     prefix: str                # None for larp-generic: taken from the build's detection
     startup_timeout_s: int     # process start to the first plugin event
     accept_until_s: int        # last scripted accept (input method "script")
@@ -67,17 +67,20 @@ class RunnerProfile:
     generic: bool = False      # results are labelled "generic profile"
 
 
+# rbench knows no real runner by name: every runner of the family is flown with "larp-generic". The three named
+# profiles below belong to stand-in runners (alder, birch, spruce) that exist only in practice mode and in the
+# tests, where they keep the profile-specific paths exercised; no program in the world matches them.
 # Start-up deadlines from the live tests: the first start of a host describes its pipelines again while the game waits
-# at its loading screen (vodka 172 s, Kovak 190 s, yotikz 233 s to the anchor with a warm cache; a cold yotikz cache
+# at its loading screen (alder 172 s, Birch 190 s, spruce 233 s to the anchor with a warm cache; a cold spruce cache
 # can take 17 minutes). A generic runner gets the longest.
 PROFILES = {
-    "vodka": RunnerProfile("vodka", "LARP", 600, 150, "vodka", FORBIDDEN_SUFFIXES["vodka"]),
-    "kovak": RunnerProfile("kovak", "KOVAK", 600, 300, "kovak", FORBIDDEN_SUFFIXES["kovak"]),
-    "yotikz": RunnerProfile("yotikz", "YOTIKZ", 1200, 600, "yotikz", FORBIDDEN_SUFFIXES["yotikz"]),
-    "larp-generic": RunnerProfile("larp-generic", None, 1200, 600, "vodka", FORBIDDEN_SUFFIXES["larp-generic"],
+    "alder": RunnerProfile("alder", "LARP", 600, 150, "alder", FORBIDDEN_SUFFIXES["alder"]),
+    "birch": RunnerProfile("birch", "BIRCH", 600, 300, "birch", FORBIDDEN_SUFFIXES["birch"]),
+    "spruce": RunnerProfile("spruce", "SPRUCE", 1200, 600, "spruce", FORBIDDEN_SUFFIXES["spruce"]),
+    "larp-generic": RunnerProfile("larp-generic", None, 1200, 600, "alder", FORBIDDEN_SUFFIXES["larp-generic"],
                                   generic=True),
 }
-NAMED_PROFILES = ("vodka", "kovak", "yotikz")
+NAMED_PROFILES = ("alder", "birch", "spruce")
 KELVAROQ = "kelvaroq"
 KELVAROQ_ENGINE_EXE = "kelvaroq-engine.exe"
 KELVAROQ_CLI_EXE = "kelvaroq-cli.exe"
@@ -109,7 +112,7 @@ def _builtin(name, kind="configured", build_key=None):
                      profile.accept_until_s, build_key, kind)
 
 
-# The three runners of an old configuration file (runners.vodka.exe ...) and of fake mode, by their profile names.
+# The three runners of an old configuration file (runners.alder.exe ...) and of fake mode, by their profile names.
 SOURCE_RUNNERS = {name: _builtin(name) for name in NAMED_PROFILES}
 ALL_RUNNERS = NAMED_PROFILES + (KELVAROQ,)
 
@@ -121,17 +124,17 @@ DEFAULT_INPUT = {"shvi": "keys", "vise": "script"}
 HOST_ITEMS = ("D3D12", "dlss", "streamline", "ultrawide", "pipeline-lists", "bindings.ini")
 
 # A runner or engine of this name that is not ours means the user started a game.
-FOREIGN_PROCESSES = ("vodka.exe", "kovak.exe", "yotikz.exe", "larp.exe", KELVAROQ_ENGINE_EXE)
+FOREIGN_PROCESSES = ("alder.exe", "birch.exe", "spruce.exe", "larp.exe", KELVAROQ_ENGINE_EXE)
 BUILD_PROCESSES = ("cargo.exe", "rustc.exe")
 BLOCKING_PROCESSES = FOREIGN_PROCESSES + BUILD_PROCESSES
 # With "fake": true the real names are not looked at (the user may be playing
 # while tests run); this name stands in for "a foreign runner" in the tests.
 FAKE_FOREIGN_PROCESS = "rbench-fake-foreign.exe"
 
-# Inherited variables with these prefixes never reach a runner: Kovak v1.1.0
+# Inherited variables with these prefixes never reach a runner: Birch v1.1.0
 # reads LARP_* as its own, and the runners hash unknown PREFIX_* variables
 # into a cache identity. A runner's own prefix is stripped as well (strip_prefixes).
-ENV_STRIP_PREFIXES = ("LARP_", "KOVAK_", "YOTIKZ_", "KELVAROQ_", "VICTORY_", "BENCHMARK_", "VISE_",
+ENV_STRIP_PREFIXES = ("LARP_", "BIRCH_", "SPRUCE_", "KELVAROQ_", "VICTORY_", "BENCHMARK_", "VISE_",
                       "VKD3D_", "RBENCH_")
 # Variable suffixes the harness must never set for a runner (both change the
 # cache identity), and plugin or engine variables that belong to Kelvaroq.
@@ -190,7 +193,7 @@ def is_source_runner(name):
 
 
 def get(name):
-    """The definition of a runner of an old configuration file (vodka, kovak, yotikz); KeyError for anything else."""
+    """The definition of a runner of an old configuration file (alder, birch, spruce); KeyError for anything else."""
     return SOURCE_RUNNERS[name]
 
 
@@ -221,18 +224,18 @@ def profile_for(detected):
         raise ValueError("not a runner rbench can fly: no environment prefix (<P>_DATA_DIR, <P>_CACHE_DIR, ...)")
     build_id = str(detected.get("build_id") or "").strip().upper()
     exe_name = str(detected.get("exe_name") or detected.get("name") or "").strip().lower()
-    if prefix == "LARP" and (build_id.startswith("VODKA") or exe_name == "vodka.exe"):
-        return PROFILES["vodka"]
-    if prefix == "KOVAK":
-        return PROFILES["kovak"]
-    if prefix == "YOTIKZ":
-        return PROFILES["yotikz"]
+    if prefix == "LARP" and (build_id.startswith("ALDER") or exe_name == "alder.exe"):
+        return PROFILES["alder"]
+    if prefix == "BIRCH":
+        return PROFILES["birch"]
+    if prefix == "SPRUCE":
+        return PROFILES["spruce"]
     return PROFILES["larp-generic"]
 
 
 def profile_of_run(run):
     """(profile name, prefix) of a run from its run.json: rbench-run-2 records them in its runner block; an
-    rbench-run-1 run is mapped by its runner's name (vodka, kovak, yotikz: itself and its prefix; kelvaroq:
+    rbench-run-1 run is mapped by its runner's name (alder, birch, spruce: itself and its prefix; kelvaroq:
     kelvaroq). (None, None) when it cannot be told."""
     block = (run or {}).get("runner") if isinstance(run, dict) else None
     block = block if isinstance(block, dict) else {}
@@ -352,7 +355,7 @@ def runner_ids(cfg):
 
 def build_label(runner):
     """How results name the build: "v0.7.6 (release, exe 7424562e)", "main@0f331e0 (built here)",
-    "vodka.exe (picked, exe 03501e89)", "configured exe", "fake build"."""
+    "alder.exe (picked, exe 03501e89)", "configured exe", "fake build"."""
     build = runner.build or {}
     source = build.get("source") or {}
     exe = build.get("exe") or {}

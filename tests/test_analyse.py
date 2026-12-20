@@ -94,7 +94,7 @@ def make_stamps(first, last, steps, default_step=100_000, hitches=None):
     return stamps
 
 
-def write_capture(path, stamps, pid=4242, application="vodka.exe", chain=CHAIN, dropped=None, mode="Hardware: Independent Flip",
+def write_capture(path, stamps, pid=4242, application="alder.exe", chain=CHAIN, dropped=None, mode="Hardware: Independent Flip",
                   hz=HZ, extra_rows=(), end="\r\n"):
     """A presentmon-frames.csv with one row per stamp (the first row refers to a present that is not in the file)."""
     rows = []
@@ -112,7 +112,7 @@ def write_capture(path, stamps, pid=4242, application="vodka.exe", chain=CHAIN, 
         handle.write(b"\xef\xbb\xbf" + ("\r\n".join([presentmon.CSV_HEADER] + [text for _, text in rows]) + end).encode("utf-8"))
 
 
-def other_chain_row(stamp, pid=4242, chain=OTHER_CHAIN, application="vodka.exe"):
+def other_chain_row(stamp, pid=4242, chain=OTHER_CHAIN, application="alder.exe"):
     return (stamp, "%s,%d,%s,DXGI,0,512,0,%.14f,0.1,5.0,0,Composed: Flip,1.0,2.0,5.0,0.0,-1.0,1.0,0.0,%d"
             % (application, pid, chain, stamp / HZ, stamp))
 
@@ -124,7 +124,7 @@ def display_sample(lid):
     return state
 
 
-def build_run(root, run_id="20261215T061500Z-vodka-a", runner="vodka", zones=DEFAULT_ZONES, warm=False,
+def build_run(root, run_id="20261215T061500Z-alder-a", runner="alder", zones=DEFAULT_ZONES, warm=False,
               step_ticks=(250_000, 500_000), status="complete", failure=None, flags=(), pid=4242, unfinished_pass=None,
               capture=True, capture_record=GOOD_RECORD, capture_options=None, hitches=None, last_stamp=None,
               preset="zz-test", preset_sha=CONSTRUCTED_SHA256, gpu="Example GPU", driver="30.0.10.0001", run_json=True,
@@ -252,7 +252,7 @@ class CompleteRun(RunFolder):
         results = analyse.analyse_run(run_dir)
         self.assertEqual(results, self.results_file(run_dir))
         self.assertEqual(results["schema"], "rbench-results-1")
-        self.assertEqual(results["run"], "20261215T061500Z-vodka-a")
+        self.assertEqual(results["run"], "20261215T061500Z-alder-a")
         self.assertEqual(results["frame_source"],
                          "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents")
         self.assertEqual(results["problems"], [])
@@ -385,7 +385,7 @@ class PartialAndDamagedRuns(RunFolder):
     def test_a_missing_capture_file_explained_by_the_display_state(self):
         # 2026-12-15: lid closed, no other screen; PresentMon creates its file with the first row, so there was none.
         record = dict(GOOD_RECORD, csv_exists=False, ok=False,
-                      problems=["no capture file: no process named vodka.exe presented a frame, or the output folder "
+                      problems=["no capture file: no process named alder.exe presented a frame, or the output folder "
                                 "was wrong (PresentMon reports neither)"])
         run_dir, _ = build_run(self.root, capture=False, capture_record=record, lid="closed")
         problems = analyse.analyse_run(run_dir)["capture_health"]["problems"]
@@ -394,11 +394,11 @@ class PartialAndDamagedRuns(RunFolder):
         self.assertIn(record["problems"][0], problems)
         # Said once, also when the harness already put it into the capture record.
         record["problems"] = [problems[0]] + record["problems"]
-        again, _ = build_run(self.root, run_id="20261215T063000Z-vodka-a", capture=False, capture_record=record,
+        again, _ = build_run(self.root, run_id="20261215T063000Z-alder-a", capture=False, capture_record=record,
                              lid="closed")
         self.assertEqual(analyse.analyse_run(again)["capture_health"]["problems"].count(problems[0]), 1)
         # A capture file and a closed lid: nothing to explain here (the checks fail the run for the lid).
-        lit, _ = build_run(self.root, run_id="20261215T064500Z-vodka-a", lid="closed")
+        lit, _ = build_run(self.root, run_id="20261215T064500Z-alder-a", lid="closed")
         self.assertFalse(any("lid" in item for item in analyse.analyse_run(lit)["capture_health"]["problems"]))
 
     def test_a_missing_capture_file_with_the_lid_closed_and_the_display_off(self):
@@ -465,7 +465,7 @@ class PartialAndDamagedRuns(RunFolder):
     def test_odd_values_in_the_files_never_raise(self):
         run_dir, _ = build_run(self.root)
         with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
-            json.dump({"id": 7, "runner": "vodka", "passes": [5, {"pass": "x"}, {"pass": 1, "zone": 1}], "qpc_hz": "fast",
+            json.dump({"id": 7, "runner": "alder", "passes": [5, {"pass": "x"}, {"pass": 1, "zone": 1}], "qpc_hz": "fast",
                        "capture": [1], "status": None}, handle)
         with open(os.path.join(run_dir, "scenario.jsonl"), "ab") as handle:
             handle.write(b'{"event":"pass","name":"9","qpc_ticks":"soon","qpc_hz":"x"}\n'
@@ -598,9 +598,9 @@ class CaptureProblemsAreVisible(RunFolder):
         self.assertTrue(all("no usable capture" in row["reason"] for row in results["passes"]))
 
     def test_rows_of_another_program(self):
-        results, health = self.health(capture_options={"application": "kovak.exe"})
+        results, health = self.health(capture_options={"application": "birch.exe"})
         self.assertFalse(health["ok"])
-        self.assertTrue(any("kovak.exe" in item and "vodka.exe" in item for item in health["problems"]))
+        self.assertTrue(any("birch.exe" in item and "alder.exe" in item for item in health["problems"]))
 
     def test_process_id_that_is_not_in_the_capture(self):
         run_dir, info = build_run(self.root)

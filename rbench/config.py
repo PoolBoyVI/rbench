@@ -25,7 +25,7 @@ profile_container, kelvaroq.game and kelvaroq.timeout_s, runners, vise).
     {"work_dir": "D:\data\rbench", "game_exe": "D:\Games\Title\game_scarlett_master.exe", "fake": false,
      "presentmon_exe": "...", "presentmon_sha256": "...", "profile_container": "...",
      "kelvaroq": {"install_dir": "...", "data_dir": "...", "game": "1", "timeout_s": null},
-     "runners": {"vodka": {"exe": "D:\build\vodka\vodka.exe", "cache_dir": "D:\cache\vodka",
+     "runners": {"alder": {"exe": "D:\build\alder\alder.exe", "cache_dir": "D:\cache\alder",
                            "shader_replace": "...", "source_dir": "..."}}}
 
 Either is laid over the defaults. String values may hold %NAME% environment references, which are expanded on load.
@@ -39,7 +39,7 @@ from . import fileio, paths
 
 SETTINGS_SCHEMA = "rbench-settings-1"
 CONFIG_ENV = "RBENCH_CONFIG"
-RUNNER_NAMES = ("vodka", "kovak", "yotikz")
+RUNNER_NAMES = ("alder", "birch", "spruce")
 PRESENTMON_NAME = "PresentMon-2.6.1-x64.exe"
 PRESENTMON_SHA256 = "809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D8142845A"
 

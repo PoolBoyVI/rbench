@@ -27,7 +27,7 @@
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
   // Runner identity colours (design 6) for runs whose runner is no longer in the library; the library's own colour
   // wins when it has one.
-  RB.PROFILE_COLORS = {vodka: "#338ced", kovak: "#e76624", yotikz: "#00a888", kelvaroq: "#d28e05"};
+  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888", kelvaroq: "#d28e05"};
   RB.NEUTRAL = "#a6adbb";
   RB.SURFACE = "#16181d";
   RB.GRID = "#2a2e37";

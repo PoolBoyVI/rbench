@@ -2,7 +2,7 @@
   "id": "golden-constructed",
   "constructed": "a constructed run for the golden figures of tests/test_stats.py; no real run",
   "runner": {
-    "name": "vodka",
+    "name": "alder",
     "process_id": 4321
   },
   "qpc_hz": 10000000,

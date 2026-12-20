@@ -87,7 +87,7 @@ STAND_IN_ENGINE_EXE = "rbench-fake-engine.exe"
 # Kelvaroq's launcher and starters: never closed or ended here (the launcher puts the player's files back when
 # its job ends); kelvaroq-cli is ended only when it is our own child, by the run that started it.
 LAUNCHER_EXES = ("kelvaroq-desktop.exe", "kelvaroq.exe", "kelvaroq-cli.exe", "kelvaroq-watch.exe")
-FOREIGN_EXES = ("vodka.exe", "kovak.exe", "yotikz.exe", "larp.exe")
+FOREIGN_EXES = ("alder.exe", "birch.exe", "spruce.exe", "larp.exe")
 CONSOLES = ("series-x", "series-s")
 # Kelvaroq's own default folders, each overridden by the settings kelvaroq.install_dir and kelvaroq.data_dir.
 DEFAULT_INSTALL = ("LOCALAPPDATA", ("Programs", "Kelvaroq"))
@@ -125,7 +125,7 @@ ZONE_FALLBACK = {1: ("island-road", 60), 2: ("downtown", 60), 3: ("coast", 60),
 # first five and __COMPAT_LAYER before it starts the launcher (docs\mcp.md); the rest are the other
 # runners' and our own.
 ENV_REMOVE_PREFIXES = ("KELVAROQ_", "BENCHMARK_", "COR_", "CORECLR_", "DOTNET_",
-                       "LARP_", "KOVAK_", "YOTIKZ_", "VICTORY_", "VISE_", "VKD3D_", "RBENCH_")
+                       "LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "VISE_", "VKD3D_", "RBENCH_")
 ENV_REMOVE_NAMES = ("__COMPAT_LAYER",)
 
 IMPORT_REQUIRED = ("scenario.jsonl", "results.json", "bench-settings.json", "bench-plan.json",

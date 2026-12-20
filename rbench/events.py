@@ -6,7 +6,7 @@ Envelope (one JSON object per line in jobs\<job>\events.jsonl, and the `data:` o
 `type` and whose `id:` is `seq`):
 
     {"v": 1, "seq": 57, "utc": "2026-01-01T00:00:58.800Z", "t": 58.8, "job": "J20260101T000000Z",
-     "run": "20260101T000000Z-vodka-a", "type": "world_reached", "data": {"seconds": 58.8, "accepts": 10}}
+     "run": "20260101T000000Z-alder-a", "type": "world_reached", "data": {"seconds": 58.8, "accepts": 10}}
 
 `seq` counts up by one per event of an Emitter, so a reloaded page resumes with Last-Event-ID (replay); `t` is
 seconds since the Emitter was made. The types and their data are those of design 7.3.4 (EVENT_TYPES).

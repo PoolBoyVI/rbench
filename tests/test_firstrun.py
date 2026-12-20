@@ -165,8 +165,8 @@ class DataFolder(Base):
             handle.write("x")
         self.assertIn("not empty", str(self.refused("refused", "welcome", {"action": "choose_data_dir",
                                                                             "path": full})))
-        os.makedirs(os.path.join(paths.runs_dir(self.cfg), "20261102T090000Z-vodka-a"))
-        with open(os.path.join(paths.runs_dir(self.cfg), "20261102T090000Z-vodka-a", "run.json"), "w") as handle:
+        os.makedirs(os.path.join(paths.runs_dir(self.cfg), "20261102T090000Z-alder-a"))
+        with open(os.path.join(paths.runs_dir(self.cfg), "20261102T090000Z-alder-a", "run.json"), "w") as handle:
             handle.write("{}")
         error = self.refused("refused", "welcome", {"action": "choose_data_dir",
                                                     "path": os.path.join(self.root, "fresh")})
@@ -403,8 +403,8 @@ class ProfileAndSave(Base):
         self.assertIn("manual save made in free roam", found["help"])
 
     def test_play_once_for_the_profile(self):
-        answer = self.act("profile", {"action": "play", "runner": "vodka"})
-        self.assertEqual((answer["runner"], answer["purpose"]), ("vodka", "profile"))
+        answer = self.act("profile", {"action": "play", "runner": "alder"})
+        self.assertEqual((answer["runner"], answer["purpose"]), ("alder", "profile"))
         snapshot = self.registry.wait(answer["task"], 120)
         self.assertEqual(snapshot["status"], "ok", snapshot)
         self.assertEqual(snapshot["kind"], "play")
@@ -427,7 +427,7 @@ class ProfileAndSave(Base):
         # The fake player saves nothing (RBENCH_FAKE_FAIL=no_save): a fake Play once for a save writes a usable
         # slot otherwise (review ux-1, tests/test_play_once.py).
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_FAIL": "no_save"}):
-            answer = self.act("save", {"action": "play", "runner": "kovak"})
+            answer = self.act("save", {"action": "play", "runner": "birch"})
             snapshot = self.registry.wait(answer["task"], 120)
         self.assertEqual(snapshot["status"], "ok", snapshot)
         result = snapshot["result"]
@@ -437,19 +437,19 @@ class ProfileAndSave(Base):
         self.assertIn("no usable save slot", snapshot["message"])
 
     def test_a_save_play_continues_in_the_last_play_folder(self):
-        first = self.registry.wait(self.act("profile", {"action": "play", "runner": "vodka"})["task"], 120)
-        second = self.registry.wait(self.act("save", {"action": "play", "runner": "vodka"})["task"], 120)
+        first = self.registry.wait(self.act("profile", {"action": "play", "runner": "alder"})["task"], 120)
+        second = self.registry.wait(self.act("save", {"action": "play", "runner": "alder"})["task"], 120)
         self.assertEqual(first["result"]["play"]["data_dir"], second["result"]["play"]["data_dir"])
 
     def test_play_once_is_refused_for_kelvaroq_unknown_runners_and_while_another_play_runs(self):
         self.refused("refused", "save", {"action": "play", "runner": "kelvaroq"})
         self.refused("not_found", "profile", {"action": "play", "runner": "no-such-runner"})
         self.registry.start_task("play", tasks.simulated(seconds=30))
-        self.refused("busy", "profile", {"action": "play", "runner": "vodka"})
+        self.refused("busy", "profile", {"action": "play", "runner": "alder"})
 
     def test_cancel_closes_the_play(self):
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "600"}):
-            answer = self.act("profile", {"action": "play", "runner": "yotikz"})
+            answer = self.act("profile", {"action": "play", "runner": "spruce"})
             core_support.wait_for(lambda: any(event["type"] == "runner_started"
                                               for event in self.emitter.replay(0)), 60)
             self.assertTrue(self.registry.cancel_task(answer["task"]))
@@ -567,14 +567,14 @@ class FlightAndDone(Base):
             return real_start(cfg, request, emitter, owner_hwnd=owner_hwnd, out=io.StringIO())
 
         with core_support.stub_modules(capture=True), mock.patch.object(jobs, "start", start):
-            answer = self.act("flight_check", {"action": "run", "runner": "vodka"})
+            answer = self.act("flight_check", {"action": "run", "runner": "alder"})
             try:
                 self.assertTrue(answer["job"])
                 self.assertEqual(started[0]["zones"], "1")
                 self.assertEqual(started[0]["label"], firstrun.FLIGHT_LABEL)
-                self.assertEqual(started[0]["runs"], [{"runner": "vodka", "build": None}])
+                self.assertEqual(started[0]["runs"], [{"runner": "alder", "build": None}])
                 self.assertEqual((started[0]["repeats"], started[0]["warm"]), (1, False))
-                self.refused("busy", "flight_check", {"action": "run", "runner": "vodka"})
+                self.refused("busy", "flight_check", {"action": "run", "runner": "alder"})
                 self.refused("busy", "welcome", {"action": "choose_data_dir",
                                                  "path": os.path.join(self.root, "rbench-data")})
             finally:

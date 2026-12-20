@@ -14,7 +14,7 @@ from rbench import gamesettings, logcheck, runners  # noqa: E402
 
 REAL_DATA = "RBENCH_REAL_DATA"
 # The data-folder variable of a run's env.json names the runner (runs of a harness without run.json).
-PREFIX_PROFILES = {"LARP": "vodka", "KOVAK": "kovak", "YOTIKZ": "yotikz"}
+PREFIX_PROFILES = {"LARP": "alder", "BIRCH": "birch", "SPRUCE": "spruce"}
 
 
 def _load_json(path):
@@ -158,8 +158,8 @@ class SettingsXml(unittest.TestCase):
 
 class LoggedValues(unittest.TestCase):
 
-    def test_yotikz_lists_every_option(self):
-        logged = gamesettings.logged_values(cs.fixture_bytes("yotikz-2.7-smoke.log"))
+    def test_spruce_lists_every_option(self):
+        logged = gamesettings.logged_values(cs.fixture_bytes("spruce-2.7-smoke.log"))
         self.assertTrue(logged["own_complete"])
         self.assertEqual(len(logged["own"]), 90)
         self.assertEqual(logged["own"]["grass_lod"], "1")
@@ -170,8 +170,8 @@ class LoggedValues(unittest.TestCase):
         self.assertEqual(gamesettings.effective(logged)["frame_rate"], "60")
         self.assertEqual(len(logged["lines"]), 13)
 
-    def test_vodka_and_kovak_name_only_what_they_put_in(self):
-        for name in ("vodka-0.7.4-smoke.log", "kovak-1.1.0-smoke.log"):
+    def test_alder_and_birch_name_only_what_they_put_in(self):
+        for name in ("alder-0.7.4-smoke.log", "birch-1.1.0-smoke.log"):
             logged = gamesettings.logged_values(cs.fixture_text(name))
             self.assertFalse(logged["own_complete"])
             self.assertEqual(logged["own"], {"resolution": "3840x2160", "frame_rate": "30"})
@@ -191,7 +191,7 @@ class LoggedValues(unittest.TestCase):
         self.assertEqual((logged["own"], logged["put_in"], len(logged["lines"])), ({}, {}, 1))
 
     def test_a_log_parsed_once_can_be_given(self):
-        log = logcheck.parse_log(cs.fixture_bytes("kovak-1.1.0-smoke.log"))
+        log = logcheck.parse_log(cs.fixture_bytes("birch-1.1.0-smoke.log"))
         self.assertEqual(gamesettings.logged_values(log)["put_in"]["frame_rate"], "60")
 
 
@@ -211,7 +211,7 @@ class Matching(unittest.TestCase):
 
     def test_find_and_check(self):
         record = {"xml": gamesettings.parse_settings_xml(xml_text(grass="0.800000")), "xml_file": "settings.xml",
-                  "logged": gamesettings.logged_values(cs.fixture_bytes("yotikz-2.7-smoke.log"))}
+                  "logged": gamesettings.logged_values(cs.fixture_bytes("spruce-2.7-smoke.log"))}
         self.assertEqual(gamesettings.find_value(record, "advancedGraphics/grassLod")[0], "0.800000")
         self.assertEqual(gamesettings.find_value(record, "grass_lod")[0], "1")
         self.assertIsNone(gamesettings.find_value(record, "advancedGraphics/nothing")[0])
@@ -225,9 +225,9 @@ class Matching(unittest.TestCase):
         self.assertEqual(status, "unknown")
         self.assertIn("has no field", evidence)
 
-    def test_vodka_without_settings_xml_cannot_tell(self):
+    def test_alder_without_settings_xml_cannot_tell(self):
         record = {"xml": None, "xml_problem": "settings.xml does not exist", "logged":
-                  gamesettings.logged_values(cs.fixture_bytes("vodka-0.7.4-smoke.log"))}
+                  gamesettings.logged_values(cs.fixture_bytes("alder-0.7.4-smoke.log"))}
         value, why = gamesettings.find_value(record, "grass_lod")
         self.assertIsNone(value)
         self.assertIn("only of the options it puts in", why)
@@ -255,9 +255,9 @@ class RunFolders(unittest.TestCase):
         return folder
 
     def test_run_record(self):
-        folder = self.smoke_folder("yotikz", xml_text(gamma="19"))
+        folder = self.smoke_folder("spruce", xml_text(gamma="19"))
         record = gamesettings.run_record(folder)
-        self.assertEqual(record["runner"], "yotikz")
+        self.assertEqual(record["runner"], "spruce")
         self.assertEqual(record["xml"]["graphics/gamma"], "19")
         self.assertTrue(record["logged"]["own_complete"])
         summary = gamesettings.summary(record)
@@ -267,7 +267,7 @@ class RunFolders(unittest.TestCase):
     def test_no_settings_file_and_no_log(self):
         folder = os.path.join(self.root, "empty")
         os.makedirs(folder)
-        record = gamesettings.run_record(folder, "vodka")
+        record = gamesettings.run_record(folder, "alder")
         self.assertIsNone(record["xml"])
         self.assertIn("does not exist", record["xml_problem"])
         self.assertIn("cannot be read", record["log_problem"])
@@ -275,8 +275,8 @@ class RunFolders(unittest.TestCase):
         self.assertIn(os.path.join("kelvaroq", "data"), kelvaroq["xml_problem"])
 
     def test_compare_runs(self):
-        folders = [self.smoke_folder("vodka", xml_text(gamma="23")), self.smoke_folder("kovak", xml_text(gamma="15")),
-                   self.smoke_folder("yotikz", xml_text(gamma="19", grass="0.800000"))]
+        folders = [self.smoke_folder("alder", xml_text(gamma="23")), self.smoke_folder("birch", xml_text(gamma="15")),
+                   self.smoke_folder("spruce", xml_text(gamma="19", grass="0.800000"))]
         result = gamesettings.compare_runs(folders)
         fields = [(row["source"], row["field"]) for row in result["rows"]]
         self.assertEqual(fields, [("settings.xml", "graphics/gamma"), ("settings.xml", "advancedGraphics/grassLod")])
@@ -285,17 +285,17 @@ class RunFolders(unittest.TestCase):
         self.assertIn("| settings.xml | advancedGraphics/grassLod | 1.000000 | 1.000000 | 0.800000 |", text)
 
     def test_log_values_are_compared_where_two_runs_show_them(self):
-        records = {"vodka": {"logged": {"own": {"frame_rate": "30"}, "put_in": {"frame_rate": "60"}}},
-                   "yotikz": {"logged": {"own": {"frame_rate": "30", "grass_lod": "1"}, "put_in": {"frame_rate": "40"}}},
-                   "kovak": {"logged_own": {"frame_rate": "30"}, "logged_put_in": {"frame_rate": "60"}}}
+        records = {"alder": {"logged": {"own": {"frame_rate": "30"}, "put_in": {"frame_rate": "60"}}},
+                   "spruce": {"logged": {"own": {"frame_rate": "30", "grass_lod": "1"}, "put_in": {"frame_rate": "40"}}},
+                   "birch": {"logged_own": {"frame_rate": "30"}, "logged_put_in": {"frame_rate": "60"}}}
         rows = gamesettings.differences(records)
         self.assertEqual(rows, [{"source": "log", "field": "frame_rate",
-                                 "values": {"vodka": "60", "yotikz": "40", "kovak": "60"}}])
+                                 "values": {"alder": "60", "spruce": "40", "birch": "60"}}])
 
     def test_a_run_with_nothing(self):
         folder = os.path.join(self.root, "nothing")
         os.makedirs(folder)
-        result = gamesettings.compare_runs([folder, self.smoke_folder("vodka", xml_text())])
+        result = gamesettings.compare_runs([folder, self.smoke_folder("alder", xml_text())])
         self.assertIn("nothing", result["nothing_from"])
         self.assertIn("No difference", gamesettings.markdown(result))
 
@@ -353,7 +353,7 @@ class TitleChecks(unittest.TestCase):
         self.assertEqual(gamesettings.check_console_preset({}, "series-x")[0], "unknown")
         self.assertEqual(gamesettings.check_console_preset(record, "series-s")[0], "unknown")
 
-    def test_vodka_shows_the_start_values_of_what_it_puts_in(self):
+    def test_alder_shows_the_start_values_of_what_it_puts_in(self):
         log = ("settings       the title's first settings apply: ours put in: resolution 3840x2160 (the title's "
                "3840x2160), frame_rate 60 (the title's 30), grass_lod 1 (the title's 0.8)\n")
         record = {"logged": gamesettings.logged_values(log), "log_file": "runner.log"}
@@ -454,7 +454,7 @@ class TitleChecks(unittest.TestCase):
         folder = os.path.join(self.root, "taa")
         os.makedirs(os.path.join(folder, "data", "7952987A"))
         ini = os.path.join(folder, "data", "7952987A", "settings.ini")
-        record = {"runner": "vodka", "logged": None}
+        record = {"runner": "alder", "logged": None}
         self.assertIsNone(gamesettings.temporal_aa(folder, record)["value"])
         with open(ini, "w", encoding="utf-8") as handle:
             handle.write("[picture]\nframe_rate = 60\n")
@@ -469,35 +469,35 @@ class TitleChecks(unittest.TestCase):
         self.assertEqual(gamesettings.check_temporal_aa(found, {"taa": "1"})[0], "pass")
 
     def test_source_runner_settings_file(self):
-        folder = os.path.join(self.root, "vodka")
+        folder = os.path.join(self.root, "alder")
         os.makedirs(folder)
-        record = gamesettings.run_record(folder, "vodka", logcheck.parse_log(b""))
+        record = gamesettings.run_record(folder, "alder", logcheck.parse_log(b""))
         self.assertEqual(gamesettings.check_settings_file(record, PINS)[0], "pass")
         self.assertIsNone(gamesettings.check_file_applied(record, PINS))
         xml = gamesettings.xml_path(folder)
         os.makedirs(os.path.dirname(xml))
         with open(xml, "w", encoding="utf-8") as handle:
             handle.write(xml_text(gamma="15"))
-        record = gamesettings.run_record(folder, "vodka", logcheck.parse_log(b""))
+        record = gamesettings.run_record(folder, "alder", logcheck.parse_log(b""))
         self.assertEqual(gamesettings.check_settings_file(record, PINS)[0], "warn")
         with open(xml, "w", encoding="utf-8") as handle:
             handle.write(xml_text(gamma="23"))
-        record = gamesettings.run_record(folder, "vodka", logcheck.parse_log(b""))
+        record = gamesettings.run_record(folder, "alder", logcheck.parse_log(b""))
         status, observed, _evidence = gamesettings.check_settings_file(record, PINS)
         self.assertEqual((status, observed), ("fail", "gamma=23 (pin 15)"))
 
     def test_profile_container(self):
         folder = os.path.join(self.root, "run")
         record = cs.write_container(os.path.join(folder, "data", "7952987A"))
-        run = {"runner": {"name": "vodka"}, "profile_container": record}
+        run = {"runner": {"name": "alder"}, "profile_container": record}
         self.assertEqual(gamesettings.check_profile_container(folder, run)[0], "pass")
         cs.write_container(os.path.join(folder, "data", "7952987A"), "v2")
         status, observed, _evidence = gamesettings.check_profile_container(folder, run)
         self.assertEqual(status, "warn")
         self.assertIn("now v1/v2", observed)
-        run = {"runner": {"name": "vodka"}, "profile_container": {"in_place": False, "reason": "none in vendor"}}
+        run = {"runner": {"name": "alder"}, "profile_container": {"in_place": False, "reason": "none in vendor"}}
         self.assertEqual(gamesettings.check_profile_container(folder, run)[0], "warn")
-        self.assertEqual(gamesettings.check_profile_container(folder, {"runner": {"name": "vodka"}})[0], "unknown")
+        self.assertEqual(gamesettings.check_profile_container(folder, {"runner": {"name": "alder"}})[0], "unknown")
         run = {"runner": {"name": "kelvaroq"}, "profile_container": dict(record, manifest_match=None,
                                                                            same_as_vendor=False, vendor_sha256="b" * 64)}
         status, _observed, evidence = gamesettings.check_profile_container(folder, run)

@@ -16,8 +16,8 @@ sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 from rbench import inspect_exe  # noqa: E402
 import pe_builder  # noqa: E402
 
-VODKA_ID = b"LIMITVODKA-BUILD-ID:dev;"
-KOVAK_ID = b"KOVAK-BUILD-ID:0f331e0aa1b2-20261201120000;"
+ALDER_ID = b"LIMITALDER-BUILD-ID:dev;"
+BIRCH_ID = b"BIRCH-BUILD-ID:0f331e0aa1b2-20261201120000;"
 
 
 def inspect(data, name="runner.exe"):
@@ -27,34 +27,34 @@ def inspect(data, name="runner.exe"):
 class ProfileTable(unittest.TestCase):
     """The rows of the 4.2 table."""
 
-    def test_larp_with_vodka_build_id_is_vodka(self):
-        found = inspect(pe_builder.runner_pe("LARP", VODKA_ID), "my-runner.exe")
+    def test_larp_with_alder_build_id_is_alder(self):
+        found = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "my-runner.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "vodka")
+        self.assertEqual(found["profile"], "alder")
         self.assertEqual(found["prefix"], "LARP")
-        self.assertEqual(found["build_id"], "VODKA:dev")
+        self.assertEqual(found["build_id"], "ALDER:dev")
         self.assertEqual(found["family"], "larp")
 
-    def test_larp_named_vodka_exe_is_vodka_without_build_id(self):
-        found = inspect(pe_builder.runner_pe("LARP", None), "vodka.exe")
+    def test_larp_named_alder_exe_is_alder_without_build_id(self):
+        found = inspect(pe_builder.runner_pe("LARP", None), "alder.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "vodka")
+        self.assertEqual(found["profile"], "alder")
         self.assertIn("no build id", " ".join(found["warnings"]))
 
-    def test_kovak_prefix_is_kovak(self):
-        found = inspect(pe_builder.runner_pe("KOVAK", KOVAK_ID), "kovak.exe")
+    def test_birch_prefix_is_birch(self):
+        found = inspect(pe_builder.runner_pe("BIRCH", BIRCH_ID), "birch.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "kovak")
-        self.assertEqual(found["build_id"], "KOVAK:0f331e0aa1b2-20261201120000")
+        self.assertEqual(found["profile"], "birch")
+        self.assertEqual(found["build_id"], "BIRCH:0f331e0aa1b2-20261201120000")
 
-    def test_kovak_prefix_under_another_name_is_still_kovak(self):
-        found = inspect(pe_builder.runner_pe("KOVAK", KOVAK_ID), "fork-of-it.exe")
-        self.assertEqual(found["profile"], "kovak")
+    def test_birch_prefix_under_another_name_is_still_birch(self):
+        found = inspect(pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe")
+        self.assertEqual(found["profile"], "birch")
 
-    def test_yotikz_prefix_is_yotikz(self):
-        found = inspect(pe_builder.runner_pe("YOTIKZ", None, extra=[b"pipeline-lists"]), "yotikz.exe")
+    def test_spruce_prefix_is_spruce(self):
+        found = inspect(pe_builder.runner_pe("SPRUCE", None, extra=[b"pipeline-lists"]), "spruce.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "yotikz")
+        self.assertEqual(found["profile"], "spruce")
         self.assertTrue(found["features"]["pipeline_lists"])
 
     def test_the_command_line_says_whether_a_runner_can_be_flown(self):
@@ -96,18 +96,18 @@ class ProfileTable(unittest.TestCase):
         found = inspect(pe_builder.runner_pe("LARP", b"LIMITMEZCAL-BUILD-ID:1.0;"), "mezcal.exe")
         self.assertEqual(found["profile"], "larp-generic")
 
-    def test_larp_with_kovak_build_id_is_generic(self):
-        # Kovak's own variables use the KOVAK prefix; a LARP program with a KOVAK build id is another runner.
-        found = inspect(pe_builder.runner_pe("LARP", KOVAK_ID), "runner.exe")
+    def test_larp_with_birch_build_id_is_generic(self):
+        # Birch's own variables use the BIRCH prefix; a LARP program with a BIRCH build id is another runner.
+        found = inspect(pe_builder.runner_pe("LARP", BIRCH_ID), "runner.exe")
         self.assertEqual(found["profile"], "larp-generic")
 
     def test_profile_name_table(self):
-        self.assertEqual(inspect_exe.profile_name("LARP", "VODKA:dev", "x.exe"), "vodka")
-        self.assertEqual(inspect_exe.profile_name("larp", None, "VODKA.EXE"), "vodka")
-        self.assertEqual(inspect_exe.profile_name("KOVAK", None, "x.exe"), "kovak")
-        self.assertEqual(inspect_exe.profile_name("YOTIKZ", None, "x.exe"), "yotikz")
+        self.assertEqual(inspect_exe.profile_name("LARP", "ALDER:dev", "x.exe"), "alder")
+        self.assertEqual(inspect_exe.profile_name("larp", None, "ALDER.EXE"), "alder")
+        self.assertEqual(inspect_exe.profile_name("BIRCH", None, "x.exe"), "birch")
+        self.assertEqual(inspect_exe.profile_name("SPRUCE", None, "x.exe"), "spruce")
         self.assertEqual(inspect_exe.profile_name("LARP", "?:1", "x.exe"), "larp-generic")
-        self.assertIsNone(inspect_exe.profile_name(None, "VODKA:dev", "vodka.exe"))
+        self.assertIsNone(inspect_exe.profile_name(None, "ALDER:dev", "alder.exe"))
 
 
 class Refusals(unittest.TestCase):
@@ -122,42 +122,42 @@ class Refusals(unittest.TestCase):
         return found
 
     def test_no_d3d12_export(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, sdk_version=None), "no D3D12SDKVersion export")
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, sdk_version=None), "no D3D12SDKVersion export")
 
     def test_no_static_xinput(self):
-        found = self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, xinput=False), "xinput1_4.dll is not a "
+        found = self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, xinput=False), "xinput1_4.dll is not a "
                                     "static import")
         self.assertNotIn("delay", found["reason"])
 
     def test_delay_loaded_xinput_only(self):
-        found = self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, xinput=False, delay_xinput=True),
+        found = self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True),
                                     "only delay-loaded")
         self.assertTrue(found["xinput_delay_loaded"])
 
     def test_no_prefix(self):
-        self.assert_refused(pe_builder.runner_pe(None, VODKA_ID), "no environment prefix")
+        self.assert_refused(pe_builder.runner_pe(None, ALDER_ID), "no environment prefix")
 
     def test_too_few_prefixed_variables(self):
         data = pe_builder.runner_pe("LARP", None, suffixes=("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE"))
         self.assert_refused(data, "no environment prefix")
 
     def test_four_of_six_variables_are_enough(self):
-        data = pe_builder.runner_pe("LARP", VODKA_ID, suffixes=("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE",
+        data = pe_builder.runner_pe("LARP", ALDER_ID, suffixes=("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE",
                                                                   "INPUT_SCRIPT"))
         self.assertTrue(inspect(data)["ok"])
 
     def test_x86_program(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, machine=0x14C, pe32_plus=False),
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, machine=0x14C, pe32_plus=False),
                             "not a 64-bit x64 program (machine x86)")
 
     def test_arm64_program(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, machine=0xAA64), "machine arm64")
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, machine=0xAA64), "machine arm64")
 
     def test_pe32_header_on_x64_machine(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, pe32_plus=False), "not a 64-bit x64 program")
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, pe32_plus=False), "not a 64-bit x64 program")
 
     def test_dll(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID, dll=True), "a DLL, not a program")
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID, dll=True), "a DLL, not a program")
 
     def test_launcher_without_anything(self):
         data = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], strings=[b"Launcher for something"],
@@ -173,10 +173,10 @@ class Refusals(unittest.TestCase):
         self.assert_refused(b"", "not a Windows program")
 
     def test_truncated_headers(self):
-        self.assert_refused(pe_builder.runner_pe("LARP", VODKA_ID)[:300], "damaged")
+        self.assert_refused(pe_builder.runner_pe("LARP", ALDER_ID)[:300], "damaged")
 
     def test_truncated_sections_never_raise(self):
-        data = pe_builder.runner_pe("LARP", VODKA_ID)
+        data = pe_builder.runner_pe("LARP", ALDER_ID)
         for cut in range(0x80, len(data), 97):
             found = inspect(data[:cut])
             self.assertIn("ok", found)
@@ -184,17 +184,17 @@ class Refusals(unittest.TestCase):
                 self.assertTrue(found["reason"].startswith("not a runner rbench can fly"))
 
     def test_bad_pe_signature(self):
-        data = bytearray(pe_builder.runner_pe("LARP", VODKA_ID))
+        data = bytearray(pe_builder.runner_pe("LARP", ALDER_ID))
         data[0x80:0x84] = b"NE\0\0"
         self.assert_refused(bytes(data), "not a runner rbench can fly")
 
     def test_lfanew_out_of_range(self):
-        data = bytearray(pe_builder.runner_pe("LARP", VODKA_ID))
+        data = bytearray(pe_builder.runner_pe("LARP", ALDER_ID))
         data[0x3C:0x40] = (0x7FFFFFF0).to_bytes(4, "little")
         self.assert_refused(bytes(data), "not a runner rbench can fly")
 
     def test_directory_pointing_outside_the_file(self):
-        data = bytearray(pe_builder.runner_pe("LARP", VODKA_ID))
+        data = bytearray(pe_builder.runner_pe("LARP", ALDER_ID))
         # The export directory entry of the PE32+ optional header: offset 0x80 + 4 + 20 + 112.
         at = 0x80 + 4 + 20 + 112
         data[at:at + 4] = (0x7FFF0000).to_bytes(4, "little")
@@ -205,7 +205,7 @@ class Refusals(unittest.TestCase):
 
 class Details(unittest.TestCase):
     def test_header_facts(self):
-        found = inspect(pe_builder.runner_pe("LARP", VODKA_ID), "vodka.exe")
+        found = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "alder.exe")
         self.assertEqual(found["machine"], "x64")
         self.assertEqual(found["subsystem"], "console")
         self.assertFalse(found["is_dll"])
@@ -214,44 +214,44 @@ class Details(unittest.TestCase):
         self.assertTrue(found["imports_xinput"])
         self.assertEqual(found["vc_runtime"], ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"])
         self.assertIn("D3D12SDKVersion", found["exports"])
-        self.assertEqual(found["exe_name"], "vodka.exe")
+        self.assertEqual(found["exe_name"], "alder.exe")
         self.assertEqual(len(found["sha256"]), 64)
-        self.assertEqual(found["bytes"], len(pe_builder.runner_pe("LARP", VODKA_ID)))
+        self.assertEqual(found["bytes"], len(pe_builder.runner_pe("LARP", ALDER_ID)))
         self.assertTrue(found["features"]["execute_flag"])
         self.assertEqual(found["warnings"], [])
 
     def test_other_sdk_version_is_reported(self):
-        self.assertEqual(inspect(pe_builder.runner_pe("LARP", VODKA_ID, sdk_version=618))["d3d12_sdk_version"], 618)
+        self.assertEqual(inspect(pe_builder.runner_pe("LARP", ALDER_ID, sdk_version=618))["d3d12_sdk_version"], 618)
 
     def test_gui_subsystem_warns(self):
-        found = inspect(pe_builder.runner_pe("LARP", VODKA_ID, subsystem=2), "vodka.exe")
+        found = inspect(pe_builder.runner_pe("LARP", ALDER_ID, subsystem=2), "alder.exe")
         self.assertTrue(found["ok"])
         self.assertIn("not a console program", " ".join(found["warnings"]))
 
     def test_missing_execute_flag_warns(self):
         data = pe_builder.build_pe(exports={"D3D12SDKVersion": 620}, imports=["xinput1_4.dll"],
                                    strings=pe_builder.harness_strings("LARP"))
-        found = inspect(data, "vodka.exe")
+        found = inspect(data, "alder.exe")
         self.assertTrue(found["ok"])
         self.assertIn("--execute", " ".join(found["warnings"]))
 
     def test_stray_prefix_is_outvoted(self):
         # A runner that mentions another runner's variable once still has its own prefix.
-        data = pe_builder.runner_pe("KOVAK", KOVAK_ID, extra=[b"see LARP_DATA_DIR in the old docs"])
-        found = inspect(data, "kovak.exe")
-        self.assertEqual(found["prefix"], "KOVAK")
-        self.assertEqual(found["prefix_candidates"][0]["prefix"], "KOVAK")
+        data = pe_builder.runner_pe("BIRCH", BIRCH_ID, extra=[b"see LARP_DATA_DIR in the old docs"])
+        found = inspect(data, "birch.exe")
+        self.assertEqual(found["prefix"], "BIRCH")
+        self.assertEqual(found["prefix_candidates"][0]["prefix"], "BIRCH")
         self.assertEqual(found["prefix_candidates"][1]["prefix"], "LARP")
 
     def test_tie_goes_to_the_program_name(self):
-        data = pe_builder.runner_pe("LARP", None, extra=pe_builder.harness_strings("KOVAK"))
-        self.assertEqual(inspect(data, "kovak.exe")["prefix"], "KOVAK")
+        data = pe_builder.runner_pe("LARP", None, extra=pe_builder.harness_strings("BIRCH"))
+        self.assertEqual(inspect(data, "birch.exe")["prefix"], "BIRCH")
         self.assertEqual(inspect(data, "larp.exe")["prefix"], "LARP")
 
     def test_prefix_inside_a_longer_word_does_not_count(self):
-        plain = inspect(pe_builder.runner_pe("LARP", VODKA_ID), "vodka.exe")["prefix_candidates"][0]
-        data = pe_builder.runner_pe("LARP", VODKA_ID, extra=[b"XLARP_DATA_DIR", b"MY_LARP_CACHE_DIR"])
-        found = inspect(data, "vodka.exe")
+        plain = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "alder.exe")["prefix_candidates"][0]
+        data = pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"XLARP_DATA_DIR", b"MY_LARP_CACHE_DIR"])
+        found = inspect(data, "alder.exe")
         self.assertEqual(found["prefix_candidates"][0], plain)
         self.assertEqual(found["prefix_candidates"][1], {"prefix": "XLARP", "suffixes": ["DATA_DIR"], "count": 1})
         self.assertEqual(len(found["prefix_candidates"]), 2)
@@ -265,17 +265,17 @@ class Details(unittest.TestCase):
         self.assertEqual(found["build_id"], "TEQUILA:1.2.3")
 
     def test_several_build_ids_put_the_own_name_first(self):
-        data = pe_builder.runner_pe("KOVAK", b"VODKA-BUILD-ID:old;", extra=[KOVAK_ID])
-        found = inspect(data, "kovak.exe")
-        self.assertEqual(found["build_id"], "KOVAK:0f331e0aa1b2-20261201120000")
-        self.assertEqual(found["build_ids"], ["KOVAK:0f331e0aa1b2-20261201120000", "VODKA:old"])
+        data = pe_builder.runner_pe("BIRCH", b"ALDER-BUILD-ID:old;", extra=[BIRCH_ID])
+        found = inspect(data, "birch.exe")
+        self.assertEqual(found["build_id"], "BIRCH:0f331e0aa1b2-20261201120000")
+        self.assertEqual(found["build_ids"], ["BIRCH:0f331e0aa1b2-20261201120000", "ALDER:old"])
 
     def test_features(self):
-        data = pe_builder.runner_pe("KOVAK", KOVAK_ID, extra=[b"nvprofile", b"kovak.env", b"KOVAK_MODS_DIR",
+        data = pe_builder.runner_pe("BIRCH", BIRCH_ID, extra=[b"nvprofile", b"birch.env", b"BIRCH_MODS_DIR",
                                                               b"--frame-capture"])
-        features = inspect(data, "kovak.exe")["features"]
+        features = inspect(data, "birch.exe")["features"]
         self.assertTrue(features["nvprofile"])
-        self.assertTrue(features["kovak_env_file"])
+        self.assertTrue(features["birch_env_file"])
         self.assertTrue(features["mods_loader"])
         self.assertTrue(features["frame_capture"])
 
@@ -283,12 +283,12 @@ class Details(unittest.TestCase):
         """The profile the detection names is the one a run uses: runners.profile_for of the same detection, and of
         the exe block a build record keeps (what runners.resolve reads)."""
         from rbench import runners
-        rows = [(pe_builder.runner_pe("LARP", VODKA_ID), "my-runner.exe", "vodka"),
-                (pe_builder.runner_pe("LARP", None), "vodka.exe", "vodka"),
-                (pe_builder.runner_pe("KOVAK", KOVAK_ID), "fork-of-it.exe", "kovak"),
-                (pe_builder.runner_pe("YOTIKZ", None), "yotikz.exe", "yotikz"),
+        rows = [(pe_builder.runner_pe("LARP", ALDER_ID), "my-runner.exe", "alder"),
+                (pe_builder.runner_pe("LARP", None), "alder.exe", "alder"),
+                (pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe", "birch"),
+                (pe_builder.runner_pe("SPRUCE", None), "spruce.exe", "spruce"),
                 (pe_builder.runner_pe("TEQUILA", None), "tequila.exe", "larp-generic"),
-                (pe_builder.runner_pe("LARP", KOVAK_ID), "runner.exe", "larp-generic")]
+                (pe_builder.runner_pe("LARP", BIRCH_ID), "runner.exe", "larp-generic")]
         for data, name, expected in rows:
             with self.subTest(exe=name):
                 found = inspect(data, name)
@@ -314,11 +314,11 @@ class Files(unittest.TestCase):
         return path
 
     def test_inspect_file(self):
-        path = self.write("vodka.exe", pe_builder.runner_pe("LARP", VODKA_ID))
+        path = self.write("alder.exe", pe_builder.runner_pe("LARP", ALDER_ID))
         found = inspect_exe.inspect(path)
         self.assertTrue(found["ok"])
-        self.assertEqual(found["exe_name"], "vodka.exe")
-        self.assertEqual(found["profile"], "vodka")
+        self.assertEqual(found["exe_name"], "alder.exe")
+        self.assertEqual(found["profile"], "alder")
 
     def test_missing_file(self):
         found = inspect_exe.inspect(os.path.join(self.root, "gone.exe"))
@@ -343,13 +343,13 @@ class Files(unittest.TestCase):
         self.assertIsNone(inspect_exe.sdk_version_of_runtime(os.path.join(self.root, "gone.dll")))
 
     def test_find_strings(self):
-        path = self.write("vodka.exe", pe_builder.runner_pe("LARP", VODKA_ID, extra=[b"upscaler.mode"]))
+        path = self.write("alder.exe", pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"upscaler.mode"]))
         self.assertEqual(inspect_exe.find_strings(path, ["upscaler.mode", "no.such.key"]),
                          {"upscaler.mode": True, "no.such.key": False})
 
     def test_the_file_is_never_changed(self):
-        data = pe_builder.runner_pe("LARP", VODKA_ID)
-        path = self.write("vodka.exe", data)
+        data = pe_builder.runner_pe("LARP", ALDER_ID)
+        path = self.write("alder.exe", data)
         before = os.stat(path).st_mtime_ns
         inspect_exe.inspect(path)
         with open(path, "rb") as handle:

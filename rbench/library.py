@@ -61,7 +61,7 @@ D3D12_CORE = "D3D12Core.dll"
 PALETTE = ("#338ced", "#e76624", "#00a888")
 EXTRA_COLORS = ("#c46fd6", "#c9a227", "#e05d8b")        # beyond three runners; not validated for CVD
 KELVAROQ_COLOR = "#d28e05"
-PROFILE_COLORS = {"vodka": "#338ced", "kovak": "#e76624", "yotikz": "#00a888"}
+PROFILE_COLORS = {"alder": "#338ced", "birch": "#e76624", "spruce": "#00a888"}
 # Folder names that say nothing about the runner (a picked program in a cargo output folder).
 GENERIC_FOLDERS = {"release", "debug", "bin", "target", "x86_64-pc-windows-msvc", "build", "dist", "out", "x64",
                    "win64", "windows", "program files", "downloads", "desktop", "documents"}
@@ -71,7 +71,7 @@ DLL_NAMES = re.compile(r"(?i)^(sdl3|msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|con
 LICENCE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|credits|notice|third[-_]party[-_]notices)([-_.][^\\/]*)?$")
 LICENCE_FOLDERS = ("licenses", "licences", "LICENSES")
 # Beside a picked program, these change what the runner does; they are never copied (design 6.2).
-STRAY_ITEMS = ("mods", "data", "cache", "kovak.env", "xinput1_4.dll")
+STRAY_ITEMS = ("mods", "data", "cache", "birch.env", "xinput1_4.dll")
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 UPDATE_EVERY_S = 6 * 3600
 MAX_DISPLAY_NAME = 80
@@ -477,7 +477,7 @@ def clean_display_name(text, fallback):
 
 def build_label(source, exe):
     """How results and lists name a build (design 4.4): "v0.7.6 (release, exe 7424562e)", "main@0f331e0 (built
-    here)", "vodka.exe (picked, exe 03501e89)"."""
+    here)", "alder.exe (picked, exe 03501e89)"."""
     sha8 = str((exe or {}).get("sha256") or "")[:8]
     kind = (source or {}).get("kind")
     if kind == "release":
@@ -682,7 +682,7 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     Copied: the program, shader-replace (beside it or two folders up, or shader_dir), pipeline-lists, D3D12\\ (when
     its D3D12Core.dll is the version the program asks for), SDL3 and Visual C++ runtime DLLs beside the program,
     and licence files beside it or in extra_roots (a release's top folder). Never copied: anything else, among it
-    mods\\, data\\, cache\\, kovak.env and another xinput1_4.dll (a warning names them)."""
+    mods\\, data\\, cache\\, birch.env and another xinput1_4.dll (a warning names them)."""
     exe_dir = os.path.dirname(os.path.abspath(exe_path))
     items = [(os.path.abspath(exe_path), os.path.basename(exe_path))]
     warnings, problems = [], []
@@ -699,7 +699,7 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     lists = pipeline_dir if pipeline_dir and os.path.isdir(pipeline_dir) else find_pipeline_lists(exe_dir)
     if lists:
         items.append((lists, PIPELINE_LISTS))
-    elif detection.get("profile") == "yotikz" or (detection.get("features") or {}).get("pipeline_lists"):
+    elif detection.get("profile") == "spruce" or (detection.get("features") or {}).get("pipeline_lists"):
         warnings.append("no pipeline-lists folder beside the program: its first start makes every pipeline anew")
 
     wanted = detection.get("d3d12_sdk_version")

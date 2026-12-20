@@ -128,11 +128,10 @@ antivirus program.
 
 ### Profiles
 
-rbench recognises a runner by its program, never by the name you give it, and picks a profile: which settings the
-runner understands, which log lines prove the preset, how long its start may take. The known profiles are `vodka`,
-`kovak` and `yotikz`. Any other runner of the same family gets `larp-generic`: the detected prefix, the shared log
-lines, and the preset's settings checked against the program's own strings; its results say "generic profile", and
-checks that need a runner's own log lines answer `unknown`. A program that does not export its Direct3D 12 version,
+rbench knows no runner by name. It reads a runner's program, never the name you give it, and flies every runner
+of the supported family with one profile, `larp-generic`: the prefix the program itself uses, the log lines the
+family shares, and the preset's settings checked against the program's own strings. Its results say "generic
+profile", and the few checks that only a runner's own log lines could answer are `unknown`. A program that does not export its Direct3D 12 version,
 does not import the controller library or has no prefix is refused with the reason.
 
 ### Builds and actions

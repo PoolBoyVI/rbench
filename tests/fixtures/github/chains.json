@@ -45,12 +45,12 @@
   "basis": "as streamline-release, for a runner's release asset",
   "hops": [
    {
-    "url": "https://github.com/example-owner/vodka/releases/download/v0.7.6/vodka-win64.zip",
+    "url": "https://github.com/example-owner/alder/releases/download/v0.7.6/alder-win64.zip",
     "status": 302,
-    "location": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dvodka-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token"
+    "location": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dalder-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token"
    },
    {
-    "url": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dvodka-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token",
+    "url": "https://release-assets.githubusercontent.com/github-production-release-asset/900001/00000000-0000-4000-8000-000000000001?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-01-01T10%3A05%3A00Z&rscd=attachment%3B+filename%3Dalder-win64.zip&rsct=application%2Foctet-stream&sig=constructed-signature&jwt=constructed.jwt.token",
     "status": 200
    }
   ]
@@ -60,12 +60,12 @@
   "basis": "constructed: a redirect to a host no list names; must be refused",
   "hops": [
    {
-    "url": "https://github.com/example-owner/vodka/releases/download/v0.7.6/vodka-win64.zip",
+    "url": "https://github.com/example-owner/alder/releases/download/v0.7.6/alder-win64.zip",
     "status": 302,
-    "location": "https://downloads.example.net/vodka-win64.zip"
+    "location": "https://downloads.example.net/alder-win64.zip"
    },
    {
-    "url": "https://downloads.example.net/vodka-win64.zip",
+    "url": "https://downloads.example.net/alder-win64.zip",
     "status": 200
    }
   ]

@@ -17,12 +17,12 @@ Two sources, both optional:
   container copied into the data folder it may write none at all (fourth smoke run). Its
   fields are named by their path, "advancedGraphics/grassLod"; a size is "3840x2160", a
   rate "60/1".
-- The runner's log. yotikz v2.7 prints every option as the title had it at its first
+- The runner's log. spruce v2.7 prints every option as the title had it at its first
   settings apply (`settings       the title's own values at its first apply: ...` and
-  continuation lines; crates\yotikz-hle\src\settings.rs:594-633). vodka v0.7.4 and Kovak
+  continuation lines; crates\spruce-hle\src\settings.rs:594-633). alder v0.7.4 and Birch
   v1.1.0 print only the options they put in, each with the title's value it replaced
   (`settings       the title's first settings apply: ours put in: frame_rate 60 (the
-  title's 30)`; vodka crates\larp-hle\src\settings.rs:905-972, Kovak
+  title's 30)`; alder crates\larp-hle\src\settings.rs:905-972, Birch
   engine\services\src\settings.rs:880-900). All three print `frame rate     the title's
   settings held a cap of 30 frames a second: made 60 (P_FRAME_RATE)` when the frame rate
   came from the environment. The log names options by the runners' keys ("grass_lod").
@@ -35,7 +35,7 @@ maps the 50 fields of settings.xml that a runner option sets.
 What the checks below rest on:
 
 - At its first settings apply the title holds its start values for the console it was started
-  as (SERIES_X, taken from yotikz's log; rbench holds no table for Series S), never a file's
+  as (SERIES_X, taken from spruce's log; rbench holds no table for Series S), never a file's
   values. VERIFIED in the runners' logs.
 - A runner writes every option its settings.ini sets into every block the title applies, the
   first one included. VERIFIED in the three source runners' code; INFERRED for Kelvaroq.
@@ -86,7 +86,7 @@ RX_HELD_CAP = re.compile(
 
 
 # The title's own start values on Series X ("boot preset"): every option of the runners' tables that
-# the title holds, as yotikz v2.7 logs them at its first settings apply when started with
+# the title holds, as spruce v2.7 logs them at its first settings apply when started with
 # --console series-x (the line "settings       the title's own values at its first apply: ...").
 SERIES_X = {
     "resolution": "3840x2160", "frame_rate": "30", "scaling_mode": "1/1", "taa": "2", "motion_blur": "on",
@@ -119,8 +119,8 @@ SERIES_X = {
     "world_height_shadow_quality": "0", "map_msaa": "off", "vrs_enabled": "off", "timecycle_quality": "medium",
     "manual_mip_bias": "0",
 }
-# settings.xml fields that a runner option sets, with the option's key (the same in vodka, Kovak,
-# yotikz and Kelvaroq's catalogue).
+# settings.xml fields that a runner option sets, with the option's key (the same in alder, Birch,
+# spruce and Kelvaroq's catalogue).
 XML_KEYS = {
     "graphics/gamma": "gamma", "graphics/desiredFPS": "desired_fps",
     "graphics/graphicsQualityPreset": "graphics_quality_preset",
@@ -244,7 +244,7 @@ def logged_values(log):
     {"own": {key: value}, "put_in": {key: value}, "own_complete": bool, "lines": [the lines read]}:
     `own` holds the title's values before the runner's, `put_in` the runner's own values put
     over them at the first apply, `own_complete` is true when the log lists every option
-    (yotikz) and false when it names only the options the runner put in (vodka, Kovak).
+    (spruce) and false when it names only the options the runner put in (alder, Birch).
     """
     if not isinstance(log, logcheck.Log):
         log = logcheck.parse_log(log)
@@ -600,8 +600,8 @@ def differences(records):
     `records` is {label: run record (run_record or summary)}. Returns rows
     {"source": "settings.xml" or "log", "field": ..., "values": {label: value or None}}, one for
     every field that at least two runs show with different normalised values; a run that
-    does not show the field has None. A field only one run shows is no difference: vodka and
-    Kovak log the title's values only of the options they put in. settings.xml fields are
+    does not show the field has None. A field only one run shows is no difference: alder and
+    Birch log the title's values only of the options they put in. settings.xml fields are
     compared with settings.xml fields and log keys with log keys; the two are not mixed
     (their names and spellings differ).
     """
@@ -682,7 +682,7 @@ def _differences_from(values, reference, skip=()):
 def start_values(record):
     """The title's own start values a run's files show: {"values", "sources", "console"}.
 
-    Source runners: the log (yotikz lists all 90, vodka and Kovak the start value of each option
+    Source runners: the log (spruce lists all 90, alder and Birch the start value of each option
     they put in). Kelvaroq: capabilities.json title_own (90 values and the console; whether Kelvaroq
     measures it in each run or takes it from a table of its own is not known) and its
     session.log when imported.

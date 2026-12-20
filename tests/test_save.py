@@ -322,19 +322,19 @@ class DataFolderTest(Case):
             shutil.copytree(DATA, folder)
             return folder
 
-        configured = data_folder("kovak-data")
-        beside = data_folder("build", "vodka", "data")
+        configured = data_folder("birch-data")
+        beside = data_folder("build", "alder", "data")
         play = data_folder("snapshots", "play", "p1", "data")
         with open(os.path.join(self.work, "snapshots", "play", "p1", "play.json"), "w", encoding="utf-8") as handle:
-            json.dump({"runner": "yotikz"}, handle)
-        default = data_folder("local", "yotikz", "data")
-        os.makedirs(os.path.join(self.work, "local", "kovak", "data"))              # no 7952987A: not listed
-        self.cfg["runners"] = {"kovak": {"exe": os.path.join(self.work, "k", "kovak.exe"), "data_dir": configured},
-                               "vodka": {"exe": os.path.join(self.work, "build", "vodka", "vodka.exe")}}
+            json.dump({"runner": "spruce"}, handle)
+        default = data_folder("local", "spruce", "data")
+        os.makedirs(os.path.join(self.work, "local", "birch", "data"))              # no 7952987A: not listed
+        self.cfg["runners"] = {"birch": {"exe": os.path.join(self.work, "k", "birch.exe"), "data_dir": configured},
+                               "alder": {"exe": os.path.join(self.work, "build", "alder", "alder.exe")}}
         found = save.find_data_folders(self.cfg, environ={"LOCALAPPDATA": os.path.join(self.work, "local")})
         self.assertEqual([(entry["path"], entry["runner"], entry["source"]) for entry in found], [
-            (configured, "kovak", "configured"), (play, "yotikz", "play"), (beside, "vodka", "beside-exe"),
-            (default, "yotikz", "default")])
+            (configured, "birch", "configured"), (play, "spruce", "play"), (beside, "alder", "beside-exe"),
+            (default, "spruce", "default")])
         # The same folder named twice is listed once.
         self.cfg["profile_container"] = container_path(configured, PROFILE)
         self.assertEqual(len(save.find_data_folders(self.cfg, environ={})), 3)

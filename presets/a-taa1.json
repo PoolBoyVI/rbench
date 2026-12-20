@@ -31,7 +31,7 @@
     "DLSS_PRESET": "K"
   },
   "runners": {
-    "yotikz": {
+    "spruce": {
       "settings_remove": [
         "display_mode"
       ],

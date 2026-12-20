@@ -51,10 +51,10 @@ class Report(Folders):
         with open(os.path.join(run_dir, "report.md"), encoding="utf-8") as handle:
             self.assertEqual(handle.read(), text)
         self.assertTrue(text.isascii())
-        self.assertTrue(text.startswith("# Benchmark run 20261215T061500Z-vodka-a\n\nVerdict: **VALID**\n"))
+        self.assertTrue(text.startswith("# Benchmark run 20261215T061500Z-alder-a\n\nVerdict: **VALID**\n"))
         self.assertIn("Every check passed and the frame capture is healthy.", text)
         # What was run: runner and version, preset, route and zones, date.
-        self.assertIn("| Runner | vodka v0.7.4 (source commit 18b1fcf) |", text)
+        self.assertIn("| Runner | alder v0.7.4 (source commit 18b1fcf) |", text)
         self.assertIn("| Preset | zz-test (its description could not be read from the presets folder) |", text)
         self.assertIn("| Route | virage-reference, zones 1, 2; warm lap before the measured lap: no |", text)
         self.assertIn("| Date | 2026-12-15 06:15:00 UTC |", text)
@@ -69,7 +69,7 @@ class Report(Folders):
         # The capture's health and the checks.
         self.assertIn("Health: **good**.", text)
         self.assertIn("Lost by the trace session: 0 events, 0 buffers, 0 real-time buffers", text)
-        self.assertIn("from process 4242 (vodka.exe), on 1 swap chain(s)", text)
+        self.assertIn("from process 4242 (alder.exe), on 1 swap chain(s)", text)
         self.assertIn("1 check(s): 1 passed, 0 warning(s), 0 failed, 0 could not be decided.", text)
         self.assertNotIn("Passes without figures", text)
         self.assertNotIn("Kelvaroq", text.split("## Frame capture")[1])
@@ -223,7 +223,7 @@ class Report(Folders):
                       "can be seen; at the end: lid closed, display on, hdmi display 3840x2160@60 Hz; frames can be "
                       "seen |", text)
         self.assertIn("(flag lid_changed).", text)
-        old = self.run_folder(run_id="20261215T070000Z-vodka-a", lid=None)
+        old = self.run_folder(run_id="20261215T070000Z-alder-a", lid=None)
         self.assertIn("| Lid and screen | lid and screen not recorded |", report.write_report(old))
 
     def test_a_closed_lid_whose_screens_were_not_read(self):
@@ -268,7 +268,7 @@ class Report(Folders):
 
     def test_odd_values_in_the_files_never_raise(self):
         run_dir = self.run_folder()
-        for name, content in (("run.json", {"runner": "vodka", "passes": 5, "route": [], "flags": "x", "machine": 3,
+        for name, content in (("run.json", {"runner": "alder", "passes": 5, "route": [], "flags": "x", "machine": 3,
                                             "preset": {"name": "..\\..\\secret"}, "failure": "boom", "status": 7}),
                               ("results.json", {"zones": [{"zone": 1}, "x", {"diagnostics": 4}], "overall": [], "passes": [3],
                                                 "capture_health": {"ok": True, "problems": "x"}, "kelvaroq_own": {"zones": [1]},
@@ -373,8 +373,8 @@ class Compare(Folders):
     unit is the runner build, the metric the mean of zones, and the key fields have classes)."""
 
     def pair(self, **second_options):
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a", runner="vodka", step_ticks=(250_000, 500_000))
-        options = {"run_id": "20261215T063000Z-kovak-a", "runner": "kovak", "step_ticks": (225_000, 495_000)}
+        first = self.run_folder(run_id="20261215T061500Z-alder-a", runner="alder", step_ticks=(250_000, 500_000))
+        options = {"run_id": "20261215T063000Z-birch-a", "runner": "birch", "step_ticks": (225_000, 495_000)}
         options.update(second_options)
         return first, self.run_folder(**options)
 
@@ -383,21 +383,21 @@ class Compare(Folders):
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"))
         self.assertTrue(text.isascii())
         # The lead is on the mean of zones (32.32 against 30.00) and needs the median frame time as well.
-        self.assertIn("Lead: Kovak leads vodka by 7.7 % in the mean of zones; vodka's median frame time is 11.1 % "
+        self.assertIn("Lead: Birch leads alder by 7.7 % in the mean of zones; alder's median frame time is 11.1 % "
                       "longer: beyond the 3 % noise rule.", text)
         self.assertIn("- Warning: one valid run each: the repeat spread is not known.", text)
         # Zone 1: 44.44 against 40.00 is a lead; zone 2: 20.20 against 20.00 is not.
-        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
-        self.assertIn("- Zone 2 downtown: no lead: Kovak and vodka are 1.0 % apart, within the noise.", text)
+        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
+        self.assertIn("- Zone 2 downtown: no lead: Birch and alder are 1.0 % apart, within the noise.", text)
         self.assertIn("at least 3 % above the runner-up's", text)
-        self.assertIn("| 1 | Kovak v0.7.4 (exe 11111111) | 32.32 | 1 of 1 | not known (one run) | leader | 22.50 |", text)
-        self.assertIn("| 2 | vodka v0.7.4 (exe 11111111) | 30.00 | 1 of 1 | not known (one run) | -7.2 % | 25.00 |", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | Kovak, +11.1 % over vodka |", text)
+        self.assertIn("| 1 | Birch v0.7.4 (exe 11111111) | 32.32 | 1 of 1 | not known (one run) | leader | 22.50 |", text)
+        self.assertIn("| 2 | alder v0.7.4 (exe 11111111) | 30.00 | 1 of 1 | not known (one run) | -7.2 % | 25.00 |", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | Birch, +11.1 % over alder |", text)
         self.assertIn("- The same in every run (blocking): zones: 1, 2; preset: zz-test", text)
         for heading in ("## Result", "## Ranking", "## Zones", "## Can these builds be compared?", "## Runs",
                         "## Validity of each run"):
             self.assertIn(heading + "\n", text)
-        self.assertIn("- **vodka** (20261215T061500Z-vodka-a): VALID", text)
+        self.assertIn("- **alder** (20261215T061500Z-alder-a): VALID", text)
         self.assertLess(text.index("## Runs"), text.index("## Validity of each run"))
 
     def test_a_run_of_an_earlier_preset_file_ranks_against_a_new_one(self):
@@ -407,11 +407,11 @@ class Compare(Folders):
         current = presets.load_preset("a")
         earlier = next(digest for digest, (name, _content) in presets.PREVIOUS_FILES.items()
                        if name == "a" and digest.startswith("6fafc9e66dc2"))
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a", runner="vodka", step_ticks=(250_000, 500_000),
+        first = self.run_folder(run_id="20261215T061500Z-alder-a", runner="alder", step_ticks=(250_000, 500_000),
                                 preset="a", preset_sha=earlier)
 
         def today(run_id, content):
-            run_dir = self.run_folder(run_id=run_id, runner="kovak", step_ticks=(225_000, 495_000), preset="a",
+            run_dir = self.run_folder(run_id=run_id, runner="birch", step_ticks=(225_000, 495_000), preset="a",
                                       preset_sha=current["sha256"])
             path = os.path.join(run_dir, "run.json")
             with open(path, "r", encoding="utf-8") as handle:
@@ -421,13 +421,13 @@ class Compare(Folders):
                 json.dump(record, handle)
             return run_dir
 
-        text = report.compare([first, today("20261215T063000Z-kovak-a", current["content_sha256"])])
-        self.assertIn("Lead: Kovak leads vodka by", text)
+        text = report.compare([first, today("20261215T063000Z-birch-a", current["content_sha256"])])
+        self.assertIn("Lead: Birch leads alder by", text)
         self.assertIn("preset: a (content sha256 %s)" % current["content_sha256"][:12], text)
         self.assertNotIn("differs in preset", text)
         self.assertIn("Note: the preset file's notes or title have changed since this run, not what it sets",
                       report.write_report(first))
-        other = report.compare([first, today("20261215T064500Z-kovak-a", "ee" * 32)])
+        other = report.compare([first, today("20261215T064500Z-birch-a", "ee" * 32)])
         self.assertIn("not ranked: the builds differ in preset", other)
 
     def test_every_field_of_the_key_is_compared(self):
@@ -452,7 +452,7 @@ class Compare(Folders):
                 self.assertIn("- Different (blocking: builds that differ are not ranked together): %s: " % field, text)
             else:
                 # A caveat field never stops the ranking: it is named beside the lead.
-                self.assertIn("Lead: Kovak leads vodka by", text, field)
+                self.assertIn("Lead: Birch leads alder by", text, field)
                 self.assertIn("; caveat: %s differs (" % field, text, field)
                 self.assertIn("- Different (caveat: named beside the lead, never a block): %s: " % field, text)
             self.assertIn("| 1 island-road | 40.00 | 44.44 |", text, field)      # the numbers are still shown
@@ -498,7 +498,7 @@ class Compare(Folders):
                 self.assertIn("no lead: the builds were not made under the same conditions (%s differs)" % field,
                               text, field)
             elif field == report.SETTINGS_FIELD:
-                self.assertIn("; caveat: game settings in force not proven in Kovak", text, field)
+                self.assertIn("; caveat: game settings in force not proven in Birch", text, field)
             else:
                 self.assertIn("; caveat: %s differs (none; one or more earlier game(s) of the launcher runner's job)" % field,
                               text, field)
@@ -509,7 +509,7 @@ class Compare(Folders):
         self.edit(second, "run.json", lambda run: run.update(display_state=closed))
         text = report.compare([first, second])
         self.assertIn("lid: open; closed", text)
-        self.assertIn("- **kovak** (20261215T063000Z-kovak-a): VALID, WITH WARNINGS", text)
+        self.assertIn("- **birch** (20261215T063000Z-birch-a): VALID, WITH WARNINGS", text)
         self.assertIn("the lid was closed (the picture went to an external display); a closed laptop cools "
                       "differently from an open one", text)
         self.assertEqual(report.comparability_key({"display_state": {"start": display_sample("open"),
@@ -526,7 +526,7 @@ class Compare(Folders):
             self.assertEqual(report.comparability_key(json.load(handle), {})["lid"], "open")
         text = report.compare([first, second])
         self.assertIn("lid: open; drawn over the picture: nothing", text)
-        self.assertIn("Lead: Kovak leads vodka by 7.7 %", text)
+        self.assertIn("Lead: Birch leads alder by 7.7 %", text)
 
     def test_a_damaged_lid_does_not_stop_the_comparison(self):
         first, second = self.pair()
@@ -535,22 +535,22 @@ class Compare(Folders):
         self.assertTrue(text.startswith("# Comparison of 2 runs\n"), text[:300])
         self.assertNotIn("could not be made", text)
         # The damaged start reads as not recorded; the end still says open, so the builds stay equals.
-        self.assertIn("Lead: Kovak leads vodka by 7.7 %", text)
+        self.assertIn("Lead: Birch leads alder by 7.7 %", text)
 
     def test_the_largest_group_of_equal_runs_is_ranked(self):
         first, second = self.pair()
-        third = self.run_folder(run_id="20261215T064500Z-yotikz-a", runner="yotikz", step_ticks=(200_000, 400_000))
+        third = self.run_folder(run_id="20261215T064500Z-spruce-a", runner="spruce", step_ticks=(200_000, 400_000))
         self.edit(third, "run.json", lambda run: run["machine"].update(on_battery=True))
         data = report.compare_data([first, second, third])
-        self.assertEqual([item["runner"] for item in data["ranking"]], ["kovak", "vodka"])
-        self.assertEqual(data["not_ranked"], [{"runner": "yotikz", "build": "exe-111111111111",
-                                               "label": "yotikz v0.7.4 (exe 11111111)", "fields": ["power"],
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
+        self.assertEqual(data["not_ranked"], [{"runner": "spruce", "build": "exe-111111111111",
+                                               "label": "spruce v0.7.4 (exe 11111111)", "fields": ["power"],
                                                "reason": "not ranked: power differs"}])
         text = report.compare([first, second, third])
-        self.assertIn("- yotikz v0.7.4 (exe 11111111): not ranked: power differs.", text)
-        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
-        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | Kovak, +11.1 % over vodka |", text)
-        self.assertIn("| - | yotikz v0.7.4 (exe 11111111) | 37.50 | 1 of 1 | not known (one run) | not ranked |", text)
+        self.assertIn("- spruce v0.7.4 (exe 11111111): not ranked: power differs.", text)
+        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
+        self.assertIn("| 1 island-road | 40.00 | 44.44 | 50.00 | Birch, +11.1 % over alder |", text)
+        self.assertIn("| - | spruce v0.7.4 (exe 11111111) | 37.50 | 1 of 1 | not known (one run) | not ranked |", text)
         # One build against one: no group is the larger, so nobody is ranked.
         text = report.compare([first, third])
         self.assertIn("Lead: no lead: the builds were not made under the same conditions (power differs).", text)
@@ -561,8 +561,8 @@ class Compare(Folders):
         self.edit(first, "checks.json", lambda checks: checks["checks"].append(
             {"id": "cap.frame_interval_share", "scope": "pass:1", "status": "warn"}))
         text = report.compare([first, second])
-        self.assertIn("- Zone 1 island-road: no lead: the title's 60 fps limit shaped this zone in vodka.", text)
-        self.assertIn("Lead: no lead: the title's 60 fps limit shaped part of the flight in vodka "
+        self.assertIn("- Zone 1 island-road: no lead: the title's 60 fps limit shaped this zone in alder.", text)
+        self.assertIn("Lead: no lead: the title's 60 fps limit shaped part of the flight in alder "
                       "(check cap.frame_interval_share).", text)
         self.assertNotIn("leads", text.split("## Ranking")[0])
 
@@ -583,33 +583,33 @@ class Compare(Folders):
         self.assertIn(["graphics driver", ["30.0.10.0001", "30.0.10.0009"]], data["key"]["blocking"]["different"])
 
     def test_unchecked_runs_are_not_ranked(self):
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a", checks=None)
-        second = self.run_folder(run_id="20261215T063000Z-kovak-a", runner="kovak", step_ticks=(225_000, 495_000))
+        first = self.run_folder(run_id="20261215T061500Z-alder-a", checks=None)
+        second = self.run_folder(run_id="20261215T063000Z-birch-a", runner="birch", step_ticks=(225_000, 495_000))
         text = report.compare([first, second])
-        self.assertIn("| 20261215T061500Z-vodka-a | vodka | vodka v0.7.4 (exe 11111111) | 1 | NOT CHECKED | no |", text)
-        self.assertIn("- Left out, run 20261215T061500Z-vodka-a: not checked: checks.json is absent.", text)
+        self.assertIn("| 20261215T061500Z-alder-a | alder | alder v0.7.4 (exe 11111111) | 1 | NOT CHECKED | no |", text)
+        self.assertIn("- Left out, run 20261215T061500Z-alder-a: not checked: checks.json is absent.", text)
         self.assertIn("Lead: no lead: only one build has figures, so there is nothing to rank it against.", text)
 
     def test_invalid_run_is_left_out_of_the_ranking_and_named(self):
         first, second = self.pair()
-        bad = self.run_folder(run_id="20261215T064500Z-yotikz-a", runner="yotikz", step_ticks=(200_000, 400_000),
+        bad = self.run_folder(run_id="20261215T064500Z-spruce-a", runner="spruce", step_ticks=(200_000, 400_000),
                               checks=[dict(PASSING, status="fail", observed="1920x1080")], driver="another driver")
         data = report.compare_data([first, second, bad])
-        self.assertEqual(data["excluded"], [{"run": "20261215T064500Z-yotikz-a",
+        self.assertEqual(data["excluded"], [{"run": "20261215T064500Z-spruce-a",
                                              "reason": "invalid: conditions.output_size failed"}])
-        self.assertEqual([item["runner"] for item in data["ranking"]], ["kovak", "vodka"])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
         self.assertFalse(data["runs"][2]["used"])
         text = report.compare([first, second, bad])
-        self.assertIn("- Left out, run 20261215T064500Z-yotikz-a: invalid: conditions.output_size failed.", text)
-        self.assertIn("- Zone 1 island-road: Kovak, +11.1 % over vodka.", text)
+        self.assertIn("- Left out, run 20261215T064500Z-spruce-a: invalid: conditions.output_size failed.", text)
+        self.assertIn("- Zone 1 island-road: Birch, +11.1 % over alder.", text)
         # The invalid run's driver is not part of the key of the runs that are used.
         self.assertNotIn("another driver", text.split("## Runs")[0])
-        self.assertIn("- **yotikz** (20261215T064500Z-yotikz-a): INVALID\n  - 1 check(s) failed", text)
+        self.assertIn("- **spruce** (20261215T064500Z-spruce-a): INVALID\n  - 1 check(s) failed", text)
 
     def test_incomplete_run_gets_zone_leads_but_no_overall_lead(self):
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a", zones=DEFAULT_ZONES + ((3, "coast", 3.0),),
+        first = self.run_folder(run_id="20261215T061500Z-alder-a", zones=DEFAULT_ZONES + ((3, "coast", 3.0),),
                                 step_ticks=(250_000, 500_000, 250_000))
-        second = self.run_folder(run_id="20261215T063000Z-kovak-a", runner="kovak", zones=DEFAULT_ZONES + ((3, "coast", 3.0),),
+        second = self.run_folder(run_id="20261215T063000Z-birch-a", runner="birch", zones=DEFAULT_ZONES + ((3, "coast", 3.0),),
                                  step_ticks=(225_000, 495_000, 250_000), unfinished_pass=3, status="incomplete",
                                  failure={"code": "runner_exited", "detail": "exit code 3"})
         data = report.compare_data([first, second])
@@ -617,7 +617,7 @@ class Compare(Folders):
         # The flown zone set is a blocking field: two of three zones are not the same work as three.
         self.assertEqual(data["ranking"], [])
         self.assertEqual({item["runner"]: item["fields"] for item in data["not_ranked"]},
-                         {"vodka": ["zones"], "kovak": ["zones"]})
+                         {"alder": ["zones"], "birch": ["zones"]})
         text = report.compare([first, second])
         self.assertIn("| 3 coast | 40.00 | - | - |", text)
 
@@ -636,22 +636,22 @@ class Compare(Folders):
 
     def test_two_runs_of_the_same_runner_get_numbered_columns(self):
         # Two runs of one build are repeats: summed up by their median, never ranked against each other.
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a")
-        second = self.run_folder(run_id="20261215T071500Z-vodka-a", step_ticks=(225_000, 495_000))
+        first = self.run_folder(run_id="20261215T061500Z-alder-a")
+        second = self.run_folder(run_id="20261215T071500Z-alder-a", step_ticks=(225_000, 495_000))
         data = report.compare_data([first, second])
         self.assertEqual(len(data["ranking"]), 1)
         self.assertEqual(data["builds"][0]["n_used"], 2)
         self.assertEqual([run["repeat"] for run in data["runs"]], [1, 2])
         self.assertAlmostEqual(data["builds"][0]["fps"], (30.0 + 32.32323) / 2, places=3)
         text = report.compare([first, second])
-        self.assertIn("|  | vodka #1 | vodka #2 |", text)
-        self.assertIn("| 20261215T071500Z-vodka-a | vodka #2 | vodka v0.7.4 (exe 11111111) | 2 | VALID | yes |", text)
-        self.assertIn("- Warning: repeats of vodka spread 7.5 %.", text)
+        self.assertIn("|  | alder #1 | alder #2 |", text)
+        self.assertIn("| 20261215T071500Z-alder-a | alder #2 | alder v0.7.4 (exe 11111111) | 2 | VALID | yes |", text)
+        self.assertIn("- Warning: repeats of alder spread 7.5 %.", text)
         self.assertIn("Lead: no lead: only one build has figures", text)
 
     def test_present_modes_that_differ_are_pointed_out(self):
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a")
-        second = self.run_folder(run_id="20261215T063000Z-yotikz-a", runner="yotikz", capture_options={"mode": "Composed: Flip"})
+        first = self.run_folder(run_id="20261215T061500Z-alder-a")
+        second = self.run_folder(run_id="20261215T063000Z-spruce-a", runner="spruce", capture_options={"mode": "Composed: Flip"})
         text = report.compare([first, second])
         self.assertIn("| Present mode | Hardware: Independent Flip | Composed: Flip |", text)
         self.assertIn("The present mode differs between the runs.", text)
@@ -729,28 +729,28 @@ class CompareData(unittest.TestCase):
         self.assertEqual((data["schema"], data["metric"]), ("rbench-compare-1", "fps_mean_of_zones"))
         # Two builds, never two runs of one build: the ranking has one row per build.
         self.assertEqual([(item["rank"], item["runner"], item["build"]) for item in data["ranking"]],
-                         [(1, "vodka", "rel-v1.0.0-0a0a0a0a"), (2, "kovak", "rel-v2.0.0-0b0b0b0b")])
-        vodka, kovak = data["builds"]
-        self.assertEqual((vodka["n_runs"], vodka["n_valid"], vodka["n_used"]), (3, 2, 2))
-        self.assertAlmostEqual(vodka["fps"], 40.3)              # median of 40.0 and 40.6; the invalid 46.0 is out
-        self.assertEqual(vodka["fps_runs"], [40.0, 40.6])
-        self.assertAlmostEqual(vodka["p50_ms"], 24.7)
-        self.assertAlmostEqual(kovak["fps"], 36.2)
-        self.assertAlmostEqual(kovak["p50_ms"], 27.4)
-        self.assertAlmostEqual(vodka["spread_pct"], 1.49, places=2)
-        self.assertAlmostEqual(kovak["spread_pct"], 1.1, places=2)
-        self.assertEqual(vodka["label"], "vodka v1.0.0 (release, exe 0a0a0a0a)")
-        self.assertEqual([zone["fps"] for zone in vodka["zones"]], [42.3, 38.3])
-        self.assertEqual(data["lead"]["text"], "vodka leads Kovak by 11.3 % in the mean of zones; Kovak's median "
+                         [(1, "alder", "rel-v1.0.0-0a0a0a0a"), (2, "birch", "rel-v2.0.0-0b0b0b0b")])
+        alder, birch = data["builds"]
+        self.assertEqual((alder["n_runs"], alder["n_valid"], alder["n_used"]), (3, 2, 2))
+        self.assertAlmostEqual(alder["fps"], 40.3)              # median of 40.0 and 40.6; the invalid 46.0 is out
+        self.assertEqual(alder["fps_runs"], [40.0, 40.6])
+        self.assertAlmostEqual(alder["p50_ms"], 24.7)
+        self.assertAlmostEqual(birch["fps"], 36.2)
+        self.assertAlmostEqual(birch["p50_ms"], 27.4)
+        self.assertAlmostEqual(alder["spread_pct"], 1.49, places=2)
+        self.assertAlmostEqual(birch["spread_pct"], 1.1, places=2)
+        self.assertEqual(alder["label"], "alder v1.0.0 (release, exe 0a0a0a0a)")
+        self.assertEqual([zone["fps"] for zone in alder["zones"]], [42.3, 38.3])
+        self.assertEqual(data["lead"]["text"], "alder leads Birch by 11.3 % in the mean of zones; Birch's median "
                                                "frame time is 10.9 % longer: beyond the 3 % noise rule")
         self.assertEqual((data["lead"]["winner"], data["lead"]["margin_pct"], data["lead"]["p50_longer_pct"],
                           data["lead"]["noise_mean_pct"], data["lead"]["noise_median_pct"]),
-                         ("vodka", 11.3, 10.9, 3.0, 3.0))
+                         ("alder", 11.3, 10.9, 3.0, 3.0))
         self.assertEqual(data["lead"]["warnings"], [])
         self.assertEqual([item["text"] for item in data["zone_leads"]],
-                         ["vodka, +10.7 % over Kovak", "vodka, +12.0 % over Kovak"])
+                         ["alder, +10.7 % over Birch", "alder, +12.0 % over Birch"])
         self.assertEqual(data["ranking"][1]["delta_pct"], -10.2)
-        self.assertEqual(data["excluded"], [{"run": "20261102T092000Z-vodka-a",
+        self.assertEqual(data["excluded"], [{"run": "20261102T092000Z-alder-a",
                                              "reason": "invalid: clean.pipelines failed in pass 2"}])
         self.assertEqual([run["repeat"] for run in data["runs"]], [1, 2, 3, 1, 2, 3])
         self.assertEqual([run["used"] for run in data["runs"]], [True, True, False, True, True, True])
@@ -786,30 +786,30 @@ class CompareData(unittest.TestCase):
     def test_repeats_that_spread_widen_the_noise(self):
         data = report.compare_data(fixture_runs("spread"))
         self.assertAlmostEqual(data["builds"][0]["spread_pct"], 5.0)
-        self.assertEqual(data["lead"]["text"], "no lead: repeats of vodka spread 5.0 %")
+        self.assertEqual(data["lead"]["text"], "no lead: repeats of alder spread 5.0 %")
         self.assertIsNone(data["lead"]["winner"])
         self.assertEqual(data["lead"]["noise_mean_pct"], 5.0)
         self.assertEqual(data["lead"]["margin_pct"], 3.9)       # above the 3 % rule, inside the spread
-        self.assertEqual(data["lead"]["warnings"], ["repeats of vodka spread 5.0 %"])
+        self.assertEqual(data["lead"]["warnings"], ["repeats of alder spread 5.0 %"])
         self.assertEqual(len(data["ranking"]), 2)                # still ranked by figure, only no lead is called
 
     def test_one_valid_run_per_build_gives_the_design_example(self):
         data = report.compare_data(fixture_runs("single"))
         lead = data["lead"]
-        self.assertEqual(lead["text"], "vodka leads Kovak by 24.4 % in the mean of zones; Kovak's median frame time "
+        self.assertEqual(lead["text"], "alder leads Birch by 24.4 % in the mean of zones; Birch's median frame time "
                                        "is 25.3 % longer: beyond the 3 % noise rule")
-        self.assertEqual((lead["winner"], lead["margin_pct"], lead["p50_longer_pct"]), ("vodka", 24.4, 25.3))
+        self.assertEqual((lead["winner"], lead["margin_pct"], lead["p50_longer_pct"]), ("alder", 24.4, 25.3))
         self.assertEqual(lead["warnings"], ["one valid run each: the repeat spread is not known"])
-        self.assertEqual(data["zone_leads"][0], {"zone": 1, "winner": "vodka", "text": "vodka, +29.0 % over Kovak"})
+        self.assertEqual(data["zone_leads"][0], {"zone": 1, "winner": "alder", "text": "alder, +29.0 % over Birch"})
         self.assertEqual([(item["runner"], item["fps"], item["delta_pct"]) for item in data["ranking"]],
-                         [("vodka", 39.231, 0.0), ("kovak", 31.527, -19.6)])
+                         [("alder", 39.231, 0.0), ("birch", 31.527, -19.6)])
         self.assertEqual([(round(build["fps"], 2), round(build["p50_ms"], 2)) for build in data["builds"][:2]],
                          [(39.23, 25.38), (31.53, 31.79)])       # the figures of the design's example, rounded
-        kovak = data["builds"][1]
-        self.assertEqual((kovak["n_valid"], kovak["n_runs"], kovak["fps_runs"], kovak["spread_pct"]),
+        birch = data["builds"][1]
+        self.assertEqual((birch["n_valid"], birch["n_runs"], birch["fps_runs"], birch["spread_pct"]),
                          (1, 3, [31.527], None))
         self.assertEqual([item["run"] for item in data["excluded"]],
-                         ["20261104T091000Z-kovak-a", "20261104T092000Z-kovak-a", "20261104T094000Z-yotikz-a"])
+                         ["20261104T091000Z-birch-a", "20261104T092000Z-birch-a", "20261104T094000Z-spruce-a"])
         self.assertEqual(data["excluded"][2]["reason"], "invalid: clean.pipelines failed in passes 1 and 2")
         self.assertEqual(data["not_ranked"][0]["reason"], "not ranked: none of its runs is usable (see excluded)")
         self.assertIn(["runner build", ["v1.0.0 (release, exe 0a0a0a0a)", "v2.0.0 (release, exe 0b0b0b0b)"]],
@@ -828,7 +828,7 @@ class CompareData(unittest.TestCase):
 
     def test_kelvaroq_on_equal_terms_is_ranked_with_its_caveat(self):
         data = report.compare_data(fixture_runs("kelvaroq")[:3])
-        self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak", "kelvaroq"])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "birch", "kelvaroq"])
         self.assertEqual(data["not_ranked"], [])
         self.assertIn("the launcher runner uses its own hook, plugin and warm-up", data["lead"]["caveats"])
         self.assertIn("own hook, plugin and warm-up", data["lead"]["text"])
@@ -843,7 +843,7 @@ class CompareData(unittest.TestCase):
         runs = fixture_runs("kelvaroq")
         for other, field in ((runs[3], "save"), (runs[4], "preset")):
             data = report.compare_data(runs[:2] + [other])
-            self.assertEqual([item["runner"] for item in data["ranking"]], ["vodka", "kovak"], field)
+            self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "birch"], field)
             self.assertEqual(data["not_ranked"], [{
                 "runner": "kelvaroq", "build": "kelvaroq-0.3.9", "label": "Kelvaroq 0.3.9",
                 "fields": [field], "reason": "not ranked: %s differs; use the parity job with the launcher runner" % field}])
@@ -865,7 +865,7 @@ class CompareData(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(record, handle)
         data = report.compare_data(runs)
-        self.assertIn({"run": "20261102T091000Z-vodka-a",
+        self.assertIn({"run": "20261102T091000Z-alder-a",
                        "reason": "its conditions differ from the other repeats of its build: graphics driver"},
                       data["excluded"])
         self.assertEqual(data["builds"][0]["fps_runs"], [40.0])
@@ -910,33 +910,33 @@ class Rank(unittest.TestCase):
                 "p50_spread_pct": p50_spread, "n_used": used, "zones": []}
 
     def test_the_rule_with_and_without_spread(self):
-        result = report.rank([self.build("kovak", 36.0, 27.5), self.build("vodka", 40.0, 25.0)])
-        self.assertEqual([item["runner"] for item in result["ranking"]], ["vodka", "kovak"])
-        self.assertEqual(result["lead"]["winner"], "vodka")
-        result = report.rank([self.build("kovak", 36.0, 27.5, 0.5), self.build("vodka", 40.0, 25.0, 12.0)])
-        self.assertEqual(result["lead"]["text"], "no lead: repeats of vodka spread 12.0 %")
-        result = report.rank([self.build("kovak", 36.0, 27.5, None, 15.0), self.build("vodka", 40.0, 25.0)])
-        self.assertEqual(result["lead"]["text"], "no lead: repeats of Kovak spread 15.0 % in the median frame time")
-        result = report.rank([self.build("kovak", 39.0, 27.5), self.build("vodka", 40.0, 25.0)])
-        self.assertEqual(result["lead"]["text"], "no lead: vodka and Kovak are 2.6 % apart in the mean of zones, "
+        result = report.rank([self.build("birch", 36.0, 27.5), self.build("alder", 40.0, 25.0)])
+        self.assertEqual([item["runner"] for item in result["ranking"]], ["alder", "birch"])
+        self.assertEqual(result["lead"]["winner"], "alder")
+        result = report.rank([self.build("birch", 36.0, 27.5, 0.5), self.build("alder", 40.0, 25.0, 12.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: repeats of alder spread 12.0 %")
+        result = report.rank([self.build("birch", 36.0, 27.5, None, 15.0), self.build("alder", 40.0, 25.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: repeats of Birch spread 15.0 % in the median frame time")
+        result = report.rank([self.build("birch", 39.0, 27.5), self.build("alder", 40.0, 25.0)])
+        self.assertEqual(result["lead"]["text"], "no lead: alder and Birch are 2.6 % apart in the mean of zones, "
                                                  "within the noise")
-        result = report.rank([self.build("kovak", 36.0, 25.2), self.build("vodka", 40.0, 25.0)])
-        self.assertIn("but Kovak's median frame time is only 0.8 % longer, within the noise", result["lead"]["text"])
-        result = report.rank([self.build("kovak", 36.0, 27.5, 4.0, 4.0), self.build("vodka", 40.0, 25.0, 1.0, 1.0)])
+        result = report.rank([self.build("birch", 36.0, 25.2), self.build("alder", 40.0, 25.0)])
+        self.assertIn("but Birch's median frame time is only 0.8 % longer, within the noise", result["lead"]["text"])
+        result = report.rank([self.build("birch", 36.0, 27.5, 4.0, 4.0), self.build("alder", 40.0, 25.0, 1.0, 1.0)])
         self.assertTrue(result["lead"]["text"].endswith("beyond the noise of the repeats (4.0 % in the mean, 4.0 % "
                                                         "in the median)"), result["lead"]["text"])
-        self.assertEqual(result["lead"]["warnings"], ["repeats of Kovak spread 4.0 %"])
+        self.assertEqual(result["lead"]["warnings"], ["repeats of Birch spread 4.0 %"])
 
     def test_two_builds_of_one_runner_are_named_by_build(self):
-        result = report.rank([self.build("vodka", 36.0, 27.5, key="rel-a"), self.build("vodka", 40.0, 25.0, key="rel-b")])
-        self.assertEqual(result["lead"]["text"].split(" leads ")[0], "vodka rel-b")
+        result = report.rank([self.build("alder", 36.0, 27.5, key="rel-a"), self.build("alder", 40.0, 25.0, key="rel-b")])
+        self.assertEqual(result["lead"]["text"].split(" leads ")[0], "alder rel-b")
         self.assertEqual(result["lead"]["winner_build"], "rel-b")
 
     def test_one_or_no_build(self):
-        self.assertEqual(report.rank([self.build("vodka", 40.0, 25.0)])["lead"]["text"],
+        self.assertEqual(report.rank([self.build("alder", 40.0, 25.0)])["lead"]["text"],
                          "no lead: only one build has figures, so there is nothing to rank it against")
         self.assertEqual(report.rank([])["lead"]["text"], "no lead: no build has figures")
-        self.assertEqual(report.rank([self.build("vodka", None, 25.0)])["ranking"], [])
+        self.assertEqual(report.rank([self.build("alder", None, 25.0)])["ranking"], [])
 
 
 class OldRuns(Folders):
@@ -960,11 +960,11 @@ class OldRuns(Folders):
         return run_dir, record, data
 
     def test_the_route_key_of_an_old_run_comes_from_its_env_and_path_files(self):
-        first, record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        first, record, data = self.old_run("20261215T061500Z-alder-a", (1, 5))
         other_root = os.path.join(self.root, "elsewhere")
         os.makedirs(other_root)
-        second, _, _ = self.old_run("20261215T071500Z-vodka-a", (1, 5), other_root)
-        third, _, _ = self.old_run("20261215T081500Z-vodka-a", (1, 2))
+        second, _, _ = self.old_run("20261215T071500Z-alder-a", (1, 5), other_root)
+        third, _, _ = self.old_run("20261215T081500Z-alder-a", (1, 2))
         one = report.route_fingerprint(record, first)
         self.assertRegex(one, "^[0-9a-f]{64}$")
         with open(os.path.join(second, "run.json"), encoding="utf-8") as handle:
@@ -983,22 +983,22 @@ class OldRuns(Folders):
         from rbench import route
         if not hasattr(route, "fingerprint"):
             self.skipTest("route.fingerprint (WP-B) is not in this tree yet")
-        run_dir, record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
+        run_dir, record, data = self.old_run("20261215T061500Z-alder-a", (1, 5))
         self.assertEqual(report.route_fingerprint(record, run_dir), route.fingerprint(data, [1, 5], False))
 
     def test_a_warm_lap_is_part_of_the_route_key(self):
         from rbench import route
-        cold, cold_record, data = self.old_run("20261215T061500Z-vodka-a", (1, 5))
-        warm, warm_record, _ = self.old_run("20261215T071500Z-vodka-a", (1, 5), warm=True)
+        cold, cold_record, data = self.old_run("20261215T061500Z-alder-a", (1, 5))
+        warm, warm_record, _ = self.old_run("20261215T071500Z-alder-a", (1, 5), warm=True)
         key = report.route_fingerprint(warm_record, warm)
         self.assertEqual(key, route.fingerprint(data, [1, 5], True))
         self.assertNotEqual(key, report.route_fingerprint(cold_record, cold))
 
     def test_old_runs_load_with_the_new_fields_not_recorded(self):
-        first, _, _ = self.old_run("20261215T061500Z-vodka-a", (1, 2))
+        first, _, _ = self.old_run("20261215T061500Z-alder-a", (1, 2))
         analyse.analyse_run(first)
         write_checks(first)
-        second = os.path.join(REPO, "tests", "fixtures", "runs", "rbench-run-1-kovak")
+        second = os.path.join(REPO, "tests", "fixtures", "runs", "rbench-run-1-birch")
         data = report.compare_data([first, second])
         self.assertEqual([run["verdict"] for run in data["runs"]], ["valid", "valid"])
         self.assertIn("route", [field for field, _ in data["key"]["blocking"]["same"]])
@@ -1006,16 +1006,16 @@ class OldRuns(Folders):
             self.assertIn(field, data["key"]["unknown"], field)
         summary = report.run_summary(second)
         self.assertEqual((summary["schema"], summary["runner"], summary["build"], summary["verdict"]),
-                         ("rbench-run-1", "kovak", "exe-0b0b0b0b0b0b", "valid"))
+                         ("rbench-run-1", "birch", "exe-0b0b0b0b0b0b", "valid"))
 
 
 class RunSummary(Folders):
     def test_one_history_row(self):
         run_dir = self.run_folder(checks=[PASSING, dict(PASSING, id="clean.hitches", status="warn")])
         row = report.run_summary(run_dir)
-        self.assertEqual(row["id"], "20261215T061500Z-vodka-a")
+        self.assertEqual(row["id"], "20261215T061500Z-alder-a")
         self.assertEqual((row["date"], row["runner"], row["runner_name"], row["preset"], row["zones"]),
-                         ("2026-12-15", "vodka", "vodka", "zz-test", [1, 2]))
+                         ("2026-12-15", "alder", "alder", "zz-test", [1, 2]))
         self.assertEqual((row["build"], row["build_label"]), ("exe-111111111111", "v0.7.4 (exe 11111111)"))
         self.assertEqual(row["verdict"], "valid_with_warnings")
         self.assertAlmostEqual(row["fps_mean_of_zones"], 30.0)
@@ -1027,7 +1027,7 @@ class RunSummary(Folders):
         run_dir = self.run_folder(capture_record=dict(GOOD_RECORD, backend="broker", broker_version="1.0.0"))
         text = report._report_text(report.load_run(run_dir))
         self.assertIn("- Capture backend: PresentMon through the capture broker 1.0.0.", text)
-        plain = self.run_folder(run_id="20261215T063000Z-vodka-a")
+        plain = self.run_folder(run_id="20261215T063000Z-alder-a")
         self.assertNotIn("Capture backend", report._report_text(report.load_run(plain)))
 
     def test_damaged_folders_give_a_row(self):
@@ -1044,10 +1044,10 @@ class RunHistory(Folders):
     """list_runs, find_run, run_detail and set_label: the run history and the run page (design 7.3.9)."""
 
     def three_runs(self):
-        first = self.run_folder(run_id="20261215T061500Z-vodka-a", created="2026-12-15T06:15:00Z")
-        second = self.run_folder(run_id="20261215T071500Z-kovak-a", runner="kovak", created="2026-12-15T07:15:00Z",
+        first = self.run_folder(run_id="20261215T061500Z-alder-a", created="2026-12-15T06:15:00Z")
+        second = self.run_folder(run_id="20261215T071500Z-birch-a", runner="birch", created="2026-12-15T07:15:00Z",
                                  checks=[dict(PASSING, status="fail")])
-        third = self.run_folder(run_id="20261216T061500Z-vodka-b", preset="zz-other", created="2026-12-16T06:15:00Z")
+        third = self.run_folder(run_id="20261216T061500Z-alder-b", preset="zz-other", created="2026-12-16T06:15:00Z")
         os.makedirs(os.path.join(self.root, "not-a-run"))
         return first, second, third
 
@@ -1056,13 +1056,13 @@ class RunHistory(Folders):
         ids = lambda rows: [row["id"] for row in rows]
         self.assertEqual(ids(report.list_runs(self.root)), [os.path.basename(third), os.path.basename(second),
                                                             os.path.basename(first)])
-        self.assertEqual(ids(report.list_runs(self.root, runner="kovak")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, runner="birch")), [os.path.basename(second)])
         self.assertEqual(ids(report.list_runs(self.root, verdict="invalid")), [os.path.basename(second)])
         self.assertEqual(ids(report.list_runs(self.root, preset="zz-other")), [os.path.basename(third)])
         self.assertEqual(ids(report.list_runs(self.root, limit=1)), [os.path.basename(third)])
         report.set_label(first, "Before the driver update")
         self.assertEqual(ids(report.list_runs(self.root, q="DRIVER")), [os.path.basename(first)])
-        self.assertEqual(ids(report.list_runs(self.root, q="kovak-a")), [os.path.basename(second)])
+        self.assertEqual(ids(report.list_runs(self.root, q="birch-a")), [os.path.basename(second)])
         self.assertEqual(report.list_runs(os.path.join(self.root, "missing")), [])
         json.dumps(report.list_runs(self.root))
 

@@ -23,7 +23,7 @@ FROZEN_FINGERPRINTS = {
     ("5", True): "6e909af233ceb37b",
     ("2,6", False): "425402a98225c088",
 }
-WORK = "C:\\work\\runs\\20261215T061500Z-vodka-a"      # a constructed run folder
+WORK = "C:\\work\\runs\\20261215T061500Z-alder-a"      # a constructed run folder
 
 
 class RouteFileTest(unittest.TestCase):

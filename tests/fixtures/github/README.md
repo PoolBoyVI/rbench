@@ -7,7 +7,7 @@ network.
 
 | File | What it holds |
 |---|---|
-| `releases-vodka.json`, `releases-kovak.json`, `releases-yotikz.json`, `releases-vodka-rdna.json`, `releases-tequila.json` | `GET /repos/<o>/<r>/releases` answers derived from public answers: the API's fields, release tags, dates, pre-release flags, asset names, sizes, content types and states are kept, because the asset picker is tested on them. Owners, every user object, ids, release names and notes, and all addresses are replaced (`example-owner/<name>`). |
+| `releases-alder.json`, `releases-birch.json`, `releases-spruce.json`, `releases-alder-rdna.json`, `releases-tequila.json` | `GET /repos/<o>/<r>/releases` answers derived from public answers: the API's fields, release tags, dates, pre-release flags, asset names, sizes, content types and states are kept, because the asset picker is tested on them. Owners, every user object, ids, release names and notes, and all addresses are replaced (`example-owner/<name>`). |
 | `repo.json` | a `GET /repos/<o>/<r>` answer of the same kind, with constructed owner, ids, description and counts |
 | `releases-constructed.json` | hand-made releases: installer only, ambiguous zips, a bare exe, no assets, other systems, an asset not yet uploaded, a draft, checksum files |
 | `answers.json` | error answers (status, headers, body): not found, blocked by a DMCA notice (constructed notice link), primary and secondary rate limits, a server error, and the headers of a good answer |

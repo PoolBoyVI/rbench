@@ -1,0 +1,52 @@
+{
+ "capture_health": {
+  "ok": true,
+  "problems": [],
+  "warnings": []
+ },
+ "fps_mean_of_zones": 41.0,
+ "frame_source": "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents",
+ "overall": {
+  "fps_mean": 40.59,
+  "frametime_p50_ms": 25.2,
+  "low_1pct_fps": 24.6,
+  "zones": [
+   1,
+   2
+  ]
+ },
+ "run": "20261103T092000Z-alder-a",
+ "schema": "rbench-results-1",
+ "zones": [
+  {
+   "diagnostics": {
+    "present_modes": [
+     "Hardware: Independent Flip"
+    ]
+   },
+   "fps_mean": 43.0,
+   "frametime_p50_ms": 24.2,
+   "low_1pct_fps": 30.1,
+   "name": "island-road",
+   "pass": 1,
+   "samples": 2580,
+   "window_s": 60.0,
+   "zone": 1
+  },
+  {
+   "diagnostics": {
+    "present_modes": [
+     "Hardware: Independent Flip"
+    ]
+   },
+   "fps_mean": 39.0,
+   "frametime_p50_ms": 26.2,
+   "low_1pct_fps": 27.3,
+   "name": "downtown",
+   "pass": 2,
+   "samples": 2340,
+   "window_s": 60.0,
+   "zone": 2
+  }
+ ]
+}

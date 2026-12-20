@@ -47,10 +47,10 @@ The checks, by group (ids in checks.json):
                  there. Both warn and never fail: the run's figures stand, it is only not a report for
                  the Lab as it is. What the player says about the game's settings is recorded, not checked.
 
-The checks dispatch on the run's profile (runners.profile_of_run: vodka, kovak, yotikz,
+The checks dispatch on the run's profile (runners.profile_of_run: alder, birch, spruce,
 larp-generic, kelvaroq) and its environment prefix, not on the runner's name, so a library
-runner such as `my-vodka` (profile vodka) or a generic one with its own prefix gets the same
-checks as vodka; an rbench-run-1 run is mapped by its runner's name.
+runner such as `my-alder` (profile alder) or a generic one with its own prefix gets the same
+checks as alder; an rbench-run-1 run is mapped by its runner's name.
 
 The verdict, and the reasoning for each class, so that the next reader can disagree:
 
@@ -891,7 +891,7 @@ def run_checks(run_dir):
     preset_name = (run.get("preset") or {}).get("name") if isinstance(run.get("preset"), dict) else None
     if is_timed(run):
         return _timed_checks(run_dir, run, run_id, runner, preset_name)
-    # Dispatch on the profile (and the prefix), not the name: my-vodka is a vodka, tequila a larp-generic.
+    # Dispatch on the profile (and the prefix), not the name: my-alder is a alder, tequila a larp-generic.
     profile, prefix = runners.profile_of_run(run)
     kelvaroq = profile == "kelvaroq" or runner == "kelvaroq"
     family = not kelvaroq and profile in presets.PROFILE_NAMES

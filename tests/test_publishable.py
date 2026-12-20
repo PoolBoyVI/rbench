@@ -481,7 +481,7 @@ class Rules(unittest.TestCase):
 
     def test_run_ids(self):
         self.assertTrue(KELVAROQ_RUN_ID.search("runs\\20260101-000000-" + "0" * 32))
-        self.assertFalse(KELVAROQ_RUN_ID.search("20261215T061500Z-vodka-a"))
+        self.assertFalse(KELVAROQ_RUN_ID.search("20261215T061500Z-alder-a"))
 
     def test_binary_files_are_read_as_their_strings(self):
         # Review KF-3: a binary file is no hiding place; its ASCII and UTF-16LE strings of 4 or more characters are
