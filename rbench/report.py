@@ -73,39 +73,9 @@ FLAG_WORDS = {
                               "(flag session_finish_missing)",
     "not_foreground": "the runner's window could not be brought to the front (flag not_foreground)",
     "lost_foreground": "the runner's window was not in front during a flight (flag lost_foreground)",
-    "engine_not_foreground": "the launcher runner's engine window was not in front during the run (flag engine_not_foreground)",
     "build_during_run": "a build (cargo or rustc) ran during the run (flag build_during_run)",
     "stopped_by_command": "the run was ended by the stop command (flag stopped_by_command)",
     "scenario_error": "the flight plugin reported an error (flag scenario_error)",
-    "engine_pid_unknown": "the launcher runner's engine process could not be identified for the frame capture "
-                          "(flag engine_pid_unknown)",
-    "hawthorn_matrix_job": "the launcher runner ran its settings as a job of several games and one of them was imported "
-                           "(flag hawthorn_matrix_job)",
-    "hawthorn_panel_shown": "the launcher runner drew its performance panel over the measured pictures; the source runners "
-                            "draw nothing (flag hawthorn_panel_shown)",
-    "hawthorn_profile_absent": "the launcher-runner profile the preset names is not saved, so its settings went in by --set "
-                               "(flag hawthorn_profile_absent)",
-    "hawthorn_profile_differs": "the launcher-runner profile the preset names holds other values, so its settings went in "
-                                "by --set (flag hawthorn_profile_differs)",
-    "hawthorn_settings_differ": "the launcher runner applied other values than asked (flag hawthorn_settings_differ)",
-    "hawthorn_import_incomplete": "files of the launcher runner's run folder could not be imported (flag hawthorn_import_incomplete)",
-    "hawthorn_folder_guessed": "the launcher runner's run folder was found as the newest new folder, not from its result line "
-                               "(flag hawthorn_folder_guessed)",
-    "hawthorn_plan_unreadable": "the launcher runner's plan could not be read; the passes come from its events "
-                                "(flag hawthorn_plan_unreadable)",
-    "hawthorn_warm_by_separate_game": "the warm lap was an earlier game of the launcher runner's job, not a lap of the same game "
-                                      "(flag hawthorn_warm_by_separate_game)",
-    "hawthorn_no_warm_game": "a warm lap was asked for but the launcher runner's job had no earlier game "
-                             "(flag hawthorn_no_warm_game)",
-    "hawthorn_stop_requested": "the launcher runner was asked to stop (flag hawthorn_stop_requested)",
-    "hawthorn_cli_killed": "hawthorn-cli had to be ended by force (flag hawthorn_cli_killed)",
-    "hawthorn_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, so it was "
-                                   "not flown cold as the source runners' first session is "
-                                   "(flag hawthorn_after_earlier_game)",
-    "hawthorn_game_not_complete": "the launcher runner itself did not accept the game that was imported "
-                                  "(flag hawthorn_game_not_complete)",
-    "hawthorn_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
-                              "the job) (flag hawthorn_window_closed)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
                      "and the capture broker stopped PresentMon in order (flag session_ended)",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (flag nvprofile_unset)",
@@ -183,15 +153,6 @@ def _fmt(value, digits=2):
 
 def _percent(value, digits=1):
     return "-" if not _is_number(value) else "%.*f %%" % (digits, 100.0 * value)
-
-
-def _signed_percent(value, digits=2):
-    if not _is_number(value):
-        return "-"
-    text = "%+.*f" % (digits, 100.0 * value)
-    if float(text) == 0.0:
-        text = text[1:]
-    return text + " %"
 
 
 def _yes_no(value):
@@ -306,16 +267,6 @@ def validity(run, results, checks):
         if not covered:
             warnings.extend(str(item) for item in _list(health.get("warnings")))
         warnings.extend("the run's files: %s" % item for item in _list(results.get("problems")))
-        if _dict(results.get("cross_check")).get("agree") is False:
-            warnings.append("the outside capture and the launcher runner's own frame count do not agree")
-        if _dict(_dict(results.get("hawthorn_own")).get("stats_check")).get("exact") is False:
-            warnings.append("our statistics do not reproduce the launcher runner's own figures from its own frame file")
-        own_status = _dict(results.get("hawthorn_own")).get("status")
-        if own_status not in (None, "complete"):
-            failure_text = _dict(results.get("hawthorn_own")).get("failure")
-            reasons.append("the launcher runner itself did not accept the game it played (its status %s%s): its figures are no "
-                           "measurement" % (own_status, (", failure %s" % json.dumps(failure_text, sort_keys=True))
-                                            if failure_text else ""))
     complete = bool(planned) and len(zones) >= len(planned) and status == "complete"
     if zones and not complete and status not in ("failed", "aborted"):
         warnings.append("the run is not complete: %d of %d measured passes have figures" % (len(zones), len(planned)))
@@ -612,75 +563,6 @@ def _presentation_section(results):
     return lines
 
 
-def _hawthorn_section(results):
-    own = _dict(_dict(results).get("hawthorn_own"))
-    cross = _dict(_dict(results).get("cross_check"))
-    if not own and not cross:
-        return []
-    lines = ["## Our figures beside the launcher runner's own", ""]
-    if own:
-        lines.extend(["Ours come from PresentMon, an outside capture. The launcher runner's come from the engine's own count of "
-                      "its presents (the launcher runner %s, its result status: %s)."
-                      % (own.get("launcher") or "version not recorded", own.get("status") or "not recorded"), ""])
-        rows = []
-        for item in _dicts(own.get("zones")) + [dict(_dict(own.get("overall")), zone="All zones", name="(pooled)")]:
-            ours, theirs = _dict(item.get("ours")), _dict(item.get("hawthorn"))
-            relative = _dict(item.get("relative_difference"))
-            rows.append([_zone_label(item), _fmt(ours.get("fps_mean")), _fmt(theirs.get("fps_mean")),
-                         _signed_percent(relative.get("fps_mean")),
-                         _fmt(ours.get("frametime_p50_ms")), _fmt(theirs.get("frametime_p50_ms")),
-                         _signed_percent(relative.get("frametime_p50_ms")),
-                         _fmt(ours.get("low_1pct_fps")), _fmt(theirs.get("low_1pct_fps")),
-                         _signed_percent(relative.get("low_1pct_fps")),
-                         _fmt(ours.get("samples")), _fmt(theirs.get("samples"))])
-        lines.extend(_table(["Zone", "FPS ours", "FPS its own", "Difference", "p50 ms ours", "p50 ms its own",
-                             "Difference", "1% low ours", "1% low its own", "Difference", "Frames ours",
-                             "Frames its own"], rows))
-        mean = _dict(own.get("fps_mean_of_zones"))
-        lines.extend(["", "Mean of the zones' FPS: ours %s, the launcher runner's %s (%s)."
-                      % (_fmt(mean.get("ours")), _fmt(mean.get("hawthorn")),
-                         _signed_percent(mean.get("relative_difference")))])
-        check = _dict(own.get("stats_check"))
-        if check.get("exact") is True:
-            lines.append("Same arithmetic: our statistics applied to the launcher runner's own frame file give the launcher runner's own "
-                         "figures exactly (%s values compared, largest deviation 0)." % _fmt(check.get("values_compared")))
-        elif check.get("exact") is False:
-            lines.append("**Our statistics applied to the launcher runner's own frame file do NOT give the launcher runner's figures** "
-                         "(%s values compared, largest relative deviation %s): the two sets of figures are not "
-                         "the same kind of number."
-                         % (_fmt(check.get("values_compared")), _fmt(check.get("largest_relative_error"), 6)))
-        if check.get("note"):
-            lines.append("Note: %s." % check["note"])
-        for note in _list(own.get("notes")):
-            lines.append("Note: %s." % note)
-    if cross:
-        lines.extend(["", "Cross-check of the outside capture against the engine's own frame file, inside each "
-                      "measured window:", ""])
-        rows = []
-        for item in _dicts(cross.get("zones")):
-            offset = _dict(item.get("stamp_offset_ms"))
-            difference = _dict(item.get("frametime_difference_ms"))
-            rows.append([_zone_label(item), _fmt(item.get("presentmon_presents")), _fmt(item.get("hawthorn_presents")),
-                         _fmt(item.get("matched")),
-                         "%s / %s" % (_fmt(item.get("only_presentmon")), _fmt(item.get("only_hawthorn"))),
-                         _fmt(offset.get("median"), 3),
-                         "%s / %s" % (_fmt(difference.get("median_abs"), 3), _fmt(difference.get("max_abs"), 3)),
-                         _signed_percent(_dict(item.get("fps_mean")).get("relative_difference"), 3),
-                         "yes" if item.get("agree") else "NO"])
-        if rows:
-            lines.extend(_table(["Zone", "Presents PresentMon", "Presents engine", "Paired",
-                                 "Only PresentMon / only engine", "Stamp offset ms (median)",
-                                 "Frame-time difference ms (median / largest)", "FPS difference", "Agree"], rows))
-            lines.append("")
-        if cross.get("agree") is True:
-            lines.append("The outside capture and the engine's own count agree (%s)." % cross.get("criteria"))
-        elif cross.get("agree") is False:
-            lines.append("**The outside capture and the engine's own count do NOT agree** (%s)." % cross.get("criteria"))
-        for note in _list(cross.get("notes")):
-            lines.append("Note: %s." % note)
-    return lines
-
-
 def _facts(run, results):
     run, results = _dict(run), _dict(results)
     machine = _dict(run.get("machine"))
@@ -793,7 +675,7 @@ def _report_text(loaded):
 
     lines.extend(_capture_section(results, run))
     lines.append("")
-    for section in (_presentation_section(results), _checks_section(checks, run), _hawthorn_section(results)):
+    for section in (_presentation_section(results), _checks_section(checks, run)):
         if section:
             lines.extend(section)
             lines.append("")
@@ -826,11 +708,7 @@ ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
 ROUTE_PLACEHOLDER = "<run>"
 ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
-DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce", "hawthorn": "Hawthorn"}
-HAWTHORN = "hawthorn"
-HAWTHORN_CAVEAT = "the launcher runner uses its own hook, plugin and warm-up"
-# The caveat fields the Hawthorn sentence above already speaks for.
-HAWTHORN_OWN_FIELDS = ("hook build", "plugin build", "warm state")
+DISPLAY_NAMES = {"alder": "alder", "birch": "Birch", "spruce": "spruce"}
 NOT_PROVEN = "not proven"
 PROVEN_SETTINGS = "the pins and the Series X values"
 
@@ -875,27 +753,15 @@ def route_fingerprint(run, run_dir=None):
     return digest.hexdigest()
 
 
-def is_hawthorn_run(run):
-    """Whether a run was made by Hawthorn (its own hook, plugin and warm-up), in either run.json format."""
-    run = _dict(run)
-    runner = _dict(run.get("runner"))
-    return (runner.get("name") == HAWTHORN or runner.get("profile") == HAWTHORN
-            or _dict(run.get("build")).get("kind") == HAWTHORN or _dict(run.get("hook_pack")).get("hawthorn_own") is True)
-
-
 def build_of(run):
     """{"runner", "display", "key", "label"}: the runner build a run belongs to (the unit of a comparison).
-    rbench-run-2 records build.key and build.label; an older run is keyed by its exe's sha256, a Hawthorn run by
-    Hawthorn's version."""
+    rbench-run-2 records build.key and build.label; an older run is keyed by its exe's sha256."""
     run = _dict(run)
     runner, build = _dict(run.get("runner")), _dict(run.get("build"))
     name = str(runner.get("name") or "unknown")
     display_name = str(runner.get("display_name") or DISPLAY_NAMES.get(name, name))
     version = runner.get("version")
     sha = str(runner.get("exe_sha256") or build.get("exe_sha256") or "")
-    if is_hawthorn_run(run):
-        text = str(version or build.get("label") or "version not recorded")
-        return {"runner": name, "display": display_name, "key": "hawthorn-%s" % text.replace(" ", "-"), "label": text}
     key = build.get("key") if isinstance(build.get("key"), str) and build.get("key") else None
     label = build.get("label") if isinstance(build.get("label"), str) and build.get("label") else None
     if key is None:
@@ -908,22 +774,13 @@ def build_of(run):
     return {"runner": name, "display": display_name, "key": key, "label": label}
 
 
-def _warm_words(run, route, flags):
+def _warm_words(route):
     if not _list(route.get("zones")):
         return None
-    if "hawthorn_warm_by_separate_game" in flags:
-        return "an earlier game of the launcher runner's job"
-    if route.get("warm_lap"):
-        return "warm lap"
-    if "hawthorn_after_earlier_game" in flags:
-        before = _dict(_dict(_dict(run.get("runner")).get("hawthorn")).get("step_choice")).get("games_before")
-        return "%s earlier game(s) of the launcher runner's job" % (before or "one or more")
-    return "none"
+    return "warm lap" if route.get("warm_lap") else "none"
 
 
-def _build_part(hawthorn, version, pack, digest, word):
-    if hawthorn:
-        return "hawthorn %s" % (version or "version not recorded")
+def _build_part(pack, digest, word):
     if pack.get("fake"):
         return "fake"
     if pack.get("version") is not None:
@@ -938,9 +795,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
     route, preset = _dict(run.get("route")), _dict(run.get("preset"))
     machine, vendor = _dict(run.get("machine")), _dict(run.get("vendor"))
     pack, save = _dict(run.get("hook_pack")), _dict(run.get("save"))
-    flags = _list(run.get("flags"))
     runner = _dict(run.get("runner"))
-    hawthorn = is_hawthorn_run(run)
 
     def named(name, digest):
         if not name and not digest:
@@ -964,8 +819,6 @@ def comparability_key(run, results, checks=None, run_dir=None):
             zones.append(entry["zone"])
     zones = zones or _list(route.get("zones"))
     hook = pack.get("provider") or run.get("provider")
-    if hawthorn:
-        hook = "shvi"           # Hawthorn's engine starts the same hook (shvi_core.dll) with its own build of it
     power = None
     if isinstance(machine.get("on_battery"), bool) or machine.get("power_plan"):
         power = "%s, power plan %s" % ({True: "on battery", False: "on mains"}.get(machine.get("on_battery"),
@@ -991,15 +844,13 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "display": machine.get("display") or None,
         "power": power,
         "lid": display.lid_words(run),
-        "drawn over the picture": "not known" if timed else _overlay_words(run, hawthorn, flags),
+        "drawn over the picture": "not known" if timed else _overlay_words(run),
         "frame source": results.get("frame_source") or None,
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
-        else _settings_in_force_words(checks, hawthorn),
-        "warm state": "not known (the game was already running)" if timed else _warm_words(run, route, flags),
-        "hook build": _build_part(hawthorn, runner.get("version"), pack, pack.get("hook_sha256")
-                                  or vendor.get("hook_sha256"), "hook"),
-        "plugin build": _build_part(hawthorn, runner.get("version"), pack, pack.get("plugin_sha256")
-                                    or vendor.get("plugin_sha256"), "plugin"),
+        else _settings_in_force_words(checks),
+        "warm state": "not known (the game was already running)" if timed else _warm_words(route),
+        "hook build": _build_part(pack, pack.get("hook_sha256") or vendor.get("hook_sha256"), "hook"),
+        "plugin build": _build_part(pack, pack.get("plugin_sha256") or vendor.get("plugin_sha256"), "plugin"),
         "runner rights": rights or None,
         "tool version": run.get("tool_version") or None,
         "runner build": build_of(run)["label"] if run else None,
@@ -1008,30 +859,18 @@ def comparability_key(run, results, checks=None, run_dir=None):
     }
 
 
-def _overlay_words(run, hawthorn, flags):
-    """What is drawn over the measured pictures: nothing in the source runners (the hook's overlay is switched off),
-    Hawthorn's performance panel unless its 'Pure measure' was on."""
-    if not run:
-        return None
-    if "hawthorn_panel_shown" in flags:
-        return "the launcher runner's performance panel"
-    if not hawthorn:
-        return "nothing"
-    return "nothing" if _dict(_dict(run.get("runner")).get("hawthorn")).get("pure") is True else "not known"
+def _overlay_words(run):
+    """What is drawn over the measured pictures: nothing (the hook's overlay is switched off)."""
+    return "nothing" if run else None
 
 
-def _settings_in_force_words(checks, hawthorn):
-    """Whether the run's files prove that only the pins and the Series X values were in force (checks
-    title.settings_file, and title.file_applied for the settings.xml Hawthorn's launcher puts into its runs)."""
+def _settings_in_force_words(checks):
+    """Whether the run's files prove that only the pins and the Series X values were in force (check
+    title.settings_file)."""
     if not isinstance(checks, dict):
         return None
     status = {str(item.get("id")): item.get("status") for item in _dicts(checks.get("checks"))}
-    if hawthorn and "title.file_applied" in status:
-        found = status["title.file_applied"]
-        if found == "unknown":
-            return NOT_PROVEN + ": whether the game applies the settings.xml the launcher runner's launcher put in is not known"
-    else:
-        found = status.get("title.settings_file")
+    found = status.get("title.settings_file")
     if found in ("pass", "warn"):
         return PROVEN_SETTINGS
     if found == "fail":
@@ -1101,8 +940,6 @@ def _title_rows(loaded, labels):
                 parts.append("unpinnable off Series X: " + ", ".join(sorted(_dict(found["unkeyed_off"]))))
             files.append("%s (%s)" % (record.get("xml_file"), "; ".join(parts)))
     rows.append(["settings.xml the title could load"] + files)
-    rows.append(["Applied by the title?"] + [status_of(index, "title.file_applied") if records[index].get("xml_file")
-                                             else "-" for index in range(len(records))])
     rows.append(["Settings profile container"] + [_container_words(item["run"]) or "-" for item in loaded])
     for identifier in ("title.settings", "title.console_preset", "title.settings_file", "title.profile_container"):
         rows.append(["check %s" % identifier] + [status_of(index, identifier) for index in range(len(records))])
@@ -1257,7 +1094,7 @@ def _run_entry(item):
         "low_1pct_fps": _number(overall.get("low_1pct_fps")), "zones": zones,
         "_display": build["display"], "_created": str(run.get("created_utc") or ""), "_verdict": verdict,
         "_key": comparability_key(item["run"], item["results"], item["checks"], item["dir"]),
-        "_capped": _capped_zones([item])[0], "_hawthorn": is_hawthorn_run(run), "_item": item,
+        "_capped": _capped_zones([item])[0], "_item": item,
     }
 
 
@@ -1307,7 +1144,7 @@ def _aggregate(runner, key, runs):
         "low_1pct_fps": _median([entry["low_1pct_fps"] for entry in used]),
         "fps_pooled": _median([entry["fps_pooled"] for entry in used]),
         "zones": zones,
-        "_display": first["_display"], "_hawthorn": any(entry["_hawthorn"] for entry in runs),
+        "_display": first["_display"],
         "_capped": sorted({zone for entry in used for zone in entry["_capped"]}, key=str),
     }
 
@@ -1526,8 +1363,6 @@ def _compare(run_dirs, include_invalid=False):
                 own = signature[(build["runner"], build["build"])]
                 fields = [field for field, mine, theirs in zip(compared, own, reference) if mine != theirs]
                 reason = "not ranked: %s differ%s" % (_and(fields), "s" if len(fields) == 1 else "")
-                if build["_hawthorn"]:
-                    reason += "; use the parity job with the launcher runner"
                 not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
                                    "fields": fields, "reason": reason})
     elif by_size:
@@ -1597,15 +1432,12 @@ def _key_summary(used_runs, ranked):
 
 
 def _caveats(key, ranked, used_runs):
-    """The sentences appended to the lead: Hawthorn's own hook, plugin and warm-up, the caveat fields that differ
-    among the ranked builds and the fields some of their runs do not record."""
+    """The sentences appended to the lead: the caveat fields that differ among the ranked builds and the fields
+    some of their runs do not record."""
     members = {(build["runner"], build["build"]) for build in ranked}
     runs = [entry for entry in used_runs if (entry["runner"], entry["build"]) in members]
-    hawthorn = any(build["_hawthorn"] for build in ranked) and len(ranked) > 1
-    out = [HAWTHORN_CAVEAT] if hawthorn else []
+    out = []
     for field in CAVEAT_FIELDS + (SETTINGS_FIELD,):
-        if hawthorn and field in HAWTHORN_OWN_FIELDS:
-            continue
         values = _distinct(entry["_key"].get(field) for entry in runs)
         if field == SETTINGS_FIELD:
             if any(str(value).startswith(NOT_PROVEN) for value in values) and len(ranked) > 1:
@@ -1667,7 +1499,7 @@ def run_summary(run_dir):
             "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
             "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
             "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
-            "job": _dict(run.get("job")).get("id"), "hawthorn": is_hawthorn_run(run),
+            "job": _dict(run.get("job")).get("id"),
             "mode": "timed" if is_timed_run(run) else "route",
             "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
             "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,
@@ -1954,10 +1786,6 @@ def _compare_markdown(data, entries):
     lines.extend(_table([""] + labels, title_rows))
     if title_differing:
         lines.extend(["", "**These settings of the game differ between the runs:** %s." % ", ".join(title_differing)])
-    if any(row[0] == "Applied by the title?" and "unknown" in row[1:] for row in title_rows):
-        lines.extend(["", "Whether the game applies the settings.xml in the launcher runner's data folder is not known; the row "
-                      "above says what would then differ. Such a run is ranked with the caveat 'game settings in force "
-                      "not proven'."])
     lines.append("")
     lines.extend(["## How the frames reached the screen", ""])
     lines.extend(_table([""] + labels, [["Present mode"] + modes]))

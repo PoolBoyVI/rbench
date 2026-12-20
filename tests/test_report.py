@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 from rbench import analyse, display, report
-from test_analyse import DEFAULT_ZONES, GOOD_RECORD, add_hawthorn_files, build_run, display_sample, window_of
+from test_analyse import DEFAULT_ZONES, GOOD_RECORD, build_run, display_sample, window_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASSING = {"id": "conditions.output_size", "scope": "run", "status": "pass", "expected": "3840x2160",
@@ -72,7 +72,6 @@ class Report(Folders):
         self.assertIn("from process 4242 (alder.exe), on 1 swap chain(s)", text)
         self.assertIn("1 check(s): 1 passed, 0 warning(s), 0 failed, 0 could not be decided.", text)
         self.assertNotIn("Passes without figures", text)
-        self.assertNotIn("Hawthorn", text.split("## Frame capture")[1])
 
     def test_without_checks_the_run_is_not_called_valid(self):
         text = report.write_report(self.run_folder(checks=None))
@@ -271,8 +270,7 @@ class Report(Folders):
         for name, content in (("run.json", {"runner": "alder", "passes": 5, "route": [], "flags": "x", "machine": 3,
                                             "preset": {"name": "..\\..\\secret"}, "failure": "boom", "status": 7}),
                               ("results.json", {"zones": [{"zone": 1}, "x", {"diagnostics": 4}], "overall": [], "passes": [3],
-                                                "capture_health": {"ok": True, "problems": "x"}, "hawthorn_own": {"zones": [1]},
-                                                "cross_check": {"zones": [{}]}}),
+                                                "capture_health": {"ok": True, "problems": "x"}}),
                               ("checks.json", {"checks": [1, {"id": 5, "status": None, "scope": 3}, {"status": "fail"}]})):
             with open(os.path.join(run_dir, name), "w", encoding="utf-8") as handle:
                 json.dump(content, handle)
@@ -293,41 +291,6 @@ class Report(Folders):
         self.assertNotIn("has changed since this run", text)
         changed = report.write_report(self.run_folder(run_id="second", preset="a", preset_sha="00" * 32))
         self.assertIn("Note: the preset file has changed since this run", changed)
-
-
-class HawthornReport(Folders):
-    def hawthorn_run(self, **options):
-        run_dir, info = build_run(self.root, run_id="20261215T070000Z-hawthorn-a", runner="hawthorn", pid=None)
-        add_hawthorn_files(run_dir, info, **options)
-        analyse.analyse_run(run_dir)
-        write_checks(run_dir)
-        return run_dir
-
-    def test_our_figures_beside_hawthorns_own(self):
-        text = report.write_report(self.hawthorn_run())
-        self.assertIn("Verdict: **VALID**", text)
-        section = text.split("## Our figures beside the launcher runner's own")[1]
-        self.assertIn("(the launcher runner 0.3.0, its result status: complete)", section)
-        self.assertIn("| 1 island-road | 40.00 | 40.00 | 0.00 % | 25.00 | 25.00 | 0.00 % | 40.00 | 40.00 | 0.00 % | 121 | 121 |", section)
-        self.assertIn("| All zones (pooled) | 30.04 | 30.04 | 0.00 % |", section)
-        self.assertIn("Mean of the zones' FPS: ours 30.00, the launcher runner's 30.00 (0.00 %).", section)
-        self.assertIn("give the launcher runner's own figures exactly (34 values compared, largest deviation 0)", section)
-        self.assertIn("| 1 island-road | 122 | 122 | 122 | 0 / 0 | -0.300 | 0.000 / 0.000 | 0.000 % | yes |", section)
-        self.assertIn("The outside capture and the engine's own count agree", section)
-
-    def test_disagreement_is_said_loudly(self):
-        text = report.write_report(self.hawthorn_run(drop_engine_rows=5, results=False))
-        self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
-        self.assertIn("- Warning: the outside capture and the launcher runner's own frame count do not agree", text)
-        self.assertIn("| 1 island-road | 122 | 117 | 117 | 5 / 0 |", text)
-        self.assertIn("**The outside capture and the engine's own count do NOT agree**", text)
-
-    def test_different_arithmetic_is_said_loudly(self):
-        def tweak(own):
-            own["zones"][1]["low_1pct_fps"] = 19.5
-        text = report.write_report(self.hawthorn_run(tweak=tweak))
-        self.assertIn("- Warning: our statistics do not reproduce the launcher runner's own figures from its own frame file", text)
-        self.assertIn("**Our statistics applied to the launcher runner's own frame file do NOT give the launcher runner's figures**", text)
 
 
 class Lead(unittest.TestCase):
@@ -465,9 +428,9 @@ class Compare(Folders):
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(data, handle)
 
-    def test_the_pc_the_hook_and_hawthorn_extras_are_conditions(self):
+    def test_the_pc_and_the_hook_are_conditions(self):
         # Review findings F3, F5, F6, F9: each blocking field makes the builds unequal, so no lead is named; the
-        # Hawthorn extras that design 7.3.8 makes caveats are named beside the lead instead.
+        # fields that design 7.3.8 makes caveats are named beside the lead instead.
         cases = (
             ("power", "run.json", lambda run: run["machine"].update(on_battery=True, power_plan="Balanced")),
             ("power", "run.json", lambda run: run["machine"].update(power_plan="Balanced")),
@@ -475,10 +438,9 @@ class Compare(Folders):
             ("lid", "run.json", lambda run: run.update(display_state={"start": display_sample("closed_external"),
                                                                       "end": display_sample("closed_external")})),
             ("hook", "run.json", lambda run: run.update(provider="vise", input="script")),
-            ("drawn over the picture", "run.json", lambda run: run["flags"].append("hawthorn_panel_shown")),
             ("title temporal AA", "checks.json",
              lambda checks: checks.update(title_settings={"temporal_aa": {"value": "1"}})),
-            ("warm state", "run.json", lambda run: run["flags"].append("hawthorn_after_earlier_game")),
+            ("warm state", "run.json", lambda run: run["route"].update(warm_lap=True)),
             ("game settings in force", "checks.json", lambda checks: checks["checks"].append(
                 {"id": "title.settings_file", "scope": "run", "status": "unknown"})),
         )
@@ -500,8 +462,7 @@ class Compare(Folders):
             elif field == report.SETTINGS_FIELD:
                 self.assertIn("; caveat: game settings in force not proven in Birch", text, field)
             else:
-                self.assertIn("; caveat: %s differs (none; one or more earlier game(s) of the launcher runner's job)" % field,
-                              text, field)
+                self.assertIn("; caveat: %s differs (none; warm lap)" % field, text, field)
 
     def test_runs_with_the_lid_open_and_closed_are_not_equals(self):
         first, second = self.pair()
@@ -565,15 +526,6 @@ class Compare(Folders):
         self.assertIn("Lead: no lead: the title's 60 fps limit shaped part of the flight in alder "
                       "(check cap.frame_interval_share).", text)
         self.assertNotIn("leads", text.split("## Ranking")[0])
-
-    def test_a_game_hawthorn_failed_itself_is_invalid(self):
-        # Review finding F4.
-        verdict = report.validity({"status": "incomplete", "passes": [{"pass": 1, "measured": True}]},
-                                  {"zones": [{"pass": 1}], "capture_health": {"ok": True},
-                                   "hawthorn_own": {"status": "failed", "failure": {"kind": "freeze"}}},
-                                  {"verdict": "valid", "checks": []})
-        self.assertEqual(verdict["verdict"], "invalid")
-        self.assertIn("the launcher runner itself did not accept the game it played (its status failed", verdict["reasons"][0])
 
     def test_differences_are_stated_with_their_values(self):
         runs = self.pair(driver="30.0.10.0009")
@@ -680,20 +632,18 @@ class Compare(Folders):
         pins = {"gamma": "15", "grass_lod": "1"}
         entries = {
             first: ({"start": {"values": 8, "off_series_x": {}}, "in_force": pins, "xml_file": None},
-                    {"in_place": True, "versions": ["v8"], "sha256": "a" * 64}, "pass"),
+                    {"in_place": True, "versions": ["v8"], "sha256": "a" * 64}),
             second: ({"start": {"values": 90, "off_series_x": {}}, "in_force": {"gamma": "15", "grass_lod": None},
-                      "xml_file": "hawthorn\\data\\settings.xml",
+                      "xml_file": "data\\7952987A\\storage\\settings\\settings.xml",
                       "file": {"console": "Xbox Series S", "unpinned_off": {}, "unkeyed_off": {"graphics/fsrQuality": "0"},
                                "pinned_off": {"grass_lod": "0.8"}}},
-                     {"in_place": True, "versions": ["v8"], "sha256": "b" * 64}, "unknown"),
+                     {"in_place": True, "versions": ["v8"], "sha256": "b" * 64}),
         }
-        for run_dir, (title, container, applied) in entries.items():
+        for run_dir, (title, container) in entries.items():
             path = os.path.join(run_dir, "checks.json")
             with open(path, encoding="utf-8") as handle:
                 checks = json.load(handle)
             checks["title_settings"] = title
-            checks["checks"].append({"id": "title.file_applied", "scope": "run", "status": applied, "expected": "",
-                                     "observed": "", "evidence": ""})
             with open(path, "w", encoding="utf-8") as handle:
                 json.dump(checks, handle)
             path = os.path.join(run_dir, "run.json")
@@ -706,9 +656,7 @@ class Compare(Folders):
         self.assertIn("## The game's own settings", text)
         self.assertIn("| grass_lod | 1 | unproven |", text)
         self.assertIn("| Title's start values | Series X (8 values shown) | Series X (90 values shown) |", text)
-        self.assertIn("hawthorn\\data\\settings.xml (Xbox Series S; unpinnable off Series X: graphics/fsrQuality)", text)
-        self.assertIn("| Applied by the title? | - | unknown |", text)
-        self.assertIn("Such a run is ranked with the caveat 'game settings in force not proven'.", text)
+        self.assertIn("settings.xml (Xbox Series S; unpinnable off Series X: graphics/fsrQuality)", text)
         self.assertNotIn("first-runs", text)
         self.assertIn("profile container: v8 (sha256 aaaaaaaaaaaa); v8 (sha256 bbbbbbbbbbbb)", text)
 
@@ -818,37 +766,13 @@ class CompareData(unittest.TestCase):
         self.assertEqual([item["build"] for item in data["pooled"]], ["rel-v1.0.0-0a0a0a0a", "rel-v2.0.0-0b0b0b0b"])
 
     def test_markdown_prints_the_same_lead(self):
-        for name in ("repeats", "spread", "single", "hawthorn"):
+        for name in ("repeats", "spread", "single"):
             runs = fixture_runs(name)[:3]
             data = report.compare_data(runs)
             text = report.compare(runs)
             self.assertIn("Lead: %s.\n" % data["lead"]["text"], text, name)
             for item in data["zone_leads"]:
                 self.assertIn(item["text"], text, name)
-
-    def test_hawthorn_on_equal_terms_is_ranked_with_its_caveat(self):
-        data = report.compare_data(fixture_runs("hawthorn")[:3])
-        self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "birch", "hawthorn"])
-        self.assertEqual(data["not_ranked"], [])
-        self.assertIn("the launcher runner uses its own hook, plugin and warm-up", data["lead"]["caveats"])
-        self.assertIn("own hook, plugin and warm-up", data["lead"]["text"])
-        self.assertIn("game settings in force not proven in Hawthorn", data["lead"]["caveats"])
-        different = dict(data["key"]["caveat"]["different"])
-        self.assertEqual(different["hook build"], ["hook pack 1", "hawthorn 0.3.9"])
-        self.assertEqual(different["warm state"], ["warm lap", "an earlier game of the launcher runner's job"])
-        self.assertEqual(data["key"]["blocking"]["different"], [])
-        self.assertEqual(data["builds"][2]["label"], "Hawthorn 0.3.9")
-
-    def test_hawthorn_with_its_own_save_or_preset_a_is_not_ranked(self):
-        runs = fixture_runs("hawthorn")
-        for other, field in ((runs[3], "save"), (runs[4], "preset")):
-            data = report.compare_data(runs[:2] + [other])
-            self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "birch"], field)
-            self.assertEqual(data["not_ranked"], [{
-                "runner": "hawthorn", "build": "hawthorn-0.3.9", "label": "Hawthorn 0.3.9",
-                "fields": [field], "reason": "not ranked: %s differs; use the parity job with the launcher runner" % field}])
-            self.assertNotIn("Hawthorn", data["lead"]["text"], field)
-            self.assertEqual([item[0] for item in data["key"]["blocking"]["different"]], [field])
 
     def test_a_repeat_whose_blocking_fields_differ_is_left_out(self):
         root = tempfile.mkdtemp(prefix="rbench-report-")
@@ -889,17 +813,14 @@ class CompareData(unittest.TestCase):
                     with open(os.path.join(FIXTURES, name, os.path.basename(folder), file_name), "rb") as handle:
                         self.assertEqual(handle.read().replace(b"\r\n", b"\n"), fresh, folder)
 
-    def test_only_the_hawthorn_parity_set_flies_hawthorns_bundled_save(self):
-        # Review KF-7: a library run flies the player's own save; only the runs of a Hawthorn parity job (the set
-        # compare/hawthorn) fly the snapshot of Hawthorn's bundled save.
-        for name in ("repeats", "spread", "single", "hawthorn"):
+    def test_the_library_runs_fly_the_players_own_save(self):
+        # Review KF-7: a library run flies the player's own save.
+        for name in ("repeats", "spread", "single"):
             kinds = set()
             for folder in fixture_runs(name):
                 with open(os.path.join(folder, "run.json"), "r", encoding="utf-8") as handle:
-                    record = json.load(handle)
-                if record["runner"]["name"] != "hawthorn":
-                    kinds.add(record["save"]["kind"])
-            self.assertEqual(kinds, {"hawthorn-bundled"} if name == "hawthorn" else {"own"}, name)
+                    kinds.add(json.load(handle)["save"]["kind"])
+            self.assertEqual(kinds, {"own"}, name)
 
 
 class Rank(unittest.TestCase):

@@ -47,9 +47,6 @@ WORDS = {
         "fail": ("The game's picture could not be seen on any screen, so no frames could be measured properly.",
                  "Open the laptop's lid or switch the display on, then run again."),
         "warn": ("The laptop's lid or the display changed during the run.", SAME_SETTINGS)},
-    "run.hawthorn_own_status": {
-        "fail": ("The runner's own benchmark did not accept this run, so its figures are not a measurement.",
-                 RUN_AGAIN)},
     "run.record": {
         "fail": ("The run's record is missing or damaged.", RUN_AGAIN)},
     "conditions.environment_overrides": {
@@ -178,16 +175,12 @@ WORDS = {
                  "other runs.", "Make the title profile again (Setup, Title profile).")},
     "title.temporal_aa": {
         "warn": ("The game's anti-aliasing setting was not its usual value.", SAME_SETTINGS)},
-    "title.file_applied": {
-        "unknown": ("It is not known whether the game used the settings file the runner's launcher put in.", "")},
     "title.error": {
         "unknown": ("The game's own settings could not be read.", "")},
     "hook.pack": {
         "fail": ("The flight was not started by rbench's own verified hook pack.",
                  "Check the hook pack (Settings, Hook), then run again."),
         "warn": ("The flight used another hook than rbench's own.", SAME_SETTINGS)},
-    "save.kind": {
-        "fail": ("The run started from another save than the job asked for.", RUN_AGAIN)},
     "runner.integrity": {
         "warn": ("The runner ran with administrator rights.", SAME_SETTINGS),
         "fail": ("The runner ran with other rights than the settings ask for.", RUN_AGAIN)},

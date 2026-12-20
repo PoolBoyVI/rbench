@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rbench import camcheck, datadir, display, gamesettings, logcheck, presets  # noqa: E402
+from rbench import camcheck, datadir, display, logcheck, presets  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures")
@@ -31,7 +31,6 @@ CAMERA_HEADER = "seconds,x,y,z,route_error_m,route_yaw_deg,camera_yaw,camera_yaw
 PREFIX = presets.PREFIXES
 DISPLAY = "3840x2160@60"
 SESSION = "rbench_pm_frames"
-ENGINE_ID = "0a1b2c3d4e5f"
 # Library runners for the profile-dispatch tests (design 7.3.3): (profile, prefix, display name).
 LIBRARY_RUNNERS = {"my-alder": ("alder", "LARP", "alder (my fork)"), "tequila": ("larp-generic", "TEQUILA", "tequila")}
 
@@ -179,7 +178,7 @@ def display_record(start="open", end=None):
 
 
 def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
-    """run.json of the synthetic run (specification 7.1). runner: alder, birch, spruce, hawthorn, or a library
+    """run.json of the synthetic run (specification 7.1). runner: alder, birch, spruce, or a library
     runner of LIBRARY_RUNNERS; schema rbench-run-2 adds the fields design 7.3.3b names (a library runner always
     gets them)."""
     if runner in LIBRARY_RUNNERS:
@@ -216,8 +215,6 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
             "BENCHMARK_PASS_COUNT": "2", "RBENCH_PROXY": "1",
         })
         record["env"] = env
-    else:
-        record["provider"] = record["input"] = "hawthorn"
     if schema == "rbench-run-2":
         record_v2(record, runner, profile, prefix, display_name)
     return record
@@ -226,17 +223,14 @@ def run_record(runner, preset_name, passes=None, schema="rbench-run-1"):
 def record_v2(record, runner, profile, prefix, display_name):
     """The fields rbench-run-2 adds (design 7.3.3b), as the harness writes them for a library runner."""
     record["schema"] = "rbench-run-2"
-    hawthorn = runner == "hawthorn"
-    record["runner"].update({"display_name": display_name, "profile": None if hawthorn else profile,
+    record["runner"].update({"display_name": display_name, "profile": profile,
                              "prefix": prefix, "generic": profile == "larp-generic", "integrity": "medium",
                              "rights_setting": "standard", "nvprofile": "set"})
-    record["build"] = ({"key": None, "kind": "hawthorn", "label": "Hawthorn"} if hawthorn else
-                       {"key": "rel-v1.0.0-0a0a0a0a", "kind": "release", "label": "v1.0.0 (release, exe 0a0a0a0a)",
-                        "repo": None, "tag": "v1.0.0", "commit": None, "exe_sha256": "0a0a0a0a", "toolchain": None})
-    record["hook_pack"] = ({"hawthorn_own": True} if hawthorn else
-                           {"version": 1, "provider": "shvi", "hawthorn_own": False, "hook_sha256": "d0d0d0d0",
-                            "plugin_sha256": "e0e0e0e0", "natives_sha256": None})
-    record["save"] = {"kind": "hawthorn-bundled" if hawthorn else "own", "sha256": "5a7e00000001", "snapshot": "S1"}
+    record["build"] = {"key": "rel-v1.0.0-0a0a0a0a", "kind": "release", "label": "v1.0.0 (release, exe 0a0a0a0a)",
+                       "repo": None, "tag": "v1.0.0", "commit": None, "exe_sha256": "0a0a0a0a", "toolchain": None}
+    record["hook_pack"] = {"version": 1, "provider": "shvi", "hook_sha256": "d0d0d0d0",
+                           "plugin_sha256": "e0e0e0e0", "natives_sha256": None}
+    record["save"] = {"kind": "own", "sha256": "5a7e00000001", "snapshot": "S1"}
     record["route"]["fingerprint"] = "a1b2c3d4e5f60718"
     record["machine"]["gpu_vendor"] = "nvidia"
     record["job"] = {"id": "J20261215T061500Z", "index": 1, "of": 1, "repeat": 1, "parity": None}
@@ -286,20 +280,6 @@ def write_container(title_dir, version="v1"):
             "files": len(files), "sha256": datadir.digest(files), "manifest_match": True, "source": "synthetic"}
 
 
-def session_log(preset):
-    """Hawthorn's session.log of a run of the preset: the engine's settings lines (format of its real ones)."""
-    block = presets.hawthorn_plan(preset)["set"]
-    block.pop("frame_rate_cap", None)
-    own = gamesettings.SERIES_X
-    put = ["%s %s (the title's %s)" % (key, value, own[key]) for key, value in block.items() if key in own]
-    return ("console        Xbox Series X\n"
-            "settings       C:\\work\\hawthorn\\run\\data\\7952987A\\settings.ini: %d of 101 options set: %s\n"
-            "settings       the title's first settings apply: ours put in: %s\n"
-            "2026-12-15T06:15:31.044243Z  INFO hawthorn_hle::settings: settings: title temporal AA requested=2.0 "
-            "effective=1.0\n"
-            % (len(block), ", ".join("%s=%s" % item for item in block.items()), ", ".join(put)))
-
-
 def write_settings_ini(folder, runner, preset):
     """The data folder's settings.ini as the harness writes it for every run of a source runner."""
     from rbench import settings_ini
@@ -342,53 +322,6 @@ def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, res
                              camera_rows(camcheck.zone_of(route, item["zone"])))
     if results:
         write_json(os.path.join(folder, "results.json"), results_record(run))
-    return run
-
-
-def make_hawthorn_run(folder, preset_name="b", engine_log=None, bench=None, generated=0, compiled=0, route=None,
-                      session=True, schema="rbench-run-1"):
-    """Write a synthetic run folder shaped as the Hawthorn adapter leaves it and return its run.json dict."""
-    route = route or synthetic_route()
-    run = run_record("hawthorn", preset_name, schema=schema)
-    run["profile_container"] = {"in_place": True, "source": "the launcher runner's run folder", "name": "SettingsProfileSettings~x",
-                                "container": CONTAINER, "versions": ["v8"], "files": 3, "sha256": "a" * 64,
-                                "vendor_sha256": "a" * 64, "same_as_vendor": True}
-    write_json(os.path.join(folder, "run.json"), run)
-    inner = os.path.join(folder, "hawthorn")
-    os.makedirs(inner, exist_ok=True)
-    write_json(os.path.join(inner, "capabilities.json"),
-               {"format": "hawthorn-capabilities", "title_own": {"console": "series-x", "values": gamesettings.SERIES_X}})
-    if session:
-        with open(os.path.join(inner, "session.log"), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(session_log(presets.load_preset(preset_name)))
-    settings = {"started_utc": "2026-12-15T06:15:00.0000000Z", "launcher": "0.3.0", "engine": ENGINE_ID,
-                "console": "series-x", "resolution": "3840x2160", "upscaler": "off", "upscaler_mode": None,
-                "frame_generation": "off", "frame_multiplier": None, "ray_tracing": "dxr", "reflex": "off",
-                "frame_rate_cap": 0, "pure": True, "save": "bundled", "route": "virage-reference", "standard": None}
-    if preset_name == "a":
-        settings.update({"upscaler": "dlss", "upscaler_mode": "quality", "frame_rate_cap": 60})
-    settings.update(bench or {})
-    write_json(os.path.join(inner, "bench-settings.json"), settings)
-    write_json(os.path.join(inner, "results.json"),
-               {"format": "hawthorn-virage-results", "version": 2, "status": "complete", "failure": None,
-                "settings": settings, "observed": {"compiled_pipelines": compiled}})
-    with open(os.path.join(inner, "scenario.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
-        handle.write("\n".join(event_lines(run["passes"])) + "\n")
-    with open(os.path.join(inner, "presents.csv"), "w", encoding="ascii", newline="\n") as handle:
-        handle.write("qpc_ticks,qpc_hz,swap_chain,generated,gpu_busy_ms,cpu_busy_ms,card_wait_unsent_ms,card_wait_sent_ms\n")
-        for index in range(400):
-            handle.write("%d,%d,0000012345678000,%d,,,,\n" % (SYNC_QPC + index * 333333, QPC_HZ, 1 if index < generated else 0))
-    with open(os.path.join(inner, "frames.csv"), "w", encoding="ascii", newline="\n") as handle:
-        handle.write("elapsed_seconds,qpc_ticks,qpc_hz,swap_chain,frametime_ms,pass,phase,generated\n")
-        for index in range(200):
-            handle.write("%.6f,%d,%d,0000012345678000,33.3,1,flight_1,0\n" % (index / 30.0, SYNC_QPC + index * 333333, QPC_HZ))
-    for item in run["passes"]:
-        write_camera_csv(os.path.join(inner, "p%d-flight-camera.csv" % item["pass"]),
-                         camera_rows(camcheck.zone_of(route, item["zone"])))
-    if engine_log is not None:
-        with open(os.path.join(inner, "engine.log"), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(engine_log)
-    write_json(os.path.join(folder, "results.json"), results_record(run))
     return run
 
 

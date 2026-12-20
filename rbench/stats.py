@@ -1,14 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Frame figures with Hawthorn's exact definitions.
+"""Frame figures with exact definitions.
 
-Every rule here was determined on Hawthorn's own run folders and checked
-against its published source (launcher Benchmark.cs, Summarize and rate); it
-reproduces its results.json bit for bit. The order of the floating-point
-operations is part of the definition: the frame times are sorted first and
-summed left to right, the rank is ceil(p * n) computed in double arithmetic,
-the 1 % low divides the sum by k before dividing 1000 by it, and a window's
-seconds come from whole nanoseconds of its two marks.
+The order of the floating-point operations is part of the definition: the
+frame times are sorted first and summed left to right, the rank is ceil(p * n)
+computed in double arithmetic, the 1 % low divides the sum by k before dividing
+1000 by it, and a window's seconds come from whole nanoseconds of its two marks.
 """
 import bisect
 import math
@@ -21,7 +18,7 @@ FIGURE_KEYS = (
 
 
 def naive_sum(values):
-    # math.fsum and sum() in file order differ from Hawthorn's value in the last bits.
+    # The plain left-to-right sum is the definition: math.fsum and sum() in file order differ in the last bits.
     total = 0.0
     for value in values:
         total += value
@@ -52,7 +49,7 @@ def low_fps(sorted_values, fraction):
 def low_1pct_fps(sorted_values):
     """1 % low: 1000 / (sum / k) over the slowest k = ceil(n * 0.01) frame times of an ascending list.
 
-    Hawthorn divides by the mean of the slowest frames, which can differ from 1000 * k / sum in the last bit.
+    The division is by the mean of the slowest frames, which can differ from 1000 * k / sum in the last bit.
     """
     n = len(sorted_values)
     if n == 0:

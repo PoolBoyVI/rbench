@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Writes the synthetic comparison fixtures beside this file (design 7.3.8, WP-R acceptance 1, 2 and 4).
+"""Writes the synthetic comparison fixtures beside this file (design 7.3.8, WP-R acceptance 1 and 4).
 
 Every value is constructed: run ids, builds, hashes (short hex, never a real file's), the graphics card and every
 figure. Each set is a folder of run folders with run.json (rbench-run-2), results.json and checks.json, the three
@@ -16,7 +16,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FRAME_SOURCE = "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents"
 ROUTE = {"name": "virage-reference", "sha256": "0123456789abcdef", "fingerprint": "a1b2c3d4e5f60718"}
 SAVE = "5a7e00000001"
-OWN_SAVE = "5a7e00000002"
 SCREEN = {"lid": "open", "console_display": "on", "monitor_power": "on",
           "monitors": [{"technology": "internal", "internal": True, "name": None, "width": 1920, "height": 1080,
                         "refresh_hz": 60.0}],
@@ -34,11 +33,8 @@ BUILDS = {
 ZONE_NAMES = {1: "island-road", 2: "downtown"}
 
 
-def run_record(run_id, build, preset="a", save=SAVE, hawthorn=False, repeat=None, created=None, warm=True,
-               parity=False):
-    """run.json of a synthetic rbench-run-2 run. parity: a library run of a Hawthorn parity job, which flies the
-    snapshot of Hawthorn's bundled save (save kind hawthorn-bundled); every other library run flies the player's
-    own benchmark save (kind own)."""
+def run_record(run_id, build, preset="a", save=SAVE, repeat=None, created=None, warm=True):
+    """run.json of a synthetic rbench-run-2 run, which flies the player's own benchmark save (kind own)."""
     record = {
         "schema": "rbench-run-2", "tool_version": "0.1.0", "id": run_id,
         "created_utc": created or "%s-%s-%sT%s:%s:%sZ" % (run_id[:4], run_id[4:6], run_id[6:8], run_id[9:11],
@@ -56,26 +52,14 @@ def run_record(run_id, build, preset="a", save=SAVE, hawthorn=False, repeat=None
         "job": {"id": "J20261102T090000Z", "index": 1, "of": 1, "repeat": repeat, "parity": None},
         "capture": {"backend": "fake", "tool": "PresentMon 2.6.1"},
     }
-    if hawthorn:
-        record["runner"] = {"name": "hawthorn", "exe_name": "hawthorn-engine.exe", "version": "0.3.9",
-                            "source_commit": "0a1b2c3d4e5f", "hawthorn": {"pure": True}}
-        record["build"] = {"key": None, "kind": "hawthorn", "label": "Hawthorn"}
-        record["hook_pack"] = {"hawthorn_own": True}
-        record["save"] = {"kind": "hawthorn-bundled", "sha256": save, "snapshot": None}
-        record["provider"] = record["input"] = "hawthorn"
-        record["flags"] = ["hawthorn_warm_by_separate_game"]
-        record["route"]["warm_lap"] = False
-    else:
-        item = BUILDS[build]
-        record["runner"] = {"name": item["runner"], "display_name": item["display_name"], "profile": item["profile"],
-                            "prefix": item["prefix"], "generic": False, "exe_name": item["runner"] + ".exe",
-                            "integrity": "medium", "rights_setting": "standard", "nvprofile": "set",
-                            "version": item["version"], "exe_sha256": item["exe"]}
-        record["build"] = {"key": item["key"], "kind": "release", "label": item["label"], "exe_sha256": item["exe"]}
-        record["hook_pack"] = {"version": 1, "provider": "shvi", "hawthorn_own": False, "hook_sha256": "d0d0d0d0",
-                               "plugin_sha256": "e0e0e0e0"}
-        record["save"] = {"kind": "hawthorn-bundled" if parity and save == SAVE else "own", "sha256": save,
-                          "snapshot": "S1"}
+    item = BUILDS[build]
+    record["runner"] = {"name": item["runner"], "display_name": item["display_name"], "profile": item["profile"],
+                        "prefix": item["prefix"], "generic": False, "exe_name": item["runner"] + ".exe",
+                        "integrity": "medium", "rights_setting": "standard", "nvprofile": "set",
+                        "version": item["version"], "exe_sha256": item["exe"]}
+    record["build"] = {"key": item["key"], "kind": "release", "label": item["label"], "exe_sha256": item["exe"]}
+    record["hook_pack"] = {"version": 1, "provider": "shvi", "hook_sha256": "d0d0d0d0", "plugin_sha256": "e0e0e0e0"}
+    record["save"] = {"kind": "own", "sha256": save, "snapshot": "S1"}
     return record
 
 
@@ -95,15 +79,11 @@ def results_record(run_id, zones, p50_zones, mean=None, p50=None):
             "fps_mean_of_zones": mean, "capture_health": {"ok": True, "problems": [], "warnings": []}}
 
 
-def checks_record(run_id, failed=(), hawthorn=False, taa="1"):
+def checks_record(run_id, failed=(), taa="1"):
     checks = [{"id": "conditions.output_size", "scope": "run", "status": "pass", "expected": "3840x2160",
                "observed": "3840x2160", "evidence": "synthetic"}]
-    if hawthorn:
-        checks.append({"id": "title.file_applied", "scope": "run", "status": "unknown", "expected": "",
-                       "observed": "", "evidence": "synthetic"})
-    else:
-        checks.append({"id": "title.settings_file", "scope": "run", "status": "pass", "expected": "",
-                       "observed": "", "evidence": "synthetic"})
+    checks.append({"id": "title.settings_file", "scope": "run", "status": "pass", "expected": "", "observed": "",
+                   "evidence": "synthetic"})
     for name, scope in failed:
         checks.append({"id": name, "scope": scope, "status": "fail", "expected": "none", "observed": "one",
                        "evidence": "synthetic"})
@@ -150,18 +130,6 @@ SETS = {
         ("20261104T094000Z-spruce-a", "spruce", ([31.0, 24.62], [32.2, 38.7], 27.81, 35.02),
          {"failed": [("clean.pipelines", "pass:1"), ("clean.pipelines", "pass:2")]}),
     ],
-    # Acceptance 2: Hawthorn beside two hook-pack builds, all with the same save and preset a-taa1; and two Hawthorn
-    # runs that are not on equal terms: its own save, and preset a.
-    "hawthorn": [
-        ("20261105T090000Z-alder-a-taa1", "alder", plain(40.0, 25.0) + (None, 25.0), {"preset": "a-taa1"}),
-        ("20261105T091000Z-birch-a-taa1", "birch", plain(36.0, 27.8) + (None, 27.8), {"preset": "a-taa1"}),
-        ("20261105T092000Z-hawthorn-a-taa1", "hawthorn", plain(34.0, 29.4) + (None, 29.4),
-         {"preset": "a-taa1", "hawthorn": True}),
-        ("20261105T093000Z-hawthorn-a-taa1", "hawthorn", plain(34.2, 29.3) + (None, 29.3),
-         {"preset": "a-taa1", "hawthorn": True, "save": OWN_SAVE}),
-        ("20261105T094000Z-hawthorn-a", "hawthorn", plain(34.1, 29.2) + (None, 29.2),
-         {"preset": "a", "hawthorn": True}),
-    ],
 }
 
 
@@ -178,13 +146,11 @@ def write(target=HERE):
         for run_id, build, (zones, p50_zones, mean, p50), options in runs:
             folder = os.path.join(target, name, run_id)
             os.makedirs(folder, exist_ok=True)
-            hawthorn = options.get("hawthorn", False)
             write_json(os.path.join(folder, "run.json"),
-                       run_record(run_id, build, options.get("preset", "a"), options.get("save", SAVE), hawthorn,
-                                  options.get("repeat"), parity=name == "hawthorn"))
+                       run_record(run_id, build, options.get("preset", "a"), options.get("save", SAVE),
+                                  options.get("repeat")))
             write_json(os.path.join(folder, "results.json"), results_record(run_id, zones, p50_zones, mean, p50))
-            write_json(os.path.join(folder, "checks.json"),
-                       checks_record(run_id, options.get("failed", ()), hawthorn))
+            write_json(os.path.join(folder, "checks.json"), checks_record(run_id, options.get("failed", ())))
             written.setdefault(name, []).append(folder)
     return written
 

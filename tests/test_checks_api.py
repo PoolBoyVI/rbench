@@ -277,43 +277,6 @@ class SourceRuns(RunFolder):
         self.assertNotIn("clean.pipelines", cs.statuses(result["checks"], "pass:1"))
 
 
-class HawthornRuns(RunFolder):
-
-    def test_standard_run(self):
-        folder = self.folder()
-        cs.make_hawthorn_run(folder, "b", engine_log=cs.fixture_text("hawthorn-0.3.1-standard-engine.log"))
-        result = checks_api.run_checks(folder)
-        # Hawthorn's engine makes the title's temporal AA 1 where the title asks 2 (review finding F6).
-        self.assertEqual(self.odd(result), {("conditions.render_size", "run"): "unknown",
-                                            ("title.temporal_aa", "run"): "warn",
-                                            ("evidence.unknown", "run"): "warn"})
-        self.assertEqual(result["verdict"], "valid_with_warnings")
-        self.assertIn("pass:1", set(item["scope"] for item in result["checks"] if item["id"] == "camera.track"))
-        self.assertEqual(cs.by_id(result["checks"])["run.hawthorn_own_status"]["status"], "pass")
-        taa = result["title_settings"]["temporal_aa"]
-        self.assertEqual((taa["value"], taa["requested"], taa["source"]), ("1", "2", "hawthorn\\session.log"))
-
-    def test_a_game_hawthorn_itself_failed_is_invalid(self):
-        # Review finding F4: every flight finished, but Hawthorn failed the game (a freeze).
-        folder = self.folder()
-        cs.make_hawthorn_run(folder, "b")
-        cs.write_json(os.path.join(folder, "hawthorn", "results.json"),
-                      {"format": "hawthorn-virage-results", "version": 2, "status": "failed",
-                       "failure": {"kind": "freeze", "detail": "picture frozen 6 s"}, "observed": {}})
-        result = checks_api.run_checks(folder)
-        own = cs.by_id(result["checks"])["run.hawthorn_own_status"]
-        self.assertEqual(own["status"], "fail")
-        self.assertIn("freeze", own["observed"])
-        self.assertEqual(result["verdict"], "invalid")
-
-    def test_generated_frames_make_it_invalid(self):
-        folder = self.folder()
-        cs.make_hawthorn_run(folder, "b", generated=10)
-        result = checks_api.run_checks(folder)
-        self.assertEqual(cs.by_id(result["checks"])["conditions.frame_generation"]["status"], "fail")
-        self.assertEqual(result["verdict"], "invalid")
-
-
 class ProfileDispatch(RunFolder):
     """Design 7.3.3: the checks dispatch on the run's profile and prefix, not on the runner's name."""
 
@@ -445,11 +408,7 @@ class RecordedFields(RunFolder):
         self.assertEqual(found["runner.nvprofile"]["status"], "unknown")
 
     def test_save_kind(self):
-        found = self.checked(lambda run: run["job"].update({"parity": "hawthorn"}))
-        self.assertEqual(found["save.kind"]["status"], "fail")
-        found = self.checked(lambda run: (run["job"].update({"parity": "hawthorn"}),
-                                          run["save"].update({"kind": "hawthorn-bundled"})))
-        self.assertEqual(found["save.kind"]["status"], "pass")
+        self.assertEqual(self.checked(lambda run: None)["save.kind"]["status"], "pass")
         self.assertEqual(self.checked(lambda run: run["save"].update({"sha256": None}))["save.kind"]["status"], "warn")
         self.assertEqual(self.checked(lambda run: run.pop("save"))["save.kind"]["status"], "unknown")
 
@@ -459,31 +418,17 @@ class RecordedFields(RunFolder):
         found = self.checked(lambda run: run.update({"hook_pack": {"fake": True}}))
         self.assertEqual(found["hook.pack"]["status"], "warn")
         # A fake run as the harness records it: no hashes, the flag `fake` and the fake capture backend.
-        found = self.checked(lambda run: (run.update({"hook_pack": {"version": None, "provider": "shvi",
-                                                                     "hawthorn_own": False}}),
+        found = self.checked(lambda run: (run.update({"hook_pack": {"version": None, "provider": "shvi"}}),
                                           run["flags"].append("fake"), run["capture"].update({"backend": "fake"})))
         self.assertEqual((found["hook.pack"]["status"], found["hook.pack"]["observed"]), ("warn", "none (fake run)"))
         self.assertEqual(found["capture.backend"]["status"], "warn")
 
-    def test_hawthorn(self):
-        folder = self.folder("hawthorn")
-        cs.make_hawthorn_run(folder, "b", engine_log=cs.fixture_text("hawthorn-0.3.1-standard-engine.log"),
-                             schema="rbench-run-2")
-        result = checks_api.run_checks(folder)
-        found = cs.by_id(result["checks"])
-        self.assertNotIn("runner.integrity", found)
-        self.assertNotIn("runner.nvprofile", found)
-        self.assertEqual(found["hook.pack"]["observed"], "the launcher runner's own")
-        self.assertEqual(found["save.kind"]["status"], "pass")
-        self.assertIn("run.hawthorn_own_status", found)
-        self.assertEqual(result["verdict"], "valid_with_warnings")
-
     def test_flags_have_words(self):
-        for flag in ("hawthorn_window_closed", "session_ended", "nvprofile_unset", "generic_profile",
-                     "generic_settings_dropped", "runner_elevated"):
+        for flag in ("session_ended", "nvprofile_unset", "generic_profile", "generic_settings_dropped",
+                     "runner_elevated"):
             self.assertIn(flag, checks_api.FLAG_TEXT)
-        found = self.checked(lambda run: run["flags"].append("hawthorn_window_closed"))
-        self.assertIn("stop command", found["run.flags"]["observed"])
+        found = self.checked(lambda run: run["flags"].append("nvprofile_unset"))
+        self.assertIn("driver profile was not set", found["run.flags"]["observed"])
 
     def test_a_session_that_ended_is_named_from_the_capture_record(self):
         # capture.py records session_ended in the capture block; the run flag may be missing (design 7.3.4).

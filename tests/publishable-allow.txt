@@ -11,7 +11,7 @@
 #   user    a placeholder account name allowed in \Users\<name>
 #   sha256  a 64-hex value, with what it is the hash of (or that it is constructed)
 #   pins    a file (glob) whose 64-hex values are all download pins, each explained by its own entry there
-#   run-id  a run id in Hawthorn's form (date-time-32 hex) that is constructed
+#   run-id  a run id of another tool's form (date-time-32 hex) that is constructed
 #
 # This file is owned by WP-K1 (design 7.2). A package that needs an entry asks K1 with the value and the reason.
 
@@ -56,13 +56,16 @@ sha256 | c1a64fd4a9067547131e8d987ad30db35c9182329e64366353e2d8c0f5013886 | rben
 sha256 | 605fad940cce432afe45979e7dde05e6fb6b60f28d8a274109980a42d5abfa46 | rbench/presets.py PREVIOUS_FILES: the file hash of presets/a-taa1.json before content_sha256 (this repository's own file)
 sha256 | 6530063e976f955ebdf79e1e185a64316055d2cab1b0fb0be2d3ed618cd88a28 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a.json before its runner blocks were renamed (computed from this repository's earlier file)
 sha256 | 9102d16b509f94eb21cc94326a103c752c43f655dab3c0fa0eb6ee7ece21088c | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a.json before its second rename of runner blocks (computed from this repository's earlier file)
-sha256 | d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a.json (what it sets, computed from this repository's file)
+sha256 | d0c0d1206323ebe15f1d1e755127cd858d16b25223d01348534dc668bc027dca | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a.json while it held a block no runner reads any more (computed from this repository's earlier file)
+sha256 | 4aa59d4d997d833871977ea6a1effe5660a97cb1b57c68781fde5084cd748e50 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a.json (what it sets, computed from this repository's file)
 sha256 | 2e71ba97bd36e2d584b2afc7df39dd37656b5761e129c2b72a7ad4798cdfdbf9 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/b.json before its runner blocks were renamed (computed from this repository's earlier file)
 sha256 | 187a5659dafb3c8d4e48bc6b8132cd3113f2ae85304056c47682f24c24291d22 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/b.json before its second rename of runner blocks (computed from this repository's earlier file)
-sha256 | b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/b.json (what it sets, computed from this repository's file)
+sha256 | b973e3e689019418edc0efdb3da3afbff595b717a8c80d311e114c5c9f7ed019 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/b.json while it held a block no runner reads any more (computed from this repository's earlier file)
+sha256 | f5422972fc6040d7a684c74b21d45838fa4f0c26effbdd25c9f841a0b75598ae | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/b.json (what it sets, computed from this repository's file)
 sha256 | adbbe19f11e5d6673d1dafb0df308e516abb5c1bfdbea125f79f85fb59f3db02 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json before its runner blocks were renamed (computed from this repository's earlier file)
 sha256 | acf41473d37e9fb5232ea98d2e848aea1d401d3bfd925b9e18b66958c069a204 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json before its second rename of runner blocks (computed from this repository's earlier file)
-sha256 | fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json (what it sets, computed from this repository's file)
+sha256 | fd94d296b1eb942daa8eedc3f51bb3549c23167d8f8285cb6928642403b3c082 | rbench/presets.py EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json while it held a block no runner reads any more (computed from this repository's earlier file)
+sha256 | 152b5b2ed8f363f90838bba5b4ea1894183c91bd7021b7ddab6237d66a8c4036 | rbench/presets.py PREVIOUS_FILES and EARLIER_CONTENT: presets.content_sha256 of presets/a-taa1.json (what it sets, computed from this repository's file)
 
 # ---- pin files: every 64-hex value in them is the hash of a public download, explained by its own entry there
 pins   | packaging/pins.json  | the release build's download pins (name, version, source URL, sha256 of each public file)

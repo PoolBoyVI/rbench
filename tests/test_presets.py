@@ -32,7 +32,7 @@ class LoadPresets(unittest.TestCase):
         reworded = copy.deepcopy(preset)
         reworded["title"] = "Another title"
         reworded["notes"] = ["Another note."]
-        reworded["hawthorn"]["notes"] = ["A note in a block."]
+        reworded["runners"]["spruce"]["notes"] = ["A note in a block."]
         reworded["sha256"] = "00" * 32
         self.assertEqual(presets.content_sha256(reworded), preset["content_sha256"])
         changed = copy.deepcopy(preset)
@@ -49,7 +49,7 @@ class LoadPresets(unittest.TestCase):
                          set(presets.EARLIER_CONTENT.values()))
 
     def test_the_files_of_earlier_releases_map_to_todays_presets(self):
-        # The preset files of rbench 0.1.0 (main) differ from today's only in notes and title: a run that recorded
+        # The preset files of rbench 0.1.0 (main) set for the runners what today's files set: a run that recorded
         # one of their file hashes ran with what today's file sets.
         main = {"a": "6fafc9e66dc2", "b": "14d72390549f", "a-taa1": "12dcfb03657e"}
         for prefix in main.values():
@@ -77,22 +77,18 @@ class LoadPresets(unittest.TestCase):
                          ("3840x2160", "2560x1440", "dlss", "quality", "K", "off", 60, "series-x", "off", "on"))
 
     def test_preset_a_taa1_is_preset_a_with_the_temporal_aa_field_at_1(self):
-        # Review finding F6: Hawthorn's engine gives the title's temporal AA field 1, the source runners leave 2.
         a, taa1 = presets.load_preset("a"), presets.load_preset("a-taa1")
         self.assertEqual(taa1["settings"], dict(a["settings"], taa="1"))
         self.assertEqual(taa1["env"], a["env"])
         self.assertEqual(taa1["runners"], a["runners"])
-        self.assertEqual(taa1["hawthorn"]["set"], dict(a["hawthorn"]["set"], taa="1"))
-        self.assertIsNone(taa1["hawthorn"]["profile"])
         self.assertEqual(taa1["expect"], dict(a["expect"], title_settings=dict(a["expect"]["title_settings"], taa="1")))
         for runner in ("alder", "birch", "spruce"):
             self.assertEqual(presets.runner_expect(taa1, runner)["title_settings"]["taa"], "1")
 
-    def test_the_presets_name_no_private_notes_and_b_not_hawthorn(self):
-        # Design 9.4: the settings probe (an experiment) is gone, b's title does not name Hawthorn, and no preset
-        # points to notes that are not part of the repository.
+    def test_the_presets_name_no_private_notes(self):
+        # Design 9.4: the settings probe (an experiment) is gone, and no preset points to notes that are not part
+        # of the repository.
         self.assertFalse(os.path.exists(os.path.join(presets.presets_dir(), "settings-probe.json")))
-        self.assertNotIn("Hawthorn", presets.load_preset("b")["title"])
         for name in presets.list_presets():
             text = " ".join(presets.load_preset(name)["notes"])
             self.assertNotIn("notes\\", text)
@@ -136,7 +132,7 @@ class Validation(unittest.TestCase):
         self.assertIn("`notes`", self.problems(lambda p: p.update(notes="text")))
         self.assertIn("unknown keys: colour", self.problems(lambda p: p["runners"]["spruce"].update(colour=1)))
         self.assertIn("only the profiles alder, birch, spruce, larp-generic",
-                      self.problems(lambda p: p["runners"].update(hawthorn={})))
+                      self.problems(lambda p: p["runners"].update(other={})))
         self.assertIn("without the runner's prefix", self.problems(lambda p: p["env"].update(LARP_RESOLUTION="1")))
         self.assertIn("belongs to the harness", self.problems(lambda p: p["env"].update(DATA_DIR="C:\\x")))
         self.assertIn("larp-generic option", self.problems(
@@ -148,7 +144,7 @@ class Validation(unittest.TestCase):
         self.assertIn("differ", self.problems(lambda p: p["expect"].update(console="series-s")))
         self.assertIn("title_settings", self.problems(lambda p: p["expect"].update(title_settings=["grass_lod"])))
         self.assertIn("title_settings", self.problems(
-            lambda p: p["hawthorn"]["expect"].update(title_settings={"grass_lod": None})))
+            lambda p: p["runners"]["spruce"].update(expect={"title_settings": {"grass_lod": None}})))
 
     def test_title_settings_may_be_named(self):
         preset = copy.deepcopy(self.preset)
@@ -165,7 +161,6 @@ class Environment(unittest.TestCase):
         self.assertEqual(presets.runner_env(a, "birch"), {"BIRCH_RESOLUTION": "3840x2160", "BIRCH_DLSS_PRESET": "K"})
         self.assertEqual(presets.runner_env(a, "spruce"), {"SPRUCE_RESOLUTION": "3840x2160", "SPRUCE_DLSS_PRESET": "K",
                                                            "SPRUCE_FULLSCREEN": "1"})
-        self.assertEqual(presets.runner_env(a, "hawthorn"), {})
         b = presets.load_preset("b")
         self.assertEqual(presets.runner_env(b, "alder"), {"LARP_RESOLUTION": "3840x2160"})
 
@@ -182,7 +177,7 @@ class Environment(unittest.TestCase):
         self.assertNotIn("SPRUCE_ULTRAWIDE", presets.forbidden_variables("spruce"))
         self.assertEqual(presets.forbidden_prefixes()[:3], ("LARP_", "BIRCH_", "SPRUCE_"))
         with self.assertRaises(presets.PresetError):
-            presets.harness_variables("hawthorn")
+            presets.harness_variables("other")
 
     def test_environment_findings(self):
         a = presets.load_preset("a")
@@ -242,23 +237,14 @@ class Environment(unittest.TestCase):
         self.assertEqual(presets.environment_findings(a, "alder", env)[0][0], "fail")
 
 
-class ExpectAndPlan(unittest.TestCase):
+class Expect(unittest.TestCase):
 
     def test_runner_expect_overrides(self):
         a = presets.load_preset("a")
-        self.assertEqual(presets.runner_expect(a, "hawthorn")["frame_rate_cap"], 60)
         self.assertNotIn("frame_rate_cap", presets.runner_expect(a, "alder"))
         a["runners"]["spruce"]["expect"] = {"dlss_preset": "M"}
         self.assertEqual(presets.runner_expect(a, "spruce")["dlss_preset"], "M")
         self.assertEqual(presets.runner_expect(a, "alder")["dlss_preset"], "K")
-
-    def test_hawthorn_plan(self):
-        plan = presets.hawthorn_plan(presets.load_preset("a"))
-        self.assertEqual(plan["console"], "series-x")
-        self.assertIsNone(plan["profile"])
-        self.assertEqual(plan["set"]["upscaler_mode"], "quality")
-        self.assertEqual(plan["set"]["frame_rate_cap"], "60")
-        self.assertEqual(presets.hawthorn_plan(presets.load_preset("b"))["set"]["frame_rate_cap"], "unlocked")
 
     def test_settings_of_each_runner(self):
         a = presets.load_preset("a")

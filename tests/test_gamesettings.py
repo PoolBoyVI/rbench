@@ -248,7 +248,7 @@ class RunFolders(unittest.TestCase):
         os.makedirs(folder)
         cs.make_smoke_run(folder, runner)
         if xml is not None:
-            path = gamesettings.xml_path(folder, runner)
+            path = gamesettings.xml_path(folder)
             os.makedirs(os.path.dirname(path))
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(xml)
@@ -271,8 +271,6 @@ class RunFolders(unittest.TestCase):
         self.assertIsNone(record["xml"])
         self.assertIn("does not exist", record["xml_problem"])
         self.assertIn("cannot be read", record["log_problem"])
-        hawthorn = gamesettings.run_record(folder, "hawthorn")
-        self.assertIn(os.path.join("hawthorn", "data"), hawthorn["xml_problem"])
 
     def test_compare_runs(self):
         folders = [self.smoke_folder("alder", xml_text(gamma="23")), self.smoke_folder("birch", xml_text(gamma="15")),
@@ -362,93 +360,18 @@ class TitleChecks(unittest.TestCase):
         self.assertIn("grass_lod=0.8 (Series X: 1)", observed)
         self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "pass")
 
-    def hawthorn_record(self, lod="1.000000", session=True):
-        folder = os.path.join(self.root, "k-%s-%s" % (lod, session))
-        xml = gamesettings.xml_path(folder, "hawthorn")
+    def series_s_record(self, lod="1.000000"):
+        """A run whose title saved a Series S settings.xml, with the pins in its log."""
+        folder = os.path.join(self.root, "s-%s" % lod)
+        xml = gamesettings.xml_path(folder)
         os.makedirs(os.path.dirname(xml))
         with open(xml, "w", encoding="utf-8") as handle:
             handle.write(SERIES_S_XML % {"lod": lod})
-        if session:
-            with open(os.path.join(folder, "hawthorn", "session.log"), "w", encoding="utf-8") as handle:
-                handle.write("settings       the title's first settings apply: ours put in: " + ", ".join(
-                    "%s %s (the title's %s)" % (key, value, gamesettings.SERIES_X[key]) for key, value in PINS.items())
-                    + "\n")
-        return gamesettings.run_record(folder, "hawthorn")
-
-    def test_hawthorn_file_of_series_s_with_the_pins(self):
-        record = self.hawthorn_record()
-        self.assertFalse(record["xml_is_dump"])
-        self.assertEqual(gamesettings.check_expected(record, PINS)[0], "pass")
-        value, where = gamesettings.find_value(record, "advancedGraphics/grassLod")
-        self.assertIsNone(value)
-        self.assertIn("before the start", where)
-        status, observed, _evidence = gamesettings.check_settings_file(record, PINS)
-        self.assertEqual(status, "pass")
-        self.assertIn("grass_lod=0.800000 (pin 1)", observed)
-        status, observed, evidence = gamesettings.check_file_applied(record, PINS)
-        self.assertEqual(status, "unknown")
-        self.assertIn("graphics/fsrQuality=0 (Series X 2)", observed)
-        self.assertIn("written on Xbox Series S", observed)
-        self.assertIn("settings-file experiment", evidence)
-
-    def test_the_answers_of_the_settings_file_experiment(self):
-        record = self.hawthorn_record()
-        saved = (gamesettings.TITLE_APPLIES_SETTINGS_XML, gamesettings.TITLE_TAKES_OTHER_CONSOLE_XML)
-        self.addCleanup(setattr, gamesettings, "TITLE_APPLIES_SETTINGS_XML", saved[0])
-        self.addCleanup(setattr, gamesettings, "TITLE_TAKES_OTHER_CONSOLE_XML", saved[1])
-        self.assertEqual(saved, (None, None), "not known until the experiment has run")
-        gamesettings.TITLE_APPLIES_SETTINGS_XML = False
-        self.assertEqual(gamesettings.check_file_applied(record, PINS)[0], "pass")
-        gamesettings.TITLE_APPLIES_SETTINGS_XML = True
-        gamesettings.TITLE_TAKES_OTHER_CONSOLE_XML = False
-        status, observed, _evidence = gamesettings.check_file_applied(record, PINS)
-        self.assertEqual((status, observed), ("pass", "the title does not take a settings.xml written on Xbox Series S"))
-        gamesettings.TITLE_TAKES_OTHER_CONSOLE_XML = True
-        status, _observed, evidence = gamesettings.check_file_applied(record, PINS)
-        self.assertEqual(status, "unknown")
-        self.assertIn("the title applies", evidence)
-
-    def test_hawthorn_file_with_an_unpinned_field_off_fails(self):
-        record = self.hawthorn_record(lod="0.750000")
-        status, observed, evidence = gamesettings.check_settings_file(record, PINS)
-        self.assertEqual(status, "fail")
-        self.assertEqual(observed, "lod_scale=0.750000 (Series X 1)")
-        self.assertIn("pin them", evidence)
-
-    def test_hawthorn_without_its_session_log_cannot_prove_the_pins(self):
-        record = self.hawthorn_record(session=False)
-        status, _observed, evidence = gamesettings.check_expected(record, PINS)
-        self.assertEqual(status, "unknown")
-        self.assertIn("session.log", evidence)
-
-    def test_the_session_log_of_the_imported_game_is_read(self):
-        # Review finding F10: in a job of several games the newest session.log is the last game's, while the
-        # frames come from the imported one (step-1, whose log became session-previous.log).
-        folder = os.path.join(self.root, "matrix")
-        os.makedirs(os.path.join(folder, "hawthorn"))
-        with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as handle:
-            json.dump({"runner": {"name": "hawthorn", "hawthorn": {"run_folder": "step-1",
-                                                                   "job_folder": "sweep-20200102-1"}}}, handle)
-
-        def write(name, step, lod):
-            with open(os.path.join(folder, "hawthorn", name), "w", encoding="utf-8") as handle:
-                handle.write("settings       C:\\K\\benchmarks\\sweep-20200102-1\\%s\\data\\7952987A\\settings.ini: 1 of "
-                             "101 options set: grass_lod=%s\n" % (step, lod))
-                handle.write("settings       the title's first settings apply: ours put in: grass_lod %s (the "
-                             "title's 1)\n" % lod)
-                handle.write("x INFO settings: title temporal AA requested=2.0 effective=1.0\n")
-
-        write("session.log", "step-2", "0.8")
-        write("session-previous.log", "step-1", "1")
-        record = gamesettings.run_record(folder, "hawthorn")
-        self.assertEqual(record["log_file"], "hawthorn\\session-previous.log")
-        self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "pass")
-        self.assertEqual(gamesettings.temporal_aa(folder, record)["value"], "1")
-        os.remove(os.path.join(folder, "hawthorn", "session-previous.log"))
-        record = gamesettings.run_record(folder, "hawthorn")
-        self.assertIsNone(record["log_file"])
-        self.assertIn("names the folder of the imported game", record["log_problem"])
-        self.assertEqual(gamesettings.check_expected(record, {"grass_lod": "1"})[0], "unknown")
+        with open(os.path.join(folder, "runner.log"), "w", encoding="utf-8") as handle:
+            handle.write("settings       the title's first settings apply: ours put in: " + ", ".join(
+                "%s %s (the title's %s)" % (key, value, gamesettings.SERIES_X[key]) for key, value in PINS.items())
+                + "\n")
+        return gamesettings.run_record(folder, "alder")
 
     def test_temporal_aa_of_a_source_runner(self):
         folder = os.path.join(self.root, "taa")
@@ -473,7 +396,6 @@ class TitleChecks(unittest.TestCase):
         os.makedirs(folder)
         record = gamesettings.run_record(folder, "alder", logcheck.parse_log(b""))
         self.assertEqual(gamesettings.check_settings_file(record, PINS)[0], "pass")
-        self.assertIsNone(gamesettings.check_file_applied(record, PINS))
         xml = gamesettings.xml_path(folder)
         os.makedirs(os.path.dirname(xml))
         with open(xml, "w", encoding="utf-8") as handle:
@@ -498,14 +420,14 @@ class TitleChecks(unittest.TestCase):
         run = {"runner": {"name": "alder"}, "profile_container": {"in_place": False, "reason": "none in vendor"}}
         self.assertEqual(gamesettings.check_profile_container(folder, run)[0], "warn")
         self.assertEqual(gamesettings.check_profile_container(folder, {"runner": {"name": "alder"}})[0], "unknown")
-        run = {"runner": {"name": "hawthorn"}, "profile_container": dict(record, manifest_match=None,
-                                                                           same_as_vendor=False, vendor_sha256="b" * 64)}
+        run = {"runner": {"name": "alder"}, "profile_container": dict(record, manifest_match=None,
+                                                                        same_as_vendor=False, vendor_sha256="b" * 64)}
         status, _observed, evidence = gamesettings.check_profile_container(folder, run)
         self.assertEqual(status, "warn")
         self.assertIn("not rbench's vendor copy", evidence)
 
     def test_summary_for_the_comparison(self):
-        record = self.hawthorn_record()
+        record = self.series_s_record()
         summary = gamesettings.summary(record, PINS)
         self.assertEqual(summary["in_force"], PINS)
         self.assertEqual(summary["file"]["console"], "Xbox Series S")

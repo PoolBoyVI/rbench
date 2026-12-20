@@ -4,7 +4,6 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 
-import csv
 import json
 import random
 import re
@@ -16,7 +15,6 @@ from rbench import analyse, frames, scenario, stats
 
 HZ = 10_000_000
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "golden")
-REAL_DATA = "RBENCH_REAL_DATA"
 
 
 def stamps_from(start, frametimes_ticks):
@@ -211,118 +209,6 @@ class Pooled(unittest.TestCase):
         self.assertIsNone(stats.mean_of_zones([]))
         empty = stats.zone_figures([], 0, 10, HZ)
         self.assertIsNone(stats.mean_of_zones([empty]))
-
-
-def real_data_files(accept, depth=6):
-    """Files under the folders named in RBENCH_REAL_DATA (separated by os.pathsep) that accept(path) takes."""
-    found = []
-    for root in os.environ.get(REAL_DATA, "").split(os.pathsep):
-        if not root or not os.path.isdir(root):
-            continue
-        top = os.path.abspath(root).rstrip(os.sep).count(os.sep)
-        for folder, dirs, files in os.walk(os.path.abspath(root)):
-            dirs.sort()
-            if folder.count(os.sep) - top >= depth:
-                dirs[:] = []
-            found += [os.path.join(folder, name) for name in sorted(files) if accept(os.path.join(folder, name))]
-    return found
-
-
-def skip_without_real_data(case, found, what):
-    if not os.environ.get(REAL_DATA):
-        case.skipTest("set %s=<folder> to check %s of a real PC" % (REAL_DATA, what))
-    if not found:
-        case.skipTest("no %s under %s" % (what, REAL_DATA))
-
-
-def is_hawthorn_results(path):
-    """Hawthorn's results.json, told by its content: zones and summary, beside presents.csv and scenario.jsonl."""
-    folder = os.path.dirname(path)
-    if os.path.basename(path) != "results.json" or not all(
-            os.path.isfile(os.path.join(folder, name)) for name in ("presents.csv", "scenario.jsonl")):
-        return False
-    try:
-        with open(path, encoding="utf-8-sig") as handle:
-            data = json.load(handle)
-    except (OSError, ValueError):
-        return False
-    return isinstance(data, dict) and isinstance(data.get("zones"), list) and isinstance(data.get("summary"), dict)
-
-
-def hawthorn_runs():
-    """Hawthorn run folders under RBENCH_REAL_DATA, found by their files and content (no run id is named here)."""
-    return [os.path.dirname(path) for path in real_data_files(is_hawthorn_results)]
-
-
-def recompute_hawthorn_run(folder):
-    """(pairs, note): every figure of Hawthorn's results.json beside ours, from its presents.csv and scenario.jsonl."""
-    with open(os.path.join(folder, "results.json"), encoding="utf-8-sig") as handle:
-        reference = json.load(handle)
-    if reference.get("status") != "complete" or not reference.get("zones"):
-        return None, "not a complete run"
-    with open(os.path.join(folder, "presents.csv"), encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    if any(row["generated"] not in ("0", "") for row in rows):
-        return None, "frame generation was on; its handling was never observed"
-    presents = [int(row["qpc_ticks"]) for row in rows]
-    hz = int(rows[0]["qpc_hz"])
-    warm = set()
-    plan_path = os.path.join(folder, "bench-plan.json")
-    if os.path.isfile(plan_path):
-        with open(plan_path, encoding="utf-8-sig") as handle:
-            for index, entry in enumerate(json.load(handle).get("passes", [])):
-                if entry.get("warmup"):
-                    warm.add(index + 1)
-    marks, current = {}, None
-    with open(os.path.join(folder, "scenario.jsonl"), encoding="utf-8") as handle:
-        for line in handle:
-            event = json.loads(line)
-            if event["event"] == "pass":
-                current = int(event["name"])
-                marks[current] = [None, None]
-            elif event["event"] == "phase" and event["name"] == "flight":
-                marks[current][0] = event["qpc_ticks"]
-            elif event["event"] == "finish" and event["name"] == "flyover":
-                marks[current][1] = event["qpc_ticks"]
-    zones = [stats.zone_figures(presents, marks[number][0], marks[number][1], hz)
-             for number in sorted(marks) if number not in warm]
-    pairs = []
-    for index, (mine, theirs) in enumerate(zip(zones, reference["zones"])):
-        for key in stats.FIGURE_KEYS:
-            pairs.append(("zone %d %s" % (index + 1, key), mine[key], theirs[key]))
-    pooled = stats.pooled_figures(zones)
-    for key in stats.FIGURE_KEYS:
-        pairs.append(("run %s" % key, pooled[key], reference["summary"][key]))
-    pairs.append(("run fps_mean_of_zones", stats.mean_of_zones(zones), reference["fps_mean_of_zones"]))
-    if len(zones) != len(reference["zones"]):
-        pairs.append(("zone count", len(zones), len(reference["zones"])))
-    return pairs, None
-
-
-class HawthornRuns(unittest.TestCase):
-    """Opt-in: RBENCH_REAL_DATA=<folder> with Hawthorn run folders (results.json, presents.csv, scenario.jsonl)."""
-
-    def test_every_figure_of_hawthorns_own_results_is_reproduced_exactly(self):
-        runs = hawthorn_runs()
-        skip_without_real_data(self, runs, "Hawthorn run folders")
-        compared = 0
-        worst = 0.0
-        used = 0
-        for folder in runs:
-            pairs, note = recompute_hawthorn_run(folder)
-            if pairs is None:
-                continue
-            used += 1
-            for label, mine, theirs in pairs:
-                compared += 1
-                if mine != theirs:
-                    worst = max(worst, abs(mine - theirs) / abs(theirs) if theirs else float("inf"))
-                self.assertEqual(mine, theirs, "run %d: %s" % (used, label))
-        if not used:
-            self.skipTest("no complete Hawthorn run without frame generation under %s" % REAL_DATA)
-        sys.stderr.write("[%d Hawthorn run(s), %d values compared, largest relative deviation %r] "
-                         % (used, compared, worst))
-        self.assertEqual(worst, 0.0)
 
 
 def golden_expected():

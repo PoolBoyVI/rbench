@@ -58,7 +58,7 @@ class Headlines(unittest.TestCase):
                     self.assertNotIn(check_id, text)
                     self.assertNotRegex(text + advice, r"[A-Z]{3,}_[A-Z_]{3,}", "no variable names")
                     self.assertLessEqual(len(text), 260, text)
-                    for name in ("alder", "birch", "spruce", "hawthorn"):
+                    for name in ("alder", "birch", "spruce"):
                         self.assertNotIn(name, (text + advice).lower())
 
     def test_a_check_without_words_of_its_own_still_says_something(self):
