@@ -1269,8 +1269,13 @@ class Api:
             pin = pins.get(key) if isinstance(pins.get(key), dict) else {}
             components.append({"id": key, "component": name, "version": pin.get("version"), "licence": licence,
                                "source": pin.get("source") or pin.get("url")})
+        commit = pins.get("commit") if isinstance(pins.get("commit"), str) else None
         return {"version": __version__, "licence": LICENCE, "source_url": self.source_url(),
                 "components": components, "pins": bool(pins),
+                # What tells two builds of one version apart: the commit it was built from, and whether it is a
+                # release or a test build.
+                "build": {"commit": commit if commit and re.fullmatch(r"[0-9a-f]{40}", commit) else None,
+                          "release": bool(pins.get("release")) if pins else None},
                 "documents": {"licence": bool(self._install_or_app_file("LICENSE")),
                               "notices": bool(self._install_or_app_file("NOTICE.md"))},
                 "warranty": "rbench comes with ABSOLUTELY NO WARRANTY; it is free software under the GNU General "

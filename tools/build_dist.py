@@ -50,6 +50,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -570,6 +571,9 @@ def build(options, warn=None):
     unpublished = bool(release and getattr(options, "unpublished", False))
     is_release = release and not unpublished    # the inputs are a release's; an unpublished image is none
     bundled = {"schema": pins.BUNDLED_SCHEMA, "version": __version__, "release": is_release, "stand_ins": []}
+    commit = source_commit()
+    if commit:
+        bundled["commit"] = commit      # About shows it, so that two builds of one version can be told apart
     if unpublished:
         bundled["stand_ins"].append("a test build of a project that is not published: no release page, no "
                                     "update check, not for distribution")
@@ -684,6 +688,20 @@ def build(options, warn=None):
     write_json(os.path.join(setup_out, "build-info.json"), info)
     total = sum(entry["bytes"] for entry in files.values())
     return dict(info, files=len(files) + 1, bytes=total, setup_out=setup_out)
+
+
+def source_commit():
+    """The commit this image is built from, as 40 hex digits: GitHub's GITHUB_SHA in a workflow, else git's HEAD of
+    this checkout; None where neither tells (a source zip without git)."""
+    found = os.environ.get("GITHUB_SHA") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", found):
+        try:
+            done = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  timeout=20)
+            found = done.stdout.strip() if done.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            found = ""
+    return found if re.fullmatch(r"[0-9a-f]{40}", found) else None
 
 
 def check_release(project, data=None, version_info=None):

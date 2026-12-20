@@ -655,7 +655,8 @@ class Contract(unittest.TestCase):
 
     def case_about(self):
         data = self.ok("GET", "/api/about")
-        keys(self, data, "version", "components", "licence")
+        keys(self, data, "version", "components", "licence", "build")
+        keys(self, data["build"], "commit", "release")          # tells two builds of one version apart
         self.assertEqual(data["licence"], "GPL-3.0-or-later")
         for item in data["components"]:
             keys(self, item, "component", "version", "licence")

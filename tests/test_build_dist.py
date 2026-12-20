@@ -230,6 +230,10 @@ class ReleaseBuild(_Build):
         self.assertTrue(bundled["release"])
         self.assertEqual(bundled["stand_ins"], [])
         self.assertEqual(bundled["version"], __version__)
+        # First real install: About showed "Version 0.2.0" and nothing to tell two builds of it apart.
+        self.assertEqual(bundled.get("commit"), build_dist.source_commit())
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": "ab" * 20}):
+            self.assertEqual(build_dist.source_commit(), "ab" * 20)
         self.assertEqual(bundled["python_embed"]["version"], "3.14.10")
         self.assertEqual(bundled["presentmon"]["sha256"], self.inputs.presentmon_sha)
         self.assertEqual(set(bundled["hook_pack"]["files"]), set(self.inputs.data["hook_pack"]["files"]))

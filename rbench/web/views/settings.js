@@ -160,10 +160,17 @@
           else result.append(RB.errorBox(error, "No update"));
         }
       }, "primary")) : RB.statusLine("good", "rbench is up to date", data.detail || data.error || null));
+    const checkedWords = utc => `${app ? app.version : "-"}${utc ? ", last checked " + RB.stamp(utc) : ""}`;
+    const checked = h("div", {class: "muted small break"}, checkedWords(updates.last_check_utc));
     return card("Updates",
       RB.switchEl("Check for rbench updates once a day (never during a run)", updates.check !== false, value => put({updates: {check: value}})),
-      row("rbench", `${app ? app.version : "-"}${updates.last_check_utc ? ", last checked " + RB.stamp(updates.last_check_utc) : ""}`,
-        RB.action("Check now", async () => showUpdate(await RB.api.get("/api/update?force=1")))),
+      row("rbench", checked,
+        RB.action("Check now", async () => {
+          const data = await RB.api.get("/api/update?force=1");
+          // The line beside the button follows the check just made (the page's own copy is from when it opened).
+          if (data && data.checked_utc) checked.textContent = checkedWords(data.checked_utc);
+          showUpdate(data);
+        })),
       result,
       row("Runners", runnerUpdates ? `${runnerUpdates} update${runnerUpdates === 1 ? "" : "s"} available` : "checked every 6 hours; no update known", RB.button("Show", () => RB.go("runners"))));
   }

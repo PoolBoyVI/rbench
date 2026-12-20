@@ -11,11 +11,14 @@
     const about = await RB.api.get("/api/about");
     if (!ctx.alive) return;
     const docs = about.documents || {};
+    const build = about.build || {};
     const open = (doc, label, available) => RB.action(label, async () => {
       await RB.api.post("/api/about/open", {doc});
     }, doc === "source" ? "ghost" : "", available ? null : {disabled: true, title: "not part of this build"});
     ctx.set(
-      h("div", {class: "head"}, h("div", null, h("h1", null, "About rbench"), h("div", {class: "sub"}, `Version ${about.version}`))),
+      h("div", {class: "head"}, h("div", null, h("h1", null, "About rbench"), h("div", {class: "sub"}, [`Version ${about.version}`,
+        build.commit ? `build ${String(build.commit).slice(0, 10)}` : null,
+        build.release === false ? "test build, not a release" : null].filter(Boolean).join(", ")))),
       h("div", {class: "grid g2"},
         h("section", {class: "card"}, h("h3", null, "Licence"),
           h("p", null, "Copyright (C) 2026 The rbench contributors."),
