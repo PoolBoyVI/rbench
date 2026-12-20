@@ -210,6 +210,40 @@ class WhereAPlayStarts(unittest.TestCase):
             self.assertEqual(handle.read(), b"a save")  # ... and the folder it came from keeps what it had
         self.assertIn("copy", lines[0])
 
+    def test_a_copied_save_without_a_title_profile_gets_rbenchs_own(self):
+        # Live: a play from a folder's save showed the game's first-start screens and notices again.
+        profile = os.path.join(self.work, "own-profile", "SettingsProfileSettings~abcdefabcdef0123")
+        os.makedirs(os.path.join(profile, "v1"))
+        with open(os.path.join(profile, "v1", "0"), "wb") as handle:
+            handle.write(b"answers")
+        found = {"state": "ok", "name": os.path.basename(profile), "dir": profile, "container": None}
+
+        def play_from(name, with_profile):
+            source = os.path.join(self.work, name)
+            user = os.path.join(source, "7952987A", "saves", "user", "scid")
+            os.makedirs(os.path.join(user, "SARC0003", "v1"))
+            if with_profile:
+                os.makedirs(os.path.join(user, "SettingsProfileSettings~1111111111111111", "v1"))
+            data = os.path.join(self.work, name + "-play", "data")
+            os.makedirs(data)
+            lines = []
+            with mock.patch.object(runone.datadir, "find_container", return_value=found):
+                runone.fill_play_folder({}, data, "folder", source, True, lines.append)
+            copied = os.path.join(data, "7952987A", "saves", "user", "scid")
+            return sorted(os.listdir(copied)), " ".join(lines), source
+
+        names, said, source = play_from("bare", False)
+        self.assertEqual(names, ["SARC0003", "SettingsProfileSettings~abcdefabcdef0123"])
+        self.assertIn("rbench's own was added", said)
+        self.assertEqual(sorted(os.listdir(os.path.join(source, "7952987A", "saves", "user", "scid"))), ["SARC0003"])
+        names, said, _source = play_from("complete", True)             # its own profile stays, none is added
+        self.assertEqual(names, ["SARC0003", "SettingsProfileSettings~1111111111111111"])
+        self.assertNotIn("was added", said)
+        with mock.patch.object(runone.datadir, "find_container", return_value={"state": "missing", "detail": "none"}):
+            data = os.path.join(self.work, "none-play", "data")
+            os.makedirs(data)
+            runone.fill_play_folder({}, data, "folder", source, True, lambda text: None)   # no profile: no error
+
     def test_a_new_game_gets_an_empty_folder(self):
         data = os.path.join(self.work, "play", "data")
         os.makedirs(data)

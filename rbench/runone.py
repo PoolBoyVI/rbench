@@ -1847,6 +1847,32 @@ def fill_play_folder(cfg, data_dir, kind, source, fake, log):
         except OSError as error:
             raise PlayRefused("the save in %s could not be copied: %s" % (source, error))
         log("the play starts from a copy of the game data in %s" % source)
+        _add_title_profile(cfg, os.path.join(data_dir, runners.TITLE_ID), log)
+
+
+def _add_title_profile(cfg, title, log):
+    """Give a copied save rbench's own title profile when the copy brought none, so that the game does not ask for
+    its first-start answers (text size, brightness, the notices) again. A profile the copy brought stays as it is.
+    Best effort: without one the game simply asks."""
+    try:
+        found = datadir.find_container(cfg)
+        if found.get("state") not in ("ok", "unlisted") or not found.get("name") or not found.get("dir"):
+            return
+        kind = str(found["name"]).split("~", 1)[0]
+        saves = os.path.join(title, "saves")
+        for base, folders, _files in os.walk(saves):
+            if any(name.split("~", 1)[0] == kind for name in folders):
+                return                          # the copy has a profile of its own
+            if base.count(os.sep) - saves.count(os.sep) >= 2:
+                del folders[:]                  # containers lie two levels below saves\: no need to go deeper
+        target = os.path.join(datadir.user_dir(title), found["name"])
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copytree(found["dir"], target)
+        log("the copy had no title profile: rbench's own was added, so the game does not ask for its first-start "
+            "answers again")
+    except (OSError, KeyError, ValueError) as error:
+        log("the title profile could not be added to the copy (%s): the game may ask for its first-start answers"
+            % error)
 
 
 def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None):
