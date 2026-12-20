@@ -135,6 +135,7 @@ class RepositoryPins(unittest.TestCase):
         self.assertEqual(boot["signer"], "Microsoft Corporation")
         self.assertNotIn("sha256", boot)
         self.assertNotIn("webview2_bootstrapper", pins.pending_entries(self.data))
+        self.assertIs(pins.require(self.data, "webview2_bootstrapper"), boot)        # no sha256 is asked of it
         self.assertFalse(pins.by_signer("webview2_bootstrapper", dict(boot, signer=None)))
         self.assertFalse(pins.by_signer("presentmon", {"by_signer": True, "signer": "Intel Corporation"}))
         other = dict(self.data, presentmon=dict(self.data["presentmon"], by_signer=True))

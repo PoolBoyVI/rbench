@@ -518,7 +518,11 @@ def inputs_from_fetched(folder, data):
         if not record:
             raise BuildError("--fetched: %s was not fetched (tools/fetch_pinned.py)" % name)
         path = os.path.join(folder, record["file"])
-        check_file(path, pin["sha256"], pin.get("bytes"), name)
+        if pins.by_signer(name, pin):
+            # Pinned by its signer (checked where the file is bundled): here, the very file fetch_pinned verified.
+            check_file(path, record.get("sha256"), record.get("bytes"), name)
+        else:
+            check_file(path, pin["sha256"], pin.get("bytes"), name)
         inputs[name] = path
     nuget = entries["webview2_nuget"]
     inputs["webview2_loader"] = (nuget.get("inner") or {}).get(LOADER_IN_PACKAGE, {}).get("path")

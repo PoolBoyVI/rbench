@@ -303,6 +303,8 @@ def require(data, name, keys=("url", "sha256")):
         raise PinError("the pins have no entry %s" % name)
     if entry.get("pending"):
         raise PinPending(name, entry["pending"])
+    if by_signer(name, entry):
+        keys = tuple(key for key in keys if key != "sha256")     # its signer is the pin (BY_SIGNER)
     for key in keys:
         value = entry.get(key)
         if value in (None, "", [], {}):
