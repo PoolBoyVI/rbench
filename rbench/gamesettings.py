@@ -4,19 +4,18 @@ r"""The title's own settings of a run, read from the run's files, and their comp
 
 The runners set only the options a preset names (settings.ini, conditions.settings proves
 them). Every other option of the title keeps the value of the title's own settings
-profile, and that value can differ between runs: a settings file a launcher puts into the
-data folder can hold other values (another console's, say grassLod 0.8 where a fresh
+profile, and that value can differ between runs: a settings file put into the data
+folder can hold other values (another console's, say grassLod 0.8 where a fresh
 profile has 1.0). This module reads what a run's files say about those values. Which of
 them the presets pin, and to what, is decided in the presets (their notes), not here.
 
 Two sources, both optional:
 
 - The title's own file storage\settings\settings.xml in the run's data folder
-  (<run>\data\7952987A\...; for Hawthorn <run>\hawthorn\data\7952987A\... when its adapter
-  imports it). The title writes it when it saves its settings; with the settings profile
-  container copied into the data folder it may write none at all (fourth smoke run). Its
-  fields are named by their path, "advancedGraphics/grassLod"; a size is "3840x2160", a
-  rate "60/1".
+  (<run>\data\7952987A\...). The title writes it when it saves its settings; with the
+  settings profile container copied into the data folder it may write none at all (fourth
+  smoke run). Its fields are named by their path, "advancedGraphics/grassLod"; a size is
+  "3840x2160", a rate "60/1".
 - The runner's log. spruce v2.7 prints every option as the title had it at its first
   settings apply (`settings       the title's own values at its first apply: ...` and
   continuation lines; crates\spruce-hle\src\settings.rs:594-633). alder v0.7.4 and Birch
@@ -38,23 +37,18 @@ What the checks below rest on:
   as (SERIES_X, taken from spruce's log; rbench holds no table for Series S), never a file's
   values. VERIFIED in the runners' logs.
 - A runner writes every option its settings.ini sets into every block the title applies, the
-  first one included. VERIFIED in the three source runners' code; INFERRED for Hawthorn.
+  first one included. VERIFIED in the three source runners' code.
 - Later, very probably, the title reads storage\settings\settings.xml and applies it. INFERRED;
-  whether it takes a file written on another console is not known. A settings-file experiment
-  with the game settles both; its answers go into TITLE_APPLIES_SETTINGS_XML and
-  TITLE_TAKES_OTHER_CONSOLE_XML below. A source runner's data folder therefore holds no
-  settings.xml, and Hawthorn's launcher puts its profile's file into every Hawthorn run.
+  whether it takes a file written on another console is not known. A runner's data folder
+  therefore holds no settings.xml.
 
 The checks (checks_api adds them to checks.json):
 
 - title.settings          the pins of expect.title_settings, as the runner put them in
-                          (runner.log; Hawthorn: its session.log, imported by the adapter).
+                          (runner.log).
 - title.console_preset    the title's own start values equal its Series X values.
 - title.settings_file     the settings.xml a run's title could load holds the Series X value
                           in every field that has a runner option and is not pinned.
-- title.file_applied      Hawthorn only, when its data folder held a settings.xml: what would
-                          change if the title applied it; `unknown` until the settings-file
-                          experiment has answered (TITLE_APPLIES_SETTINGS_XML).
 - title.profile_container the settings profile container was in place, was rbench's copy,
                           and was not rewritten during the run.
 """
@@ -74,12 +68,6 @@ RX_OWN_HEAD = re.compile(r"^settings\s+the title's own values at its first apply
 RX_CONTINUATION = re.compile(r"^\s{4,}(\S.*)$")
 RX_FIRST_APPLY = re.compile(r"^settings\s+the title's first settings apply: (.*)$")
 RX_PUT_IN = re.compile(r"^(\w+) (.+?)(?: \(the title's (.*)\))?$")
-# Answers of the settings-file experiment, which needs the game: does the title apply a
-# storage\settings\settings.xml after its first settings apply (part 1), and does it take a file written on another
-# console (part 2)? None: not known yet. Enter False or True here once the experiment has answered.
-TITLE_APPLIES_SETTINGS_XML = None
-TITLE_TAKES_OTHER_CONSOLE_XML = None
-RX_TEMPORAL_AA = re.compile(r"title temporal AA requested=([0-9.]+) effective=([0-9.]+)")
 RX_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 RX_HELD_CAP = re.compile(
     r"^frame rate\s+the title's settings held a cap of (\d+) frames a second: made (\d+) \((\w+)\)")
@@ -119,8 +107,8 @@ SERIES_X = {
     "world_height_shadow_quality": "0", "map_msaa": "off", "vrs_enabled": "off", "timecycle_quality": "medium",
     "manual_mip_bias": "0",
 }
-# settings.xml fields that a runner option sets, with the option's key (the same in alder, Birch,
-# spruce and Hawthorn's catalogue).
+# settings.xml fields that a runner option sets, with the option's key (the same in alder, Birch
+# and spruce).
 XML_KEYS = {
     "graphics/gamma": "gamma", "graphics/desiredFPS": "desired_fps",
     "graphics/graphicsQualityPreset": "graphics_quality_preset",
@@ -166,8 +154,7 @@ XML_KEYS = {
     "advancedGraphics/manualMipBias": "manual_mip_bias", "video/resolutionFullscreen": "resolution",
     "video/frameRateLimit": "frame_rate", "video/vSync": "sync_interval",
 }
-# settings.xml fields that no runner can set, with the value of a fresh Series X file. fsrQuality and the
-# UI-plane fields are known to differ in Hawthorn's file; the rest are equal in every file seen so far.
+# settings.xml fields that no runner can set, with the value of a fresh Series X file.
 XML_UNKEYED_SERIES_X = {
     "graphics/fsrQuality": "2", "advancedGraphics/fsrSharpen": "0.2", "advancedGraphics/sharpenEnabled": "true",
     "graphics/anisotropicFiltering": "0", "audio/lowFrequencySoundUpdate": "false", "video/uiOverlay": "false",
@@ -181,17 +168,14 @@ IRRELEVANT_KEYS = ("desired_fps", "graphics_quality_preset", "sharpen_intensity"
 # Options that change the picture but not the work (the brightness): off its value it is a warning, not a fail.
 PICTURE_ONLY_KEYS = ("gamma",)
 CONSOLE_FIELD = "videoCardDescription"
-SESSION_LOGS = ("session.log", "session-previous.log")
 
 
 class GameSettingsError(ValueError):
     """A settings.xml that cannot be read as the title's settings file."""
 
 
-def xml_path(run_dir, runner=None):
+def xml_path(run_dir):
     """Where the title's settings.xml of a run would be."""
-    if runner == "hawthorn":
-        return os.path.join(run_dir, "hawthorn", *XML_PARTS)
     return os.path.join(run_dir, *XML_PARTS)
 
 
@@ -303,9 +287,8 @@ def run_record(run_dir, runner=None, log=None):
 
     {"runner", "xml_file" (relative to the run folder) or None, "xml" {field: value} or None,
      "xml_problem" text or None, "xml_sha256", "xml_is_dump" (true: the title wrote the file during the
-     run, so it holds the values then in force; false: Hawthorn's launcher put it there before the start),
-     "logged" (logged_values) or None, "log_file", "log_problem" text or None,
-     "hawthorn_own" {"console", "values"} or None (Hawthorn's capabilities.json title_own)}.
+     run, so it holds the values then in force; false: it was put there before the start),
+     "logged" (logged_values) or None, "log_file", "log_problem" text or None}.
     `log` may be given when the caller has read runner.log already.
     """
     run_dir = os.path.abspath(run_dir)
@@ -315,9 +298,9 @@ def run_record(run_dir, runner=None, log=None):
         runner = run.get("runner", {}).get("name") if isinstance(run.get("runner"), dict) else None
     given = "settings_xml_given" in (run.get("flags") or [])
     record = {"runner": runner, "xml_file": None, "xml": None, "xml_problem": None, "xml_sha256": None,
-              "xml_is_dump": runner != "hawthorn" and not given, "xml_given": given, "logged": None,
-              "log_file": None, "log_problem": None, "hawthorn_own": None}
-    path = xml_path(run_dir, runner)
+              "xml_is_dump": not given, "xml_given": given, "logged": None,
+              "log_file": "runner.log", "log_problem": None}
+    path = xml_path(run_dir)
     relative = os.path.relpath(path, run_dir)
     if os.path.isfile(path):
         record["xml_file"] = relative
@@ -328,34 +311,8 @@ def run_record(run_dir, runner=None, log=None):
             record["xml"] = parse_settings_xml(data)
         except (OSError, GameSettingsError) as error:
             record["xml_problem"] = "%s: %s" % (relative, error)
-    elif runner == "hawthorn":
-        record["xml_problem"] = "%s does not exist (the launcher runner's run folder held no settings.xml)" % relative
     else:
         record["xml_problem"] = "%s does not exist (the title saved no settings file in this run)" % relative
-    if runner == "hawthorn":
-        own = _load_json(os.path.join(run_dir, "hawthorn", "capabilities.json"))
-        own = own.get("title_own") if isinstance(own, dict) else None
-        if isinstance(own, dict) and isinstance(own.get("values"), dict):
-            record["hawthorn_own"] = {"console": own.get("console"),
-                                      "values": {str(key): str(value) for key, value in own["values"].items()}}
-        # Hawthorn's engine prints the runners' settings lines to its stdout, which the launcher keeps as
-        # %APPDATA%\Hawthorn\session.log (session-previous.log after the next start); the adapter imports
-        # both. In a job of several games they are the last two games': the one to read is the one whose
-        # lines name the folder of the imported game.
-        chosen, present, folder = _imported_session_log(run_dir, run)
-        if chosen is None and present:
-            record["log_problem"] = ("neither %s names the folder of the imported game (%s): their settings lines "
-                                     "are another game's of the launcher runner's job" % (
-                                         " nor ".join("hawthorn\\" + name for name in present), folder))
-            return record
-        if chosen is None:
-            record["log_problem"] = ("the launcher runner's engine prints the title's settings only into its session.log, "
-                                     "and the run folder holds no copy of it (hawthorn\\session.log)")
-            return record
-        log = logcheck.read_log(os.path.join(run_dir, "hawthorn", chosen))
-        record["log_file"] = "hawthorn\\" + chosen
-    else:
-        record["log_file"] = "runner.log"
     if log is None:
         log = logcheck.read_log(os.path.join(run_dir, "runner.log"))
     if log.problem:
@@ -385,52 +342,13 @@ def _read_text(path):
         return None
 
 
-def _imported_session_log(run_dir, run):
-    """(name of the imported session log that belongs to the imported game or None, names present, folder).
-
-    The imported game's folder comes from run.json runner.hawthorn (run_folder, and job_folder for a job of
-    several games). Without it the first log present is taken, as before.
-    """
-    info = ((run.get("runner") or {}).get("hawthorn") or {}) if isinstance(run.get("runner"), dict) else {}
-    info = info if isinstance(info, dict) else {}
-    run_folder, job_folder = info.get("run_folder"), info.get("job_folder")
-    needle = None
-    if isinstance(run_folder, str) and run_folder:
-        needle = ("\\%s\\%s\\" % (job_folder, run_folder)) if isinstance(job_folder, str) and job_folder \
-            else "\\%s\\" % run_folder
-    present = [name for name in SESSION_LOGS if os.path.isfile(os.path.join(run_dir, "hawthorn", name))]
-    if needle is None:
-        return (present[0] if present else None), present, None
-    for name in present:
-        text = _read_text(os.path.join(run_dir, "hawthorn", name)) or ""
-        if needle.lower() in text.replace("/", "\\").lower():
-            return name, present, needle.strip("\\")
-    return None, present, needle.strip("\\")
-
-
 def temporal_aa(run_dir, record):
     """The title's temporal anti-aliasing field (taa) in force in a run:
     {"value", "requested", "source", "problem"}; value None when the files do not tell.
 
-    Hawthorn's engine logs `settings: title temporal AA requested=2.0 effective=1.0` (its session log and
-    engine.log). A source runner leaves the title's own value unless settings.ini sets `taa`.
+    A runner leaves the title's own value unless settings.ini sets `taa`.
     """
     run_dir = os.path.abspath(run_dir)
-    if record.get("runner") == "hawthorn":
-        candidates = []
-        if record.get("log_file"):
-            candidates.append(record["log_file"])
-        candidates.append("hawthorn\\engine.log")
-        for relative in candidates:
-            text = _read_text(os.path.join(run_dir, *relative.split("\\")))
-            found = RX_TEMPORAL_AA.findall(text or "")
-            if found:
-                requested, value = found[-1]
-                return {"value": normal_value(value), "requested": normal_value(requested), "source": relative,
-                        "problem": None}
-        return {"value": None, "requested": None, "source": None,
-                "problem": "no line 'settings: title temporal AA requested= effective=' in %s"
-                           % " or ".join(candidates)}
     ini = os.path.join(run_dir, "data", TITLE_FOLDER, "settings.ini")
     text = _read_text(ini)
     if text is None:
@@ -506,8 +424,8 @@ def find_value(record, field):
     logged = record.get("logged")
     if "/" in field:
         if xml is None and record.get("xml") is not None:
-            return None, ("%s was put into the data folder before the start (by the launcher runner's launcher): it shows "
-                          "what the title could load, not what was in force" % (record.get("xml_file") or "settings.xml"))
+            return None, ("%s was put into the data folder before the start: it shows what the title could load, "
+                          "not what was in force" % (record.get("xml_file") or "settings.xml"))
         if xml is None:
             return None, record.get("xml_problem") or "no settings.xml"
         if field in xml:
@@ -576,7 +494,7 @@ def summary(record, pins=None):
         "logged_put_in": logged.get("put_in") if logged else None,
         "logged_own_complete": bool(logged.get("own_complete")) if logged else False,
         "log_problem": record.get("log_problem"),
-        "start": {"console": start["console"], "values": len(start["values"]),
+        "start": {"values": len(start["values"]),
                   "off_series_x": {key: value for key, (value, _want) in
                                    _differences_from(start["values"], SERIES_X).items()}},
     }
@@ -680,21 +598,12 @@ def _differences_from(values, reference, skip=()):
 
 
 def start_values(record):
-    """The title's own start values a run's files show: {"values", "sources", "console"}.
+    """The title's own start values a run's files show: {"values", "sources"}.
 
-    Source runners: the log (spruce lists all 90, alder and Birch the start value of each option
-    they put in). Hawthorn: capabilities.json title_own (90 values and the console; whether Hawthorn
-    measures it in each run or takes it from a table of its own is not known) and its
-    session.log when imported.
+    They come from the log (spruce lists all 90, alder and Birch the start value of each option
+    they put in).
     """
     values, sources = {}, []
-    console = None
-    own = record.get("hawthorn_own")
-    if own:
-        values.update(own.get("values") or {})
-        console = own.get("console")
-        sources.append("hawthorn\\capabilities.json title_own (%d values, console %s)" % (
-            len(own.get("values") or {}), console or "not recorded"))
     logged = record.get("logged") or {}
     if logged.get("own"):
         for key, value in logged["own"].items():
@@ -702,7 +611,7 @@ def start_values(record):
         sources.append("%s: %s" % (record.get("log_file") or "the log",
                                    "the title's own values at its first apply" if logged.get("own_complete")
                                    else "the title's value of each option the runner put in"))
-    return {"values": values, "sources": sources, "console": console}
+    return {"values": values, "sources": sources}
 
 
 def check_console_preset(record, console):
@@ -716,12 +625,8 @@ def check_console_preset(record, console):
     values = found["values"]
     if not values:
         why = [item for item in (record.get("log_problem"),) if item]
-        if record.get("runner") == "hawthorn":
-            why.append("hawthorn\\capabilities.json has no title_own")
         return "unknown", "", "; ".join(why) or "no file of the run shows the title's start values"
     wrong = _differences_from(values, SERIES_X)
-    if found["console"] not in (None, "series-x"):
-        wrong["console"] = (found["console"], "series-x")
     evidence = "; ".join(found["sources"])
     if wrong:
         observed = ", ".join("%s=%s (Series X: %s)" % (key, value, want) for key, (value, want) in sorted(wrong.items()))
@@ -776,17 +681,11 @@ def _pairs(table, word):
 def check_settings_file(record, pins):
     """title.settings_file: (status, observed, evidence).
 
-    Source runners start without a settings.xml (the data folder holds only the save, the container
+    The runners start without a settings.xml (the data folder holds only the save, the container
     and settings.ini), so a file in the run folder was written by the title during the run: a setup
     screen or a change in its own menu. It is a dump of the settings then in force, so a pin or an
     unpinned field off its value there fails the run.
-    Hawthorn's launcher puts its profile's settings.xml into the run before the start. Any field of
-    it that a runner option sets and that the preset does not pin would be in force if the title
-    applies the file (experiment E1): that fails the run until the preset pins it.
     """
-    hawthorn = record.get("runner") == "hawthorn"
-    want = ("every field of the settings.xml the title could load that a runner option sets is pinned or at "
-            "its Series X value" if hawthorn else "no settings.xml written by the title during the run")
     if record.get("xml_given"):
         return "warn", "a settings.xml was put into the data folder before the start (an experiment)", (
             "%s (sha256 %s): bench.py run --settings-xml; what the title did with it is in runner.log (lines "
@@ -795,26 +694,11 @@ def check_settings_file(record, pins):
         problem = record.get("xml_problem") or ""
         if record.get("xml_file"):
             return "unknown", "", problem
-        if hawthorn:
-            return "pass", "no settings.xml in the launcher runner's run folder", \
-                problem + "; the title had no file to load, like the source runners"
         return "pass", "no settings.xml", problem + "; the title had no file to load and saved none, so every " \
             "setting that is not pinned kept its Series X start value"
     found = file_findings(record, pins)
     where = "%s (sha256 %s, %s)" % (record.get("xml_file"), (record.get("xml_sha256") or "?")[:12],
                                    found["console"] or "no console named")
-    if hawthorn:
-        if found["unpinned"]:
-            return "fail", _pairs(found["unpinned"], "Series X"), (
-                "%s: these fields have a runner option, are not pinned by the preset and would be in force if "
-                "the title applies the file; pin them in the preset (settings and hawthorn.set)" % where)
-        observed = "every keyed field at its Series X value or pinned"
-        if found["pinned"]:
-            observed += "; the file's own values of the pinned fields: " + _pairs(found["pinned"], "pin")
-        if found["picture"]:
-            return "warn", observed + "; picture only: " + _pairs(found["picture"], "Series X"), (
-                "%s: it changes the picture, not the work, if the title applies the file" % where)
-        return "pass", observed, where
     if found["pinned"] or found["unpinned"]:
         return "fail", "; ".join(item for item in (_pairs(found["pinned"], "pin"),
                                                    _pairs(found["unpinned"], "Series X"),
@@ -826,43 +710,6 @@ def check_settings_file(record, pins):
             "the work equal the pins and the Series X values" % where)
     return "warn", "the title saved its settings during the run; their values equal the pins and the Series X " \
         "values", "%s: a setup screen or a change in the title's menu" % where
-
-
-def check_file_applied(record, pins):
-    """title.file_applied, Hawthorn only: what would change if the title applied the settings.xml that
-    Hawthorn's launcher put into the run. Returns None when there is no such file."""
-    if record.get("runner") != "hawthorn" or record.get("xml") is None:
-        return None
-    found = file_findings(record, pins)
-    other_console = bool(found["console"] and found["console"] != "Xbox Series X")
-    if TITLE_APPLIES_SETTINGS_XML is False:
-        return "pass", "the title does not apply a settings.xml after its first settings apply", (
-            "the settings-file experiment, entered in rbench\\gamesettings.py: %s changes "
-            "nothing" % record.get("xml_file"))
-    if other_console and TITLE_TAKES_OTHER_CONSOLE_XML is False:
-        return "pass", "the title does not take a settings.xml written on %s" % found["console"], (
-            "the settings-file experiment, entered in rbench\\gamesettings.py: %s changes "
-            "nothing" % record.get("xml_file"))
-    residual = []
-    if found["unkeyed"]:
-        residual.append("fields no runner can set: " + _pairs(found["unkeyed"], "Series X"))
-    if found["pinned"]:
-        residual.append("pinned fields that hold only if the launcher runner writes its --set values at every settings apply "
-                        "as the source runners do (not seen in the launcher runner): " + _pairs(found["pinned"], "pin"))
-    if found["console"] and found["console"] != "Xbox Series X":
-        residual.append("the file was written on %s" % found["console"])
-    if not residual:
-        return "pass", "the file's fields equal the Series X values and the pins", \
-            "whether or not the title applies %s, it changes nothing" % record.get("xml_file")
-    if TITLE_APPLIES_SETTINGS_XML is True and (not other_console or TITLE_TAKES_OTHER_CONSOLE_XML is True):
-        return "unknown", "; ".join(residual), (
-            "the title applies %s (the settings-file experiment): the residual above is in force unless the launcher runner "
-            "writes its --set values at every settings apply, which its logs do not show" % record.get("xml_file"))
-    return "unknown", "; ".join(residual), (
-        "the launcher runner's launcher put %s into the run's data folder. Whether the title applies a settings.xml after "
-        "its first settings apply, and whether it takes a file written on another console, is not known: the "
-        "settings-file experiment settles it with two short starts of a runner; the residual "
-        "above is in force only if it does" % record.get("xml_file"))
 
 
 PROFILE_WANT = "rbench's copy of the settings profile container in the data folder, unchanged by the run"
@@ -884,10 +731,9 @@ def container_now(run_dir, record):
 
 
 def check_profile_container(run_dir, run):
-    """title.profile_container: (status, observed, evidence) from run.json profile_container and, for a
-    source runner, the container in the run's data folder after the run."""
+    """title.profile_container: (status, observed, evidence) from run.json profile_container and the
+    container in the run's data folder after the run."""
     record = run.get("profile_container") if isinstance(run, dict) else None
-    runner = ((run or {}).get("runner") or {}).get("name") if isinstance((run or {}).get("runner"), dict) else None
     if not isinstance(record, dict):
         return "unknown", "", "run.json does not record the settings profile container"
     if not record.get("in_place"):
@@ -903,8 +749,6 @@ def check_profile_container(run_dir, run):
                                   "told whether the other runs had the same profile options (run: bench.py setup)")
         return "warn", name, ("it is not rbench's vendor copy (vendor: %s): the player's profile options may differ "
                               "from the other runs'" % (str(record.get("vendor_sha256") or "not listed")[:12]))
-    if runner == "hawthorn":
-        return "pass", name, "the launcher runner's run folder holds the same container as rbench's vendor copy"
     now = container_now(run_dir, record)
     if now is None:
         return "unknown", name, "the container is no longer in the run's data folder"

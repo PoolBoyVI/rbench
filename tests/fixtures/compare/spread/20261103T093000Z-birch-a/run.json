@@ -56,7 +56,6 @@
  "failure": null,
  "flags": [],
  "hook_pack": {
-  "hawthorn_own": false,
   "hook_sha256": "d0d0d0d0",
   "plugin_sha256": "e0e0e0e0",
   "provider": "shvi",

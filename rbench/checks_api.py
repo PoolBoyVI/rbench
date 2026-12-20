@@ -11,9 +11,8 @@ The checks, by group (ids in checks.json):
 - run.*          every planned measured pass finished; flags the harness raised (and
                  session_ended when the capture record says the Windows session ended); the PC ran on
                  mains power; the game's frames could be seen on a screen at the start and the end
-                 (run.display); for Hawthorn, Hawthorn's own verdict on the game it played.
-- conditions.*   the rendering conditions of the preset held (logcheck.py). For Hawthorn
-                 they come from the files imported into <run>\hawthorn\.
+                 (run.display).
+- conditions.*   the rendering conditions of the preset held (logcheck.py).
 - clean.*        per measured pass: no pipeline being made, no dropped draw, no hitch
                  line, no exception report inside the pass (logcheck.py).
 - camera.*       per pass: the camera followed the route, and each quarter of the flight
@@ -24,17 +23,15 @@ The checks, by group (ids in checks.json):
 - title.*        the title's own settings (gamesettings.py): the pins the preset names
                  (expect.title_settings) as the runner put them in; the title's start values
                  are its Series X values; the settings.xml the title could load holds nothing
-                 that is neither pinned nor the Series X value; for Hawthorn, what would change
-                 if the title applied the file its launcher put in (`unknown` until a
-                 settings-file experiment has answered); the settings profile container
+                 that is neither pinned nor the Series X value; the settings profile container
                  was rbench's copy and unchanged; the title's temporal anti-aliasing field
                  (taa) is the title's own value or the preset's pin. What the run's files show
                  is kept in checks.json as `title_settings`, so that runs can be compared.
 - capture.backend, runner.integrity, runner.nvprofile, save.kind, hook.pack  (rbench-run-2 runs)
                  how the frames were captured (direct or through the broker; fake measures
                  nothing); the runner's rights against the setting; the runner's NVIDIA
-                 driver profile; the save the run started from (Hawthorn's bundled one for a
-                 parity job); the hook pack that hosted the flight.
+                 driver profile; the save the run started from; the hook pack that hosted the
+                 flight.
 - evidence.unknown  one entry that lists the checks that answered `unknown`.
 - timed.*        a timed run only (run.json "mode": "timed", timed.py): the recording lasted the seconds asked
                  for; the program was still running at the end; it was the window in front; no single frame
@@ -48,7 +45,7 @@ The checks, by group (ids in checks.json):
                  the Lab as it is. What the player says about the game's settings is recorded, not checked.
 
 The checks dispatch on the run's profile (runners.profile_of_run: alder, birch, spruce,
-larp-generic, hawthorn) and its environment prefix, not on the runner's name, so a library
+larp-generic) and its environment prefix, not on the runner's name, so a library
 runner such as `my-alder` (profile alder) or a generic one with its own prefix gets the same
 checks as alder; an rbench-run-1 run is mapped by its runner's name.
 
@@ -80,8 +77,6 @@ The verdict, and the reasoning for each class, so that the next reader can disag
 - The game's frames could not be seen on any screen at the start or at the end of the run (the
   laptop's lid closed with no other screen, or the display off): such a run can fly the whole
   route while PresentMon records nothing, and a closed laptop cools differently from an open one.
-- Hawthorn itself did not accept the game it played (its own results.json status is not
-  complete: a freeze, stalled pictures, its timing check), even if every flight finished.
 - The frame capture is not healthy by results.json capture_health (another swap chain inside
   a measured window, rows of another exe, a window without frame times ...): the report says
   INVALID for these, and checks.json must say the same.
@@ -106,12 +101,11 @@ something the reader should know.
   was loaded, Streamline was not in use, a variable of the runner that the preset does
   not name was set, more than one swap chain presented, the preset file has changed
   since the run, a warm-lap pass (not measured) failed its camera check.
-- The title's temporal anti-aliasing field is not the title's own value (Hawthorn's engine
-  makes it 1 where the title asks 2): what that changes is not known yet.
+- The title's temporal anti-aliasing field is not the title's own value: what that changes
+  is not known yet.
 - Any check answered `unknown`: part of the proof is missing. That is the standing
-  state of three things by design: preset b (with the upscaler off no runner logs a
-  render size), Hawthorn's DLSS model (its log prints 0, its own table), and whether the
-  title applies the settings.xml Hawthorn's launcher puts into its runs (title.file_applied).
+  state of one thing by design: preset b (with the upscaler off no runner logs a render
+  size).
 
 `valid`: no `fail`, no `warn`, hence also no `unknown`.
 """
@@ -132,15 +126,7 @@ FLAG_TEXT = {
     "runner_killed": "the runner did not close when asked and was terminated after the flight",
     "no_profile_container": "the settings profile container was not in the data folder (see title.profile_container)",
     "fake": "the fake runner and a synthetic capture: this run tests the tool and measures nothing",
-    "hawthorn_panel_shown": "the launcher runner drew its performance panel over the measured pictures",
-    "hawthorn_matrix_job": "the launcher runner played the preset as a job of several games; one of them was imported",
-    "hawthorn_after_earlier_game": "the imported launcher-runner game followed an earlier game of the same job, "
-                                   "without a warm lap having been asked for",
-    "hawthorn_game_not_complete": "the launcher runner's own verdict on the imported game is not complete "
-                                  "(see run.hawthorn_own_status)",
     "settings_xml_given": "an experiment: a settings.xml was put into the data folder before the start",
-    "hawthorn_window_closed": "the launcher runner's game window was closed to stop the benchmark (its stop command did not end "
-                              "the job)",
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown): the run was stopped early "
                      "and the capture broker stopped PresentMon in order",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (see runner.nvprofile)",
@@ -220,10 +206,9 @@ def _load_route(name):
     return None, "the route %r is not available (%s; %s)" % (name, problem, file_problem)
 
 
-def _windows(run_dir, run, runner):
+def _windows(run_dir, run):
     """(windows, problem) from the events file by rbench.scenario."""
-    folder = os.path.join(run_dir, "hawthorn") if runner == "hawthorn" else run_dir
-    path = os.path.join(folder, "scenario.jsonl")
+    path = os.path.join(run_dir, "scenario.jsonl")
     if not os.path.isfile(path):
         return [], "%s does not exist" % os.path.relpath(path, run_dir)
     try:
@@ -293,27 +278,7 @@ def _power_entry(machine):
     return entry("run.power", "unknown", want, "", "run.json does not record the power source")
 
 
-def _hawthorn_own_entries(run_dir):
-    """run.hawthorn_own_status: Hawthorn's own verdict on the game that was imported (hawthorn\\results.json).
-    Hawthorn fails a game for a freeze, stalled pictures or its timing check even when every flight finished;
-    such a game is not a measurement for Hawthorn, so it is none for rbench either."""
-    want = "the launcher runner's own status of the imported game: complete"
-    own, problem = _load(os.path.join(run_dir, "hawthorn", "results.json"))
-    if own is None:
-        return [entry("run.hawthorn_own_status", "unknown", want, "", problem)]
-    status = own.get("status")
-    failure = own.get("failure")
-    observed = "status %s" % status
-    if failure:
-        observed += "; failure %s" % (failure if isinstance(failure, str) else json.dumps(failure, sort_keys=True))
-    if status == "complete":
-        return [entry("run.hawthorn_own_status", "pass", want, observed, "hawthorn\\results.json")]
-    return [entry("run.hawthorn_own_status", "fail", want, observed,
-                  "hawthorn\\results.json: the launcher runner did not accept this game itself, so its figures are not a "
-                  "measurement even where its flights finished")]
-
-
-def _camera_entries(run_dir, runner, windows, route, route_problem, speed=1.0):
+def _camera_entries(run_dir, windows, route, route_problem, speed=1.0):
     """camera.track and camera.timing per pass. speed: how many times faster than the route a fake run flew (its
     quarters are then that many times shorter; a real run has 1.0)."""
     out = []
@@ -325,10 +290,8 @@ def _camera_entries(run_dir, runner, windows, route, route_problem, speed=1.0):
         want_track = "within %.2f m of the route, read-back delay up to %.1f s" % (limits["position_m"], limits["lag_max_s"])
         zone = camcheck.zone_of(route, window.get("zone")) if route else None
         name = "p%s-flight-camera.csv" % number
-        candidates = [os.path.join(run_dir, name)]
-        if runner == "hawthorn":
-            candidates.insert(0, os.path.join(run_dir, "hawthorn", name))
-        path = next((item for item in candidates if os.path.isfile(item)), None)
+        path = os.path.join(run_dir, name)
+        path = path if os.path.isfile(path) else None
         track = None
         if route is None:
             out.append(entry("camera.track", "unknown", want_track, "", route_problem, scope))
@@ -689,7 +652,7 @@ def _timed_cap_entries(results, results_problem):
 
 def _timed_checks(run_dir, run, run_id, runner, preset_name):
     checks = []
-    windows, windows_problem = _windows(run_dir, run, runner)
+    windows, windows_problem = _windows(run_dir, run)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("timed", _timed_entries, run, results))
@@ -727,7 +690,7 @@ RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (
 EXPECTED_INTEGRITY = {"standard": ("medium", "low"), "inherit": ("low", "medium", "high", "system")}
 
 
-def _record_entries(run, profile, log, hawthorn):
+def _record_entries(run, profile, log):
     """The checks of the fields rbench-run-2 records: capture.backend, runner.integrity, runner.nvprofile,
     save.kind and hook.pack. An older run records none of them and gets none of these entries."""
     if run.get("schema") != "rbench-run-2":
@@ -747,63 +710,54 @@ def _record_entries(run, profile, log, hawthorn):
 
     runner = run.get("runner") if isinstance(run.get("runner"), dict) else {}
     machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
-    if not hawthorn:
-        setting = runner.get("rights_setting") or "standard"
-        integrity = runner.get("integrity")
-        wanted = EXPECTED_INTEGRITY.get(setting, ())
-        want = "the runner's rights as the setting asks (%s: %s integrity)" % (
-            setting, "the app's" if setting == "inherit" else " or ".join(wanted) or "?")
-        if not integrity:
-            out.append(entry("runner.integrity", "unknown", want, "", "the runner's integrity level was not read"))
-        else:
-            evidence = "run.json runner.integrity, rights_setting %s" % setting
-            if integrity not in wanted and is_fake(run):
-                evidence += "; a fake run starts its stand-in runner with the app's own rights"
-            out.append(entry("runner.integrity", "pass" if integrity in wanted else "warn", want,
-                             "%s integrity" % integrity, evidence))
-        want = "the runner's NVIDIA driver profile set (the shader heap setting)"
-        found = log.find(RX_NVPROFILE) if log is not None and not log.problem else None
-        recorded = runner.get("nvprofile")
-        vendor = machine.get("gpu_vendor")
-        if found and found.group(2) == "set":
-            out.append(entry("runner.nvprofile", "pass", want, "set", log.line_at(found.start())))
-        elif found:
-            out.append(entry("runner.nvprofile", "warn", want, found.group(1), log.line_at(found.start())))
-        elif recorded == "set":
-            out.append(entry("runner.nvprofile", "pass", want, "set", "run.json runner.nvprofile"))
-        elif recorded == "unset":
-            out.append(entry("runner.nvprofile", "warn", want, "not set", "run.json runner.nvprofile"))
-        elif vendor in ("amd", "intel"):
-            out.append(entry("runner.nvprofile", "pass", "no NVIDIA driver profile on this card", vendor,
-                             "run.json machine.gpu_vendor"))
-        else:
-            out.append(entry("runner.nvprofile", "unknown", want, str(recorded or ""),
-                             "neither the log nor run.json says whether it is set"))
+    setting = runner.get("rights_setting") or "standard"
+    integrity = runner.get("integrity")
+    wanted = EXPECTED_INTEGRITY.get(setting, ())
+    want = "the runner's rights as the setting asks (%s: %s integrity)" % (
+        setting, "the app's" if setting == "inherit" else " or ".join(wanted) or "?")
+    if not integrity:
+        out.append(entry("runner.integrity", "unknown", want, "", "the runner's integrity level was not read"))
+    else:
+        evidence = "run.json runner.integrity, rights_setting %s" % setting
+        if integrity not in wanted and is_fake(run):
+            evidence += "; a fake run starts its stand-in runner with the app's own rights"
+        out.append(entry("runner.integrity", "pass" if integrity in wanted else "warn", want,
+                         "%s integrity" % integrity, evidence))
+    want = "the runner's NVIDIA driver profile set (the shader heap setting)"
+    found = log.find(RX_NVPROFILE) if log is not None and not log.problem else None
+    recorded = runner.get("nvprofile")
+    vendor = machine.get("gpu_vendor")
+    if found and found.group(2) == "set":
+        out.append(entry("runner.nvprofile", "pass", want, "set", log.line_at(found.start())))
+    elif found:
+        out.append(entry("runner.nvprofile", "warn", want, found.group(1), log.line_at(found.start())))
+    elif recorded == "set":
+        out.append(entry("runner.nvprofile", "pass", want, "set", "run.json runner.nvprofile"))
+    elif recorded == "unset":
+        out.append(entry("runner.nvprofile", "warn", want, "not set", "run.json runner.nvprofile"))
+    elif vendor in ("amd", "intel"):
+        out.append(entry("runner.nvprofile", "pass", "no NVIDIA driver profile on this card", vendor,
+                         "run.json machine.gpu_vendor"))
+    else:
+        out.append(entry("runner.nvprofile", "unknown", want, str(recorded or ""),
+                         "neither the log nor run.json says whether it is set"))
 
     save = run.get("save") if isinstance(run.get("save"), dict) else {}
-    job = run.get("job") if isinstance(run.get("job"), dict) else {}
-    parity = job.get("parity") == "hawthorn"
-    want = "the launcher runner's bundled save (the parity job with the launcher runner)" if parity else "a recorded save"
+    want = "a recorded save"
     kind, digest = save.get("kind"), save.get("sha256")
     if not kind:
         out.append(entry("save.kind", "unknown", want, "", "run.json records no save kind"))
-    elif parity and kind != "hawthorn-bundled":
-        out.append(entry("save.kind", "fail", want, "%s save" % kind,
-                         "the parity job ranks the runners against the launcher runner only from its bundled save"))
     else:
-        out.append(entry("save.kind", "pass" if digest or hawthorn else "warn", want,
+        out.append(entry("save.kind", "pass" if digest else "warn", want,
                          "%s save%s" % (kind, ", sha256 %s" % str(digest)[:12] if digest else ""),
-                         "run.json save" if digest or hawthorn else "run.json records no hash of the save"))
+                         "run.json save" if digest else "run.json records no hash of the save"))
 
     pack = run.get("hook_pack") if isinstance(run.get("hook_pack"), dict) else {}
     vendor_block = run.get("vendor") if isinstance(run.get("vendor"), dict) else {}
     want = "the verified hook pack hosted the flight"
     hook = pack.get("hook_sha256") or vendor_block.get("hook_sha256")
     plugin = pack.get("plugin_sha256") or vendor_block.get("plugin_sha256")
-    if hawthorn or pack.get("hawthorn_own"):
-        out.append(entry("hook.pack", "pass", "the launcher runner's own hook and plugin", "the launcher runner's own",
-                         "a comparison names this as a caveat"))
-    elif pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
+    if pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
         out.append(entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no hook pack"))
     elif hook and plugin:
         seen = "hook pack %s" % pack["version"] if pack.get("version") is not None else "hook pack"
@@ -830,14 +784,8 @@ def _title_entries(run_dir, run, record, preset, runner, prefix=None):
     out.append(entry("title.console_preset", status, "the title's own start values of %s" % console, observed,
                      evidence))
     status, observed, evidence = gamesettings.check_settings_file(record, expected)
-    want = ("every field of the settings.xml the title could load that a runner option sets is pinned or at its "
-            "Series X value" if runner == "hawthorn" else "no settings.xml written by the title during the run")
-    out.append(entry("title.settings_file", status, want, observed, evidence))
-    applied = gamesettings.check_file_applied(record, expected)
-    if applied is not None:
-        status, observed, evidence = applied
-        out.append(entry("title.file_applied", status, "the settings.xml in the data folder changes nothing in force",
-                         observed, evidence))
+    out.append(entry("title.settings_file", status, "no settings.xml written by the title during the run", observed,
+                     evidence))
     status, observed, evidence = gamesettings.check_profile_container(run_dir, run)
     out.append(entry("title.profile_container", status, gamesettings.PROFILE_WANT, observed, evidence))
     status, want, observed, evidence = gamesettings.check_temporal_aa(gamesettings.temporal_aa(run_dir, record),
@@ -877,8 +825,7 @@ def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
 def run_checks(run_dir):
     """Check the run in `run_dir`, write its checks.json and return the same dict.
 
-    Reads run.json, results.json, the events file, runner.log (the files of <run>\\hawthorn\\
-    for Hawthorn) and the camera CSVs. A missing or damaged input never raises: the checks
+    Reads run.json, results.json, the events file, runner.log and the camera CSVs. A missing or damaged input never raises: the checks
     that needed it answer `unknown`. Only a run folder that cannot be written raises OSError.
     """
     run_dir = os.path.abspath(run_dir)
@@ -893,17 +840,13 @@ def run_checks(run_dir):
         return _timed_checks(run_dir, run, run_id, runner, preset_name)
     # Dispatch on the profile (and the prefix), not the name: my-alder is a alder, tequila a larp-generic.
     profile, prefix = runners.profile_of_run(run)
-    hawthorn = profile == "hawthorn" or runner == "hawthorn"
-    family = not hawthorn and profile in presets.PROFILE_NAMES
-    place = "hawthorn" if hawthorn else runner          # where the run's files are (Hawthorn's own folder)
+    family = profile in presets.PROFILE_NAMES
     checks = []
-    windows, windows_problem = _windows(run_dir, run, place)
+    windows, windows_problem = _windows(run_dir, run)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
-    if hawthorn:
-        checks.extend(_guarded("run", _hawthorn_own_entries, run_dir))
 
     log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
-    checks.extend(_guarded("run", _record_entries, run, profile, log, hawthorn))
+    checks.extend(_guarded("run", _record_entries, run, profile, log))
     preset = None
     try:
         preset = presets.load_preset(preset_name)
@@ -926,18 +869,16 @@ def run_checks(run_dir):
                                     "what the preset sets has changed since",
                                     "run.json preset content sha256 %s, file now %s (file sha256 %s, now %s)"
                                     % (content[:12], now[:12], str(recorded)[:12], preset["sha256"][:12])))
-        if hawthorn:
-            checks.extend(_guarded("conditions", logcheck.hawthorn_conditions, run_dir, preset, run))
-        elif log is not None:
+        if log is not None:
             checks.extend(_guarded("conditions", logcheck.source_conditions, log, profile, preset, run, prefix))
         else:
             checks.append(entry("conditions.runner", "unknown", "a runner of a known profile", str(runner),
                                 "run.json names no runner profile rbench knows"))
 
     title_settings = None
-    expect_as = "hawthorn" if hawthorn else profile if family else None
+    expect_as = profile if family else None
     try:
-        record = gamesettings.run_record(run_dir, place, log)
+        record = gamesettings.run_record(run_dir, runner, log)
         pins = presets.runner_expect(preset, expect_as, prefix).get("title_settings") \
             if preset is not None and expect_as else (preset or {}).get("expect", {}).get("title_settings")
         title_settings = gamesettings.summary(record, pins)
@@ -949,15 +890,12 @@ def run_checks(run_dir):
                             "the title's settings could not be read: %s: %s" % (type(error).__name__, error)))
 
     clock = logcheck.Clock(run)
-    if hawthorn:
-        checks.extend(_guarded("clean", logcheck.hawthorn_cleanliness, run_dir, windows, clock))
-    elif log is not None:
+    if log is not None:
         checks.extend(_guarded("clean", logcheck.cleanliness, log, profile, windows, clock))
 
     route_name = (run.get("route") or {}).get("name") if isinstance(run.get("route"), dict) else None
     route, route_problem = _load_route(route_name or "virage-reference")
-    checks.extend(_guarded("camera", _camera_entries, run_dir, place, windows, route, route_problem,
-                           fake_speed(run)))
+    checks.extend(_guarded("camera", _camera_entries, run_dir, windows, route, route_problem, fake_speed(run)))
 
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))
