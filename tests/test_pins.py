@@ -162,9 +162,10 @@ class RepositoryPins(unittest.TestCase):
         self.assertTrue(self.data["python_embed"]["version"].startswith("3.14."))
         self.assertIn("embed-amd64.zip", self.data["python_embed"]["url"])
 
-    def test_unsigned_and_unpublished_until_decided(self):
+    def test_unsigned_and_published_at_the_projects_page(self):
         self.assertIsNone(pins.signing_publisher(self.data))
-        self.assertIsNone(pins.source_url(self.data))
+        # The project's page on GitHub: About, SOURCE.txt and the update check name it.
+        self.assertRegex(pins.source_url(self.data), r"^https://github\.com/[A-Za-z0-9-]+/rbench$")
 
 
 class Validate(unittest.TestCase):

@@ -165,7 +165,8 @@
     "about": "null while the releases are unsigned: the app's Update then only opens the release page (design 8.5)"
   },
   "source": {
-    "url": null,
-    "about": "the project's https://github.com/<owner>/<repo> page: where the corresponding source and the releases are; null until the publishing decision (design 9.1)"
+    "url": "https://github.com/PoolBoyVI/rbench",
+    "hosts": ["github.com"],
+    "about": "the project's page: where the corresponding source and the releases are (About, SOURCE.txt, the update check)"
   }
 }

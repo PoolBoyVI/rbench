@@ -25,6 +25,11 @@ name: release
 
 on:
   workflow_dispatch:            # a trial of the chosen branch, started by hand
+    inputs:
+      as_release:
+        description: "Rehearse a real release: every release check and file, but no tag and no draft release"
+        type: boolean
+        default: false
   push:
     tags: ["v*.*.*"]
     branches: ["**"]
@@ -54,7 +59,10 @@ jobs:
       # "true" only when the repository holds a signing certificate (design 8.6); then pins.signing.publisher
       # must name the certificate's subject, and the signed setup is checked against it.
       SIGN: ${{ secrets.SIGNING_PFX_BASE64 != '' }}
-      TRIAL: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      # A rehearsal (started by hand with as_release) takes the release's own path, except that it has no tag to
+      # compare and makes no release; a plain trial builds an "unpublished" image.
+      REHEARSAL: ${{ github.event_name == 'workflow_dispatch' && inputs.as_release }}
+      TRIAL: ${{ !startsWith(github.ref, 'refs/tags/v') && !(github.event_name == 'workflow_dispatch' && inputs.as_release) }}
       # "true" only while the hook pack's repository is private and the repository holds a read token for it.
       HOOK_TOKEN: ${{ secrets.HOOK_PACK_TOKEN != '' }}
     steps:
@@ -80,7 +88,9 @@ jobs:
           if ($env:TRIAL -eq 'true') {
             "TRIAL of rbench $version from $env:GITHUB_SHA: no tag, no release"
           } else {
-            if ($env:TAG -ne "v$version") { throw "tag $env:TAG is not v$version (rbench/__init__.py)" }
+            if ($env:REHEARSAL -eq 'true') {
+              "REHEARSAL of the release of rbench $version from $env:GITHUB_SHA: no tag, no draft release"
+            } elseif ($env:TAG -ne "v$version") { throw "tag $env:TAG is not v$version (rbench/__init__.py)" }
             python -I tools/build_dist.py --check-release $env:PROJECT
             if ($LASTEXITCODE) { throw 'the pins do not fit this release' }
           }
