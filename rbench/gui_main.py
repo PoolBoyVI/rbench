@@ -48,7 +48,7 @@ import threading
 import time
 import traceback
 
-from . import __version__, config, events, host_dialogs, hostbridge, jobs, paths, server, updates, webview2
+from . import __version__, config, events, fileio, host_dialogs, hostbridge, jobs, paths, server, updates, webview2
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_NO_WEBVIEW2 = 0, 1, 2, 3
 APP_LOG = "app.log"
@@ -122,8 +122,12 @@ def parse_args(argv):
 # ---------------------------------------------------------------- logs
 
 class _QuietRotatingHandler(logging.handlers.RotatingFileHandler):
+    failed = None                           # the first write error, as text (AppLog then moves to another file)
+
     def handleError(self, record):          # never write to sys.stderr: that is this log again
-        pass
+        if self.failed is None:
+            error = sys.exc_info()[1]
+            self.failed = "%s: %s" % (type(error).__name__, error) if error is not None else "unknown error"
 
 
 class AppLog:
@@ -131,21 +135,42 @@ class AppLog:
 
     def __init__(self, folder):
         self.folder = folder
-        self.path = os.path.join(folder, APP_LOG)
+        # The file is opened once here, to learn now whether it can be written: one that cannot gets a file of
+        # this process beside it, and the reason is the log's first line (self.problem).
+        self.path, self.problem = fileio.log_path(folder, APP_LOG)
         self.logger = logging.getLogger("rbench.app.%d" % id(self))
         self.logger.propagate = False
         self.logger.setLevel(logging.INFO)
         try:
-            os.makedirs(folder, exist_ok=True)
+            if self.path is None:
+                raise OSError(self.problem)
             self.handler = _QuietRotatingHandler(self.path, maxBytes=LOG_BYTES, backupCount=LOG_BACKUPS,
                                                  encoding="utf-8", delay=True)
         except OSError:
             self.handler = logging.NullHandler()
         self.handler.setFormatter(logging.Formatter("%(message)s"))
         self.logger.addHandler(self.handler)
+        if self.problem:
+            self("LOG: %s; writing here instead" % self.problem)
 
     def __call__(self, text):
         self.logger.info("%s %s", events.utc_now(), text)
+        failed = getattr(self.handler, "failed", None)
+        if failed and not self.problem:
+            # A write failed after the file had opened (the handler never raises): from now on a file of this
+            # process, so that the rest of the session is not lost.
+            self.problem = "%s could not be written (%s)" % (self.path, failed)
+            spare = os.path.join(self.folder, "%s.%d.log" % (os.path.splitext(APP_LOG)[0], os.getpid()))
+            try:
+                handler = _QuietRotatingHandler(spare, maxBytes=LOG_BYTES, backupCount=1, encoding="utf-8", delay=True)
+                handler.setFormatter(logging.Formatter("%(message)s"))
+                self.logger.removeHandler(self.handler)
+                self.logger.addHandler(handler)
+                self.handler, self.path = handler, spare
+                self.logger.info("%s LOG: %s; writing here instead", events.utc_now(), self.problem)
+                self.logger.info("%s %s", events.utc_now(), text)
+            except OSError:
+                pass
 
     def close(self):
         self.logger.removeHandler(self.handler)

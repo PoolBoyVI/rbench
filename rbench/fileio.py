@@ -23,3 +23,21 @@ def replace(temporary, path, limit_s=BUSY_RETRY_S):
             if time.monotonic() >= end:
                 raise
             time.sleep(0.05)
+
+
+def log_path(folder, name):
+    """Where a log file can really be written: (path, problem). The folder's own file when it can be opened for
+    appending; else a file of this process beside it ("<name>.<process id>.log"), with the reason in problem; else
+    (None, problem). A log that cannot be opened must not stay silent: an app whose logs stopped is blind exactly
+    when something went wrong."""
+    wanted = os.path.join(folder, name)
+    problem = None
+    for path in (wanted, os.path.join(folder, "%s.%d.log" % (os.path.splitext(name)[0], os.getpid()))):
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return path, problem
+        except OSError as error:
+            problem = problem or "%s cannot be written (%s: %s)" % (wanted, type(error).__name__, error)
+    return None, problem

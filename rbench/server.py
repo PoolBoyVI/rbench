@@ -36,7 +36,7 @@ import time
 import traceback
 import urllib.parse
 
-from . import __version__, api as api_module, events, hostbridge, paths
+from . import __version__, api as api_module, events, fileio, hostbridge, paths
 
 HOST = "127.0.0.1"
 COOKIE = "rbench_session"
@@ -403,8 +403,11 @@ class AppServer:
         logger.propagate = False
         logger.setLevel(logging.INFO)
         try:
-            os.makedirs(self.log_dir, exist_ok=True)
-            handler = logging.handlers.RotatingFileHandler(os.path.join(self.log_dir, LOG_NAME), maxBytes=LOG_BYTES,
+            # The file of this folder when it can be written, else one of this process beside it (fileio.log_path).
+            path, problem = fileio.log_path(self.log_dir, LOG_NAME)
+            if path is None:
+                raise OSError(problem)
+            handler = logging.handlers.RotatingFileHandler(path, maxBytes=LOG_BYTES,
                                                            backupCount=LOG_BACKUPS, encoding="utf-8", delay=True)
         except OSError:
             handler = logging.NullHandler()

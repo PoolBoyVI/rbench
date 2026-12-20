@@ -44,5 +44,37 @@ class Replace(unittest.TestCase):
                 fileio.replace(path + ".tmp", path, limit_s=0.2)
 
 
+class LogPath(unittest.TestCase):
+    """Live: the app's log files stopped being written after its first start, and nothing said so."""
+
+    def setUp(self):
+        import tempfile, shutil
+        self.root = tempfile.mkdtemp(prefix="rbench-test-logpath-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_the_folders_own_file_when_it_can_be_written(self):
+        from rbench import fileio
+        folder = os.path.join(self.root, "logs")
+        path, problem = fileio.log_path(folder, "app.log")
+        self.assertEqual((path, problem), (os.path.join(folder, "app.log"), None))
+        self.assertTrue(os.path.isfile(path))
+
+    def test_a_file_of_this_process_when_it_cannot(self):
+        from rbench import fileio
+        folder = os.path.join(self.root, "logs")
+        os.makedirs(os.path.join(folder, "app.log"))            # a folder in the file's place: it cannot be opened
+        path, problem = fileio.log_path(folder, "app.log")
+        self.assertEqual(path, os.path.join(folder, "app.%d.log" % os.getpid()))
+        self.assertIn("cannot be written", problem)
+
+    def test_nothing_when_the_folder_cannot_be_made(self):
+        from rbench import fileio
+        blocker = os.path.join(self.root, "blocker")
+        open(blocker, "w").close()
+        path, problem = fileio.log_path(os.path.join(blocker, "logs"), "app.log")
+        self.assertIsNone(path)
+        self.assertIn("cannot be written", problem)
+
+
 if __name__ == "__main__":
     unittest.main()

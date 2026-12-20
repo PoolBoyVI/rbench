@@ -132,6 +132,7 @@
   function addRunsDialog(current, onDone) {
     const chosen = new Set(current);
     const list = slot();
+    let count = () => {};
     RB.api.get("/api/runs").then(runs => {
       fill(list, runs.length ? h("div", {class: "table-wrap"}, h("table", null,
         h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Date (UTC)"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"),
@@ -139,16 +140,22 @@
         h("tbody", null, runs.map(r => {
           const box = h("input", {type: "checkbox", "aria-label": `${RB.nameOf(r.runner)} ${RB.stamp(r.id)}`});
           box.checked = chosen.has(r.id);
-          box.addEventListener("change", () => { if (box.checked) chosen.add(r.id); else chosen.delete(r.id); });
+          box.addEventListener("change", () => { if (box.checked) chosen.add(r.id); else chosen.delete(r.id); count(); });
           return h("tr", null, h("td", null, box), h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))),
             h("td", {class: "sub"}, r.build_label || r.build || "-"), h("td", null, r.preset || "-"), h("td", {class: "sub"}, r.label || ""),
             h("td", null, RB.verdictBadge(r.verdict, r.status)), h("td", {class: "num"}, RB.fmt(r.fps_mean_of_zones, 2)));
         })))) : h("p", {class: "sub"}, "No runs yet."));
     }).catch(error => fill(list, RB.errorBox(error, "The runs could not be listed")));
-    RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, "Choose runs to compare"), RB.button("Close", RB.closeModal, "ghost")),
+    // The button that applies the ticks is at the top and at the bottom of the list (it can be long), and says how
+    // many runs it will compare; leaving without it is called Cancel, never Close.
+    const apply = () => { RB.closeModal(); onDone([...chosen]); };
+    const buttons = [RB.button("Compare", apply, "primary"), RB.button("Compare", apply, "primary")];
+    count = () => { for (const b of buttons) b.textContent = `Compare ${chosen.size} run${chosen.size === 1 ? "" : "s"}`; };
+    count();
+    RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, "Choose runs to compare"),
+        h("div", {class: "row"}, RB.button("Cancel", RB.closeModal, "ghost"), buttons[0])),
       h("p", {class: "sub"}, "Ticked runs are compared; repeats of the same build are combined into one row."), list,
-      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"),
-        RB.button("Compare", () => { RB.closeModal(); onDone([...chosen]); }, "primary"))), {label: "Choose runs to compare"});
+      h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buttons[1])), {label: "Choose runs to compare"});
   }
 
   RB.views.compare = async ctx => {
