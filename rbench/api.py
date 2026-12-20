@@ -610,6 +610,7 @@ class Api:
             item["kind"] = "library"
             found.append(item)
         known = {item["id"] for item in found}
+        colors = {item.get("color") for item in found}
         for name in runners.runner_ids(self.cfg):
             if name in known:
                 continue
@@ -617,10 +618,11 @@ class Api:
                 definition = runners.resolve(self.cfg, name)
             except KeyError:
                 continue
-            profile = definition.profile.name
+            color = library.next_color(colors)
+            colors.add(color)
             found.append({"id": name, "display_name": definition.display_name, "name": definition.display_name,
-                          "kind": definition.kind, "profile": profile,
-                          "color": library.PROFILE_COLORS.get(profile), "source": {"kind": definition.kind},
+                          "kind": definition.kind, "profile": definition.profile.name,
+                          "color": color, "source": {"kind": definition.kind},
                           "builds": [{"key": definition.build_key, "label": runners.build_label(definition),
                                       "kind": definition.kind, "exe_sha256": None, "added_utc": None}],
                           "default_build": definition.build_key, "update": None, "cache_bytes": None,

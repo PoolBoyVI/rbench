@@ -164,7 +164,7 @@ class Ids(Base):
             library.get_build(self.cfg, added["runner"], "exe-000000000000")
         self.assertEqual(caught.exception.code, "not_found")
 
-    def test_colours_follow_the_profile_then_the_order(self):
+    def test_colours_follow_the_order(self):
         colours = []
         for index, (prefix, build_id, name) in enumerate([("BIRCH", BIRCH_ID, "birch.exe"), ("LARP", ALDER_ID, "alder.exe"),
                                                           ("LARP", ALDER_ID, "alder.exe"), ("TEQUILA", None, "t.exe"),
@@ -172,7 +172,8 @@ class Ids(Base):
             exe = self.runner_folder("runner-%d" % index, exe_name=name, prefix=prefix, build_id=build_id)
             added = library.add_picked(self.cfg, exe)
             colours.append(library.get_runner(self.cfg, added["runner"])["color"])
-        self.assertEqual(colours[:3], ["#e76624", "#338ced", "#00a888"])
+        self.assertEqual(colours[:3], list(library.PALETTE))
+        self.assertEqual(colours[:3], ["#338ced", "#e76624", "#00a888"])
         self.assertEqual(colours[3:], list(library.EXTRA_COLORS[:2]))
         self.assertEqual(len(set(colours)), 5)
 
@@ -196,7 +197,7 @@ class Picked(Base):
         build = library.get_build(self.cfg, added["runner"], added["build"])
         self.assertEqual(build["schema"], "app-build-1")
         self.assertEqual(build["runner"], added["runner"])
-        self.assertEqual(build["profile"], "alder")
+        self.assertEqual(build["profile"], "larp-generic")
         self.assertEqual(build["source"]["kind"], "picked")
         self.assertEqual(build["exe"]["sha256"], exe_sha)
         self.assertEqual(build["exe"]["build_id"], "ALDER:dev")
@@ -343,7 +344,7 @@ class Picked(Base):
         exe = self.runner_folder(stray=True)
         found = library.inspect_program(self.cfg, exe)
         self.assertTrue(found["ok"])
-        self.assertEqual(found["profile"], "alder")
+        self.assertEqual(found["profile"], "larp-generic")
         self.assertEqual(found["suggested_name"], "alder")
         self.assertTrue(found["shader_dir"].endswith("shader-replace"))
         self.assertEqual(found["d3d12"], "runtime")
@@ -386,7 +387,7 @@ class Records(Base):
         self.assertEqual(entry["kind"], "library")
         self.assertEqual(entry["default_build"], second["build"])
         self.assertEqual({build["key"] for build in entry["builds"]}, {first["build"], second["build"]})
-        self.assertEqual(entry["profile"], "alder")
+        self.assertEqual(entry["profile"], "larp-generic")
         library.set_default_build(self.cfg, first["runner"], first["build"])
         self.assertEqual(library.default_build(self.cfg, first["runner"]), first["build"])
         with self.assertRaises(library.UnknownBuild):
@@ -670,7 +671,7 @@ class Releases(ServerBase):
         self.assertEqual(source["asset_bytes"], len(data))
         self.assertEqual(source["checked_by"], ["github-digest", "SHA256SUMS.txt"])
         self.assertFalse(source["prerelease"])
-        self.assertEqual(build["profile"], "alder")
+        self.assertEqual(build["profile"], "larp-generic")
         self.assertEqual(build["exe"]["name"], "alder.exe")
         self.assertEqual(build["label"], "v0.7.6 (release, exe %s)" % build["exe"]["sha256"][:8])
         runner = library.get_runner(self.cfg, "alder")

@@ -75,10 +75,9 @@ HASH_METHOD = ("SHA-256 of the UTF-8 text made of one line '<path>\\t<size>\\t<s
                "('7952987A/saves/...'), the lines sorted by path")
 PROFILE_HASH_METHOD = "datadir.digest: the same lines for the container's files, paths relative to the container"
 
-# Where a runner keeps its data without <P>_DATA_DIR: <exe dir>\data when it exists (alder, Birch), else
-# %LOCALAPPDATA%\<folder>\data.
+# Where a runner of an old configuration file keeps its data without <P>_DATA_DIR: <exe dir>\data when it exists,
+# else %LOCALAPPDATA%\<folder>\data.
 DEFAULT_DATA = {"alder": "larp", "birch": "birch", "spruce": "spruce"}
-BESIDE_EXE = ("alder", "birch")
 _BUSY_RETRY_S = 10.0
 
 
@@ -443,7 +442,7 @@ def find_data_folders(cfg, environ=None):
             add(os.path.join(folder, "data"), runner if isinstance(runner, str) else None, "play")
     for runner, entry in configured.items():
         exe = entry.get("exe") if isinstance(entry, dict) else None
-        if runner in BESIDE_EXE and isinstance(exe, str) and exe:
+        if isinstance(exe, str) and exe:
             add(os.path.join(os.path.dirname(exe), "data"), runner, "beside-exe")
     local = environ.get("LOCALAPPDATA")
     if local:

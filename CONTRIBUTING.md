@@ -71,7 +71,7 @@ A hit of the private list is reported by its line number, never by its text.
 
 ## Runner support
 
-rbench supports runners of one family through profiles (`rbench/runners.py`). To ask for support of another runner,
+rbench supports runners of one family through one profile (`rbench/runners.py`). To ask for support of another runner,
 open a "Runner support" issue: the runner must be open source with a public repository. Say how it is started, its
 environment-variable prefix and the lines of its log that matter; a pull request adds a constructed log fixture in
 that format, never a log of your PC.

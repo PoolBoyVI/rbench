@@ -11,8 +11,8 @@ put beside the program for the run. So each build gets one stable host folder pe
         D3D12\D3D12Core.dll        from the shared runtime when the payload has none (design 4.3)
         .rbench-host.json          the record: build key, exe SHA-256, where D3D12 came from, starts
 
-The folder stays the same as long as the build exists, because alder and Birch hash the host path, the exe bytes,
-D3D12Core.dll and the shader paths into their warm-cache identity: a new host path costs one slow start (design
+The folder stays the same as long as the build exists, because runners of the family hash the host path, the exe
+bytes, D3D12Core.dll and the shader paths into their warm-cache identity: a new host path costs one slow start (design
 4.3). sync_host copies only when there is no host, when the program or the D3D12 runtime in it no longer match, or
 when forced, and it never writes outside the runner's hosts folder.
 

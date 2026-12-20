@@ -56,10 +56,9 @@ PIPELINE_LISTS = "pipeline-lists"
 D3D12_FOLDER = "D3D12"
 D3D12_CORE = "D3D12Core.dll"
 # Runner identity colours (design 6): validated for colour-vision deficiency on the dark surface, assigned once in
-# this order and kept. The profile's own colour is preferred when it is free.
+# this order and kept.
 PALETTE = ("#338ced", "#e76624", "#00a888")
 EXTRA_COLORS = ("#c46fd6", "#c9a227", "#e05d8b")        # beyond three runners; not validated for CVD
-PROFILE_COLORS = {"alder": "#338ced", "birch": "#e76624", "spruce": "#00a888"}
 # Folder names that say nothing about the runner (a picked program in a cargo output folder).
 GENERIC_FOLDERS = {"release", "debug", "bin", "target", "x86_64-pc-windows-msvc", "build", "dist", "out", "x64",
                    "win64", "windows", "program files", "downloads", "desktop", "documents"}
@@ -451,21 +450,23 @@ def _seed_of_program(exe_path):
     return os.path.splitext(os.path.basename(exe_path))[0]
 
 
-def _color_for(cfg, profile):
+def next_color(used):
+    """The first identity colour no runner has yet (used: the colours taken); past the last one they repeat."""
+    colors = PALETTE + EXTRA_COLORS
+    for color in colors:
+        if color not in used:
+            return color
+    return colors[len(used) % len(colors)]
+
+
+def _color_for(cfg):
     used = set()
     for runner_id in runner_ids(cfg):
         try:
             used.add(get_runner(cfg, runner_id).get("color"))
         except LibraryError:
             continue
-    preferred = PROFILE_COLORS.get(profile)
-    if preferred and preferred not in used:
-        return preferred
-    for color in PALETTE + EXTRA_COLORS:
-        if color not in used:
-            return color
-    colors = PALETTE + EXTRA_COLORS
-    return colors[len(used) % len(colors)]
+    return next_color(used)
 
 
 def clean_display_name(text, fallback):
@@ -697,7 +698,7 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     lists = pipeline_dir if pipeline_dir and os.path.isdir(pipeline_dir) else find_pipeline_lists(exe_dir)
     if lists:
         items.append((lists, PIPELINE_LISTS))
-    elif detection.get("profile") == "spruce" or (detection.get("features") or {}).get("pipeline_lists"):
+    elif (detection.get("features") or {}).get("pipeline_lists"):
         warnings.append("no pipeline-lists folder beside the program: its first start makes every pipeline anew")
 
     wanted = detection.get("d3d12_sdk_version")
@@ -837,7 +838,7 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                       "source": dict(runner_source),
                       "detected": {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                    "family": detection.get("family") or "larp", "build_id": detection.get("build_id")},
-                      "color": _color_for(cfg, profile), "default_build": key, "added_utc": _now(),
+                      "color": _color_for(cfg), "default_build": key, "added_utc": _now(),
                       "update": None, "nvprofile": {}, "unavailable_since": None}
         else:
             merged = dict(record.get("source") or {})

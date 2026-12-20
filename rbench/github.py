@@ -229,7 +229,7 @@ def _score(name, repo_name):
 
 def asset_pattern(asset_name, tag):
     """A pattern that finds "the same" asset in a later release: the tag (and the tag without its leading v)
-    in the name become a wildcard, e.g. spruce-v2.9-windows-x64.zip -> spruce-(.+)-windows-x64\\.zip."""
+    in the name become a wildcard, e.g. runner-v2.9-windows-x64.zip -> runner-(.+)-windows-x64\\.zip."""
     escaped = re.escape(asset_name)
     for version in sorted({tag, tag[1:] if tag[:1] in "vV" else tag} - {""}, key=len, reverse=True):
         token = re.escape(version)

@@ -200,8 +200,8 @@ class RecordBlocksTest(unittest.TestCase):
 
     def definition(self, nvprofile=None, build=None):
         record = {"id": "my-alder", "nvprofile": nvprofile} if nvprofile is not None else {"id": "my-alder"}
-        return runners.RunnerDef("my-alder", "alder (my fork)", runners.PROFILES["alder"], "LARP", "alder.exe", 600,
-                                 150, "exe-0123456789ab", "library", build or {}, record)
+        return runners.RunnerDef("my-alder", "alder (my fork)", runners.GENERIC, "LARP", "alder.exe", 1200,
+                                 600, "exe-0123456789ab", "library", build or {}, record)
 
     def test_nvprofile_is_what_the_library_recorded_for_the_build(self):
         # library.apply_nvprofile (WP-E2) keeps runner.json nvprofile[<build key>] = {state, code, utc}.
@@ -552,11 +552,11 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(record["starts"], 2)
         self.assert_clean()
 
-    def test_library_runners_use_their_profile_and_prefix(self):
-        # Acceptance (WP-A): "my-alder" (profile alder) and "tequila" (larp-generic, prefix TEQUILA from the build's
-        # detection) run with their profile's prefix and write rbench-run-2 with the 7.3.3b blocks.
+    def test_library_runners_use_the_one_profile_and_their_prefix(self):
+        # Acceptance (WP-A): "my-alder" (prefix LARP) and "tequila" (prefix TEQUILA from the build's detection)
+        # run with the profile larp-generic and their own prefix and write rbench-run-2 with the 7.3.3b blocks.
         library = core_support.stub_library_module()
-        for runner, profile, prefix, build in (("my-alder", "alder", "LARP", "exe-0123456789ab"),
+        for runner, profile, prefix, build in (("my-alder", "larp-generic", "LARP", "exe-0123456789ab"),
                                                ("tequila", "larp-generic", "TEQUILA", "rel-v1.0.0-01234567")):
             with self.subTest(runner=runner):
                 result = core_support.run_fake(self.work, runner=runner, zones="1", library=library, capture=True,
@@ -567,7 +567,7 @@ class HarnessTest(unittest.TestCase):
                 self.assertIn("-%s-a" % runner, os.path.basename(result["run_dir"]))
                 block = record["runner"]
                 self.assertEqual((block["name"], block["profile"], block["prefix"], block["generic"]),
-                                 (runner, profile, prefix, profile == "larp-generic"))
+                                 (runner, profile, prefix, True))
                 for key in ("display_name", "exe_name", "integrity", "rights_setting", "nvprofile", "exit_code",
                             "host_dir", "process_id"):
                     self.assertIn(key, block)
@@ -583,7 +583,7 @@ class HarnessTest(unittest.TestCase):
                 for name in own:
                     self.assertTrue(name.startswith(prefix + "_"), name)
                 self.assertEqual(runners.profile_of_run(record), (profile, prefix))
-                self.assertEqual("generic_profile" in record["flags"], profile == "larp-generic")
+                self.assertIn("generic_profile", record["flags"])
                 with open(os.path.join(result["run_dir"], "runner.log"), "r", encoding="utf-8",
                           errors="replace") as handle:
                     self.assertIn("(%s_RESOLUTION)" % prefix, handle.read())

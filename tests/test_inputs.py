@@ -96,9 +96,9 @@ class ScriptInputTest(unittest.TestCase):
 class RunnerDefinitionTest(unittest.TestCase):
     def test_deadlines_of_the_continuation(self):
         self.assertEqual({name: d.startup_timeout_s for name, d in runners.SOURCE_RUNNERS.items()},
-                         {"alder": 600, "birch": 600, "spruce": 1200})
+                         {"alder": 1200, "birch": 1200, "spruce": 1200})
         self.assertEqual({name: d.accept_until_s for name, d in runners.SOURCE_RUNNERS.items()},
-                         {"alder": 150, "birch": 300, "spruce": 600})
+                         {"alder": 600, "birch": 600, "spruce": 600})
         self.assertEqual([d.prefix for d in runners.SOURCE_RUNNERS.values()], ["LARP", "BIRCH", "SPRUCE"])
 
     def test_progress_markers(self):

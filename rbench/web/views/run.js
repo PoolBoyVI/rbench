@@ -16,8 +16,7 @@
                        presentmon: "PresentMon", vendor: "Graphics vendor", host: "Runner host folder",
                        profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power",
                        "capture-leftover": "No frame capture left over from an earlier run", job: "No other job is running",
-                       "analysis-modules": "Analysis modules", proxy: "Flight hook loader",
-                       "spruce-crashed-list": "Shaders this runner gave up on"};
+                       "analysis-modules": "Analysis modules", proxy: "Flight hook loader"};
   // Checks made once per runner carry its id after a fixed start: "host-<runner>" is that runner's host folder.
   const CHECK_PREFIXES = [["host-", "Runner host folder"], ["first-start-", "First start of this build"], ["cache-", "Shader cache"]];
   const checkTitle = id => {

@@ -25,9 +25,6 @@
   ];
   RB.ZONES = [{zone: 1, name: "island-road", s: 60}, {zone: 2, name: "downtown", s: 60}, {zone: 3, name: "coast", s: 60},
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
-  // Runner identity colours (design 6) for runs whose runner is no longer in the library; the library's own colour
-  // wins when it has one.
-  RB.PROFILE_COLORS = {alder: "#338ced", birch: "#e76624", spruce: "#00a888"};
   RB.NEUTRAL = "#a6adbb";
   RB.SURFACE = "#16181d";
   RB.GRID = "#2a2e37";
@@ -409,8 +406,7 @@
   RB.colorOf = id => {
     const found = RB.runner(id);
     if (found && found.color) return found.color;
-    if (found && RB.PROFILE_COLORS[found.profile]) return RB.PROFILE_COLORS[found.profile];
-    return RB.PROFILE_COLORS[id] || looseColor(id);
+    return looseColor(id);
   };
   const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",

@@ -381,7 +381,7 @@ class RealLibrary(unittest.TestCase):
         job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
         record = jobs.read_record(self.cfg, job_id)
         self.assertEqual([item["status"] for item in record["runs"]], ["complete", "complete"])
-        expected = ((alder, "alder", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
+        expected = ((alder, "larp-generic", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
         for item, (added, profile, prefix, nvprofile) in zip(record["runs"], expected):
             with self.subTest(runner=added["runner"]):
                 run = runone.read_run(os.path.join(self.work, "runs", item["run_id"]))
@@ -397,7 +397,7 @@ class RealLibrary(unittest.TestCase):
                 self.assertEqual(runners.profile_of_run(run), (profile, prefix))
                 self.assertEqual(sorted(name for name in run["env"] if name.endswith("_DATA_DIR")),
                                  ["%s_DATA_DIR" % prefix])
-                self.assertEqual("generic_profile" in run["flags"], profile == "larp-generic")
+                self.assertIn("generic_profile", run["flags"])
         self.assertFalse(core_support.lock_exists(self.work))
         self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
 

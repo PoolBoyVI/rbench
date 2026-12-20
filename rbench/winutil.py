@@ -902,7 +902,7 @@ def remove_console_close_handler(token):
 
 def keep_awake(on):
     """Hold (or drop) the request that keeps the system and the display awake.
-    spruce makes no such request itself, and a scripted pad is not user activity."""
+    A runner may make no such request itself, and a scripted pad is not user activity."""
     flags = 0x80000000 | (0x00000001 | 0x00000002 if on else 0)
     kernel32.SetThreadExecutionState(flags)
 

@@ -7,7 +7,7 @@ Started as:  python -I <app>/rbench/fake_runner.py run <game exe> --execute [...
 It lives in the package (not in tests\) so that fake mode also works from an installed app, which has no
 tests folder; tests/fake_runner.py re-exports it for the tests that import its helpers.
 
-It behaves like a source runner with the flight plugin inside wherever the
+It behaves like a runner of the family with the flight plugin inside wherever the
 harness looks: start-up lines in the runners' log format on stdout and stderr,
 a small window that ends the process with code 0 on WM_SYSCOMMAND / SC_CLOSE,
 the hook's log line, and the plugin's scenario.jsonl and camera CSV files with
@@ -15,9 +15,8 @@ real QueryPerformanceCounter stamps. It reads the same BENCHMARK_* environment
 as the plugin and refuses what the plugin refuses.
 
 Environment:
-  RBENCH_FAKE_PROFILE   the runner profile it plays (alder, birch, spruce, larp-generic); the harness sets it
-  RBENCH_FAKE_PREFIX    its environment prefix (LARP, BIRCH, SPRUCE, or any other for a generic runner); without
-                        it the prefix is the one of the <PREFIX>_DATA_DIR variable the harness set
+  RBENCH_FAKE_PREFIX    its environment prefix (LARP, TEQUILA, ...); the harness sets it. Without it the prefix
+                        is the one of the <PREFIX>_DATA_DIR variable the harness set
   RBENCH_FAKE_PLAY      1: "play once" (runone.play_once): no hook and no plugin; it writes a settings profile
                         container (and, with RBENCH_FAKE_PLAY_SAVE=1, a save slot) into its data folder as a
                         player would, and ends by itself after RBENCH_FAKE_PLAY_S fake seconds (default 60)
@@ -129,31 +128,23 @@ def log(level, module, text):
 
 # ------------------------------------------------------------------ identity
 
-PROFILE_CRATES = {"alder": ("LARP", "larp"), "birch": ("BIRCH", "birch"), "spruce": ("SPRUCE", "spruce")}
-
-
 def runner_identity():
-    """(prefix, profile, crate) of the runner this process plays: from RBENCH_FAKE_PROFILE and RBENCH_FAKE_PREFIX
-    when the harness set them, else from the <PREFIX>_DATA_DIR variable it set (LARP, BIRCH, SPRUCE first)."""
-    profile = (os.environ.get("RBENCH_FAKE_PROFILE") or "").strip()
+    """(prefix, crate) of the runner this process plays: the prefix from RBENCH_FAKE_PREFIX when the harness set
+    it, else from the <PREFIX>_DATA_DIR variable it set; the crate, as the log lines spell it, is the prefix in
+    lower case."""
     prefix = (os.environ.get("RBENCH_FAKE_PREFIX") or "").strip().upper()
     if not prefix:
-        if profile in PROFILE_CRATES:
-            prefix = PROFILE_CRATES[profile][0]
-        else:
-            known = [p for p, _crate in PROFILE_CRATES.values() if os.environ.get(p + "_DATA_DIR")]
-            others = sorted(name[:-len("_DATA_DIR")] for name in os.environ
-                            if name.upper().endswith("_DATA_DIR") and not name.upper().startswith("RBENCH_"))
-            prefix = (known or others or ["LARP"])[0].upper()
-    if profile not in PROFILE_CRATES and profile != "larp-generic":
-        profile = next((name for name, (p, _crate) in PROFILE_CRATES.items() if p == prefix), "larp-generic")
-    crate = PROFILE_CRATES[profile][1] if profile in PROFILE_CRATES else prefix.lower()
-    return prefix, profile, crate
+        others = sorted(name[:-len("_DATA_DIR")] for name in os.environ
+                        if name.upper().endswith("_DATA_DIR") and not name.upper().startswith("RBENCH_"))
+        prefix = (others or ["LARP"])[0].upper()
+    return prefix, prefix.lower()
 
 
-PREFIX, NAME, CRATE = runner_identity()
-# The exe's own name, as its build id and log lines spell it (alder's crate is larp, a generic runner's its prefix).
-STEM = NAME if NAME in PROFILE_CRATES else CRATE
+PREFIX, CRATE = runner_identity()
+# The exe's own name, as its build id and log lines spell it.
+STEM = CRATE
+# The one profile every runner is flown with: its option table is the one the settings line counts.
+PROFILE = "larp-generic"
 
 # The repository, for the option tables and the title's start values the real runners print from.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -189,12 +180,12 @@ SC_CLOSE = 0xF060
 
 def window_proc(hwnd, message, wparam, lparam):
     if message == WM_SYSCOMMAND and (wparam & 0xFFF0) == SC_CLOSE:
-        # The one close all three runners take. A frozen process takes nothing.
+        # The one close every runner of the family takes. A frozen process takes nothing.
         if not state["frozen"]:
             state["closing"] = True
         return 0
     if message == WM_CLOSE:
-        # spruce passes a bare WM_CLOSE on to the game; a harness must not rely on it.
+        # A runner may pass a bare WM_CLOSE on to the game; a harness must not rely on it.
         return 0
     return user32.DefWindowProcW(hwnd, message, wparam, lparam)
 
@@ -646,10 +637,10 @@ def settings_lines(data_dir, resolution):
         return {}
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         values = settings_ini.parse(handle.read())[0]
-    table = settings_ini.options(NAME)
+    table = settings_ini.options(PROFILE)
     values = {key: value for key, value in values.items() if key in table and value != "default"}
-    shown = ", ".join("%s=%s" % (key, settings_ini.printed_value(NAME, key, value)) for key, value in values.items())
-    stage("settings       %s: %d of %d options set: %s%s" % (path, len(values), settings_ini.option_count(NAME),
+    shown = ", ".join("%s=%s" % (key, settings_ini.printed_value(PROFILE, key, value)) for key, value in values.items())
+    stage("settings       %s: %d of %d options set: %s%s" % (path, len(values), settings_ini.option_count(PROFILE),
                                                             shown, fixed) if values else
           "settings       %s: every option at default (the title's own values)%s" % (path, fixed))
     return values
@@ -659,11 +650,6 @@ def first_apply_lines(settings, resolution):
     """The lines of the title's first settings apply: the title's Series X start values, ours put over them."""
     own = gamesettings.SERIES_X
     stage("ui layout      output %s; the title's UI plane as it came: on 0, 0x0" % resolution)
-    if NAME == "spruce":
-        items = ["%s=%s" % pair for pair in own.items()]
-        stage("settings       the title's own values at its first apply: " + ", ".join(items[:8]))
-        for start in range(8, len(items), 8):
-            stage(" " * 18 + ", ".join(items[start:start + 8]))
     ours = ["resolution %s (the title's %s)" % (resolution, own["resolution"])]
     ours += ["%s %s (the title's %s)" % (key, value, own[key]) for key, value in settings.items() if key in own]
     stage("settings       the title's first settings apply: ours put in: " + ", ".join(ours))
@@ -688,8 +674,6 @@ def startup_lines(game_exe, console):
     first_apply_lines(settings, resolution)
     log("INFO", "%s_gpu::host" % CRATE, "swap chain: presenting to a window width=%s height=%s format=28 "
         "tearing=true vsync=false sync_interval=0" % (width or "3840", height or "2160"))
-    if NAME in ("alder", "birch") and settings.get("display_mode", "borderless") == "borderless":
-        log("INFO", "%s_gpu::host" % CRATE, "display mode: borderless fullscreen queued")
     log("INFO", "%s_gpu::pipeline::make" % CRATE, "pipelines: those of the title's creations in earlier "
         "runs are queued listed=88808 queued=88808 ms=1110")
     log("INFO", "%s_gpu::pipeline::make" % CRATE, "pipelines: startup queue drained, switching to steady "

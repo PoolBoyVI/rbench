@@ -15,29 +15,45 @@ from rbench import runners
 
 class Profiles(unittest.TestCase):
 
-    def test_the_four_profiles(self):
-        self.assertEqual(sorted(runners.PROFILES), ["alder", "birch", "larp-generic", "spruce"])
-        self.assertEqual([(p.prefix, p.startup_timeout_s, p.accept_until_s) for p in
-                          (runners.PROFILES[name] for name in ("alder", "birch", "spruce", "larp-generic"))],
-                         [("LARP", 600, 150), ("BIRCH", 600, 300), ("SPRUCE", 1200, 600), (None, 1200, 600)])
+    def test_the_one_profile(self):
+        self.assertEqual(list(runners.PROFILES), ["larp-generic"])
         generic = runners.PROFILES["larp-generic"]
+        self.assertIs(generic, runners.GENERIC)
+        self.assertEqual((generic.name, generic.startup_timeout_s, generic.accept_until_s), ("larp-generic", 1200, 600))
         self.assertTrue(generic.generic)
-        self.assertEqual(generic.settings_table, "alder")
-        union = set()
-        for name in ("alder", "birch", "spruce"):
-            union |= set(runners.PROFILES[name].forbidden_suffixes)
-        self.assertEqual(set(generic.forbidden_suffixes), union)
+        self.assertFalse(hasattr(generic, "prefix"))
+        self.assertFalse(hasattr(generic, "settings_table"))
+        self.assertIs(generic.forbidden_suffixes, runners.FORBIDDEN_SUFFIXES)
+        self.assertIsInstance(runners.FORBIDDEN_SUFFIXES, tuple)
+        self.assertEqual(len(set(runners.FORBIDDEN_SUFFIXES)), len(runners.FORBIDDEN_SUFFIXES))
+        self.assertEqual(len(runners.FORBIDDEN_SUFFIXES), 48)
+        for suffix in ("UPSCALER", "GAME_DIR", "ULTRAWIDE", "FRAME_WARP_MAX_DEG", "REPLAY_UNPACED", "PROFILE",
+                       "FRAME_CAP", "D3D12_DRED"):
+            self.assertIn(suffix, runners.FORBIDDEN_SUFFIXES)
+
+    def test_the_practice_runners(self):
+        self.assertEqual(runners.PRACTICE_RUNNERS, ("alder", "birch", "spruce"))
+        self.assertEqual(runners.ALL_RUNNERS, runners.PRACTICE_RUNNERS)
+        self.assertEqual(runners.PRACTICE_PREFIXES, {"alder": "LARP", "birch": "BIRCH", "spruce": "SPRUCE"})
+        self.assertEqual(list(runners.SOURCE_RUNNERS), ["alder", "birch", "spruce"])
+        for name, definition in runners.SOURCE_RUNNERS.items():
+            self.assertEqual((definition.name, definition.profile, definition.prefix, definition.exe_name,
+                              definition.startup_timeout_s, definition.accept_until_s, definition.kind),
+                             (name, runners.GENERIC, runners.PRACTICE_PREFIXES[name], name + ".exe", 1200, 600,
+                              "configured"))
+        for name in ("alder.exe", "birch.exe", "spruce.exe", "larp.exe"):
+            self.assertIn(name, runners.FOREIGN_PROCESSES)
 
     def test_profile_for_the_detection(self):
-        cases = [({"prefix": "LARP", "exe_name": "alder.exe"}, "alder"),
-                 ({"prefix": "LARP", "build_id": "ALDER-BUILD-ID:dev", "exe_name": "renamed.exe"}, "alder"),
-                 ({"prefix": "BIRCH", "exe_name": "birch.exe"}, "birch"),
-                 ({"prefix": "SPRUCE", "exe_name": "anything.exe"}, "spruce"),
-                 ({"prefix": "TEQUILA", "exe_name": "tequila.exe"}, "larp-generic"),
-                 ({"prefix": "LARP", "exe_name": "larp.exe"}, "larp-generic")]
-        for detected, profile in cases:
+        cases = [{"prefix": "LARP", "exe_name": "alder.exe"},
+                 {"prefix": "LARP", "build_id": "ALDER-BUILD-ID:dev", "exe_name": "renamed.exe"},
+                 {"prefix": "BIRCH", "exe_name": "birch.exe"},
+                 {"prefix": "SPRUCE", "exe_name": "anything.exe"},
+                 {"prefix": "TEQUILA", "exe_name": "tequila.exe"},
+                 {"prefix": "LARP", "exe_name": "larp.exe"}]
+        for detected in cases:
             with self.subTest(detected=detected):
-                self.assertEqual(runners.profile_for(detected).name, profile)
+                self.assertIs(runners.profile_for(detected), runners.GENERIC)
         for detected in ({}, {"prefix": ""}, {"ok": False, "reason": "not a PE file", "prefix": "LARP"}):
             with self.assertRaises(ValueError):
                 runners.profile_for(detected)
@@ -46,9 +62,13 @@ class Profiles(unittest.TestCase):
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
             "name": "tequila", "profile": "larp-generic", "prefix": "TEQUILA"}}), ("larp-generic", "TEQUILA"))
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
-            "name": "my-alder", "profile": "alder"}}), ("alder", "LARP"))
-        for name, expected in (("alder", ("alder", "LARP")), ("birch", ("birch", "BIRCH")),
-                               ("spruce", ("spruce", "SPRUCE")), ("other", (None, None))):
+            "name": "my-alder", "profile": "alder"}}), ("larp-generic", "LARP"))
+        self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
+            "name": "my-alder", "profile": "alder", "prefix": "MINE"}}), ("larp-generic", "MINE"))
+        self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
+            "name": "tequila", "profile": "larp-generic"}}), ("larp-generic", None))
+        for name, expected in (("alder", ("larp-generic", "LARP")), ("birch", ("larp-generic", "BIRCH")),
+                               ("spruce", ("larp-generic", "SPRUCE")), ("other", (None, None))):
             self.assertEqual(runners.profile_of_run({"schema": "rbench-run-1", "runner": {"name": name}}), expected)
         self.assertEqual(runners.profile_of_run({}), (None, None))
         self.assertEqual(runners.profile_of_run(None), (None, None))
@@ -59,19 +79,22 @@ class Profiles(unittest.TestCase):
         self.assertEqual(runners.strip_prefixes(), tuple(runners.ENV_STRIP_PREFIXES))
         self.assertEqual(runners.strip_prefixes(tequila)[-1], "TEQUILA_")
         self.assertEqual(runners.strip_prefixes(runners.get("alder")), tuple(runners.ENV_STRIP_PREFIXES))
+        self.assertEqual(runners.ENV_STRIP_PREFIXES, ("LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "BENCHMARK_", "VISE_",
+                                                      "VKD3D_", "RBENCH_"))
         self.assertEqual(tequila.var("DATA_DIR"), "TEQUILA_DATA_DIR")
 
 
 class Resolve(unittest.TestCase):
 
-    def test_library_runners_by_profile_and_prefix(self):
+    def test_library_runners_by_prefix(self):
         with core_support.stub_library():
             mine = runners.resolve({}, "my-alder")
             tequila = runners.resolve({}, "tequila")
             self.assertEqual((mine.name, mine.display_name, mine.profile.name, mine.prefix, mine.exe_name,
                               mine.build_key, mine.kind),
-                             ("my-alder", "alder (my fork)", "alder", "LARP", "alder.exe", "exe-0123456789ab",
-                              "library"))
+                             ("my-alder", "alder (my fork)", "larp-generic", "LARP", "alder.exe",
+                              "exe-0123456789ab", "library"))
+            self.assertEqual((mine.startup_timeout_s, mine.accept_until_s), (1200, 600))
             self.assertEqual((tequila.profile.name, tequila.prefix, tequila.exe_name, tequila.startup_timeout_s),
                              ("larp-generic", "TEQUILA", "tequila.exe", 1200))
             self.assertEqual(runners.build_label(mine), "alder.exe (picked, exe 01234567)")
@@ -108,8 +131,8 @@ class Resolve(unittest.TestCase):
     def test_old_configuration_and_fake(self):
         cfg = {"runners": {"birch": {"exe": "D:\\build\\birch\\birch.exe", "cache_dir": "D:\\cache\\birch"}}}
         birch = runners.resolve(cfg, "birch")
-        self.assertEqual((birch.kind, birch.profile.name, birch.prefix, birch.build_key), ("configured", "birch",
-                                                                                          "BIRCH", None))
+        self.assertEqual((birch.kind, birch.profile.name, birch.prefix, birch.build_key),
+                         ("configured", "larp-generic", "BIRCH", None))
         self.assertEqual(runners.build_label(birch), "configured exe")
         with self.assertRaises(KeyError):
             runners.resolve(cfg, "birch", "rel-v1.0.0-01234567")

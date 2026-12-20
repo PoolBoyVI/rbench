@@ -514,10 +514,6 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
                    "of this runner fills it (about 10 to 15 minutes at the loading screen) and is likely not to "
                    "count; fly it once, then again for a result" % cache)
-        if target.profile.name == "spruce" and cache and os.path.isfile(os.path.join(cache, "pipelines",
-                                                                                     "crashed.txt")):
-            _check(checks, "spruce-crashed-list", "warn", "%s exists: spruce never makes the pipelines "
-                   "listed there again, so not everything is drawn" % os.path.join(cache, "pipelines", "crashed.txt"))
     return checks
 
 
@@ -1159,7 +1155,6 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     if run.fake:
         extra["RBENCH_FAKE_SPEED"] = "%g" % fake_speed()
         extra["RBENCH_FAKE_HOOK_LOG"] = staged["hook_log"]
-        extra["RBENCH_FAKE_PROFILE"] = definition.profile.name
         extra["RBENCH_FAKE_PREFIX"] = definition.prefix
         if os.environ.get("RBENCH_FAKE_FAIL"):
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
@@ -1865,7 +1860,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel):
         extra = {}
         if fake:
             extra = {"RBENCH_FAKE_PLAY": "1", "RBENCH_FAKE_SPEED": "%g" % fake_speed(),
-                     "RBENCH_FAKE_PROFILE": definition.profile.name, "RBENCH_FAKE_PREFIX": definition.prefix,
+                     "RBENCH_FAKE_PREFIX": definition.prefix,
                      "RBENCH_FAKE_PLAY_SAVE": "1" if purpose == "save" else "0"}
             for name in ("RBENCH_FAKE_PLAY_S", "RBENCH_FAKE_FAIL"):     # FAIL no_save: the player saves nothing
                 if os.environ.get(name):

@@ -124,7 +124,7 @@ class OutcomeTest(unittest.TestCase):
     def test_startup_timeout(self):
         result = self.run_fake(fail="startup_timeout", speed=60)
         self.assert_failure(result, "failed", "startup_timeout", 1)
-        self.assertIn("600 s", result["record"]["failure"]["detail"])
+        self.assertIn("1200 s", result["record"]["failure"]["detail"])
         self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
         self.assertEqual(result["record"]["timeline_qpc"]["first_event"], 0)
         self.assertIn("waiting for the game to reach the world", result["output"])

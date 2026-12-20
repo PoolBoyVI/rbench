@@ -137,9 +137,9 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
 - **Already installed.** A runner that comes with its own installer and launcher is not added: when it is installed,
   rbench finds it and lists it as a runner.
 
-rbench recognises a runner from the program itself (its environment-variable prefix and build id) and applies the
-matching profile: the settings it understands, its log lines, its start-up time. A runner of the same family that
-rbench does not know gets the generic profile, and its results say so.
+rbench recognises a runner from the program itself (its environment-variable prefix and build id), never from its
+name, and flies every runner of the family with one profile: the prefix the program uses, the log lines the family
+shares, and the settings the program itself knows. Its results say "generic profile".
 
 Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
 build (one administrator prompt) lets the runner set it; results show whether it was set.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
 """inspect_exe: the static runner detection of design 4.2 on synthetic PE images built in the test (pe_builder);
-nothing is ever started. Every row of the profile table, the refusals, the build-id and prefix rules, damaged files
+nothing is ever started. The one profile for every prefix, the refusals, the build-id and prefix rules, damaged files
 and the D3D12Core.dll version reader."""
 import os
 import shutil
@@ -25,36 +25,34 @@ def inspect(data, name="runner.exe"):
 
 
 class ProfileTable(unittest.TestCase):
-    """The rows of the 4.2 table."""
+    """One profile, whatever the prefix, the build id and the name."""
 
-    def test_larp_with_alder_build_id_is_alder(self):
+    def test_larp_with_a_known_build_id(self):
         found = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "my-runner.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "alder")
+        self.assertEqual(found["profile"], "larp-generic")
         self.assertEqual(found["prefix"], "LARP")
         self.assertEqual(found["build_id"], "ALDER:dev")
         self.assertEqual(found["family"], "larp")
 
-    def test_larp_named_alder_exe_is_alder_without_build_id(self):
+    def test_larp_without_build_id(self):
         found = inspect(pe_builder.runner_pe("LARP", None), "alder.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "alder")
+        self.assertEqual(found["profile"], "larp-generic")
         self.assertIn("no build id", " ".join(found["warnings"]))
 
-    def test_birch_prefix_is_birch(self):
+    def test_a_prefix_with_its_own_build_id(self):
         found = inspect(pe_builder.runner_pe("BIRCH", BIRCH_ID), "birch.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "birch")
+        self.assertEqual(found["profile"], "larp-generic")
+        self.assertEqual(found["prefix"], "BIRCH")
         self.assertEqual(found["build_id"], "BIRCH:0f331e0aa1b2-20261201120000")
 
-    def test_birch_prefix_under_another_name_is_still_birch(self):
-        found = inspect(pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe")
-        self.assertEqual(found["profile"], "birch")
-
-    def test_spruce_prefix_is_spruce(self):
+    def test_a_program_with_pipeline_lists(self):
         found = inspect(pe_builder.runner_pe("SPRUCE", None, extra=[b"pipeline-lists"]), "spruce.exe")
         self.assertTrue(found["ok"], found["reason"])
-        self.assertEqual(found["profile"], "spruce")
+        self.assertEqual(found["profile"], "larp-generic")
+        self.assertEqual(found["prefix"], "SPRUCE")
         self.assertTrue(found["features"]["pipeline_lists"])
 
     def test_the_command_line_says_whether_a_runner_can_be_flown(self):
@@ -96,16 +94,16 @@ class ProfileTable(unittest.TestCase):
         found = inspect(pe_builder.runner_pe("LARP", b"LIMITMEZCAL-BUILD-ID:1.0;"), "mezcal.exe")
         self.assertEqual(found["profile"], "larp-generic")
 
-    def test_larp_with_birch_build_id_is_generic(self):
-        # Birch's own variables use the BIRCH prefix; a LARP program with a BIRCH build id is another runner.
+    def test_larp_with_the_build_id_of_another_prefix_is_generic(self):
         found = inspect(pe_builder.runner_pe("LARP", BIRCH_ID), "runner.exe")
         self.assertEqual(found["profile"], "larp-generic")
+        self.assertEqual(found["prefix"], "LARP")
 
-    def test_profile_name_table(self):
-        self.assertEqual(inspect_exe.profile_name("LARP", "ALDER:dev", "x.exe"), "alder")
-        self.assertEqual(inspect_exe.profile_name("larp", None, "ALDER.EXE"), "alder")
-        self.assertEqual(inspect_exe.profile_name("BIRCH", None, "x.exe"), "birch")
-        self.assertEqual(inspect_exe.profile_name("SPRUCE", None, "x.exe"), "spruce")
+    def test_profile_name_is_always_the_one_profile(self):
+        self.assertEqual(inspect_exe.profile_name("LARP", "ALDER:dev", "x.exe"), "larp-generic")
+        self.assertEqual(inspect_exe.profile_name("larp", None, "ALDER.EXE"), "larp-generic")
+        self.assertEqual(inspect_exe.profile_name("BIRCH", None, "x.exe"), "larp-generic")
+        self.assertEqual(inspect_exe.profile_name("SPRUCE", None, "x.exe"), "larp-generic")
         self.assertEqual(inspect_exe.profile_name("LARP", "?:1", "x.exe"), "larp-generic")
         self.assertIsNone(inspect_exe.profile_name(None, "ALDER:dev", "alder.exe"))
 
@@ -218,7 +216,8 @@ class Details(unittest.TestCase):
         self.assertEqual(len(found["sha256"]), 64)
         self.assertEqual(found["bytes"], len(pe_builder.runner_pe("LARP", ALDER_ID)))
         self.assertTrue(found["features"]["execute_flag"])
-        self.assertEqual(found["warnings"], [])
+        self.assertEqual(len(found["warnings"]), 1)
+        self.assertIn("generic profile (prefix LARP)", found["warnings"][0])
 
     def test_other_sdk_version_is_reported(self):
         self.assertEqual(inspect(pe_builder.runner_pe("LARP", ALDER_ID, sdk_version=618))["d3d12_sdk_version"], 618)
@@ -283,10 +282,10 @@ class Details(unittest.TestCase):
         """The profile the detection names is the one a run uses: runners.profile_for of the same detection, and of
         the exe block a build record keeps (what runners.resolve reads)."""
         from rbench import runners
-        rows = [(pe_builder.runner_pe("LARP", ALDER_ID), "my-runner.exe", "alder"),
-                (pe_builder.runner_pe("LARP", None), "alder.exe", "alder"),
-                (pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe", "birch"),
-                (pe_builder.runner_pe("SPRUCE", None), "spruce.exe", "spruce"),
+        rows = [(pe_builder.runner_pe("LARP", ALDER_ID), "my-runner.exe", "larp-generic"),
+                (pe_builder.runner_pe("LARP", None), "alder.exe", "larp-generic"),
+                (pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe", "larp-generic"),
+                (pe_builder.runner_pe("SPRUCE", None), "spruce.exe", "larp-generic"),
                 (pe_builder.runner_pe("TEQUILA", None), "tequila.exe", "larp-generic"),
                 (pe_builder.runner_pe("LARP", BIRCH_ID), "runner.exe", "larp-generic")]
         for data, name, expected in rows:
@@ -318,7 +317,7 @@ class Files(unittest.TestCase):
         found = inspect_exe.inspect(path)
         self.assertTrue(found["ok"])
         self.assertEqual(found["exe_name"], "alder.exe")
-        self.assertEqual(found["profile"], "alder")
+        self.assertEqual(found["profile"], "larp-generic")
 
     def test_missing_file(self):
         found = inspect_exe.inspect(os.path.join(self.root, "gone.exe"))

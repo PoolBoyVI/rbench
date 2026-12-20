@@ -12,16 +12,15 @@ A runner rbench can fly (design 4.2) is a 64-bit Windows console program that
   <P>_SHADER_REPLACE, <P>_DLSS_PATH, <P>_STREAMLINE_DIR and <P>_INPUT_SCRIPT,
 - and may carry a build id "<NAME>-BUILD-ID:<id>;" (a release build: <commit12>-<utc>; a local one: dev).
 
-The profile follows the 4.2 table: prefix LARP with build id ALDER or the name alder.exe -> alder; prefix BIRCH ->
-birch; prefix SPRUCE -> spruce; any other prefix (or LARP with another name) -> larp-generic. A program without
-the export, without the static import or without a prefix is refused with the reason.
+Every such program gets the one profile, larp-generic, with the prefix it uses itself. A program without the
+export, without the static import or without a prefix is refused with the reason.
 
     inspect(path) -> {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id,
                       exe_name, profile, sha256, ...}
 
 Rust string literals are not NUL-terminated, so the text before "-BUILD-ID" runs into the literal before it
 ("LIMITALDER-BUILD-ID:dev;"): only a name that ends the run and is the program's own (its stem, its prefix or a
-known runner name) is kept. Stray prefix matches ("YLARP_DATA_DIR") are outvoted by the prefix with the most of
+known build name) is kept. Stray prefix matches ("YLARP_DATA_DIR") are outvoted by the prefix with the most of
 the six variables. Standard library only.
 """
 import hashlib
@@ -34,7 +33,6 @@ SUBSYSTEMS = {1: "native", 2: "gui", 3: "console", 9: "windows-ce", 10: "efi"}
 HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
 MIN_PREFIX_SUFFIXES = 4
 KNOWN_BUILD_NAMES = ("ALDER", "BIRCH", "SPRUCE", "LARP")
-PROFILE_NAMES = ("alder", "birch", "spruce", "larp-generic")
 VC_RUNTIME = re.compile(r"^(msvcp140(_[a-z0-9_]+)?|vcruntime140(_1)?|concrt140|vccorlib140)\.dll$")
 MAX_BYTES = 1 << 30            # a runner is 15-30 MB; anything above 1 GiB is not read
 IMAGE_FILE_DLL = 0x2000
@@ -222,7 +220,7 @@ def prefix_candidates(data, exe_stem=""):
 
 def build_ids(data, exe_stem="", prefix=None):
     """["NAME:value", ...] of the "<NAME>-BUILD-ID:<value>;" strings. The name is kept only when the run of capitals
-    before "-BUILD-ID" ends with the program's stem, its prefix or a known runner name; else it is "?"."""
+    before "-BUILD-ID" ends with the program's stem, its prefix or a known build name; else it is "?"."""
     stem = exe_stem.upper()
     names = [name for name in (stem, prefix or "") + KNOWN_BUILD_NAMES if name]
     found = []
@@ -250,8 +248,8 @@ def find_strings(path, words):
 # ---------------------------------------------------------------- profile
 
 def profile_name(prefix, build_id=None, exe_name=None):
-    """The 4.2 table: alder, birch, spruce or larp-generic (None without a prefix). The table itself is
-    runners.profile_for, so that detection and runs never disagree."""
+    """The profile of a program with this prefix: always larp-generic (None without a prefix). It is
+    runners.profile_for that says so, so that detection and runs never disagree."""
     if not prefix:
         return None
     from . import runners
@@ -335,9 +333,8 @@ def inspect_bytes(data, exe_name="program.exe"):
     result["ok"] = True
     result["family"] = "larp"
     result["profile"] = _profile(result)
-    if result["profile"] == "larp-generic":
-        warnings.append("an unknown runner of the family: it runs with the generic profile (prefix %s), and its "
-                        "results are labelled \"generic profile\"" % result["prefix"])
+    warnings.append("an unknown runner of the family: it runs with the generic profile (prefix %s), and its "
+                    "results are labelled \"generic profile\"" % result["prefix"])
     result["warnings"] = warnings
     return result
 

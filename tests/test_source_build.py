@@ -427,7 +427,7 @@ class Builds(ServerBase):
         runner = library.get_runner(self.cfg, "example-runner")
         self.assertEqual(runner["source"]["kind"], "github-source")
         self.assertEqual(runner["source"]["repo"], REPO)
-        self.assertEqual(runner["profile"], "alder")
+        self.assertEqual(runner["profile"], "larp-generic")
         self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "pending.json")))
         self.assertFalse(os.path.isfile(os.path.join(self.runner_folder(), "build.lock")))
         compiled = [event["compiled"] for event in events if "compiled" in event]

@@ -7,8 +7,8 @@ The stand-ins make the harness tests independent of the real presets,
 capture and analysis modules: those have their own tests. They are put into
 sys.modules only for the duration of a test. stub_library() stands in for the
 runner library (WP-E2, design 7.3.5) with constructed records: "my-alder" (a
-picked alder build, profile alder) and "tequila" (a release of a LARP fork whose
-detection found the prefix TEQUILA, profile larp-generic). Every value here is
+picked build, prefix LARP) and "tequila" (a release of a LARP fork whose
+detection found the prefix TEQUILA), both of profile larp-generic. Every value here is
 made up; nothing comes from a real PC, runner or game file.
 """
 import contextlib
@@ -234,7 +234,8 @@ def library_records():
     """Constructed runner.json and build.json records (app-runner-1, app-build-1)."""
     return {
         "my-alder": {
-            "runner": {"schema": "app-runner-1", "id": "my-alder", "name": "alder (my fork)", "profile": "alder",
+            "runner": {"schema": "app-runner-1", "id": "my-alder", "name": "alder (my fork)",
+                       "profile": "larp-generic",
                        "source": {"kind": "picked"},
                        "detected": {"prefix": "LARP", "exe_name": "alder.exe", "family": "larp"},
                        "added_utc": "2026-12-16T00:00:00Z", "default_build": "exe-0123456789ab"},
