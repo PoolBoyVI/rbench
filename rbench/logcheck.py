@@ -85,6 +85,8 @@ RX_DLSS_CORE = re.compile(r"^dlss\s+DLSS: NGX core (.*?), model folder (.*?), pr
 RX_FG_START = re.compile(r"^dlss\s+frame generation (off at the start|by (\w+) at the start, (\d+) generated to each frame \((\d)x[^)]*\))", re.M)
 RX_FG_ON = re.compile(r"^.*\b\w+ frame generation: (?:on|running)\b.*$", re.M)
 RX_REFLEX_MODE = re.compile(r"Reflex: through Streamline;[^\n]*?\bmode=(\w+)")
+# A runner that says the state itself: "Reflex: off through Streamline; no sleep and no markers limit_us=0".
+RX_REFLEX_STATE = re.compile(r"Reflex: (off|on|boost) through Streamline\b")
 RX_REFLEX_DRIVER = re.compile(r"Reflex: low latency mode (on|off)\b(?:[^\n]*?\bboost=(true|false))?")
 RX_STREAMLINE = re.compile(r"Streamline: on;")
 RX_RT_ON = re.compile(r"host ray tracing: on, the triangles' positions are copied into a pool mb=(\d+)")
@@ -584,10 +586,11 @@ def source_conditions(log, runner, preset, run, prefix=None):
     modes = [m.group(1) for m in log.find_all(RX_REFLEX_MODE)]
     for m in log.find_all(RX_REFLEX_DRIVER):
         modes.append("Off" if m.group(1) == "off" else "Boost" if m.group(2) == "true" else "On")
+    modes += [REFLEX_MODES[m.group(1)] for m in log.find_all(RX_REFLEX_STATE)]
     if not modes:
         out.append(entry("conditions.reflex", "unknown", want, "", nothing if not covered else "no `Reflex:` line with a mode"))
     else:
-        first = log.find(RX_REFLEX_MODE) or log.find(RX_REFLEX_DRIVER)
+        first = log.find(RX_REFLEX_MODE) or log.find(RX_REFLEX_DRIVER) or log.find(RX_REFLEX_STATE)
         status = "pass" if set(modes) == {REFLEX_MODES.get(want, want)} else "fail"
         out.append(entry("conditions.reflex", status, want, ", ".join(sorted(set(modes))).lower(),
                          log.line_at(first.start())))

@@ -490,5 +490,16 @@ class Patterns(unittest.TestCase):
         self.assertTrue(any(line.utc_us for line in log.lines))
 
 
+class ReflexSaidAsAState(unittest.TestCase):
+    def test_off_through_streamline_is_read(self):
+        # Live: "Reflex: off through Streamline; no sleep and no markers limit_us=0" was in the log, and the check
+        # answered unknown because it only knew the wording with "mode=".
+        line = "2026-01-01T00:00:00.000000Z  INFO larp_gpu::reflex: Reflex: off through Streamline; no sleep and no markers limit_us=0"
+        self.assertEqual(logcheck.RX_REFLEX_STATE.search(line).group(1), "off")
+        self.assertEqual(logcheck.RX_REFLEX_STATE.search("Reflex: boost through Streamline").group(1), "boost")
+        self.assertIsNone(logcheck.RX_REFLEX_STATE.search("Reflex: through Streamline; mode=Off"))
+        self.assertEqual(logcheck.REFLEX_MODES["off"], "Off")
+
+
 if __name__ == "__main__":
     unittest.main()

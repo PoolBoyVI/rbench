@@ -108,7 +108,8 @@ BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "pro
                    "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
                    "frame source")
 SETTINGS_FIELD = "game settings in force"
-CAVEAT_FIELDS = ("warm state", "hook build", "plugin build", "runner rights", "tool version")
+CAVEAT_FIELDS = ("warm state", "frames shown through", "hook build", "plugin build", "runner rights",
+                 "tool version")
 INFORMATION_FIELDS = ("runner build", "save kind", "graphics vendor verified")
 KEY_FIELDS = BLOCKING_FIELDS + (SETTINGS_FIELD,) + CAVEAT_FIELDS + INFORMATION_FIELDS
 FIELD_CLASSES = dict([(field, "blocking") for field in BLOCKING_FIELDS] + [(SETTINGS_FIELD, "blocking")]
@@ -848,6 +849,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
+        "frames shown through": None if timed else _streamline_words(checks),
         "hook build": _build_part(pack, pack.get("hook_sha256") or vendor.get("hook_sha256"), "hook"),
         "plugin build": _build_part(pack, pack.get("plugin_sha256") or vendor.get("plugin_sha256"), "plugin"),
         "runner rights": rights or None,
@@ -861,6 +863,17 @@ def comparability_key(run, results, checks=None, run_dir=None):
 def _overlay_words(run):
     """What is drawn over the measured pictures: nothing (the hook's overlay is switched off)."""
     return "nothing" if run else None
+
+
+def _streamline_words(checks):
+    """How the run's frames reached the screen, from its check conditions.streamline: through NVIDIA's Streamline
+    layer or without it. Two runs that differ in this are compared with that said (each run's own check already
+    advises it); None when the run does not tell."""
+    if not isinstance(checks, dict):
+        return None
+    status = {str(item.get("id")): item.get("status") for item in _dicts(checks.get("checks"))}
+    found = status.get("conditions.streamline")
+    return {"pass": "Streamline", "warn": "the swap chain alone, without Streamline"}.get(found)
 
 
 def _settings_in_force_words(checks):

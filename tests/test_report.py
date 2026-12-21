@@ -625,7 +625,8 @@ class Compare(Folders):
             self.assertIn(field, data["key"]["unknown"], field)
         text = report.compare([first, second])
         self.assertIn("- Not recorded in any run, so not compared: route, title temporal AA, save, profile container, "
-                      "graphics card, game settings in force, hook build, plugin build, runner rights", text)
+                      "graphics card, game settings in force, frames shown through, hook build, plugin build, runner rights",
+                      text)
 
     def test_the_games_own_settings_side_by_side(self):
         first, second = self.pair()
@@ -1067,6 +1068,20 @@ class RunHistory(Folders):
             report.set_label(os.path.join(self.root, "no-such-run"), "x")
         with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["label"], "")
+
+class StreamlineInAComparison(unittest.TestCase):
+    def test_a_comparison_knows_how_each_runs_frames_reached_the_screen(self):
+        # Live: a runner that showed its frames without Streamline was compared with one that used it; each run's
+        # own check advised comparing only like with like, and the comparison said nothing.
+        from rbench import report
+        checks = lambda status: {"checks": [{"id": "conditions.streamline", "status": status}]}
+        self.assertEqual(report._streamline_words(checks("pass")), "Streamline")
+        self.assertIn("without Streamline", report._streamline_words(checks("warn")))
+        self.assertIsNone(report._streamline_words(checks("unknown")))
+        self.assertIsNone(report._streamline_words(None))
+        self.assertIn("frames shown through", report.CAVEAT_FIELDS)
+        self.assertEqual(report.FIELD_CLASSES["frames shown through"], "caveat")
+
 
 class OneFrameIsNoFigure(unittest.TestCase):
     def test_a_pass_with_almost_no_frames_shows_no_mean(self):
