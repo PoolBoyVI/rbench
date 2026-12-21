@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import display, hosts, lock, route, runners, runone
+from rbench import display, hosts, lock, paths, route, runners, runone
 
 SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 BASE_ENV = {
@@ -759,6 +759,41 @@ class CaptureThatReceivesNothing(unittest.TestCase):
         from rbench import runone
         run = SimpleNamespace(next_loss_look=0.0, capture=SimpleNamespace())
         self.assertIsNone(runone._Run.capture_gone_deaf(run, 1.0))
+
+
+class WhatARunnerRefusedBefore(unittest.TestCase):
+    """Live: a runner refused a settings key in every run, and rbench wrote it again each time."""
+
+    def setUp(self):
+        from types import SimpleNamespace
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        self.cfg = core_support.fake_config(self.work)
+        self.definition = SimpleNamespace(name="some", build_key="rel-1")
+
+    def add_run(self, name, log, build="rel-1", refused=None):
+        folder = os.path.join(paths.runs_dir(self.cfg), name)
+        os.makedirs(folder)
+        record = {"runner": {"name": "some"}, "build": {"key": build}, "settings_generic": {"refused": refused or []}}
+        with open(os.path.join(folder, "run.json"), "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        if log is not None:
+            with open(os.path.join(folder, "runner.log"), "w", encoding="utf-8") as handle:
+                handle.write(log)
+
+    def test_the_newest_run_of_the_build_that_got_that_far_tells(self):
+        refusal = "WARN larp: settings: settings.ini line 4: unknown key `display_mode`, ignored\n"
+        self.assertEqual(runone._refused_settings(self.cfg, self.definition), set())
+        self.add_run("20260101T000000Z-some-a", refusal)
+        self.assertEqual(runone._refused_settings(self.cfg, self.definition), {"display_mode"})
+        self.add_run("20260102T000000Z-some-a", "it ended before it read settings\n")
+        self.add_run("20260103T000000Z-some-a", None)
+        self.add_run("20260104T000000Z-some-a", "settings  D:\\x\\settings.ini: every option\n", build="rel-2")
+        self.assertEqual(runone._refused_settings(self.cfg, self.definition), {"display_mode"})
+        # A run without the key has nothing to refuse: what was left out of it stays left out.
+        self.add_run("20260105T000000Z-some-a", "settings  D:\\x\\settings.ini: every option\n",
+                     refused=["display_mode"])
+        self.assertEqual(runone._refused_settings(self.cfg, self.definition), {"display_mode"})
 
 
 if __name__ == "__main__":

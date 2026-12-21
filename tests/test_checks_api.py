@@ -575,5 +575,18 @@ class Verdict(unittest.TestCase):
         self.assertEqual(checks_api.verdict_of([{"status": "unknown"}]), "valid")
 
 
+class Weather(unittest.TestCase):
+    def test_weather_that_changes_is_a_warning_and_silence_is_no_check(self):
+        import tempfile
+        names = [("phase", "flight"), ("checkpoint", "quarter"), ("finish", "flyover")]
+        for hashes, wanted in (((5, 5, 5), "pass"), ((5, 5, 6), "warn"), ((5, 0, 0), None), ((0, 0, 0), None)):
+            with self.subTest(hashes=hashes), tempfile.TemporaryDirectory() as root:
+                with open(os.path.join(root, "scenario.jsonl"), "w", encoding="utf-8") as handle:
+                    for (event, name), value in zip(names, hashes):
+                        handle.write(json.dumps({"event": event, "name": name, "weather_hash": value}) + "\n")
+                found = checks_api._weather_entries(root)
+                self.assertEqual([item["status"] for item in found], [wanted] if wanted else [])
+
+
 if __name__ == "__main__":
     unittest.main()

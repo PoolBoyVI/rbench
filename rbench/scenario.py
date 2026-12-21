@@ -222,6 +222,26 @@ def windows(events, passes):
     return out
 
 
+def weather_seen(events):
+    """(held, hashes): whether the game kept the weather a pass started with, in every pass, by the weather_hash of
+    the flight's events, and the different hashes in the order seen. The route sets one weather for the whole
+    flight; a runner that lets the game change it draws another scene. (None, []) when the events do not tell."""
+    start, compared, held, hashes = None, False, True, []
+    for event in events:
+        value = event.get("weather_hash")
+        if event.get("event") == "phase" and event.get("name") == "flight":
+            start = value if isinstance(value, int) and value else None
+        elif event.get("event") not in ("checkpoint", "finish") or start is None or not (
+                isinstance(value, int) and value):
+            continue
+        else:
+            compared = True
+            held = held and value == start
+        if start is not None and value not in hashes:
+            hashes.append(value)
+    return (held, hashes) if compared else (None, [])
+
+
 def session_marks(events):
     """Marks of the whole session: anchor_qpc, finished_qpc (finish/session), error (the plugin's error name), first_qpc, last_qpc, qpc_hz."""
     return _collect(events)[2]

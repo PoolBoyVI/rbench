@@ -501,5 +501,33 @@ class ReflexSaidAsAState(unittest.TestCase):
         self.assertEqual(logcheck.REFLEX_MODES["off"], "Off")
 
 
+class AnotherVersionsWording(unittest.TestCase):
+    """Live: a runner that was set up right came out invalid, because its log says the same things in other words."""
+
+    def test_the_resolution_line_proves_the_variable(self):
+        text = cs.fixture_text("alder-preset-a.log")
+        settings = logcheck.RX_SETTINGS.search(text)
+        self.assertIsNotNone(settings.group(6))
+        without = text.replace("; fixed by the environment: " + settings.group(6), "")
+        self.assertIsNotNone(logcheck.RX_RESOLUTION.search(without))
+        found = cs.by_id(conditions("alder", without))["conditions.environment_overrides"]
+        self.assertNotIn("resolution is missing", found["observed"])
+        silent = logcheck.RX_RESOLUTION.sub("", without)
+        found = cs.by_id(conditions("alder", silent))["conditions.environment_overrides"]
+        self.assertIn("resolution is missing", found["observed"])
+
+    def test_a_swap_chain_line_without_tearing(self):
+        line = "swap chain: presenting to a window width=3840 height=2160 format=28 vsync=false"
+        self.assertEqual(logcheck.RX_SWAP.search(line).group(1, 2, 3, 4, 5), ("3840", "2160", "28", None, "false"))
+        full = "swap chain: presenting to a window width=3840 height=2160 format=28 tearing=true vsync=true"
+        self.assertEqual(logcheck.RX_SWAP.search(full).group(4, 5), ("true", "true"))
+
+    def test_streamline_left_out_is_said_with_the_runners_reason(self):
+        for line in ("INFO larp: Streamline skipped at startup (FG is off)",
+                     "INFO x: Streamline: not loaded, frame generation is off at this start"):
+            self.assertIsNotNone(logcheck.RX_STREAMLINE_SKIPPED.search(line), line)
+        self.assertIsNone(logcheck.RX_STREAMLINE_SKIPPED.search("INFO x: Streamline: on; proxy"))
+
+
 if __name__ == "__main__":
     unittest.main()

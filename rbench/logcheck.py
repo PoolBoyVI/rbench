@@ -79,7 +79,7 @@ RX_FRAME_CAP = re.compile(r"^.*frame interval: asked by the title, the clock tic
 RX_LIVE_RATE = re.compile(r"frame interval: applied live frame_rate setting fps=(\d+)")
 RX_SWAP = re.compile(
     r"swap chain: presenting to a window width=(\d+) height=(\d+)(?: picture=\[[^\]]*\])? format=(\d+)"
-    r"(?: tearing_requested=\w+ tearing_supported=\w+)? tearing=(true|false)"
+    r"(?: tearing_requested=\w+ tearing_supported=\w+)?(?: tearing=(true|false))?"
     r"(?: chain_flags=\d+)?(?: vsync=(true|false))?(?: sync_interval=(\d+))?")
 RX_DLSS_CORE = re.compile(r"^dlss\s+DLSS: NGX core (.*?), model folder (.*?), preset ([^,\s]+)", re.M)
 RX_FG_START = re.compile(r"^dlss\s+frame generation (off at the start|by (\w+) at the start, (\d+) generated to each frame \((\d)x[^)]*\))", re.M)
@@ -89,6 +89,8 @@ RX_REFLEX_MODE = re.compile(r"Reflex: through Streamline;[^\n]*?\bmode=(\w+)")
 RX_REFLEX_STATE = re.compile(r"Reflex: (off|on|boost) through Streamline\b")
 RX_REFLEX_DRIVER = re.compile(r"Reflex: low latency mode (on|off)\b(?:[^\n]*?\bboost=(true|false))?")
 RX_STREAMLINE = re.compile(r"Streamline: on;")
+# A runner that loads Streamline only for frame generation says why it did not.
+RX_STREAMLINE_SKIPPED = re.compile(r"^.*Streamline(?:: not loaded| skipped at startup)\b.*$", re.M)
 RX_RT_ON = re.compile(r"host ray tracing: on, the triangles' positions are copied into a pool mb=(\d+)")
 RX_RT_OFF = re.compile(r"^.*host ray tracing: (?:off\b|\w+_RT=off|needs tier|the positions' pool or passes could not be made).*$", re.M)
 RX_CONTEXT = re.compile(
@@ -326,6 +328,8 @@ def source_conditions(log, runner, preset, run, prefix=None):
     prefix = profile_prefix(runner, prefix)
     expect = presets.runner_expect(preset, runner, prefix)
     env = run.get("env") if isinstance(run.get("env"), dict) else {}
+    generic = run.get("settings_generic") if isinstance(run.get("settings_generic"), dict) else {}
+    instead = generic.get("variables") if isinstance(generic.get("variables"), dict) else {}
     covered = _is_runner_log(log)
     nothing = log.problem or "runner.log has no line of a runner's start-up"
     out = []
@@ -385,7 +389,13 @@ def source_conditions(log, runner, preset, run, prefix=None):
         # preset's variables are the measure (presets.runner_env), not only those rbench's table of the runner's
         # options knows by name: a runner of the family with an option the table lacks names it here all the
         # same, and it was the harness that set it.
-        given = presets.runner_env(preset, runner, prefix)
+        given = dict(presets.runner_env(preset, runner, prefix), **instead)
+        # A runner that says its output size on a line of its own ("... 3840x2160 from LARP_RESOLUTION") need not
+        # name the variable in the settings line as well.
+        said = log.find(RX_RESOLUTION)
+        if said and "resolution" in wanted_fixed and "resolution" not in fixed \
+                and said.group(1) == "%s from %s" % wanted_fixed["resolution"]:
+            fixed["resolution"] = wanted_fixed["resolution"]
         differences = ["%s is missing (%s=%s)" % (key, pair[1], pair[0]) for key, pair in wanted_fixed.items()
                        if key not in fixed]
         for key, (value, name) in fixed.items():
@@ -410,7 +420,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
 
     # the variables the harness set
     if env:
-        findings = presets.environment_findings(preset, runner, env, prefix)
+        findings = presets.environment_findings(preset, runner, env, prefix, instead)
         levels = [level for level, _text in findings]
         status = "fail" if "fail" in levels else "warn" if levels else "pass"
         out.append(entry("conditions.environment", status,
@@ -528,7 +538,8 @@ def source_conditions(log, runner, preset, run, prefix=None):
                          nothing if not covered else "no `swap chain` line"))
     else:
         bad = [m for m in swaps if m.group(3) != "28" or m.group(5) == "true" or m.group(6) not in (None, "0")]
-        shown = "; ".join(sorted(set("%sx%s format=%s tearing=%s" % m.group(1, 2, 3, 4) for m in swaps)))
+        shown = "; ".join(sorted(set("%sx%s format=%s tearing=%s" % (m.group(1, 2, 3) + (m.group(4) or "not said",))
+                                     for m in swaps)))
         out.append(entry("conditions.presentation", "fail" if bad else "pass", "format 28 (SDR), vsync off", shown,
                          log.line_at((bad or swaps)[0].start())))
     contexts = log.find_all(RX_CONTEXT)
@@ -609,10 +620,12 @@ def source_conditions(log, runner, preset, run, prefix=None):
 
     # Streamline and mods: not preset keys, but they change how frames are presented or what code runs
     found = log.find(RX_STREAMLINE)
+    skipped = log.find(RX_STREAMLINE_SKIPPED)
     if found:
         out.append(entry("conditions.streamline", "pass", "on", "on", log.line_at(found.start())))
-    elif covered and swaps:
+    elif covered and (swaps or skipped):
         out.append(entry("conditions.streamline", "warn", "on", "no `Streamline: on` line",
+                         skipped.group(0) if skipped else
                          "the swap chain was made without Streamline's proxy; the other runs present through it"))
     else:
         out.append(entry("conditions.streamline", "unknown", "on", "", nothing if not covered else "no swap chain was made"))

@@ -33,6 +33,7 @@ The functions here take a `runner` argument (a RunnerDef, or any name): it only 
 runner in the file's comment line; the table is the same for all.
 """
 import os
+import re
 
 PROFILE = "larp-generic"
 TITLE_FOLDER = "7952987A"
@@ -222,6 +223,28 @@ def known_keys_of_exe(path, keys):
         if key.encode("ascii") in data or key.encode("utf-16-le") in data:
             found.add(key)
     return found
+
+
+# "settings: ...settings.ini line 4: unknown key `display_mode`, ignored": the runner names a key it does not take.
+REFUSED_KEY = re.compile(r"settings\.ini line \d+: unknown key `(\w+)`")
+
+
+def refused_keys(log_text):
+    """The keys a runner's log says its settings file may not hold. A key's name can be in the exe (a log message, a
+    variable's name) and still be refused, so the log is a better witness than known_keys_of_exe."""
+    return set(REFUSED_KEY.findall(log_text or ""))
+
+
+def variables_instead(preset, runner, prefix, keys, exe):
+    """{variable: value} for those of `keys` that the preset sets and that the runner takes as a variable of its own:
+    the option has one, and its full name (<P>_<NAME>) is in the exe."""
+    names = {}
+    for key, value in runner_settings(preset, runner).items():
+        option = options(runner)[key]
+        if key in keys and option.env:
+            names["%s_%s" % (prefix, option.env)] = value
+    known = known_keys_of_exe(exe, list(names)) if names and exe else None
+    return {name: value for name, value in names.items() if known and name in known}
 
 
 def _text(value):

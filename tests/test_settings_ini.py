@@ -365,5 +365,29 @@ class KnownKeys(unittest.TestCase):
             self.assertEqual(written["upscaler"], "dlss")
 
 
+class RefusedSettings(unittest.TestCase):
+    LINE = "WARN larp: settings: settings.ini line 4: unknown key `display_mode`, ignored"
+
+    def test_a_refused_key_goes_to_the_runners_own_variable(self):
+        # Live: the key's name is in the exe, the settings file may not hold it, and the runner has a variable for it.
+        import tempfile
+        from rbench import presets
+        preset = presets.load_preset("a")
+        self.assertEqual(settings_ini.refused_keys(self.LINE), {"display_mode"})
+        self.assertEqual(settings_ini.refused_keys("nothing refused"), set())
+        with tempfile.TemporaryDirectory() as root:
+            exe = os.path.join(root, "x.exe")
+            with open(exe, "wb") as handle:
+                handle.write(b"..display_mode..LARP_DISPLAY_MODE..")
+            found = settings_ini.variables_instead(preset, "alder", "LARP", {"display_mode"}, exe)
+            self.assertEqual(found, {"LARP_DISPLAY_MODE": "borderless"})
+            with open(exe, "wb") as handle:
+                handle.write(b"..display_mode..")
+            self.assertEqual(settings_ini.variables_instead(preset, "alder", "LARP", {"display_mode"}, exe), {})
+        env = dict(presets.runner_env(preset, "alder", "LARP"), LARP_DISPLAY_MODE="borderless")
+        self.assertTrue(presets.environment_findings(preset, "alder", env, "LARP"))
+        self.assertEqual(presets.environment_findings(preset, "alder", env, "LARP", found), [])
+
+
 if __name__ == "__main__":
     unittest.main()

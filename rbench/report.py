@@ -106,7 +106,7 @@ FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 
 # the lead. Information fields are only shown: the runner build is what is compared.
 BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "profile container", "hook",
                    "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
-                   "frame source")
+                   "frame source", "weather")
 SETTINGS_FIELD = "game settings in force"
 CAVEAT_FIELDS = ("warm state", "frames shown", "hook build", "plugin build", "runner rights",
                  "tool version")
@@ -846,6 +846,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "lid": display.lid_words(run),
         "drawn over the picture": "not known" if timed else _overlay_words(run),
         "frame source": results.get("frame_source") or None,
+        "weather": None if timed else _weather_words(run_dir),
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
@@ -863,6 +864,18 @@ def comparability_key(run, results, checks=None, run_dir=None):
 def _overlay_words(run):
     """What is drawn over the measured pictures: nothing (the hook's overlay is switched off)."""
     return "nothing" if run else None
+
+
+def _weather_words(run_dir):
+    """Whether the game kept the route's weather, from the flight's events (runs made before the check included):
+    two runs under different weather draw different scenes. None when the events do not tell."""
+    if not run_dir:
+        return None
+    from rbench import scenario
+    held, hashes = scenario.weather_seen(scenario.read_events(os.path.join(str(run_dir), "scenario.jsonl")))
+    if held is None:
+        return None
+    return "as the route sets it" if held else "changed during the flight (%s)" % ", ".join(map(str, hashes))
 
 
 def _streamline_words(checks):

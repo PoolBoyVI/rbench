@@ -626,7 +626,7 @@ class Compare(Folders):
             self.assertIn(field, data["key"]["unknown"], field)
         text = report.compare([first, second])
         self.assertIn("- Not recorded in any run, so not compared: route, title temporal AA, save, profile container, "
-                      "graphics card, game settings in force, frames shown, hook build, plugin build, runner rights",
+                      "graphics card, weather, game settings in force, frames shown, hook build, plugin build, runner rights",
                       text)
 
     def test_the_games_own_settings_side_by_side(self):
@@ -1101,6 +1101,28 @@ class OneFrameIsNoFigure(unittest.TestCase):
         full = {"fps_mean_of_zones": 28.3, "zones": [{"samples": 1700, "fps_mean": 28.3, "window_s": 60.0}]}
         self.assertIsNone(report.shown_mean(early))
         self.assertEqual(report.shown_mean(full), 28.3)
+
+
+class WeatherInAComparison(unittest.TestCase):
+    def folder(self, hashes):
+        import json, shutil, tempfile
+        root = tempfile.mkdtemp(prefix="rbench-test-weather-")
+        self.addCleanup(shutil.rmtree, root, True)
+        names = [("phase", "flight"), ("checkpoint", "quarter"), ("checkpoint", "half"), ("finish", "flyover")]
+        with open(os.path.join(root, "scenario.jsonl"), "w", encoding="utf-8") as handle:
+            for (event, name), value in zip(names, hashes):
+                handle.write(json.dumps({"event": event, "name": name, "weather_hash": value}) + "\n")
+        return root
+
+    def test_changed_weather_is_another_condition(self):
+        # Live: one runner let the game change the weather in every pass, the others kept the route's.
+        kept = report._weather_words(self.folder([7, 7, 7, 7]))
+        changed = report._weather_words(self.folder([7, 8, 9, 9]))
+        self.assertEqual(kept, "as the route sets it")
+        self.assertEqual(changed, "changed during the flight (7, 8, 9)")
+        self.assertIn("weather", report._blocking_differences({"weather": kept}, {"weather": changed}))
+        self.assertEqual(changed, report._weather_words(self.folder([7, 8, 9, 9])))     # repeats still agree
+        self.assertIsNone(report._weather_words(self.folder([0, 0, 0, 0])))             # not told: never blocks
 
 
 if __name__ == "__main__":

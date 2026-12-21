@@ -40,6 +40,10 @@ WORDS = {
         "unknown": ("The run does not say which zones it planned.", "")},
     "run.flags": {
         "warn": ("Something unusual happened during the run: {observed}.", "")},
+    "run.weather": {
+        "warn": ("The weather changed during the flight, though the route sets one weather for all of it.",
+                 "Compare this run only with runs whose weather changed the same way. The runner lets the game change "
+                 "the weather, and rbench cannot switch that off.")},
     "run.power": {
         "fail": ("The PC ran on battery, which makes it slower than on mains power.",
                  "Plug in the charger and run again.")},
@@ -103,7 +107,7 @@ WORDS = {
         "warn": ("A mod was loaded during the run.", "Remove it and run again for a result that can be compared.")},
     "conditions.no_refused_setting": {
         "fail": ("The runner refused one of the settings this run gave it.",
-                 "This runner's version does not take that setting. Update the runner or rbench.")},
+                 "Run again: rbench leaves a setting that this runner refused out of the next run's settings file.")},
     "conditions.no_menu_change": {
         "fail": ("A setting was changed in the runner's own menu during the run.",
                  "Leave the runner's menu alone during a run, then run again.")},

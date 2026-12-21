@@ -218,6 +218,17 @@ def _windows(run_dir, run):
         return [], "the events could not be read (%s: %s)" % (type(error).__name__, error)
 
 
+def _weather_entries(run_dir):
+    """run.weather: the game kept the weather the route set. No entry when the events do not tell."""
+    from rbench import scenario
+    held, hashes = scenario.weather_seen(scenario.read_events(os.path.join(run_dir, "scenario.jsonl")))
+    if held is None:
+        return []
+    return [entry("run.weather", "pass" if held else "warn", "one weather for the whole flight",
+                  "the weather stayed as set" if held else "the weather changed during the flight",
+                  "scenario.jsonl weather_hash: %s" % ", ".join(str(value) for value in hashes))]
+
+
 def _run_entries(run, windows, windows_problem):
     out = []
     planned = [item for item in run.get("passes") or [] if isinstance(item, dict) and item.get("measured", True)]
@@ -843,6 +854,7 @@ def run_checks(run_dir):
     checks = []
     windows, windows_problem = _windows(run_dir, run)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
+    checks.extend(_guarded("run", _weather_entries, run_dir))
 
     log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
     checks.extend(_guarded("run", _record_entries, run, profile, log))

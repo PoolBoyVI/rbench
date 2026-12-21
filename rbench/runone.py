@@ -1049,6 +1049,10 @@ def _hook_pack_block(run, provider, host, run_dir, data):
     return vendor, hook_pack, save
 
 
+REFUSED_LOOKBACK = 200                  # run folders looked at for what a runner refused before
+REFUSED_LOG_CHARS = 4 * 1024 * 1024     # the settings lines stand at the start of runner.log
+
+
 def _known_keys(definition, host):
     """For a generic runner: the settings keys its exe knows (build.json exe.settings_keys, else the exe's
     strings). None: not known (every key of the preset is written)."""
@@ -1066,6 +1070,32 @@ def _known_keys(definition, host):
     if table is None or finder is None:
         return None
     return finder(path, list(table(definition)))
+
+
+def _refused_settings(cfg, definition):
+    """The settings keys this runner build refused in its newest run that got as far as its settings line (its log
+    names them), with those rbench had left out of that run for the same reason. Empty for a build never flown."""
+    root = paths.runs_dir(cfg)
+    try:
+        names = sorted(os.listdir(root), reverse=True)[:REFUSED_LOOKBACK]
+    except OSError:
+        return set()
+    settings_ini = module("settings_ini")
+    for name in names:
+        try:
+            with open(run_json_path(os.path.join(root, name)), "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+            if record["runner"]["name"] != definition.name or record["build"]["key"] != definition.build_key:
+                continue
+            with open(os.path.join(root, name, "runner.log"), "r", encoding="utf-8", errors="replace") as handle:
+                text = handle.read(REFUSED_LOG_CHARS)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if "settings.ini" not in text:
+            continue
+        before = (record.get("settings_generic") or {}).get("refused")
+        return settings_ini.refused_keys(text) | set(before if isinstance(before, list) else [])
+    return set()
 
 
 def _prepare_source(run, definition, preset, route_data, zones, warm, provider, input_method, passes, label,
@@ -1116,14 +1146,24 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         run.flags.append("no_profile_container")
     settings_path = os.path.join(run_dir, "data", runners.TITLE_ID, "settings.ini")
     known = _known_keys(definition, host)
+    refused = _refused_settings(cfg, definition)
+    instead = {}                        # refused settings that reach the runner as variables: {name: value}
+    if refused:
+        table = module("settings_ini")
+        known = (set(table.options(definition)) if known is None else set(known)) - refused
+        instead = table.variables_instead(preset, definition, definition.prefix, refused, host.get("exe"))
+        log("settings this runner refused in an earlier run, left out of settings.ini: %s%s" % (
+            ", ".join(sorted(refused)), "; given as a variable instead: %s" % ", ".join(
+                "%s=%s" % item for item in sorted(instead.items())) if instead else ""))
     if known is None:
         written = module("settings_ini").write_settings(preset, definition, settings_path)
     else:
         written = module("settings_ini").write_settings(preset, definition, settings_path, known_keys=known)
     dropped = list((written or {}).get("dropped") or []) if isinstance(written, dict) else []
     if definition.profile.generic:
-        run.record["settings_generic"] = {"checked_against_exe": known is not None, "dropped": dropped}
-        if dropped:
+        run.record["settings_generic"] = {"checked_against_exe": known is not None, "dropped": dropped,
+                                          "refused": sorted(refused), "variables": instead}
+        if len(dropped) > len(instead):         # a setting that reaches the runner as a variable is not left out
             run.flags.append("generic_settings_dropped")
             log("WARNING generic profile: %s's exe does not know %d preset key(s), left out of settings.ini: %s"
                 % (definition.display_name, len(dropped), ", ".join(dropped)))
@@ -1158,14 +1198,14 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
     cache_dir = cache_dir_of(cfg, definition, run_dir)
     presets = module("presets")
-    preset_env = dict(presets.runner_env(preset, definition))
+    preset_env = dict(presets.runner_env(preset, definition), **instead)
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
                                   plugin_env, staged["env"], extra, runtime_dirs=host)
     findings = getattr(presets, "environment_findings", None)
     if findings is not None:
         # The presets module knows which variables change the conditions; the
         # checks judge the same list after the run. Said here, before minutes are spent.
-        for level, text in findings(preset, definition, own_env):
+        for level, text in findings(preset, definition, own_env, instead=instead):
             log("WARNING environment (%s): %s" % (level, text))
     console = preset.get("console") or runners.CONSOLE
     if run.fake:

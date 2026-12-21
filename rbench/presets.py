@@ -331,17 +331,18 @@ def forbidden_variables(runner, prefix=None):
     return tuple("%s_%s" % (prefix, suffix) for suffix in _FORBIDDEN)
 
 
-def environment_findings(preset, runner, env, prefix=None):
+def environment_findings(preset, runner, env, prefix=None, instead=None):
     """[(level, text)] for an environment block: level is "fail" or "warn".
 
     `env` may be the variables the harness set (the `env` of run.json) or a whole process
     environment. fail: a preset variable is missing or has another value, or a variable that
     changes the conditions is set. warn: any other variable with a runner's prefix, which
-    the preset does not name.
+    the preset does not name. instead: {variable: value} of preset settings given as variables
+    because the runner does not take them in its settings file (run.json settings_generic).
     """
     prefix = _prefix(runner, prefix)
     own_prefix = prefix + "_"
-    wanted = runner_env(preset, runner, prefix)
+    wanted = dict(runner_env(preset, runner, prefix), **(instead or {}))
     allowed = set(harness_variables(runner, prefix)) | set(wanted)
     forbidden = set(forbidden_variables(runner, prefix))
     findings = []
