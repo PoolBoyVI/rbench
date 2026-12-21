@@ -152,6 +152,7 @@ def _stub_modules(analysis_calls):
         return {"keys": [], "dropped": []}
 
     settings_ini.write_settings = write_settings
+    settings_ini.refused_keys = lambda log_text: set()
 
     presentmon = types.ModuleType("rbench.presentmon")
     presentmon.Capture = presentmon.FakeCapture = StubCapture
