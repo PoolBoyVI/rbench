@@ -72,6 +72,8 @@ ROUTES = (
     ("POST", "/api/runners/<id>/clear-cache", "runner_clear_cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile", "runner_nvprofile"),
     ("POST", "/api/runners/<id>/play", "runner_play"),
+    ("GET", "/api/runners/<id>/playthrough", "runner_playthrough"),
+    ("POST", "/api/runners/<id>/playthrough", "runner_playthrough_act"),
     ("GET", "/api/tasks", "tasks_list"),
     ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
     ("POST", "/api/jobs/plan", "jobs_plan"),
@@ -821,6 +823,37 @@ class Api:
         runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
         return firstrun.start_play(self.cfg, runner, build, purpose, self.emitter, self.registry, data_dir=data_dir,
                                    start=None if start == "new" else start)
+
+    def runner_playthrough(self, params, query, body):
+        firstrun, playthrough = _module("firstrun"), _module("playthrough")
+        firstrun._play_runner(self.cfg, {"runner": params["id"]})
+        return playthrough.status(self.cfg, params["id"])
+
+    def runner_playthrough_act(self, params, query, body):
+        """action: play (start: what a first main save is made from), restore (backup: its id) or open."""
+        firstrun, playthrough = _module("firstrun"), _module("playthrough")
+        body = _need_dict(body)
+        runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
+        action = body.get("action")
+        try:
+            if action == "play":
+                start = body.get("start")
+                if start not in (None, "new") and not (isinstance(start, dict) and (
+                        isinstance(start.get("runner"), str)
+                        or isinstance(start.get("folder"), str) and os.path.isabs(start["folder"]))):
+                    raise ApiError("invalid", "start must be new, {runner: id} or {folder: a full path}")
+                return firstrun.start_main_play(self.cfg, runner, build, self.emitter, self.registry, start=start)
+            if action == "restore":
+                firstrun._refuse_if_busy(self.cfg, self.registry, "Restoring a save")
+                return playthrough.restore(self.cfg, runner, body.get("backup"))
+            if action == "open":
+                if not playthrough.exists(self.cfg, runner):
+                    raise ApiError("not_found", "this runner has no main save yet")
+                self.bridge.open_path(playthrough.folder_of(self.cfg, runner))
+                return {}
+        except playthrough.PlaythroughError as error:
+            raise ApiError(error.code, str(error))
+        raise ApiError("invalid", "action must be play, restore or open")
 
     def _owner(self):
         try:

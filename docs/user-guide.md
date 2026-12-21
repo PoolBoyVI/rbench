@@ -145,6 +145,12 @@ does not import the controller library or has no prefix is refused with the reas
 - **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
   and says what it did: set, nothing to do, failed, or needs administrator rights.
+- **Play** continues your own game with this runner. The first time, you choose what it starts from: a new game, a save
+  rbench found, another runner's main save, or a save from a folder. rbench copies it and leaves the original alone;
+  later sessions continue with that copy and with the settings you made in the game. Each runner has its own main save.
+  Benchmarks never use it, and it stays when you update or remove the runner.
+- **Main save** (under More) lists the backups and restores one. rbench makes a backup before each session and keeps the
+  last five.
 - **Play once** starts the build normally, for a profile or a save. You choose what it starts with: a new game, a copy of the
   benchmark save (you stand where the flights start), or a copy of a save from a folder. The game always plays on a
   copy in the play's own folder, so neither the benchmark save nor the folder you picked is changed.
@@ -322,6 +328,7 @@ jobs\<job>\                      job.json and events.jsonl of each job
 library\                         library.json; runners\<id>\ with builds\, hosts\, cache\, source\, target\, logs\;
                                  runtimes\; downloads\
 snapshots\saves\, profiles\      the copies of your save and your title profile; play\ for "Play once" folders
+play\<runner>\                   the runner's main save (data\) and its backups (backups\)
 vendor\vise\                     only after "Download VISE"
 cache\github\                    cached GitHub answers
 logs\                            app.log, api.log (5 files of 2 MB each, rotated)

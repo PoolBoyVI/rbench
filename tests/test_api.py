@@ -40,6 +40,7 @@ DESIGN_TABLE = [
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
+    ("GET", "/api/runners/<id>/playthrough"), ("POST", "/api/runners/<id>/playthrough"),
     ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"),
     ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
     ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
@@ -363,6 +364,24 @@ class Contract(unittest.TestCase):
             self.assertEqual(self.env.call("POST", "/api/runners/alder/play", {"start": bad})[0], 400, bad)
         self.assertEqual(self.env.call("POST", "/api/runners/alder/play",
                                        {"start": "benchmark", "data_dir": self.env.root})[0], 400)
+
+    def case_runner_playthrough(self):
+        data = self.ok("GET", "/api/runners/alder/playthrough")
+        keys(self, data, "exists", "folder", "newest", "backups", "sources")
+        self.assertEqual(self.env.call("GET", "/api/runners/none/playthrough")[0], 404)
+
+    def case_runner_playthrough_act(self):
+        path = "/api/runners/alder/playthrough"
+        for bad in ({}, {"action": "erase"}, {"action": "play", "start": {"folder": "relative"}},
+                    {"action": "restore", "backup": "..\\x"}):
+            self.assertEqual(self.env.call("POST", path, bad)[0], 400, bad)
+        first = self.env.call("GET", path)[1]
+        if not (first.get("data") or first).get("exists"):
+            self.assertEqual(self.env.call("POST", path, {"action": "play"})[0], 404)      # nothing chosen yet
+            self.task_ends(self.ok("POST", path, {"action": "play", "start": "new"}))
+        self.assertTrue(self.ok("GET", path)["exists"])
+        self.assertNotEqual(self.env.call("POST", path, {"action": "play", "start": "new"})[0], 200)   # never replaced
+        self.assertEqual(self.task_ends(self.ok("POST", path, {"action": "play"}))["status"], "ok")
 
     def case_tasks_list(self):
         data = self.ok("GET", "/api/tasks")

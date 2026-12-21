@@ -389,6 +389,62 @@
       }))));
   }
 
+  const newestWords = newest => newest ? `${newest.title || "a save"}${newest.utc ? ", " + RB.stamp(newest.utc) : ""}` : "no save yet";
+
+  // Play: the runner's main save and settings, kept from one session to the next. The first time, the user picks what
+  // the main save is made from; that is copied, never used in place.
+  async function playMain(runner, startTask) {
+    const state = await RB.api.get(`/api/runners/${enc(runner.id)}/playthrough`);
+    let start = null;
+    if (!state.exists) {
+      const from = state.sources || {runners: [], found: []};
+      const options = [["new", "A new game"],
+        ...from.found.map((item, i) => [`found:${i}`, `${newestWords(item.newest)}${item.runner ? " (played with " + RB.nameOf(item.runner) + ")" : ""}`]),
+        ...from.runners.map(id => [`runner:${id}`, `My main save from ${RB.nameOf(id)}`]),
+        ["folder", "A save from a folder"]];
+      let picked = "new", folder = null;
+      const where = h("div", {class: "muted small break mt6"});
+      const browse = RB.action("Browse", async () => {
+        const path = await RB.pickFolder("data_folder");
+        if (path) { folder = path; where.textContent = path; }
+      }, "ghost small hidden");
+      const choice = RB.select("Start from", options, "new", value => {
+        picked = value;
+        browse.classList.toggle("hidden", value !== "folder");
+        where.textContent = value === "folder" ? folder || "" : value.startsWith("found:") ? from.found[Number(value.slice(6))].path : "";
+      });
+      const ok = await RB.confirm(`Play ${runner.display_name}`, "Choose the save to play on. rbench copies it once and leaves the original alone. From then on, Play continues with that copy and with the settings you make in the game.", "Play",
+        {extra: h("div", {class: "field mt10"}, h("label", null, "Start from"), h("div", {class: "row"}, choice, browse), where,
+          h("p", {class: "note mt8"}, "Benchmarks never use or change this save. rbench backs it up before each session."))});
+      if (!ok) return;
+      if (picked === "folder" && !folder) { RB.toast("warn", "No folder with a save was picked, so nothing was started"); return; }
+      start = picked === "new" ? "new" : picked === "folder" ? {folder}
+        : picked.startsWith("found:") ? {folder: from.found[Number(picked.slice(6))].path} : {runner: picked.slice(7)};
+    }
+    startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "play", build: runner.default_build, start}), `Play: ${runner.display_name}`);
+  }
+
+  async function mainSave(runner) {
+    const state = await RB.api.get(`/api/runners/${enc(runner.id)}/playthrough`);
+    if (!state.exists) { RB.toast("info", `${runner.display_name} has no main save yet. Play makes one.`); return; }
+    let close = null;
+    const rows = state.backups.map(item => h("div", {class: "row between mt8"},
+      h("div", null, h("div", null, RB.stamp(item.utc)), h("div", {class: "muted small"}, `${newestWords(item.newest)} · ${RB.bytes(item.bytes || 0)}`)),
+      RB.action("Restore", async () => {
+        const ok = await RB.confirm("Go back to this backup?", "Your save and settings become what they were then. What you have now is backed up first.", "Restore");
+        if (!ok) return;
+        await RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "restore", backup: item.id});
+        RB.toast("good", "Backup restored");
+        close();
+      }, "small")));
+    close = RB.modal(h("div", null, h("h1", null, `Main save: ${runner.display_name}`),
+      h("p", {class: "sub"}, `Newest save: ${newestWords(state.newest)}`),
+      h("h2", {class: "mt16"}, "Backups"),
+      rows.length ? rows : h("p", {class: "muted small"}, "None yet: rbench makes one before each session."),
+      h("div", {class: "row end mt16"}, RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "open"}), "ghost"),
+        RB.button("Close", () => close(), "primary"))), {narrow: true, label: "Main save"});
+  }
+
   function runnerCard(ctx, runner, tasksSlot) {
     const build = RB.defaultBuild(runner);
     const library = RB.isLibrary(runner);
@@ -440,6 +496,7 @@
              runner.unavailable_since ? ["Unavailable since", RB.stamp(runner.unavailable_since)] : null]),
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, mainAction,
+        library && build ? RB.action("Play", () => playMain(runner, startTask), "", {title: "Continue your own game with this runner: your save and your settings are kept"}) : null,
         RB.button("Builds", ev => {
           const open = buildsBox.classList.toggle("hidden") === false;
           ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
@@ -456,6 +513,7 @@
           await RB.loadRunners();
           RB.render();
         }, "ghost"),
+        RB.action("Main save", () => mainSave(runner), "ghost"),
         RB.action("Play once", async () => {
           // What the game starts with: a new game, a copy of the benchmark save (where the flights start), or a
           // copy of a save from a folder. The game always plays on a copy.
@@ -500,7 +558,7 @@
           RB.render();
         }, "ghost"),
         RB.action("Remove runner", async () => {
-          const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results.", "Remove runner", {danger: true});
+          const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results, and its main save and backups stay on this PC.", "Remove runner", {danger: true});
           if (!ok) return;
           RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle Bin, which can take a moment`, 15000);
           await RB.api.del(`/api/runners/${enc(runner.id)}`);

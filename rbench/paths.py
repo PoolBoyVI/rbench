@@ -158,6 +158,11 @@ def snapshots_dir(cfg):
     return os.path.join(_work(cfg), "snapshots")
 
 
+def play_dir(cfg):
+    """The runners' main saves (playthrough.py), one folder per runner id."""
+    return os.path.join(_work(cfg), "play")
+
+
 def logs_dir(cfg):
     return os.path.join(_work(cfg), "logs")
 

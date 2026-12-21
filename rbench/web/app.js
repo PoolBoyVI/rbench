@@ -727,7 +727,7 @@
   // ------------------------------------------------------------------ tasks shown where they were started
 
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
-                      snapshot: "Snapshot", play: "Play once", move: "Data move", nvprofile: "NVIDIA profile",
+                      snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
                       vise: "VISE download", cleanup: "Clean-up", timed: "Timed run"};
   RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
   // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is

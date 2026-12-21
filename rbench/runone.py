@@ -1831,7 +1831,7 @@ def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None, ru
 
 
 def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, emit=None, cancel=None, out=None,
-              start=None):
+              start=None, before=None):
     """Start a runner build the normal way, not as a benchmark: no proxy, hook, plugin, capture or settings.ini
     pins, with a fresh data folder snapshots\\play\\<id>\\data (data_dir: continue in that folder). The player
     accepts the terms and sets the brightness (purpose "profile") or plays to free roam and saves (purpose "save")
@@ -1843,11 +1843,14 @@ def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, 
     folder that holds 7952987A). The game always plays on a copy: neither the benchmark save's snapshot nor the
     folder named is written to. Not with data_dir (a play that continues keeps what it has).
 
+    before: called with the log function once this play holds the run lock and before the game starts (the backup of
+    a main save, playthrough.before_session); an OSError from it refuses the play.
+
     Returns {"data_dir", "exit_code", "seconds", "play_id", "purpose", "runner", "build"}. Raises PlayRefused while
     a run, a job or another play holds the data root (LIVE-RUN.lock, LIVE-JOB.lock), and for wrong arguments."""
     log = Progress(out, emit)
     try:
-        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start)
+        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start, before)
     finally:
         log.detach()
 
@@ -1915,7 +1918,7 @@ def _add_title_profile(cfg, title, log):
             % error)
 
 
-def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None):
+def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None, before=None):
     if purpose not in PLAY_PURPOSES:
         raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
     start_kind, start_folder = play_start(start)
@@ -1967,6 +1970,11 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
             play_id = os.path.basename(os.path.dirname(os.path.abspath(data_dir)))
         folder = os.path.dirname(os.path.abspath(data_dir))
         run_lock.update(play_dir=folder, host_dir=host["host_dir"])
+        if before is not None:
+            try:
+                before(log)
+            except OSError as error:
+                raise PlayRefused("the save could not be backed up, so the game was not started: %s" % error)
         cache_dir = cache_dir_of(cfg, definition, folder)
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)

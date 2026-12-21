@@ -1023,6 +1023,39 @@ def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, af
     return {"task": registry.start_task("play", play, runner=runner), "runner": runner, "purpose": purpose}
 
 
+def start_main_play(cfg, runner, build, emitter, registry, start=None):
+    """Play on the runner's main save (playthrough.py) as a task (kind "play"): a backup first, then the game. start
+    makes the main save when the runner has none (playthrough.begin); a folder may lie above the save's."""
+    playthrough = _module("playthrough")
+    _refuse_if_busy(cfg, registry, "Play")
+    there = playthrough.exists(cfg, runner)
+    if there and start is not None:
+        raise SetupError("refused", "this runner has a main save already; it is not replaced")
+    if not there and start is None:
+        raise SetupError("not_found", "this runner has no main save yet: choose what it starts from")
+    if isinstance(start, dict) and start.get("folder"):
+        found = save_folder_in(str(start["folder"]))
+        if found is None:
+            raise SetupError("invalid", "no game save was found in %s (rbench looks for a folder that holds "
+                                        "7952987A\\saves, there or up to three folders below)" % start["folder"])
+        start = {"folder": found}
+
+    def play(progress=None, cancel=None):
+        if start is not None:
+            if progress is not None:
+                progress(line="making the main save (a copy; the original is only read)")
+            playthrough.begin(cfg, runner, start)
+        result = _module("runone").play_once(
+            cfg, runner, build, data_dir=playthrough.data_dir(cfg, runner), emit=emitter, cancel=cancel,
+            out=tasks.LineWriter(progress), before=lambda log: playthrough.before_session(cfg, runner, log))
+        answer = {"play": result, "runner": runner, "build": build}
+        if cancel is not None and cancel.is_set():
+            answer.update(cancelled=True, message="cancelled: the runner was closed")
+        return answer
+
+    return {"task": registry.start_task("play", play, runner=runner), "runner": runner}
+
+
 def _snapshot_profile_from(cfg, data_dir):
     save = _module("save")
     try:
