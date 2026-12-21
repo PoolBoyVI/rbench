@@ -516,6 +516,15 @@ class AnotherVersionsWording(unittest.TestCase):
         found = cs.by_id(conditions("alder", silent))["conditions.environment_overrides"]
         self.assertIn("resolution is missing", found["observed"])
 
+    def test_settings_seeded_by_the_environment_are_read_like_fixed_ones(self):
+        text = cs.fixture_text("alder-preset-a.log")
+        self.assertIn("; fixed by the environment: ", text)
+        seeded = text.replace("; fixed by the environment: ", "; seeded by the environment: ")
+        for check in ("conditions.settings", "conditions.environment_overrides"):
+            expected, found = (cs.by_id(conditions("alder", log))[check] for log in (text, seeded))
+            self.assertEqual((found["status"], found["observed"]), (expected["status"], expected["observed"]))
+            self.assertEqual(found["status"], "pass")
+
     def test_a_swap_chain_line_without_tearing(self):
         line = "swap chain: presenting to a window width=3840 height=2160 format=28 vsync=false"
         self.assertEqual(logcheck.RX_SWAP.search(line).group(1, 2, 3, 4, 5), ("3840", "2160", "28", None, "false"))

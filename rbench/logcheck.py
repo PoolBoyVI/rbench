@@ -60,7 +60,7 @@ _UTC = re.compile(r"^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,9}))?Z
 RX_CONSOLE = re.compile(r"^console\s+(.+?)\s*$", re.M)
 RX_SETTINGS = re.compile(
     r"^settings\s+(\S.*?settings\.ini): (?:(\d+) of (\d+) options set: (.*?)"
-    r"|(every option at default \(the title's own values\)))(?:; fixed by the environment: (.*))?$", re.M)
+    r"|(every option at default \(the title's own values\)))(?:; (?:fixed|seeded) by the environment: (.*))?$", re.M)
 RX_SETTINGS_WRITTEN = re.compile(r"^settings\s+(\S.*?) written with its defaults\s*$", re.M)
 RX_FIXED = re.compile(r"(\w+)=(.*?) \((\w+)\)(?:, |$)")
 RX_TITLE = re.compile(r"^title\s+[0-9A-Fa-f]{8}, storage (.*?) \(\d+ MB\)\s*$", re.M)
