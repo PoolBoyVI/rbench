@@ -1102,6 +1102,7 @@ def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, run
 def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
     repo = github.parse_repo(repo)
     refuse_while_running(cfg, "Downloading a runner")
+    updating = runner_id is not None        # else the user is adding: several programs are always a question
     _report(progress, line="reading the releases of %s" % repo)
     release = _choose_release(github.releases(repo, include_pre=True), tag)
     if runner_id is None:
@@ -1161,6 +1162,12 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         if exe:
             usable = [(path, detection) for path, detection in usable if path.lower() == str(exe).replace(
                 "\\", "/").lower() or detection["exe_name"].lower() == str(exe).lower()]
+        elif len(usable) > 1 and updating:
+            # An update takes the program this runner uses now, without asking again.
+            before = str((get_runner(cfg, runner_id).get("detected") or {}).get("exe_name") or "").lower()
+            same = [(path, detection) for path, detection in usable if detection["exe_name"].lower() == before]
+            if len(same) == 1:
+                usable = same
         if not usable:
             reasons = "; ".join("%s: %s" % (path, detection["reason"]) for path, detection in programs[:6])
             raise Refused("no program in this release is a runner rbench can fly%s" % (
@@ -1181,6 +1188,11 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         tree, shader = payload_record(payload, detection["exe_name"])
         safe_tag = safe_key(release["tag"])
         key = "rel-%s-%s" % (safe_tag[:48], archive_sha[:8])
+        if runner_id and key in {build["key"] for build in list_builds(cfg, runner_id)}:
+            # Another program of the same zip is a build of its own, not the one that is there already.
+            there = (get_build(cfg, runner_id, key).get("exe") or {}).get("sha256")
+            if there and str(there).lower() != str(detection["sha256"]).lower():
+                key = "%s-%s" % (key, detection["sha256"][:6].lower())
         earlier = _release_builds(cfg, runner_id).get(release["tag"], []) if runner_id else []
         if earlier and archive_sha not in {sha for _key, sha in earlier}:
             warnings.append(replaced_text(release["tag"], [other for other, _sha in earlier]))

@@ -418,6 +418,10 @@ class TheWholeRunner(unittest.TestCase):
         picked = github.pick_asset(release, None, "Some-Runner")
         self.assertIsInstance(picked, dict)
         self.assertEqual(picked["name"], "Some-Runner-v1.2.0-NVIDIA.zip")
+        # Live: an archive to unpack over the version before was offered as an equal choice.
+        dropin = {"assets": [{"name": "Some-Runner-0.8.1-dropin-from-0.8.0.zip", "state": "uploaded"},
+                             {"name": "Some-Runner-0.8.1.zip", "state": "uploaded"}]}
+        self.assertEqual(github.pick_asset(dropin, None, "Some-Runner")["name"], "Some-Runner-0.8.1.zip")
         # Two whole builds are still a choice for the user, without the parts.
         release["assets"].append({"name": "Some-Runner-v1.2.0-AMD.zip", "state": "uploaded"})
         picked = github.pick_asset(release, None, "Some-Runner")

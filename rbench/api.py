@@ -679,11 +679,13 @@ class Api:
             repo = _module("github").parse_repo(_text(body, "repo"))
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
             asset = body.get("asset") if isinstance(body.get("asset"), str) and body.get("asset") else None
+            # exe: the runner program to take when the release's zip holds several (its path inside the zip).
+            exe = body.get("exe") if isinstance(body.get("exe"), str) and body.get("exe") else None
             if self.fake:
                 return self._start("download", tasks.simulated(
                     what="the release %s %s" % (repo, tag or "(newest)"),
                     result={"runner": None, "build": "rel-%s-0123abcd" % (tag or "v1.2.0"), "repo": repo}))
-            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset)
+            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe)
         if kind == "source":
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("repo"):

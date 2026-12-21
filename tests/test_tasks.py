@@ -68,6 +68,18 @@ class Registry(unittest.TestCase):
         self.assertEqual(snapshot["message"], "this release offers only an installer")
         self.assertEqual(finished(self.emitter, task_id)[0]["data"]["status"], "failed")
 
+    def test_a_task_that_needs_a_choice_says_between_what(self):
+        # Live: a release with two runner programs ended "failed: choose one", and nothing showed the two.
+        class Ambiguous(Exception):
+            choices = ["bin/one.exe", "bin/two.exe"]
+
+        def work(progress=None, cancel=None):
+            raise Ambiguous("this release holds several runner programs: choose one")
+
+        snapshot = self.registry.wait(self.registry.start_task("download", work), 10)
+        self.assertEqual(snapshot["status"], "failed")
+        self.assertEqual(snapshot["result"], {"choices": ["bin/one.exe", "bin/two.exe"]})
+
     def test_cancel_ends_a_task_cancelled(self):
         def work(progress=None, cancel=None):
             for _ in range(200):

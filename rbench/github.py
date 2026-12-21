@@ -209,7 +209,8 @@ _EXCLUDE = re.compile(r"(?i)(setup|installer|vc_redist|linux|macos|darwin|osx|[-
                       r"[-_.]ios\b|source|[-_]src\b|symbols|\.pdb|debug|dsym|sha256|sha512|sums|checksum|"
                       r"licen[cs]es?\b|notices?\b|[-_]docs?\b|fuentes|quellen|[-_]sources?\b)")
 # A part of a runner, not the whole of it: offered only when a release has nothing that looks whole.
-_PART = re.compile(r"(?i)(^|[-_. ])(engine|runtime|core|libs?|plugins?|addons?|patch|shaders?|assets?|data|lang)"
+_PART = re.compile(r"(?i)(^|[-_. ])(engine|runtime|core|libs?|plugins?|addons?|patch|shaders?|assets?|data|lang|"
+                   r"drop-?in|delta|upgrade|from)"
                    r"([-_. ]|\.zip$)")
 _PREFER = (("win64", 3), ("windows", 3), ("win", 1), ("x64", 2), ("x86_64", 2), ("amd64", 2))
 _INSTALLER = re.compile(r"(?i)(setup|installer)|\.(msi|msix|appx)$")

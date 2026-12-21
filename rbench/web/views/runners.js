@@ -123,14 +123,34 @@
     const pre = RB.switchEl("Include pre-releases", false, () => lookUp());
     const list = slot(), taskSlot = slot();
     let chosen = null, chosenAsset = null, answer = null;
+    const startDownload = async (wanted, exe) => {
+      const started = await RB.api.post("/api/runners", Object.assign({kind: "release"}, wanted, exe ? {exe} : {}));
+      RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
+      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
+        RB.hold(addButton, false);
+        const programs = (record && record.status === "failed" && record.result && record.result.choices) || [];
+        if (programs.length) pickProgram(wanted, programs);
+        else done(record);
+      }}));
+    };
+    // The release holds several runner programs (for example one per processor family): nothing failed, the user
+    // picks one and the same release is added with it. The download is kept, so it is not fetched twice.
+    const pickProgram = (wanted, programs) => {
+      let program = null;
+      const add = RB.action("Add this program", () => startDownload(wanted, program), "primary", {disabled: true});
+      fill(taskSlot, h("fieldset", {class: "choices mt12"},
+        h("legend", null, `${wanted.tag} holds several runner programs: pick the one to add`),
+        programs.map(path => {
+          const radio = h("input", {type: "radio", name: "program", value: path});
+          radio.addEventListener("change", () => { program = path; add.disabled = false; });
+          return h("label", {class: "row"}, radio, h("span", {class: "mono"}, path));
+        }),
+        h("p", {class: "note mt8"}, "The runner's own page says which program fits your PC, for example by processor. Updates take the same program again."),
+        h("div", {class: "row end mt8"}, add)));
+    };
     const addButton = RB.action("Download and add", async () => {
       if (!chosen || !chosenAsset) return;
-      const started = await RB.api.post("/api/runners", {kind: "release", repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
-      RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
-      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${chosen.tag}`, onDone: record => {
-        RB.hold(addButton, false);
-        done(record);
-      }}));
+      await startDownload({repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
     }, "primary", {disabled: true});
     const fileWords = file => `${file.name}${file.size ? " (" + RB.bytes(file.size) + ")" : ""}`;
     const checksWords = file => file && file.checks && [].concat(file.checks).length ? [].concat(file.checks).join(", ") : "no published SHA-256";

@@ -739,6 +739,25 @@ class Releases(ServerBase):
         self.assertEqual(tree(library.payload_dir(self.cfg, added["runner"], added["build"])),
                          ["alder-rdna.exe", "shader-replace/rdna.bin"])
 
+    def test_the_second_program_of_a_zip_is_a_build_of_its_own(self):
+        # Both builds had the key of the release's zip, so adding the second program gave back the first.
+        data = release_zip(extra=[("alder-win64/bin/alder-rdna.exe", pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"rdna"])),
+                                  ("alder-win64/bin/shader-replace/rdna.bin", b"constructed rdna shader")])
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
+        first = library.add_release(self.cfg, REPO, exe="alder-win64/alder.exe")
+        second = library.add_release(self.cfg, REPO, exe="alder-win64/bin/alder-rdna.exe")
+        self.assertEqual(first["runner"], second["runner"])
+        self.assertNotEqual(first["build"], second["build"])
+        self.assertTrue(second["added"])
+        self.assertEqual(library.get_build(self.cfg, second["runner"], second["build"])["exe"]["name"], "alder-rdna.exe")
+        again = library.add_release(self.cfg, REPO, exe="alder-win64/bin/alder-rdna.exe")
+        self.assertEqual((again["build"], again["added"]), (second["build"], False))
+        # Adding asks again; an update takes the program the runner uses now.
+        with self.assertRaises(library.Ambiguous):
+            library.add_release(self.cfg, REPO)
+        update = library.add_release(self.cfg, REPO, runner_id=second["runner"])
+        self.assertEqual(update["build"], second["build"])
+
     def test_a_zip_without_a_runner_is_refused(self):
         self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip(runner=False)})
         with self.assertRaises(library.Refused) as caught:

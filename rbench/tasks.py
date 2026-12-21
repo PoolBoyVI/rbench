@@ -172,6 +172,11 @@ class Registry:
             else:
                 status = "failed"
                 message = str(error) or type(error).__name__
+                # A task that stopped because the user has to choose says between what (a release that holds
+                # several runner programs): the window offers the choices and starts the task again with one.
+                choices = getattr(error, "choices", None)
+                if isinstance(choices, (list, tuple)) and choices:
+                    result = {"choices": [str(item) for item in choices]}
                 code = getattr(error, "code", None) if isinstance(getattr(error, "code", None), str) else None
             if not isinstance(error, Exception) and not _is_cancel_error(error):
                 message = "%s: %s" % (type(error).__name__, message)
