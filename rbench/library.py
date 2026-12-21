@@ -874,7 +874,8 @@ def inspect_program(cfg, exe_path, shader_dir=None):
     result["shader_dir"] = plan["shader_dir"]
     result["pipeline_lists"] = any(name == PIPELINE_LISTS for _source, name in plan["items"])
     result["d3d12"] = plan["d3d12"]
-    result["warnings"] = list(detection.get("warnings") or []) + plan["warnings"]
+    result["git_commit"] = _git_commit(os.path.dirname(os.path.abspath(exe_path)))
+    result["warnings"] = inspect_exe.named_warnings(detection, bool(result["git_commit"])) + plan["warnings"]
     result["problems"] = plan["problems"]
     result["ok"] = not plan["problems"]
     if plan["problems"]:
@@ -884,7 +885,6 @@ def inspect_program(cfg, exe_path, shader_dir=None):
     if result["in_library"]:
         result["warnings"].append("this exact program is already in your library as %s: you can fly that runner "
                                   "without adding it again" % ", ".join(result["in_library"]))
-    result["git_commit"] = _git_commit(os.path.dirname(os.path.abspath(exe_path)))
     return result
 
 
@@ -960,7 +960,7 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
         source = {"kind": "picked", "file_name": detection["exe_name"], "git_commit": git_commit,
                   "version": clean_display_name(version, "") or None}
         exe = exe_record(detection, detection["exe_name"])
-        warnings = list(detection.get("warnings") or []) + plan["warnings"]
+        warnings = inspect_exe.named_warnings(detection, bool(source["version"] or git_commit)) + plan["warnings"]
         build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe),
                  "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
                  "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,
@@ -1173,7 +1173,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
             raise Refused("no program in this release is a runner rbench can fly%s" % (
                 " (%s)" % reasons if reasons else ": it holds no .exe"))
         if len(usable) > 1:
-            raise Ambiguous("this release holds several runner programs: choose one",
+            raise Ambiguous("this release holds several runner programs: pick one under Add runner, GitHub release",
                             [path for path, _detection in usable])
         relative, detection = usable[0]
         exe_path = os.path.join(unpacked, *relative.split("/"))
@@ -1202,7 +1202,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
                   "asset": chosen["name"], "asset_bytes": chosen.get("size"), "asset_sha256": archive_sha,
                   "checked_by": expected.get("checked_by") or [], "release_url": release.get("html_url")}
         exe_block = exe_record(detection, detection["exe_name"])
-        warnings += list(detection.get("warnings") or []) + plan["warnings"]
+        warnings += inspect_exe.named_warnings(detection) + plan["warnings"]
         build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe_block),
                  "profile": detection["profile"], "source": source, "exe": exe_block, "payload": tree,
                  "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,

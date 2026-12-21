@@ -40,6 +40,9 @@ class ProfileTable(unittest.TestCase):
         self.assertTrue(found["ok"], found["reason"])
         self.assertEqual(found["profile"], "larp-generic")
         self.assertIn("no build id", " ".join(found["warnings"]))
+        # A release's tag or a git commit names the build: nobody is told to type a version then.
+        self.assertNotIn("no build id", " ".join(inspect_exe.named_warnings(found)))
+        self.assertEqual(inspect_exe.named_warnings(found, False), found["warnings"])
 
     def test_a_prefix_with_its_own_build_id(self):
         found = inspect(pe_builder.runner_pe("BIRCH", BIRCH_ID), "birch.exe")

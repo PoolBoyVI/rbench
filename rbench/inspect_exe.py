@@ -31,6 +31,16 @@ import struct
 
 MACHINES = {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64", 0x1C4: "arm", 0x200: "ia64"}
 SUBSYSTEMS = {1: "native", 2: "gui", 3: "console", 9: "windows-ce", 10: "efi"}
+# Said of a program that is picked by hand. A release's build is named by its tag and a git checkout's by its commit
+# (named_warnings), so there is nothing to type for those.
+NO_BUILD_ID = "no build id in the program: type its version when you pick it, so that results can name it"
+
+
+def named_warnings(detection, named=True):
+    """The detection's warnings without NO_BUILD_ID when something else names the build."""
+    return [text for text in detection.get("warnings") or [] if not (named and text == NO_BUILD_ID)]
+
+
 HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
 MIN_PREFIX_SUFFIXES = 4
 KNOWN_BUILD_NAMES = ("ALDER", "BIRCH", "SPRUCE", "LARP")
@@ -333,7 +343,7 @@ def inspect_bytes(data, exe_name="program.exe"):
     if not result["features"].get("execute_flag"):
         warnings.append("no --execute option found in the program")
     if not result["build_id"]:
-        warnings.append("no build id in the program: type a version so results can name it")
+        warnings.append(NO_BUILD_ID)
     if self_loaded and not result["imports_xinput"]:
         warnings.append("this runner loads xinput1_4.dll by its own code, after its start: the flight hook gets in "
                         "later than in other runners; the first flight shows whether it starts in time")

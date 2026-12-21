@@ -127,8 +127,9 @@ class Registry:
             if "line" in known:
                 known["line"] = str(known["line"])[:2000]
             with self._lock:
+                # The last count is never dropped, else the bar stands still at the one before it.
                 urgent = "line" in known or ("compiled" in known and known["compiled"] != task.progress.get(
-                    "compiled"))
+                    "compiled")) or (known.get("total") and known.get("bytes") == known["total"])
                 task.progress.update(known)
                 now = time.monotonic()
                 if not urgent and now - task._last_progress < PROGRESS_INTERVAL_S:

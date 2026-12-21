@@ -129,8 +129,10 @@
       fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
         RB.hold(addButton, false);
         const programs = (record && record.status === "failed" && record.result && record.result.choices) || [];
-        if (programs.length) pickProgram(wanted, programs);
-        else done(record);
+        if (programs.length && taskSlot.isConnected) {
+          RB.dismissTask(started.task);          // it asked a question, answered here: no failed box on the Runners page
+          pickProgram(wanted, programs);
+        } else done(record);
       }}));
     };
     // The release holds several runner programs (for example one per processor family): nothing failed, the user

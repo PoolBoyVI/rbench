@@ -729,6 +729,11 @@
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
                       snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
                       vise: "VISE download", cleanup: "Clean-up", timed: "Timed run"};
+  // A task whose outcome was dealt with where it was started: no other screen shows its box any more.
+  RB.dismissTask = id => {
+    const task = live.tasks.get(id);
+    if (task) task.dismissed = true;
+  };
   RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
   // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is
   // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a
@@ -750,8 +755,7 @@
       RB.toast("info", "Cancel requested");
     }, "ghost small");
     const dismiss = RB.button("Dismiss", () => {
-      const known = live.tasks.get(taskId);
-      if (known) known.dismissed = true;
+      RB.dismissTask(taskId);
       box.remove();
     }, "ghost small");
     const buttonSlot = h("div", {class: "row"}, cancel);
@@ -781,6 +785,7 @@
         shownLines = lines.length;
       }
       if (!running) {
+        bar.hidden = task.status !== "ok";       // a bar that stands still partway says nothing: the words do
         message.hidden = !task.message;
         message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
         if (task.message && message.textContent !== task.message) message.textContent = task.message;

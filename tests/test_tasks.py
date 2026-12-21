@@ -80,6 +80,18 @@ class Registry(unittest.TestCase):
         self.assertEqual(snapshot["status"], "failed")
         self.assertEqual(snapshot["result"], {"choices": ["bin/one.exe", "bin/two.exe"]})
 
+    def test_the_last_count_always_reaches_the_window(self):
+        # Live: "304.0 MB of 401.7 MB" stayed on a bar whose work was done, because counts come at most every 0.25 s.
+        def work(progress=None, cancel=None):
+            for done in range(0, 101, 10):
+                progress(bytes=done, total=100)
+
+        task_id = self.registry.start_task("download", work)
+        self.registry.wait(task_id, 10)
+        sent = [event["data"]["bytes"] for event in self.emitter.replay(0) if event["type"] == "task_progress"]
+        self.assertEqual(sent[-1], 100)
+        self.assertLess(len(sent), 11)
+
     def test_cancel_ends_a_task_cancelled(self):
         def work(progress=None, cancel=None):
             for _ in range(200):
