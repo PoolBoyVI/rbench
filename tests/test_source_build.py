@@ -188,8 +188,23 @@ class Analysis(unittest.TestCase):
     def test_problems(self):
         files = {path: text for path, text in REPO_FILES.items() if path != "apps/larp/build.rs"}
         self.assertIn("not a runner of the family", source_build.analyse_sources(files)["problems"][0])
-        files = dict(REPO_FILES, **{"apps/other/build.rs": BUILD_RS})
+        files = dict(REPO_FILES, **{"apps/other/build.rs": BUILD_RS, "apps/other/src/main.rs": ""})
         self.assertIn("several build.rs", source_build.analyse_sources(files)["problems"][0])
+        # Live: a repository whose library crate carries the export beside the program's own crate was refused.
+        # Of several, the one crate that builds a program is the runner.
+        workspace = {"apps/some/build.rs": BUILD_RS, "apps/some/Cargo.toml": "[package]\nname = \"some\"\n",
+                     "apps/some/src/main.rs": "", "crates/some-gpu/build.rs": BUILD_RS,
+                     "crates/some-gpu/Cargo.toml": "[package]\nname = \"some-gpu\"\n",
+                     "Cargo.lock": REPO_FILES.get("Cargo.lock", ""), "rust-toolchain.toml": REPO_FILES.get("rust-toolchain.toml", "")}
+        found = source_build.analyse_sources(workspace)
+        self.assertEqual((found["build_rs"], found["package"]), ("apps/some/build.rs", "some"))
+        self.assertFalse(any("several build.rs" in text for text in found["problems"]), found["problems"])
+        named = dict(workspace)
+        del named["apps/some/src/main.rs"]
+        named["apps/some/Cargo.toml"] += "[[bin]]\nname = \"some\"\n"
+        self.assertEqual(source_build.analyse_sources(named)["build_rs"], "apps/some/build.rs")
+        two = dict(workspace, **{"crates/some-gpu/src/main.rs": ""})         # two programs: still the user's call
+        self.assertIn("several build.rs", source_build.analyse_sources(two)["problems"][0])
         files = {path: text for path, text in REPO_FILES.items() if path != "Cargo.lock"}
         self.assertIn("--locked", source_build.analyse_sources(files)["problems"][0])
 

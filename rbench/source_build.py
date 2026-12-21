@@ -338,6 +338,24 @@ def _toml_string(text, section, key):
     return None
 
 
+MAIN_RS = "src/main.rs"
+
+
+def _crate_folder(build_rs):
+    return build_rs.rsplit("/", 1)[0] if "/" in build_rs else ""
+
+
+def _builds_a_program(files, build_rs):
+    """Whether the crate of this build.rs builds a program: it has src/main.rs (listed in `files`, read or not),
+    or its Cargo.toml names a [[bin]]."""
+    folder = _crate_folder(build_rs)
+    prefix = folder + "/" if folder else ""
+    if prefix + MAIN_RS in files:
+        return True
+    manifest = files.get(prefix + "Cargo.toml") or ""
+    return bool(re.search(r"(?m)^\s*\[\[\s*bin\s*\]\]", manifest))
+
+
 def analyse_sources(files):
     """{package, bin, build_rs, build_id_env, toolchain, crates, problems} from the repository's files
     ({relative path with forward slashes: text}): build.rs files, the Cargo.toml beside them, rust-toolchain(.toml)
@@ -346,6 +364,12 @@ def analyse_sources(files):
               "crates": None, "problems": []}
     exporting = sorted(path for path, text in files.items()
                        if path.split("/")[-1] == "build.rs" and EXPORT_MARK in text)
+    if len(exporting) > 1:
+        # A library crate may carry the export for the program that links it: of several, the runner is the one
+        # crate that builds a program (it has src/main.rs, or names a [[bin]]).
+        programs = [path for path in exporting if _builds_a_program(files, path)]
+        if len(programs) == 1:
+            exporting = programs
     if len(exporting) != 1:
         result["problems"].append("no build.rs exports D3D12SDKVersion: this is not a runner of the family"
                                   if not exporting else "several build.rs export D3D12SDKVersion (%s): rbench cannot "
@@ -400,7 +424,10 @@ def remote_files(repo, commit, cancel=None):
     paths = [path for path in paths if not path.endswith("Cargo.toml") or (
         path.rsplit("/", 1)[0] if "/" in path else "") in folders]
     hosts = tuple(client.web_hosts()) + ("raw.githubusercontent.com",)
-    files = {}
+    # Which crates build a program is told by the tree alone: src/main.rs is listed, never read.
+    listed = {entry.get("path") for entry in tree.get("tree") or [] if entry.get("type") == "blob"}
+    files = {(folder + "/" if folder else "") + MAIN_RS: "" for folder in folders
+             if (folder + "/" if folder else "") + MAIN_RS in listed}
     for path in sorted(paths):
         fetch.check_cancel(cancel)
         url = "%s/%s/raw/%s/%s" % (client.web, repo, commit, urllib.parse.quote(path))
@@ -424,6 +451,9 @@ def local_files(folder):
                 except OSError:
                     continue
     folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in files if path.endswith("build.rs")}
+    for crate in folders:
+        if os.path.isfile(os.path.join(folder, *(crate.split("/") if crate else []), "src", "main.rs")):
+            files[(crate + "/" if crate else "") + MAIN_RS] = ""         # listed, not read
     return {path: text for path, text in files.items() if not path.endswith("Cargo.toml") or (
         path.rsplit("/", 1)[0] if "/" in path else "") in folders}
 
