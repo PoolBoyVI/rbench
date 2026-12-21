@@ -469,7 +469,7 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("RB.hold(stopButton", draw)
 
     def test_the_release_tab_uses_the_whole_answer(self):
-        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done) {", "\n  }\n")
+        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done, prefill) {", "\n  }\n")
         for needed in ("rel.choices", "rel.reason", "rel.note", "rel.in_library", "answer.note",
                        "asset: chosenAsset", 'type: "radio", name: "asset"'):
             self.assertIn(needed, tab)
