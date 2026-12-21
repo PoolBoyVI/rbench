@@ -132,6 +132,23 @@ class Refusals(unittest.TestCase):
                                     "only delay-loaded")
         self.assertTrue(found["xinput_delay_loaded"])
 
+    def test_delay_loaded_xinput_that_the_program_loads_itself_is_accepted(self):
+        # Live: a runner delay-loads xinput1_4.dll on purpose and loads the copy beside it by its own code before
+        # the game starts; rbench refused it. The message it logs when that load fails is the evidence.
+        data = pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True,
+                                    extra=[b"XInput proxy failed to load"])
+        found = inspect(data, "alder.exe")
+        self.assertTrue(found["ok"], found["reason"])
+        self.assertFalse(found["imports_xinput"])
+        self.assertTrue(found["features"]["xinput_self_load"])
+        self.assertTrue(any("by its own code" in text for text in found["warnings"]), found["warnings"])
+        # The message alone, without any import of the library, is not enough.
+        alone = pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, extra=[b"XInput proxy failed to load"])
+        self.assert_refused(alone, "not a static import")
+        # A static import needs no such evidence and gets no such warning.
+        plain = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "alder.exe")
+        self.assertFalse(any("by its own code" in text for text in plain["warnings"]))
+
     def test_no_prefix(self):
         self.assert_refused(pe_builder.runner_pe(None, ALDER_ID), "no environment prefix")
 

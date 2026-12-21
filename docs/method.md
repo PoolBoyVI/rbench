@@ -48,7 +48,8 @@ folder:
 The runners do not start the hook themselves. rbench copies the runner build's files into a **host folder** of its
 own library (one stable folder per build, so that the runner's warm shader cache stays valid) and puts its own small
 `xinput1_4.dll` beside the runner's program: the **proxy** (C source in `proxy\`). The runner loads it at start, as it
-loads the system's game-controller library. When the run's environment asks for it, the proxy loads the hook from the
+loads the system's game-controller library (a runner that loads that library by its own code, a little later, takes
+the proxy the same way; rbench accepts such a runner when its program shows that it does, and says so). When the run's environment asks for it, the proxy loads the hook from the
 run's own `shvi\` folder (the core, its native table and the plugin, copied from the verified hook pack, with the
 hook's overlay and crash helper switched off) and calls its documented start function; the hook then loads the
 plugin. Without that environment the proxy only passes controller calls on to Windows. This way is the provider

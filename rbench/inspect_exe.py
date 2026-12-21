@@ -7,13 +7,14 @@ A runner rbench can fly (design 4.2) is a 64-bit Windows console program that
 - exports D3D12SDKVersion (the Direct3D 12 Agility runtime it asks for; 620 in the known runners) and usually
   D3D12SDKPath (where that runtime sits, ".\D3D12\" relative to the program),
 - imports xinput1_4.dll statically (rbench's proxy beside the program is loaded first: that is how the flight hook
-  gets in),
+  gets in), or delay-loads it and loads the copy beside itself by its own code before the game starts (a runner
+  that keeps a proxy out of its start-up on purpose: recognised by the message it logs when that load fails),
 - reads its settings from environment variables with one prefix, found by the strings <P>_DATA_DIR, <P>_CACHE_DIR,
   <P>_SHADER_REPLACE, <P>_DLSS_PATH, <P>_STREAMLINE_DIR and <P>_INPUT_SCRIPT,
 - and may carry a build id "<NAME>-BUILD-ID:<id>;" (a release build: <commit12>-<utc>; a local one: dev).
 
 Every such program gets the one profile, larp-generic, with the prefix it uses itself. A program without the
-export, without the static import or without a prefix is refused with the reason.
+export, without a way for the proxy to get in or without a prefix is refused with the reason.
 
     inspect(path) -> {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id,
                       exe_name, profile, sha256, ...}
@@ -49,6 +50,9 @@ _FEATURES = {
     "birch_env_file": (b"birch.env",),
     "pipeline_lists": (b"pipeline-lists",),
     "nvprofile": (b"nvprofile",),
+    # The program loads <its folder>\\xinput1_4.dll itself (it logs this when that fails): with a delay import, the
+    # proxy still gets in, only later than through a static import.
+    "xinput_self_load": (b"XInput proxy failed to load",),
 }
 
 
@@ -315,9 +319,11 @@ def inspect_bytes(data, exe_name="program.exe"):
         problems.append("a DLL, not a program")
     if result["d3d12_sdk_version"] is None:
         problems.append("no D3D12SDKVersion export (a launcher or an installer, or not a runner of this family)")
-    if not result["imports_xinput"]:
+    self_loaded = bool(result["xinput_delay_loaded"] and result["features"].get("xinput_self_load"))
+    if not result["imports_xinput"] and not self_loaded:
         problems.append("xinput1_4.dll is not a static import%s: rbench's flight hook cannot load" % (
-            " (only delay-loaded)" if result["xinput_delay_loaded"] else ""))
+            " (only delay-loaded, and nothing shows that the program loads the copy beside it)"
+            if result["xinput_delay_loaded"] else ""))
     if not result["prefix"]:
         problems.append("no environment prefix (<P>_DATA_DIR, <P>_CACHE_DIR, <P>_SHADER_REPLACE, ...)")
     result["problems"] = problems
@@ -328,6 +334,9 @@ def inspect_bytes(data, exe_name="program.exe"):
         warnings.append("no --execute option found in the program")
     if not result["build_id"]:
         warnings.append("no build id in the program: type a version so results can name it")
+    if self_loaded and not result["imports_xinput"]:
+        warnings.append("this runner loads xinput1_4.dll by its own code, after its start: the flight hook gets in "
+                        "later than in other runners; the first flight shows whether it starts in time")
     if problems:
         result["reason"] = "not a runner rbench can fly: %s" % "; ".join(problems)
         result["warnings"] = warnings
