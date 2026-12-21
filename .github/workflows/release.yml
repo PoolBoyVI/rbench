@@ -321,8 +321,13 @@ jobs:
             echo "rbench ${version}."
             echo
             echo "Install: rbench-${version}-setup.exe (Windows 10/11 x64, asks for administrator rights)."
+            echo "The setup program is not code-signed, so Windows may show \"Windows protected your PC\": choose More info, then Run anyway."
             echo "Built by ${RUN_URL} from pinned, verified inputs (packaging/pins.json)."
             echo "The corresponding source: rbench-${version}-source.zip and the hook pack's source zip."
+            previous="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' || true)"
+            if [ -n "${previous}" ] && [ "${previous}" != "${TAG}" ]; then
+              echo "What changed since ${previous}: ${GITHUB_SERVER_URL}/${GH_REPO}/compare/${previous}...${TAG}"
+            fi
             echo "Check the files against SHA256SUMS.txt:"
             echo
             echo '```'

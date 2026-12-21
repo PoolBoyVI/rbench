@@ -152,6 +152,11 @@ class Check(_Base):
             found = updates.check(current, force=True, base=server.base, data=pins_data())
             self.assertFalse(found["available"], current)
             self.assertEqual(server.asked, [PROJECT + "/releases/latest"])
+            # Live: a build newer than every published release was told that it "is the newest release".
+            if updates.parse_version(current) == updates.parse_version(NEW):
+                self.assertEqual(found["detail"], "rbench %s is the newest release" % NEW)
+            else:
+                self.assertIn("nothing newer is published (the newest release is %s" % NEW, found["detail"])
 
     def test_once_a_day_unless_forced(self):
         server = self.server(installer=b"x")

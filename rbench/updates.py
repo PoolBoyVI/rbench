@@ -219,8 +219,13 @@ def check(current_version=__version__, force=False, base=None, data=None, hosts=
             if latest is None:
                 result = _answer(current_version, detail="the latest release's tag %r is not a version" % tag)
             elif latest <= current:
-                result = _answer(current_version, version="%d.%d.%d" % latest,
-                                 detail="rbench %s is the newest release" % current_version)
+                newest = "%d.%d.%d" % latest
+                # Say what was found, not what is installed: a build newer than every published release is not
+                # "the newest release".
+                result = _answer(current_version, version=newest,
+                                 detail="rbench %s is the newest release" % newest if latest == current
+                                 else "nothing newer is published (the newest release is %s; this is %s)"
+                                      % (newest, current_version))
             else:
                 found = read_manifest(base, tag, hosts, timeout)
                 signed = pins.signing_publisher(data) is not None
