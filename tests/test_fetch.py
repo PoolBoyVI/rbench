@@ -317,5 +317,71 @@ class Signer(TempMixin, unittest.TestCase):
         self.assertTrue(found["signer"])
 
 
+class AFreshWindows(unittest.TestCase):
+    """Live, on a new virtual machine: adding a runner from GitHub failed with CERTIFICATE_VERIFY_FAILED. A fresh
+    Windows holds few root certificates and fetches the others only when its own check meets them."""
+
+    class Answer:
+        status, reason = 200, "OK"
+
+        def __init__(self):
+            self.headers = {"content-type": "text/plain"}
+
+    def transport(self, failures, learns=True):
+        import ssl
+        import urllib.error
+        test = self
+        made = fetch.UrllibTransport()
+        made.calls, made.built, made.asked = 0, 0, []
+
+        class Opener:
+            def open(self, request, timeout=None):
+                made.calls += 1
+                if made.calls <= failures:
+                    raise urllib.error.URLError(ssl.SSLCertVerificationError(
+                        1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local "
+                           "issuer certificate"))
+                return test.Answer()
+
+        def build():
+            made.built += 1
+            made._proxied = made._direct = Opener()
+
+        made._build = build
+        made._learn = lambda host, port, timeout: (made.asked.append((host, port)), learns)[1]
+        build()
+        made.built = 0
+        return made
+
+    def test_windows_is_asked_for_the_root_and_the_server_checked_again(self):
+        made = self.transport(failures=1)
+        answer = made.open("https://api.example.test/x", {}, 5)
+        self.assertEqual(answer.status, 200)
+        self.assertEqual((made.calls, made.built, made.asked), (2, 1, [("api.example.test", 443)]))
+        made.open("https://api.example.test/y", {}, 5)              # trusted from then on: no second asking
+        self.assertEqual(made.asked, [("api.example.test", 443)])
+
+    def test_a_certificate_still_refused_is_said_with_what_to_do(self):
+        made = self.transport(failures=5)
+        with self.assertRaises(fetch.NetworkError) as caught:
+            made.open("https://api.example.test/x", {}, 5)
+        text = str(caught.exception)
+        self.assertIn("Windows does not trust the certificate of api.example.test", text)
+        self.assertIn("Windows Update", text)
+        self.assertEqual(made.calls, 2)                             # one more try, not a loop
+        with self.assertRaises(fetch.NetworkError):
+            made.open("https://api.example.test/x", {}, 5)
+        self.assertEqual(len(made.asked), 1)                        # Windows is asked once per server
+
+    def test_when_windows_cannot_be_asked_nothing_is_tried_twice(self):
+        made = self.transport(failures=5, learns=False)
+        with self.assertRaises(fetch.NetworkError):
+            made.open("https://api.example.test/x", {}, 5)
+        self.assertEqual((made.calls, made.built), (1, 0))
+
+    def test_no_certificates_means_windows_is_not_asked(self):
+        self.assertFalse(fetch._let_windows_build_the_chain([]))
+
+
 if __name__ == "__main__":
     unittest.main()

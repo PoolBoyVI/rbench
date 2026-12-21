@@ -134,6 +134,7 @@
     const gpu = data.gpu || {};
     const items = data.items ? Object.entries(data.items).map(([name, item]) => Object.assign({name}, item)) : [];
     const needed = items.filter(item => item.needed && !item.verified);
+    const skipped = items.filter(item => !item.needed).length;
     const download = names => RB.action(data.fake ? "Download (simulated)" : names && names.length ? "Download" : "Download again", async () => {
       const list = items.filter(item => !names || names.includes(item.name));
       const ok = await RB.confirm("Download runtimes", "rbench downloads these files, checks each file's hash and signer and keeps them in its library.",
@@ -152,13 +153,15 @@
         `${gpu.vendor === "nvidia" ? "Direct3D 12, DLSS and Streamline are needed" : "Direct3D 12 is needed"}; default preset ${data.preset || "-"}.${data.note ? " " + data.note + "." : ""}`),
       // The download and its progress come first; the list below is one short line per runtime.
       h("div", {class: "row mt6"}, download(needed.map(item => item.name)),
-        items.length ? h("span", {class: "sub small"}, needed.length ? `${needed.length} of ${items.filter(item => item.needed).length} still to download` : "Everything needed is downloaded and verified") : null),
+        items.length ? h("span", {class: "sub small"}, needed.length ? `${needed.length} of ${items.filter(item => item.needed).length} still to download`
+          : skipped ? `Everything this graphics card needs is downloaded and verified (${items.length - skipped} of ${items.length}; the other${skipped === 1 ? " is" : "s are"} only for NVIDIA cards and ${skipped === 1 ? "was" : "were"} not downloaded)`
+          : "Everything needed is downloaded and verified") : null),
       taskSlot,
       RB.runningTaskPanels(ctx, ["runtimes"]),
       items.length ? h("div", {class: "table-wrap mt10"}, h("table", {class: "compact"},
         h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "State"), h("th", null, "From and licence"))),
         h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
-          h("td", {class: "state"}, !item.needed ? RB.badge("info", "not needed") : item.verified ? RB.badge("good", "verified")
+          h("td", {class: "state"}, !item.needed ? RB.badge("info", "not for this card, not downloaded") : item.verified ? RB.badge("good", "verified")
             : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded")),
           // The site's name is enough to read; the whole address is there on hover.
           h("td", {class: "sub small", title: item.source || ""}, [siteOf(item.source), item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :

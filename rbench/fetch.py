@@ -27,6 +27,7 @@ import http.client
 import os
 import re
 import secrets
+import socket
 import ssl
 import time
 import urllib.error
@@ -262,30 +263,144 @@ def _headers_dict(message):
     return found
 
 
+def _server_chain(host, port, timeout):
+    """The certificates a server presents, leaf first, as DER bytes, read WITHOUT trusting them (they are only
+    handed to Windows to judge). [] when the server cannot be reached."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host) as tls:
+                chain = getattr(tls, "get_unverified_chain", None)
+                if chain is not None:
+                    return [bytes(item) for item in chain() or ()]
+                leaf = tls.getpeercert(binary_form=True)
+                return [leaf] if leaf else []
+    except (OSError, ssl.SSLError, ValueError):
+        return []
+
+
+class _UsageMatch(ctypes.Structure):
+    _fields_ = [("dwType", ctypes.c_uint32), ("cUsageIdentifier", ctypes.c_uint32),
+                ("rgpszUsageIdentifier", ctypes.c_void_p)]
+
+
+class _ChainPara(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint32), ("RequestedUsage", _UsageMatch)]
+
+
+def _let_windows_build_the_chain(certificates):
+    """Ask Windows to build the certificate chain of `certificates` (leaf first, DER). A fresh Windows holds only a
+    few root certificates and fetches the others from Microsoft the first time ITS OWN certificate check meets
+    them; Python's check reads Windows' store but never triggers that. Building the chain here does, so that the
+    root is in the store for the real, verified connection that follows. Nothing is trusted by this call itself.
+    True when Windows was asked."""
+    if not certificates:
+        return False
+    try:
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    except (AttributeError, OSError):
+        return False
+    encoding = 0x10001                                  # X509_ASN_ENCODING | PKCS_7_ASN_ENCODING
+    crypt32.CertCreateCertificateContext.restype = ctypes.c_void_p
+    crypt32.CertCreateCertificateContext.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32]
+    crypt32.CertOpenStore.restype = ctypes.c_void_p
+    crypt32.CertOpenStore.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32,
+                                      ctypes.c_void_p]
+    crypt32.CertAddEncodedCertificateToStore.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+                                                         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    crypt32.CertGetCertificateChain.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                                ctypes.POINTER(_ChainPara), ctypes.c_uint32, ctypes.c_void_p,
+                                                ctypes.POINTER(ctypes.c_void_p)]
+    crypt32.CertFreeCertificateChain.argtypes = [ctypes.c_void_p]
+    crypt32.CertFreeCertificateContext.argtypes = [ctypes.c_void_p]
+    crypt32.CertCloseStore.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    leaf = store = None
+    try:
+        leaf = crypt32.CertCreateCertificateContext(encoding, certificates[0], len(certificates[0]))
+        if not leaf:
+            return False
+        store = crypt32.CertOpenStore(ctypes.c_void_p(2), 0, None, 0, None)       # a store in memory
+        for extra in certificates[1:]:
+            if store:
+                crypt32.CertAddEncodedCertificateToStore(store, encoding, extra, len(extra), 2, None)
+        para = _ChainPara()
+        para.cbSize = ctypes.sizeof(para)
+        chain = ctypes.c_void_p()
+        if crypt32.CertGetCertificateChain(None, leaf, None, store, ctypes.byref(para), 0, None,
+                                           ctypes.byref(chain)) and chain:
+            crypt32.CertFreeCertificateChain(chain)
+        return True
+    except (OSError, ValueError, ctypes.ArgumentError):
+        return False
+    finally:
+        if leaf:
+            crypt32.CertFreeCertificateContext(leaf)
+        if store:
+            crypt32.CertCloseStore(store, 0)
+
+
+def learn_root_certificates(host, port=443, timeout=TIMEOUT_S):
+    """Have Windows fetch the root certificate a server's chain ends in, when its store lacks it. True when
+    Windows was asked (the caller then checks the server again, with full verification)."""
+    return _let_windows_build_the_chain(_server_chain(host, port, timeout))
+
+
+def _certificate_refused(error):
+    reason = getattr(error, "reason", None) or error
+    return isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(reason)
+
+
+CERTIFICATE_HELP = ("Windows does not trust the certificate of %s here. On a new Windows installation this usually "
+                    "means Windows has not fetched that certificate yet: open https://%s once in Microsoft Edge or "
+                    "run Windows Update, then try again. If the PC's clock is wrong, set it first.")
+
+
 class UrllibTransport:
     """The real network: urllib with certificate checks, the system's proxy settings (never for loopback), and
     no redirect following."""
 
     def __init__(self):
-        context = ssl.create_default_context()
+        self._taught = set()            # hosts for which Windows was already asked to fetch its root certificate
+        self._build()
+
+    def _build(self):
+        context = ssl.create_default_context()          # reads Windows' certificate store as it is now
         self._proxied = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=context))
         self._direct = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
                                                    urllib.request.HTTPSHandler(context=context))
 
+    def _learn(self, host, port, timeout):
+        return learn_root_certificates(host, port, timeout)
+
     def open(self, url, headers, timeout, method="GET"):
-        host = (urllib.parse.urlsplit(url).hostname or "").lower()
-        opener = self._direct if host in LOOPBACK else self._proxied
-        request = urllib.request.Request(url, headers=headers, method=method)
-        try:
-            answer = opener.open(request, timeout=timeout)
-        except urllib.error.HTTPError as error:
-            # The error object itself is the stream: it closes its body when it is collected.
-            return Response(error.code, _headers_dict(error.headers or {}), url, error if error.fp else None,
-                            str(error.reason or ""))
-        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
-            reason = getattr(error, "reason", None) or error
-            raise NetworkError("could not reach %s: %s" % (host or url, reason), url) from None
-        return Response(answer.status, _headers_dict(answer.headers), url, answer, str(answer.reason or ""))
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+        for attempt in (1, 2):
+            opener = self._direct if host in LOOPBACK else self._proxied
+            request = urllib.request.Request(url, headers=headers, method=method)
+            try:
+                answer = opener.open(request, timeout=timeout)
+            except urllib.error.HTTPError as error:
+                # The error object itself is the stream: it closes its body when it is collected.
+                return Response(error.code, _headers_dict(error.headers or {}), url, error if error.fp else None,
+                                str(error.reason or ""))
+            except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as error:
+                refused = _certificate_refused(error)
+                if refused and attempt == 1 and parts.scheme == "https" and host not in self._taught:
+                    # A fresh Windows lacks most root certificates until its own check has met them: let Windows
+                    # fetch this server's, read its store again, and check the server once more, fully verified.
+                    self._taught.add(host)
+                    if self._learn(host, parts.port or 443, timeout):
+                        self._build()
+                        continue
+                reason = getattr(error, "reason", None) or error
+                if refused:
+                    raise NetworkError("could not reach %s: %s" % (host or url, CERTIFICATE_HELP % (host, host)),
+                                       url) from None
+                raise NetworkError("could not reach %s: %s" % (host or url, reason), url) from None
+            return Response(answer.status, _headers_dict(answer.headers), url, answer, str(answer.reason or ""))
 
 
 _transport = UrllibTransport()
