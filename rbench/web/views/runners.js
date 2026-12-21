@@ -118,7 +118,7 @@
       taskSlot);      // below the button: a progress box that appears must not move the button from under the pointer
   }
 
-  function releaseTab(ctx, body, done) {
+  function releaseTab(ctx, body, done, prefill) {
     const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
     const pre = RB.switchEl("Include pre-releases", false, () => lookUp());
     const list = slot(), taskSlot = slot();
@@ -197,6 +197,9 @@
       h("div", {class: "row mb10"}, pre), list,
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton),
       taskSlot);      // below the button: a second click of a double click must not land on the box's Cancel
+    // Opened for a runner that is already in the library (its Update found several builds to choose from): the
+    // repository is filled in and its releases are listed at once.
+    if (prefill && prefill.repo) { repo.value = prefill.repo; lookUp(); }
   }
 
   const SOURCE_NOTICE = "Building runs this project's own build scripts on this PC with your rights; build only projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.";
@@ -272,7 +275,7 @@
   }
 
   // tab: "pick" | "release" | "source"; onAdded() after a runner was added.
-  RB.openAddRunner = (tab, onAdded) => {
+  RB.openAddRunner = (tab, onAdded, prefill) => {
     // The dialog's tasks follow the event stream through a context of their own, closed with the dialog.
     const ctx = {alive: true, offs: [], on(fn) { const off = RB.subscribe(batch => { if (this.alive) fn(batch); }); this.offs.push(off); return off; },
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
@@ -300,7 +303,7 @@
       current = id;
       for (const b of buttons) b.setAttribute("aria-selected", b.dataset.tab === id ? "true" : "false");
       for (const b of buttons) b.tabIndex = b.dataset.tab === id ? 0 : -1;
-      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done);
+      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, id === tab ? prefill : null);
     };
     const buttons = names.map(([id, text]) => {
       const b = h("button", {type: "button", role: "tab", "data-tab": id, "aria-selected": "false"}, text);
@@ -391,6 +394,17 @@
       if (!ok) return;
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), `New build of ${runner.display_name}`);
     }, "primary", {title: "Adds the program at its original place again, as a new build"}) : RB.action("Update", async () => {
+      // A release that offers several builds cannot be updated blindly: the user picks the build, in the same
+      // dialog that adds a runner (the new build joins this runner, since it comes from the same repository).
+      if (source.repo) {
+        let newest = null;
+        try { newest = ((await RB.api.get(`/api/github/releases?repo=${enc(source.repo)}`)).releases || [])[0] || null; } catch (_e) { newest = null; }
+        if (newest && !newest.asset && (newest.choices || []).length) {
+          RB.toast("info", `${newest.tag} offers several builds: pick the one to add`, 8000);
+          RB.openAddRunner("release", () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}), {repo: source.repo});
+          return;
+        }
+      }
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
     }, update.available ? "primary" : "");
     const nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;

@@ -1120,7 +1120,9 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         if chosen is None:
             raise Refused(github.no_asset_reason(release) or "release %s has nothing to download" % release["tag"])
         if isinstance(chosen, list):
-            raise Ambiguous("release %s offers several Windows zips: choose one" % release["tag"],
+            raise Ambiguous("release %s offers several Windows builds and rbench cannot tell which one this runner "
+                            "uses: open Add runner, GitHub release, look the repository up and pick the build "
+                            "(it is added to this runner)" % release["tag"],
                             [item["name"] for item in chosen])
     _check_cancel(cancel)
     try:
