@@ -80,7 +80,8 @@ class FromAMainSave(unittest.TestCase):
             plan = jobs.plan(self.cfg, request, preflight=False)
         self.assertEqual({run["preset"] for run in plan["runs"]}, {plan["preset"]})
         self.assertEqual(plan["own_settings"]["own"], {"lod_scale": "2"})
-        self.assertEqual([(item["runner"], item["settings"]) for item in plan["left_out"]], [("birch", ["lod_scale"])])
+        self.assertEqual([(item["runner"], item["settings"]) for item in plan["differences"]],
+                         [("birch", ["lod_scale"])])
         with self.assertRaises(jobs.UsageError):
             jobs.plan(self.cfg, dict(request, preset="a"), preflight=False)
 

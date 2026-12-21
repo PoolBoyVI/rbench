@@ -165,6 +165,10 @@ does not import the controller library or has no prefix is refused with the reas
 
 ### Before start
 
+The card says how long the job will take and what the ticked runners will not have in common: a setting one of them does
+not take, the Streamline layer that only some of them load, or weather that changed in a runner's last flight. rbench
+knows this from each runner's newest run or from its program; what it cannot tell, it does not say.
+
 - **Runners and builds**: tick the runners, and the build of each.
 - **Preset**: `a` (4K output, DLSS Quality, the default on NVIDIA), `b` (4K output, the title's own upscaler, the
   default elsewhere), `a-taa1` (preset a with the title's temporal anti-aliasing field at 1 everywhere).

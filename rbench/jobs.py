@@ -122,17 +122,25 @@ def default_preset(cfg):
     preset = _defaults(cfg).get("preset")
     if preset:
         return preset
-    from . import presets, runone
-    vendor = None
+    from . import presets
+    return presets.default_preset_name(_gpu_vendor(cfg))
+
+
+def _gpu_vendor(cfg):
+    from . import runone
     if getattr(winutil, "gpu_info", None) is not None:
-        vendor = runone.gpu_vendor({})                 # DXGI (WP-D): any vendor, no vendor tool
-    elif not (cfg or {}).get("fake"):
-        try:
-            name = (winutil.gpu_query() or {}).get("gpu")
-        except Exception:
-            name = None
-        vendor = runone.gpu_vendor({"gpu": name})
-    return presets.default_preset_name(vendor)
+        return runone.gpu_vendor({})                   # DXGI (WP-D): any vendor, no vendor tool
+    if (cfg or {}).get("fake"):
+        return None
+    try:
+        name = (winutil.gpu_query() or {}).get("gpu")
+    except Exception:
+        name = None
+    return runone.gpu_vendor({"gpu": name})
+
+
+def _nvidia(cfg):
+    return _gpu_vendor(cfg) == "nvidia"
 
 
 def normalize(cfg, request):
@@ -280,11 +288,6 @@ def _order(runs, repeats, order):
     return [(item, repeat) for repeat in range(1, repeats + 1) for item in runs]
 
 
-def mysettings_missing(cfg, definition, preset):
-    from . import mysettings
-    return mysettings.missing(cfg, definition, preset)
-
-
 def plan(cfg, request, preflight=True):
     """The checked job: {"schema", "request" (normalized), "runs" [...], "estimate_s", "preflight" [...],
     "ok", "problems"}. Raises UsageError for a request that cannot be a job (unknown runner or build,
@@ -343,16 +346,9 @@ def plan(cfg, request, preflight=True):
                         "input": wanted["input"], "first_start": bool(first),
                         "cold_cache": bool(cold),
                         "estimate_s": round(estimate)})
-    # A setting of the user's that a runner does not take: such a runner flies under other conditions.
-    left_out, told = [], set()
-    for definition in definitions if mine else []:
-        if (definition.name, definition.build_key) in told:
-            continue
-        told.add((definition.name, definition.build_key))
-        keys = mysettings_missing(cfg, definition, preset)
-        if keys:
-            left_out.append({"runner": definition.name, "display_name": definition.display_name,
-                             "build": definition.build_key, "settings": keys})
+    from . import differences
+    unlike = differences.of_job(cfg, definitions, preset, own_preset=mine, always=bool(wanted.get("streamline")),
+                               nvidia=_nvidia(cfg))
     checks, problems = [], []
     if preflight:
         done = set()
@@ -365,7 +361,7 @@ def plan(cfg, request, preflight=True):
             problems += ["%s: %s: %s" % (definition.name, check["id"], check["detail"])
                          for check in runone.refusals(found)]
     return {"schema": PLAN_SCHEMA, "request": wanted, "preset": preset_name, "preset_title": preset.get("title"),
-            "own_settings": own, "left_out": left_out,
+            "own_settings": own, "differences": unlike,
             "runs": planned, "estimate_s": round(total), "preflight": checks, "ok": not problems,
             "problems": problems}
 

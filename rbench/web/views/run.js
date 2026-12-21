@@ -123,8 +123,7 @@
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
       ownSettings(plan),
-      (plan.left_out || []).map(item => RB.statusLine("warn", `${item.display_name} does not take ${item.settings.length === 1 ? "one of the settings" : item.settings.length + " of the settings"}`,
-        `Left out for it: ${item.settings.map(settingWords).join(", ")}. Its runs will not be ranked against runs that had ${item.settings.length === 1 ? "it" : "them"}.`)),
+      (plan.differences || []).map(item => RB.statusLine("warn", item.text, item.detail)),
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),

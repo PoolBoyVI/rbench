@@ -591,6 +591,8 @@ def cmd_job(cfg, request_file, plan_only, out):
         _say(out, "  %2d. %s (%s), repeat %d, about %s%s" % (
             item["index"], item["runner"], item["build_label"], item["repeat"], _duration(item["estimate_s"]),
             ", first start of this build" if item["first_start"] else ""))
+    for item in checked["differences"]:
+        _say(out, "note: %s. %s" % (item["text"], item["detail"]))
     for text in checked["problems"]:
         _say(out, "preflight [FAIL] %s" % text)
     if plan_only:
