@@ -284,8 +284,9 @@ the PC when something else was busy.
 
 ## Compare
 
-Ticked runs are compared; with none ticked, rbench takes the latest valid run of each runner ("Latest valid per
-runner"). The rules are in [how rbench measures](method.md#9-comparing-runs); in short:
+Ticked runs are compared; with none ticked, rbench takes each runner's last job with all its repeats ("Last job of
+each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there are flights. The
+rules are in [how rbench measures](method.md#9-comparing-runs); in short:
 
 - **Banner.** "Comparable.", "Comparable, with caveats." or "Not comparable as a whole.", with the conditions in three
   groups: blocking differences (they stop a ranking), caveats (named beside the lead), information. "Show conditions"

@@ -1630,6 +1630,25 @@ def list_runs(runs_dir, runner=None, preset=None, verdict=None, q=None, limit=No
     return rows
 
 
+def latest_repeats(rows):
+    """The ids to compare when nothing is chosen, from list_runs' rows (newest first): for each runner its newest
+    valid run together with that runner's other finished runs of the same job, so that every repeat counts. An invalid
+    repeat comes along: the comparison leaves it out and says so. Timed runs are a different measurement and are
+    taken only when there is no valid flight at all."""
+    valid = [row for row in rows if row.get("verdict") in ("valid", "valid_with_warnings")]
+    mode = "route" if any(row.get("mode") == "route" for row in valid) else "timed"
+    newest = {}
+    for row in valid:
+        if row.get("mode") == mode:
+            newest.setdefault(row.get("runner"), row)
+
+    def taken(row):
+        first = newest.get(row.get("runner"))
+        return first is not None and row.get("mode") == mode and row.get("status") not in LIVE_STATUSES and (
+            row["id"] == first["id"] or bool(first.get("job")) and row.get("job") == first["job"])
+    return [row["id"] for row in rows if taken(row)]
+
+
 def _zone_figures(entry):
     figures = {"zone": entry.get("zone"), "pass": entry.get("pass"), "name": entry.get("name") or ""}
     for name, key in FIGURE_KEYS:

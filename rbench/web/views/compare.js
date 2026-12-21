@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The rbench contributors
-// Compare (design 6, 7.3.8): the chosen runs as chips (none chosen: the latest valid run of each runner), the
+// Compare (design 6, 7.3.8): the chosen runs as chips (none chosen: each runner with the runs of its last job), the
 // comparability banner (blocking differences, caveats, information), the ranking of runner builds with the lead
 // sentence, the runs not ranked and excluded with their reason, per-zone bars, the repeat spread and Export.
 "use strict";
@@ -187,9 +187,9 @@
         picked.length ? RB.exportMenu("Export report", fmt => RB.api.post("/api/compare/export", {runs: ids, include_invalid: includeInvalid, fmt})) : null),
       h("section", {class: "card mb16"}, h("div", {class: "row"}, chips,
         RB.button("+ Add runs", () => addRunsDialog(picked, choose), "ghost"),
-        RB.button("Latest valid per runner", () => choose([]), "ghost", {"aria-pressed": ids.length ? "false" : "true"}),
+        RB.button("Last job of each runner", () => choose([]), "ghost", {"aria-pressed": ids.length ? "false" : "true"}),
         RB.switchEl("Include invalid runs", includeInvalid, value => { includeInvalid = value; RB.render(); })),
-        !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: the latest valid run of each runner is compared.") : null),
+        !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: each runner is compared with all repeats of its last job.") : null),
       picked.length ? [banner(data), rankingCard(data), zoneChart(data),
         h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data))]
         : h("section", {class: "card"}, RB.empty("No valid run to compare yet.", "Run a benchmark", () => RB.go("run"))));

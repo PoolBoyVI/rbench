@@ -39,7 +39,6 @@ UPDATE_CHECK_EVERY_S = 24 * 3600
 RUNNER_UPDATE_EVERY_S = 6 * 3600
 # Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
 HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed")
-VALID_VERDICTS = ("valid", "valid_with_warnings")
 # The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
 ABOUT_COMPONENTS = (
     ("python_embed", "CPython (embeddable)", "PSF-2.0"),
@@ -1041,20 +1040,16 @@ class Api:
     def _compare_dirs(self, body):
         ids = body.get("runs")
         if ids in (None, []):
-            return self.latest_valid_per_runner()
+            return self.latest_repeats()
         if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
             raise ApiError("invalid", "runs must be a list of run ids")
         return [(run_id, self._run_dir(run_id)) for run_id in dict.fromkeys(ids)]
 
-    def latest_valid_per_runner(self):
-        """[(run id, folder)] of the newest valid run of each runner (the Compare screen's default)."""
+    def latest_repeats(self):
+        """[(run id, folder)] compared when no run is chosen (Home and the Compare page): report.latest_repeats."""
         report = _module("report")
-        chosen, seen = [], set()
-        for row in report.list_runs(self._runs_dir()):
-            if row.get("verdict") not in VALID_VERDICTS or row.get("runner") in seen:
-                continue
-            seen.add(row.get("runner"))
-            chosen.append((row["id"], report.find_run(self._runs_dir(), row["id"])))
+        chosen = [(run_id, report.find_run(self._runs_dir(), run_id))
+                  for run_id in report.latest_repeats(report.list_runs(self._runs_dir()))]
         return [item for item in chosen if item[1]]
 
     def compare(self, params, query, body):

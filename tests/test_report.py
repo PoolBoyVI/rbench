@@ -963,6 +963,36 @@ class RunSummary(Folders):
         self.assertEqual((row["verdict"], row["fails"]), ("invalid", ["conditions.output_size"]))
 
 
+class LatestRepeatsTest(unittest.TestCase):
+    """latest_repeats: what Home and the Compare page compare when nothing is chosen."""
+
+    @staticmethod
+    def row(run_id, runner, job=None, verdict="valid", mode="route", status="complete"):
+        return {"id": run_id, "runner": runner, "job": job, "verdict": verdict, "mode": mode, "status": status}
+
+    def test_every_repeat_of_each_runners_last_job(self):
+        rows = [self.row("8", "birch", "J2", status="running", verdict="invalid"), self.row("7", "birch", "J2"),
+                self.row("6", "alder", "J2", verdict="invalid"), self.row("5", "birch", "J2"),
+                self.row("4", "alder", "J2"), self.row("3", "alder", "J1"), self.row("2", "spruce", "J1"),
+                self.row("1", "spruce", "J1", verdict="valid_with_warnings")]
+        self.assertEqual(report.latest_repeats(rows), ["7", "6", "5", "4", "2", "1"])
+
+    def test_a_job_without_a_valid_run_of_a_runner_does_not_hide_its_last_result(self):
+        rows = [self.row("4", "alder", "J2", verdict="invalid"), self.row("3", "birch", "J2"),
+                self.row("2", "alder", "J1"), self.row("1", "alder", "J1")]
+        self.assertEqual(report.latest_repeats(rows), ["3", "2", "1"])
+
+    def test_single_runs_have_no_repeats(self):
+        rows = [self.row("3", "alder"), self.row("2", "alder"), self.row("1", "birch")]
+        self.assertEqual(report.latest_repeats(rows), ["3", "1"])
+
+    def test_timed_runs_only_without_a_flight(self):
+        rows = [self.row("2", "alder", mode="timed"), self.row("1", "alder", "J1")]
+        self.assertEqual(report.latest_repeats(rows), ["1"])
+        self.assertEqual(report.latest_repeats(rows[:1]), ["2"])
+        self.assertEqual(report.latest_repeats([{"id": "0", "verdict": "invalid", "problem": "damaged"}]), [])
+
+
 class RunHistory(Folders):
     """list_runs, find_run, run_detail and set_label: the run history and the run page (design 7.3.9)."""
 

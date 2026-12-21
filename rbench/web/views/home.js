@@ -15,7 +15,7 @@
       const ranked = rank.get(key), missing = notRanked.get(key);
       return {runner: b.runner, name: RB.nameOf(b.runner), sub: RB.buildText(b.runner, b.label), value: b.fps, color: RB.colorOf(b.runner),
               hollow: !ranked, hollowWord: "not ranked", rank: ranked ? ranked.rank : null, build: b,
-              tip: [b.label, `${RB.fmt(b.fps, 2)} fps, mean of zones (median of ${b.n_used || b.n_valid} run(s))`,
+              tip: [b.label, `${RB.fmt(b.fps, 2)} fps, mean of zones (${(b.n_used || b.n_valid) === 1 ? "1 run" : `median of ${b.n_used || b.n_valid} runs`})`,
                     ranked ? `rank ${ranked.rank}` : (missing ? missing.reason : "not ranked")]};
     });
     rows.sort((a, b) => (a.rank || 99) - (b.rank || 99) || b.value - a.value);
@@ -110,12 +110,12 @@
         const rows = rankRows(data);
         if (!rows.length) {
           fill(chartSlot, h("section", {class: "card"}, h("h2", null, "Latest comparison"),
-            RB.empty("No valid run yet: the comparison picks the latest valid run of each runner.", "Run a benchmark", () => RB.go("run"))));
+            RB.empty("No valid run yet: the comparison takes the runs of each runner's last job.", "Run a benchmark", () => RB.go("run"))));
           return;
         }
         const preset = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "preset");
         fill(chartSlot, RB.charts.card("Latest comparison",
-          `${preset ? "Preset " + preset[1].split(" ")[0] + ". " : ""}Latest valid run per runner; mean frame rate of the zones, higher is better.`,
+          `${preset ? "Preset " + preset[1].split(" ")[0] + ". " : ""}Each runner with all repeats of its last job; mean frame rate of the zones, higher is better.`,
           RB.charts.bars(rows, {label: "Mean frame rate of the zones per runner build"}), RB.rankTable(rows),
           RB.charts.legend(rows.map(r => ({name: r.name, color: r.color})).filter((v, i, a) => a.findIndex(x => x.name === v.name) === i),
             rows.some(r => r.hollow) ? h("span", null, h("span", {class: "dot dashed", "aria-hidden": "true"}), "not ranked") : null),
