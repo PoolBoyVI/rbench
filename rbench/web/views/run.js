@@ -56,7 +56,8 @@
     return {schema: "rbench-job-1", runs, preset: form.preset.startsWith("from:") ? null : form.preset || null,
             ...(form.preset.startsWith("from:") ? {settings_from: form.preset.slice(5)} : {}),
             zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
-            warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label};
+            warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label,
+            ...(form.streamline === "always" ? {streamline: "always"} : {})};
   }
 
   // ------------------------------------------------------------------ before start
@@ -232,7 +233,9 @@
           h("div", {class: "field mt14"}, h("label", null, "Label (optional)"), label),
           h("details", {class: "mt10"}, h("summary", {class: "sub"}, "Advanced"), h("div", {class: "grid g2e mt10"},
             h("div", {class: "field"}, h("label", null, "Flight hook"), RB.select("Flight hook", [["shvi", "Hook pack (default)"], ["vise", "VISE fallback"]], form.provider, value => { form.provider = value; replan(); })),
-            h("div", {class: "field"}, h("label", null, "Input"), RB.select("Input", [["keys", "virtual controller (keys)"], ["script", "flight script"]], form.input, value => { form.input = value; replan(); }))))),
+            h("div", {class: "field"}, h("label", null, "Input"), RB.select("Input", [["keys", "virtual controller (keys)"], ["script", "flight script"]], form.input, value => { form.input = value; replan(); })),
+            h("div", {class: "field"}, h("label", null, "Streamline"), RB.select("Streamline", [["runner", "as each runner does it (default)"], ["always", "at every start, where a runner can"]], form.streamline || "runner", value => { form.streamline = value; replan(); }),
+              h("p", {class: "note mt6"}, "NVIDIA's Streamline is for frame generation, which rbench's presets switch off. Some runners then leave it out because it costs a little speed. Such runs are ranked only against runs with the same choice."))))),
         h("section", {class: "card"}, h("h3", null, "Before start"), planSlot)),
       timedCard(ctx));
     replan();

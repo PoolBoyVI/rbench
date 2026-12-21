@@ -248,6 +248,24 @@ def variables_instead(preset, runner, prefix, keys, exe):
     return {name: value for name, value in names.items() if known and name in known}
 
 
+_strings = {}                           # (path, size, mtime, texts) -> the texts found
+
+
+def strings_in_exe(path, texts):
+    """known_keys_of_exe for any texts, reading an unchanged file only once; None when it cannot be read."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    key = (path, info.st_size, info.st_mtime_ns, tuple(texts))
+    if key not in _strings:
+        found = known_keys_of_exe(path, texts)
+        if found is None:
+            return None
+        _strings[key] = found
+    return _strings[key]
+
+
 def _text(value):
     if isinstance(value, bool):
         return "on" if value else "off"

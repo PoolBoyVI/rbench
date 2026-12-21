@@ -419,6 +419,18 @@ class HarnessTest(unittest.TestCase):
         self.assertIn("harness_gone", record["flags"])
         self.assertIn("marked aborted", result["output"])
 
+    def test_streamline_at_every_start_sets_the_runners_switch_and_is_recorded(self):
+        variables = {"LARP_STREAMLINE_LAZY": "0"}
+        with mock.patch.object(runone.streamline, "always_variables", return_value=variables):
+            result = core_support.run_fake(self.work, dry_run=True, streamline="always")
+        self.assertEqual(result["code"], 0, result["output"])
+        self.assertEqual(result["record"]["streamline"], {"asked": "always", "variables": variables})
+        self.assertEqual(result["record"]["env"]["LARP_STREAMLINE_LAZY"], "0")
+        plain = core_support.run_fake(self.work, dry_run=True)
+        self.assertNotIn("streamline", plain["record"])
+        self.assertNotIn("LARP_STREAMLINE_LAZY", plain["record"]["env"])
+        self.assertEqual(core_support.run_fake(self.work, dry_run=True, streamline="off")["code"], runone.EXIT_USAGE)
+
     def test_a_settings_file_for_the_experiment(self):
         # bench.py run --settings-xml: the file goes into the data folder before the start, recorded and flagged.
         xml = os.path.join(self.work, "probe-settings.xml")

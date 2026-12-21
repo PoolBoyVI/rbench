@@ -175,7 +175,10 @@ does not import the controller library or has no prefix is refused with the reas
 - **Run order**: interleaved (each runner once, then again) or grouped by runner.
 - **Label** (optional): free text stored with every run of the job.
 - **Advanced**: the flight hook (hook pack, the default, or the VISE fallback once downloaded) and the input
-  (virtual controller, the default, or the runner's flight script).
+  (virtual controller, the default, or the runner's flight script). **Streamline** says whether NVIDIA's Streamline
+  layer is loaded: as each runner does it (the default), or at every start in a runner that has a switch for it. Without
+  frame generation some runners leave it out, because it costs a little speed. Some cannot load it then at all. Runs made
+  with "at every start" are ranked only against each other.
 
 The plan below the choices lists the runs in order, a time estimate and the preflight of each runner: game file, work
 folder, title profile, benchmark save, hook pack, frame capture, runner build and its host folder, graphics vendor,
@@ -443,6 +446,7 @@ Options of `run`:
 | `--build KEY` | the build (default: the runner's default build) |
 | `--preset NAME` | `a` (default), `a-taa1`, `b` |
 | `--zones 1,2` or `--zones all` | the zones to fly (default: all) |
+| `--streamline runner` or `--streamline always` | NVIDIA's Streamline layer as the runner does it (the default), or at every start where the runner has a switch for it |
 | `--warm` | fly the zones twice and measure the second lap |
 | `--provider shvi` or `--provider vise` | the flight hook (default: `shvi`, the hook pack) |
 | `--input keys` or `--input script` | how buttons are pressed (default: `keys` for `shvi`, `script` for `vise`) |

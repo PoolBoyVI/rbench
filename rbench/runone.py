@@ -36,7 +36,7 @@ import time
 import traceback
 
 from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, paths, providers, route, runners,
-               supervise, winutil)
+               streamline, supervise, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -1173,6 +1173,13 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
                 % (definition.display_name, len(dropped), ", ".join(dropped)))
         elif known is None:
             log("generic profile: the preset's keys could not be checked against the exe's strings")
+    always = {}
+    if getattr(run, "streamline", "runner") == "always":
+        always = streamline.always_variables(host.get("exe"), definition.prefix)
+        run.record["streamline"] = {"asked": "always", "variables": always}
+        log("Streamline at every start: %s" % (
+            ", ".join("%s=%s" % item for item in always.items()) if always
+            else "this runner has no switch for it, so it starts as it does by itself"))
     if getattr(run, "settings_xml", None):
         # An experiment: the game's own settings file put in before the start, to see whether the game applies
         # such a file. A normal run has none: the game then has nothing to load.
@@ -1202,6 +1209,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
     cache_dir = cache_dir_of(cfg, definition, run_dir)
     presets = module("presets")
+    instead = dict(instead, **always)
     preset_env = dict(presets.runner_env(preset, definition), **instead)
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
                                   plugin_env, staged["env"], extra, runtime_dirs=host)
@@ -1543,7 +1551,7 @@ def _finish_record(run, status, failure):
 
 def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, input_method=None, label="",
         dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None,
-        build=None, emit=None, capture_factory=None, job=None, save_snapshot=None):
+        build=None, emit=None, capture_factory=None, job=None, save_snapshot=None, streamline="runner"):
     """bench.py run: one benchmark run. Returns the command's exit code:
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
@@ -1553,13 +1561,15 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
     configured one. job: {id, index, of, repeat} when the run is part of a job (run.json job block).
     save_snapshot: the id of the save snapshot a library run copies instead of the active one (the
-    settings' save.active is not changed).
+    settings' save.active is not changed). streamline: "runner" (as the runner does by itself) or "always"
+    (streamline.py: its switch is set, when it has one).
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
     try:
         return _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
-                    install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job, save_snapshot)
+                    install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job, save_snapshot,
+                    streamline)
     finally:
         log.detach()
 
@@ -1611,9 +1621,11 @@ def _finished_event(log, status, code, run_dir=None):
 
 def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
          install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None,
-         save_snapshot=None):
+         save_snapshot=None, streamline="runner"):
     definition = None
     try:
+        if streamline not in ("runner", "always"):
+            raise UsageError("streamline must be runner or always, not %r" % (streamline,))
         if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
             raise UsageError("no runner named")
         try:
@@ -1684,6 +1696,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state.definition = definition
     state.capture_factory = capture_factory
     state.save_snapshot = save_snapshot
+    state.streamline = streamline
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None
     state.display_start = next((check.get("display_state") for check in checks if check["id"] == "display"), None)

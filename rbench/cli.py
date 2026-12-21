@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, config, events, hosts, jobs, lock, providers, runners, runone, winutil
+from . import __version__, config, events, hosts, jobs, lock, providers, runners, runone, streamline, winutil
 
 STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
@@ -77,6 +77,9 @@ def build_parser():
     run.add_argument("--provider", choices=runners.PROVIDERS, help="hook provider (default: shvi)")
     run.add_argument("--input", choices=runners.INPUT_METHODS, dest="input_method",
                      help="how buttons are pressed (default: keys for shvi, script for vise)")
+    run.add_argument("--streamline", choices=streamline.CHOICES, default="runner",
+                     help="NVIDIA's Streamline layer: as the runner does by itself (default), or at every start in a "
+                          "runner that has a switch for it")
     run.add_argument("--label", default="", help="free text stored with the run")
     run.add_argument("--settings-xml", metavar="FILE", dest="settings_xml",
                      help="an experiment: put this file into the run's data folder as the game's own "
@@ -703,7 +706,8 @@ def main(argv):
                               warm=arguments.warm, provider=arguments.provider,
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
-                              settings_xml=arguments.settings_xml, build=arguments.build)
+                              settings_xml=arguments.settings_xml, build=arguments.build,
+                              streamline=arguments.streamline)
         if arguments.command == "inspect":
             return cmd_inspect(arguments.program, out)
         if arguments.command == "timed":

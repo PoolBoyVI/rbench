@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamesettings
+from rbench import display, fileio, gamesettings, streamline
 
 REPORT_NAME = "report.md"
 
@@ -834,8 +834,10 @@ def comparability_key(run, results, checks=None, run_dir=None):
         # of the same preset ranks against a new one. A file hash rbench cannot place stays as it is.
         content = _preset_content(preset)
         if content:
-            return "%s (content sha256 %s)%s" % (preset.get("name") or "no name", content[:12],
-                                                 _left_out_words(run))
+            return "%s (content sha256 %s)%s%s" % (
+                preset.get("name") or "no name", content[:12], _left_out_words(run),
+                # Asked of every runner of the job, whether it has the switch or not: a condition like the preset's.
+                ", Streamline at every start" if streamline.asked_always(run) else "")
         return named(preset.get("name"), preset.get("sha256"))
 
     timed = is_timed_run(run)

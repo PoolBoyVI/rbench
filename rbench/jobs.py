@@ -36,7 +36,7 @@ import re
 import threading
 import time
 
-from . import config, events, fileio, hosts, lock, paths, runners, winutil
+from . import config, events, fileio, hosts, lock, paths, runners, streamline, winutil
 
 SCHEMA = "rbench-job-1"
 PLAN_SCHEMA = "rbench-plan-1"
@@ -45,7 +45,7 @@ ORDERS = ("interleaved", "grouped")
 MAX_RUNS = 12
 MAX_REPEATS = config.MAX_REPEATS
 REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label",
-                "settings_from")
+                "settings_from", "streamline")
 
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
@@ -187,7 +187,9 @@ def normalize(cfg, request):
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
             "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
             "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
-            "label": label, **({"settings_from": source} if source else {})}
+            "label": label, **({"settings_from": source} if source else {}),
+            **({"streamline": "always"} if _choice(request, "streamline", "runner", streamline.CHOICES) == "always"
+               else {})}
 
 
 # ---------------------------------------------------------------- measured times
@@ -517,6 +519,7 @@ def _execute(cfg, job):
                                 warm=item["warm"], provider=item["provider"],
                                 input_method=item["input"], label=request["label"],
                                 out=job["out"], build=item["build"], emit=emitter,
+                                **({"streamline": request["streamline"]} if request.get("streamline") else {}),
                                 job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"]})
             run_id = _latest_run_of(cfg, job["id"], item["index"])
             entry.update(run_id=run_id, exit_code=result,

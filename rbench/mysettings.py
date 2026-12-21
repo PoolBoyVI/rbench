@@ -24,7 +24,6 @@ from . import playthrough, presets, runners, runone, settings_ini
 
 FIXED = ("display_mode", "frame_rate", "desired_fps", "sync_interval", "hdr", "frame_generation", "frame_generator",
          "frame_warp", "frame_warp_reach", "ray_reconstruction", "first_person", "first_person_fov", "panel_scale")
-_known = {}                             # (exe path, size, mtime) -> the option keys its bytes name
 
 
 class NoSettings(Exception):
@@ -123,19 +122,12 @@ def make(cfg, runner_id, fallback):
 
 
 def _known_keys(cfg, definition):
-    """The option keys a build's program knows, or None. The file is read once."""
+    """The option keys a build's program knows, or None."""
     from . import library
     if definition.kind != "library":
         return None
     path = os.path.join(library.payload_dir(cfg, definition.name, definition.build_key), definition.exe_name)
-    try:
-        info = os.stat(path)
-    except OSError:
-        return None
-    key = (path, info.st_size, info.st_mtime_ns)
-    if key not in _known:
-        _known[key] = settings_ini.known_keys_of_exe(path, list(settings_ini.options()))
-    return _known[key]
+    return settings_ini.strings_in_exe(path, tuple(settings_ini.options()))
 
 
 def missing(cfg, definition, preset):
