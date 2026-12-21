@@ -316,6 +316,33 @@ def _load_preset(name):
     return loaded
 
 
+def _run_preset(preset):
+    """The preset a run's block names: the whole one it recorded, else the file of that name; None when neither can
+    be read."""
+    if not isinstance(preset.get("definition"), dict):
+        return _load_preset(preset.get("name"))
+    try:
+        from rbench import presets
+        return presets.of_run(preset)
+    except Exception:
+        return None
+
+
+def _left_out_words(run):
+    """The settings of the user's own preset that this runner did not get, as words for the preset field: such a run
+    did not have the conditions of one that got them all. Empty for rbench's presets, whose left-out keys are a
+    warning (generic_settings_dropped)."""
+    block = _dict(run.get("settings_generic"))
+    if not isinstance(_dict(run.get("preset")).get("definition"), dict):
+        return ""
+    from rbench import settings_ini
+    table = settings_ini.options()
+    given = _dict(block.get("variables"))
+    gone = [key for key in _list(block.get("dropped")) if key in table
+            and not (table[key].env and any(name.endswith("_" + table[key].env) for name in given))]
+    return " without %s" % ", ".join(sorted(gone)) if gone else ""
+
+
 def _safe_preset_name(name):
     return isinstance(name, str) and bool(name) and name.replace("-", "").replace("_", "").isalnum()
 
@@ -349,7 +376,7 @@ def _preset_words(run):
                 "them"), None
     if not _safe_preset_name(name):
         return ("not recorded" if not name else str(name)), None
-    loaded = _load_preset(name)
+    loaded = _run_preset(preset)
     if loaded is None:
         return "%s (its description could not be read from the presets folder)" % name, None
     text = "%s: %s" % (name, loaded.get("title") or "no title")
@@ -807,7 +834,8 @@ def comparability_key(run, results, checks=None, run_dir=None):
         # of the same preset ranks against a new one. A file hash rbench cannot place stays as it is.
         content = _preset_content(preset)
         if content:
-            return "%s (content sha256 %s)" % (preset.get("name") or "no name", content[:12])
+            return "%s (content sha256 %s)%s" % (preset.get("name") or "no name", content[:12],
+                                                 _left_out_words(run))
         return named(preset.get("name"), preset.get("sha256"))
 
     timed = is_timed_run(run)

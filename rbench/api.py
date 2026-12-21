@@ -76,6 +76,7 @@ ROUTES = (
     ("POST", "/api/runners/<id>/playthrough", "runner_playthrough_act"),
     ("GET", "/api/tasks", "tasks_list"),
     ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
+    ("GET", "/api/own-settings", "own_settings"),
     ("POST", "/api/jobs/plan", "jobs_plan"),
     ("POST", "/api/jobs", "jobs_start"),
     ("GET", "/api/jobs/current", "jobs_current"),
@@ -871,6 +872,10 @@ class Api:
         if found is None:
             raise ApiError("not_found", "no task %r" % params["id"])
         return {"cancelled": self.registry.cancel_task(params["id"]), "status": found["status"]}
+
+    def own_settings(self, params, query, body):
+        """The runners whose main save has graphics settings a job can use (settings_from)."""
+        return {"runners": _module("mysettings").available(self.cfg)}
 
     def jobs_plan(self, params, query, body):
         return _module("jobs").plan(self.cfg, _need_dict(body, "a job request"))

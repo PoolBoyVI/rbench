@@ -44,7 +44,8 @@ RECORD_SCHEMA = "rbench-jobrecord-1"
 ORDERS = ("interleaved", "grouped")
 MAX_RUNS = 12
 MAX_REPEATS = config.MAX_REPEATS
-REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label")
+REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label",
+                "settings_from")
 
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
@@ -172,6 +173,11 @@ def normalize(cfg, request):
     preset = request.get("preset")
     if preset is not None and (not isinstance(preset, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", preset)):
         raise UsageError("preset must be a preset name or null, not %r" % (preset,))
+    source = request.get("settings_from")
+    if source is not None and (not isinstance(source, str) or not source):
+        raise UsageError("settings_from must be a runner id or null, not %r" % (source,))
+    if source and preset:
+        raise UsageError("a job takes a preset or settings_from, not both")
     label = request.get("label") or ""
     if not isinstance(label, str) or len(label) > 120:
         raise UsageError("label must be text of at most 120 characters")
@@ -181,7 +187,7 @@ def normalize(cfg, request):
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
             "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
             "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
-            "label": label}
+            "label": label, **({"settings_from": source} if source else {})}
 
 
 # ---------------------------------------------------------------- measured times
@@ -272,15 +278,29 @@ def _order(runs, repeats, order):
     return [(item, repeat) for repeat in range(1, repeats + 1) for item in runs]
 
 
+def mysettings_missing(cfg, definition, preset):
+    from . import mysettings
+    return mysettings.missing(cfg, definition, preset)
+
+
 def plan(cfg, request, preflight=True):
     """The checked job: {"schema", "request" (normalized), "runs" [...], "estimate_s", "preflight" [...],
     "ok", "problems"}. Raises UsageError for a request that cannot be a job (unknown runner or build,
     wrong keys, unknown preset)."""
     from . import presets, route, runone
     wanted = normalize(cfg, request)
-    preset_name = wanted["preset"] or default_preset(cfg)
+    own = None
+    if wanted.get("settings_from"):
+        from . import mysettings
+        try:
+            fallback = default_preset(cfg)
+            own = mysettings.make(cfg, wanted["settings_from"], fallback if fallback in ("a", "b") else "b")
+        except (mysettings.NoSettings, presets.PresetError, OSError) as error:
+            raise UsageError(str(error))
+    preset_name = own["name"] if own else wanted["preset"] or default_preset(cfg)
+    mine = preset_name.startswith("mine-")
     try:
-        preset = presets.load_preset(preset_name)
+        preset = presets.load_own(cfg, preset_name) if mine else presets.load_preset(preset_name)
     except Exception as error:
         raise UsageError("preset %r cannot be loaded: %s" % (preset_name, error))
     try:
@@ -321,6 +341,16 @@ def plan(cfg, request, preflight=True):
                         "input": wanted["input"], "first_start": bool(first),
                         "cold_cache": bool(cold),
                         "estimate_s": round(estimate)})
+    # A setting of the user's that a runner does not take: such a runner flies under other conditions.
+    left_out, told = [], set()
+    for definition in definitions if mine else []:
+        if (definition.name, definition.build_key) in told:
+            continue
+        told.add((definition.name, definition.build_key))
+        keys = mysettings_missing(cfg, definition, preset)
+        if keys:
+            left_out.append({"runner": definition.name, "display_name": definition.display_name,
+                             "build": definition.build_key, "settings": keys})
     checks, problems = [], []
     if preflight:
         done = set()
@@ -333,6 +363,7 @@ def plan(cfg, request, preflight=True):
             problems += ["%s: %s: %s" % (definition.name, check["id"], check["detail"])
                          for check in runone.refusals(found)]
     return {"schema": PLAN_SCHEMA, "request": wanted, "preset": preset_name, "preset_title": preset.get("title"),
+            "own_settings": own, "left_out": left_out,
             "runs": planned, "estimate_s": round(total), "preflight": checks, "ok": not problems,
             "problems": problems}
 

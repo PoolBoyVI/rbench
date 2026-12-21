@@ -975,8 +975,12 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "label": label or "",
         "runner": runner_block,
         "build": build_block or {"key": None, "kind": None, "label": None},
-        "preset": {"name": preset.get("name"), "sha256": preset.get("sha256"),
-                   "content_sha256": preset.get("content_sha256")},
+        "preset": dict({"name": preset.get("name"), "sha256": preset.get("sha256"),
+                        "content_sha256": preset.get("content_sha256")},
+                       # A preset of the user's own is on this PC only: the run keeps the whole of it.
+                       **({"definition": {key: value for key, value in preset.items()
+                                          if key not in ("sha256", "content_sha256")}}
+                          if str(preset.get("name")).startswith("mine-") else {})),
         "route": {"name": route_data["name"], "sha256": route_data["sha256"], "fingerprint": fingerprint,
                   "zones": list(zones), "warm_lap": bool(warm)},
         "provider": provider,
@@ -1661,7 +1665,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         log("refused at preflight: nothing was started or changed")
         return _finished_event(log, "refused", EXIT_REFUSED)
     try:
-        preset = module("presets").load_preset(preset_name)
+        preset = (module("presets").load_own(cfg, preset_name) if str(preset_name).startswith("mine-")
+                  else module("presets").load_preset(preset_name))
     except MissingModule as error:
         log("refused at preflight: %s" % error)
         return _finished_event(log, "refused", EXIT_REFUSED)

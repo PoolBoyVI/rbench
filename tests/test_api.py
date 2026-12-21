@@ -42,7 +42,7 @@ DESIGN_TABLE = [
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
     ("GET", "/api/runners/<id>/playthrough"), ("POST", "/api/runners/<id>/playthrough"),
     ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"),
-    ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
+    ("GET", "/api/own-settings"), ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
     ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
     ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
     ("GET", "/api/runs/<id>/report.md"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
@@ -449,6 +449,10 @@ class Contract(unittest.TestCase):
                              ({"scene": "Beach"}, 400)):
             code, answer, _ = self.env.call("POST", "/api/timed", body)
             self.assertEqual(code, status, answer)
+
+    def case_own_settings(self):
+        self.assertIsInstance(self.ok("GET", "/api/own-settings")["runners"], list)
+        self.assertEqual(self.env.call("POST", "/api/jobs/plan", {"runs": ["alder"], "settings_from": "birch"})[0], 400)
 
     def case_jobs_plan(self):
         data = self.ok("POST", "/api/jobs/plan", {"runs": ["alder"], "preset": "a", "zones": "1"})

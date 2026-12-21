@@ -158,6 +158,11 @@ def snapshots_dir(cfg):
     return os.path.join(_work(cfg), "snapshots")
 
 
+def own_presets_dir(cfg):
+    """The presets made from the user's own settings (mysettings.py)."""
+    return os.path.join(_work(cfg), "presets")
+
+
 def play_dir(cfg):
     """The runners' main saves (playthrough.py), one folder per runner id."""
     return os.path.join(_work(cfg), "play")

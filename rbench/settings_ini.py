@@ -37,6 +37,7 @@ import re
 
 PROFILE = "larp-generic"
 TITLE_FOLDER = "7952987A"
+FILE_NAME = "settings.ini"
 LAUNCH_ONLY = ("resolution",)
 
 

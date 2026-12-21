@@ -860,7 +860,7 @@ def run_checks(run_dir):
     checks.extend(_guarded("run", _record_entries, run, profile, log))
     preset = None
     try:
-        preset = presets.load_preset(preset_name)
+        preset = presets.of_run(run.get("preset"))
     except presets.PresetError as error:
         checks.append(entry("conditions.preset", "unknown", "the preset of the run", "", str(error)))
     if preset is not None:

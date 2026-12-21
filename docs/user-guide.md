@@ -149,6 +149,11 @@ does not import the controller library or has no prefix is refused with the reas
   rbench found, another runner's main save, or a save from a folder. rbench copies it and leaves the original alone;
   later sessions continue with that copy and with the settings you made in the game. Each runner has its own main save.
   Benchmarks never use it, and it stays when you update or remove the runner.
+- **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My settings
+  from <runner>" as the preset on the Run page. rbench gives the same settings to every runner of that job and warns
+  when a runner does not take one. Such runs are ranked only against runs with exactly the same settings. A few options
+  stay as the benchmark needs them (output size, frame rate, frame generation off), and settings from the game's own
+  graphics menu are not included.
 - **Main save** (under More) lists the backups and restores one. rbench makes a backup before each session and keeps the
   last five.
 - **Play once** starts the build normally, for a profile or a save. You choose what it starts with: a new game, a copy of the
@@ -328,6 +333,7 @@ jobs\<job>\                      job.json and events.jsonl of each job
 library\                         library.json; runners\<id>\ with builds\, hosts\, cache\, source\, target\, logs\;
                                  runtimes\; downloads\
 snapshots\saves\, profiles\      the copies of your save and your title profile; play\ for "Play once" folders
+presets\                         presets made from your own settings
 play\<runner>\                   the runner's main save (data\) and its backups (backups\)
 vendor\vise\                     only after "Download VISE"
 cache\github\                    cached GitHub answers

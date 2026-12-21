@@ -42,6 +42,7 @@ FALLBACK_PRESET = "b"
 _HARNESS_SUFFIXES = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "DLSS_PATH", "STREAMLINE_DIR", "INPUT_SCRIPT")
 _FORBIDDEN = runners.FORBIDDEN_SUFFIXES
 
+OWN_PREFIX = "mine-"            # presets made from the user's settings (mysettings.py), in paths.own_presets_dir
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _VARIABLE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _SIZE = re.compile(r"^\d+x\d+$")
@@ -159,12 +160,46 @@ def recorded_content(record, current=None):
     return None
 
 
-def load_preset(name):
+def load_own(cfg, name):
+    """load_preset for a job or a run: a name that starts with OWN_PREFIX is a preset of the user's own."""
+    return load_preset(name, paths.own_presets_dir(cfg)) if str(name).startswith(OWN_PREFIX) else load_preset(name)
+
+
+def store_own(cfg, preset):
+    """Write a preset of the user's own under its name; one that is there with the same content stays."""
+    folder = paths.own_presets_dir(cfg)
+    path = os.path.join(folder, preset["name"] + ".json")
+    try:
+        if load_own(cfg, preset["name"])["content_sha256"] == content_sha256(preset):
+            return
+    except PresetError:
+        pass
+    os.makedirs(folder, exist_ok=True)
+    with open(path + ".part", "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(preset, handle, indent=1)
+    os.replace(path + ".part", path)
+
+
+def of_run(record):
+    """The preset of a run's `preset` block (run.json): the whole one it recorded (a preset of the user's own, which
+    may be gone from this PC or never have been on it), else the file of that name."""
+    record = record if isinstance(record, dict) else {}
+    whole = record.get("definition")
+    if not isinstance(whole, dict):
+        return load_preset(record.get("name"))
+    validate(whole, record.get("name"))
+    content = content_sha256(whole)
+    if content != record.get("content_sha256"):
+        raise PresetError("the preset recorded in run.json is not the one the run was made with")
+    return dict(whole, sha256=record.get("sha256"), content_sha256=content)
+
+
+def load_preset(name, folder=None):
     """The preset presets\\<name>.json as a dict, validated, with the file's `sha256` and the `content_sha256` of
-    what it sets (content_sha256()) added."""
+    what it sets (content_sha256()) added. folder: another folder than rbench's own presets."""
     if not isinstance(name, str) or not _NAME.match(name):
         raise PresetError("%r is not a preset name (lower-case letters, digits, - and _)" % (name,))
-    path = os.path.join(presets_dir(), name + ".json")
+    path = os.path.join(folder or presets_dir(), name + ".json")
     try:
         with open(path, "rb") as handle:
             raw = handle.read()

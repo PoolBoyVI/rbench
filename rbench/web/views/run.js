@@ -53,7 +53,8 @@
       if (p && p.on) runs.push({runner: r.id, build: p.build || null});
     }
     const zones = form.zones.slice().sort((a, b) => a - b);
-    return {schema: "rbench-job-1", runs, preset: form.preset || null,
+    return {schema: "rbench-job-1", runs, preset: form.preset.startsWith("from:") ? null : form.preset || null,
+            ...(form.preset.startsWith("from:") ? {settings_from: form.preset.slice(5)} : {}),
             zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
             warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label};
   }
@@ -90,6 +91,19 @@
     return build.toLowerCase().startsWith(String(name).toLowerCase()) ? build : `${name} ${build}`.trim();
   };
 
+  const settingWords = key => key.replace(/_/g, " ");
+
+  // What "My settings" gives to every runner, and what the benchmark keeps as it is.
+  function ownSettings(plan) {
+    const own = plan.own_settings;
+    if (!own) return null;
+    const kept = Object.entries(own.kept || {});
+    return h("details", {class: "mt6"}, h("summary", {class: "sub small"}, `Your settings (${Object.keys(own.own).length})`),
+      RB.kv(Object.entries(own.own).map(([key, value]) => [settingWords(key), value])),
+      kept.length ? h("p", {class: "note mt8"}, `Kept as the benchmark needs them, not as you set them: ${kept.map(([key, value]) => `${settingWords(key)} ${value}`).join(", ")}.`) : null,
+      h("p", {class: "note mt8"}, "Everything you left at default is the same as in rbench's own preset. Settings from the game's own graphics menu are not included."));
+  }
+
   function planCard(plan, startButton) {
     const runs = plan.runs || [];
     const runners = new Set(runs.map(r => r.runner)).size;
@@ -107,6 +121,9 @@
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
+      ownSettings(plan),
+      (plan.left_out || []).map(item => RB.statusLine("warn", `${item.display_name} does not take ${item.settings.length === 1 ? "one of the settings" : item.settings.length + " of the settings"}`,
+        `Left out for it: ${item.settings.map(settingWords).join(", ")}. Its runs will not be ranked against runs that had ${item.settings.length === 1 ? "it" : "them"}.`)),
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
@@ -189,7 +206,12 @@
     countZones();
     const label = h("input", {type: "text", value: form.label, "aria-label": "Label", placeholder: "for example: after driver update", maxlength: 120});
     label.addEventListener("input", () => { form.label = label.value; replan(); });
-    const presets = [["", "by graphics card (a on NVIDIA, b elsewhere)"]].concat(RB.PRESETS.map(p => [p.name, `${p.name}: ${p.title}`]));
+    // The runners the user has set up through Play; a choice that is gone falls back to the usual preset.
+    const own = await RB.api.get("/api/own-settings").then(a => a.runners || []).catch(() => []);
+    if (!ctx.alive) return;
+    if (form.preset.startsWith("from:") && !own.some(o => "from:" + o.runner === form.preset)) form.preset = "";
+    const presets = [["", "by graphics card (a on NVIDIA, b elsewhere)"]].concat(RB.PRESETS.map(p => [p.name, `${p.name}: ${p.title}`]))
+      .concat(own.map(o => ["from:" + o.runner, `My settings from ${RB.nameOf(o.runner)}`]));
     const repeatOptions = [1, 2, 3, 4, 5, 7, 10].map(n => [String(n), String(n)]);
     if (!repeatOptions.some(o => o[0] === String(form.repeats))) repeatOptions.push([String(form.repeats), String(form.repeats)]);
     ctx.set(
@@ -200,7 +222,8 @@
           h("h3", null, "Runners and builds"),
           runnerRows.length ? runnerRows : RB.empty("No runner to run.", "Add your first runner", () => RB.go("runners", "add", "pick")),
           h("div", {class: "grid g2e mt14"},
-            h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); })),
+            h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); }),
+              own.length ? null : h("p", {class: "note mt6"}, "To use your own settings: press Play on the Runners page, set the graphics in the runner's menu, and quit.")),
             h("div", {class: "field"}, h("label", null, "Repeats per runner"), RB.select("Repeats per runner", repeatOptions, String(form.repeats), value => { form.repeats = Number(value); replan(); }))),
           h("div", {class: "field"}, h("span", {class: "label"}, "Zones"), h("div", {class: "row", role: "group", "aria-label": "Zones"}, zoneChips),
             h("div", {class: "row mt6"}, zoneCount, RB.button("All", () => setZones(true), "ghost small"), RB.button("None", () => setZones(false), "ghost small"))),
