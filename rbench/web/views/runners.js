@@ -316,7 +316,7 @@
       });
       return b;
     });
-    RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, "Add runner"), RB.button("Close", RB.closeModal, "ghost", {"aria-label": "Close"})),
+    RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, (prefill && prefill.title) || "Add runner"), RB.button("Close", RB.closeModal, "ghost", {"aria-label": "Close"})),
       h("div", {class: "mtabs", role: "tablist", "aria-label": "How to add the runner"}, buttons), body),
       {label: "Add runner", onClose: () => { ctx.alive = false; for (const off of ctx.offs) off(); }});
     show(names.some(n => n[0] === tab) ? tab : "pick");
@@ -401,7 +401,7 @@
         try { newest = ((await RB.api.get(`/api/github/releases?repo=${enc(source.repo)}`)).releases || [])[0] || null; } catch (_e) { newest = null; }
         if (newest && !newest.asset && (newest.choices || []).length) {
           RB.toast("info", `${newest.tag} offers several builds: pick the one to add`, 8000);
-          RB.openAddRunner("release", () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}), {repo: source.repo});
+          RB.openAddRunner("release", () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}), {repo: source.repo, title: `Update ${runner.display_name}: pick the build`});
           return;
         }
       }

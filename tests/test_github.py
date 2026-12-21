@@ -407,6 +407,28 @@ class ReleaseFlow(ServerCase):
         self.assertIn("does not list", expected["problems"][0])
 
 
+class TheWholeRunner(unittest.TestCase):
+    def test_parts_and_sources_in_another_language_are_not_offered_beside_the_whole(self):
+        # Live: a release offered "<name>-NVIDIA.zip" beside "-NVIDIA-fuentes.zip" (Spanish for sources), "-Engine.zip"
+        # and "-Runtime.zip"; the user could not tell which to take, and Update failed on the choice.
+        from rbench import github
+        names = ["Some-Runner-v1.2.0-NVIDIA.zip", "Some-Runner-v1.2.0-NVIDIA-fuentes.zip",
+                 "Some-Runner-v1.2.0-Engine.zip", "Some-Runner-v1.2.0-Runtime.zip"]
+        release = {"assets": [{"name": name, "state": "uploaded"} for name in names]}
+        picked = github.pick_asset(release, None, "Some-Runner")
+        self.assertIsInstance(picked, dict)
+        self.assertEqual(picked["name"], "Some-Runner-v1.2.0-NVIDIA.zip")
+        # Two whole builds are still a choice for the user, without the parts.
+        release["assets"].append({"name": "Some-Runner-v1.2.0-AMD.zip", "state": "uploaded"})
+        picked = github.pick_asset(release, None, "Some-Runner")
+        self.assertEqual(sorted(item["name"] for item in picked),
+                         ["Some-Runner-v1.2.0-AMD.zip", "Some-Runner-v1.2.0-NVIDIA.zip"])
+        # A release of parts only still offers them: nothing looks whole.
+        parts = {"assets": [{"name": "Some-Runner-Engine.zip", "state": "uploaded"},
+                            {"name": "Some-Runner-Runtime.zip", "state": "uploaded"}]}
+        self.assertEqual(len(github.pick_asset(parts, None, "Some-Runner")), 2)
+
+
 class NotABuild(unittest.TestCase):
     def test_a_licences_archive_is_not_offered_as_a_build(self):
         # Live: a release with "<name>-v1.1.0.zip" and "<name>-v1.1.0-licenses.zip" offered both as builds to pick.

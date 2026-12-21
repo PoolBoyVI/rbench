@@ -220,13 +220,15 @@ def prefix_candidates(data, exe_stem=""):
 
 def build_ids(data, exe_stem="", prefix=None):
     """["NAME:value", ...] of the "<NAME>-BUILD-ID:<value>;" strings. The name is kept only when the run of capitals
-    before "-BUILD-ID" ends with the program's stem, its prefix or a known build name; else it is "?"."""
+    before "-BUILD-ID" ends with the program's stem, its prefix or a known build name; else the id is named by the
+    program's prefix (a runner that changed its prefix may still write its build id under the earlier name), and
+    "?" only when no prefix is known."""
     stem = exe_stem.upper()
     names = [name for name in (stem, prefix or "") + KNOWN_BUILD_NAMES if name]
     found = []
     for match in _BUILD_ID.finditer(data):
         run = match.group(1).decode("ascii")
-        name = next((candidate for candidate in sorted(names, key=len, reverse=True) if run.endswith(candidate)), "?")
+        name = next((candidate for candidate in sorted(names, key=len, reverse=True) if run.endswith(candidate)), (prefix or "?"))
         text = "%s:%s" % (name, match.group(2).decode("ascii"))
         if text not in found:
             found.append(text)

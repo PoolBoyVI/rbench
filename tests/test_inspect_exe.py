@@ -255,8 +255,11 @@ class Details(unittest.TestCase):
         self.assertEqual(len(found["prefix_candidates"]), 2)
 
     def test_build_id_name_unknown_run_of_capitals(self):
+        # Live: a runner changed its prefix and kept writing its build id under the earlier name; the id was
+        # recorded as "?:1.2.0+stable". It is named by the program's prefix now.
         found = inspect(pe_builder.runner_pe("TEQUILA", b"SOMETHINGELSE-BUILD-ID:7;"), "tequila.exe")
-        self.assertEqual(found["build_id"], "?:7")
+        self.assertEqual(found["build_id"], "TEQUILA:7")
+        self.assertEqual(inspect_exe.build_ids(b"SOMETHINGELSE-BUILD-ID:7;", "x", None), ["?:7"])
 
     def test_build_id_by_program_name(self):
         found = inspect(pe_builder.runner_pe("TEQUILA", b"LIMITTEQUILA-BUILD-ID:1.2.3;"), "tequila.exe")
