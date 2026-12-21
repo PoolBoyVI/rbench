@@ -7,4 +7,4 @@ launchers' version resource (launcher/build.cmd), the proxy's (proxy/build.cmd),
 (installer/rbench.iss reads it from rbench.exe), the release tag (v<version>, checked by
 .github/workflows/release.yml) and every run's "tool version" come from here.
 """
-__version__ = "0.2.2"
+__version__ = "0.3.0"
