@@ -13,11 +13,11 @@ whether the difference is larger than the noise.
   project's own build scripts on your PC, so build only projects you trust.
 - rbench is not affiliated with the game's publisher or with the authors of any runner.
 
-![The Compare screen with constructed demo data: two runner builds, three repeats each, one repeat invalid](docs/images/compare-demo.png)
+![The Compare screen with real results: Suspect v1.2.0 and Vodka v0.8.1, three runs each, 0.7 % apart, no lead called](docs/images/compare-example.png)
 
-*The Compare screen, with constructed demo data (no real measurement).*
+*The Compare screen with real results. [What they mean](#a-real-example).*
 
-Contents: [Before you start](#before-you-start) · [Install](#install) ·
+Contents: [A real example](#a-real-example) · [Before you start](#before-you-start) · [Install](#install) ·
 [First start](#first-start-the-setup-wizard) · [Add runners](#add-runners) · [Run a benchmark](#run-a-benchmark) ·
 [Results and comparisons](#read-results-and-compare) · [What rbench does to your PC](#what-rbench-does-to-your-pc) ·
 [Troubleshooting](#troubleshooting) · [Command line](#command-line) · [Build from source](#build-rbench-from-source) ·
@@ -25,6 +25,36 @@ Contents: [Before you start](#before-you-start) · [Install](#install) ·
 
 The [user guide](docs/user-guide.md) describes every screen and setting; [how rbench measures](docs/method.md)
 describes the flight, the figures and the checks.
+
+## A real example
+
+Is Suspect v1.2.0 faster than Vodka v0.8.1? Each was flown three times through all six zones, taking turns, with the
+warm lap on. It took about two hours on one laptop with an NVIDIA graphics card, with preset a (4K output, DLSS
+Quality, no frame generation).
+
+**On this PC, neither is faster.** Suspect came out 0.7 % ahead, and rbench calls a lead only from 3 %.
+
+| | Suspect v1.2.0 | Vodka v0.8.1 |
+| --- | --- | --- |
+| **Mean of zones** | **32.31 fps** | **32.08 fps** |
+| Median frame time | 31.00 ms | 31.28 ms |
+| 1 % low | 20.7 fps | 21.0 fps |
+| Difference between its own three runs | 0.7 % | 1.4 % |
+| Zone 1, island-road | 34.88 fps | 34.33 fps |
+| Zone 2, downtown | 32.67 fps | 32.64 fps |
+| Zone 3, coast | 31.25 fps | 30.73 fps |
+| Zone 4, port-road | 32.57 fps | 32.08 fps |
+| Zone 5, house | 31.99 fps | 31.54 fps |
+| Zone 6, fast-drive | 30.67 fps | 30.88 fps |
+
+Each figure is the median of three runs. All six runs were "valid with warnings". Two of the warnings matter here:
+
+- Suspect showed its frames without NVIDIA's Streamline layer, and Vodka used it. rbench advises comparing only runs
+  made the same way, so this compares the two runners as they start, not under identical conditions.
+- In Vodka's third run, the way its frames reached the screen changed for part of zone 4, as when another window comes
+  over the game. That run was Vodka's slowest (31.63 fps; the other two were 32.08 and 32.09).
+
+These are results from one PC and these two versions. Yours may differ, which is what rbench is for.
 
 ## Before you start
 
