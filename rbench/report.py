@@ -108,7 +108,7 @@ BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "pro
                    "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
                    "frame source")
 SETTINGS_FIELD = "game settings in force"
-CAVEAT_FIELDS = ("warm state", "frames shown through", "hook build", "plugin build", "runner rights",
+CAVEAT_FIELDS = ("warm state", "frames shown", "hook build", "plugin build", "runner rights",
                  "tool version")
 INFORMATION_FIELDS = ("runner build", "save kind", "graphics vendor verified")
 KEY_FIELDS = BLOCKING_FIELDS + (SETTINGS_FIELD,) + CAVEAT_FIELDS + INFORMATION_FIELDS
@@ -849,7 +849,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
-        "frames shown through": None if timed else _streamline_words(checks),
+        "frames shown": None if timed else _streamline_words(checks),
         "hook build": _build_part(pack, pack.get("hook_sha256") or vendor.get("hook_sha256"), "hook"),
         "plugin build": _build_part(pack, pack.get("plugin_sha256") or vendor.get("plugin_sha256"), "plugin"),
         "runner rights": rights or None,
@@ -873,7 +873,7 @@ def _streamline_words(checks):
         return None
     status = {str(item.get("id")): item.get("status") for item in _dicts(checks.get("checks"))}
     found = status.get("conditions.streamline")
-    return {"pass": "Streamline", "warn": "the swap chain alone, without Streamline"}.get(found)
+    return {"pass": "through Streamline", "warn": "without Streamline"}.get(found)
 
 
 def _settings_in_force_words(checks):
@@ -1443,6 +1443,18 @@ def _key_summary(used_runs, ranked):
     return key
 
 
+def _who_has(runs, field, values):
+    """The differing values of a field, each with the runners that have it ("Some Runner: without Streamline"),
+    when every runner has one value only; else the values alone (two runs of one runner differ)."""
+    owners = {}
+    for entry in runs:
+        owners.setdefault(entry["_display"], set()).add(entry["_key"].get(field))
+    if any(len(found) > 1 for found in owners.values()):
+        return [str(value) for value in values]
+    return ["%s: %s" % (_and(sorted(name for name, found in owners.items() if value in found)), value)
+            for value in values]
+
+
 def _caveats(key, ranked, used_runs):
     """The sentences appended to the lead: the caveat fields that differ among the ranked builds and the fields
     some of their runs do not record."""
@@ -1457,7 +1469,7 @@ def _caveats(key, ranked, used_runs):
                     entry["_display"] for entry in runs if str(entry["_key"].get(field)).startswith(NOT_PROVEN)})))
             continue
         if len(values) > 1:
-            out.append("%s differs (%s)" % (field, "; ".join(str(value) for value in values)))
+            out.append("%s differs (%s)" % (field, "; ".join(_who_has(runs, field, values))))
     if len(ranked) > 1:
         for field in KEY_FIELDS:
             missing = [entry for entry in runs if entry["_key"].get(field) is None]

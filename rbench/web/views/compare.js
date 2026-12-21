@@ -59,7 +59,8 @@
         })))) : RB.empty("No run to rank.", "Run a benchmark", () => RB.go("run")),
       lead && lead.text ? h("div", {class: "banner mt14 " + (lead.winner ? "ok" : "warn")}, RB.icon(lead.winner ? "good" : "warn", 18), h("div", {class: "t"},
         h("div", null, lead.text),
-        [].concat(lead.warnings || [], lead.caveats || []).length ? h("div", {class: "muted small"}, [].concat(lead.warnings || [], lead.caveats || []).join(". "), ".") : null,
+        // The caveats are already in the lead's own sentence: only the warnings are said below it.
+        (lead.warnings || []).length ? h("div", {class: "muted small"}, lead.warnings.join(". "), ".") : null,
         h("div", {class: "muted small"}, `Noise: ${RB.fmt(lead.noise_mean_pct, 1)} % in the mean of zones, ${RB.fmt(lead.noise_median_pct, 1)} % in the median frame time. The pooled frame rate (all frames of all zones) is in the report as information; it never decides.`))) : null,
       (data.not_ranked || []).map(n => h("div", {class: "banner bad mt10"}, RB.icon("crit", 18), h("div", {class: "t"},
         h("div", null, `${n.label || RB.nameOf(n.runner)} is shown but not ranked.`), h("div", {class: "muted small"}, n.reason)))),

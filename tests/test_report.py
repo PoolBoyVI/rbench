@@ -462,7 +462,8 @@ class Compare(Folders):
             elif field == report.SETTINGS_FIELD:
                 self.assertIn("; caveat: game settings in force not proven in birch", text, field)
             else:
-                self.assertIn("; caveat: %s differs (none; warm lap)" % field, text, field)
+                # each value with the runner that has it
+                self.assertIn("; caveat: %s differs (alder: none; birch: warm lap)" % field, text, field)
 
     def test_runs_with_the_lid_open_and_closed_are_not_equals(self):
         first, second = self.pair()
@@ -625,7 +626,7 @@ class Compare(Folders):
             self.assertIn(field, data["key"]["unknown"], field)
         text = report.compare([first, second])
         self.assertIn("- Not recorded in any run, so not compared: route, title temporal AA, save, profile container, "
-                      "graphics card, game settings in force, frames shown through, hook build, plugin build, runner rights",
+                      "graphics card, game settings in force, frames shown, hook build, plugin build, runner rights",
                       text)
 
     def test_the_games_own_settings_side_by_side(self):
@@ -1075,12 +1076,12 @@ class StreamlineInAComparison(unittest.TestCase):
         # own check advised comparing only like with like, and the comparison said nothing.
         from rbench import report
         checks = lambda status: {"checks": [{"id": "conditions.streamline", "status": status}]}
-        self.assertEqual(report._streamline_words(checks("pass")), "Streamline")
-        self.assertIn("without Streamline", report._streamline_words(checks("warn")))
+        self.assertEqual(report._streamline_words(checks("pass")), "through Streamline")
+        self.assertEqual(report._streamline_words(checks("warn")), "without Streamline")
         self.assertIsNone(report._streamline_words(checks("unknown")))
         self.assertIsNone(report._streamline_words(None))
-        self.assertIn("frames shown through", report.CAVEAT_FIELDS)
-        self.assertEqual(report.FIELD_CLASSES["frames shown through"], "caveat")
+        self.assertIn("frames shown", report.CAVEAT_FIELDS)
+        self.assertEqual(report.FIELD_CLASSES["frames shown"], "caveat")
 
 
 class OneFrameIsNoFigure(unittest.TestCase):
