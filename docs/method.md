@@ -234,8 +234,8 @@ check.
    freeze moves a zone's mean by several percent but its median not at all. A build whose repeats spread more than
    3 % gets a warning. Per-zone leads use the same rule on the zone figures.
 6. **Who is ranked together.** Every condition a run was made under is a field of one of three classes:
-   - **blocking**: route (fingerprint), zones, preset, the title's temporal anti-aliasing field, save, settings
-     profile container, hook (`shvi` or `vise`), graphics card, graphics driver, display mode, power, lid, what is
+   - **blocking**: route (fingerprint), zones, preset (with it, whether the job asked for NVIDIA's Streamline layer at
+     every start), the title's temporal anti-aliasing field, save, settings profile container, hook (`shvi` or `vise`), graphics card, graphics driver, display mode, power, lid, what is
      drawn over the picture, frame source; and the game's settings in force when both runs prove them and they
      differ. Builds are ranked together only when they agree in all of them; the largest such group is ranked when
      it is the only largest one, and the others are listed "not ranked" with the fields that differ.

@@ -966,7 +966,7 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                   "windows_sdk": work.get("sdk_version"), "duration_s": seconds, "compiled": counter["compiled"],
                   "log": "logs/%s" % os.path.basename(log.path)}
         exe = library.exe_record(detection, detection["exe_name"])
-        warnings += library.inspect_exe.named_warnings(detection) + payload_plan["warnings"]
+        warnings += inspect_exe.named_warnings(detection) + payload_plan["warnings"]
         record = {"schema": library.BUILD_SCHEMA, "runner": None, "key": key, "label": library.build_label(source, exe),
                   "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
                   "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shaders,
