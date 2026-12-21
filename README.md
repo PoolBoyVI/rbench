@@ -6,7 +6,7 @@ through the same title in several runners (and in several builds of one runner),
 PresentMon, checks that each run was made under the conditions it claims, and tells you which build is faster and
 whether the difference is larger than the noise.
 
-- **Status:** version 0.2.1. Tested with NVIDIA graphics cards; on AMD and Intel cards
+- **Status:** version 0.2.2. Tested with NVIDIA graphics cards; on AMD and Intel cards
   rbench uses preset b and marks the results "graphics vendor not verified". Windows 10 and 11, x64 only.
 - **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
   compare. rbench lists no runner repositories: you add the ones you trust. Building a runner from source runs that
@@ -92,7 +92,7 @@ How long things take:
 2. Check the file before you start it. In PowerShell:
 
    ```
-   Get-FileHash .\rbench-0.2.1-setup.exe -Algorithm SHA256
+   Get-FileHash .\rbench-0.2.2-setup.exe -Algorithm SHA256
    ```
 
    The hash must equal the setup's line in `SHA256SUMS.txt` (upper or lower case does not matter).
