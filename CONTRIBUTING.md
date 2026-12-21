@@ -30,6 +30,11 @@ Every source file starts with these two lines, in the comment form of its langua
 - A 64-hex value without an entry in `tests/publishable-allow.txt` that says what it is the hash of (or that it is
   constructed).
 
+One exception, made by the maintainers: the README's section "A real example" and its picture show one real
+comparison, with the two runners named and their measured figures, so that a reader sees what rbench produces. It
+names no hardware model, driver or run id. No other measured figures belong in the repository, and a change to that
+example is the maintainers' decision.
+
 `tests/test_publishable.py` checks these rules on every file the repository holds or would add. Before you push, run
 it with your own private deny list as well, a file of literals (your user name, machine name, folder names) kept
 outside the repository:

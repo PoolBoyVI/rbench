@@ -50,7 +50,8 @@ Quality, no frame generation).
 Each figure is the median of three runs. All six runs were "valid with warnings". Two of the warnings matter here:
 
 - Suspect showed its frames without NVIDIA's Streamline layer, and Vodka used it. rbench advises comparing only runs
-  made the same way, so this compares the two runners as they start, not under identical conditions.
+  made the same way and lists the difference with the comparison, so this compares the two runners as they start,
+  not under identical conditions.
 - In Vodka's third run, the way its frames reached the screen changed for part of zone 4, as when another window comes
   over the game. That run was Vodka's slowest (31.63 fps; the other two were 32.08 and 32.09).
 
