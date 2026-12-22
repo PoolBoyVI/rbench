@@ -127,6 +127,9 @@
   }
   RB.icon = icon;
   RB.badge = (kind, word) => h("span", {class: "badge"}, icon(kind), word);
+  // A run's frame rate in a table. That of an invalid run is struck through: it is there to read, not to use.
+  RB.fpsOf = (value, verdict) => verdict === "invalid" && RB.num(value) ?
+    h("s", {class: "muted", title: "Invalid run: do not use this figure"}, RB.fmt(value, 2)) : RB.fmt(value, 2);
   RB.verdictBadge = (verdict, status) => {
     if (status && status !== "complete" && status !== "running") return RB.badge("crit", RB.words(status));
     const map = {valid: ["good", "valid"], valid_with_warnings: ["warn", "valid with warnings"],

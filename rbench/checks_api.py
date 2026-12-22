@@ -135,6 +135,8 @@ FLAG_TEXT = {
     "capture_problems": "the frame capture reported problems when it stopped (see the frame capture's checks)",
     "capture_not_receiving": "Windows did not hand the frame data to the recorder, so the run was stopped early "
                              "(restart the PC and run again)",
+    "window_put_right": "no frame was recorded at first; rbench put the runner's window right before the first flight, "
+                        "and frames have been recorded since",
     "capture_failed": "the frame capture did not stop cleanly (see the frame capture's checks)",
     "capture_aborted": "the frame capture was ended without its regular stop",
     "runner_elevated": "the runner ran elevated, with the app's rights (see runner.integrity)",

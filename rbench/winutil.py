@@ -835,6 +835,80 @@ def is_foreground(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
+user32.IsIconic.argtypes = [wt.HWND]
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UINT]
+user32.ShowWindowAsync.argtypes = [wt.HWND, ctypes.c_int]
+_TOPMOST, _SEE_THROUGH, _LAYERED = 0x8, 0x20, 0x80000
+
+
+def raise_window(hwnd):
+    """Put the window above the others, which being the window in front does not promise, and ask for the front."""
+    topmost = user32.GetWindowLongW(hwnd, -20) & _TOPMOST
+    for place in (-1,) if topmost else (-1, -2):                # topmost, and then an ordinary window again
+        user32.SetWindowPos(hwnd, place, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x4000)     # its size and place stay
+    return set_foreground(hwnd)[1]
+
+
+def show_window_again(hwnd, wait_s=1.0):
+    """Minimise the window, show it again and ask for the front."""
+    user32.ShowWindowAsync(hwnd, 6)
+    time.sleep(wait_s)
+    user32.ShowWindowAsync(hwnd, 9)
+    time.sleep(wait_s / 2)
+    return set_foreground(hwnd)[1]
+
+
+def _window_owner(hwnd):
+    owner_pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
+    return os.path.basename(process_image(owner_pid.value) or "") or "process %d" % owner_pid.value
+
+
+def _cloaked(hwnd):
+    """Whether Windows keeps a visible window off the screen (another desktop, a suspended app)."""
+    value = wt.DWORD()
+    try:
+        ctypes.WinDLL("dwmapi").DwmGetWindowAttribute(wt.HWND(hwnd), 14, ctypes.byref(value), ctypes.sizeof(value))
+    except (OSError, AttributeError):
+        return False
+    return bool(value.value)
+
+
+def window_state(hwnd):
+    """One line for a run's log: what decides whether Windows shows this window's frames, and which windows lie on
+    it. Programs are named by their exe file; a window's text is never read."""
+    if not is_window(hwnd):
+        return "the window is gone"
+    words = ["in front" if is_foreground(hwnd) else "not in front"]
+    words += [word for word, true in (
+        ("hidden", not user32.IsWindowVisible(hwnd)), ("minimised", user32.IsIconic(hwnd)),
+        ("cloaked", _cloaked(hwnd))) if true]
+    own = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(own))
+    width, height = own.right - own.left, own.bottom - own.top
+    words.append("%d x %d at %d, %d" % (width, height, own.left, own.top))
+    above, other, looked = [], user32.GetWindow(hwnd, 3), 0     # GW_HWNDPREV: the next one above
+    while other and looked < 500 and len(above) < 6:
+        looked += 1
+        rect = wt.RECT()
+        user32.GetWindowRect(other, ctypes.byref(rect))
+        wide = min(own.right, rect.right) - max(own.left, rect.left)
+        high = min(own.bottom, rect.bottom) - max(own.top, rect.top)
+        if wide > 0 and high > 0 and user32.IsWindowVisible(other) and not user32.IsIconic(other) \
+                and not _cloaked(other):
+            style, name = user32.GetWindowLongW(other, -20), ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(other, name, 128)
+            above.append("%s (%s%s%s) over %.0f %%" % (
+                _window_owner(other), name.value, ", topmost" if style & _TOPMOST else "",
+                ", see-through" if style & (_SEE_THROUGH | _LAYERED) else "",
+                100.0 * wide * high / max(1, width * height)))
+        other = user32.GetWindow(other, 3)
+    words.append("above it: %s" % ("; ".join(above) or "nothing"))
+    return ", ".join(words)
+
+
 def foreground_pid():
     """The process id of the window in front, or None when no window is in front."""
     hwnd = user32.GetForegroundWindow()

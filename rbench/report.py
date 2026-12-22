@@ -72,6 +72,8 @@ FLAG_WORDS = {
     "session_finish_missing": "the flight plugin wrote no end-of-session line after the last flight "
                               "(flag session_finish_missing)",
     "not_foreground": "the runner's window could not be brought to the front (flag not_foreground)",
+    "window_put_right": "no frame was recorded at first; rbench put the runner's window right before the first flight, "
+                        "and frames have been recorded since (flag window_put_right)",
     "lost_foreground": "the runner's window was not in front during a flight (flag lost_foreground)",
     "build_during_run": "a build (cargo or rustc) ran during the run (flag build_during_run)",
     "stopped_by_command": "the run was ended by the stop command (flag stopped_by_command)",
@@ -1710,6 +1712,10 @@ def run_detail(run_dir):
             path = os.path.join(run_dir, name)
             if os.path.isfile(path):
                 files.append({"name": name, "bytes": os.path.getsize(path)})
+            elif name == shots.FOLDER:
+                with os.scandir(path) as pictures:
+                    sizes = [picture.stat().st_size for picture in pictures if picture.is_file()]
+                files.append({"name": "%s (%d files)" % (name, len(sizes)), "bytes": sum(sizes)})
     except OSError:
         pass
     overall = _dict(results.get("overall"))

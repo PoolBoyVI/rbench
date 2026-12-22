@@ -182,7 +182,8 @@ program; what it cannot tell, it does not say.
 - **Warm lap before measuring**: on by default. Without it, runs often fail `clean.pipelines`.
 - **Screenshots**: off by default. Three pictures of every zone, taken in the warm lap so that the measured lap is not
   disturbed; they need the warm lap. Each shows what the screen shows where the game is, in full size, so leave the game
-  in front and keep pop-up messages off. A picture of a 4K window takes a few megabytes, and a run of all zones has 18.
+  in front and keep pop-up messages off. What the game and the runner draw on top (messages, the map, a frame counter)
+  is on the pictures too. A picture of a 4K window takes one to two megabytes, and a run of all zones has 18.
   The first run of a new build still prepares its graphics in the warm lap, so parts may be missing on its pictures:
   compare those of a later repeat.
 - **Run order**: interleaved (each runner once, then again) or grouped by runner.
@@ -310,7 +311,8 @@ rules are in [how rbench measures](method.md#9-comparing-runs); in short:
 - **Charts.** The mean of zones per build, the frame rate per zone (grouped bars) and the repeat spread (one dot per
   run; hollow for an invalid run or one left out). Each has a legend, a tooltip and a table view.
 - **Screenshots**, when a compared run has any: choose a place and two runs, and drag the line to go from one picture to
-  the other. "Full size" shows them pixel for pixel. The two can be of different runners, builds or settings.
+  the other. "Full size" shows them pixel for pixel. The two can be of different runners, builds or settings. Black bars
+  that a runner draws around its picture are cut off first, so that the same place lies on the same place.
 - **Include invalid runs** adds invalid runs to the medians (off by default). **Export report** writes the comparison
   as Markdown, CSV or JSON.
 
@@ -377,6 +379,10 @@ hold their clocks. So, for every run:
 - keep the laptop's lid open (or a screen connected and active) and the display on, and do not close the lid during
   a run; setting the lid action to "do nothing" is not enough;
 - keep the lid the same for every run you want to compare.
+
+rbench looks whether frames arrive before the first flight. When none has, it writes what Windows says about the game's
+window to `harness.log`, puts the window above the others, and minimises it and shows it again if that did not help. A
+flight whose first 20 seconds bring no frame ends the run, so that the rest of the route is not flown for nothing.
 
 rbench reads the lid, the console display and the active screens before a run and at its end. A run is refused (the
 preflight fails) when the lid is closed and no other screen is active, or when the display is off; it warns when the

@@ -554,7 +554,7 @@
           h("tbody", null, done.map(r => h("tr", {class: "click", tabindex: 0, onclick: () => RB.go("results", r.id),
             onkeydown: ev => { if (ev.key === "Enter") RB.go("results", r.id); }},
             h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, r.build_label, r.display_name)),
-            h("td", {class: "num"}, RB.fmt(r.fps, 2)), h("td", null, RB.verdictBadge(r.verdict, r.status)),
+            h("td", {class: "num"}, RB.fpsOf(r.fps, r.verdict)), h("td", null, RB.verdictBadge(r.verdict, r.status)),
             h("td", {class: "sub small"}, r.counts ? `${r.counts.pass || 0} passed, ${r.counts.warn || 0} warnings, ${r.counts.fail || 0} failed` : "")))))) :
           h("p", {class: "sub"}, "No run was made.")));
   }

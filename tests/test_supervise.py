@@ -334,6 +334,62 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(told, [(1, True, 77), (2, True, 77)])
         self.assertEqual(len([line for line in self.lines if "OSError: no camera" in line]), 2)
 
+    def record(self, *sizes):
+        """The looks before the first flight, with the size of the frame file at each. Returns what was tried."""
+        tried = []
+        self.supervisor.recording_help = [("put above", lambda hwnd: tried.append("above")),
+                                          ("shown again", lambda hwnd: tried.append("again"))]
+        patch = mock.patch.object(winutil, "window_state", side_effect=lambda hwnd: "state of %s" % hwnd)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.front = True
+        self.look(1)
+        self.enter_the_world()
+        for self.size[0] in sizes:
+            self.now += 4
+            self.assertIsNone(self.supervisor._watch_recording(self.now))
+        return tried
+
+    def test_a_recording_that_works_is_left_alone(self):
+        self.assertEqual(self.record(500, 900, 1300), [])
+        self.fly(grow=5000)
+        self.assertEqual(self.supervisor.outcome.flags, [])
+        self.assertFalse([line for line in self.lines if "state of" in line])
+
+    def test_a_window_whose_frames_do_not_arrive_is_put_right_before_the_first_flight(self):
+        self.assertEqual(self.record(0, 700, 900), ["above"])
+        self.assertEqual(self.supervisor.outcome.flags, ["window_put_right"])
+        self.assertIn("state of 77", "\n".join(self.lines))
+        self.assertEqual(self.lines[-1], "frames are recorded since the runner's window was put above")
+
+    def test_every_way_is_tried_once(self):
+        self.assertEqual(self.record(0, 0, 0, 0), ["above", "again"])
+        self.assertEqual(self.supervisor.outcome.flags, [])
+
+    def begin_flight(self):
+        for kind, name in (("pass", "1"), ("setup", "teleport"), ("phase", "warmup"), ("phase", "flight")):
+            self.assertIsNone(self.supervisor._on_event(kind, name, winutil.qpc(), self.now))
+
+    def test_a_flight_without_frames_ends_the_run_early(self):
+        self.record(0, 0, 0)
+        self.begin_flight()
+        self.now += 19
+        self.assertIsNone(self.supervisor._watch_recording(self.now))
+        self.now += 2
+        outcome = self.supervisor._watch_recording(self.now)
+        self.assertEqual((outcome.code, outcome.aborted), ("nothing_recorded", False))
+        self.assertIn("pass 1 zone 1 island-road: not one frame was recorded", outcome.detail)
+
+    def test_a_flight_with_frames_or_an_unreadable_size_goes_on(self):
+        self.record(500)
+        for size in (900, None):
+            self.supervisor.step = 0
+            self.begin_flight()
+            self.size[0] = size
+            self.now += 25
+            self.assertIsNone(self.supervisor._watch_recording(self.now))
+            self.size[0] = 1000
+
     def test_the_log_says_how_much_the_frame_file_grew(self):
         self.front = True
         self.look(1)

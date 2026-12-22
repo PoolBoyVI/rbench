@@ -16,6 +16,29 @@
   const picture = (run, shot, small, who) => h("img", {src: url(run, small ? shot.small : shot.file), draggable: "false",
     alt: `${who ? who + ": " : ""}${spotName(shot)} of the flight`, loading: small ? "lazy" : null});
 
+  // How two pictures of one place lie on each other: {width, height} of the part to show, in the first one's pixels,
+  // and for each picture the box [left, top, width, height] of its whole file in there. The black bars a runner draws
+  // around its picture are left out (shot.picture, where they were measured). Pictures as wide or as high as each other
+  // keep their scale, others are scaled to fit; the middles meet, and only what both have is shown. Never stretched.
+  function layout(a, b) {
+    const inside = s => s.picture || [0, 0, s.width, s.height];
+    const [ax, ay, aw, ah] = inside(a), [bx, by, bw, bh] = inside(b);
+    const near = (x, y) => Math.abs(x - y) <= 0.01 * Math.max(x, y);
+    const scale = near(aw / ah, bw / bh) ? aw / bw : near(aw, bw) || near(ah, bh) ? 1 : Math.min(aw / bw, ah / bh);
+    const width = Math.min(aw, bw * scale), height = Math.min(ah, bh * scale);
+    return {width, height, same: near(aw / ah, bw / bh),
+      boxes: [[(width - aw) / 2 - ax, (height - ah) / 2 - ay, a.width, a.height],
+              [(width - bw * scale) / 2 - bx * scale, (height - bh * scale) / 2 - by * scale, b.width * scale, b.height * scale]]};
+  }
+
+  function lay(img, box, area) {
+    img.style.left = `${box[0] / area.width * 100}%`;
+    img.style.top = `${box[1] / area.height * 100}%`;
+    img.style.width = `${box[2] / area.width * 100}%`;
+    img.style.height = `${box[3] / area.height * 100}%`;
+    return img;
+  }
+
   // ------------------------------------------------------------------ one run
 
   function viewer(run, list, start) {
@@ -80,10 +103,14 @@
       if (!spots.has(chosen.spot)) chosen.spot = spotOf(list[0]);
       const of = r => r && r.screenshots.find(shot => spotOf(shot) === chosen.spot);
       const a = of(left), b = of(right);
+      const area = layout(a || b, b || a);
       const pair = h("div", {class: "shot-pair"});
+      pair.style.aspectRatio = `${area.width} / ${area.height}`;
+      // Full size: one pixel of the picture on one of the screen, whatever Windows' scaling is.
+      if (chosen.full) pair.style.width = `${area.width / (window.devicePixelRatio || 1)}px`;
       const line = h("div", {class: "shot-line", "aria-hidden": "true"});
       let over = null;
-      if (a || b) pair.append(picture(a ? left.id : right.id, a || b, false, nameOf(a ? left : right)));
+      pair.append(lay(picture(a ? left.id : right.id, a || b, false, nameOf(a ? left : right)), area.boxes[0], area));
       const slider = h("input", {type: "range", min: "0", max: "100", step: "0.5", value: String(split),
         "aria-label": "Slide between the left and the right picture"});
       const setSplit = value => {
@@ -93,8 +120,7 @@
         line.style.left = `${split}%`;
       };
       if (a && b) {
-        over = picture(right.id, b, false, nameOf(right));
-        over.className = "over";
+        over = h("div", {class: "over"}, lay(picture(right.id, b, false, nameOf(right)), area.boxes[1], area));
         pair.append(over, line);
         const drag = ev => { const r = pair.getBoundingClientRect(); setSplit((ev.clientX - r.left) / r.width * 100); };
         pair.addEventListener("pointerdown", ev => { pair.setPointerCapture(ev.pointerId); drag(ev); });
@@ -121,6 +147,7 @@
             if (value === chosen.left) chosen.left = chosen.right;
             chosen.right = value; draw(); }) : null),
         h("div", {class: "shot-stage mt8" + (chosen.full ? " full" : "")}, pair),
+        a && b && !area.same ? h("p", {class: "note mt8"}, "The two runners show pictures of different shapes. Only the part that both have is shown.") : null,
         a && b ? h("div", {class: "mt8"}, slider)
           : h("p", {class: "note mt8"}, right ? `Only ${label(a ? left : right)} has a picture of this place.`
             : "Only one of the compared runs has screenshots. Fly another one with them to see both here."));

@@ -76,7 +76,7 @@
         h("tbody", null, runs.map(r => h("tr", {class: "click", tabindex: 0, onclick: () => RB.go("results", r.id),
           onkeydown: ev => { if (ev.key === "Enter") RB.go("results", r.id); }},
           h("td", null, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))),
-          h("td", {class: "sub"}, r.label || ""), h("td", {class: "num"}, RB.fmt(r.fps_mean_of_zones, 2)),
+          h("td", {class: "sub"}, r.label || ""), h("td", {class: "num"}, RB.fpsOf(r.fps_mean_of_zones, r.verdict)),
           h("td", null, RB.verdictBadge(r.verdict, r.status))))))) :
         RB.empty("No runs yet.", "Run a benchmark", () => RB.go("run")));
   }

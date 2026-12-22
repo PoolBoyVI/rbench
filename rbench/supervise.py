@@ -62,6 +62,8 @@ class Timing:
     process_scan_s: float = 1.0
     window_scan_s: float = 0.5
     front_retry_s: float = 1.0            # asking for the front again while the window is not there
+    recording_look_s: float = 4.0         # from the world (or the last attempt) to a look whether frames arrive
+    recording_still_s: float = 20.0       # a flight without one recorded frame for so long is lost
     settle_s: float = 2.0                 # after the last event, before the close
     close_wait_s: float = 20.0
     kill_wait_s: float = 5.0
@@ -156,6 +158,11 @@ class Supervisor:
         self.on_flight = on_flight                      # on_flight(pass entry, start ticks, window), or None
         self.frame_file_bytes = frame_file_bytes        # the capture's look at its file's size, or None
         self.flight_started_bytes = None
+        self.next_recording_look = None     # before the first flight: do frames arrive at all?
+        self.recording_help = [("put above the other windows", winutil.raise_window),
+                               ("minimised and shown again", winutil.show_window_again)]
+        self.recording_helped = None        # the last of them that was tried
+        self.flight_look = None             # in a flight: the moment by which its first frames must be in the file
         self.asking_since = None            # when the window was first asked to the front, while it is not there
         self.next_ask = 0.0
         # Only a foreign process whose exe lies in this folder counts (fake mode: the work folder, so that the
@@ -360,6 +367,40 @@ class Supervisor:
         except Exception:
             return None
 
+    def _watch_recording(self, now):
+        """In the world the game shows frames all the time. When none has reached the recorder by then, Windows is not
+        putting the window's picture on the screen: the run would be lost, so its window is put right, one way after
+        the other, before the first flight. A flight whose first seconds bring nothing ends the run: the rest of the
+        route would be flown for nothing."""
+        if self.next_recording_look is not None and now >= self.next_recording_look:
+            self.next_recording_look = None
+            size = self._frame_file_size()
+            if size:
+                if self.recording_helped:
+                    self.log("frames are recorded since the runner's window was %s" % self.recording_helped)
+                    self.outcome.flags.append("window_put_right")
+            elif size == 0:
+                self.log("WARNING no frame has been recorded yet; the runner's window: %s"
+                         % winutil.window_state(self.hwnd))
+                if self.recording_help and self.flight_look is None and self.hwnd is not None:
+                    self.recording_helped, action = self.recording_help.pop(0)
+                    self.log("the runner's window is %s" % self.recording_helped)
+                    try:
+                        action(self.hwnd)
+                    except Exception as error:
+                        self.log("WARNING that failed: %s: %s" % (type(error).__name__, error))
+                    self.next_recording_look = now + self.timing.recording_look_s
+        if self.flight_look is not None and now >= self.flight_look:
+            self.flight_look = None
+            size = self._frame_file_size()
+            if size is not None and size == self.flight_started_bytes:
+                self.log("the runner's window: %s" % winutil.window_state(self.hwnd))
+                return self._end("nothing_recorded", "%s: not one frame was recorded in the first %.0f s of the "
+                                 "flight, so the run was stopped early. Windows did not put the game's picture on the "
+                                 "screen; run again, and leave the game alone while it starts" % (
+                                     pass_label(self.passes[self.pass_index]), self.timing.recording_still_s))
+        return None
+
     # ------------------------------------------------------------ events
 
     def _where(self):
@@ -409,6 +450,8 @@ class Supervisor:
                 # The plugin runs, so the hook is up, whatever its log says.
                 self.outcome.timeline["hook_ready"] = winutil.qpc()
             self.phase = "passes"
+            if self.bring_to_front and self.frame_file_bytes:
+                self.next_recording_look = now + self.timing.recording_look_s
             self.deadline = (now + timing.pass_transition_s,
                              "%s: no phase/flight within %.0f s of the anchor" % (
                                  pass_label(self.passes[0]), timing.pass_transition_s * timing.speed))
@@ -449,6 +492,8 @@ class Supervisor:
                                  label, entry["seconds"] + round(timing.flight_margin_s * timing.speed)))
             self.log("%s: flight started" % label)
             self.flight_started_bytes = self._frame_file_size()
+            if self.bring_to_front and self.flight_started_bytes is not None:
+                self.flight_look = now + timing.recording_still_s
             self._stop_asking("the first flight")
             self._check_foreground(label + " flight start")
             if self.on_flight is not None:
@@ -459,9 +504,9 @@ class Supervisor:
         elif self.step == _FINISH_STEP:
             seconds = (ticks - self.flight_started_qpc) / float(winutil.qpc_hz()) if self.flight_started_qpc else 0
             self.log("%s: flight finished (%.2f s)" % (label, seconds))
+            self.flight_look = None
             size = self._frame_file_size()
             if size is not None and self.flight_started_bytes is not None:
-                # Evidence only: it shows when a recording stood still, but no run is stopped for it.
                 self.log("%s: the frame file grew by %d bytes" % (label, size - self.flight_started_bytes))
             self._pass_event(entry, "finished", round(seconds, 3))
             self._check_foreground(label + " flight end")
@@ -487,6 +532,10 @@ class Supervisor:
     def _step_phase(self, now):
         timing = self.timing
         elapsed = now - self.started
+        if self.phase == "passes":
+            lost = self._watch_recording(now)
+            if lost:
+                return lost
         if self.phase == "hook":
             if now >= self.next_hook_poll:
                 self.next_hook_poll = now + timing.hook_poll_s

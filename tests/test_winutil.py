@@ -29,6 +29,53 @@ def sleeper(seconds=30):
                             stdin=subprocess.DEVNULL, creationflags=winutil.CREATE_NO_WINDOW)
 
 
+@unittest.skipUnless(os.name == "nt", "real windows")
+class WindowPlaceTest(unittest.TestCase):
+    """What rbench says about a window whose frames do not reach the screen, and the two ways it puts one right."""
+
+    def window(self, left, top, width, height):
+        user32 = winutil.user32
+        user32.CreateWindowExW.restype = ctypes.c_void_p
+        user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32] + \
+            [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4
+        user32.DestroyWindow.argtypes = [ctypes.c_void_p]
+        hwnd = user32.CreateWindowExW(0, "STATIC", "private words", 0x90000000 | 0x20000, left, top, width, height,
+                                      None, None, None, None)      # popup, visible, with a minimise box
+        self.assertTrue(hwnd)
+        self.addCleanup(user32.DestroyWindow, hwnd)
+        return hwnd
+
+    def is_above(self, upper, lower):
+        other = winutil.user32.GetWindow(lower, 3)
+        while other and other != upper:
+            other = winutil.user32.GetWindow(other, 3)
+        return other == upper
+
+    def test_a_window_on_top_is_named_and_the_window_is_put_above_it(self):
+        game, cover = self.window(50, 50, 400, 200), self.window(50, 50, 200, 200)
+        winutil.raise_window(cover)
+        self.assertTrue(self.is_above(cover, game))
+        state = winutil.window_state(game)
+        self.assertIn("400 x 200 at 50, 50", state)
+        self.assertRegex(state, r"(?i)python[^;]* \(Static\) over 50 %")
+        self.assertNotIn("private words", state)
+        winutil.raise_window(game)
+        self.assertTrue(self.is_above(game, cover))
+        self.assertNotRegex(winutil.window_state(game), r"\(Static\)")
+        self.assertFalse(winutil.user32.GetWindowLongW(game, -20) & 0x8, "an ordinary window again")
+
+    def test_minimised_and_shown_again(self):
+        game = self.window(50, 50, 400, 200)
+        winutil.user32.ShowWindowAsync(game, 6)
+        self.assertIn("minimised", winutil.window_state(game))
+        winutil.show_window_again(game, wait_s=0.1)
+        self.assertNotIn("minimised", winutil.window_state(game))
+        self.assertIn("400 x 200 at 50, 50", winutil.window_state(game))
+
+    def test_a_window_that_is_gone(self):
+        self.assertEqual(winutil.window_state(0), "the window is gone")
+
+
 class ClockTest(unittest.TestCase):
     def test_qpc(self):
         hz = winutil.qpc_hz()

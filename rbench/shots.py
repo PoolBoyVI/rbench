@@ -4,7 +4,8 @@ r"""Screenshots of a run, to compare the picture between runs, builds and settin
 
     <run>\screenshots\z1-25.jpg         zone 1, 25 % into its flight, as large as the game's window
     <run>\screenshots\z1-25.small.jpg   the same, SMALL_WIDTH pixels wide, for the lists
-    run.json screenshots                {"taken": [{file, small, pass, zone, name, at, at_s, hour, late_ms, width, height}],
+    run.json screenshots                {"taken": [{file, small, pass, zone, name, at, at_s, hour, late_ms, width, height,
+                             bars}],
                                          "missed": [{zone, name, at, reason}]}
 
 They are taken in the warm lap only: copying the screen can hold the game up for a moment, and the measured lap must not
@@ -95,7 +96,28 @@ def of_run(run, run_dir):
         return None
     taken = [item for item in block.get("taken") or [] if isinstance(item, dict)
              and path_of(run_dir, item.get("file")) and path_of(run_dir, item.get("small"))]
-    return {"taken": taken, "missed": [item for item in block.get("missed") or [] if isinstance(item, dict)]}
+    return {"taken": with_picture(taken), "missed": [item for item in block.get("missed") or [] if isinstance(item, dict)]}
+
+
+def with_picture(taken):
+    """The entries with "picture": [left, top, width, height] of the game's own picture inside the file, without the
+    black bars a runner draws when its window has another shape than its picture. The bars are those of the whole
+    run: the narrowest seen at each side (a dark place looks like a wider bar), and the same at opposite sides (a
+    counter drawn on one bar hides it). An entry without "bars" (made before they were looked for) has no "picture"."""
+    seen = {}
+    for item in taken:
+        bars = item.get("bars")
+        if isinstance(bars, list) and len(bars) == 4:
+            size = item.get("width"), item.get("height")
+            seen[size] = [min(pair) for pair in zip(seen.get(size, bars), bars)]
+    found = []
+    for item in taken:
+        bars = seen.get((item.get("width"), item.get("height")))
+        if bars is not None:
+            side, end = max(bars[0], bars[2]), max(bars[1], bars[3])
+            item = dict(item, picture=[side, end, item["width"] - 2 * side, item["height"] - 2 * end])
+        found.append(item)
+    return found
 
 
 def passes_with(run):
@@ -211,7 +233,7 @@ class Camera:
         return x, y, right - x, bottom - y
 
     def take(self, hwnd, path, small_path):
-        """The game's picture into the two files. Returns (width, height)."""
+        """The game's picture into the two files. Returns (width, height, [left, top, right, bottom] black bars)."""
         if not hwnd or not winutil.is_window(hwnd):
             raise Missed(NO_WINDOW)
         if not winutil.is_foreground(hwnd):
@@ -231,6 +253,7 @@ class Camera:
             self.gdi32.SelectObject(memory, before)
             if not copied or one_colour(bits.value, width, height):
                 raise Missed(EMPTY)
+            bars = black_bars(bits.value, width, height)
             self.save(bits, width, height, path, small_path)
         finally:
             if bitmap:
@@ -239,7 +262,7 @@ class Camera:
                 self.gdi32.DeleteDC(memory)
             if screen:
                 self.user32.ReleaseDC(None, screen)
-        return width, height
+        return width, height, bars
 
     def save(self, bits, width, height, path, small_path):
         """Two JPEG files of 32-bit pixels, top row first: one as large as they are, one SMALL_WIDTH wide."""
@@ -279,6 +302,25 @@ def one_colour(address, width, height):
     return True
 
 
+def black_bars(address, width, height):
+    """[left, top, right, bottom]: how many whole columns and rows at each side are pure black, at most a third of
+    the picture."""
+    def row(y):
+        return ctypes.string_at(address + y * width * 4, width * 4)
+
+    def first_seen(pixels):
+        """The first pixel that is not black, or len(pixels) / 4. The fourth byte of a pixel means nothing."""
+        return min(len(part) - len(part.lstrip(b"\0")) for part in (pixels[0::4], pixels[1::4], pixels[2::4]))
+    top = next((y for y in range(height // 3) if first_seen(row(y)) < width), height // 3)
+    bottom = next((y for y in range(height // 3) if first_seen(row(height - 1 - y)) < width), height // 3)
+    left = right = width // 3
+    for step in range(48):
+        pixels = row(top + (height - top - bottom) * step // 48)
+        left = min(left, first_seen(pixels))
+        right = min(right, first_seen(bytes(pixels[::-1][1:] + b"\0")))
+    return [left, top, right, bottom]
+
+
 class PracticeCamera(Camera):
     """Practice mode has no game: a drawing that differs by zone and moment, never a picture of the user's screen."""
 
@@ -287,7 +329,7 @@ class PracticeCamera(Camera):
         width, height = 960, 540
         pixels = ctypes.create_string_buffer(practice_picture(zone, percent, width, height), width * height * 4)
         self.save(ctypes.cast(pixels, ctypes.c_void_p), width, height, path, small_path)
-        return width, height
+        return width, height, [0, 0, 0, 0]
 
 
 def practice_picture(zone, percent, width, height):
@@ -396,8 +438,9 @@ class Shooter:
         if self.late_s is not None and late_s > self.late_s:
             raise Missed(LATE)
         names = file_name(entry["zone"], percent), file_name(entry["zone"], percent, small=True)
-        width, height = camera.take(hwnd, *(os.path.join(self.folder, name) for name in names))
+        width, height, bars = camera.take(hwnd, *(os.path.join(self.folder, name) for name in names))
         self.taken.append({"file": names[0], "small": names[1], "pass": entry["pass"], "zone": entry["zone"],
                            "name": entry["name"], "at": percent, "at_s": round(at_s, 2),
                            "hour": self.hours.get((entry["zone"], percent)),
-                           "late_ms": round(late_s * 1000.0, 1), "width": width, "height": height})
+                           "late_ms": round(late_s * 1000.0, 1), "width": width, "height": height,
+                           "bars": bars})

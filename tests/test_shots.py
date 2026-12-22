@@ -43,7 +43,7 @@ class StandIn:
         for name in (path, small_path):
             with open(name, "wb") as handle:
                 handle.write(b"x")
-        return 3840, 2160
+        return 3840, 2160, [0, 0, 0, 0]
 
     def close(self):
         type(self).closed += 1
@@ -81,7 +81,8 @@ class Moments(Case):
                          (1, 2, 25, 0.25, 3840, 2160))
         self.assertEqual(StandIn.closed, 1)
         self.assertEqual(self.lines, ["screenshots: 3 taken"])
-        self.assertEqual(shots.of_run({"screenshots": block}, self.work), block)
+        self.assertEqual(shots.of_run({"screenshots": block}, self.work),
+                         {"taken": [dict(item, picture=[0, 0, 3840, 2160]) for item in block["taken"]], "missed": []})
         self.assertEqual(shots.passes_with({"screenshots": block}), {1})
 
     def test_a_measured_flight_is_left_alone(self):
@@ -169,6 +170,30 @@ class Files(Case):
             held = ctypes.create_string_buffer(pixels, len(pixels))
             self.assertEqual(shots.one_colour(ctypes.addressof(held), 64, 64), empty)
 
+    def test_black_bars(self):
+        """A picture of 90 x 40 in a file of 100 x 60, and what a dark picture or a counter on a bar does to it."""
+        def bars(rows):
+            pixels = b"".join(rows)
+            held = ctypes.create_string_buffer(pixels, len(pixels))
+            return shots.black_bars(ctypes.addressof(held), len(rows[0]) // 4, len(rows))
+        black, grey = b"\0\0\0\xff", b"\0\x05\0\xff"        # the fourth byte is no colour
+        inside = black * 4 + grey * 90 + black * 6
+        rows = [black * 100] * 8 + [inside] * 40 + [black * 100] * 12
+        self.assertEqual(bars(rows), [4, 8, 6, 12])
+        self.assertEqual(bars([inside] * 60), [4, 0, 6, 0])
+        self.assertEqual(bars([black * 100] * 60), [33, 20, 33, 20])
+        self.assertEqual(bars([black * 50 + grey + black * 49] + rows[1:]), [4, 0, 6, 12])
+
+    def test_the_bars_of_a_run(self):
+        """The narrowest of the run at each side, the same at opposite sides, and none where none were measured."""
+        def taken(bars, height=2400):
+            return {"width": 3840, "height": height, "bars": bars}
+        dark, counter, day = taken([0, 700, 0, 800]), taken([0, 20, 0, 120]), taken([0, 120, 0, 120])
+        self.assertEqual([item["picture"] for item in shots.with_picture([dark, counter, day, taken([0] * 4, 2160)])],
+                         [[0, 120, 3840, 2160]] * 3 + [[0, 0, 3840, 2160]])
+        old = {"width": 3840, "height": 2400}
+        self.assertEqual(shots.with_picture([old]), [old])
+
     def test_practice_pictures_differ_by_place_and_moment(self):
         seen = {shots.practice_picture(zone, percent, 96, 54) for zone in range(1, 7) for percent in shots.POINTS}
         self.assertEqual(len(seen), 18)
@@ -184,7 +209,7 @@ class OnWindows(Case):
 
     def test_the_two_files(self):
         path, small = (os.path.join(self.work, name) for name in ("z3-45.jpg", "z3-45.small.jpg"))
-        self.assertEqual(self.camera(shots.PracticeCamera).take(None, path, small), (960, 540))
+        self.assertEqual(self.camera(shots.PracticeCamera).take(None, path, small), (960, 540, [0, 0, 0, 0]))
         self.assertEqual((jpeg_size(path), jpeg_size(small)), ((960, 540), (480, 270)))
 
     def test_a_folder_that_is_not_there(self):
@@ -256,9 +281,13 @@ class Way(Case):
         self.assertEqual([(item["file"], item["pass"]) for item in block["taken"]],
                          [("z4-25.jpg", 1), ("z4-45.jpg", 1), ("z4-75.jpg", 1)], result["output"])
         self.assertEqual([item["hour"] for item in block["taken"]], [12, 12, 22])
-        self.assertEqual(report.run_detail(result["run_dir"])["screenshots"], block)
+        shown = [dict(item, picture=[0, 0, 960, 540]) for item in block["taken"]]
+        detail = report.run_detail(result["run_dir"])
+        self.assertEqual(detail["screenshots"], {"taken": shown, "missed": []})
+        self.assertEqual([item["name"] for item in detail["files"] if shots.FOLDER in item["name"]],
+                         ["screenshots (6 files)"])
         self.assertEqual(report.compare_data([result["run_dir"]], include_invalid=True)["runs"][0]["screenshots"],
-                         block["taken"])
+                         shown)
         served = api.Api(core_support.fake_config(self.work)).handle(
             "GET", "/api/runs/%s/screenshots/z4-25.jpg" % result["record"]["id"])
         self.assertEqual((served.status, served.content_type, served.payload()[:2]), (200, "image/jpeg", b"\xff\xd8"))
