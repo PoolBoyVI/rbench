@@ -88,7 +88,9 @@ class WindowPlaceTest(unittest.TestCase):
         winutil.raise_window(overlay)
         user32.UpdateWindow.argtypes = [ctypes.c_void_p]
         for hwnd in (game, overlay):
-            user32.UpdateWindow(hwnd)                       # painted, as a program with a message loop does it
+            # Painted, as programs with a message loop are. The game's comes first: until the window below is painted,
+            # Windows paints nothing on one that clicks go through, and then there is indeed nothing on it.
+            user32.UpdateWindow(hwnd)
         time.sleep(0.5)
         self.assertTrue(self.is_above(overlay, game))
         self.assertIn("see-through, clicks go through) over 100 %", winutil.window_state(game))
