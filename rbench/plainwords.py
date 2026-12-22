@@ -270,6 +270,12 @@ def _only_short_of_the_end(evidence):
     return bool(parts) and all("from the route's end point" in part for part in parts)
 
 
+def _only_unseen(observed):
+    """True when a capture.frames finding holds nothing but flights whose frames never reached the screen."""
+    parts = [part for part in str(observed or "").split("; ") if part.strip()]
+    return bool(parts) and all("of the frames never reached the screen" in part for part in parts)
+
+
 def plain(check):
     """{"headline", "advice"} for a check dict (id, status, expected, observed, evidence). A passed check has the
     headline "" (there is nothing to say)."""
@@ -318,6 +324,10 @@ def plain(check):
         notes = [part for part in str(check.get("observed") or "").split("; ") if part.strip()]
         if len(notes) > 1:              # too much for one line: the list is under Details, whole
             headline = "%d unusual things happened during the run. They are listed under Details." % len(notes)
+    if check_id == "capture.frames" and status == "fail" and _only_unseen(check.get("observed")):
+        headline = ("The game could not be seen on the screen during a measured flight, most likely because another "
+                    "window lay over it, so the figures of this run do not count.")
+        advice = "Close or minimise other windows, leave the PC alone while the route is flown, and run again."
     values = {"observed": short_evidence(_clean(check.get("observed")), 140),
               "evidence": short_evidence(_clean(check.get("evidence")), 140),
               "expected": short_evidence(_clean(check.get("expected")), 140)}

@@ -31,6 +31,14 @@ class Folders(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="rbench-report-")
         self.addCleanup(shutil.rmtree, self.root, True)
 
+    def edit_run(self, run_dir, change):
+        path = os.path.join(run_dir, "run.json")
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        change(data)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle)
+
     def run_folder(self, checks="valid", analysed=True, **options):
         """A run folder built, analysed and checked; checks is a verdict, a list of check entries, or None."""
         run_dir, info = build_run(self.root, **options)
@@ -105,7 +113,8 @@ class Report(Folders):
                    "evidence": "hitch: 412 ms | second line"}]
         text = report.write_report(self.run_folder(checks=checks))
         self.assertIn("Verdict: **INVALID**", text)
-        self.assertIn("- 2 check(s) failed", text)
+        self.assertIn("- 2 check(s) failed: The game rendered at another size than the preset asks for. The measured lap "
+                      "was not clean (hitch).\n", text)
         self.assertIn("- **The game rendered at another size than the preset asks for.** Run again.\n"
                       "  - Details: expected 2560x1440; found 1920x1080; evidence `DLSS: feature made "
                       "render=1920x1080 output=3840x2160` [conditions.render_size]", text)
@@ -113,6 +122,21 @@ class Report(Folders):
                       "  - Details: expected no hitch line; found 2 lines; evidence `hitch: 412 ms | second line` "
                       "[clean.hitch]", text)
         self.assertIn("3 check(s): 1 passed, 0 warning(s), 2 failed, 0 could not be decided.", text)
+
+    def test_the_top_names_each_reason_once_and_not_too_many(self):
+        failed = [dict(PASSING, id="clean.%s" % name, status="fail") for name in ("one", "two", "two", "three", "four", "five")]
+        verdict = report.validity({"status": "complete"}, None, {"checks": failed})
+        self.assertIn("6 check(s) failed: The measured lap was not clean (one). The measured lap was not clean (two). "
+                      "The measured lap was not clean (three). And 2 more, under Checks.", verdict["reasons"])
+
+    def test_a_run_behind_another_window_says_so_at_the_top(self):
+        text = report.write_report(self.run_folder(flags=("not_foreground", "window_over_game")))
+        top = text.split("## What was run")[0]
+        self.assertIn("Verdict: **VALID, WITH WARNINGS**", top)
+        self.assertIn("- Warning: the runner's window could not be brought to the front (flag not_foreground)", top)
+        self.assertIn("- Warning: a window of another program lay over the game during a flight; harness.log names it",
+                      top)
+        self.assertEqual(text.count("(flag window_over_game)"), 1)
 
     def test_verdict_of_checks_json_is_not_needed(self):
         run_dir = self.run_folder(checks=None)
@@ -246,14 +270,6 @@ class Report(Folders):
         self.assertIn("- Warning: the lid was closed (whether another screen was active could not be read); a closed "
                       "laptop cools differently from an open one\n", text)
         self.assertNotIn("external display", text)
-
-    def edit_run(self, run_dir, change):
-        path = os.path.join(run_dir, "run.json")
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-        change(data)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle)
 
     def test_missing_files_never_raise(self):
         only_run = self.run_folder(checks=None, analysed=False)
@@ -552,6 +568,14 @@ class Compare(Folders):
         self.assertIn("| 20261215T061500Z-alder-a | alder | alder v0.7.4 (exe 11111111) | 1 | NOT CHECKED | no |", text)
         self.assertIn("- Left out, run 20261215T061500Z-alder-a: not checked: checks.json is absent.", text)
         self.assertIn("Lead: no lead: only one build has figures, so there is nothing to rank it against.", text)
+
+    def test_a_ranked_run_behind_another_window_is_a_caveat(self):
+        first, second = self.pair()
+        self.assertNotIn("not in front", report.compare([first, second]))
+        self.edit_run(first, lambda run: run.update(flags=["lost_foreground", "window_over_game"]))
+        data = report.compare_data([first, second])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
+        self.assertIn("in 1 run the game was not in front, or another window lay over it", data["lead"]["caveats"])
 
     def test_invalid_run_is_left_out_of_the_ranking_and_named(self):
         first, second = self.pair()

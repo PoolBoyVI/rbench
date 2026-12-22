@@ -129,6 +129,27 @@ class Headlines(unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
+    def test_a_flight_nobody_could_see(self):
+        unseen = "zone 1 (pass 2): 97 % of the frames never reached the screen (1.0 a second did), so this flight was " \
+                 "flown unseen, behind another window"
+        check = {"id": "capture.frames", "scope": "run", "status": "fail", "observed": unseen}
+        self.assertIn("could not be seen on the screen", plainwords.plain(check)["headline"])
+        self.assertIn("minimise other windows", plainwords.plain(check)["advice"])
+        mixed = dict(check, observed="the time stamps are not in order; " + unseen)
+        self.assertIn("incomplete or mixed up", plainwords.plain(mixed)["headline"])
+
+    def test_every_flag_a_run_can_raise_has_words(self):
+        from rbench import checks_api
+        folder, raised = os.path.dirname(plainwords.__file__), set()
+        for name in os.listdir(folder):
+            if name.endswith(".py"):
+                with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                    raised.update(re.findall(r'flags\.append\("([a-z_]+)"\)', handle.read()))
+        self.assertGreater(len(raised), 10)
+        for flag in sorted(raised - {"dry_run"}):           # a dry run is never checked
+            self.assertIn(flag, checks_api.FLAG_TEXT)
+            self.assertIn(flag, report.FLAG_WORDS)
+
     def test_colour_codes_paths_and_length(self):
         short = plainwords.short_evidence(FPS_LINE)
         self.assertLessEqual(len(short), plainwords.EVIDENCE_CHARS)

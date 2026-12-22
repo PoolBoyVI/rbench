@@ -866,10 +866,15 @@ def show_window_again(hwnd, wait_s=1.0):
     return set_foreground(hwnd)[1]
 
 
-def _window_owner(hwnd):
+def _window_pid(hwnd):
     owner_pid = wt.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner_pid))
-    return os.path.basename(process_image(owner_pid.value) or "") or "process %d" % owner_pid.value
+    return owner_pid.value
+
+
+def _window_owner(hwnd):
+    pid = _window_pid(hwnd)
+    return os.path.basename(process_image(pid) or "") or "process %d" % pid
 
 
 def _cloaked(hwnd):
@@ -880,6 +885,96 @@ def _cloaked(hwnd):
     except (OSError, AttributeError):
         return False
     return bool(value.value)
+
+
+def _windows_above(hwnd):
+    """The windows on the screen that lie on this one, the nearest first: (hwnd, style, width and height of the part
+    that lies on it)."""
+    own, other, looked = wt.RECT(), user32.GetWindow(hwnd, 3), 0        # GW_HWNDPREV: the next one above
+    user32.GetWindowRect(hwnd, ctypes.byref(own))
+    while other and looked < 500:
+        looked += 1
+        rect = wt.RECT()
+        user32.GetWindowRect(other, ctypes.byref(rect))
+        wide = min(own.right, rect.right) - max(own.left, rect.left)
+        high = min(own.bottom, rect.bottom) - max(own.top, rect.top)
+        if wide > 0 and high > 0 and user32.IsWindowVisible(other) and not user32.IsIconic(other) \
+                and not _cloaked(other):
+            yield other, user32.GetWindowLongW(other, -20), wide, high
+        other = user32.GetWindow(other, 3)
+
+
+class _BITMAPINFO(ctypes.Structure):
+    _fields_ = [("size", wt.DWORD), ("width", wt.LONG), ("height", wt.LONG), ("planes", wt.WORD), ("bits", wt.WORD),
+                ("rest", wt.DWORD * 7)]
+
+
+_BORDER = 16                    # px: the invisible border of a large window on the next screen reaches over to this one
+_LOOK_BYTES = 1 << 22
+user32.GetLayeredWindowAttributes.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD), ctypes.POINTER(ctypes.c_ubyte),
+                                              ctypes.POINTER(wt.DWORD)]
+user32.IsHungAppWindow.argtypes = [wt.HWND]
+user32.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
+
+
+def _draws_nothing(hwnd):
+    """Whether a see-through window has nothing on it, like a tool's overlay that is not open: all of it is black when
+    Windows draws it alone. When that cannot be told, it counts as drawing something. Nothing of the look is kept."""
+    alpha, flags = ctypes.c_ubyte(), wt.DWORD()
+    if user32.GetLayeredWindowAttributes(hwnd, None, ctypes.byref(alpha), ctypes.byref(flags)) \
+            and flags.value & 2 and not alpha.value:
+        return True
+    rect = wt.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width < 1 or height < 1 or width * height > 1 << 26 or user32.IsHungAppWindow(hwnd):
+        return False
+    gdi32 = ctypes.WinDLL("gdi32")
+    gdi32.CreateCompatibleDC.restype, gdi32.CreateCompatibleDC.argtypes = wt.HDC, [wt.HDC]
+    gdi32.CreateDIBSection.restype = wt.HBITMAP
+    gdi32.CreateDIBSection.argtypes = [wt.HDC, ctypes.POINTER(_BITMAPINFO), wt.UINT, ctypes.POINTER(ctypes.c_void_p),
+                                       wt.HANDLE, wt.DWORD]
+    gdi32.SelectObject.restype, gdi32.SelectObject.argtypes = wt.HANDLE, [wt.HDC, wt.HANDLE]
+    gdi32.DeleteObject.argtypes, gdi32.DeleteDC.argtypes = [wt.HANDLE], [wt.HDC]
+    memory, bits = gdi32.CreateCompatibleDC(None), ctypes.c_void_p()
+    bitmap = gdi32.CreateDIBSection(memory, ctypes.byref(_BITMAPINFO(40, width, -height, 1, 32)), 0,
+                                    ctypes.byref(bits), None, 0) if memory else None
+    try:
+        if not bitmap:
+            return False
+        before = gdi32.SelectObject(memory, bitmap)
+        drawn = user32.PrintWindow(hwnd, memory, 2)             # 2: also what the graphics card draws in it
+        gdi32.GdiFlush()
+        gdi32.SelectObject(memory, before)
+        if not drawn:
+            return False
+        for at in range(0, width * height * 4, _LOOK_BYTES):
+            part = ctypes.string_at(bits.value + at, min(_LOOK_BYTES, width * height * 4 - at))
+            if any(part[colour::4].count(0) != len(part) // 4 for colour in range(3)):
+                return False
+        return True
+    finally:
+        if bitmap:
+            gdi32.DeleteObject(bitmap)
+        if memory:
+            gdi32.DeleteDC(memory)
+
+
+def covering(hwnd, look_inside=True):
+    """The programs (names of their exe files) with a window over this one, so that the screen shows something else
+    there: being the window in front does not rule it out. The window's own program does not count. Whether anything is
+    on a see-through window takes a look inside it, which costs some milliseconds; without it such windows are left
+    out."""
+    own, found = _window_pid(hwnd), []
+    for other, style, wide, high in _windows_above(hwnd):
+        if min(wide, high) <= _BORDER or _window_pid(other) == own:
+            continue
+        if style & (_SEE_THROUGH | _LAYERED) and (not look_inside or _draws_nothing(other)):
+            continue
+        name = _window_owner(other)
+        if name not in found:
+            found.append(name)
+    return found
 
 
 def window_state(hwnd):
@@ -895,22 +990,16 @@ def window_state(hwnd):
     user32.GetWindowRect(hwnd, ctypes.byref(own))
     width, height = own.right - own.left, own.bottom - own.top
     words.append("%d x %d at %d, %d" % (width, height, own.left, own.top))
-    above, other, looked = [], user32.GetWindow(hwnd, 3), 0     # GW_HWNDPREV: the next one above
-    while other and looked < 500 and len(above) < 6:
-        looked += 1
-        rect = wt.RECT()
-        user32.GetWindowRect(other, ctypes.byref(rect))
-        wide = min(own.right, rect.right) - max(own.left, rect.left)
-        high = min(own.bottom, rect.bottom) - max(own.top, rect.top)
-        if wide > 0 and high > 0 and user32.IsWindowVisible(other) and not user32.IsIconic(other) \
-                and not _cloaked(other):
-            style, name = user32.GetWindowLongW(other, -20), ctypes.create_unicode_buffer(128)
-            user32.GetClassNameW(other, name, 128)
-            above.append("%s (%s%s%s) over %.0f %%" % (
-                _window_owner(other), name.value, ", topmost" if style & _TOPMOST else "",
-                ", see-through" if style & (_SEE_THROUGH | _LAYERED) else "",
-                100.0 * wide * high / max(1, width * height)))
-        other = user32.GetWindow(other, 3)
+    above = []
+    for other, style, wide, high in _windows_above(hwnd):
+        name = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(other, name, 128)
+        above.append("%s (%s%s%s%s) over %.0f %%" % (
+            _window_owner(other), name.value, ", topmost" if style & _TOPMOST else "",
+            ", see-through" if style & _LAYERED else "", ", clicks go through" if style & _SEE_THROUGH else "",
+            100.0 * wide * high / max(1, width * height)))
+        if len(above) == 6:
+            break
     words.append("above it: %s" % ("; ".join(above) or "nothing"))
     return ", ".join(words)
 

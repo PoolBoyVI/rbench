@@ -12,9 +12,10 @@ They are taken in the warm lap only: copying the screen can hold the game up for
 feel that. The camera's position depends on the time since the flight began, so the moment is counted from the flight's
 own start mark and not from when rbench reads it: the pictures of two runs show the same place.
 
-The picture is what the screen shows where the game's window is, so that it works with every runner. It is taken only
-while the game is in front: another window is never on it on purpose. A picture that cannot be taken is noted with its
-reason; it never ends a run.
+The picture is what the screen shows where the game's window is, so that it works with every runner. A window of another
+program can lie over the game even while the game is the window in front, and a run's folder may be passed on to others:
+so rbench looks before and after it copies the screen, and keeps no picture with such a window on it. A picture that
+cannot be taken is noted with its reason; it never ends a run.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -37,6 +38,7 @@ NAME = re.compile(r"^z([1-9][0-9]?)-(25|45|75)(\.small)?\.jpg$")
 
 NEEDS_WARM = "screenshots are taken in the warm lap, so that the measured lap is not disturbed: switch the warm lap on"
 NOT_IN_FRONT = "the game was not in front"
+COVERED = "a window of another program lay over the game (%s)"
 NO_WINDOW = "the game had no window"
 EMPTY = "Windows gave an empty picture"
 LATE = "the moment had passed"
@@ -238,6 +240,7 @@ class Camera:
             raise Missed(NO_WINDOW)
         if not winutil.is_foreground(hwnd):
             raise Missed(NOT_IN_FRONT)
+        self.nothing_over(hwnd, look_inside=False)      # the quick look: the moment must not pass
         x, y, width, height = self.area(hwnd)
         screen = self.user32.GetDC(None)
         memory = self.gdi32.CreateCompatibleDC(screen)
@@ -251,6 +254,7 @@ class Camera:
             copied = self.gdi32.BitBlt(memory, 0, 0, width, height, screen, x, y, _SRCCOPY)
             self.gdi32.GdiFlush()
             self.gdi32.SelectObject(memory, before)
+            self.nothing_over(hwnd)
             if not copied or one_colour(bits.value, width, height):
                 raise Missed(EMPTY)
             bars = black_bars(bits.value, width, height)
@@ -263,6 +267,12 @@ class Camera:
             if screen:
                 self.user32.ReleaseDC(None, screen)
         return width, height, bars
+
+    @staticmethod
+    def nothing_over(hwnd, look_inside=True):
+        over = winutil.covering(hwnd, look_inside)
+        if over:
+            raise Missed(COVERED % ", ".join(over))
 
     def save(self, bits, width, height, path, small_path):
         """Two JPEG files of 32-bit pixels, top row first: one as large as they are, one SMALL_WIDTH wide."""

@@ -355,11 +355,24 @@ class Supervisor:
                      "front presents differently" % when)
             self.outcome.flags.append("not_foreground")
 
-    def _check_foreground(self, label):
-        if self.bring_to_front and self.hwnd is not None and not winutil.is_foreground(self.hwnd):
+    def _check_foreground(self, label, look_inside=False):
+        """Whether the game is in front and nothing lies over it. look_inside: also at see-through windows, which takes
+        a moment and is for the end of a flight only."""
+        if not self.bring_to_front or self.hwnd is None:
+            return
+        if not winutil.is_foreground(self.hwnd):
             self.log("WARNING %s: the runner's window is not the foreground window" % label)
             if "lost_foreground" not in self.outcome.flags:
                 self.outcome.flags.append("lost_foreground")
+        try:
+            over = winutil.covering(self.hwnd, look_inside)
+        except Exception as error:              # a look at other programs' windows must not end a flight
+            self.log("WARNING %s: %s: %s" % (label, type(error).__name__, error))
+            return
+        if over:
+            self.log("WARNING %s: a window of another program lies over the game: %s" % (label, ", ".join(over)))
+            if "window_over_game" not in self.outcome.flags:
+                self.outcome.flags.append("window_over_game")
 
     def _frame_file_size(self):
         try:
@@ -511,7 +524,7 @@ class Supervisor:
             if size is not None and self.flight_started_bytes is not None:
                 self.log("%s: the frame file grew by %d bytes" % (label, size - self.flight_started_bytes))
             self._pass_event(entry, "finished", round(seconds, 3))
-            self._check_foreground(label + " flight end")
+            self._check_foreground(label + " flight end", look_inside=True)
             self.outcome.finished_passes.append(entry["pass"])
             self.pass_index += 1
             self.step = 0

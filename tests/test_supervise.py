@@ -259,9 +259,9 @@ class FrontTest(unittest.TestCase):
     def setUp(self):
         folder = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, folder)
-        self.front, self.asked, self.lines, self.size = False, [], [], [0]
+        self.front, self.asked, self.lines, self.size, self.over = False, [], [], [0], []
         for name, stand_in in (("find_main_window", lambda pid: 77), ("is_foreground", lambda hwnd: self.front),
-                               ("set_foreground", self.ask)):
+                               ("set_foreground", self.ask), ("covering", lambda hwnd, look_inside: self.over)):
             patch = mock.patch.object(winutil, name, side_effect=stand_in)
             patch.start()
             self.addCleanup(patch.stop)
@@ -313,6 +313,26 @@ class FrontTest(unittest.TestCase):
         asked = len(self.asked)
         self.look(30)
         self.assertEqual(len(self.asked), asked)
+
+    def test_a_window_over_the_game_is_named_in_the_log_and_flagged_once(self):
+        self.front = True
+        self.look(1)
+        self.enter_the_world()
+        self.fly()
+        self.assertEqual(self.supervisor.outcome.flags, [])
+        self.over = ["other.exe", "third.exe"]
+        self.fly()
+        self.assertEqual(self.supervisor.outcome.flags, ["window_over_game"])
+        self.assertEqual(len([line for line in self.lines if line.endswith("over the game: other.exe, third.exe")]), 2)
+
+    def test_a_look_that_fails_does_not_end_the_flight(self):
+        self.front = True
+        self.look(1)
+        self.enter_the_world()
+        with mock.patch.object(winutil, "covering", side_effect=OSError("gone")):
+            self.fly()
+        self.assertEqual(self.supervisor.outcome.flags, [])
+        self.assertEqual(len([line for line in self.lines if "OSError: gone" in line]), 2)
 
     def test_a_run_that_ends_before_its_first_flight_says_it_too(self):
         self.look(1)

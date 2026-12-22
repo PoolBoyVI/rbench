@@ -242,6 +242,14 @@ class OnWindows(Case):
                 mock.patch.object(winutil, "is_foreground", return_value=False):
             with self.assertRaisesRegex(shots.Missed, shots.NOT_IN_FRONT):
                 camera.take(window, "a", "b")
+        for looks in ([["other.exe"]], [[], ["other.exe", "third.exe"]]):   # before the copy, and after it
+            with mock.patch.object(camera, "save", side_effect=save), \
+                    mock.patch.object(winutil, "is_foreground", return_value=True), \
+                    mock.patch.object(winutil, "covering", side_effect=looks):
+                with self.assertRaises(shots.Missed) as missed:
+                    camera.take(window, "a", "b")
+                self.assertEqual(str(missed.exception), shots.COVERED % ", ".join(looks[-1]))
+        self.assertEqual(kept, {}, "nothing of the other program was saved")
         with mock.patch.object(camera, "save", side_effect=save), \
                 mock.patch.object(winutil, "is_foreground", return_value=True):
             try:

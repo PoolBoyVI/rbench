@@ -55,6 +55,47 @@ class WindowPlaceTest(unittest.TestCase):
         self.assertEqual([hwnd for hwnd, _area in winutil.windows_of(os.getpid())], [game, small, behind])
         self.assertEqual(winutil.find_main_window(os.getpid()), game)
 
+    def over(self, game, look_inside=True):
+        """What covering() says about the game's window when every other window is another program's."""
+        with mock.patch.object(winutil, "_window_pid", side_effect=lambda hwnd: 1 if hwnd == game else os.getpid()):
+            return winutil.covering(game, look_inside)
+
+    def test_a_window_of_another_program_over_the_game(self):
+        game = self.window(50, 50, 400, 200)
+        winutil.raise_window(game)
+        self.assertEqual(self.over(game), [])
+        beside = self.window(440, 60, 200, 100)             # 10 px of it reach over, like a large window's border
+        winutil.raise_window(beside)
+        self.assertEqual(self.over(game), [])
+        cover, second = self.window(60, 60, 100, 100), self.window(80, 80, 100, 100)
+        for hwnd in (cover, second):
+            winutil.raise_window(hwnd)
+        for look_inside in (True, False):
+            self.assertEqual([name.lower() for name in self.over(game, look_inside)], ["python.exe"], "named once")
+        self.assertEqual(winutil.covering(game), [], "the game's own windows do not count")
+        winutil.user32.ShowWindow(cover, 0)
+        winutil.user32.ShowWindow(second, 0)
+        self.assertEqual(self.over(game), [])
+
+    def test_a_see_through_window_counts_when_something_is_on_it(self):
+        """An overlay that is not open lies over every game and shows nothing; one with a picture hides the game."""
+        user32 = winutil.user32
+        user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
+        game = self.window(50, 50, 400, 200)
+        overlay = self.window(50, 50, 400, 200, extra=0x80000 | 0x20)
+        user32.SetLayeredWindowAttributes(overlay, 0, 255, 2)
+        winutil.raise_window(overlay)
+        self.assertTrue(self.is_above(overlay, game))
+        self.assertIn("see-through, clicks go through) over 100 %", winutil.window_state(game))
+        self.assertEqual(self.over(game, look_inside=False), [], "not known without a look inside")
+        self.assertEqual([name.lower() for name in self.over(game)], ["python.exe"])
+        with mock.patch.object(user32, "PrintWindow", return_value=0):
+            self.assertEqual(len(self.over(game)), 1, "it cannot be told, so it counts")
+        with mock.patch.object(user32, "PrintWindow", return_value=1):
+            self.assertEqual(self.over(game), [], "black all over: nothing is on it")
+        user32.SetLayeredWindowAttributes(overlay, 0, 0, 2)
+        self.assertEqual(self.over(game), [], "Windows shows nothing of it")
+
     def is_above(self, upper, lower):
         other = winutil.user32.GetWindow(lower, 3)
         while other and other != upper:

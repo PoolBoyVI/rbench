@@ -182,8 +182,10 @@ program; what it cannot tell, it does not say.
 - **Warm lap before measuring**: on by default. Without it, runs often fail `clean.pipelines`.
 - **Screenshots**: off by default. Three pictures of every zone, taken in the warm lap so that the measured lap is not
   disturbed; they need the warm lap. Each shows what the screen shows where the game is, in full size, so leave the game
-  in front and keep pop-up messages off. What the game and the runner draw on top (messages, the map, a frame counter)
-  is on the pictures too. A picture of a 4K window takes one to two megabytes, and a run of all zones has 18.
+  in front and keep pop-up messages off. When a window of another program lies over the game, rbench takes no picture and
+  the run's page names that program; an overlay tool that is open counts too. What the game and the runner draw on top
+  (messages, the map, a frame counter) is on the pictures too. A picture of a 4K window takes one to two megabytes, and
+  a run of all zones has 18.
   The first run of a new build still prepares its graphics in the warm lap, so parts may be missing on its pictures:
   compare those of a later repeat.
 - **Run order**: interleaved (each runner once, then again) or grouped by runner.

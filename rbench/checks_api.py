@@ -137,6 +137,13 @@ FLAG_TEXT = {
                              "(restart the PC and run again)",
     "window_put_right": "no frame was recorded at first; rbench put the runner's window right before the first flight, "
                         "and frames have been recorded since",
+    "not_foreground": "Windows did not bring the game to the front before the first flight",
+    "lost_foreground": "the game was not the window in front during a flight",
+    "window_over_game": "a window of another program lay over the game during a flight (harness.log names it)",
+    "build_during_run": "a build (cargo or rustc) ran during the run",
+    "cleanup_error": "a step of the clean-up after the run failed (see harness.log)",
+    "session_finish_missing": "the flight plugin wrote no end-of-session line after the last flight",
+    "analysis_interrupted": "the analysis was interrupted",
     "capture_failed": "the frame capture did not stop cleanly (see the frame capture's checks)",
     "capture_aborted": "the frame capture was ended without its regular stop",
     "runner_elevated": "the runner ran elevated, with the app's rights (see runner.integrity)",

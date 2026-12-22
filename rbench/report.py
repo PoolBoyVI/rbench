@@ -75,6 +75,8 @@ FLAG_WORDS = {
     "window_put_right": "no frame was recorded at first; rbench put the runner's window right before the first flight, "
                         "and frames have been recorded since (flag window_put_right)",
     "lost_foreground": "the runner's window was not in front during a flight (flag lost_foreground)",
+    "window_over_game": "a window of another program lay over the game during a flight; harness.log names it "
+                        "(flag window_over_game)",
     "build_during_run": "a build (cargo or rustc) ran during the run (flag build_during_run)",
     "stopped_by_command": "the run was ended by the stop command (flag stopped_by_command)",
     "scenario_error": "the flight plugin reported an error (flag scenario_error)",
@@ -94,6 +96,9 @@ FLAG_WORDS = {
     display.FLAG_LID_CHANGED: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_LID_CHANGED],
                                                 display.FLAG_LID_CHANGED),
 }
+# Flags that are among the warnings of the verdict, at the top of the report: the run was not flown as it should be.
+WINDOW_FLAGS = ("not_foreground", "lost_foreground", "window_over_game")
+VERDICT_FLAGS = ("not_quiet",) + WINDOW_FLAGS
 CHECK_GROUPS = {
     "conditions": "rendering conditions", "condition": "rendering conditions",
     "clean": "clean flight", "cleanliness": "clean flight",
@@ -218,6 +223,13 @@ def _checks_by_status(checks):
     return grouped
 
 
+def _headlines(failed, passes, most=3):
+    """What went wrong, for the top of the report: the failed checks' own sentences, each once."""
+    said = _distinct(check_words(check, passes)["headline"] for check in failed)
+    left = len(said) - most
+    return " ".join(said[:most]) + (" And %d more, under Checks." % left if left > 0 else "")
+
+
 def validity(run, results, checks):
     """The verdict on one run and the reasons for it.
 
@@ -239,8 +251,7 @@ def validity(run, results, checks):
         words = FAILURE_WORDS.get(code, code or "no reason recorded")
         detail = (" (%s)" % failure.get("detail")) if failure.get("detail") else ""
         reasons.append("the run %s: %s%s" % ("was aborted" if status == "aborted" else "failed", words, detail))
-    if "not_quiet" in _list(run.get("flags")):
-        warnings.append(FLAG_WORDS["not_quiet"])
+    warnings.extend(FLAG_WORDS[flag] for flag in VERDICT_FLAGS if flag in _list(run.get("flags")))
     shown_reasons, shown_warnings = display.verdict_notes(run)
     reasons.extend(shown_reasons)
     warnings.extend(shown_warnings)
@@ -279,7 +290,8 @@ def validity(run, results, checks):
         if checks_verdict not in ("valid", "valid_with_warnings", "invalid"):
             checks_verdict = "invalid" if grouped["fail"] else ("valid_with_warnings" if grouped["warn"] else "valid")
         if checks_verdict == "invalid":
-            reasons.append("%d check(s) failed" % len(grouped["fail"]) if grouped["fail"]
+            reasons.append("%d check(s) failed: %s" % (
+                len(grouped["fail"]), _headlines(grouped["fail"], _list(run.get("passes")))) if grouped["fail"]
                            else "checks.json gives the verdict invalid")
         elif checks_verdict == "valid_with_warnings":
             warnings.append("%d check(s) gave a warning: %s" % (len(grouped["warn"]), ", ".join(
@@ -660,7 +672,7 @@ def _report_text(loaded):
                       "not set or checked. A valid verdict means the recording is whole, not that two timed runs "
                       "showed the same pictures."])
     for flag in run_flags(run_d):
-        if flag != "not_quiet":
+        if flag not in VERDICT_FLAGS:
             lines.extend(["", "Note: %s." % FLAG_WORDS.get(flag, "flag %s" % flag)])
     lines.append("")
 
@@ -1526,6 +1538,10 @@ def _caveats(key, ranked, used_runs):
             continue
         if len(values) > 1:
             out.append("%s differs (%s)" % (field, "; ".join(_who_has(runs, field, values))))
+    unfront = [entry for entry in runs if set(WINDOW_FLAGS) & set(run_flags(entry["_item"]["run"]))]
+    if unfront:
+        out.append("in %d run%s the game was not in front, or another window lay over it" % (
+            len(unfront), "" if len(unfront) == 1 else "s"))
     if len(ranked) > 1:
         for field in KEY_FIELDS:
             missing = [entry for entry in runs if entry["_key"].get(field) is None]
