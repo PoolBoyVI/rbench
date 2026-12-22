@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import camcheck, route  # noqa: E402
+from rbench import camcheck, plainwords, route  # noqa: E402
 
 REAL_DATA = "RBENCH_REAL_DATA"
 CAMERA_FILE = re.compile(r"^p(\d+)-flight-camera\.csv$")
