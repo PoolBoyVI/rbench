@@ -304,7 +304,8 @@ class Way(Case):
         def health(run):
             diagnostics = {"other_swap_chain_presents": 0, "dropped_share": 0.0, "frames_cover_share": 1.0,
                            "present_modes": ["Composed: Flip", "Hardware: Independent Flip"]}
-            entries = [{"zone": 1, "pass": number, "samples": 9, "diagnostics": diagnostics} for number in (1, 2)]
+            entries = [{"zone": 1, "pass": number, "samples": 9, "presents": 10, "window_s": 0.3,
+                        "diagnostics": diagnostics} for number in (1, 2)]
             capture = collections.defaultdict(lambda: None, health=collections.defaultdict(
                 lambda: None, problems=[], file_exists=True, rows=0, applications=[], swap_chains=1))
             return analyse._capture_health(run, capture, [], entries, 10000000)
