@@ -53,6 +53,8 @@ def recorded_track_verdicts(folder):
     out = {}
     for item in checks["checks"]:
         scope = str(item.get("scope", "")) if isinstance(item, dict) else ""
+        if item.get("status") != "pass" and plainwords._only_short_of_the_end(item.get("evidence")):
+            continue            # the last sample is judged differently since: an older record says nothing about it
         if item.get("id") == "camera.track" and scope.startswith("pass:") and scope[5:].isdigit():
             out[int(scope[5:])] = item.get("status")
     return out
@@ -178,6 +180,32 @@ class SyntheticTracks(unittest.TestCase):
         result = self.check(self.straight, stop_at=40.0)
         self.assertEqual(result["status"], "fail")
         self.assertTrue(any("no camera sample" in reason for reason in result["reasons"]))
+
+    def test_the_last_sample_may_trail_like_the_others(self):
+        # Live: every sample of a flight was 0.057 s old. The last one, read at 60.027 s, showed the camera 0.147 m
+        # before the end, and the run did not count although the camera had flown the whole route.
+        zone = camcheck.zone_of(real_route(), 1)
+        track = camcheck.Track(zone)
+        rows = [(t, track.position(t - 0.057), track.yaw(t)) for t in [*range(1, 60), 60.027]]
+        result = camcheck.check_track(zone, rows, camcheck.tolerances_of(real_route()))
+        self.assertEqual((result["status"], result["reasons"]), ("pass", []))
+        self.assertAlmostEqual(result["end_error_m"], 0.147, places=2)
+
+    def test_a_camera_that_stops_before_the_end_fails(self):
+        for zone in (self.straight, self.curve):
+            track = camcheck.Track(zone)
+            for seconds_short, status in ((0.3, "pass"), (0.7, "fail"), (0.95, "fail")):
+                rows = cs.camera_rows(zone)
+                last = rows[-1][0]
+                rows[-1] = (last, track.position(track.seconds - seconds_short), track.yaw(track.seconds))
+                result = camcheck.check_track(zone, rows)
+                with self.subTest(zone=zone["index"], seconds_short=seconds_short):
+                    self.assertEqual(result["status"], status, result["reasons"])
+                    if status == "fail":
+                        self.assertIn("from the route's end point", result["reasons"][-1])
+            # Beside the end point, and not a place the camera passed.
+            rows[-1] = (last, tuple(value + 0.03 for value in track.end), rows[-1][2])
+            self.assertEqual(camcheck.check_track(zone, rows)["status"], "fail")
 
     def test_one_late_sample_alone_passes(self):
         rows = cs.camera_rows(self.straight)

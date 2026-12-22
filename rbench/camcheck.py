@@ -16,7 +16,7 @@ sample is therefore compared with the model at t - lag for the lag that fits bes
 - "off the route": farther than `position_m` from the curve for every lag within SEARCH_S.
 
 Tolerances come from the route file's `checker.suggested_tolerances` (0.05 m, 0.5 s, yaw
-0.1 degrees on straight zones and 1.0 on way-point zones, 0.01 m at the end point); the
+0.1 degrees on straight zones and 1.0 on way-point zones, 0.01 m for the last sample); the
 two reference runs the route was taken from stay within 0.0005 m.
 
 What fails a pass, and why:
@@ -27,8 +27,12 @@ What fails a pass, and why:
   speed). One late sample alone is what a single long frame leaves behind (one of the
   reference runs has a 3.35 s frame and one sample 3.2 s late); the frame-time figures show
   that frame, so it does not fail the camera check;
-- a yaw farther from the model than the tolerance, or a last sample that is not on the
-  end point: the camera looked elsewhere or stopped short;
+- a yaw farther from the model than the tolerance: the camera looked elsewhere;
+- a last sample, taken after the zone's seconds, that is neither on the end point nor on the
+  last `lag_max_s` of the route before it: the camera stopped short. The read-back trails
+  there as in the rest of the flight (one flight's last sample was 0.147 m before the end:
+  0.057 s old, that flight's usual delay), and a single late sample, forgiven elsewhere, is
+  not forgiven here;
 - no sample for more than MAX_GAP_S: the flight script was not running (the plugin itself
   gives up after 5 s without a good read-back);
 - a quarter of the flight that did not last a quarter of the zone's seconds within
@@ -342,9 +346,13 @@ def check_track(zone, rows, tolerances=None):
                        % (yaw_worst[0], yaw_worst[1], yaw_limit))
     if times[-1] >= track.seconds:
         result["end_error_m"] = _distance(rows[-1][1], track.end)
-        if result["end_error_m"] > limits["end_position_m"]:
-            reasons.append("the last camera sample is %.3f m from the route's end point (tolerance %.3f m)"
-                           % (result["end_error_m"], limits["end_position_m"]))
+        # The last sample is a read-back like the others: it may show where the camera was a moment before the end.
+        nearest, _lag, _within = _fit(track, times[-1], rows[-1][1], -EARLY_SLACK_S, limits["lag_max_s"],
+                                      limits["end_position_m"])
+        if result["end_error_m"] > limits["end_position_m"] and nearest > limits["end_position_m"]:
+            reasons.append("the last camera sample is %.3f m from the route's end point (tolerance %.3f m, or a place "
+                           "the camera passed in the last %.1f s)"
+                           % (result["end_error_m"], limits["end_position_m"], limits["lag_max_s"]))
     if result["max_gap_s"] > MAX_GAP_S:
         reasons.append("no camera sample for %.1f s (limit %.1f s): the flight script was not running"
                        % (result["max_gap_s"], MAX_GAP_S))
