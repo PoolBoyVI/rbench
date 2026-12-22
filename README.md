@@ -6,7 +6,7 @@ through the same title in several runners (and in several builds of one runner),
 PresentMon, checks that each run was made under the conditions it claims, and tells you which build is faster and
 whether the difference is larger than the noise.
 
-- **Status:** version 0.3.0. Tested with NVIDIA graphics cards; on AMD and Intel cards
+- **Status:** version 0.4.0. Tested with NVIDIA graphics cards; on AMD and Intel cards
   rbench uses preset b and marks the results "graphics vendor not verified". Windows 10 and 11, x64 only.
 - **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
   compare. rbench lists no runner repositories: you add the ones you trust. Building a runner from source runs that
@@ -92,7 +92,7 @@ How long things take:
 2. Check the file before you start it. In PowerShell:
 
    ```
-   Get-FileHash .\rbench-0.3.0-setup.exe -Algorithm SHA256
+   Get-FileHash .\rbench-0.4.0-setup.exe -Algorithm SHA256
    ```
 
    The hash must equal the setup's line in `SHA256SUMS.txt` (upper or lower case does not matter).
@@ -181,15 +181,21 @@ Run tab. Choose:
 - **Preset**: `a` = 4K output, DLSS Quality (render 2560x1440), frame generation off (the default on NVIDIA cards);
   `b` = 4K output, the title's own upscaler (the default on other cards). Both pin six of the title's own settings to
   the same values in every runner. `a-taa1` is preset a with the title's temporal anti-aliasing field at 1 in every
-  runner (for comparisons with runners that fix that field themselves).
+  runner (for comparisons with runners that fix that field themselves). "My settings from" a runner gives every
+  runner of the job the graphics settings you play with in that one; such runs are ranked only with their like.
 - **Zones**: all six by default (449 seconds of measured flight).
+- **Weather**: sunny by default, or overcast, fog or rain for the whole flight. Runs are ranked only with runs in the
+  same weather.
 - **Repeats**: 3 by default. Repeats of one build are combined; they are how rbench knows the noise.
 - **Warm lap**: on by default. The route is flown once unmeasured first, so that the measured lap does not include
   the runner preparing its shaders (runs without it often fail the check for pipelines made during the flight).
+- **Screenshots**: off by default. Three pictures of every zone, taken in the warm lap, so that Compare can lay two
+  runners' pictures of the same place on top of each other.
 - **Order**: interleaved (each runner once, then again, so that slow drift such as heat hits all of them alike) or
   grouped.
 
-The plan shows the run order, a time estimate and a preflight list before you press Start. One job runs at a time.
+The plan shows the run order, a time estimate and a preflight list before you press Start, and it names what the ticked
+runners will not have in common (a setting, NVIDIA's Streamline layer, the weather). One job runs at a time.
 
 During a run the game runs full-screen: keep your hands off the mouse and keyboard, and keep the game on a screen (on
 a laptop: lid open, or another screen connected, and the display on). rbench brings the runner's window to the
@@ -223,8 +229,9 @@ Every run gets a **verdict**:
 
 The figures, per zone and for the run: the **mean of zones** (the average of the zones' frame rates, each zone the
 same weight: the headline figure), the frame rate over all frames, 1 % and 0.1 % lows, the median frame time and the
-95th, 99th and 99.9th percentiles, frames over 100 ms, and the worst frame. Each zone has a frame-time chart and a
-histogram. [How rbench measures](docs/method.md) defines each figure.
+95th, 99th and 99.9th percentiles, frames over 100 ms, and the worst frame. A run also shows the most video memory and
+RAM the game used in the measured lap, and warns when the graphics card was nearly full. Each zone has a frame-time
+chart and a histogram. [How rbench measures](docs/method.md) defines each figure.
 
 The **Compare** tab ranks runner builds:
 

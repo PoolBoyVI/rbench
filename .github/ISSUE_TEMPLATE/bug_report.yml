@@ -17,7 +17,7 @@ body:
     attributes:
       label: rbench version
       description: Shown under About, or in the first line of `rbench-cli --help`.
-      placeholder: "0.3.0"
+      placeholder: "0.4.0"
     validations:
       required: true
   - type: input
