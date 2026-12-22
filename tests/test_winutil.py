@@ -87,13 +87,16 @@ class WindowPlaceTest(unittest.TestCase):
         user32.SetLayeredWindowAttributes(overlay, 0, 255, 2)
         winutil.raise_window(overlay)
         user32.UpdateWindow.argtypes = [ctypes.c_void_p]
-        user32.UpdateWindow(overlay)                        # painted, as a program with a message loop does it
+        for hwnd in (game, overlay):
+            user32.UpdateWindow(hwnd)                       # painted, as a program with a message loop does it
         time.sleep(0.5)
         self.assertTrue(self.is_above(overlay, game))
         self.assertIn("see-through, clicks go through) over 100 %", winutil.window_state(game))
         self.assertEqual(self.over(game, look_inside=False), [], "not known without a look inside")
-        self.assertEqual([name.lower() for name in self.over(game)], ["python.exe"], "black when drawn by Windows and by "
-                         "the program: %s" % [winutil._black_when_drawn(overlay, way) for way in (2, 0)])
+        self.assertEqual([name.lower() for name in self.over(game)], ["python.exe"], "black when drawn alone (2, 0): the "
+                         "overlay %s, the ordinary window %s; the screen there: %s" % (
+                             [winutil._black_when_drawn(overlay, way) for way in (2, 0)],
+                             [winutil._black_when_drawn(game, way) for way in (2, 0)], self.on_screen(overlay)))
         with mock.patch.object(winutil, "_black_when_drawn", side_effect=lambda hwnd, way: way == 2):
             self.assertEqual(len(self.over(game)), 1, "one black look is not enough")
         with mock.patch.object(user32, "PrintWindow", return_value=0):
@@ -102,6 +105,19 @@ class WindowPlaceTest(unittest.TestCase):
             self.assertEqual(self.over(game), [], "black all over: nothing is on it")
         user32.SetLayeredWindowAttributes(overlay, 0, 0, 2)
         self.assertEqual(self.over(game), [], "Windows shows nothing of it")
+
+    def on_screen(self, hwnd):
+        """The colours the screen shows at a few points inside a window."""
+        user32, gdi32, rect = winutil.user32, ctypes.WinDLL("gdi32"), wt.RECT()
+        user32.GetDC.restype, user32.GetDC.argtypes = wt.HDC, [wt.HWND]
+        user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+        gdi32.GetPixel.restype, gdi32.GetPixel.argtypes = wt.DWORD, [wt.HDC, ctypes.c_int, ctypes.c_int]
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        screen = user32.GetDC(None)
+        try:
+            return ["%06x" % gdi32.GetPixel(screen, rect.left + x, rect.top + 100) for x in (20, 200, 380)]
+        finally:
+            user32.ReleaseDC(None, screen)
 
     def is_above(self, upper, lower):
         other = winutil.user32.GetWindow(lower, 3)
