@@ -130,7 +130,8 @@ def measured_frames(run_dir, run):
         return [], "the run has no finished recording (no start and end mark)"
     pid = runner.get("process_id") if isinstance(runner.get("process_id"), int) else None
     hz = run.get("qpc_hz") if isinstance(run.get("qpc_hz"), int) and run.get("qpc_hz") > 0 else None
-    capture = frames.read_presentmon_csv(os.path.join(run_dir, "presentmon-frames.csv"), pid, hz)
+    capture = frames.read_presentmon_csv(os.path.join(run_dir, "presentmon-frames.csv"), pid, hz,
+                                         needed_from=min(window["start_qpc"] for window in windows))
     if not capture["health"]["usable"] or not capture["qpc"]:
         return [], "the run has no usable frame capture"
     rows, elapsed = [], 0.0

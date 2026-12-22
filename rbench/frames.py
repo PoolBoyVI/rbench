@@ -35,6 +35,11 @@ def _empty(health):
     }
 
 
+# The parallel lists of read_presentmon_csv, one value per row of the chosen swap chain.
+_ROW_LISTS = ("qpc", "ms_in_present", "ms_gpu_active", "dropped", "present_mode", "allows_tearing",
+              "ms_between_presents", "sync_interval", "present_flags")
+
+
 def _ends_with_line_break(path):
     with open(path, "rb") as handle:
         handle.seek(0, os.SEEK_END)
@@ -44,13 +49,15 @@ def _ends_with_line_break(path):
         return handle.read(1) == b"\n"
 
 
-def read_presentmon_csv(path, process_id, qpc_hz=None):
+def read_presentmon_csv(path, process_id, qpc_hz=None, needed_from=None):
     """Read presentmon-frames.csv.
 
     process_id is the runner's own process id; with None the process with the
     most rows is taken and the health record says so. qpc_hz is the counter
     frequency the stamps were taken with (run.json); with None the frequency of
-    this PC is read.
+    this PC is read. needed_from is the stamp of the first flight's start: rows
+    that are out of order wholly before it (the game was still loading and the way
+    its frames reach the screen changed) are left out with all rows before them.
 
     Returns {"qpc", "ms_in_present", "ms_gpu_active", "dropped", "present_mode",
     "allows_tearing", "ms_between_presents", "sync_interval", "present_flags"}:
@@ -70,6 +77,7 @@ def read_presentmon_csv(path, process_id, qpc_hz=None):
         "ms_between_presents_consistent": True, "ms_between_presents_bad_rows": 0,
         "ms_between_presents_worst_ms": 0.0,
         "first_qpc": None, "last_qpc": None, "qpc_hz": qpc_hz,
+        "rows_left_out_before_flights": 0,
         "usable": False, "problems": [],
     }
     problems = health["problems"]
@@ -181,6 +189,17 @@ def read_presentmon_csv(path, process_id, qpc_hz=None):
             out["other_swap_chain_qpc"].append(record[2])
     out["other_swap_chain_qpc"].sort()
 
+    if needed_from is not None:
+        stamps = out["qpc"]
+        last = max((index for index in range(1, len(stamps)) if stamps[index] <= stamps[index - 1]), default=0)
+        latest = max(stamps[:last + 1], default=0)
+        # Begin with the first row later than every one of them: the frame time of an earlier one may count from a row
+        # that stands in the wrong place.
+        begin = next((index for index in range(last + 1, len(stamps)) if stamps[index] > latest), None)
+        if last and begin is not None and stamps[begin] < needed_from:
+            health["rows_left_out_before_flights"] = begin
+            for key in _ROW_LISTS:
+                del out[key][:begin]
     qpc = out["qpc"]
     between = out["ms_between_presents"]
     health["rows"] = len(qpc)

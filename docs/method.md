@@ -133,7 +133,10 @@ From the file rbench keeps the rows of the runner's process, and of those the sw
 capture is healthy when PresentMon and its stop command ended with code 0, nothing was lost, the file has the exact
 header, the time stamps rise strictly and agree with `msBetweenPresents`, the rows are from the runner's program, the
 capture began before the first flight and ended after the last, no other swap chain presented inside a measured
-window, and every measured window holds frame times. An unhealthy capture makes the run invalid.
+window, every measured window holds frame times, and the frames of every measured flight reached the screen. An
+unhealthy capture makes the run invalid. Two rules need numbers: a flight counts as unseen when more than half of its
+frames were never shown and fewer than 20 a second were (another window lay over the game); and frames whose stamps are
+out of order while the game still loads are left out, as long as all of them lie before the first flight.
 
 **The game must be shown on a screen.** PresentMon records presented frames; when no frame is shown anywhere (a
 laptop's lid closed with no other screen active, or the display switched off), it records nothing, and a closed

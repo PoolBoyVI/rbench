@@ -33,17 +33,27 @@ def sleeper(seconds=30):
 class WindowPlaceTest(unittest.TestCase):
     """What rbench says about a window whose frames do not reach the screen, and the two ways it puts one right."""
 
-    def window(self, left, top, width, height):
+    def window(self, left, top, width, height, extra=0):
         user32 = winutil.user32
         user32.CreateWindowExW.restype = ctypes.c_void_p
         user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32] + \
             [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4
         user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-        hwnd = user32.CreateWindowExW(0, "STATIC", "private words", 0x90000000 | 0x20000, left, top, width, height,
+        hwnd = user32.CreateWindowExW(extra, "STATIC", "private words", 0x90000000 | 0x20000, left, top, width, height,
                                       None, None, None, None)      # popup, visible, with a minimise box
         self.assertTrue(hwnd)
         self.addCleanup(user32.DestroyWindow, hwnd)
         return hwnd
+
+    def test_a_larger_helper_window_is_not_taken_for_the_games(self):
+        """A runner whose picture has another shape than the screen puts a black window behind it. rbench once took that
+        one, being the largest, brought it to the front and flew the route behind it."""
+        behind = self.window(20, 20, 500, 400, extra=0x80 | 0x08000000)
+        self.assertEqual(winutil.find_main_window(os.getpid()), behind, "better than none")
+        game = self.window(50, 50, 400, 200)
+        small = self.window(60, 60, 100, 100)
+        self.assertEqual([hwnd for hwnd, _area in winutil.windows_of(os.getpid())], [game, small, behind])
+        self.assertEqual(winutil.find_main_window(os.getpid()), game)
 
     def is_above(self, upper, lower):
         other = winutil.user32.GetWindow(lower, 3)

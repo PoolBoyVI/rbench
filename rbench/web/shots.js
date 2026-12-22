@@ -147,7 +147,7 @@
             if (value === chosen.left) chosen.left = chosen.right;
             chosen.right = value; draw(); }) : null),
         h("div", {class: "shot-stage mt8" + (chosen.full ? " full" : "")}, pair),
-        a && b && !area.same ? h("p", {class: "note mt8"}, "The two runners show pictures of different shapes. Only the part that both have is shown.") : null,
+        a && b && !area.same && a.picture && b.picture ? h("p", {class: "note mt8"}, "The two runners show pictures of different shapes. Only the part that both have is shown.") : null,
         a && b ? h("div", {class: "mt8"}, slider)
           : h("p", {class: "note mt8"}, right ? `Only ${label(a ? left : right)} has a picture of this place.`
             : "Only one of the compared runs has screenshots. Fly another one with them to see both here."));

@@ -354,7 +354,8 @@ class FrontTest(unittest.TestCase):
         self.assertEqual(self.record(500, 900, 1300), [])
         self.fly(grow=5000)
         self.assertEqual(self.supervisor.outcome.flags, [])
-        self.assertFalse([line for line in self.lines if "state of" in line])
+        self.assertFalse([line for line in self.lines if "WARNING" in line])
+        self.assertEqual(self.lines.count("the runner's window: state of 77"), 1, "said once, at the first flight")
 
     def test_a_window_whose_frames_do_not_arrive_is_put_right_before_the_first_flight(self):
         self.assertEqual(self.record(0, 700, 900), ["above"])

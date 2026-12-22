@@ -77,6 +77,7 @@ user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user32.SetForegroundWindow.argtypes = [wt.HWND]
 user32.GetForegroundWindow.restype = wt.HWND
 user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
 
 
 # ---------------------------------------------------------------- clocks
@@ -781,10 +782,14 @@ def close_handle(handle):
 
 # ---------------------------------------------------------------- windows
 
+_HELPER_WINDOW = 0x80 | 0x20 | 0x08000000       # a tool window, one that clicks go through, one that cannot be activated
+
+
 def windows_of(pid):
-    """Visible top-level windows without an owner that belong to the process,
-    largest first, as (hwnd, area)."""
-    found = []
+    """Visible top-level windows without an owner that belong to the process, as (hwnd, area): the largest first,
+    and after all others the windows a program makes only to help its own (a black area behind the game that is larger
+    than the game's window, for example). Taking such a one for the game's window puts it in front of the game."""
+    found, helpers = [], set()
 
     def visit(hwnd, _):
         owner_pid = wt.DWORD()
@@ -793,10 +798,12 @@ def windows_of(pid):
             rect = wt.RECT()
             user32.GetWindowRect(hwnd, ctypes.byref(rect))
             found.append((hwnd, max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)))
+            if user32.GetWindowLongW(hwnd, -20) & _HELPER_WINDOW:
+                helpers.add(hwnd)
         return True
 
     user32.EnumWindows(_WNDENUMPROC(visit), 0)
-    found.sort(key=lambda item: -item[1])
+    found.sort(key=lambda item: (item[0] in helpers, -item[1]))
     return found
 
 
@@ -836,7 +843,6 @@ def is_foreground(hwnd):
 
 
 user32.IsIconic.argtypes = [wt.HWND]
-user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
 user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
 user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND] + [ctypes.c_int] * 4 + [wt.UINT]
 user32.ShowWindowAsync.argtypes = [wt.HWND, ctypes.c_int]

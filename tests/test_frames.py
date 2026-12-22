@@ -177,6 +177,21 @@ class Fixtures(unittest.TestCase):
         self.write(steady(1_000_000, 3) + [line(1_666_666, 0.0)])      # the same stamp twice
         self.assertFalse(self.read()["health"]["qpc_monotonic"])
 
+    def test_disorder_before_the_first_flight_costs_only_the_rows_before_it(self):
+        rows = steady(1_000_000, 12)
+        rows[3], rows[4] = rows[4], rows[3]
+        self.write(rows)
+        stamp = lambda index: 1_000_000 + index * 333_333
+        data = frames.read_presentmon_csv(self.path, 4242, HZ, needed_from=stamp(6))
+        health = data["health"]
+        self.assertTrue(health["usable"], health["problems"])
+        self.assertTrue(health["ms_between_presents_consistent"])
+        self.assertEqual((health["rows_left_out_before_flights"], health["rows"]), (5, 7))
+        self.assertEqual(data["qpc"], [stamp(index) for index in range(5, 12)])
+        self.assertEqual({len(data[key]) for key in frames._ROW_LISTS}, {7})
+        for start in (stamp(5), stamp(4), stamp(2)):    # a flight has begun by then: nothing is taken from the file
+            self.assertFalse(frames.read_presentmon_csv(self.path, 4242, HZ, needed_from=start)["health"]["usable"])
+
     def test_missing_present_shows_in_the_cross_check(self):
         rows = steady(1_000_000, 8)
         del rows[4]

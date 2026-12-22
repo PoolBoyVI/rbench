@@ -9,6 +9,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from rbench import analyse, display, presentmon
 
@@ -509,26 +510,49 @@ class CaptureProblemsAreVisible(RunFolder):
         self.assertEqual(health["warnings"], [])
         self.assertTrue(any("2 swap chains" in item for item in health["notes"]))
 
-    def test_frames_flagged_as_not_displayed_are_counted_and_warned_about(self):
+    def test_a_flight_nobody_could_see_is_no_measurement(self):
         start, end = window_of(1, 3.0)
         results, health = self.health(capture_options={"dropped": lambda stamp: start <= stamp <= end})
         one = results["zones"][0]
         self.assertEqual(one["diagnostics"]["dropped_share"], 1.0)
         self.assertEqual((one["samples"], one["fps_mean"]), (121, 40.0))     # never a filter
-        self.assertTrue(health["ok"])
+        self.assertFalse(health["ok"])
+        self.assertTrue(any("100 % of the frames never reached the screen" in item and "zone 1" in item
+                            for item in health["problems"]), health["problems"])
+
+    def test_a_fast_game_on_a_slow_screen_is_only_warned_about(self):
+        """Six frames of ten not shown, but enough of them each second."""
+        self.enterContext(mock.patch.object(analyse, "SHOWN_FPS_MIN", 15.0))
+        start, end = window_of(1, 3.0)
+        count = iter(range(10 ** 6))
+        results, health = self.health(capture_options={
+            "dropped": lambda stamp: start <= stamp <= end and next(count) % 10 < 6})
+        self.assertAlmostEqual(results["zones"][0]["diagnostics"]["dropped_share"], 0.6, places=1)
+        self.assertTrue(health["ok"], health["problems"])
         self.assertTrue(any("not displayed" in item and "zone 1" in item for item in health["warnings"]))
 
-    def test_rows_out_of_order_give_no_figures(self):
+    def with_two_rows_swapped(self, moment, further):
+        """A run whose rows number i and i + 1 changed places; i is `further` rows behind the first one at moment."""
         run_dir, info = build_run(self.root)
-        stamps = list(info["stamps"])
-        stamps[200], stamps[201] = stamps[201], stamps[200]
+        index = next(i for i, stamp in enumerate(info["stamps"]) if stamp >= moment) + further
         path = os.path.join(run_dir, "presentmon-frames.csv")
         with open(path, "rb") as handle:
             lines = handle.read().split(b"\r\n")
-        lines[201], lines[202] = lines[202], lines[201]
+        lines[index + 1], lines[index + 2] = lines[index + 2], lines[index + 1]     # the first line is the header
         with open(path, "wb") as handle:
             handle.write(b"\r\n".join(lines))
-        results = analyse.analyse_run(run_dir)
+        return analyse.analyse_run(run_dir)
+
+    def test_rows_out_of_order_while_the_game_loads_are_left_out(self):
+        results = self.with_two_rows_swapped(window_of(1, 3.0)[0], -20)
+        health = results["capture_health"]
+        self.assertTrue(health["ok"], health["problems"])
+        self.assertEqual(len(results["zones"]), 2)
+        self.assertEqual((results["zones"][0]["samples"], results["zones"][0]["fps_mean"]), (121, 40.0))
+        self.assertTrue(any("from before the first flight, were left out" in item for item in health["notes"]))
+
+    def test_rows_out_of_order_give_no_figures(self):
+        results = self.with_two_rows_swapped(window_of(1, 3.0)[0], 5)       # five frames into the first flight
         self.assertEqual(results["zones"], [])
         self.assertFalse(results["capture_health"]["qpc_monotonic"])
         self.assertFalse(results["capture_health"]["ok"])

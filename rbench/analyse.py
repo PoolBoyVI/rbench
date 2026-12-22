@@ -19,6 +19,9 @@ FRAME_SOURCE_FAKE = "synthetic frames written by FakeCapture in the PresentMon 2
 FRAME_INTERVAL_MS = 16.667
 FRAME_INTERVAL_TOLERANCE_MS = 0.5
 DROPPED_SHARE_WARNING = 0.5
+# Fewer frames than this a second on the screen, with most of them never shown: the game ran unseen. The number keeps
+# a fast game on a slow screen apart, where most frames are never shown either.
+SHOWN_FPS_MIN = 20.0
 
 
 def _load_json(path):
@@ -207,6 +210,10 @@ def _capture_health(run, capture, windows, zone_entries, hz):
         if not health["covers_last_marker"]:
             problems.append("the capture's last row is not newer than the last finish mark: "
                             "frames at the end of the flight are missing")
+    if file_health["rows_left_out_before_flights"]:
+        notes.append("the first %d frames, all from before the first flight, were left out: their time stamps were not "
+                     "in order" % file_health["rows_left_out_before_flights"])
+    measured = {window["pass"] for window in windows if window["measured"]}
     photographed = shots.passes_with(run)
     for entry in zone_entries:
         label = "zone %s (pass %d)" % (entry["zone"], entry["pass"])
@@ -221,7 +228,12 @@ def _capture_health(run, capture, windows, zone_entries, hz):
             problems.append("%s: the capture's %d frame time(s) fill only %.0f %% of the window, so its figures "
                             "say nothing about the pass" % (label, entry["samples"],
                                                             100.0 * diagnostics["frames_cover_share"]))
-        if diagnostics["dropped_share"] > DROPPED_SHARE_WARNING:
+        shown_fps = (1.0 - diagnostics["dropped_share"]) * entry["presents"] / entry["window_s"] if entry["window_s"] else 0
+        if diagnostics["dropped_share"] > DROPPED_SHARE_WARNING and entry["pass"] in measured and entry["presents"] \
+                and shown_fps < SHOWN_FPS_MIN:
+            problems.append("%s: %.0f %% of the frames never reached the screen (%.1f a second did), so this flight was "
+                            "flown unseen, behind another window" % (label, 100.0 * diagnostics["dropped_share"], shown_fps))
+        elif diagnostics["dropped_share"] > DROPPED_SHARE_WARNING:
             warnings.append("%s: %.0f %% of the presents were flagged as not displayed: "
                             "was the game window covered or minimised?" % (label, 100.0 * diagnostics["dropped_share"]))
         if len(diagnostics["present_modes"]) > 1 and entry["pass"] in photographed:
@@ -269,7 +281,8 @@ def _analyse(run_dir):
             problems.append("pass %d: the events of this pass name another counter frequency (%d Hz)"
                             % (window["pass"], window["qpc_hz"]))
     process_id = runner.get("process_id") if _positive_int(runner.get("process_id")) else None
-    capture = frames.read_presentmon_csv(os.path.join(run_dir, "presentmon-frames.csv"), process_id, hz)
+    capture = frames.read_presentmon_csv(os.path.join(run_dir, "presentmon-frames.csv"), process_id, hz,
+                                         needed_from=min((window["start_qpc"] for window in windows), default=None))
     hz = hz or capture["health"]["qpc_hz"] or frames.local_qpc_hz()
     usable = capture["health"]["usable"] and bool(capture["qpc"])
 

@@ -10,6 +10,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from rbench import analyse, display, report
 from test_analyse import DEFAULT_ZONES, GOOD_RECORD, build_run, display_sample, window_of
@@ -191,9 +192,18 @@ class Report(Folders):
 
     def test_capture_warnings_reach_the_verdict(self):
         start, end = window_of(1, 3.0)
-        text = report.write_report(self.run_folder(capture_options={"dropped": lambda stamp: start <= stamp <= end}))
+        self.enterContext(mock.patch.object(analyse, "SHOWN_FPS_MIN", 15.0))     # a game faster than its screen
+        count = iter(range(10 ** 6))
+        text = report.write_report(self.run_folder(capture_options={
+            "dropped": lambda stamp: start <= stamp <= end and next(count) % 40 < 21}))
         self.assertIn("Verdict: **VALID, WITH WARNINGS**", text)
-        self.assertIn("100 % of the presents were flagged as not displayed", text)
+        self.assertRegex(text, "5[123] % of the presents were flagged as not displayed")
+
+    def test_a_flight_behind_another_window_makes_the_run_invalid(self):
+        start, end = window_of(1, 3.0)
+        text = report.write_report(self.run_folder(capture_options={"dropped": lambda stamp: start <= stamp <= end}))
+        self.assertIn("Verdict: **INVALID**", text)
+        self.assertIn("100 % of the frames never reached the screen", text)
         self.assertIn("| 1 island-road | 100.0 % | Hardware: Independent Flip | yes |", text)
 
     def test_a_screen_nobody_saw(self):

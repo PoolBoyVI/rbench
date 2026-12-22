@@ -495,6 +495,8 @@ class Supervisor:
             if self.bring_to_front and self.flight_started_bytes is not None:
                 self.flight_look = now + timing.recording_still_s
             self._stop_asking("the first flight")
+            if self.pass_index == 0 and self.bring_to_front and self.hwnd is not None:
+                self.log("the runner's window: %s" % winutil.window_state(self.hwnd))
             self._check_foreground(label + " flight start")
             if self.on_flight is not None:
                 try:
