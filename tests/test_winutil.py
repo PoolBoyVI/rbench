@@ -86,10 +86,16 @@ class WindowPlaceTest(unittest.TestCase):
         overlay = self.window(50, 50, 400, 200, extra=0x80000 | 0x20)
         user32.SetLayeredWindowAttributes(overlay, 0, 255, 2)
         winutil.raise_window(overlay)
+        user32.UpdateWindow.argtypes = [ctypes.c_void_p]
+        user32.UpdateWindow(overlay)                        # painted, as a program with a message loop does it
+        time.sleep(0.5)
         self.assertTrue(self.is_above(overlay, game))
         self.assertIn("see-through, clicks go through) over 100 %", winutil.window_state(game))
         self.assertEqual(self.over(game, look_inside=False), [], "not known without a look inside")
-        self.assertEqual([name.lower() for name in self.over(game)], ["python.exe"])
+        self.assertEqual([name.lower() for name in self.over(game)], ["python.exe"], "black when drawn by Windows and by "
+                         "the program: %s" % [winutil._black_when_drawn(overlay, way) for way in (2, 0)])
+        with mock.patch.object(winutil, "_black_when_drawn", side_effect=lambda hwnd, way: way == 2):
+            self.assertEqual(len(self.over(game)), 1, "one black look is not enough")
         with mock.patch.object(user32, "PrintWindow", return_value=0):
             self.assertEqual(len(self.over(game)), 1, "it cannot be told, so it counts")
         with mock.patch.object(user32, "PrintWindow", return_value=1):

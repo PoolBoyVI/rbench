@@ -919,15 +919,21 @@ user32.PrintWindow.argtypes = [wt.HWND, wt.HDC, wt.UINT]
 
 def _draws_nothing(hwnd):
     """Whether a see-through window has nothing on it, like a tool's overlay that is not open: all of it is black when
-    Windows draws it alone. When that cannot be told, it counts as drawing something. Nothing of the look is kept."""
+    it is drawn alone, both by Windows from what is on the screen (2) and by the program itself (0), because either can
+    give black for a window that does show something. When it cannot be told, the window counts as showing something.
+    Nothing of the look is kept."""
     alpha, flags = ctypes.c_ubyte(), wt.DWORD()
     if user32.GetLayeredWindowAttributes(hwnd, None, ctypes.byref(alpha), ctypes.byref(flags)) \
             and flags.value & 2 and not alpha.value:
         return True
+    return not user32.IsHungAppWindow(hwnd) and all(_black_when_drawn(hwnd, way) for way in (2, 0))
+
+
+def _black_when_drawn(hwnd, way):
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(rect))
     width, height = rect.right - rect.left, rect.bottom - rect.top
-    if width < 1 or height < 1 or width * height > 1 << 26 or user32.IsHungAppWindow(hwnd):
+    if width < 1 or height < 1 or width * height > 1 << 26:
         return False
     gdi32 = ctypes.WinDLL("gdi32")
     gdi32.CreateCompatibleDC.restype, gdi32.CreateCompatibleDC.argtypes = wt.HDC, [wt.HDC]
@@ -943,7 +949,7 @@ def _draws_nothing(hwnd):
         if not bitmap:
             return False
         before = gdi32.SelectObject(memory, bitmap)
-        drawn = user32.PrintWindow(hwnd, memory, 2)             # 2: also what the graphics card draws in it
+        drawn = user32.PrintWindow(hwnd, memory, way)
         gdi32.GdiFlush()
         gdi32.SelectObject(memory, before)
         if not drawn:
