@@ -9,9 +9,9 @@ One per runner, because the runners do not take the same settings and a faulty o
 folder belongs to no build and lies outside the library: updating or removing a build or the runner leaves it alone.
 Benchmarks never read or write it. Whatever a main save starts from is copied, the original is only read.
 
-A backup is made before each session (runone.play_once calls it once it holds the run lock) and before a restore. A
-state equal to the newest backup is not stored again, and a folder without saves makes no backup, so that starts that
-went wrong do not push the good copies out.
+A backup is made before each session (runone.play_once calls it once it holds the run lock) and before a restore. No
+state is kept twice: one equal to the newest backup is not stored again, and an older backup of the same state gives way
+to the new one. A folder without saves makes no backup, so that starts that went wrong do not push the good copies out.
 """
 import json
 import os
@@ -208,6 +208,11 @@ def backup(cfg, runner_id, why="play"):
         name = "%s-%03d" % (base, int(number or 1) + 1)
     save._remove_tree(os.path.join(root, name))             # a folder of that name without a record: never finished
     os.rename(part, os.path.join(root, name))
+    # After a restore the save is what an older backup holds: that one goes now that the new one is complete, so that
+    # the state is the newest again and does not take two of the places.
+    for item in kept:
+        if item["tree_sha256"] == digest:
+            save._remove_tree(os.path.join(root, item["id"]))
     kept = backups(cfg, runner_id)
     while len(kept) > KEEP or (len(kept) > KEEP_LEAST and sum(item["bytes"] or 0 for item in kept) > KEEP_BYTES):
         save._remove_tree(os.path.join(root, kept.pop()["id"]))

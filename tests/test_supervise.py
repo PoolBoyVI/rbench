@@ -5,7 +5,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import subprocess
+import types
 import unittest
+from unittest import mock
 
 import core_support
 from rbench import lock, runone, supervise, winutil
@@ -245,6 +247,87 @@ class PieceTest(unittest.TestCase):
         proc.wait(10)
         self.assertEqual(supervise.stop_runner(proc, None, supervise.Timing(), print), {"how": "already",
                                                                                      "exit_code": 0})
+
+
+class FrontTest(unittest.TestCase):
+    """The runner's window must be in front for the flights: it is asked again while the game loads, and only a
+    window that is still not there when the first flight starts is recorded."""
+
+    PASSES = [{"pass": 1, "zone": 1, "name": "island-road", "seconds": 60, "measured": False},
+              {"pass": 2, "zone": 1, "name": "island-road", "seconds": 60, "measured": True}]
+
+    def setUp(self):
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        self.front, self.asked, self.lines, self.size = False, [], [], [0]
+        for name, stand_in in (("find_main_window", lambda pid: 77), ("is_foreground", lambda hwnd: self.front),
+                               ("set_foreground", self.ask)):
+            patch = mock.patch.object(winutil, name, side_effect=stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.supervisor = supervise.Supervisor(
+            types.SimpleNamespace(pid=1, poll=lambda: None), folder, self.PASSES, "shvi", "", None,
+            supervise.Timing(), self.lines.append, frame_file_bytes=lambda: self.size[0])
+        self.now = self.supervisor.started
+
+    def ask(self, hwnd):
+        self.asked.append(hwnd)
+        return True, self.front
+
+    def look(self, seconds):
+        self.now += seconds
+        self.supervisor._look_for_window(self.now)
+
+    def fly(self, grow=0):
+        """The events of one pass, from its start to its end."""
+        kinds = [(kind, names[0] if names else str(self.supervisor.passes[self.supervisor.pass_index]["pass"]))
+                 for kind, names in supervise.PASS_EVENTS]
+        for step, (kind, name) in enumerate(kinds):
+            if step == len(kinds) - 1:
+                self.size[0] += grow
+            self.assertIsNone(self.supervisor._on_event(kind, name, winutil.qpc(), self.now))
+
+    def enter_the_world(self):
+        self.assertIsNone(self.supervisor._on_event("anchor", "player", winutil.qpc(), self.now))
+
+    def test_a_window_that_comes_later_is_not_recorded(self):
+        self.look(1)
+        self.look(0.2)                      # not every look asks
+        self.assertEqual(self.asked, [77])
+        self.look(1)
+        self.assertEqual(self.asked, [77, 77])
+        self.front = True
+        self.look(1)
+        self.look(5)
+        self.assertEqual(self.asked, [77, 77])
+        self.assertTrue([line for line in self.lines if "came to the front" in line], self.lines)
+        self.enter_the_world()
+        self.fly()
+        self.assertEqual(self.supervisor.outcome.flags, [])
+
+    def test_a_window_that_never_comes_is_recorded_once_and_left_alone_in_flight(self):
+        self.look(1)
+        self.enter_the_world()
+        self.fly()
+        self.assertEqual(self.supervisor.outcome.flags, ["not_foreground", "lost_foreground"])
+        asked = len(self.asked)
+        self.look(30)
+        self.assertEqual(len(self.asked), asked)
+
+    def test_a_run_that_ends_before_its_first_flight_says_it_too(self):
+        self.look(1)
+        self.supervisor._end("startup_timeout", "")
+        self.supervisor._end("startup_timeout", "")
+        self.assertEqual(self.supervisor.outcome.flags, ["not_foreground"])
+
+    def test_the_log_says_how_much_the_frame_file_grew(self):
+        self.front = True
+        self.look(1)
+        self.enter_the_world()
+        self.fly()
+        self.fly(grow=5000)
+        self.assertEqual([line.split(": ")[-1] for line in self.lines if "frame file" in line],
+                         ["the frame file grew by 0 bytes", "the frame file grew by 5000 bytes"])
 
 
 if __name__ == "__main__":

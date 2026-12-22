@@ -155,7 +155,7 @@ does not import the controller library or has no prefix is refused with the reas
   stay as the benchmark needs them (output size, frame rate, frame generation off), and settings from the game's own
   graphics menu are not included.
 - **Main save** (under More) lists the backups and restores one. rbench makes a backup before each session and keeps the
-  last five.
+  last five different ones.
 - **Play once** starts the build normally, for a profile or a save. You choose what it starts with: a new game, a copy of the
   benchmark save (you stand where the flights start), or a copy of a save from a folder. The game always plays on a
   copy in the play's own folder, so neither the benchmark save nor the folder you picked is changed.

@@ -1450,7 +1450,8 @@ def _fly_source(run, prepared, passes):
     run.supervisor = supervise.Supervisor(
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
-        bring_to_front=not run.fake, emit=run.event, foreign_folder=foreign_folder(cfg))
+        bring_to_front=not run.fake, emit=run.event, foreign_folder=foreign_folder(cfg),
+        frame_file_bytes=getattr(run.capture, "bytes_so_far", None))
     outcome = run.supervisor.run()
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags

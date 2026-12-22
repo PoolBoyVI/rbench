@@ -61,6 +61,7 @@ class Timing:
     stall_s: float = 60.0                 # no new bytes in runner.log
     process_scan_s: float = 1.0
     window_scan_s: float = 0.5
+    front_retry_s: float = 1.0            # asking for the front again while the window is not there
     settle_s: float = 2.0                 # after the last event, before the close
     close_wait_s: float = 20.0
     kill_wait_s: float = 5.0
@@ -150,8 +151,12 @@ class Supervisor:
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
                  foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
-                 foreign_folder=None):
+                 foreign_folder=None, frame_file_bytes=None):
         self.proc = proc
+        self.frame_file_bytes = frame_file_bytes        # the capture's look at its file's size, or None
+        self.flight_started_bytes = None
+        self.asking_since = None            # when the window was first asked to the front, while it is not there
+        self.next_ask = 0.0
         # Only a foreign process whose exe lies in this folder counts (fake mode: the work folder, so that the
         # stand-in of one test run never ends the run of another beside it).
         self.foreign_folder = foreign_folder
@@ -219,6 +224,7 @@ class Supervisor:
                               "measured": bool(entry.get("measured", True))})
 
     def _end(self, code, detail, aborted=False):
+        self._stop_asking("the end of the run")
         self.outcome.code = code
         self.outcome.detail = detail
         self.outcome.aborted = aborted
@@ -302,7 +308,15 @@ class Supervisor:
         return None
 
     def _look_for_window(self, now):
-        if self.hwnd is not None or now < self.next_window_scan:
+        if self.hwnd is not None:
+            if self.asking_since is not None and now >= self.next_ask:
+                self.next_ask = now + self.timing.front_retry_s
+                if winutil.is_foreground(self.hwnd) or winutil.set_foreground(self.hwnd)[1]:
+                    self.log("the runner's window came to the front %.1f s after it was first asked"
+                             % (now - self.asking_since))
+                    self.asking_since = None
+            return
+        if now < self.next_window_scan:
             return
         self.next_window_scan = now + self.timing.window_scan_s
         hwnd = winutil.find_main_window(self.proc.pid)
@@ -316,9 +330,21 @@ class Supervisor:
         if front:
             self.log("runner window found and brought to the front")
         else:
-            self.log("WARNING runner window found, but Windows did not bring it to the front "
-                     "(call %s); a game that is not in front presents differently" % (
-                         "accepted" if accepted else "refused"))
+            # Windows often needs longer than one look, above all while the game still loads.
+            self.log("runner window found, not in front yet (call %s): asking again until the first flight starts"
+                     % ("accepted" if accepted else "refused"))
+            self.asking_since = now
+            self.next_ask = now + self.timing.front_retry_s
+
+    def _stop_asking(self, when):
+        """The first flight starts (or the run ends): a window that is still not in front is recorded, and from here
+        on the flight's own looks (_check_foreground) say how it is."""
+        if self.asking_since is None:
+            return
+        self.asking_since = None
+        if not winutil.is_foreground(self.hwnd):
+            self.log("WARNING Windows did not bring the runner's window to the front before %s; a game that is not in "
+                     "front presents differently" % when)
             self.outcome.flags.append("not_foreground")
 
     def _check_foreground(self, label):
@@ -326,6 +352,12 @@ class Supervisor:
             self.log("WARNING %s: the runner's window is not the foreground window" % label)
             if "lost_foreground" not in self.outcome.flags:
                 self.outcome.flags.append("lost_foreground")
+
+    def _frame_file_size(self):
+        try:
+            return self.frame_file_bytes() if self.frame_file_bytes else None
+        except Exception:
+            return None
 
     # ------------------------------------------------------------ events
 
@@ -415,10 +447,16 @@ class Supervisor:
                              "%s: the flight did not finish within %d s" % (
                                  label, entry["seconds"] + round(timing.flight_margin_s * timing.speed)))
             self.log("%s: flight started" % label)
+            self.flight_started_bytes = self._frame_file_size()
+            self._stop_asking("the first flight")
             self._check_foreground(label + " flight start")
         elif self.step == _FINISH_STEP:
             seconds = (ticks - self.flight_started_qpc) / float(winutil.qpc_hz()) if self.flight_started_qpc else 0
             self.log("%s: flight finished (%.2f s)" % (label, seconds))
+            size = self._frame_file_size()
+            if size is not None and self.flight_started_bytes is not None:
+                # Evidence only: it shows when a recording stood still, but no run is stopped for it.
+                self.log("%s: the frame file grew by %d bytes" % (label, size - self.flight_started_bytes))
             self._pass_event(entry, "finished", round(seconds, 3))
             self._check_foreground(label + " flight end")
             self.outcome.finished_passes.append(entry["pass"])

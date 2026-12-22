@@ -306,15 +306,16 @@
     const done = async record => {
       await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
       if (record && record.status === "ok") {
-        RB.toast("good", "Runner added");
+        RB.toast("good", (record.result || {}).added === false ? "Already in your library" : "Runner added");
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         const result = record.result || {};
         const id = result.runner || result.id || null;
         const shown = result.display_name || (id ? RB.nameOf(id) : null) || result.name || id;
         const name = shown && shown === id ? id[0].toUpperCase() + id.slice(1) : shown;
         fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
-          h("h2", null, name ? `${name} is added` : "The runner is added"),
-          h("div", {class: "sub"}, "It is checked and in your library. You can close this window."))),
+          h("h2", null, result.added === false ? `${name || "This build"} was already in your library` : name ? `${name} is added` : "The runner is added"),
+          h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
+            : "It is checked and in your library. You can close this window."))),
           h("div", {class: "row end mt12"}, RB.button("Add another runner", () => show(current), "ghost"), RB.button("Done", RB.closeModal, "primary")));
         if (onAdded) onAdded(record);
         else if (RB.route().tab === "runners") RB.render();

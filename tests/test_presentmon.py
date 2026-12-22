@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
+import ctypes
 import hashlib
 import unittest.mock
 import shutil
@@ -143,7 +144,9 @@ class RealCapture(TempDir):
         capture = self.capture("run")
         capture.set_process_id(1234)
         before = presentmon.qpc()
+        self.assertIsNone(capture.bytes_so_far())
         capture.start()
+        self.assertEqual(capture.bytes_so_far(), 0)         # nothing presents, so there is no file yet
         state = presentmon.leftovers(self.exe)
         self.assertTrue(state["session"])
         self.assertEqual(len(state["process_ids"]), 1)
@@ -268,6 +271,31 @@ class RealCapture(TempDir):
     def test_real_executable_is_signed(self):
         self.assertEqual(presentmon.authenticode_status(self.exe), 0)
         self.assertEqual(presentmon.file_sha256(self.exe), self.sha256.upper())
+
+
+class FrameFileSize(TempDir):
+    @unittest.skipUnless(os.name == "nt", "Windows' file sharing")
+    def test_the_size_of_a_file_its_writer_keeps_for_itself(self):
+        """The look at the frame file while it is written: also when the writer shares it with nobody."""
+        capture = presentmon.Capture.__new__(presentmon.Capture)
+        capture._process, capture._record = object(), None
+        capture.csv_path = os.path.join(self.dir, "frames.csv")
+        self.assertEqual(capture.bytes_so_far(), 0)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateFileW.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel32.CreateFileW(capture.csv_path, 0x40000000, 0, None, 2, 0x80, None))
+        self.assertNotEqual(handle.value, ctypes.c_void_p(-1).value)
+        try:
+            with self.assertRaises(OSError):
+                open(capture.csv_path, "rb").close()
+            for total in (4096, 8192, 12288):
+                done = ctypes.c_uint32()
+                self.assertTrue(kernel32.WriteFile(handle, b"x" * 4096, 4096, ctypes.byref(done), None))
+                self.assertEqual(capture.bytes_so_far(), total)
+        finally:
+            kernel32.CloseHandle(handle)
+        capture._record = {}
+        self.assertIsNone(capture.bytes_so_far())
 
 
 class Pins(unittest.TestCase):

@@ -73,6 +73,23 @@ class MainSave(unittest.TestCase):
         self.assertEqual(sorted(read(os.path.join(folder, item["id"]), SLOT) for item in kept),
                          ["day %d" % day for day in range(4, 9)])
 
+    def test_a_state_never_takes_two_places(self):
+        data = self.begin()
+        first = playthrough.backup(self.cfg, "alder")
+        write(data, SLOT, "day 2")
+        playthrough.restore(self.cfg, "alder", first)       # keeps day 2 and puts day 1 back
+        again = playthrough.backup(self.cfg, "alder")       # Play right after the restore
+        folder = os.path.join(playthrough.folder_of(self.cfg, "alder"), "backups")
+        kept = playthrough.backups(self.cfg, "alder")
+        self.assertEqual([read(os.path.join(folder, item["id"]), SLOT) for item in kept], ["day 1", "day 2"])
+        self.assertEqual(kept[0]["id"], again)
+        # Restoring the state that is there already loses nothing.
+        write(data, SLOT, "day 2")
+        playthrough.restore(self.cfg, "alder", kept[1]["id"])
+        self.assertEqual(read(data, SLOT), "day 2")
+        self.assertEqual(sorted(read(os.path.join(folder, item["id"]), SLOT)
+                                for item in playthrough.backups(self.cfg, "alder")), ["day 1", "day 2"])
+
     def test_a_lost_save_does_not_push_the_good_backups_out(self):
         data = self.begin()
         playthrough.backup(self.cfg, "alder")

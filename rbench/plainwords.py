@@ -164,7 +164,8 @@ WORDS = {
         "warn": ("The frame capture printed a message while it ran.", "")},
     "capture.frames": {
         "fail": ("The frame capture is incomplete or mixed up, so the figures of this run cannot be trusted.",
-                 "Run again. If the capture also lost data, that is the cause: see that check."),
+                 "Run again, with the game in front and the screen on for the whole flight. If the capture also lost "
+                 "data, that is the cause: see that check."),
         "warn": ("The game drew to more than one surface. The one with the most frames was measured.", "")},
     "capture.backend": {
         "warn": ("These frames are made up for a practice run. Nothing was measured.", "")},

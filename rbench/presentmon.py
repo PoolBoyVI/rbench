@@ -427,6 +427,18 @@ class Capture:
         lost = counters.get("events_lost") if counters.get("exists") else None
         return lost if isinstance(lost, int) and not isinstance(lost, bool) else None
 
+    def bytes_so_far(self):
+        """The size of the frame file now (0 before its first row: PresentMon makes the file with it), or None while
+        nothing is recorded. PresentMon may hold the file for itself; its size can be asked for all the same."""
+        if self._process is None or self._record is not None:
+            return None
+        try:
+            return os.stat(self.csv_path).st_size
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return None
+
     # ---- start (wrapper specification 13.2)
 
     def start(self):
