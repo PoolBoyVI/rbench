@@ -193,7 +193,7 @@ class OnWindows(Case):
             self.camera(shots.PracticeCamera).take(None, gone, gone)
 
     def test_the_inside_of_a_window_as_the_screen_shows_it(self):
-        """A window that is white on its left and black on its right half, at a known place."""
+        """A window that is white on its left and dark on its right half, at a known place."""
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.CreateWindowExW.restype = ctypes.c_void_p
         user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32] + \
@@ -224,8 +224,9 @@ class OnWindows(Case):
             except (shots.Missed, OSError) as error:
                 self.skipTest("this session has no screen to copy: %s" % error)
         self.assertEqual(kept["size"], (400, 200))
-        self.assertEqual((kept["row"][100 * 4:100 * 4 + 3], kept["row"][300 * 4:300 * 4 + 3]),
-                         (b"\xff\xff\xff", b"\0\0\0"))
+        # Windows' "black" control is a dark grey one on some versions.
+        self.assertEqual(kept["row"][100 * 4:100 * 4 + 3], b"\xff\xff\xff")
+        self.assertLess(max(kept["row"][300 * 4:300 * 4 + 3]), 0x80)
 
     def test_a_window_that_is_gone_or_minimised(self):
         camera = self.camera(shots.Camera)

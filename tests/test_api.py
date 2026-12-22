@@ -557,6 +557,18 @@ class Contract(unittest.TestCase):
         self.assertTrue(response.content_type.startswith("text/markdown"))
         self.assertIn(ALDER_RUN, text)
 
+    def case_run_screenshot(self):
+        path = "/api/runs/%s/screenshots/" % ALDER_RUN
+        self.assertEqual(self.env.call("GET", path + "z1-25.jpg")[0], 404)
+        folder = os.path.join(paths.runs_dir(self.env.cfg), ALDER_RUN, "screenshots")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "z1-25.jpg"), "wb") as handle:
+            handle.write(b"\xff\xd8picture")
+        served = self.env.api.handle("GET", path + "z1-25.jpg")
+        self.assertEqual((served.status, served.content_type, served.payload()), (200, "image/jpeg", b"\xff\xd8picture"))
+        for other in ("run.json", "..%2Frun.json", "z1-50.jpg"):
+            self.assertEqual(self.env.call("GET", path + other)[0], 404, other)
+
     def case_run_label(self):
         data = self.ok("PUT", "/api/runs/%s" % ALDER_RUN, {"label": "before the driver update"})
         self.assertIn("before the driver update", json.dumps(data))
