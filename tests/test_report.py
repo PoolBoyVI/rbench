@@ -54,6 +54,18 @@ class Folders(unittest.TestCase):
 
 
 class Report(Folders):
+    def test_screenshots_and_why_some_are_missing(self):
+        run_dir = self.run_folder()
+        self.assertNotIn("| Screenshots |", report.write_report(run_dir))
+        self.edit_run(run_dir, lambda run: run.update(screenshots={"taken": [], "missed": [
+            {"zone": 1, "at": at, "reason": reason} for at, reason in (
+                (25, "a window of another program lay over the game (private-notes.exe)"),
+                (45, "a window of another program lay over the game (other.exe)"), (75, "the game was not in front"))]}))
+        text = report.write_report(run_dir)
+        self.assertIn("| Screenshots | 0 taken, 3 missed: a window of another program lay over the game (harness.log "
+                      "names the program); the game was not in front |", text)
+        self.assertNotIn("private-notes", text, "a report is passed on")
+
     def test_valid_run_read_cold(self):
         run_dir = self.run_folder()
         text = report.write_report(run_dir)

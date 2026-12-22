@@ -607,7 +607,7 @@ def _presentation_section(results):
     return lines
 
 
-def _facts(run, results):
+def _facts(run, results, pictures=None):
     run, results = _dict(run), _dict(results)
     machine = _dict(run.get("machine"))
     planned = [item for item in _list(run.get("passes")) if isinstance(item, dict) and item.get("measured", True)]
@@ -644,6 +644,10 @@ def _facts(run, results):
             machine.get("quiet_note") or _yes_no(machine.get("quiet")).lower())],
         ["Lid and screen", display.report_words(run)],
         ["Memory", memory.words(memory.of_run(run))],
+    ]
+    if pictures:
+        facts.append(["Screenshots", shots.words(pictures)])
+    facts += [
         ["Frame source", results.get("frame_source") or "not recorded"],
         ["Tool", "rbench %s" % (run.get("tool_version") or "version not recorded")],
     ]
@@ -661,7 +665,7 @@ def _report_text(loaded):
     lines.extend("- Warning: %s" % warning for warning in verdict["warnings"])
     lines.append("")
 
-    facts, preset_note = _facts(run, results)
+    facts, preset_note = _facts(run, results, shots.of_run(run_d, loaded["dir"]))
     lines.extend(["## What was run", ""])
     lines.extend(_table(["", ""], facts))
     if preset_note:
@@ -1708,7 +1712,8 @@ def run_detail(run_dir):
     issues: the checks that did not pass, each with its sentence}), "flags" ([{flag, text}]), "conditions"
     ([{field, class, value}], value None = not recorded), "capture" ({backend, broker_version, tool}), "files"
     ([{name, bytes}] of the folder's top level), "memory" (memory.of_run, None when not recorded),
-    "screenshots" ({taken, missed} of shots.of_run, None when the run was not asked for any)}. Never raises for a damaged folder: what is missing is None or [].
+    "screenshots" ({taken, missed} of shots.of_run, None when the run was not asked for any)}.
+    Never raises for a damaged folder: what is missing is None or [].
     For the local page only: an export goes through export.py, which sanitizes."""
     item = load_run(run_dir)
     run, results, checks = _dict(item["run"]), _dict(item["results"]), item["checks"]

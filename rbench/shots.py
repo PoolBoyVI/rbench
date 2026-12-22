@@ -101,6 +101,20 @@ def of_run(run, run_dir):
     return {"taken": with_picture(taken), "missed": [item for item in block.get("missed") or [] if isinstance(item, dict)]}
 
 
+def words(found):
+    """One line for a report, from of_run's block. It does not name the program whose window lay over the game: a
+    report may be passed on, and harness.log names it."""
+    missed, reasons = found["missed"], []
+    for item in missed:
+        reason = str(item.get("reason") or "no reason recorded")
+        if reason.startswith(COVERED.split(" (")[0]):
+            reason = COVERED.split(" (")[0] + " (harness.log names the program)"
+        if reason not in reasons:
+            reasons.append(reason)
+    text = "%d taken" % len(found["taken"])
+    return "%s, %d missed: %s" % (text, len(missed), "; ".join(reasons)) if missed else text
+
+
 def with_picture(taken):
     """The entries with "picture": [left, top, width, height] of the game's own picture inside the file, without the
     black bars a runner draws when its window has another shape than its picture. The bars are those of the whole

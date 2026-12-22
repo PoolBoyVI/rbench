@@ -150,6 +150,14 @@ class Evidence(unittest.TestCase):
             self.assertIn(flag, checks_api.FLAG_TEXT)
             self.assertIn(flag, report.FLAG_WORDS)
 
+    def test_one_flag_is_told_as_one_thing(self):
+        from rbench import checks_api
+        for flag in checks_api.FLAG_TEXT:
+            found = checks_api._run_entries({"flags": [flag], "machine": {"quiet": True}, "passes": []}, [], None)
+            check = next(item for item in found if item["id"] == "run.flags")
+            self.assertNotIn("; ", check["observed"], flag)
+            self.assertTrue(plainwords.plain(check)["headline"].startswith("Something unusual happened"), flag)
+
     def test_colour_codes_paths_and_length(self):
         short = plainwords.short_evidence(FPS_LINE)
         self.assertLessEqual(len(short), plainwords.EVIDENCE_CHARS)

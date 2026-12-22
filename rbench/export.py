@@ -183,7 +183,7 @@ def run_export_text(run_dir, fmt="md", sanitizer=None):
     record = {name: run.get(name) for name in ("schema", "tool_version", "id", "created_utc", "label", "runner",
                                                "build", "preset", "route", "provider", "input", "passes", "machine",
                                                "status", "failure", "flags", "capture", "hook_pack", "save", "job",
-                                               "profile_container") if name in run}
+                                               "profile_container", "memory") if name in run}
     if isinstance(record.get("runner"), dict):
         record["runner"] = {key: value for key, value in record["runner"].items() if key not in ("host_dir",)}
     data = {"schema": EXPORT_RUN_SCHEMA, "exported_by": "rbench %s" % __version__, "summary": summary,

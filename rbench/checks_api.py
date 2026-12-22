@@ -135,8 +135,8 @@ FLAG_TEXT = {
     "capture_problems": "the frame capture reported problems when it stopped (see the frame capture's checks)",
     "capture_not_receiving": "Windows did not hand the frame data to the recorder, so the run was stopped early "
                              "(restart the PC and run again)",
-    "window_put_right": "no frame was recorded at first; rbench put the runner's window right before the first flight, "
-                        "and frames have been recorded since",
+    "window_put_right": "no frame was recorded at first, so rbench put the runner's window right before the first "
+                        "flight, and frames have been recorded since",
     "not_foreground": "Windows did not bring the game to the front before the first flight",
     "lost_foreground": "the game was not the window in front during a flight",
     "window_over_game": "a window of another program lay over the game during a flight (harness.log names it)",
@@ -287,7 +287,8 @@ def _run_entries(run, windows, windows_problem):
         if "session_ended" in flags and "session_ended" not in listed:
             evidence += "; run.json capture.session_ended is true"
         out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
-                         "; ".join(notes) or "none", evidence))
+                         # One "; " between two flags and none inside one: plainwords and the page count them by it.
+                         "; ".join(note.replace("; ", ", ") for note in notes) or "none", evidence))
     out.append(_power_entry(machine))
     out.append(_display_entry(run))
     out.extend(_memory_entries(run))
