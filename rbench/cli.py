@@ -83,6 +83,8 @@ def build_parser():
     run.add_argument("--weather", choices=weather.CHOICES, default=None,
                      help="fly in this weather (default: the route's own, sunny); such runs are ranked only with runs "
                           "in the same weather")
+    run.add_argument("--screenshots", action="store_true",
+                     help="take three pictures of every zone in the warm lap (needs --warm)")
     run.add_argument("--label", default="", help="free text stored with the run")
     run.add_argument("--settings-xml", metavar="FILE", dest="settings_xml",
                      help="an experiment: put this file into the run's data folder as the game's own "
@@ -592,7 +594,8 @@ def cmd_job(cfg, request_file, plan_only, out):
     sky = checked["runs"][0]["weather"]
     _say(out, "plan: preset %s, zones %s%s%s, %d run(s), order %s, estimate %s" % (
         checked["preset"], checked["request"]["zones"], ", weather %s" % sky if sky else "",
-        ", warm lap" if checked["request"]["warm"] else "",
+        ", warm lap%s" % (" with screenshots" if checked["request"].get("screenshots") else "")
+        if checked["request"]["warm"] else "",
         len(checked["runs"]), checked["request"]["order"], _duration(checked["estimate_s"])))
     for item in checked["runs"]:
         _say(out, "  %2d. %s (%s), repeat %d, about %s%s" % (
@@ -716,7 +719,8 @@ def main(argv):
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
                               settings_xml=arguments.settings_xml, build=arguments.build,
-                              streamline=arguments.streamline, flight_weather=arguments.weather)
+                              streamline=arguments.streamline, flight_weather=arguments.weather,
+                              screenshots=arguments.screenshots)
         if arguments.command == "inspect":
             return cmd_inspect(arguments.program, out)
         if arguments.command == "timed":

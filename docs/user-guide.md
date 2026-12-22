@@ -180,6 +180,11 @@ program; what it cannot tell, it does not say.
 - **Repeats per runner**: 3 by default. The comparison takes the median of a build's valid repeats, and their spread
   is the noise a lead must clear.
 - **Warm lap before measuring**: on by default. Without it, runs often fail `clean.pipelines`.
+- **Screenshots**: off by default. Three pictures of every zone, taken in the warm lap so that the measured lap is not
+  disturbed; they need the warm lap. Each shows what the screen shows where the game is, in full size, so leave the game
+  in front and keep pop-up messages off. A picture of a 4K window takes a few megabytes, and a run of all zones has 18.
+  The first run of a new build still prepares its graphics in the warm lap, so parts may be missing on its pictures:
+  compare those of a later repeat.
 - **Run order**: interleaved (each runner once, then again) or grouped by runner.
 - **Label** (optional): free text stored with every run of the job.
 - **Advanced**: the flight hook (hook pack, the default, or the VISE fallback once downloaded) and the input
@@ -277,6 +282,7 @@ A run's page shows:
   words with what it expected, what it found and where;
 - the **zone table**, a **frame-time chart** per zone (mean and worst per short time slice, with the long frames
   marked) and a **frame-time histogram**;
+- the **screenshots**, when the run took any: click one to see it large;
 - the **conditions** the run was made under, each with its class for comparisons (blocking, caveat, information);
 - the **capture** (how PresentMon ran) and the run's **files**.
 
@@ -303,6 +309,8 @@ rules are in [how rbench measures](method.md#9-comparing-runs); in short:
   warning; one valid run means its spread is not known.
 - **Charts.** The mean of zones per build, the frame rate per zone (grouped bars) and the repeat spread (one dot per
   run; hollow for an invalid run or one left out). Each has a legend, a tooltip and a table view.
+- **Screenshots**, when a compared run has any: choose a place and two runs, and drag the line to go from one picture to
+  the other. "Full size" shows them pixel for pixel. The two can be of different runners, builds or settings.
 - **Include invalid runs** adds invalid runs to the medians (off by default). **Export report** writes the comparison
   as Markdown, CSV or JSON.
 
@@ -357,7 +365,7 @@ LIVE-RUN.lock, LIVE-RUN.stop     while a run is live, and while a stop is asked
 A run folder holds `run.json` (what was run, with every condition), `report.md`, `results.json` (the figures),
 `checks.json`, `harness.log` (rbench's own lines with seconds since the start), `runner.log`,
 `presentmon-frames.csv`, `scenario.jsonl` (the plugin's events), the camera files of each pass, the hook's log in
-`shvi\`, and `data\`: the game's data folder of that run (made from your snapshots).
+`shvi\`, `screenshots\` when the run took any, and `data\`: the game's data folder of that run (made from your snapshots).
 
 ## The game must be on a screen
 
@@ -456,6 +464,7 @@ Options of `run`:
 | `--preset NAME` | `a` (default), `a-taa1`, `b` |
 | `--zones 1,2` or `--zones all` | the zones to fly (default: all) |
 | `--weather overcast`, `fog` or `rain` | fly in this weather instead of the route's own (sunny) |
+| `--screenshots` | three pictures of every zone in the warm lap (needs `--warm`) |
 | `--streamline runner` or `--streamline always` | NVIDIA's Streamline layer as the runner does it (the default), or at every start where the runner has a switch for it |
 | `--warm` | fly the zones twice and measure the second lap |
 | `--provider shvi` or `--provider vise` | the flight hook (default: `shvi`, the hook pack) |

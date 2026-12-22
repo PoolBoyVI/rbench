@@ -191,7 +191,7 @@
         RB.switchEl("Include invalid runs", includeInvalid, value => { includeInvalid = value; RB.render(); })),
         !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: each runner is compared with all repeats of its last job.") : null),
       picked.length ? [banner(data), rankingCard(data), zoneChart(data),
-        h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data))]
+        h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data)), RB.shots.compareCard(data)]
         : h("section", {class: "card"}, RB.empty("No valid run to compare yet.", "Run a benchmark", () => RB.go("run"))));
   };
 })();

@@ -151,8 +151,9 @@ class Supervisor:
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
                  foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
-                 foreign_folder=None, frame_file_bytes=None):
+                 foreign_folder=None, frame_file_bytes=None, on_flight=None):
         self.proc = proc
+        self.on_flight = on_flight                      # on_flight(pass entry, start ticks, window), or None
         self.frame_file_bytes = frame_file_bytes        # the capture's look at its file's size, or None
         self.flight_started_bytes = None
         self.asking_since = None            # when the window was first asked to the front, while it is not there
@@ -450,6 +451,11 @@ class Supervisor:
             self.flight_started_bytes = self._frame_file_size()
             self._stop_asking("the first flight")
             self._check_foreground(label + " flight start")
+            if self.on_flight is not None:
+                try:
+                    self.on_flight(entry, ticks, self.hwnd)
+                except Exception as error:              # an extra must not end a flight
+                    self.log("WARNING %s: %s: %s" % (label, type(error).__name__, error))
         elif self.step == _FINISH_STEP:
             seconds = (ticks - self.flight_started_qpc) / float(winutil.qpc_hz()) if self.flight_started_qpc else 0
             self.log("%s: flight finished (%.2f s)" % (label, seconds))

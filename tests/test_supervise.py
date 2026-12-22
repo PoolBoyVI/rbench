@@ -320,6 +320,20 @@ class FrontTest(unittest.TestCase):
         self.supervisor._end("startup_timeout", "")
         self.assertEqual(self.supervisor.outcome.flags, ["not_foreground"])
 
+    def test_the_start_of_every_flight_is_passed_on_and_cannot_end_it(self):
+        told = []
+
+        def on_flight(entry, ticks, hwnd):
+            told.append((entry["pass"], ticks > 0, hwnd))
+            raise OSError("no camera")
+        self.front, self.supervisor.on_flight = True, on_flight
+        self.look(1)
+        self.enter_the_world()
+        self.fly()
+        self.fly()
+        self.assertEqual(told, [(1, True, 77), (2, True, 77)])
+        self.assertEqual(len([line for line in self.lines if "OSError: no camera" in line]), 2)
+
     def test_the_log_says_how_much_the_frame_file_grew(self):
         self.front = True
         self.look(1)

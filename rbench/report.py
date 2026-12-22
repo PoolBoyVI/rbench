@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamesettings, streamline, weather
+from rbench import display, fileio, gamesettings, shots, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -1157,6 +1157,7 @@ def _run_entry(item):
         "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")), "fps_pooled": _number(overall.get("fps_mean")),
         "frametime_p50_ms": _number(overall.get("frametime_p50_ms")),
         "low_1pct_fps": _number(overall.get("low_1pct_fps")), "zones": zones,
+        "screenshots": (shots.of_run(run, item["dir"]) or {"taken": []})["taken"],
         "_display": build["display"], "_created": str(run.get("created_utc") or ""), "_verdict": verdict,
         "_key": comparability_key(item["run"], item["results"], item["checks"], item["dir"]),
         "_capped": _capped_zones([item])[0], "_item": item,
@@ -1684,7 +1685,8 @@ def run_detail(run_dir):
     frames_over_100ms, worst_ms), "fps_mean_of_zones", "timing" ({world_reached_s, run_s}), "checks" ({counts,
     issues: the checks that did not pass, each with its sentence}), "flags" ([{flag, text}]), "conditions"
     ([{field, class, value}], value None = not recorded), "capture" ({backend, broker_version, tool}), "files"
-    ([{name, bytes}] of the folder's top level)}. Never raises for a damaged folder: what is missing is None or [].
+    ([{name, bytes}] of the folder's top level), "screenshots" ({taken, missed} of shots.of_run, None when the run was
+    not asked for any)}. Never raises for a damaged folder: what is missing is None or [].
     For the local page only: an export goes through export.py, which sanitizes."""
     item = load_run(run_dir)
     run, results, checks = _dict(item["run"]), _dict(item["results"]), item["checks"]
@@ -1740,7 +1742,7 @@ def run_detail(run_dir):
         "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": key.get(field)} for field in KEY_FIELDS],
         "capture": {"backend": capture.get("backend"), "broker_version": capture.get("broker_version"),
                     "tool": capture.get("tool")},
-        "files": files,
+        "files": files, "screenshots": shots.of_run(run, run_dir),
     }
 
 

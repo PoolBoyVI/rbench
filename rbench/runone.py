@@ -36,7 +36,7 @@ import time
 import traceback
 
 from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, paths, providers, route, runners,
-               streamline, supervise, weather, winutil)
+               shots, streamline, supervise, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -731,6 +731,7 @@ class _Run:
         self.lock_taken = 0.0
         self.display_start = None
         self.display_end = None
+        self.screenshots = None     # shots.hours_of the route when pictures of the warm lap are wanted (shots.py)
         self.save_snapshot = None   # a save snapshot id that replaces the active one for this run
         self.next_loss_look = 0.0
 
@@ -1452,7 +1453,15 @@ def _fly_source(run, prepared, passes):
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
         bring_to_front=not run.fake, emit=run.event, foreign_folder=foreign_folder(cfg),
         frame_file_bytes=getattr(run.capture, "bytes_so_far", None))
-    outcome = run.supervisor.run()
+    shooter = shots.Shooter(run.run_dir, log, speed=run.timing.speed, fake=run.fake,
+                            hours=run.screenshots) if run.screenshots else None
+    if shooter is not None:
+        run.supervisor.on_flight = shooter.flight
+    try:
+        outcome = run.supervisor.run()
+    finally:
+        if shooter is not None:
+            run.record["screenshots"] = shooter.close()
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags
     for key in ("hook_ready", "first_event", "finished"):
@@ -1562,7 +1571,7 @@ def _finish_record(run, status, failure):
 def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, input_method=None, label="",
         dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None,
         build=None, emit=None, capture_factory=None, job=None, save_snapshot=None, streamline="runner",
-        flight_weather=None):
+        flight_weather=None, screenshots=False):
     """bench.py run: one benchmark run. Returns the command's exit code:
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
@@ -1574,14 +1583,14 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     save_snapshot: the id of the save snapshot a library run copies instead of the active one (the
     settings' save.active is not changed). streamline: "runner" (as the runner does by itself) or "always"
     (streamline.py: its switch is set, when it has one). flight_weather: one of weather.CHOICES, or None for the
-    route's own.
+    route's own. screenshots: pictures of every zone in the warm lap (shots.py); needs warm.
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
     try:
         return _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
                     install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job, save_snapshot,
-                    streamline, flight_weather)
+                    streamline, flight_weather, screenshots)
     finally:
         log.detach()
 
@@ -1633,11 +1642,14 @@ def _finished_event(log, status, code, run_dir=None):
 
 def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
          install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None,
-         save_snapshot=None, streamline="runner", flight_weather=None):
+         save_snapshot=None, streamline="runner", flight_weather=None,
+         screenshots=False):
     definition = None
     try:
         if streamline not in ("runner", "always"):
             raise UsageError("streamline must be runner or always, not %r" % (streamline,))
+        if screenshots and not warm:
+            raise UsageError(shots.NEEDS_WARM)
         if not isinstance(runner, (str, runners.RunnerDef)) or not runner:
             raise UsageError("no runner named")
         try:
@@ -1677,7 +1689,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             definition.display_name, definition.profile.name, runners.build_label(definition)),
         preset_name, ",".join(str(z) for z in zone_list),
         ", weather %s" % route_data["chosen_weather"] if route_data.get("chosen_weather") else "",
-        ", warm lap" if warm else "",
+        ", warm lap%s" % (" with screenshots" if screenshots else "") if warm else "",
         ", provider %s, input %s" % (provider, input_method),
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 
@@ -1710,6 +1722,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state.definition = definition
     state.capture_factory = capture_factory
     state.save_snapshot = save_snapshot
+    state.screenshots = shots.hours_of(route_data) if screenshots else None
     state.streamline = streamline
     state.dry_run = bool(dry_run)
     state.settings_xml = os.path.abspath(settings_xml) if settings_xml else None

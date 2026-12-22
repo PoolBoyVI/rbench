@@ -45,7 +45,7 @@ DESIGN_TABLE = [
     ("GET", "/api/own-settings"), ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
     ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
     ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
-    ("GET", "/api/runs/<id>/report.md"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
+    ("GET", "/api/runs/<id>/report.md"), ("GET", "/api/runs/<id>/screenshots/<name>"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
     ("POST", "/api/runs/<id>/export"), ("POST", "/api/compare"), ("POST", "/api/compare/export"),
     ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/data/move"), ("GET", "/api/runtimes"),
     ("POST", "/api/runtimes/install"), ("POST", "/api/runtimes/verify"), ("GET", "/api/hook"),

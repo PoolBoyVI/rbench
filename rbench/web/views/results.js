@@ -228,6 +228,7 @@
       h("div", {class: "grid g2 mt16"}, zonesCard(detail), checksCard(detail)),
       timedCard(detail),
       labCard(detail, id),
+      RB.shots.runCard(sum.id || id, detail.screenshots),
       h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),
       h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, color), conditionsCard(detail)),
       h("div", {class: "mt16"}, filesCard(id, detail)));

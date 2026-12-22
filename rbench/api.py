@@ -89,6 +89,7 @@ ROUTES = (
     ("GET", "/api/runs/<id>/frames", "run_frames"),
     ("GET", "/api/runs/<id>/histogram", "run_histogram"),
     ("GET", "/api/runs/<id>/report.md", "run_report"),
+    ("GET", "/api/runs/<id>/screenshots/<name>", "run_screenshot"),
     ("PUT", "/api/runs/<id>", "run_label"),
     ("POST", "/api/runs/<id>/open-folder", "run_open_folder"),
     ("POST", "/api/runs/<id>/export", "run_export"),
@@ -1000,6 +1001,14 @@ class Api:
         except FileNotFoundError:
             raise ApiError("not_found", "the run %s has no report yet" % params["id"])
         return Response(text, content_type="text/markdown; charset=utf-8")
+
+    def run_screenshot(self, params, query, body):
+        path = _module("shots").path_of(self._run_dir(params["id"]), params["name"])
+        try:
+            with open(path or "", "rb") as handle:
+                return Response(handle.read(), content_type="image/jpeg")
+        except OSError:
+            raise ApiError("not_found", "the run %s has no screenshot %s" % (params["id"], params["name"]))
 
     def run_label(self, params, query, body):
         body = _need_dict(body)

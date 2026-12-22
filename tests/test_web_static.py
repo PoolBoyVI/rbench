@@ -20,10 +20,10 @@ from rbench import api
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "rbench", "web")
 VIEWS = ("home", "setup", "runners", "run", "results", "compare", "settings", "about")
-FILES = ["index.html", "app.css", "app.js", "charts.js", "icons.svg"] + ["views/%s.js" % name for name in VIEWS]
+FILES = ["index.html", "app.css", "app.js", "charts.js", "shots.js", "icons.svg"] + ["views/%s.js" % name for name in VIEWS]
 SVG_NS = "http://www.w3.org/2000/svg"
 ALLOWED_URL_PREFIXES = (SVG_NS, "https://github.com/")
-METHODS = {"get": "GET", "text": "GET", "post": "POST", "put": "PUT", "del": "DELETE"}
+METHODS = {"get": "GET", "text": "GET", "src": "GET", "post": "POST", "put": "PUT", "del": "DELETE"}
 SINKS = (r"\.innerHTML\b", r"\.outerHTML\b", r"\binsertAdjacentHTML\b", r"\bdocument\.write(ln)?\b", r"\beval\s*\(",
          r"\bnew\s+Function\b", r"\bsetAttribute\s*\(\s*['\"`]style['\"`]", r"\.cssText\b", r"\bsrcdoc\b",
          r"javascript:", r"\bcreateContextualFragment\b", r"\bDOMParser\b", r"\.setHTML(Unsafe)?\b",

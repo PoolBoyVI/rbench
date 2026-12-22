@@ -43,7 +43,7 @@
     if (typeof d.zones === "string" && d.zones !== "all") zones = d.zones.split(",").map(Number).filter(Boolean);
     return {picked, preset: d.preset || "", repeats: d.repeats || 3,
             zones, warm: d.warm !== false, order: d.order || "interleaved", provider: d.provider || "shvi",
-            input: d.input || "keys", weather: RB.WEATHERS[0][0], label: ""};
+            input: d.input || "keys", weather: RB.WEATHERS[0][0], screenshots: false, label: ""};
   }
 
   function request() {
@@ -58,6 +58,7 @@
             zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
             warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label,
             ...(form.weather !== RB.WEATHERS[0][0] ? {weather: form.weather} : {}),
+            ...(form.screenshots && form.warm ? {screenshots: true} : {}),
             ...(form.streamline === "always" ? {streamline: "always"} : {})};
   }
 
@@ -205,6 +206,8 @@
       replan();
     };
     countZones();
+    const pictures = RB.switchEl("Screenshots", form.screenshots, value => { form.screenshots = value; replan(); },
+      {disabled: !form.warm, title: "Needs the warm lap"});
     // One weather for the whole job, drawn like the zones: the ticked chip is the one that will be flown.
     const weatherChips = RB.WEATHERS.map(([name, title]) => {
       const chip = h("button", {type: "button", class: "chip tick", "aria-pressed": form.weather === name ? "true" : "false"}, title);
@@ -241,8 +244,9 @@
           h("div", {class: "field"}, h("span", {class: "label"}, "Weather"),
             h("div", {class: "row", role: "group", "aria-label": "Weather"}, weatherChips),
             h("p", {class: "note mt6"}, "Sunny is the route's own. Runs are ranked only with runs in the same weather.")),
-          h("div", {class: "row wide"}, RB.switchEl("Warm lap before measuring", form.warm, value => { form.warm = value; replan(); }),
+          h("div", {class: "row wide"}, RB.switchEl("Warm lap before measuring", form.warm, value => { form.warm = value; pictures.setDisabled(!value); replan(); }), pictures,
             h("div", {class: "field m0"}, RB.select("Order", [["interleaved", "Interleaved: each runner once, then again"], ["grouped", "Grouped by runner"]], form.order, value => { form.order = value; replan(); }))),
+          h("p", {class: "note mt6"}, "Screenshots: three of every zone, taken in the warm lap so that the measured lap is not disturbed. Compare then shows two runs' pictures of the same place on top of each other."),
           h("div", {class: "field mt14"}, h("label", null, "Label (optional)"), label),
           h("details", {class: "mt10"}, h("summary", {class: "sub"}, "Advanced"), h("div", {class: "grid g2e mt10"},
             h("div", {class: "field"}, h("label", null, "Flight hook"), RB.select("Flight hook", [["shvi", "Hook pack (default)"], ["vise", "VISE fallback"]], form.provider, value => { form.provider = value; replan(); })),

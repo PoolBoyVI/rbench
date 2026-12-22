@@ -34,6 +34,12 @@ switches that on (`<PREFIX>_RAIN_FIX=1`, when the runner's program has the name)
 switch against one without it. The run's checks say which weather the game showed and whether the runner's log speaks of
 falling rain.
 
+A job may ask for screenshots: three of every zone, at 25, 45 and 75 % of its flight. They are taken in the warm lap
+only, because copying the screen can hold the game up for a moment; the measured lap has none, so runs with and without
+them are ranked together. rbench counts the moment from the flight's own start mark, so two runs show the same place to
+within a frame or two; cars, people and clouds are never the same twice. The moments lie away from those at which the
+route changes the clock.
+
 The route is VIrage's reference track (an open benchmark route for this game, MIT licence, commit `67c564ae`).
 `routes/virage-reference.route.json` is generated from VIrage's track files by `tools/make_route.py`: it holds their
 zone settings and way-points unchanged, a model of the camera's path derived from the flight plugin's source, and the

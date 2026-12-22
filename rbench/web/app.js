@@ -262,6 +262,7 @@
     post: (path, body) => call("POST", path, body),
     put: (path, body) => call("PUT", path, body),
     del: path => call("DELETE", path),
+    src: path => path,                      // the address of a picture, for an <img>: the page asks for it itself
   };
   const enc = value => encodeURIComponent(String(value));
   RB.enc = enc;
@@ -315,7 +316,7 @@
   RB.modal = (content, opts = {}) => {
     const back = document.getElementById("modalBack");
     const before = document.activeElement;
-    const box = h("div", {class: "modal" + (opts.narrow ? " narrow" : ""), role: "dialog", "aria-modal": "true",
+    const box = h("div", {class: "modal" + (opts.narrow ? " narrow" : "") + (opts.wide ? " wide" : ""), role: "dialog", "aria-modal": "true",
                           "aria-label": opts.label || null}, content);
     for (const entry of modals) entry.box.hidden = true;
     back.append(box);

@@ -10,7 +10,7 @@ import bisect
 import json
 import os
 
-from rbench import display, fileio, frames, scenario, stats
+from rbench import display, fileio, frames, scenario, shots, stats
 
 SCHEMA = "rbench-results-1"
 RESULTS_NAME = "results.json"
@@ -207,6 +207,7 @@ def _capture_health(run, capture, windows, zone_entries, hz):
         if not health["covers_last_marker"]:
             problems.append("the capture's last row is not newer than the last finish mark: "
                             "frames at the end of the flight are missing")
+    photographed = shots.passes_with(run)
     for entry in zone_entries:
         label = "zone %s (pass %d)" % (entry["zone"], entry["pass"])
         diagnostics = entry["diagnostics"]
@@ -223,7 +224,11 @@ def _capture_health(run, capture, windows, zone_entries, hz):
         if diagnostics["dropped_share"] > DROPPED_SHARE_WARNING:
             warnings.append("%s: %.0f %% of the presents were flagged as not displayed: "
                             "was the game window covered or minimised?" % (label, 100.0 * diagnostics["dropped_share"]))
-        if len(diagnostics["present_modes"]) > 1:
+        if len(diagnostics["present_modes"]) > 1 and entry["pass"] in photographed:
+            # Copying the screen can do that for a moment, and these laps are not measured.
+            notes.append("%s: the way frames reached the screen changed while screenshots were taken (present modes %s)"
+                         % (label, "; ".join(diagnostics["present_modes"])))
+        elif len(diagnostics["present_modes"]) > 1:
             warnings.append("%s: the way frames reached the screen changed inside the window, as when another "
                             "window or an overlay comes over the game (present modes %s)"
                             % (label, "; ".join(diagnostics["present_modes"])))

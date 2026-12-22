@@ -36,7 +36,7 @@ import re
 import threading
 import time
 
-from . import config, events, fileio, hosts, lock, paths, runners, streamline, weather, winutil
+from . import config, events, fileio, hosts, lock, paths, runners, shots, streamline, weather, winutil
 
 SCHEMA = "rbench-job-1"
 PLAN_SCHEMA = "rbench-plan-1"
@@ -45,7 +45,7 @@ ORDERS = ("interleaved", "grouped")
 MAX_RUNS = 12
 MAX_REPEATS = config.MAX_REPEATS
 REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label",
-                "settings_from", "streamline", "weather")
+                "settings_from", "streamline", "weather", "screenshots")
 
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
@@ -193,13 +193,18 @@ def normalize(cfg, request):
     if sky is not None and sky not in weather.CHOICES:
         raise UsageError("weather must be one of %s or null (the route's own), not %r"
                          % (", ".join(weather.CHOICES), sky))
+    warm = _bool(request, "warm", bool(defaults.get("warm", True)))
+    pictures = _bool(request, "screenshots", False)
+    if pictures and not warm:
+        raise UsageError(shots.NEEDS_WARM)
     return {"schema": SCHEMA, "runs": runs, "preset": preset or None,
             "zones": _zones_text(request.get("zones")) or _zones_text(defaults.get("zones")) or "all",
-            "repeats": repeats, "warm": _bool(request, "warm", bool(defaults.get("warm", True))),
+            "repeats": repeats, "warm": warm,
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
             "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
             "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
             "label": label, **({"settings_from": source} if source else {}), **({"weather": sky} if sky else {}),
+            **({"screenshots": True} if pictures else {}),
             **({"streamline": "always"} if _choice(request, "streamline", "runner", streamline.CHOICES) == "always"
                else {})}
 
@@ -522,6 +527,7 @@ def _execute(cfg, job):
                                 out=job["out"], build=item["build"], emit=emitter,
                                 **({"streamline": request["streamline"]} if request.get("streamline") else {}),
                                 **({"flight_weather": request["weather"]} if request.get("weather") else {}),
+                                **({"screenshots": True} if request.get("screenshots") else {}),
                                 job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"]})
             run_id = _latest_run_of(cfg, job["id"], item["index"])
             entry.update(run_id=run_id, exit_code=result,
