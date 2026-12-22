@@ -65,10 +65,18 @@ class WindowPlaceTest(unittest.TestCase):
         self.assertFalse(winutil.user32.GetWindowLongW(game, -20) & 0x8, "an ordinary window again")
 
     def test_minimised_and_shown_again(self):
-        game = self.window(50, 50, 400, 200)
-        winutil.user32.ShowWindowAsync(game, 6)
-        self.assertIn("minimised", winutil.window_state(game))
-        winutil.show_window_again(game, wait_s=0.1)
+        """As with a game: the window's own thread reads its messages while rbench asks from another one."""
+        game, message, states = self.window(50, 50, 400, 200), wt.MSG(), []
+        asking = threading.Thread(target=winutil.show_window_again, args=(game, 0.5))
+        asking.start()
+        while asking.is_alive():
+            while winutil.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
+                winutil.user32.DispatchMessageW(ctypes.byref(message))
+            states.append(bool(winutil.user32.IsIconic(game)))
+            time.sleep(0.01)
+        asking.join()
+        self.assertIn(True, states)
+        self.assertFalse(states[-1])
         self.assertNotIn("minimised", winutil.window_state(game))
         self.assertIn("400 x 200 at 50, 50", winutil.window_state(game))
 
