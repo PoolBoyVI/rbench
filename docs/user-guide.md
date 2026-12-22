@@ -166,13 +166,17 @@ does not import the controller library or has no prefix is refused with the reas
 ### Before start
 
 The card says how long the job will take and what the ticked runners will not have in common: a setting one of them does
-not take, the Streamline layer that only some of them load, or weather that changed in a runner's last flight. rbench
-knows this from each runner's newest run or from its program; what it cannot tell, it does not say.
+not take, the Streamline layer that only some of them load, weather that changed in a runner's last flight, or, for a
+rainy flight, a runner that may show no falling rain. rbench knows this from each runner's newest run or from its
+program; what it cannot tell, it does not say.
 
 - **Runners and builds**: tick the runners, and the build of each.
 - **Preset**: `a` (4K output, DLSS Quality, the default on NVIDIA), `b` (4K output, the title's own upscaler, the
   default elsewhere), `a-taa1` (preset a with the title's temporal anti-aliasing field at 1 everywhere).
 - **Zones**: 1 to 6. All six take 449 seconds of flight; zone 1 alone is a short check.
+- **Weather**: sunny (the route's own), overcast, fog or rain, for the whole flight. Runs are ranked only with runs in
+  the same weather. The game by itself shows a rainy sky with few or no drops; rbench switches the falling rain on in
+  every runner that has a switch for it, and says so before the start when one has none.
 - **Repeats per runner**: 3 by default. The comparison takes the median of a build's valid repeats, and their spread
   is the noise a lead must clear.
 - **Warm lap before measuring**: on by default. Without it, runs often fail `clean.pipelines`.
@@ -451,6 +455,7 @@ Options of `run`:
 | `--build KEY` | the build (default: the runner's default build) |
 | `--preset NAME` | `a` (default), `a-taa1`, `b` |
 | `--zones 1,2` or `--zones all` | the zones to fly (default: all) |
+| `--weather overcast`, `fog` or `rain` | fly in this weather instead of the route's own (sunny) |
 | `--streamline runner` or `--streamline always` | NVIDIA's Streamline layer as the runner does it (the default), or at every start where the runner has a switch for it |
 | `--warm` | fly the zones twice and measure the second lap |
 | `--provider shvi` or `--provider vise` | the flight hook (default: `shvi`, the hook pack) |

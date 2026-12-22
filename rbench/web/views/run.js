@@ -43,7 +43,7 @@
     if (typeof d.zones === "string" && d.zones !== "all") zones = d.zones.split(",").map(Number).filter(Boolean);
     return {picked, preset: d.preset || "", repeats: d.repeats || 3,
             zones, warm: d.warm !== false, order: d.order || "interleaved", provider: d.provider || "shvi",
-            input: d.input || "keys", label: ""};
+            input: d.input || "keys", weather: RB.WEATHERS[0][0], label: ""};
   }
 
   function request() {
@@ -57,6 +57,7 @@
             ...(form.preset.startsWith("from:") ? {settings_from: form.preset.slice(5)} : {}),
             zones: zones.length === RB.ZONES.length ? "all" : zones.join(","), repeats: Number(form.repeats),
             warm: !!form.warm, order: form.order, provider: form.provider, input: form.input, label: form.label,
+            ...(form.weather !== RB.WEATHERS[0][0] ? {weather: form.weather} : {}),
             ...(form.streamline === "always" ? {streamline: "always"} : {})};
   }
 
@@ -118,7 +119,7 @@
     const cold = [...new Set(runs.filter(r => r.cold_cache).map(r => r.display_name || RB.nameOf(r.runner)))];
     return h("div", null,
       RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
-        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}; ${eachWords}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}${runs[0] && runs[0].weather ? ", weather " + runs[0].weather : ""}; ${eachWords}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
@@ -128,7 +129,7 @@
       h("details", {class: "mt6"}, h("summary", {class: "sub small"}, "Run order"), h("ol", {class: "timeline"}, runs.map(r =>
         h("li", null, h("span", {class: "tl-t"}, `${r.index}.`), RB.swatch(RB.colorOf(r.runner)),
           h("div", null, h("div", null, `${runLabel(r)}, repeat ${r.repeat}`),
-            h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.cold_cache ? ", fills the shader cache (slow, may not count)" : r.first_start ? ", first start" : ""}`)))))),
+            h("div", {class: "muted small"}, `zones ${RB.zoneText(r.zones)}${r.weather ? ", " + r.weather : ""}${r.warm ? ", warm lap" : ""}, about ${RB.hm(r.estimate_s)}${r.cold_cache ? ", fills the shader cache (slow, may not count)" : r.first_start ? ", first start" : ""}`)))))),
       h("h3", {class: "mt12"}, "Preflight"),
       preflightLines(plan),
       startButton);
@@ -204,6 +205,16 @@
       replan();
     };
     countZones();
+    // One weather for the whole job, drawn like the zones: the ticked chip is the one that will be flown.
+    const weatherChips = RB.WEATHERS.map(([name, title]) => {
+      const chip = h("button", {type: "button", class: "chip tick", "aria-pressed": form.weather === name ? "true" : "false"}, title);
+      chip.addEventListener("click", () => {
+        form.weather = name;
+        for (const other of weatherChips) other.setAttribute("aria-pressed", other === chip ? "true" : "false");
+        replan();
+      });
+      return chip;
+    });
     const label = h("input", {type: "text", value: form.label, "aria-label": "Label", placeholder: "for example: after driver update", maxlength: 120});
     label.addEventListener("input", () => { form.label = label.value; replan(); });
     // The runners the user has set up through Play; a choice that is gone falls back to the usual preset.
@@ -227,6 +238,9 @@
             h("div", {class: "field"}, h("label", null, "Repeats per runner"), RB.select("Repeats per runner", repeatOptions, String(form.repeats), value => { form.repeats = Number(value); replan(); }))),
           h("div", {class: "field"}, h("span", {class: "label"}, "Zones"), h("div", {class: "row", role: "group", "aria-label": "Zones"}, zoneChips),
             h("div", {class: "row mt6"}, zoneCount, RB.button("All", () => setZones(true), "ghost small"), RB.button("None", () => setZones(false), "ghost small"))),
+          h("div", {class: "field"}, h("span", {class: "label"}, "Weather"),
+            h("div", {class: "row", role: "group", "aria-label": "Weather"}, weatherChips),
+            h("p", {class: "note mt6"}, "Sunny is the route's own. Runs are ranked only with runs in the same weather.")),
           h("div", {class: "row wide"}, RB.switchEl("Warm lap before measuring", form.warm, value => { form.warm = value; replan(); }),
             h("div", {class: "field m0"}, RB.select("Order", [["interleaved", "Interleaved: each runner once, then again"], ["grouped", "Grouped by runner"]], form.order, value => { form.order = value; replan(); }))),
           h("div", {class: "field mt14"}, h("label", null, "Label (optional)"), label),
@@ -350,7 +364,7 @@
   function timeline(run) {
     const items = [];
     const add = (t, kind, title, detail) => items.push({t, kind, title, detail});
-    add(0, "good", "Prepared", `${run.build_label || run.build}, preset ${run.preset}, zones ${RB.zoneText(run.zones)}${run.warm ? ", warm lap" : ""}`);
+    add(0, "good", "Prepared", `${run.build_label || run.build}, preset ${run.preset}, zones ${RB.zoneText(run.zones)}${run.weather ? ", " + run.weather : ""}${run.warm ? ", warm lap" : ""}`);
     if (run.preflight) {
       const failed = run.preflight.filter(c => (c.state || c.status) === "fail");
       add(null, failed.length ? "crit" : "good", "Preflight", failed.length ? failed.map(c => c.text || c.id).join("; ") : `${run.preflight.length} checks`);

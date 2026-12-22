@@ -143,7 +143,7 @@
           box.checked = chosen.has(r.id);
           box.addEventListener("change", () => { if (box.checked) chosen.add(r.id); else chosen.delete(r.id); count(); });
           return h("tr", null, h("td", null, box), h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))),
-            h("td", {class: "sub"}, r.build_label || r.build || "-"), h("td", null, r.preset || "-"), h("td", {class: "sub"}, r.label || ""),
+            h("td", {class: "sub"}, r.build_label || r.build || "-"), h("td", null, (r.preset || "-") + (r.weather ? ", " + r.weather : "")), h("td", {class: "sub"}, r.label || ""),
             h("td", null, RB.verdictBadge(r.verdict, r.status)), h("td", {class: "num"}, RB.fmt(r.fps_mean_of_zones, 2)));
         })))) : h("p", {class: "sub"}, "No runs yet."));
     }).catch(error => fill(list, RB.errorBox(error, "The runs could not be listed")));
@@ -183,7 +183,7 @@
     const zonesSame = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "zones");
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Compare"), h("div", {class: "sub"},
-          `${presetSame ? "Preset " + String(presetSame[1]).split(" ")[0] + ", " : ""}${zonesSame ? "zones " + zonesSame[1] + ". " : ""}Higher frame rate and shorter frame times are better.`)),
+          `${presetSame ? "Preset " + String(presetSame[1]).split(" ")[0] + ", " : ""}${RB.weatherOf(data) ? "weather " + RB.weatherOf(data) + ", " : ""}${zonesSame ? "zones " + zonesSame[1] + ". " : ""}Higher frame rate and shorter frame times are better.`)),
         picked.length ? RB.exportMenu("Export report", fmt => RB.api.post("/api/compare/export", {runs: ids, include_invalid: includeInvalid, fmt})) : null),
       h("section", {class: "card mb16"}, h("div", {class: "row"}, chips,
         RB.button("+ Add runs", () => addRunsDialog(picked, choose), "ghost"),

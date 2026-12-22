@@ -25,6 +25,8 @@
   ];
   RB.ZONES = [{zone: 1, name: "island-road", s: 60}, {zone: 2, name: "downtown", s: 60}, {zone: 3, name: "coast", s: 60},
               {zone: 4, name: "port-road", s: 51}, {zone: 5, name: "house", s: 46}, {zone: 6, name: "fast-drive", s: 172}];
+  // The weathers a flight can have (rbench/weather.py); the first one is the route's own.
+  RB.WEATHERS = [["sunny", "Sunny"], ["overcast", "Overcast"], ["fog", "Fog"], ["rain", "Rain"]];
   RB.NEUTRAL = "#a6adbb";
   RB.SURFACE = "#16181d";
   RB.GRID = "#2a2e37";
@@ -101,6 +103,12 @@
     const sorted = zones.slice().sort((a, b) => a - b);
     const run = sorted.every((z, i) => i === 0 || z === sorted[i - 1] + 1);
     return run && sorted.length > 2 ? `${sorted[0]}-${sorted[sorted.length - 1]}` : sorted.join(", ");
+  };
+  // The weather all runs of a comparison were flown in, when it is not the route's own ("" otherwise).
+  RB.weatherOf = data => {
+    const route = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "route");
+    const name = route && /, (\w+) \(fingerprint /.exec(String(route[1]));
+    return name ? name[1] : "";
   };
   RB.short = (hex, n = 8) => hex ? String(hex).slice(0, n) : "-";
 
@@ -449,7 +457,7 @@
   function newRun(ev) {
     return {id: ev.run, t0: ev.t, created: ev.data, index: ev.data.index, of: ev.data.of, runner: ev.data.runner,
             display_name: ev.data.display_name, build: ev.data.build, build_label: ev.data.build_label,
-            preset: ev.data.preset, zones: ev.data.zones || [], warm: ev.data.warm, preflight: null, elevation: null,
+            preset: ev.data.preset, zones: ev.data.zones || [], weather: ev.data.weather || null, warm: ev.data.warm, preflight: null, elevation: null,
             capture: null, started: null, loading: null, world: null, passes: new Map(), stopped: null,
             analysis: {}, finished: null, log: [], errors: [], stop: null};
   }

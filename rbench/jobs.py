@@ -36,7 +36,7 @@ import re
 import threading
 import time
 
-from . import config, events, fileio, hosts, lock, paths, runners, streamline, winutil
+from . import config, events, fileio, hosts, lock, paths, runners, streamline, weather, winutil
 
 SCHEMA = "rbench-job-1"
 PLAN_SCHEMA = "rbench-plan-1"
@@ -45,7 +45,7 @@ ORDERS = ("interleaved", "grouped")
 MAX_RUNS = 12
 MAX_REPEATS = config.MAX_REPEATS
 REQUEST_KEYS = ("schema", "runs", "preset", "zones", "repeats", "warm", "order", "provider", "input", "label",
-                "settings_from", "streamline")
+                "settings_from", "streamline", "weather")
 
 # The estimate (design 7.3.5).
 STARTUP_DEFAULT_S = 60.0
@@ -189,13 +189,17 @@ def normalize(cfg, request):
     label = request.get("label") or ""
     if not isinstance(label, str) or len(label) > 120:
         raise UsageError("label must be text of at most 120 characters")
+    sky = request.get("weather")
+    if sky is not None and sky not in weather.CHOICES:
+        raise UsageError("weather must be one of %s or null (the route's own), not %r"
+                         % (", ".join(weather.CHOICES), sky))
     return {"schema": SCHEMA, "runs": runs, "preset": preset or None,
             "zones": _zones_text(request.get("zones")) or _zones_text(defaults.get("zones")) or "all",
             "repeats": repeats, "warm": _bool(request, "warm", bool(defaults.get("warm", True))),
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
             "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
             "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
-            "label": label, **({"settings_from": source} if source else {}),
+            "label": label, **({"settings_from": source} if source else {}), **({"weather": sky} if sky else {}),
             **({"streamline": "always"} if _choice(request, "streamline", "runner", streamline.CHOICES) == "always"
                else {})}
 
@@ -309,7 +313,7 @@ def plan(cfg, request, preflight=True):
     except Exception as error:
         raise UsageError("preset %r cannot be loaded: %s" % (preset_name, error))
     try:
-        route_data = route.load_route(runners.ROUTE_NAME)
+        route_data = weather.applied(route.load_route(runners.ROUTE_NAME), wanted.get("weather"))
         zone_list = route.parse_zones(wanted["zones"], route_data)
         route.plan_passes(route_data, zone_list, wanted["warm"])
     except route.RouteError as error:
@@ -342,13 +346,14 @@ def plan(cfg, request, preflight=True):
         planned.append({"index": index, "runner": definition.name, "display_name": definition.display_name,
                         "profile": definition.profile.name, "build": definition.build_key,
                         "build_label": runners.build_label(definition), "repeat": repeat, "preset": preset_name,
-                        "zones": list(zone_list), "warm": wanted["warm"], "provider": provider,
+                        "zones": list(zone_list), "weather": route_data.get("chosen_weather"),
+                        "warm": wanted["warm"], "provider": provider,
                         "input": wanted["input"], "first_start": bool(first),
                         "cold_cache": bool(cold),
                         "estimate_s": round(estimate)})
     from . import differences
     unlike = differences.of_job(cfg, definitions, preset, own_preset=mine, always=bool(wanted.get("streamline")),
-                               nvidia=_nvidia(cfg))
+                               nvidia=_nvidia(cfg), flight_weather=route_data.get("chosen_weather"))
     checks, problems = [], []
     if preflight:
         done = set()
@@ -516,6 +521,7 @@ def _execute(cfg, job):
                                 input_method=item["input"], label=request["label"],
                                 out=job["out"], build=item["build"], emit=emitter,
                                 **({"streamline": request["streamline"]} if request.get("streamline") else {}),
+                                **({"flight_weather": request["weather"]} if request.get("weather") else {}),
                                 job={"id": job["id"], "index": item["index"], "of": total, "repeat": item["repeat"]})
             run_id = _latest_run_of(cfg, job["id"], item["index"])
             entry.update(run_id=run_id, exit_code=result,

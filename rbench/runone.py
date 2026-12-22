@@ -982,7 +982,9 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
                                           if key not in ("sha256", "content_sha256")}}
                           if str(preset.get("name")).startswith("mine-") else {})),
         "route": {"name": route_data["name"], "sha256": route_data["sha256"], "fingerprint": fingerprint,
-                  "zones": list(zones), "warm_lap": bool(warm)},
+                  "zones": list(zones), "warm_lap": bool(warm),
+                  # Only when the job asked for another weather than the route's own (weather.py).
+                  **({"weather": route_data["chosen_weather"]} if route_data.get("chosen_weather") else {})},
         "provider": provider,
         "input": input_method,
         "passes": passes,
@@ -1195,10 +1197,10 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")))
     held = {}
     if weather.set_by_route(plugin_env):
-        held = weather.hold_variables(host.get("exe"), definition.prefix)
+        held = weather.switches(host.get("exe"), definition.prefix, route_data.get("chosen_weather"))
         run.record["weather"] = {"variables": held}
         if held:
-            log("the runner's own weather changes switched off, so that the route's weather stays: %s"
+            log("the runner's own weather switches set, so that the flight's weather stays as it is: %s"
                 % ", ".join("%s=%s" % item for item in held.items()))
 
     run.staged = True                   # set first: clean-up undoes a staging that was cut short
@@ -1558,7 +1560,8 @@ def _finish_record(run, status, failure):
 
 def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, input_method=None, label="",
         dry_run=False, out=None, install_handlers=False, quiet_sample_s=2.0, settings_xml=None,
-        build=None, emit=None, capture_factory=None, job=None, save_snapshot=None, streamline="runner"):
+        build=None, emit=None, capture_factory=None, job=None, save_snapshot=None, streamline="runner",
+        flight_weather=None):
     """bench.py run: one benchmark run. Returns the command's exit code:
     0 complete, 1 failed, 2 wrong arguments, 3 incomplete, 4 refused at
     preflight, 5 aborted.
@@ -1569,14 +1572,15 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     configured one. job: {id, index, of, repeat} when the run is part of a job (run.json job block).
     save_snapshot: the id of the save snapshot a library run copies instead of the active one (the
     settings' save.active is not changed). streamline: "runner" (as the runner does by itself) or "always"
-    (streamline.py: its switch is set, when it has one).
+    (streamline.py: its switch is set, when it has one). flight_weather: one of weather.CHOICES, or None for the
+    route's own.
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
     ask for a controlled stop; the command line sets it, tests do not."""
     log = Progress(out, emit)
     try:
         return _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
                     install_handlers, quiet_sample_s, settings_xml, build, capture_factory, job, save_snapshot,
-                    streamline)
+                    streamline, flight_weather)
     finally:
         log.detach()
 
@@ -1628,7 +1632,7 @@ def _finished_event(log, status, code, run_dir=None):
 
 def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, label, dry_run,
          install_handlers, quiet_sample_s, settings_xml=None, build=None, capture_factory=None, job=None,
-         save_snapshot=None, streamline="runner"):
+         save_snapshot=None, streamline="runner", flight_weather=None):
     definition = None
     try:
         if streamline not in ("runner", "always"):
@@ -1649,10 +1653,10 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         if settings_xml and not os.path.isfile(settings_xml):
             raise UsageError("--settings-xml: no such file: %s" % settings_xml)
         try:
-            route_data = route.load_route(runners.ROUTE_NAME)
+            route_data = weather.applied(route.load_route(runners.ROUTE_NAME), flight_weather)
             zone_list = route.parse_zones(zones, route_data)
             passes = route.plan_passes(route_data, zone_list, warm)
-        except route.RouteError as error:
+        except (route.RouteError, ValueError) as error:
             raise UsageError(str(error))
     except UsageError as error:
         log("wrong arguments: %s" % error)
@@ -1666,11 +1670,13 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     log.event("run_created", index=(job or {}).get("index", 1), of=(job or {}).get("of", 1), runner=runner_id,
               display_name=definition.display_name, profile=definition.profile.name, build=definition.build_key,
               build_label=runners.build_label(definition), preset=preset_name, zones=list(zone_list),
-              warm=bool(warm), dry_run=bool(dry_run))
-    log("rbench %s: run %s%s, preset %s, zones %s%s%s%s" % (
+              weather=route_data.get("chosen_weather"), warm=bool(warm), dry_run=bool(dry_run))
+    log("rbench %s: run %s%s, preset %s, zones %s%s%s%s%s" % (
         __version__, runner_id, " (%s, profile %s, build %s)" % (
             definition.display_name, definition.profile.name, runners.build_label(definition)),
-        preset_name, ",".join(str(z) for z in zone_list), ", warm lap" if warm else "",
+        preset_name, ",".join(str(z) for z in zone_list),
+        ", weather %s" % route_data["chosen_weather"] if route_data.get("chosen_weather") else "",
+        ", warm lap" if warm else "",
         ", provider %s, input %s" % (provider, input_method),
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 

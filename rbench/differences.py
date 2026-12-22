@@ -4,6 +4,7 @@
 
 - settings: options of the preset that a runner does not take (mysettings.missing).
 - streamline: some of the runners load NVIDIA's Streamline layer and some do not.
+- rain: for a rainy flight, a runner whose program has no switch for falling rain, or a preset that switches it off.
 - weather: a runner let the game change the route's weather in its newest flight, and others did not. A flight made
   before rbench switched a runner's own weather changes off (weather.py) says nothing about the next one.
 
@@ -50,7 +51,7 @@ def _statuses(cfg, definitions, always):
         if status.get("run.weather") in ("pass", "warn") and "weather" not in found:
             changed = status["run.weather"] == "warn"
             if changed and not weather.variables_of_run(run) \
-                    and weather.hold_variables(_program(cfg, by_key[key]), by_key[key].prefix):
+                    and weather.switches(_program(cfg, by_key[key]), by_key[key].prefix):
                 changed = None
             found["weather"] = changed
         if status.get("conditions.streamline") in ("pass", "warn"):
@@ -83,7 +84,24 @@ def _words(names):
     return names[0] if len(names) == 1 else "%s and %s" % (", ".join(names[:-1]), names[-1])
 
 
-def of_job(cfg, definitions, preset, own_preset=False, always=False, nvidia=False):
+def _rain(cfg, once, label, preset):
+    """The differences of a rainy flight. Only the runner's own fix draws the drops (weather.py); a runner that is no
+    program of the library (practice mode) says nothing."""
+    if str(settings_ini.runner_settings(preset, settings_ini.PROFILE).get("rain_fix")) == "off":
+        return [{"id": "rain", "runners": [], "text": "Your settings switch falling rain off",
+                 "detail": "The flight will have a rainy sky but few or no drops. Set the rain fix to on in the "
+                           "runner's menu, or use one of rbench's own presets."}]
+    dry = [label[key] for key, item in once.items() if _program(cfg, item)
+           and not any(name.endswith("_" + weather.RAIN_SWITCH)
+                       for name in weather.switches(_program(cfg, item), item.prefix, "rain"))]
+    return [{"id": "rain", "runners": dry,
+             "text": "%s may show a rainy sky without falling rain" % _words(dry),
+             "detail": "The game leaves most drops out by itself. rbench switches them on in the runners that can draw "
+                       "them, and found no such switch here. These runs are not ranked against runs with the "
+                       "switch on."}] if dry else []
+
+
+def of_job(cfg, definitions, preset, own_preset=False, always=False, nvidia=False, flight_weather=None):
     """[{"id", "text", "detail", ...}] for the builds of a job, each once."""
     once = {(item.name, item.build_key): item for item in definitions}
     twice = {name for name in (key[0] for key in once) if sum(key[0] == name for key in once) > 1}
@@ -104,6 +122,8 @@ def of_job(cfg, definitions, preset, own_preset=False, always=False, nvidia=Fals
                 ", ".join(name.replace("_", " ") for name in keys),
                 "Its runs will not be ranked against runs that had %s." % them if own_preset else
                 "It keeps its own value there, so it may not draw quite the same picture as the others.")})
+    if flight_weather in weather.WET:
+        found += _rain(cfg, once, label, preset)
     if len(once) < 2:
         return found
     loads = {key: loads_streamline(cfg, item, seen[key], always, nvidia) for key, item in once.items()}

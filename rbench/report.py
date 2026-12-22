@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamesettings, streamline
+from rbench import display, fileio, gamesettings, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -419,6 +419,8 @@ def _route_words(run):
     text = str(route.get("name") or "not recorded")
     if zones:
         text += ", zone%s %s" % ("" if len(zones) == 1 else "s", ", ".join(str(zone) for zone in zones))
+    if weather.choice_of_run(run):
+        text += ", in %s" % weather.choice_of_run(run)
     return text + "; warm lap before the measured lap: %s" % ("yes" if route.get("warm_lap") else "no")
 
 
@@ -862,7 +864,9 @@ def comparability_key(run, results, checks=None, run_dir=None):
     if gpu_vendor and machine.get("gpu_vendor_verified") is True:
         gpu_vendor = "%s (verified)" % gpu_vendor
     return {
-        "route": "%s (fingerprint %s)" % (route.get("name") or "no name", fingerprint[:12]) if fingerprint else None,
+        "route": "%s%s (fingerprint %s)" % (
+            route.get("name") or "no name", ", %s" % weather.choice_of_run(run) if weather.choice_of_run(run) else "",
+            fingerprint[:12]) if fingerprint else None,
         "zones": ", ".join(str(zone) for zone in zones) if zones else None,
         "preset": preset_key(),
         "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
@@ -876,7 +880,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "lid": display.lid_words(run),
         "drawn over the picture": "not known" if timed else _overlay_words(run),
         "frame source": results.get("frame_source") or None,
-        "weather": None if timed else _weather_words(run_dir),
+        "weather": None if timed else _weather_words(run_dir, run),
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
@@ -896,16 +900,22 @@ def _overlay_words(run):
     return "nothing" if run else None
 
 
-def _weather_words(run_dir):
-    """Whether the game kept the route's weather, from the flight's events (runs made before the check included):
-    two runs under different weather draw different scenes. None when the events do not tell."""
+def _weather_words(run_dir, run=None):
+    """Whether the game kept the flight's weather, from the flight's events (runs made before the check included):
+    two runs under different weather draw different scenes. None when the events do not tell. For a rainy flight also
+    whether rbench could switch the falling rain on: without it the sky is grey and the drops are missing."""
     if not run_dir:
         return None
     from rbench import scenario
     held, hashes = scenario.weather_seen(scenario.read_events(os.path.join(str(run_dir), "scenario.jsonl")))
     if held is None:
         return None
-    return "as the route sets it" if held else "changed during the flight (%s)" % ", ".join(map(str, hashes))
+    choice = weather.choice_of_run(run)
+    rain = "" if choice not in weather.WET else ", falling rain switched on" if weather.rain_switched_on(run) \
+        else ", the runner has no switch for falling rain"
+    if not held:
+        return "changed during the flight (%s)%s" % (", ".join(map(str, hashes)), rain)
+    return "%s for the whole flight%s" % (choice, rain) if choice else "as the route sets it"
 
 
 def _streamline_words(checks):
@@ -1562,6 +1572,7 @@ def run_summary(run_dir):
             "runner_name": build["display"] if run else None, "build": build["key"] if run else None,
             "build_label": build["label"] if run else None, "version": _dict(run.get("runner")).get("version"),
             "preset": _dict(run.get("preset")).get("name"), "zones": _list(route.get("zones")),
+            "weather": weather.choice_of_run(run),
             "warm_lap": route.get("warm_lap"), "label": run.get("label") or "", "status": run.get("status"),
             "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
             "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},

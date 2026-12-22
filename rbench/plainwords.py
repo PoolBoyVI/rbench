@@ -41,9 +41,18 @@ WORDS = {
     "run.flags": {
         "warn": ("Something unusual happened during the run: {observed}.", "")},
     "run.weather": {
-        "warn": ("The weather changed during the flight, though the route sets one weather for all of it.",
+        "warn": ("The weather changed during the flight, though a flight has one weather from start to end.",
                  "Compare this run only with runs whose weather changed the same way. If it was made with an older "
                  "rbench, run it again: rbench now switches off a runner's own weather changes where it can.")},
+    "run.weather_asked": {
+        "warn": ("The game showed another weather than this run asked for: {observed}.",
+                 "Compare this run only with runs that showed the same."),
+        "unknown": ("rbench does not know the name of the weather the game showed.",
+                    "Look at the game's picture during a flight to see whether it fits.")},
+    "run.rain": {
+        "unknown": ("The runner's log does not say whether rain was falling.",
+                    "Some runners show a rainy sky without drops. Look at the picture during a flight; runs with and "
+                    "without falling rain are different scenes.")},
     "run.power": {
         "fail": ("The PC ran on battery, which makes it slower than on mains power.",
                  "Plug in the charger and run again.")},

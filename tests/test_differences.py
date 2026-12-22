@@ -106,6 +106,26 @@ class Differences(unittest.TestCase):
         self.flown("birch", 2, held={name: "0"}, run_weather="warn")
         self.assertEqual([item["id"] for item in self.of("alder", "birch")], ["weather"])
 
+    def test_a_rainy_flight_names_the_runners_without_a_rain_switch(self):
+        name = runners.resolve(self.cfg, "alder", None).prefix + "_RAIN_FIX"
+        self.program("alder", name.encode("ascii"))
+        self.program("birch", b"nothing about rain")
+        found = self.of("alder", "birch", flight_weather="rain")
+        self.assertEqual([(item["id"], item["runners"]) for item in found], [("rain", ["birch"])])
+        self.assertEqual([item["id"] for item in self.of("birch", flight_weather="rain")], ["rain"])
+        self.assertEqual(self.of("alder", flight_weather="rain"), [])
+        for other in (None, "fog", "overcast"):
+            self.assertEqual(self.of("alder", "birch", flight_weather=other), [])
+
+    def test_settings_that_switch_the_rain_off(self):
+        preset = presets.load_preset("a")
+        preset = dict(preset, settings=dict(preset.get("settings") or {}, rain_fix="off"))
+        definitions = [runners.resolve(self.cfg, "alder", None)]
+        found = differences.of_job(self.cfg, definitions, preset, own_preset=True, flight_weather="rain")
+        self.assertIn("switch falling rain off", found[-1]["text"])
+        self.assertFalse([item for item in differences.of_job(self.cfg, definitions, preset, own_preset=True)
+                          if item["id"] == "rain"])
+
 
 if __name__ == "__main__":
     unittest.main()

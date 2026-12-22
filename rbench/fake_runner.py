@@ -420,7 +420,8 @@ class Plugin:
         if population:
             line += ',"population":{"pedestrians":%d,"vehicles":%d,"radius_m":40}' % (12, 3)
         if weather:
-            line += ',"weather_hash":%d' % 1475689573
+            # The game shows "sunny" as the type of the save's season; any other weather comes back as it was set.
+            line += ',"weather_hash":%d' % (1475689573 if weather == 1632247697 else weather)
         self.events.write((line + "}\n").encode("ascii"))
         self.events.flush()
 

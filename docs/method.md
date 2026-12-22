@@ -27,6 +27,13 @@ when the runner's program has that name), and reads the weather back during the 
 on the time since the flight began, not on the number of frames, so a slow runner shows the same places at the same
 moments as a fast one, with fewer pictures.
 
+The route's weather is sunny. A job may ask for overcast, fog or rain instead: the plugin then sets that weather in
+every pass, which gives the run another fingerprint, so it is ranked only with runs in the same weather. The game
+leaves most falling rain out while the player roams free, and some runners bring it back. For a rainy flight rbench
+switches that on (`<PREFIX>_RAIN_FIX=1`, when the runner's program has the name) and does not rank a runner with the
+switch against one without it. The run's checks say which weather the game showed and whether the runner's log speaks of
+falling rain.
+
 The route is VIrage's reference track (an open benchmark route for this game, MIT licence, commit `67c564ae`).
 `routes/virage-reference.route.json` is generated from VIrage's track files by `tools/make_route.py`: it holds their
 zone settings and way-points unchanged, a model of the camera's path derived from the flight plugin's source, and the
@@ -240,7 +247,7 @@ check.
    - **blocking**: route (fingerprint), zones, preset (with it, whether the job asked for NVIDIA's Streamline layer at
      every start), the title's temporal anti-aliasing field, save, settings profile container, hook (`shvi` or
      `vise`), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source, the
-     weather (kept as the route set it, or changed on the way);
+     weather (which one, kept or changed on the way, and for rain whether the drops could be switched on);
      and the game's settings in force when both runs prove them and they differ. Builds are ranked together only when
      they agree in all of them; the largest such group is ranked when it is the only largest one, and the others are
      listed "not ranked" with the fields that differ.

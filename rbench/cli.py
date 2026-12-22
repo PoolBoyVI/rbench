@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from . import __version__, config, events, hosts, jobs, lock, providers, runners, runone, streamline, winutil
+from . import __version__, config, events, hosts, jobs, lock, providers, runners, runone, streamline, weather, winutil
 
 STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
@@ -80,6 +80,9 @@ def build_parser():
     run.add_argument("--streamline", choices=streamline.CHOICES, default="runner",
                      help="NVIDIA's Streamline layer: as the runner does by itself (default), or at every start in a "
                           "runner that has a switch for it")
+    run.add_argument("--weather", choices=weather.CHOICES, default=None,
+                     help="fly in this weather (default: the route's own, sunny); such runs are ranked only with runs "
+                          "in the same weather")
     run.add_argument("--label", default="", help="free text stored with the run")
     run.add_argument("--settings-xml", metavar="FILE", dest="settings_xml",
                      help="an experiment: put this file into the run's data folder as the game's own "
@@ -369,7 +372,9 @@ def cmd_list(cfg, out):
         zones = ",".join(str(zone) for zone in route_block.get("zones") or [])
         rows.append((
             name, str(record.get("status")), str((record.get("runner") or {}).get("name")),
-            str((record.get("preset") or {}).get("name")), zones + (" warm" if route_block.get("warm_lap") else ""),
+            str((record.get("preset") or {}).get("name")),
+            zones + (" %s" % route_block["weather"] if route_block.get("weather") else "")
+            + (" warm" if route_block.get("warm_lap") else ""),
             "%.2f" % fps if isinstance(fps, (int, float)) else "-", str(verdict or "-"),
             ",".join(record.get("flags") or []) or "-", str(record.get("label") or "")))
     widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]))]
@@ -584,8 +589,10 @@ def cmd_job(cfg, request_file, plan_only, out):
     except jobs.UsageError as error:
         _say(out, "wrong arguments: %s" % error)
         return runone.EXIT_USAGE
-    _say(out, "plan: preset %s, zones %s%s, %d run(s), order %s, estimate %s" % (
-        checked["preset"], checked["request"]["zones"], ", warm lap" if checked["request"]["warm"] else "",
+    sky = checked["runs"][0]["weather"]
+    _say(out, "plan: preset %s, zones %s%s%s, %d run(s), order %s, estimate %s" % (
+        checked["preset"], checked["request"]["zones"], ", weather %s" % sky if sky else "",
+        ", warm lap" if checked["request"]["warm"] else "",
         len(checked["runs"]), checked["request"]["order"], _duration(checked["estimate_s"])))
     for item in checked["runs"]:
         _say(out, "  %2d. %s (%s), repeat %d, about %s%s" % (
@@ -709,7 +716,7 @@ def main(argv):
                               input_method=arguments.input_method, label=arguments.label,
                               dry_run=arguments.dry_run, out=out, install_handlers=True,
                               settings_xml=arguments.settings_xml, build=arguments.build,
-                              streamline=arguments.streamline)
+                              streamline=arguments.streamline, flight_weather=arguments.weather)
         if arguments.command == "inspect":
             return cmd_inspect(arguments.program, out)
         if arguments.command == "timed":

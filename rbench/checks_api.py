@@ -218,18 +218,30 @@ def _windows(run_dir, run):
         return [], "the events could not be read (%s: %s)" % (type(error).__name__, error)
 
 
-def _weather_entries(run_dir, run=None):
-    """run.weather: the game kept the weather the route set. No entry when the events do not tell."""
+def _weather_entries(run_dir, run=None, log=None):
+    """run.weather: the game kept the weather the flight set. No entry when the events do not tell. For a run that
+    asked for a weather of its own also run.weather_asked (the game showed that one) and, in rain, run.rain (the
+    runner's log says that drops fall: the game shows a rainy sky without them)."""
     from rbench import scenario, weather
     held, hashes = scenario.weather_seen(scenario.read_events(os.path.join(run_dir, "scenario.jsonl")))
     if held is None:
         return []
     switched = ", ".join("%s=%s" % item for item in sorted(weather.variables_of_run(run).items()))
-    return [entry("run.weather", "pass" if held else "warn", "one weather for the whole flight",
+    more, choice = [], weather.choice_of_run(run)
+    if choice:
+        shown = weather.shows(choice, hashes[0])
+        more.append(entry("run.weather_asked", "unknown" if shown is None else "pass" if shown else "warn", choice,
+                          weather.name_of(hashes[0]), "scenario.jsonl weather_hash at the start of the flight"))
+    if choice in weather.WET:
+        line = next((text for text in (log or "").splitlines() if weather.RAIN_FALLS in text), None)
+        more.append(entry("run.rain", "pass" if line else "unknown", "falling rain",
+                          "the runner's log says that rain falls" if line else "",
+                          line or "no line of the runner's log says so"))
+    return more + [entry("run.weather", "pass" if held else "warn", "one weather for the whole flight",
                   "the weather stayed as set" if held else "the weather changed during the flight",
                   "scenario.jsonl weather_hash: %s%s" % (
-                      ", ".join(str(value) for value in hashes),
-                      "; the runner's own weather changes were switched off (%s)" % switched if switched else ""))]
+                      ", ".join(weather.name_of(value) for value in hashes),
+                      "; set by rbench: %s" % switched if switched else ""))]
 
 
 def _run_entries(run, windows, windows_problem):
@@ -857,9 +869,8 @@ def run_checks(run_dir):
     checks = []
     windows, windows_problem = _windows(run_dir, run)
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
-    checks.extend(_guarded("run", _weather_entries, run_dir, run))
-
     log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
+    checks.extend(_guarded("run", _weather_entries, run_dir, run, log.text if log else None))
     checks.extend(_guarded("run", _record_entries, run, profile, log))
     preset = None
     try:

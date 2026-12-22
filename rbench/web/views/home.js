@@ -115,7 +115,7 @@
         }
         const preset = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "preset");
         fill(chartSlot, RB.charts.card("Latest comparison",
-          `${preset ? "Preset " + preset[1].split(" ")[0] + ". " : ""}Each runner with all repeats of its last job; mean frame rate of the zones, higher is better.`,
+          `${preset ? "Preset " + preset[1].split(" ")[0] + ". " : ""}${RB.weatherOf(data) ? "Weather: " + RB.weatherOf(data) + ". " : ""}Each runner with all repeats of its last job; mean frame rate of the zones, higher is better.`,
           RB.charts.bars(rows, {label: "Mean frame rate of the zones per runner build"}), RB.rankTable(rows),
           RB.charts.legend(rows.map(r => ({name: r.name, color: r.color})).filter((v, i, a) => a.findIndex(x => x.name === v.name) === i),
             rows.some(r => r.hollow) ? h("span", null, h("span", {class: "dot dashed", "aria-hidden": "true"}), "not ranked") : null),

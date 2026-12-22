@@ -446,6 +446,23 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(plain["record"]["weather"], {"variables": {}})
         self.assertNotIn("LARP_WEATHER_FIX", plain["record"]["env"])
 
+    def test_a_flight_in_another_weather(self):
+        with mock.patch.object(runone.weather.settings_ini, "strings_in_exe", side_effect=lambda exe, names: set(names)):
+            wet = core_support.run_fake(self.work, dry_run=True, flight_weather="rain")
+        self.assertEqual(wet["code"], 0, wet["output"])
+        self.assertIn(", weather rain", wet["output"])
+        self.assertEqual(wet["record"]["route"]["weather"], "rain")
+        self.assertEqual(wet["record"]["weather"], {"variables": {"LARP_WEATHER_FIX": "0", "LARP_RAIN_FIX": "1"}})
+        self.assertEqual(wet["record"]["env"]["LARP_RAIN_FIX"], "1")
+        self.assertEqual(wet["record"]["env"]["BENCHMARK_P1_FLIGHT_WEATHER"], str(0x54A69840))
+        own = core_support.run_fake(self.work, dry_run=True, flight_weather="sunny")
+        self.assertNotIn("weather", own["record"]["route"])
+        self.assertNotEqual(own["record"]["route"]["fingerprint"], wet["record"]["route"]["fingerprint"])
+        self.assertEqual(own["record"]["route"]["fingerprint"],
+                         core_support.run_fake(self.work, dry_run=True)["record"]["route"]["fingerprint"])
+        self.assertEqual(core_support.run_fake(self.work, dry_run=True, flight_weather="snow")["code"],
+                         runone.EXIT_USAGE)
+
     def test_a_settings_file_for_the_experiment(self):
         # bench.py run --settings-xml: the file goes into the data folder before the start, recorded and flagged.
         xml = os.path.join(self.work, "probe-settings.xml")
