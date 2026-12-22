@@ -82,6 +82,7 @@ class WindowPlaceTest(unittest.TestCase):
         user32 = winutil.user32
         user32.SetLayeredWindowAttributes.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte, ctypes.c_uint32]
         game = self.window(50, 50, 400, 200)
+        winutil.raise_window(game)                          # above whatever else is on the desktop
         overlay = self.window(50, 50, 400, 200, extra=0x80000 | 0x20)
         user32.SetLayeredWindowAttributes(overlay, 0, 255, 2)
         winutil.raise_window(overlay)
