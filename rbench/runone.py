@@ -35,8 +35,8 @@ import threading
 import time
 import traceback
 
-from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, paths, providers, route, runners,
-               shots, streamline, supervise, weather, winutil)
+from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, memory, paths, providers, route,
+               runners, shots, streamline, supervise, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -1448,10 +1448,15 @@ def _fly_source(run, prepared, passes):
     _, foreign, builds = blocking_names(cfg)
     winutil.keep_awake(True)
     _start_runner(run, prepared)
+    watch = memory.Watch(run.proc.pid, practice=run.fake)
+
+    def emit(type, **data):
+        watch.event(type, data)
+        run.event(type, **data)
     run.supervisor = supervise.Supervisor(
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
-        bring_to_front=not run.fake, emit=run.event, foreign_folder=foreign_folder(cfg),
+        bring_to_front=not run.fake, emit=emit, foreign_folder=foreign_folder(cfg),
         frame_file_bytes=getattr(run.capture, "bytes_so_far", None))
     shooter = shots.Shooter(run.run_dir, log, speed=run.timing.speed, fake=run.fake,
                             hours=run.screenshots) if run.screenshots else None
@@ -1460,8 +1465,13 @@ def _fly_source(run, prepared, passes):
     try:
         outcome = run.supervisor.run()
     finally:
+        used = watch.close()
+        if used is not None:
+            run.record["memory"] = used
         if shooter is not None:
             run.record["screenshots"] = shooter.close()
+    if used is not None:
+        log("memory in the measured lap: %s" % memory.words(memory.of_run(run.record)))
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags
     for key in ("hook_ready", "first_event", "finished"):

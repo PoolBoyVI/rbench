@@ -1360,11 +1360,11 @@ def gpu_info():
     """The graphics card the game renders on, from DXGI (any vendor, no vendor tool):
     {"vendor": "nvidia"|"amd"|"intel"|"other", "vendor_id": "0x10DE", "name", "driver" (the vendor's own form,
     NVIDIA "560.94"), "driver_raw" (Windows' "32.0.15.6094"), "luid" ("0x00000000_0x0000ABCD", the form of the
-    PDH instance names), "chosen_by", "display_adapter" (name of the adapter of the primary output), "adapters"
-    (every adapter: vendor, name, luid, software)}. Never raises: when DXGI cannot be read, vendor is "other",
-    the other values are None and "error" says why."""
+    PDH instance names), "memory_mb" (the card's own memory), "chosen_by", "display_adapter" (name of the
+    adapter of the primary output), "adapters" (every adapter: vendor, name, luid, software)}. Never raises:
+    when DXGI cannot be read, vendor is "other", the other values are None and "error" says why."""
     empty = {"vendor": "other", "vendor_id": None, "name": None, "driver": None, "driver_raw": None, "luid": None,
-             "chosen_by": "none", "display_adapter": None, "adapters": []}
+             "memory_mb": None, "chosen_by": "none", "display_adapter": None, "adapters": []}
     try:
         adapters, high_performance = _dxgi_adapters()
     except Exception as error:
@@ -1381,7 +1381,8 @@ def gpu_info():
     if info["driver_raw"] is None and info["name"]:
         info["driver_raw"] = _registry_driver_version(info["name"])
         info["driver"] = vendor_driver_version(info["vendor"], info["driver_raw"]) if info["driver_raw"] else None
-    info.update(chosen_by=how, display_adapter=display_adapter, adapters=listing)
+    info.update(memory_mb=chosen.get("dedicated_memory_mb"), chosen_by=how, display_adapter=display_adapter,
+                adapters=listing)
     return info
 
 
@@ -1521,6 +1522,15 @@ def process_gpu_memory(samples, pid):
     return int(sum(values)) if values else None
 
 
+def card_gpu_memory(samples, luid):
+    """The dedicated video memory in use on one graphics card in bytes, all programs together, from the samples of
+    "GPU Adapter Memory(*)\\Dedicated Usage" (an instance is named luid_<luid>_phys_<n>). None when the card has no
+    instance or is not known."""
+    prefix = "luid_%s_" % str(luid).lower()
+    values = [float(value) for name, value in samples if str(name).lower().startswith(prefix)]
+    return int(sum(values)) if luid and values else None
+
+
 class GpuMemorySampler(GpuSampler):
     """The dedicated video memory of a process from PDH, read as often as asked: begin(), read(pid) -> bytes or
     None, close(). Works for every vendor; needs no rights. Never raises."""
@@ -1535,6 +1545,24 @@ class GpuMemorySampler(GpuSampler):
             if code != 0:
                 raise OSError("PdhCollectQueryData returned 0x%08X" % code)
             return process_gpu_memory(self._read(), pid)
+        except Exception as error:
+            self.error = "%s: %s" % (type(error).__name__, error)
+            return None
+
+
+class CardMemorySampler(GpuSampler):
+    """The same for a whole graphics card (its luid): begin(), read() -> bytes or None, close()."""
+
+    counter_path = "\\GPU Adapter Memory(*)\\Dedicated Usage"
+
+    def read(self):
+        if self._counter is None:
+            return None
+        try:
+            code = self._api.PdhCollectQueryData(self._query)
+            if code != 0:
+                raise OSError("PdhCollectQueryData returned 0x%08X" % code)
+            return card_gpu_memory(self._read(), self.luid)
         except Exception as error:
             self.error = "%s: %s" % (type(error).__name__, error)
             return None

@@ -185,6 +185,11 @@ The report also shows, per zone and only as information: the share of presents P
 the present modes, whether tearing was allowed, the share of frame times within 0.5 ms of 16.667 ms (the title's 60
 fps interval), and the median time on the graphics card and inside the `Present` call.
 
+A run also records the most memory the game used in the measured lap: its video memory and its RAM (Windows' working
+set), and how full the graphics card was with all programs together. rbench reads Windows' counters every two
+seconds, outside the game and only during measured flights. A timed run has the game's own two figures, read once a
+second. They are information and never decide a ranking.
+
 ## 7. The presets and the game settings they pin
 
 A preset (a file in `presets\`) states the rendering conditions once and how a runner is put into them: keys for
@@ -223,7 +228,7 @@ figures, a failed or aborted run).
 
 | Group | What it checks | Fails when | Warns when |
 | --- | --- | --- | --- |
-| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end | no pass finished; the PC ran on battery; the frames could not be seen | some passes missing; a flag (busy PC, runner ended by force, lid opened or closed during the run, ...) |
+| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; how full the graphics card's memory was (`run.video_memory`) | no pass finished; the PC ran on battery; the frames could not be seen | some passes missing; a flag (busy PC, runner ended by force, lid opened or closed during the run, ...); 95 % or more of the card's memory in use |
 | `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
 | `title` | the six pinned settings as the runner put them in; the game's start values are Series X; the game's settings file; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values | the container missing or rewritten; the temporal anti-aliasing field not the game's own value |
 | `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made, draws dropped or an exception inside a measured pass | a hitch line |

@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from . import __version__, config, display, hosts, lab, lock, runone, winutil
+from . import __version__, config, display, hosts, lab, lock, memory, runone, winutil
 from .events import Progress
 
 MODE = "timed"
@@ -292,9 +292,8 @@ class _Watch:
         self.count_from = 0.0           # looks before this moment are not counted (the player is clicking back in)
         self.recording_from = 0.0
         self.misses = []                # seconds into the recording of the looks that found another window in front
-        self.memory = {"working_set_peak_mb": None, "private_peak_mb": None, "vram_peak_mb": None, "samples": 0}
+        self.memory = memory.Peaks(target["pid"] if target else 0)
         self.next_memory = 0.0
-        self.video = None               # winutil.GpuMemorySampler while the recording runs
 
     def look(self):
         if self.cancel is not None and self.cancel.is_set():
@@ -318,43 +317,14 @@ class _Watch:
             self.look_at_memory()
 
     def look_at_memory(self):
-        """Once a second during the recording: the program's memory, for its peak (None stays when it cannot be
-        read, as for a program with more rights than rbench)."""
+        """Once a second during the recording: the program's memory, for its peak."""
         now = time.perf_counter()
-        if now < self.next_memory:
-            return
-        self.next_memory = now + 1.0
-        try:
-            found = winutil.process_memory(self.target["pid"])
-        except Exception:
-            found = None
-        try:
-            if self.video is None:
-                self.video = winutil.GpuMemorySampler().begin()
-            video = self.video.read(self.target["pid"])
-        except Exception:
-            video = None
-        if isinstance(video, int) and video > 0:
-            megabytes = round(video / 1048576.0, 1)
-            if self.memory["vram_peak_mb"] is None or megabytes > self.memory["vram_peak_mb"]:
-                self.memory["vram_peak_mb"] = megabytes
-        if not found:
-            return
-        self.memory["samples"] += 1
-        for key, name in (("working_set", "working_set_peak_mb"), ("private", "private_peak_mb")):
-            value = found.get(key)
-            if isinstance(value, int) and value > 0:
-                megabytes = round(value / 1048576.0, 1)
-                if self.memory[name] is None or megabytes > self.memory[name]:
-                    self.memory[name] = megabytes
+        if now >= self.next_memory:
+            self.next_memory = now + 1.0
+            self.memory.look()
 
     def close(self):
-        try:
-            if self.video is not None:
-                self.video.close()
-        except Exception:
-            pass
-        self.video = None
+        self.memory.close()
 
     def wait(self, seconds):
         until = time.perf_counter() + seconds
@@ -631,8 +601,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             state.record["timed"]["foreground"] = None if fake else {
                 "polls": watch.polls, "hits": watch.hits, "grace_s": FRONT_GRACE_S, "misses_at_s": watch.misses}
             state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
-            measured = watch.memory["samples"] or watch.memory["vram_peak_mb"] is not None
-            state.record["timed"]["memory"] = None if fake or not measured else dict(watch.memory)
+            state.record["timed"]["memory"] = dict(watch.memory.found) if watch.memory.measured and not fake else None
         runone._stop_capture(state)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)

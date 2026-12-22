@@ -80,6 +80,7 @@
   const num = v => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
   RB.num = num;
   RB.fmt = (v, d = 1) => num(v) ? Number(v).toFixed(d) : "-";
+  RB.gb = mb => num(mb) ? `${RB.fmt(mb / 1024, 1)} GB` : "not measured";
   RB.pct = v => num(v) ? (v > 0 ? "+" : "") + Number(v).toFixed(1) + " %" : "-";
   RB.stamp = text => {
     const m = /^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})/.exec(String(text || ""));

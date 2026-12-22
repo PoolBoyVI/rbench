@@ -285,6 +285,8 @@ A run's page shows:
   words with what it expected, what it found and where;
 - the **zone table**, a **frame-time chart** per zone (mean and worst per short time slice, with the long frames
   marked) and a **frame-time histogram**;
+- the **memory** the game used in the measured lap: video memory, RAM, and how full the graphics card was with all
+  programs together. A card that is nearly full gives a warning, because it can make a game stutter;
 - the **screenshots**, when the run took any: click one to see it large;
 - the **conditions** the run was made under, each with its class for comparisons (blocking, caveat, information);
 - the **capture** (how PresentMon ran) and the run's **files**.
@@ -312,6 +314,7 @@ rules are in [how rbench measures](method.md#9-comparing-runs); in short:
   warning; one valid run means its spread is not known.
 - **Charts.** The mean of zones per build, the frame rate per zone (grouped bars) and the repeat spread (one dot per
   run; hollow for an invalid run or one left out). Each has a legend, a tooltip and a table view.
+- **Memory.** The most video memory and RAM each build used in the measured lap. It never decides the ranking.
 - **Screenshots**, when a compared run has any: choose a place and two runs, and drag the line to go from one picture to
   the other. "Full size" shows them pixel for pixel. The two can be of different runners, builds or settings. Black bars
   that a runner draws around its picture are cut off first, so that the same place lies on the same place.

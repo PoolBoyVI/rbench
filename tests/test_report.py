@@ -569,6 +569,18 @@ class Compare(Folders):
         self.assertIn("- Left out, run 20261215T061500Z-alder-a: not checked: checks.json is absent.", text)
         self.assertIn("Lead: no lead: only one build has figures, so there is nothing to rank it against.", text)
 
+    def test_memory_is_shown_and_never_ranks(self):
+        first, second = self.pair()
+        self.assertNotIn("## Memory", report.compare([first, second]))
+        self.edit_run(first, lambda run: run.update(memory={"vram_peak_mb": 6144.0, "working_set_peak_mb": 10240.0}))
+        data = report.compare_data([first, second])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
+        self.assertEqual({build["runner"]: (build["vram_mb"], build["ram_mb"]) for build in data["builds"]},
+                         {"alder": (6144.0, 10240.0), "birch": (None, None)})
+        text = report.compare([first, second])
+        self.assertRegex(text, r"\| alder[^|]* \| 6\.0 GB \| 10\.0 GB \|")
+        self.assertRegex(text, r"\| birch[^|]* \| not measured \| not measured \|")
+
     def test_a_ranked_run_behind_another_window_is_a_caveat(self):
         first, second = self.pair()
         self.assertNotIn("not in front", report.compare([first, second]))

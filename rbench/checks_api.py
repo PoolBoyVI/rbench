@@ -112,7 +112,7 @@ import json
 import os
 import re
 
-from rbench import camcheck, display, fileio, gamesettings, logcheck, plainwords, presets, runners
+from rbench import camcheck, display, fileio, gamesettings, logcheck, memory, plainwords, presets, runners
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -290,7 +290,22 @@ def _run_entries(run, windows, windows_problem):
                          "; ".join(notes) or "none", evidence))
     out.append(_power_entry(machine))
     out.append(_display_entry(run))
+    out.extend(_memory_entries(run))
     return out
+
+
+def _memory_entries(run):
+    """run.video_memory: with a full card the driver moves the game's data to the PC's slower memory and back. Only for
+    a run that recorded how full the card was."""
+    found = memory.of_run(run)
+    share = memory.card_share(found)
+    if share is None:
+        return []
+    return [entry("run.video_memory", "warn" if share >= memory.NEARLY_FULL else "pass",
+                  "less than %.0f %% of the graphics card's memory in use" % (100 * memory.NEARLY_FULL),
+                  "%s of %s in use, all programs together" % (memory.gigabytes(found["card_used_mb"]),
+                                                              memory.gigabytes(found["card_mb"])),
+                  "run.json memory: the highest value in the measured lap")]
 
 
 def _display_entry(run):

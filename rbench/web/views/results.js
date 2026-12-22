@@ -60,17 +60,28 @@
     const extra = detail.timed;
     if (!extra) return null;
     const s = extra.smoothness, m = extra.memory || {};
-    const mb = value => value === null || value === undefined ? "not measured" : `${RB.fmt(value / 1024, 1)} GB`;
     return h("section", {class: "card mt16"},
       h("h2", null, "Smoothness and memory"),
       s ? RB.kv([["Stutters", String(s.stutters)], ["Frames over 16.7 ms (under 60 fps)", String(s.over_16_67ms)],
                  ["Frames over 33.3 ms (under 30 fps)", String(s.over_33_3ms)], ["Frames over 50 ms", String(s.over_50ms)],
                  ["Frames over 100 ms", String(s.over_100ms)],
                  ["Time lost beyond the 60 fps budget", `${RB.fmt(s.over_60fps_budget_pct, 1)} %`],
-                 ["RAM used by the game (peak)", mb(m.working_set_peak_mb)],
-                 ["Video memory used by the game (peak)", mb(m.vram_peak_mb)]]) :
+                 ["RAM used by the game (peak)", RB.gb(m.working_set_peak_mb)],
+                 ["Video memory used by the game (peak)", RB.gb(m.vram_peak_mb)]]) :
         RB.statusLine("info", "No frames to judge", extra.problem || null),
       h("p", {class: "sub small mt8"}, `${extra.stutter_rule ? extra.stutter_rule.charAt(0).toUpperCase() + extra.stutter_rule.slice(1) + ". " : ""}Memory is the program's own, read once a second during the recording.`));
+  }
+
+  // A flight's memory (a timed run has it on its own card above).
+  function memoryCard(detail) {
+    if (detail.timed) return null;
+    const m = detail.memory;
+    return h("section", {class: "card mt16"},
+      h("h2", null, "Memory"),
+      m ? h("div", {class: "mt8"}, RB.kv([["Video memory (game)", RB.gb(m.vram_mb)], ["RAM (game)", RB.gb(m.ram_mb)],
+        ["Video memory (all programs)", m.card_mb && m.card_used_mb ? `${RB.gb(m.card_used_mb)} of the card's ${RB.gb(m.card_mb)}` : "not measured"]])) :
+        RB.statusLine("info", "Not measured in this run", "Runs made before rbench read the game's memory have no figures."),
+      m ? h("p", {class: "sub small mt8"}, "The highest values in the measured lap, read every two seconds. They never decide a ranking.") : null);
   }
 
   function kpis(detail) {
@@ -227,6 +238,7 @@
       kpis(detail),
       h("div", {class: "grid g2 mt16"}, zonesCard(detail), checksCard(detail)),
       timedCard(detail),
+      memoryCard(detail),
       labCard(detail, id),
       RB.shots.runCard(sum.id || id, detail.screenshots),
       h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),

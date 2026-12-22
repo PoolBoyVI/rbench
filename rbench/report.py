@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamesettings, shots, streamline, weather
+from rbench import display, fileio, gamesettings, memory, shots, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -643,6 +643,7 @@ def _facts(run, results):
          % (machine.get("display") or "display not recorded", power, machine.get("power_plan") or "not recorded",
             machine.get("quiet_note") or _yes_no(machine.get("quiet")).lower())],
         ["Lid and screen", display.report_words(run)],
+        ["Memory", memory.words(memory.of_run(run))],
         ["Frame source", results.get("frame_source") or "not recorded"],
         ["Tool", "rbench %s" % (run.get("tool_version") or "version not recorded")],
     ]
@@ -1171,6 +1172,7 @@ def _run_entry(item):
         "fps_mean_of_zones": _number(results.get("fps_mean_of_zones")), "fps_pooled": _number(overall.get("fps_mean")),
         "frametime_p50_ms": _number(overall.get("frametime_p50_ms")),
         "low_1pct_fps": _number(overall.get("low_1pct_fps")), "zones": zones,
+        "memory": memory.of_run(run),
         "screenshots": (shots.of_run(run, item["dir"]) or {"taken": []})["taken"],
         "_display": build["display"], "_created": str(run.get("created_utc") or ""), "_verdict": verdict,
         "_key": comparability_key(item["run"], item["results"], item["checks"], item["dir"]),
@@ -1223,6 +1225,8 @@ def _aggregate(runner, key, runs):
         "p50_spread_pct": _spread([entry["frametime_p50_ms"] for entry in used]),
         "low_1pct_fps": _median([entry["low_1pct_fps"] for entry in used]),
         "fps_pooled": _median([entry["fps_pooled"] for entry in used]),
+        "vram_mb": _median([_dict(entry["memory"]).get("vram_mb") for entry in used]),
+        "ram_mb": _median([_dict(entry["memory"]).get("ram_mb") for entry in used]),
         "zones": zones,
         "_display": first["_display"],
         "_capped": sorted({zone for entry in used for zone in entry["_capped"]}, key=str),
@@ -1703,8 +1707,8 @@ def run_detail(run_dir):
     frames_over_100ms, worst_ms), "fps_mean_of_zones", "timing" ({world_reached_s, run_s}), "checks" ({counts,
     issues: the checks that did not pass, each with its sentence}), "flags" ([{flag, text}]), "conditions"
     ([{field, class, value}], value None = not recorded), "capture" ({backend, broker_version, tool}), "files"
-    ([{name, bytes}] of the folder's top level), "screenshots" ({taken, missed} of shots.of_run, None when the run was
-    not asked for any)}. Never raises for a damaged folder: what is missing is None or [].
+    ([{name, bytes}] of the folder's top level), "memory" (memory.of_run, None when not recorded),
+    "screenshots" ({taken, missed} of shots.of_run, None when the run was not asked for any)}. Never raises for a damaged folder: what is missing is None or [].
     For the local page only: an export goes through export.py, which sanitizes."""
     item = load_run(run_dir)
     run, results, checks = _dict(item["run"]), _dict(item["results"]), item["checks"]
@@ -1764,7 +1768,7 @@ def run_detail(run_dir):
         "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": key.get(field)} for field in KEY_FIELDS],
         "capture": {"backend": capture.get("backend"), "broker_version": capture.get("broker_version"),
                     "tool": capture.get("tool")},
-        "files": files, "screenshots": shots.of_run(run, run_dir),
+        "files": files, "memory": memory.of_run(run), "screenshots": shots.of_run(run, run_dir),
     }
 
 
@@ -1848,6 +1852,14 @@ def _compare_markdown(data, entries):
     lines.extend(_table(["#", "Runner build", "Mean of zones (fps)", "Runs used", "Spread", "vs leader",
                          "Median frame time (ms)", "1 % low (fps)", "Pooled fps (information)"], rows))
     lines.append("")
+
+    if any(build["vram_mb"] or build["ram_mb"] for build in builds):
+        lines.extend(["## Memory", "", "The most the game used in the measured flights, the median of the build's "
+                      "repeats. Information: it never decides the ranking.", ""])
+        lines.extend(_table(["Runner build", "Video memory", "RAM"],
+                            [[build["label"]] + [memory.gigabytes(value) if value else "not measured"
+                                                 for value in (build["vram_mb"], build["ram_mb"])] for build in builds]))
+        lines.append("")
 
     numbers = []
     for build in builds:

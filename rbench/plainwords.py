@@ -60,6 +60,10 @@ WORDS = {
         "fail": ("The game's picture could not be seen on any screen, so no frames could be measured properly.",
                  "Open the laptop's lid or switch the display on, then run again."),
         "warn": ("The laptop's lid or the display changed during the run.", SAME_SETTINGS)},
+    "run.video_memory": {
+        "warn": ("The graphics card's memory was nearly full: {observed}.",
+                 "That can make a game stutter. If it does, close other programs that use the graphics card, or try "
+                 "lower textures or a smaller output size.")},
     "run.record": {
         "fail": ("The run's record is missing or damaged.", RUN_AGAIN)},
     "conditions.environment_overrides": {

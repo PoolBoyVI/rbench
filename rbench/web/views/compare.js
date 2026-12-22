@@ -68,6 +68,20 @@
         h("div", {class: "mt8"}, data.excluded.map(e => RB.statusLine("info", RB.stamp(e.run), e.reason, RB.button("Open", () => RB.go("results", e.run), "ghost small"))))) : null);
   }
 
+  // What each build needs of the graphics card's memory and the PC's; nothing when no compared run recorded it.
+  function memoryCard(data) {
+    const builds = (data.builds || []).filter(b => b.vram_mb || b.ram_mb);
+    if (!builds.length) return null;
+    const missing = (data.builds || []).length - builds.length;
+    return h("section", {class: "card mt16"}, h("div", {class: "card-h"}, h("h2", null, "Memory"),
+        h("span", {class: "sub small"}, "the most the game used in the measured lap, median of the valid runs; it never decides the ranking")),
+      h("div", {class: "table-wrap"}, h("table", null,
+        h("thead", null, h("tr", null, h("th", null, "Runner"), h("th", null, "Build"), h("th", {class: "num"}, "Video memory"), h("th", {class: "num"}, "RAM"))),
+        h("tbody", null, builds.map(b => h("tr", null, h("td", null, RB.rn(b.runner)), h("td", null, RB.buildText(b.runner, b.label) || b.build),
+          h("td", {class: "num"}, RB.gb(b.vram_mb)), h("td", {class: "num"}, RB.gb(b.ram_mb))))))),
+      missing ? h("p", {class: "note mt8"}, `${missing} build(s) without figures: their runs were made before rbench read the game's memory.`) : null);
+  }
+
   function zoneChart(data) {
     const builds = data.builds || [];
     const rank = new Set((data.ranking || []).map(r => `${r.runner}|${r.build}`));
@@ -191,7 +205,7 @@
         RB.switchEl("Include invalid runs", includeInvalid, value => { includeInvalid = value; RB.render(); })),
         !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: each runner is compared with all repeats of its last job.") : null),
       picked.length ? [banner(data), rankingCard(data), zoneChart(data),
-        h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data)), RB.shots.compareCard(data)]
+        h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data)), memoryCard(data), RB.shots.compareCard(data)]
         : h("section", {class: "card"}, RB.empty("No valid run to compare yet.", "Run a benchmark", () => RB.go("run"))));
   };
 })();
