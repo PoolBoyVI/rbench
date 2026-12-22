@@ -431,6 +431,21 @@ class HarnessTest(unittest.TestCase):
         self.assertNotIn("LARP_STREAMLINE_LAZY", plain["record"]["env"])
         self.assertEqual(core_support.run_fake(self.work, dry_run=True, streamline="off")["code"], runone.EXIT_USAGE)
 
+    def test_the_runners_own_weather_changes_are_switched_off_for_a_route_with_a_weather(self):
+        with mock.patch.object(runone.weather.settings_ini, "strings_in_exe", side_effect=lambda exe, names: set(names)):
+            result = core_support.run_fake(self.work, dry_run=True)
+            self.assertEqual(result["code"], 0, result["output"])
+            self.assertEqual(result["record"]["weather"], {"variables": {"LARP_WEATHER_FIX": "0"}})
+            self.assertEqual(result["record"]["env"]["LARP_WEATHER_FIX"], "0")
+            with mock.patch.object(runone.weather, "set_by_route", return_value=False):
+                free = core_support.run_fake(self.work, dry_run=True)
+        self.assertNotIn("weather", free["record"])
+        self.assertNotIn("LARP_WEATHER_FIX", free["record"]["env"])
+        # A runner without the switch (here Python, the fake runner's program) starts as it always did.
+        plain = core_support.run_fake(self.work, dry_run=True)
+        self.assertEqual(plain["record"]["weather"], {"variables": {}})
+        self.assertNotIn("LARP_WEATHER_FIX", plain["record"]["env"])
+
     def test_a_settings_file_for_the_experiment(self):
         # bench.py run --settings-xml: the file goes into the data folder before the start, recorded and flagged.
         xml = os.path.join(self.work, "probe-settings.xml")

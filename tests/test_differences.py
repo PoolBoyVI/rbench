@@ -28,13 +28,15 @@ class Differences(unittest.TestCase):
         with open(self.programs[name], "wb") as handle:
             handle.write(data)
 
-    def flown(self, name, number, asked=None, **status):
+    def flown(self, name, number, asked=None, held=None, **status):
         definition = runners.resolve(self.cfg, name, None)
         folder = os.path.join(paths.runs_dir(self.cfg), "2026010%dT000000Z-%s-a" % (number, name))
         os.makedirs(folder)
         run = {"runner": {"name": name}, "build": {"key": definition.build_key}}
         if asked is not None:
             run["streamline"] = {"asked": "always", "variables": asked}
+        if held is not None:
+            run["weather"] = {"variables": held}
         checks = [{"id": key.replace("_", "."), "status": value} for key, value in status.items()]
         for file, data in (("run.json", run), ("checks.json", {"checks": checks})):
             with open(os.path.join(folder, file), "w", encoding="utf-8") as handle:
@@ -93,6 +95,16 @@ class Differences(unittest.TestCase):
         self.assertIn("birch let the weather change in its last flight", found[0]["text"])
         self.flown("birch", 2, run_weather="pass")
         self.assertEqual(self.of("alder", "birch"), [])
+
+    def test_a_flight_before_the_weather_was_held_says_nothing_about_the_next(self):
+        name = runners.resolve(self.cfg, "birch", None).prefix + "_WEATHER_FIX"
+        self.program("birch", b".." + name.encode("ascii") + b"..")
+        self.flown("alder", 1, run_weather="pass")
+        self.flown("birch", 1, run_weather="warn")
+        self.assertEqual(self.of("alder", "birch"), [])
+        # Held, and it changed all the same: that will happen again.
+        self.flown("birch", 2, held={name: "0"}, run_weather="warn")
+        self.assertEqual([item["id"] for item in self.of("alder", "birch")], ["weather"])
 
 
 if __name__ == "__main__":

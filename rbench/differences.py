@@ -4,7 +4,8 @@
 
 - settings: options of the preset that a runner does not take (mysettings.missing).
 - streamline: some of the runners load NVIDIA's Streamline layer and some do not.
-- weather: a runner let the game change the route's weather in its newest flight, and others did not.
+- weather: a runner let the game change the route's weather in its newest flight, and others did not. A flight made
+  before rbench switched a runner's own weather changes off (weather.py) says nothing about the next one.
 
 The witness is the newest run of the same build whose checks answer the question; for Streamline, without such a run,
 what the program's own log texts say it does while frame generation is off. What nobody can tell is not said: a missing
@@ -13,7 +14,7 @@ line here is no promise, the checks after the run decide.
 import json
 import os
 
-from . import library, mysettings, paths, runners, settings_ini, streamline
+from . import library, mysettings, paths, runners, settings_ini, streamline, weather
 
 LOOKBACK = 200                          # run folders looked at
 LEAVES_OUT = ("Streamline: not loaded, frame generation is off", "Streamline skipped at startup (FG is off")
@@ -21,10 +22,12 @@ LOADS = "Streamline: on;"
 
 
 def _statuses(cfg, definitions, always):
-    """{(runner, build): {"streamline": bool, "asked": bool, "weather": bool}} from the newest runs that tell.
-    streamline: the layer was in use (asked: with the runner's switch set); weather: it changed."""
+    """{(runner, build): {"streamline": bool, "asked": bool, "weather": bool or None}} from the newest runs that tell.
+    streamline: the layer was in use (asked: with the runner's switch set); weather: it changed (None: it did, but
+    the next flight will have the runner's switch set, which that one had not)."""
     need = {"weather", "streamline"} | ({"asked"} if always else set())
     wanted = {(definition.name, definition.build_key): {} for definition in definitions}
+    by_key = {(definition.name, definition.build_key): definition for definition in definitions}
     root = paths.runs_dir(cfg)
     try:
         names = sorted(os.listdir(root), reverse=True)[:LOOKBACK]
@@ -36,19 +39,24 @@ def _statuses(cfg, definitions, always):
         try:
             with open(os.path.join(root, name, "run.json"), "r", encoding="utf-8") as handle:
                 run = json.load(handle)
-            found = wanted.get((run["runner"]["name"], run["build"]["key"]))
+            key = (run["runner"]["name"], run["build"]["key"])
+            found = wanted.get(key)
             if found is None or need <= set(found):
                 continue
             with open(os.path.join(root, name, "checks.json"), "r", encoding="utf-8") as handle:
                 status = {check["id"]: check["status"] for check in json.load(handle)["checks"]}
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if status.get("run.weather") in ("pass", "warn"):
-            found.setdefault("weather", status["run.weather"] == "warn")
+        if status.get("run.weather") in ("pass", "warn") and "weather" not in found:
+            changed = status["run.weather"] == "warn"
+            if changed and not weather.variables_of_run(run) \
+                    and weather.hold_variables(_program(cfg, by_key[key]), by_key[key].prefix):
+                changed = None
+            found["weather"] = changed
         if status.get("conditions.streamline") in ("pass", "warn"):
             # The runner's own way and the asked-for one are two different answers.
-            key = "asked" if streamline.variables_of_run(run) else "streamline"
-            found.setdefault(key, status["conditions.streamline"] == "pass")
+            way = "asked" if streamline.variables_of_run(run) else "streamline"
+            found.setdefault(way, status["conditions.streamline"] == "pass")
     return wanted
 
 

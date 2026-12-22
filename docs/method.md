@@ -21,8 +21,11 @@ world, 449 seconds of measured flight in all.
 Each zone is flown as one pass. A pass moves the player to the zone's start, waits 14 seconds while the world loads
 around it (the warm-up), then flies a script camera along the zone's path at a fixed speed with a 50 degree field of
 view. The clock is set to 12:00 at the start of the pass and to 22:00 at the half-way point, so every zone is seen by
-day and by night, and the weather is fixed. The camera's position depends on the time since the flight began, not on
-the number of frames, so a slow runner shows the same places at the same moments as a fast one, with fewer pictures.
+day and by night, and the weather is one for the whole flight. Some runners carry a fix of their own for the story game
+that lets the game change a weather that stays set; rbench switches it off for its flights (`<PREFIX>_WEATHER_FIX=0`,
+when the runner's program has that name), and reads the weather back during the flight. The camera's position depends
+on the time since the flight began, not on the number of frames, so a slow runner shows the same places at the same
+moments as a fast one, with fewer pictures.
 
 The route is VIrage's reference track (an open benchmark route for this game, MIT licence, commit `67c564ae`).
 `routes/virage-reference.route.json` is generated from VIrage's track files by `tools/make_route.py`: it holds their
@@ -236,7 +239,8 @@ check.
 6. **Who is ranked together.** Every condition a run was made under is a field of one of three classes:
    - **blocking**: route (fingerprint), zones, preset (with it, whether the job asked for NVIDIA's Streamline layer at
      every start), the title's temporal anti-aliasing field, save, settings profile container, hook (`shvi` or
-     `vise`), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source;
+     `vise`), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source, the
+     weather (kept as the route set it, or changed on the way);
      and the game's settings in force when both runs prove them and they differ. Builds are ranked together only when
      they agree in all of them; the largest such group is ranked when it is the only largest one, and the others are
      listed "not ranked" with the fields that differ.

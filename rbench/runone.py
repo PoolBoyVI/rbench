@@ -36,7 +36,7 @@ import time
 import traceback
 
 from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, paths, providers, route, runners,
-               streamline, supervise, winutil)
+               streamline, supervise, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -1193,6 +1193,13 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
             % run.settings_xml)
     # With a save the plugin waits BENCHMARK_STABLE_SECONDS for the character to settle (design 7.4, WP-B).
     plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")))
+    held = {}
+    if weather.set_by_route(plugin_env):
+        held = weather.hold_variables(host.get("exe"), definition.prefix)
+        run.record["weather"] = {"variables": held}
+        if held:
+            log("the runner's own weather changes switched off, so that the route's weather stays: %s"
+                % ", ".join("%s=%s" % item for item in held.items()))
 
     run.staged = True                   # set first: clean-up undoes a staging that was cut short
     staged = providers.stage(provider, cfg, host, run_dir, input_method)
@@ -1209,7 +1216,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
     cache_dir = cache_dir_of(cfg, definition, run_dir)
     presets = module("presets")
-    instead = dict(instead, **always)
+    instead = dict(instead, **dict(always, **held))
     preset_env = dict(presets.runner_env(preset, definition), **instead)
     full_env, own_env = build_env(os.environ, definition, run_dir, cache_dir, host["host_dir"], preset_env,
                                   plugin_env, staged["env"], extra, runtime_dirs=host)

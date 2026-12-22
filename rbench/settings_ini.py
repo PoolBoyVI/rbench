@@ -266,6 +266,12 @@ def strings_in_exe(path, texts):
     return _strings[key]
 
 
+def switch_variables(exe, prefix, switch, value):
+    """{"<prefix>_<switch>": value} when the runner's program has that variable's name, else {}."""
+    name = "%s_%s" % (prefix, switch)
+    return {name: value} if exe and name in (strings_in_exe(exe, (name,)) or ()) else {}
+
+
 def _text(value):
     if isinstance(value, bool):
         return "on" if value else "off"

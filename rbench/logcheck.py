@@ -38,7 +38,7 @@ import os
 import re
 import time
 
-from rbench import presets, settings_ini, streamline
+from rbench import presets, settings_ini, streamline, weather
 
 FPS_COUNTER_SPAN_S = 1.1
 FPS_LINE_PERIOD_S = 5.0
@@ -330,7 +330,7 @@ def source_conditions(log, runner, preset, run, prefix=None):
     env = run.get("env") if isinstance(run.get("env"), dict) else {}
     generic = run.get("settings_generic") if isinstance(run.get("settings_generic"), dict) else {}
     instead = generic.get("variables") if isinstance(generic.get("variables"), dict) else {}
-    instead = dict(instead, **streamline.variables_of_run(run))
+    instead = dict(instead, **dict(streamline.variables_of_run(run), **weather.variables_of_run(run)))
     covered = _is_runner_log(log)
     nothing = log.problem or "runner.log has no line of a runner's start-up"
     out = []

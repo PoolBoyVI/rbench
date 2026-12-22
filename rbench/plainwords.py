@@ -42,8 +42,8 @@ WORDS = {
         "warn": ("Something unusual happened during the run: {observed}.", "")},
     "run.weather": {
         "warn": ("The weather changed during the flight, though the route sets one weather for all of it.",
-                 "Compare this run only with runs whose weather changed the same way. The runner lets the game change "
-                 "the weather, and rbench cannot switch that off.")},
+                 "Compare this run only with runs whose weather changed the same way. If it was made with an older "
+                 "rbench, run it again: rbench now switches off a runner's own weather changes where it can.")},
     "run.power": {
         "fail": ("The PC ran on battery, which makes it slower than on mains power.",
                  "Plug in the charger and run again.")},

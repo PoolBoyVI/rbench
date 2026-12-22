@@ -17,8 +17,7 @@ SWITCH = "STREAMLINE_LAZY"
 
 def always_variables(exe, prefix):
     """{variable: "0"} for a runner whose program has the switch, else {}."""
-    name = "%s_%s" % (prefix, SWITCH)
-    return {name: "0"} if exe and name in (settings_ini.strings_in_exe(exe, (name,)) or ()) else {}
+    return settings_ini.switch_variables(exe, prefix, SWITCH, "0")
 
 
 def variables_of_run(run):

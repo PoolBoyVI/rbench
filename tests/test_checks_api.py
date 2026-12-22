@@ -586,6 +586,9 @@ class Weather(unittest.TestCase):
                         handle.write(json.dumps({"event": event, "name": name, "weather_hash": value}) + "\n")
                 found = checks_api._weather_entries(root)
                 self.assertEqual([item["status"] for item in found], [wanted] if wanted else [])
+                run = {"weather": {"variables": {"LARP_WEATHER_FIX": "0"}}}
+                for item in checks_api._weather_entries(root, run):
+                    self.assertIn("switched off (LARP_WEATHER_FIX=0)", item["evidence"])
 
 
 if __name__ == "__main__":
