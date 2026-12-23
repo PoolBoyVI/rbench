@@ -210,7 +210,7 @@ def cmd_text(environment, prefix, program, arguments, log_path, exit_path):
             raise TrialError("%s holds a quote or a line break and cannot be written into a .cmd file" % name)
         lines.append('set "%s=%s"' % (name, value.replace("%", "%%")))
     lines.append('cd /d "%s"' % os.path.dirname(program))
-    lines.append('"%s" %s > "%s" 2>&1' % (program, " ".join(arguments), log_path))
+    lines.append('"%s" %s > "%s" 2>&1' % (program, " ".join(arguments).replace("%", "%%"), log_path))
     lines.append('> "%s" echo %%ERRORLEVEL%%' % exit_path)
     return "\r\n".join(lines) + "\r\n"
 
@@ -236,7 +236,13 @@ def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
         raise TrialError("run.json holds no runner command of the form <program> run <game> --execute")
     if sha256_file(program) != runner.get("exe_sha256"):
         raise TrialError("--program is not the program of that rbench run (its SHA-256 differs)")
-    game = plain_path(command[2], "the game's path in run.json")
+    game = command[2]
+    try:
+        game.encode("ascii")
+    except UnicodeEncodeError:
+        raise TrialError("the game's path is not plain ASCII, which this trial's start file cannot hold: %r" % game)
+    if '"' in game or not os.path.isabs(game):
+        raise TrialError("run.json holds no usable path of the game: %r" % game)
     if not os.path.isfile(game):
         raise TrialError("the game file of that run is not there any more: %s" % game)
     settings = runner_settings(record.get("env"), prefix)

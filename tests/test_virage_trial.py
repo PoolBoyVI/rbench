@@ -109,7 +109,7 @@ class Prepare(Base):
         super().setUp()
         self.program = write(os.path.join(self.work, "ports", "alder", "alder.exe"), b"constructed program")
         write(os.path.join(self.work, "ports", "alder", "xinput1_4.dll"), b"constructed proxy")
-        self.game = write(os.path.join(self.work, "game", "game.exe"), b"constructed game")
+        self.game = write(os.path.join(self.work, "the game", "game 100%.exe"), b"constructed game")
         self.dll = write(os.path.join(self.work, "virage", "tools", "virage.dll"), b"constructed flight file")
         self.run = os.path.join(self.work, "runs", "20260101T000000Z-alder-a")
         title = os.path.join(self.run, "data", "7952987A")
@@ -145,7 +145,7 @@ class Prepare(Base):
             raw = handle.read()
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"), "a .cmd file with Windows line ends")
         lines = raw.decode("ascii").split("\r\n")
-        values = dict(line[5:-1].split("=", 1) for line in lines if line.startswith('set "'))
+        values = dict(line[5:-1].replace("%%", "%").split("=", 1) for line in lines if line.startswith('set "'))
         run_out = os.path.join(out, "run")
         self.assertEqual({name: values[name] for name in values if name.startswith("ALDER")}, {
             "ALDER_RESOLUTION": "3840x2160", "ALDER_DLSS_PRESET": "K",
@@ -165,7 +165,7 @@ class Prepare(Base):
         self.assertEqual(lines[-4:], [
             'cd /d "%s"' % os.path.dirname(self.program),
             '"%s" run "%s" --execute --console series-x > "%s" 2>&1' % (
-                self.program, self.game, os.path.join(run_out, "runner.log")),
+                self.program, self.game.replace("%", "%%"), os.path.join(run_out, "runner.log")),
             '> "%s" echo %%ERRORLEVEL%%' % os.path.join(out, "exit.txt"), ""])
         self.assertEqual(sorted(os.listdir(run_out)), ["p5-path.csv", "p6-path.csv", "virage.dll"])
         kept = sorted(os.path.relpath(os.path.join(root, name), os.path.join(out, "data")).replace("\\", "/")
@@ -184,12 +184,14 @@ class Prepare(Base):
         cases = [({"out_dir": os.path.join(self.work, "full")}, "not empty"),
                  ({"out_dir": os.path.join(self.work, "with space")}, "a space"),
                  ({"dll": os.path.join(self.work, "nowhere.dll")}, "--dll is not a file"),
-                 ({"program": self.game}, "SHA-256 differs")]
+                 ({"program": write(os.path.join(self.work, "ports", "other.exe"), b"another")}, "SHA-256 differs")]
         for changes, wanted in cases:
             with self.assertRaises(virage_trial.TrialError) as caught:
                 self.prepare(**changes)
             self.assertIn(wanted, str(caught.exception))
         for changes, wanted in (({"command": ["a.exe", "play", self.game]}, "no runner command"),
+                                ({"command": ["a.exe", "run", self.game + "\u00e9", "--execute"]}, "not plain ASCII"),
+                                ({"command": ["a.exe", "run", "game.exe", "--execute"]}, "no usable path"),
                                 ({"runner": {"prefix": None}}, "no runner prefix"),
                                 ({"env": {"BIRCH_RESOLUTION": "1"}}, "no variable that starts with ALDER_")):
             self.record(changes)
