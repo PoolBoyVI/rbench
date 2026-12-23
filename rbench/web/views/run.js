@@ -273,24 +273,35 @@
       RB.button("Open the result", () => RB.go("results", result.run), "primary small"));
   }
 
-  function timedCard(ctx) {
+  // opts (the Lab testing screen): lab: the name of the Lab's build this is for (the Lab's standard is switched on
+  // and the label filled in), title, text, onRun() after a recording ended.
+  function timedCard(ctx, opts = {}) {
     const body = slot();
     const section = h("section", {class: "card mt16"},
-      h("h3", null, "Timed run: any runner, played by hand"),
-      h("p", {class: "sub"}, "Start the game the way you always do, then record it from here: a countdown, then a fixed time while you play the scene you name. No hook and no route are used, so it works with every runner. A played scene repeats less exactly than the flight above, and the game's settings are not checked: compare timed runs only with timed runs of the same scene."),
+      h("h3", null, opts.title || "Timed run: any runner, played by hand"),
+      h("p", {class: "sub"}, opts.text || "Start the game the way you always do, then record it from here: a countdown, then a fixed time while you play the scene you name. No hook and no route are used, so it works with every runner. A played scene repeats less exactly than the flight above, and the game's settings are not checked: compare timed runs only with timed runs of the same scene."),
       body);
     const panels = h("div", null, RB.runningTaskPanels(ctx, ["timed"], {title: "Timed run", recentMs: 10 * 60 * 1000}));
+    let waiting = false;               // no game was running when the card was drawn
     const draw = async () => {
       fill(body, RB.loading("Looking for running programs..."));
       let info;
       try { info = await RB.api.get("/api/timed"); } catch (error) { fill(body, RB.errorBox(error, "The running programs could not be listed")); return; }
       if (!ctx.alive) return;
-      if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: "", lab: false, upscaler: ""};
+      if (!timedForm) timedForm = {pid: null, scene: info.scenes[0] || "", own: "", seconds: info.seconds.default, countdown: info.countdown.default, label: "", lab: false, labFor: null, upscaler: ""};
       const standard = (info.standards || [])[0] || null;
+      if ((opts.lab || null) !== timedForm.labFor) {
+        // Another build of the Lab, or none any more: its name does not stay behind as the label of other runs.
+        if (opts.lab || timedForm.label === timedForm.labFor) timedForm.label = opts.lab || "";
+        timedForm.labFor = opts.lab || null;
+        timedForm.lab = !!(opts.lab && standard);
+        if (timedForm.lab) timedForm.seconds = Math.max(Number(timedForm.seconds), standard.default_seconds);
+      }
       const targets = info.targets || [];
       // The game is picked for the user; a browser or a chat window never is. With only such programs open, nothing
       // is picked and the card says to start the game.
       const games = targets.filter(t => !t.everyday);
+      waiting = !games.length;
       if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = games.length ? games[0].pid : null;
       const refresh = RB.button("Look again", () => { draw(); }, "ghost small");
       const result = slot();
@@ -315,7 +326,7 @@
             standard: standard && timedForm.lab ? standard.name : null, upscaler: standard && timedForm.lab ? timedForm.upscaler || null : null});
           RB.toast("good", `Go back to the game: recording starts in ${answer.countdown} s`);
           panels.prepend(RB.taskPanel(ctx, answer.task, {kind: "timed", title: `Timed run of ${answer.process}`,
-            onDone: record => { if (ctx.alive) fill(result, timedResult(record)); }}));
+            onDone: record => { if (ctx.alive) { fill(result, timedResult(record)); if (opts.onRun) opts.onRun(); } }}));
         } catch (error) {
           fill(result, RB.errorBox(error, "The timed run did not start"));
         }
@@ -356,8 +367,17 @@
         start, result, panels);
     };
     draw();
+    // On the Lab testing screen the game is about to be started: the card finds it by itself.
+    if (opts.lab) ctx.every(4000, async () => {
+      if (!waiting || document.hidden || body.contains(document.activeElement)) return;
+      waiting = false;
+      const info = await RB.api.get("/api/timed").catch(() => null);
+      waiting = true;
+      if (ctx.alive && info && (info.targets || []).some(t => !t.everyday)) draw();
+    });
     return section;
   }
+  RB.timedCard = timedCard;
 
   // ------------------------------------------------------------------ running
 
@@ -564,6 +584,9 @@
   RB.views.run = async ctx => {
     const job = RB.live.job;
     if (job && job.status === "running") { viewRunning(ctx); return; }
+    // #/run/only/<runner>: the form with that runner alone ticked (from the Lab testing screen).
+    const only = ctx.route.parts[0] === "only" ? ctx.route.parts[1] : null;
+    if (only && job) sessionStorage.setItem(dismissedKey, job.id);
     if (job && job.status !== "running" && sessionStorage.getItem(dismissedKey) !== job.id) {
       viewFinished(ctx, job);
       ctx.on(batch => { if (batch.some(ev => ev.type === "job_started")) RB.render(); });
@@ -572,6 +595,14 @@
     const [settings, current] = await Promise.all([RB.api.get("/api/settings").catch(() => null), RB.api.get("/api/jobs/current").catch(() => null)]);
     await RB.loadRunners();
     if (!ctx.alive) return;
+    if (only) {
+      if (!form) form = defaultForm(settings);
+      for (const r of RB.benchRunners()) {
+        const picked = form.picked[r.id] || (form.picked[r.id] = {build: r.default_build || (r.builds[0] && r.builds[0].key)});
+        picked.on = r.id === only;
+      }
+      RB.setHash("run");
+    }
     await viewSetupState(ctx, settings);
     if (current && current.status === "running" && !RB.jobRunning()) {
       ctx.main.prepend(h("div", {class: "banner warn mb16"}, RB.icon("warn", 18), h("div", {class: "t"},

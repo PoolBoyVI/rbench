@@ -10,7 +10,7 @@
 
   // ------------------------------------------------------------------ constants
 
-  RB.TABS = [["home", "Home"], ["setup", "Setup"], ["runners", "Runners"], ["run", "Run"], ["results", "Results"],
+  RB.TABS = [["home", "Home"], ["setup", "Setup"], ["runners", "Runners"], ["lab", "Lab testing"], ["run", "Run"], ["results", "Results"],
              ["compare", "Compare"], ["settings", "Settings"], ["about", "About"]];
   RB.EVENT_TYPES = ["job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
                     "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
@@ -839,6 +839,12 @@
   RB.githubLink = (url, text) => {
     if (typeof url !== "string" || !url.startsWith("https://github.com/")) return h("span", null, text || "");
     return h("a", {href: url, target: "_blank", rel: "noopener noreferrer"}, text || url);
+  };
+
+  // A page of the PortWatch Lab (its list, its report form), opened the same way.
+  RB.labLink = (url, text, cls) => {
+    if (typeof url !== "string" || !url.startsWith("https://portwatch-vi.xyz/lab/")) return h("span", null, text || "");
+    return h("a", {href: url, target: "_blank", rel: "noopener noreferrer", class: cls || null}, text || url);
   };
 
   // ------------------------------------------------------------------ start

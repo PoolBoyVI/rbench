@@ -206,6 +206,10 @@ footer{max-width:1280px;margin:0 auto;padding:0 24px 32px;color:var(--text-3);fo
 .task{margin-top:12px}
 .tasks > .task:first-child{margin-top:0}
 .rcard .kv{grid-template-columns:120px 1fr}
+.row.tight{gap:6px}
+.lab-score{text-align:right;line-height:1.2}
+.lab-score b{display:block;font-size:20px}
+.rcard > .row:last-child{margin-top:auto}
 .table-wrap.tall{max-height:460px;overflow:auto}
 .table-wrap.tall thead th{position:sticky;top:0;background:var(--surface);z-index:1}
 input.need{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}

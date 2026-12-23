@@ -638,8 +638,8 @@ class App:
             self.open_browser()
 
     def on_blocked(self, window, how, uri):
-        """The page tried to leave its origin: a https://github.com/ address may open in the default browser after
-        a question; anything else stays out."""
+        """The page tried to leave its origin: an address on GitHub or of the PortWatch Lab may open in the default
+        browser after a question; anything else stays out."""
         if how in ("navigation", "new_window") and hostbridge.allowed_url(uri):
             if self.bridge.confirm_open_url(uri):
                 try:

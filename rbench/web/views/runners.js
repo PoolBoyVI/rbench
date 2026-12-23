@@ -48,9 +48,9 @@
     return input;
   }
 
-  function pickTab(ctx, body, done) {
+  function pickTab(ctx, body, done, prefill) {
     const path = h("input", {type: "text", "aria-label": "Runner program", placeholder: "full path of the runner's .exe"});
-    const name = h("input", {type: "text", "aria-label": "Name"});
+    const name = h("input", {type: "text", "aria-label": "Name", value: (prefill && prefill.name) || ""});
     const shader = h("input", {type: "text", "aria-label": "Shader folder", placeholder: "found automatically"});
     const version = versionInput();
     const checks = slot(), taskSlot = slot();
@@ -118,7 +118,8 @@
       taskSlot);      // below the button: a progress box that appears must not move the button from under the pointer
   }
 
-  function releaseTab(ctx, body, done, prefill) {
+  // toSource(repo): the same repository on the Build from source tab, for a project without a usable release.
+  function releaseTab(ctx, body, done, prefill, toSource) {
     const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
     const pre = RB.switchEl("Include pre-releases", false, () => lookUp());
     const list = slot(), taskSlot = slot();
@@ -154,8 +155,10 @@
       if (!chosen || !chosenAsset) return;
       await startDownload({repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
     }, "primary", {disabled: true});
+    const sourceButton = () => h("div", {class: "row mt8"}, RB.button("Build it from source instead", () => toSource(repo.value.trim()), "small"));
     const fileWords = file => `${file.name}${file.size ? " (" + RB.bytes(file.size) + ")" : ""}`;
-    const checksWords = file => file && file.checks && [].concat(file.checks).length ? [].concat(file.checks).join(", ") : "no published SHA-256";
+    const hasChecks = file => !!(file && file.checks && [].concat(file.checks).length);
+    const checksWords = file => hasChecks(file) ? [].concat(file.checks).join(", ") : "no published SHA-256";
     const lookUp = async () => {
       if (!repo.value.trim()) return;
       fill(list, RB.loading("Asking GitHub..."));
@@ -183,10 +186,12 @@
         const choices = rel.choices || [];
         const known = rel.in_library || [];
         fill(detail, h("div", {class: "banner mt12"}, RB.icon(rel.asset || choices.length ? "info" : "warn", 18), h("div", {class: "t"},
-          rel.asset ? h("div", null, `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`)
+          rel.asset ? h("div", null, hasChecks(rel.asset) ? `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`
+            : `Download ${fileWords(rel.asset)} from github.com and keep only the runner program and its folders. The publisher gives no SHA-256 to check the file against.`)
             : choices.length ? h("div", null, "Download the build you pick from github.com, check it against the release's SHA-256 values, and keep only the runner program and its folders.")
             : h("div", null, rel.reason ? `This release cannot be added: ${rel.reason}.` : "This release has no Windows build rbench can use."),
           choices.length && !rel.asset ? choiceList(rel) : null,
+          rel.asset || choices.length ? null : sourceButton(),
           known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
           rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
           h("div", {class: "muted small"}, `Launchers, installers and scripts in the release are never run.${info.license_name || info.license ? " Licence: " + (info.license_name || info.license) + "." : ""}`))));
@@ -209,6 +214,7 @@
         releases.length ? h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
           h("th", null, "Release"), h("th", null, "Date"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
           : RB.statusLine("warn", "No release found", answer.note ? `${answer.note[0].toUpperCase()}${answer.note.slice(1)}.` : "This repository has no release with a Windows build."),
+        releases.length ? null : sourceButton(),
         releases.length && answer.note ? h("p", {class: "note"}, answer.note) : null,
         detail);
       if (releases.length) choose(releases[0]);
@@ -252,7 +258,7 @@
     return parts.length ? h("div", {class: "where"}, parts) : null;
   };
 
-  function sourceTab(ctx, body, done) {
+  function sourceTab(ctx, body, done, prefill) {
     const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
     const ref = RB.select("Version to build", [["", "newest release tag"], ["@head", "default branch (newest commit)"], ["@other", "other tag, branch or commit"]], "",
@@ -294,14 +300,17 @@
       planSlot,
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buildButton),
       taskSlot);
+    if (prefill && prefill.repo) repo.value = prefill.repo;
   }
 
-  // tab: "pick" | "release" | "source"; onAdded() after a runner was added.
+  // tab: "pick" | "release" | "source"; onAdded() after a runner was added. prefill: {repo, name} to fill in, the
+  // dialog's title, and next {text, go(id)}: what the end of the dialog offers with the runner that was added.
   RB.openAddRunner = (tab, onAdded, prefill) => {
     // The dialog's tasks follow the event stream through a context of their own, closed with the dialog.
     const ctx = {alive: true, offs: [], on(fn) { const off = RB.subscribe(batch => { if (this.alive) fn(batch); }); this.offs.push(off); return off; },
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
     const body = h("div");
+    const next = (prefill && prefill.next) || null;
     const names = [["pick", "Pick program"], ["release", "GitHub release"], ["source", "Build from source"]];
     const done = async record => {
       await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
@@ -316,17 +325,19 @@
           h("h2", null, result.added === false ? `${name || "This build"} was already in your library` : name ? `${name} is added` : "The runner is added"),
           h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
             : "It is checked and in your library. You can close this window."))),
-          h("div", {class: "row end mt12"}, RB.button("Add another runner", () => show(current), "ghost"), RB.button("Done", RB.closeModal, "primary")));
+          h("div", {class: "row end mt12"}, next && id ? null : RB.button("Add another runner", () => show(current), "ghost"),
+            RB.button(next && id ? "Close" : "Done", RB.closeModal, next && id ? "ghost" : "primary"),
+            next && id ? RB.button(next.text, () => { RB.closeModal(); next.go(id); }, "primary") : null));
         if (onAdded) onAdded(record);
         else if (RB.route().tab === "runners") RB.render();
       }
     };
     let current = "pick";
-    const show = id => {
+    const show = (id, repo) => {
       current = id;
       for (const b of buttons) b.setAttribute("aria-selected", b.dataset.tab === id ? "true" : "false");
       for (const b of buttons) b.tabIndex = b.dataset.tab === id ? 0 : -1;
-      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, id === tab ? prefill : null);
+      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, repo ? {repo} : prefill, repo => show("source", repo));
     };
     const buttons = names.map(([id, text]) => {
       const b = h("button", {type: "button", role: "tab", "data-tab": id, "aria-selected": "false"}, text);
@@ -426,6 +437,8 @@
     }
     startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "play", build: runner.default_build, start}), `Play: ${runner.display_name}`);
   }
+
+  RB.playMain = playMain;
 
   async function mainSave(runner) {
     const state = await RB.api.get(`/api/runners/${enc(runner.id)}/playthrough`);

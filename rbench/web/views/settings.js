@@ -174,7 +174,7 @@
 
   function privacyCard() {
     return card("Privacy and logs",
-      row("Telemetry", "none. Network only when you ask: GitHub (runners, VISE, update check), Microsoft NuGet and NVIDIA's GitHub (runtimes)", null),
+      row("Telemetry", "none. Network only when you ask: GitHub (runners, VISE, update check), portwatch-vi.xyz (the Lab testing list), Microsoft NuGet and NVIDIA's GitHub (runtimes)", null),
       row("Logs", "app.log, api.log, broker.log", RB.action("Open logs", () => RB.api.post("/api/logs/open"))),
       row("Diagnostics", "versions and checks without paths or names", RB.action("Copy", async () => {
         const data = await RB.api.get("/api/diagnostics");

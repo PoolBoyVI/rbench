@@ -9,8 +9,9 @@ whether the difference is larger than the noise.
 - **Status:** version 0.4.0. Tested with NVIDIA graphics cards; on AMD and Intel cards
   rbench uses preset b and marks the results "graphics vendor not verified". Windows 10 and 11, x64 only.
 - **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
-  compare. rbench lists no runner repositories: you add the ones you trust. Building a runner from source runs that
-  project's own build scripts on your PC, so build only projects you trust.
+  compare, and rbench recommends none: you add the ones you trust. (The Lab testing tab shows the public list of a
+  community tracker as it stands.) Building a runner from source runs that project's own build scripts on your PC, so
+  build only projects you trust.
 - rbench is not affiliated with the game's publisher or with the authors of any runner.
 
 ![The Compare screen with real results: Suspect v1.2.0 and Vodka v0.8.1, three runs each, 0.7 % apart, no lead called](docs/images/compare-example.png)
@@ -173,6 +174,20 @@ shares, and the settings the program itself knows.
 Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
 build (one administrator prompt) lets the runner set it; results show whether it was set.
 
+### Find runners to test: the Lab testing tab
+
+The [PortWatch Lab](https://portwatch-vi.xyz/lab/) is a community tracker that collects players' test reports. The
+Lab testing tab shows the runners it is testing now, with the Lab's own figures: how far testers get, frame rate,
+number of testers, and how many more are wanted. From there:
+
+- **Get it** opens "Add runner" with the repository filled in. For a project that is not on GitHub, rbench shows its
+  address; you download it yourself and pick its program.
+- **Test it** leads through a report: start the game (Play does it), record two minutes to the Lab's standard, then
+  open the numbers and the Lab's form. It also works with your own copy of a runner that rbench cannot add.
+
+Anyone can put a runner on that list, and rbench checks none of them: get only what you trust. rbench reads the list
+from the Lab's site when you open the tab and sends nothing; you file the report yourself.
+
 ## Run a benchmark
 
 Run tab. Choose:
@@ -292,6 +307,7 @@ driver settings) except the NVIDIA profile when you apply it.
 | Host | What for | When |
 | --- | --- | --- |
 | GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional VISE download | when you add or update a runner or download VISE; update checks at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
+| The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
 | Microsoft | the WebView2 Runtime, by Microsoft's installer | at install, only if the runtime is missing |

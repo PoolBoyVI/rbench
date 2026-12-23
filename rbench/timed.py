@@ -123,21 +123,23 @@ def runner_name(exe_name):
 
 def targets(cfg):
     """The programs a timed run can record now: [{"pid", "exe", "front"}], largest window first. A program is
-    listed when it has a visible window and is not one of the shell's or rbench's own."""
+    listed when it has a visible window and is not one of the shell's or rbench's own. The game that rbench's Play
+    started is rbench's child and still a game: it is listed, and first."""
     if (cfg or {}).get("fake"):
         return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True, "everyday": False}]
     areas = winutil.window_processes()
     front = winutil.foreground_pid()
     own = {os.getpid(), os.getppid()}
+    played = (_play_of_ours(cfg) or {}).get("runner_pid")
     found = []
     for process in winutil.list_processes():
         pid, name = process["pid"], process["name"]
-        if pid not in areas or pid in own or process.get("ppid") == os.getpid():
+        if pid not in areas or pid in own or (process.get("ppid") == os.getpid() and pid != played):
             continue
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
         found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
-    found.sort(key=lambda item: (item["exe"].lower() in DESKTOP_APPS, -item["area"], item["exe"].lower(),
+    found.sort(key=lambda item: (item["pid"] != played, item["exe"].lower() in DESKTOP_APPS, -item["area"], item["exe"].lower(),
                                  item["pid"]))
     # "everyday": a browser, a chat or a terminal, offered but never the program picked without being asked.
     return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"],
@@ -405,13 +407,31 @@ def _record(run_id, label, target, scene, seconds, countdown, machine, display_s
     }
 
 
-def _refuse_if_live(cfg):
+def _play_of_ours(cfg):
+    """What the run lock says while a play this rbench started runs (runone.play_once), else None."""
+    if not (cfg or {}).get("work_dir"):
+        return None
+    state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
+    info = info or {}
+    return info if state == "live" and info.get("play") and info.get("pid") == os.getpid() else None
+
+
+def _game_of_our_play(cfg, target):
+    """True when target is the game that rbench's own Play started. It is recorded under the play's lock, which
+    lasts as long as the game does; a recording never outlives its game (it then fails with runner_exited)."""
+    play = _play_of_ours(cfg)
+    return play is not None and (bool(cfg.get("fake")) or play.get("runner_pid") == target["pid"])
+
+
+def _refuse_if_live(cfg, target):
     if runone._job_in_this_process() is not None:
         raise TimedRefused("a job is running: a timed run waits until it has finished", "busy")
     held = lock.busy(cfg["work_dir"])
     if held is not None:
         raise TimedRefused("a %s is live (process %s): a timed run waits until it has finished" % (
             held["what"], held["info"].get("pid", "?")), "busy")
+    if _play_of_ours(cfg) is not None and not _game_of_our_play(cfg, target):
+        raise TimedRefused("rbench's Play is running: pick the game it started, or quit that game first", "busy")
 
 
 def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=None,
@@ -442,7 +462,7 @@ def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=None,
     if not isinstance(label, str) or len(label) > 200:
         raise TimedRefused("the label must be text of at most 200 characters", "invalid")
     target = resolve_target(cfg, process, pid)
-    _refuse_if_live(cfg)
+    _refuse_if_live(cfg, target)
     return {"target": target, "runner": runner_name(target["exe"]), "scene": scene, "label": label.strip(),
             "seconds": seconds, "countdown": countdown, "standard": record}
 
@@ -463,8 +483,10 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
     state = runone._Run(cfg, log)
     state.capture_factory = capture_factory
     try:
-        state.lock.acquire({"runner": name, "timed": True, "fake": fake}, notice=log,
-                           on_stale=lambda found: runone._finish_stale_run(found, log))
+        # (A lock that was not taken is neither changed nor released below: it stays the play's.)
+        if not _game_of_our_play(cfg, target):
+            state.lock.acquire({"runner": name, "timed": True, "fake": fake}, notice=log,
+                               on_stale=lambda found: runone._finish_stale_run(found, log))
     except lock.LockHeld as error:
         raise TimedRefused("a run or a play is live: %s" % error, "busy")
     except OSError as error:
@@ -503,6 +525,8 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             log("display: %s" % display.describe(state.display_start))
             state.record = _record(run_id, label, target, scene, seconds, countdown, machine, state.display_start,
                                    exe_sha256, asked["standard"])
+            if _play_of_ours(cfg) is not None:
+                state.record["timed"]["started_by"] = "rbench's Play started the program, as a normal game"
             if asked["standard"]:
                 log("to the %s standard, as the player says: %s" % (lab.TITLE, asked["standard"]["upscaler_words"]))
             if display.FLAG_NOT_SHOWN in display.run_flags(state.display_start, None):

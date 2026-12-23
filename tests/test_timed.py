@@ -91,6 +91,33 @@ class Arguments(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code, wrong)
 
 
+    def test_the_game_of_our_own_play_is_a_game(self):
+        # rbench's Play starts the game as its own child: it is listed first and may be recorded under the play's
+        # lock; another program waits until that game is closed, and rbench's other children stay out.
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        cfg = {"work_dir": work, "fake": False}
+        processes = [{"pid": 14, "ppid": os.getpid(), "name": "game.exe"},
+                     {"pid": 15, "ppid": os.getpid(), "name": "helper.exe"}, {"pid": 16, "ppid": 1, "name": "other.exe"}]
+        held = lock.RunLock(work)
+        with mock.patch.object(winutil, "list_processes", return_value=processes), \
+                mock.patch.object(winutil, "window_processes", return_value={14: 100, 15: 900, 16: 800}), \
+                mock.patch.object(winutil, "foreground_pid", return_value=14):
+            self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"])
+            held.acquire({"runner": "alder", "play": "profile"})
+            self.addCleanup(held.release)
+            self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"], "its game has not started yet")
+            held.update(runner_pid=14)
+            self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["game.exe", "other.exe"])
+            self.assertEqual(timed.prepare(cfg, pid=14, scene="Beach")["target"], {"pid": 14, "exe": "game.exe"})
+            with self.assertRaises(timed.TimedRefused) as caught:
+                timed.prepare(cfg, pid=16, scene="Beach")
+            self.assertEqual(caught.exception.code, "busy")
+            self.assertIn("pick the game it started", str(caught.exception))
+            held.update(play=None)              # a run of ours, not a play: nothing of it is offered
+            self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"])
+
+
 class Tones(unittest.TestCase):
     def test_the_tone_is_a_wave_file(self):
         import io
@@ -242,6 +269,17 @@ class FakeRun(Base):
         self.assertEqual(run["status"], "aborted")
         self.assertTrue(run["capture"], "the capture was stopped and its record kept")
         self.assertFalse(core_support.lock_exists(self.work))
+
+    def test_a_recording_during_our_own_play_leaves_the_plays_lock(self):
+        os.makedirs(self.work, exist_ok=True)
+        held = lock.RunLock(self.work)
+        held.acquire({"runner": "alder", "play": "profile"})
+        self.addCleanup(held.release)
+        before = lock.read_lock(lock.lock_path(self.work))
+        result, text = self.fly(seconds=20)
+        self.assertEqual(result["status"], "complete", text)
+        self.assertEqual(lock.read_lock(lock.lock_path(self.work)), before)
+        self.assertIn("rbench's Play started", read_json(result["run_dir"], "run.json")["timed"]["started_by"])
 
     def test_refused_with_nothing_started(self):
         for wrong, code in (({"process": "nope.exe"}, "not_found"), ({"scene": ""}, "invalid"),

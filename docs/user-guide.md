@@ -5,16 +5,16 @@ This guide goes through rbench's window screen by screen, then the data folder, 
 troubleshooting cases. The [README](../README.md) is the short version; [how rbench measures](method.md) explains the
 flight, the figures, the checks and the comparison rules.
 
-Contents: [The window](#the-window) · [Setup](#setup) · [Runners](#runners) · [Run](#run) · [Results](#results) ·
+Contents: [The window](#the-window) · [Setup](#setup) · [Runners](#runners) · [Lab testing](#lab-testing) · [Run](#run) · [Results](#results) ·
 [Compare](#compare) · [Settings](#settings) · [About](#about) · [Your data](#your-data) ·
 [The game must be on a screen](#the-game-must-be-on-a-screen) · [Troubleshooting](#troubleshooting) · [Command line](#command-line) ·
 [Portable data folder](#portable-data-folder-and-environment-variables)
 
 ## The window
 
-rbench's window has eight tabs: **Home**, **Setup**, **Runners**, **Run**, **Results**, **Compare**, **Settings** and
-**About**. The pill at the top right says what rbench is doing: "Ready", "Running 4/9" during a job, or "Setup
-incomplete". Every status is shown with an icon and a word; every chart has a table view; the tabs and all controls
+rbench's window has nine tabs: **Home**, **Setup**, **Runners**, **Lab testing**, **Run**, **Results**, **Compare**,
+**Settings** and **About**. The pill at the top right says what rbench is doing: "Ready", "Running 4/9" during a job,
+or "Setup incomplete". Every status is shown with an icon and a word; every chart has a table view; the tabs and all controls
 can be reached with the keyboard (Tab and the arrow keys).
 
 **Home** shows what is ready for a benchmark (data folder, game file, graphics card, runtimes, hook pack, capture,
@@ -161,6 +161,34 @@ does not import the controller library or has no prefix is refused with the reas
   copy in the play's own folder, so neither the benchmark save nor the folder you picked is changed.
 - **Open folder** opens the runner's library folder in Explorer.
 
+## Lab testing
+
+The runners the PortWatch Lab is testing now. The Lab is a community tracker that collects players' test reports; it
+has no connection with rbench. Its list is read from its site when you open the tab, kept for 15 minutes, and read
+again when you press Refresh (at most once a minute). Nothing is sent, and nothing is read while a benchmark or a
+recording runs. When the site cannot be reached, the last list rbench read stays on show and a line says why.
+
+**Playable** shows the builds testers get to play with, which are the ones worth measuring; **Wants testers** those
+the Lab still asks reports for; **In my library** those you have. Each card shows the Lab's score, how far testers
+get, the frame rate, the number of testers, how many more are wanted, and what testers with a graphics card of your
+kind report. These are the Lab's figures from other people's PCs, not measurements of rbench. "Under review" means
+that many new accounts reported on the build and the Lab's staff are checking.
+
+Anyone can put a runner on the list, and rbench checks none of them: get only what you trust.
+
+- **Get it** opens "Add runner" with the repository filled in: pick a release, or build it from source when the
+  project has no release for Windows. For a project that is not on GitHub the card shows its address as text;
+  download it yourself, then **Add a downloaded copy** picks its program.
+- **Test it** opens the steps to a report:
+  1. **Start the game.** Play starts the runner in your library with your main save, as on the Runners tab. Starting
+     it yourself works too, also with a runner that rbench cannot add.
+  2. **Record it.** The timed run (see [below](#timed-run-any-runner-played-by-hand)) with the Lab's standard
+     switched on and the build's name as the label. It finds the game by itself once it has a window.
+  3. **Report it.** Your recordings of this build, each with its numbers for the Lab's form, and a link that opens
+     the form in your browser. You fill it in and send it yourself.
+- **Fly the camera route**, at the end of that page, opens the Run tab with this runner ticked, to compare it with
+  your others under equal conditions.
+
 ## Run
 
 ### Before start
@@ -224,7 +252,8 @@ Below the job form. A timed run records a game that is **already running** for a
 starts nothing and puts nothing into the game: no hook pack, no route, no save and no settings. It therefore works
 with every runner, also one rbench cannot fly.
 
-1. Start the game the way you always do and play until you are where you want to measure.
+1. Start the game the way you always do, or with Play on the Runners tab, and play until you are where you want to
+   measure. While a game that Play started is running, only that game can be recorded.
 2. In rbench pick the **program to record** (the programs that have a window are listed; "Look again" reads the
    list anew), name the **scene** you are going to play (a suggestion or your own name), and choose how long to
    record (60 seconds unless you change it) and the countdown.

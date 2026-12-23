@@ -697,15 +697,20 @@ class Bridge(DataRoot):
         window.destroy()
         self.assertEqual(bridge.window_handle(), 0)
 
-    def test_only_github_addresses_open(self):
+    def test_only_github_and_the_labs_pages_open(self):
         bridge = host_dialogs.DesktopBridge(dry_run=True)
         for url in ("http://github.com/x", "https://github.com.example.org/", "https://example.com/",
+                    "https://portwatch-vi.xyz/", "https://portwatch-vi.xyz/lab/../x", "http://portwatch-vi.xyz/lab/",
+                    "https://portwatch-vi.xyz/lab/%2E%2e/x", "https://portwatch-vi.xyz.example.org/lab/",
+                    "https://portwatch-vi.xyz@example.org/lab/", "https://github.com:8443/x",
                     "file:///C:/x/a.exe", "javascript:alert(1)", None):
             with self.subTest(url=url):
                 with self.assertRaises(ValueError):
                     bridge.open_url(url)
         bridge.open_url("https://github.com/rbench/rbench/releases")
         self.assertEqual(bridge.calls, [("open_url", "https://github.com/rbench/rbench/releases")])
+        bridge.open_url("https://portwatch-vi.xyz/lab/#report/alder")
+        self.assertEqual(len(bridge.calls), 2)
         self.assertFalse(bridge.confirm_open_url("https://example.com/"))
 
     def test_open_path_needs_an_existing_path(self):

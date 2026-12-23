@@ -63,6 +63,7 @@ ROUTES = (
     ("POST", "/api/runners", "runners_add"),
     ("GET", "/api/github/releases", "github_releases"),
     ("POST", "/api/github/source-plan", "github_source_plan"),
+    ("GET", "/api/lab/builds", "lab_builds"),
     ("POST", "/api/runners/<id>/update", "runner_update"),
     ("PUT", "/api/runners/<id>", "runner_put"),
     ("DELETE", "/api/runners/<id>/builds/<key>", "runner_remove_build"),
@@ -441,8 +442,8 @@ class Api:
             raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
                 what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
 
-    def _refuse_during_tasks(self, what):
-        live = self.registry.running(kinds=HEAVY_TASKS)
+    def _refuse_during_tasks(self, what, besides=()):
+        live = self.registry.running(kinds=[kind for kind in HEAVY_TASKS if kind not in besides])
         if live:
             raise ApiError("busy", "%s waits until the %s task %s has finished or is cancelled" % (
                 what, live[0]["kind"], live[0]["id"]))
@@ -716,6 +717,17 @@ class Api:
             return fake_source_plan(repo, ref)
         return _module("library").plan_source(self.cfg, repo, ref)
 
+    def lab_builds(self, params, query, body):
+        """The builds the PortWatch Lab is testing (lablist.py), read from its site when the screen asks; never
+        while a benchmark or a recording runs."""
+        lablist = _module("lablist")
+        vendor = self.gpu()["vendor"]
+        if self.fake:
+            return lablist.fake_builds(vendor)
+        live = self.busy()
+        measuring = (live is not None and live.get("what") != "play") or bool(self.registry.running(kinds=("timed",)))
+        return lablist.builds(vendor, refresh=_flag(self.query_value(query, "refresh")), ask=not measuring)
+
     def runner_update(self, params, query, body):
         library = _module("library")
         body = _need_dict(body)
@@ -921,8 +933,11 @@ class Api:
         current = self._job_running()
         if current is not None:
             raise ApiError("busy", "job %s is running: a timed run waits until it has finished" % current["job"])
-        self._refuse_during_job("A timed run")
-        self._refuse_during_tasks("A timed run")
+        # A game that rbench's own Play started may be recorded like any other running game; timed.prepare refuses
+        # another program while a play runs.
+        if (self.busy() or {}).get("what") != "play":
+            self._refuse_during_job("A timed run")
+        self._refuse_during_tasks("A timed run", besides=("play",))
         ready = timed.prepare(self.cfg, **asked)
         owner = self._owner()
 

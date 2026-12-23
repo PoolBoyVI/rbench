@@ -9,7 +9,7 @@ DesktopBridge implements hostbridge.HostBridge:
                             window, on a thread of its own. Cancel answers None.
   open_path                 a folder in Explorer; a text file (LICENSE, NOTICE.md, a log) in its program or
                             Notepad; any other file is only selected in Explorer, never started.
-  open_url                  the default browser, for https://github.com/ addresses only (hostbridge.allowed_url).
+  open_url                  the default browser, for GitHub and the PortWatch Lab's pages only (hostbridge.allowed_url).
   window_handle             the app's window: it owns the administrator prompts (broker, NVIDIA profile).
   confirm_close             "Stop the run and close?" while busy; True at once when not busy.
 
@@ -238,9 +238,9 @@ class DesktopBridge:
             raise OSError("Windows could not open %s (ShellExecute %d)" % (path, code))
 
     def open_url(self, url):
-        """The default browser, for https://github.com/ addresses only."""
+        """The default browser, for hostbridge.allowed_url addresses only."""
         if not hostbridge.allowed_url(url):
-            raise ValueError("only https://github.com/ addresses are opened: %r" % (url,))
+            raise ValueError("%s: %r" % (hostbridge.ONLY_THESE, url))
         with self._lock:
             self.calls.append(("open_url", url))
         if self.dry_run:

@@ -13,6 +13,7 @@ import io
 import json
 import shutil
 import threading
+import time
 import types
 import unittest
 import urllib.parse
@@ -36,7 +37,8 @@ BIRCH_RUN = "20261102T093000Z-birch-a"
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
     ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
-    ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("POST", "/api/runners/<id>/update"),
+    ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("GET", "/api/lab/builds"),
+    ("POST", "/api/runners/<id>/update"),
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
@@ -303,6 +305,14 @@ class Contract(unittest.TestCase):
             keys(self, choice, "name", "size", "checks")
         self.assertTrue(any(release["reason"] and release["asset"] is None for release in with_pre["releases"]))
         self.assertEqual(self.env.call("GET", "/api/github/releases", query={"repo": ["not a repo"]})[0], 400)
+
+    def case_lab_builds(self):
+        data = self.ok("GET", "/api/lab/builds")
+        keys(self, data, "site", "source", "title", "fetched_utc", "updated_utc", "builds", "problem", "fake")
+        self.assertTrue(data["fake"])
+        for build in data["builds"]:
+            keys(self, build, "id", "name", "repo", "address", "page", "score", "reached", "playable", "fps",
+                 "testers", "reports", "wanted", "crashes_per_hour", "under_review", "windows_reports", "yours")
 
     def case_github_source_plan(self):
         data = self.ok("POST", "/api/github/source-plan", {"repo": "example/runner", "ref": "v1.2.0"})
@@ -812,6 +822,37 @@ class JobsAndTasks(unittest.TestCase):
                 self.assertTrue(jobs.wait(120))
         self.assertEqual(self.env.api.close_question()["busy"], False)
         self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
+
+    def test_the_labs_list_is_not_asked_for_while_something_is_measured(self):
+        from rbench import lablist
+        with mock.patch.object(self.env.api, "cfg", dict(self.env.cfg, fake=False)), \
+                mock.patch.object(lablist, "builds", return_value={}) as asked:
+            for busy, running, ask in ((None, [], True), ({"what": "play"}, [], True), ({"what": "run"}, [], False),
+                                       ({"job": "J1"}, [], False), ({"what": "play"}, [{"id": "T1"}], False)):
+                with mock.patch.object(self.env.api, "busy", return_value=busy), \
+                        mock.patch.object(self.env.registry, "running", return_value=running):
+                    code, data, _ = self.env.call("GET", "/api/lab/builds", query={"refresh": ["1"]})
+                    self.assertEqual(code, 200, data)
+                    self.assertEqual(asked.call_args.kwargs, {"refresh": True, "ask": ask}, (busy, running))
+
+    def test_a_game_that_play_started_can_be_recorded(self):
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "4000"}):
+            code, play, _ = self.env.call("POST", "/api/runners/alder/play", {"purpose": "profile"})
+            self.assertEqual(code, 200, play)
+            deadline = time.monotonic() + 60
+            while (self.env.api.busy() or {}).get("what") != "play" and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(self.env.api.busy()["what"], "play")
+            target = self.env.call("GET", "/api/timed")[1]["targets"][0]
+            code, data, _ = self.env.call("POST", "/api/timed", {"pid": target["pid"], "process": target["exe"],
+                                                                "scene": "Beach", "seconds": 20, "countdown": 3})
+            self.assertEqual(code, 200, data)
+            self.assertEqual(self.env.wait_task(data["task"])["result"]["status"], "complete")
+            self.assertEqual(self.env.registry.get(play["task"])["status"], "running", "the game goes on")
+            self.assertEqual(self.env.api.busy()["what"], "play")
+            self.env.call("POST", "/api/tasks/%s/cancel" % play["task"])
+            self.env.wait_task(play["task"])
+        self.assertIsNone(self.env.api.busy())
 
     def test_a_job_waits_for_a_download(self):
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"}):

@@ -19,10 +19,10 @@ from rbench import api
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "rbench", "web")
-VIEWS = ("home", "setup", "runners", "run", "results", "compare", "settings", "about")
+VIEWS = ("home", "setup", "runners", "lab", "run", "results", "compare", "settings", "about")
 FILES = ["index.html", "app.css", "app.js", "charts.js", "shots.js", "icons.svg"] + ["views/%s.js" % name for name in VIEWS]
 SVG_NS = "http://www.w3.org/2000/svg"
-ALLOWED_URL_PREFIXES = (SVG_NS, "https://github.com/")
+ALLOWED_URL_PREFIXES = (SVG_NS, "https://github.com/", "https://portwatch-vi.xyz/lab/")
 METHODS = {"get": "GET", "text": "GET", "src": "GET", "post": "POST", "put": "PUT", "del": "DELETE"}
 SINKS = (r"\.innerHTML\b", r"\.outerHTML\b", r"\binsertAdjacentHTML\b", r"\bdocument\.write(ln)?\b", r"\beval\s*\(",
          r"\bnew\s+Function\b", r"\bsetAttribute\s*\(\s*['\"`]style['\"`]", r"\.cssText\b", r"\bsrcdoc\b",
@@ -469,10 +469,22 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("RB.hold(stopButton", draw)
 
     def test_the_release_tab_uses_the_whole_answer(self):
-        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done, prefill) {", "\n  }\n")
+        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done, prefill, toSource) {", "\n  }\n")
         for needed in ("rel.choices", "rel.reason", "rel.note", "rel.in_library", "answer.note",
                        "asset: chosenAsset", 'type: "radio", name: "asset"'):
             self.assertIn(needed, tab)
+
+    def test_the_lab_screen_shows_the_list_as_text(self):
+        # The names and addresses are other people's: no runner is named here, and only a GitHub repository or a
+        # page of the Lab becomes a link.
+        source = read("views/lab.js")
+        self.assertIn("Get only what you trust", source)
+        self.assertIn("sends nothing", source)
+        self.assertIn("RB.githubLink(`https://github.com/${build.repo}`", source)
+        self.assertIn("RB.labLink(build.page", source)
+        self.assertNotIn("href", source)
+        app = read("app.js")
+        self.assertIn('url.startsWith("https://portwatch-vi.xyz/lab/")', app)
 
     def test_the_source_plan_is_shown_as_it_is(self):
         source = read("views/runners.js")
@@ -489,7 +501,7 @@ class ReviewFixes(unittest.TestCase):
 
     def test_a_picked_program_gets_a_version(self):
         source = read("views/runners.js")
-        pick = block_after(source, "function pickTab(ctx, body, done) {", "\n  }\n")
+        pick = block_after(source, "function pickTab(ctx, body, done, prefill) {", "\n  }\n")
         self.assertIn("version: version.value.trim() || null", pick)
         self.assertIn("!found.build_id", pick)
         self.assertRegex(source, r'/update`, \{kind: "picked", version: version\.value\.trim\(\) \|\| null\}')

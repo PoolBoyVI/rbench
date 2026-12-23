@@ -7,8 +7,8 @@ Explorer, the default browser and the window handle that owns an administrator p
 this interface, so it runs unchanged without a window: NullBridge answers every picker with None (the user
 "cancelled") and opens nothing, and tools/dev_server.py has a bridge of its own for a browser.
 
-open_url() may open only https://github.com/ addresses (allowed_url); a host checks with it before it starts the
-default browser. PURPOSES names what each picker of POST /api/dialog/file and /api/dialog/folder is for: its title
+open_url() may open only addresses on GitHub and the PortWatch Lab's pages (allowed_url); a host checks with it
+before it starts the default browser. PURPOSES names what each picker of POST /api/dialog/file and /api/dialog/folder is for: its title
 and, for files, its filters.
 """
 import os
@@ -33,7 +33,9 @@ FOLDER_PURPOSES = {
     "export": "Choose the folder to export to",
     "data_folder": "Pick a runner's data folder (the folder that holds 7952987A)",
 }
-URL_PREFIX = "https://github.com/"
+# What may open in the default browser: GitHub, and the PortWatch Lab's pages (its report form; lablist.SITE_URL).
+URL_PREFIXES = ("https://github.com/", "https://portwatch-vi.xyz/lab/")
+ONLY_THESE = "only GitHub addresses and the PortWatch Lab's pages are opened"
 
 
 class HostBridge(Protocol):
@@ -48,7 +50,7 @@ class HostBridge(Protocol):
     def open_path(self, path):                      # Explorer on a folder (or the file's default program)
         ...
 
-    def open_url(self, url):                        # the default browser; https://github.com/ only
+    def open_url(self, url):                        # the default browser; allowed_url addresses only
         ...
 
     def window_handle(self):                        # the owner window of an administrator prompt (0: none)
@@ -59,17 +61,18 @@ class HostBridge(Protocol):
 
 
 def allowed_url(url):
-    """True for an https://github.com/... address without user info or an odd port (the only kind the app opens
+    """True for an address below one of URL_PREFIXES without user info or an odd port (the only kind the app opens
     in the default browser)."""
-    if not isinstance(url, str) or not url.startswith(URL_PREFIX):
+    if not isinstance(url, str) or not url.startswith(URL_PREFIXES):
         return False
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return False
-    return parts.scheme == "https" and parts.hostname == "github.com" and parts.port is None and \
-        parts.username is None and parts.password is None and "\\" not in url and not any(
-            ord(char) < 33 for char in url)
+    # A path that climbs out ("/lab/../") would leave the part of the site that is allowed.
+    return parts.scheme == "https" and parts.port is None and parts.username is None and parts.password is None \
+        and "\\" not in url and not any(ord(char) < 33 for char in url) \
+        and not any(part in ("..", ".") for part in urllib.parse.unquote(parts.path).split("/"))
 
 
 class NullBridge:
@@ -92,7 +95,7 @@ class NullBridge:
 
     def open_url(self, url):
         if not allowed_url(url):
-            raise ValueError("only https://github.com/ addresses are opened: %r" % (url,))
+            raise ValueError("%s: %r" % (ONLY_THESE, url))
         self.calls.append(("open_url", url))
 
     def window_handle(self):
