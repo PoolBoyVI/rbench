@@ -169,7 +169,8 @@ again when you press Refresh (at most once a minute). Nothing is sent, and nothi
 recording runs. When the site cannot be reached, the last list rbench read stays on show and a line says why.
 
 **Playable** shows the builds testers get to play with, which are the ones worth measuring; **Wants testers** those
-the Lab still asks reports for; **In my library** those you have. Each card shows the Lab's score, how far testers
+the Lab still asks reports for; **In my library** those you have (found by the
+repository, or by the name where the Lab gives no repository on GitHub). Each card shows the Lab's score, how far testers
 get, the frame rate, the number of testers, how many more are wanted, and what testers with a graphics card of your
 kind report. These are the Lab's figures from other people's PCs, not measurements of rbench. "Under review" means
 that many new accounts reported on the build and the Lab's staff are checking.

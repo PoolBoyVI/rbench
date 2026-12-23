@@ -17,10 +17,11 @@
   // What the list shows; it survives a change of screen (not a reload).
   const shown = {which: "playable", q: ""};
 
-  // The runner of the library that is this build: the same repository, or a picked program under the same name.
+  // The runner of the library that is this build: the same repository; by its name only where one of the two names no
+  // repository on GitHub (a picked program, a project the list gives no address for), since a copy may share a name.
   const runnerOf = build => (RB.data.runners || []).filter(RB.isLibrary).find(r => {
-    const source = r.source || {};
-    return source.repo ? !!build.repo && same(source.repo, build.repo) : same(r.display_name, build.name);
+    const repo = (r.source || {}).repo;
+    return repo && build.repo ? same(repo, build.repo) : same(r.display_name, build.name);
   }) || null;
 
   const WHICH = [["playable", "Playable", b => b.playable], ["wanted", "Wants testers", b => b.wanted > 0],
@@ -39,7 +40,7 @@
   }
 
   const address = build => build.repo ? RB.githubLink(`https://github.com/${build.repo}`, build.repo)
-    : build.address ? h("span", {class: "row"}, h("code", {class: "mono copyable break"}, build.address),
+    : build.address ? h("span", {class: "row nowrap top"}, h("code", {class: "mono copyable break"}, build.address),
       RB.button("Copy", () => RB.copy(build.address, "Address copied"), "ghost small", {"aria-label": `Copy the address of ${build.name}`}))
     : "The Lab's list names no address for it.";
 

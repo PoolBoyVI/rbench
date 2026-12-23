@@ -139,8 +139,8 @@ def targets(cfg):
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
         found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
-    found.sort(key=lambda item: (item["pid"] != played, item["exe"].lower() in DESKTOP_APPS, -item["area"], item["exe"].lower(),
-                                 item["pid"]))
+    found.sort(key=lambda item: (item["pid"] != played, item["exe"].lower() in DESKTOP_APPS, -item["area"],
+                                 item["exe"].lower(), item["pid"]))
     # "everyday": a browser, a chat or a terminal, offered but never the program picked without being asked.
     return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"],
              "everyday": item["exe"].lower() in DESKTOP_APPS} for item in found[:TARGETS_LIMIT]]
