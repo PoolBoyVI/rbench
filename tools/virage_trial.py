@@ -3,7 +3,7 @@
 r"""A trial, not a part of rbench's runs: can VIrage's released virage.dll fly the route when rbench's own
 controller proxy loads it, with no save, no script hook and no frame capture inside the game?
 
-Three commands. None of them starts anything; `prepare` only writes files into a new folder.
+Four commands. Only `close` touches a running program, and only the trial's own game.
 
     python -I tools/virage_trial.py check <folder>
         rbench's own camera check and event reader over a folder that holds scenario.jsonl and the
@@ -17,13 +17,20 @@ Three commands. None of them starts anything; `prepare` only writes files into a
         settings of that rbench run, the route's settings for zones 1 to 6 (rbench.route.plugin_env), the
         proxy told to load the copy of virage.dll in <out>\run, and a data folder of its own that holds the
         settings file and the profile settings of that run and no save. Nothing of rbench is changed.
+        fly.cmd refuses to start the game when it is itself started as administrator (exit code 98).
 
     python -I tools/virage_trial.py status <out>
-        Where a started trial stands, in one word on the last line: WAITING, FLYING, FINISHED, ERROR or ENDED.
+        Where a started trial stands, in one word on the last line: NOT_STARTED, WAITING, FLYING, FINISHED,
+        ERROR, WRONG_DATA_FOLDER or ENDED.
+
+    python -I tools/virage_trial.py close <out>
+        Closes the trial's game as rbench closes a runner after a flight: the close message to its window,
+        and an end by force only when it has not gone after 90 seconds. It acts on one process only: the one
+        whose program file is the --program that prepare was given.
 
 What the trial leaves out on purpose: no PresentMon, so no frame rates; no accept presses and no camera nudge
 (virage.dll needs none); BENCHMARK_FRAME_FILE and BENCHMARK_METRICS_DIR are never set (rbench measures from
-outside). The game is not closed by this tool: whoever started it closes it.
+outside).
 
 Standard library only; uses rbench's own modules from this checkout.
 """
@@ -34,6 +41,7 @@ import json
 import os
 import shutil
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -43,13 +51,19 @@ ROUTE_NAME = "virage-reference"
 TITLE_FOLDER = "7952987A"
 STARTUP_TIMEOUT_S = 1800                # a first start may still build shaders; rbench's own block says 300
 LEFT_OUT = ("DATA_DIR", "CACHE_DIR", "SHADER_REPLACE", "INPUT_SCRIPT")      # paths of the rbench run itself
+SHADER_REPLACE = "shader-replace"
 FAMILIES = ("LARP_", "VICTORY_", "KELVAROQ_", "VISE_", "VKD3D_", "RBENCH_", "BENCHMARK_", "VIRAGE_")
 NEVER_SET = ("BENCHMARK_FRAME_FILE", "BENCHMARK_METRICS_DIR", "VIRAGE_SCOUT", "BENCHMARK_SCOUT_DIR",
              "RBENCH_KEYS_FILE")
-REFUSALS = ("unexpected code", "nothing patched", "no tick")
+# What the flight file says when its start did not work (texts of the pinned release, matched as pieces).
+REFUSALS = ("unexpected code", "nothing patched", "no tick", "prologue not refused", "cannot open scenario.jsonl")
+PATCHED = "tick after script_call"      # its last line of a start that worked
 PROFILE_SETTINGS = os.path.join("saves", "*", "*", "SettingsProfileSettings~*")
 TRIAL_FILE = "trial.json"
 SCHEMA = "rbench-virage-trial-1"
+ELEVATED_EXIT = 98
+HIGH_INTEGRITY = "S-1-16-12288"
+CLOSE_WAITS_S = (30.0, 60.0)
 
 
 class TrialError(Exception):
@@ -88,7 +102,7 @@ def data_folder_of(folder):
 
 
 def written_files(data, limit=80):
-    """[(relative path, bytes)] of the files below a data folder, names only."""
+    """([(relative path, bytes)] of the first files below a data folder, how many there are): names only."""
     found = []
     for root, dirs, names in os.walk(data):
         dirs.sort()
@@ -102,6 +116,30 @@ def written_files(data, limit=80):
     return found[:limit], len(found)
 
 
+def beside_line(zone, rows):
+    """For a straight zone: how far the first and the last sample lie beside the route's line, whatever their time
+    along it. The line's start height rests on a constant measured in flights from a save; a flight that starts
+    another way may read back another height, which is a matter of the route file and not of the flying."""
+    position = zone.get("position") or {}
+    if position.get("model") != "linear" or len(rows) < 2:
+        return []
+    try:
+        start, end = [float(v) for v in position["A"][:3]], [float(v) for v in position["B"][:3]]
+    except (KeyError, TypeError, ValueError):
+        return []
+    along = [b - a for a, b in zip(start, end)]
+    length = sum(d * d for d in along)
+    if length <= 0:
+        return []
+    texts = []
+    for seconds, point, _yaw in (min(rows, key=lambda row: row[0]), max(rows, key=lambda row: row[0])):
+        share = sum((p - a) * d for p, a, d in zip(point, start, along)) / length
+        off = [p - (a + d * share) for p, a, d in zip(point, start, along)]
+        height = off[2] if abs(off[2]) >= 0.0005 else 0.0          # never "-0.000"
+        texts.append("%.3f m (%+.3f m in height) at %.1f s" % (sum(v * v for v in off) ** 0.5, height, seconds))
+    return ["beside the route's straight line: %s" % ", ".join(texts)]
+
+
 def check(folder, out=print):
     """The camera check and the event order of every pass; True when all six pass."""
     plan = route.load_route(ROUTE_NAME)
@@ -113,7 +151,12 @@ def check(folder, out=print):
     marks = scenario.session_marks(events)
     out("events: %d read; flight finished: %s; error reported: %s" % (
         len(events), "yes" if marks["finished_qpc"] is not None else "NO", marks["error"] or "none"))
-    good = marks["finished_qpc"] is not None and not marks["error"]
+    why = []
+    if marks["finished_qpc"] is None:
+        why.append("the events have no end of the session (finish/session)")
+    if marks["error"]:
+        why.append("the flight file reported the error '%s'" % marks["error"])
+    good = not why
     for row in scenario.pass_status(events, passes):
         number, zone_number = row["pass"], row["zone"]
         head = "pass %s (zone %s %s)" % (number, zone_number, row["name"])
@@ -122,7 +165,7 @@ def check(folder, out=print):
             good = False
         zone = camcheck.zone_of(plan, zone_number) if zone_number else None
         if zone is None:
-            out("%s: not a pass of the route" % head)
+            out("%s: FAIL: not a pass of the route" % head)
             good = False
             continue
         name = "p%s-flight-camera.csv" % number
@@ -130,7 +173,7 @@ def check(folder, out=print):
         try:
             track = camcheck.check_track(zone, rows, limits)
         except camcheck.RouteError as error:
-            out("%s: the route's zone cannot be used: %s" % (head, error))
+            out("%s: FAIL: the route's zone cannot be used: %s" % (head, error))
             good = False
             continue
         seen = "%d samples" % track["rows"]
@@ -146,7 +189,7 @@ def check(folder, out=print):
             if track["end_error_m"] is not None:
                 seen += "; last sample %.3f m from the end" % track["end_error_m"]
         out("%s: camera.track %s: %s" % (head, track["status"].upper(), seen))
-        for text in track["reasons"] + read_problems:
+        for text in track["reasons"] + read_problems + beside_line(zone, rows):
             out("    %s" % text)
         seconds = (zone.get("position") or {}).get("T", zone.get("duration_s")) or row["seconds"]
         timing = camcheck.check_quarters(row["start_qpc"], row["checkpoints_qpc"], row["end_qpc"], row["qpc_hz"],
@@ -166,7 +209,10 @@ def check(folder, out=print):
         out("data folder: %d files (names and sizes only)" % count)
         for relative, size in files:
             out("    %s  %d bytes" % (relative, size))
-    out("RESULT: %s" % ("every pass passes rbench's camera check" if good else "NOT every pass passes"))
+        if count > len(files):
+            out("    ... and %d more, not shown" % (count - len(files)))
+    out("RESULT: %s" % ("every pass passes rbench's camera check" if good
+                        else "NOT every pass passes" + "".join("; " + text for text in why)))
     return good
 
 
@@ -185,29 +231,42 @@ def runner_settings(env, prefix):
 
 
 def copy_settings(source, target):
-    """settings.ini and the profile settings of an rbench run's title folder, never a save. Returns the names."""
-    wanted = os.path.join(source, "settings.ini")
-    if not os.path.isfile(wanted):
-        raise TrialError("the rbench run has no settings file: %s" % wanted)
+    """settings.ini and the profile settings container(s) of an rbench run's title folder, never a save.
+    Returns what was copied; a container is a folder and is named with its number of files."""
     names = ["settings.ini"] + sorted(
-        os.path.relpath(path, source) for path in glob.glob(os.path.join(source, PROFILE_SETTINGS))
-        if os.path.isfile(path))
+        os.path.relpath(path, source) for path in glob.glob(os.path.join(glob.escape(source), PROFILE_SETTINGS)))
+    copied = []
     for name in names:
-        goal = os.path.join(target, name)
+        origin, goal = os.path.join(source, name), os.path.join(target, name)
         os.makedirs(os.path.dirname(goal), exist_ok=True)
-        shutil.copyfile(os.path.join(source, name), goal)
-    return [name.replace("\\", "/") for name in names]
+        if os.path.isdir(origin):
+            shutil.copytree(origin, goal)
+            count = sum(len(files) for _root, _dirs, files in os.walk(goal))
+            copied.append("%s/ (%d files)" % (name.replace("\\", "/"), count))
+        else:
+            shutil.copyfile(origin, goal)
+            copied.append(name.replace("\\", "/"))
+    return copied
 
 
-def cmd_text(environment, prefix, program, arguments, log_path, exit_path):
-    """fly.cmd: the family's inherited variables removed, ours set, the program started in its own folder."""
+def cmd_text(environment, prefix, program, arguments, log_path, exit_path, normal_rights=True):
+    """fly.cmd: refused when started as administrator, the family's inherited variables removed, ours set, the
+    program started in its own folder, its exit code written down."""
     lines = ["@echo off", "setlocal"]
+    if normal_rights:
+        # rbench starts runners with standard rights; a runner started as administrator may change driver settings.
+        lines += ['whoami /groups | find "%s" >nul' % HIGH_INTEGRITY,
+                  "if errorlevel 1 goto rights_ok",
+                  '> "%s" echo %d' % (exit_path, ELEVATED_EXIT),
+                  "echo This start file was started as administrator. Start it with normal rights. Nothing was started.",
+                  "exit /b %d" % ELEVATED_EXIT,
+                  ":rights_ok"]
     lines.append("for %%p in ({0}) do for /f \"delims==\" %%v in ('set %%p 2^>nul') do set \"%%v=\"".format(
         " ".join((prefix + "_",) + FAMILIES)))
     for name in sorted(environment):
         value = environment[name]
-        if '"' in value or "\n" in value or "\r" in value:
-            raise TrialError("%s holds a quote or a line break and cannot be written into a .cmd file" % name)
+        if '"' in value or "\n" in value or "\r" in value or not (name + value).isascii():
+            raise TrialError("%s holds a character the start file cannot hold: %r" % (name, value))
         lines.append('set "%s=%s"' % (name, value.replace("%", "%%")))
     lines.append('cd /d "%s"' % os.path.dirname(program))
     lines.append('"%s" %s > "%s" 2>&1' % (program, " ".join(arguments).replace("%", "%%"), log_path))
@@ -218,6 +277,7 @@ def cmd_text(environment, prefix, program, arguments, log_path, exit_path):
 def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
     out_dir = plain_path(out_dir, "--out")
     program = plain_path(program, "--program")
+    cache = plain_path(cache, "--cache") if cache else os.path.join(out_dir, "cache")
     if os.path.exists(out_dir) and os.listdir(out_dir):
         raise TrialError("%s exists and is not empty: name a new folder" % out_dir)
     for path, what in ((program, "--program"), (dll, "--dll")):
@@ -229,7 +289,7 @@ def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
     except (OSError, ValueError) as error:
         raise TrialError("%s has no readable run.json: %s" % (run_dir, error))
     runner = record.get("runner") or {}
-    prefix, command = runner.get("prefix"), record.get("command") or []
+    prefix, command, env = runner.get("prefix"), record.get("command") or [], record.get("env") or {}
     if not isinstance(prefix, str) or not prefix.isalnum():
         raise TrialError("run.json names no runner prefix")
     if len(command) < 4 or command[1] != "run" or "--execute" not in command:
@@ -245,23 +305,25 @@ def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
         raise TrialError("run.json holds no usable path of the game: %r" % game)
     if not os.path.isfile(game):
         raise TrialError("the game file of that run is not there any more: %s" % game)
-    settings = runner_settings(record.get("env"), prefix)
+    settings = runner_settings(env, prefix)
     if not settings:
         raise TrialError("run.json holds no variable that starts with %s_" % prefix)
-
-    run_out = os.path.join(out_dir, "run")
-    data = os.path.join(out_dir, "data")
-    cache = plain_path(cache, "--cache") if cache else os.path.join(out_dir, "cache")
-    os.makedirs(run_out)
-    os.makedirs(cache, exist_ok=True)
-    copied = copy_settings(os.path.join(run_dir, "data", TITLE_FOLDER), os.path.join(data, TITLE_FOLDER))
-    staged = os.path.join(run_out, "virage.dll")
-    shutil.copyfile(dll, staged)
-
+    title = os.path.join(run_dir, "data", TITLE_FOLDER)
+    if not os.path.isfile(os.path.join(title, "settings.ini")):
+        raise TrialError("the rbench run has no settings file: %s" % os.path.join(title, "settings.ini"))
+    # rbench names the build's replacement shaders to the runner when the build has them; the copy has its own.
+    replace = os.path.join(os.path.dirname(program), SHADER_REPLACE)
+    wants_replace = (prefix + "_SHADER_REPLACE") in env
+    if wants_replace and not os.path.isdir(replace):
+        raise TrialError("that rbench run gave the runner its shader-replace folder, and the copied program has "
+                         "none beside it: %s" % replace)
     plan = route.load_route(ROUTE_NAME)
     passes = route.plan_passes(plan, None, False)
+    run_out = os.path.join(out_dir, "run")
+    data = os.path.join(out_dir, "data")
+    staged = os.path.join(run_out, "virage.dll")
     environment = dict(settings)
-    environment.update(route.plugin_env(plan, passes, run_out, write=True, save=False))
+    environment.update(route.plugin_env(plan, passes, run_out, write=False, save=False))
     environment.update({
         "BENCHMARK_SCENARIO_STARTUP_TIMEOUT": str(STARTUP_TIMEOUT_S),
         "BENCHMARK_BOOT_FALLBACK": "1",
@@ -273,52 +335,107 @@ def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
         prefix + "_DATA_DIR": data,
         prefix + "_CACHE_DIR": cache,
     })
+    if wants_replace:
+        environment[prefix + "_SHADER_REPLACE"] = replace
     for name in NEVER_SET:
         if name in environment:
             raise TrialError("%s must never be set in this trial" % name)
     arguments = ['"%s"' % game if item == command[2] else item for item in command[1:]]
+    # Everything that can refuse has refused by now: only from here on are folders made.
     text = cmd_text(environment, prefix, program, arguments, os.path.join(run_out, "runner.log"),
                     os.path.join(out_dir, "exit.txt"))
+
+    os.makedirs(run_out)
+    os.makedirs(cache, exist_ok=True)
+    route.plugin_env(plan, passes, run_out, write=True, save=False)
+    copied = copy_settings(title, os.path.join(data, TITLE_FOLDER))
+    shutil.copyfile(dll, staged)
     with open(os.path.join(out_dir, "fly.cmd"), "w", encoding="ascii", newline="") as handle:
         handle.write(text)
     with open(os.path.join(out_dir, TRIAL_FILE), "w", encoding="utf-8") as handle:
-        json.dump({"schema": SCHEMA, "prefix": prefix, "program_sha256": runner.get("exe_sha256"),
-                   "dll_sha256": sha256_file(staged), "passes": passes, "settings_copied": copied,
-                   "variables": sorted(environment), "route_fingerprint": route.fingerprint(plan, None, False)},
-                  handle, indent=1)
+        json.dump({"schema": SCHEMA, "prefix": prefix, "program": program,
+                   "program_sha256": runner.get("exe_sha256"), "dll_sha256": sha256_file(staged), "passes": passes,
+                   "settings_copied": copied, "variables": sorted(environment),
+                   "route_fingerprint": route.fingerprint(plan, None, False)}, handle, indent=1)
     out("prepared %s" % out_dir)
     out("  proxy beside the program: %s" % ("yes" if os.path.isfile(
         os.path.join(os.path.dirname(program), "xinput1_4.dll")) else "NO (the flight file cannot be loaded)"))
     out("  virage.dll SHA-256: %s" % sha256_file(staged))
     out("  settings copied: %s" % ", ".join(copied))
+    out("  profile settings copied: %s" % (
+        "yes" if len(copied) > 1 else "NO (the game starts with a profile of its own)"))
+    out("  shader-replace folder named to the runner: %s" % ("yes" if wants_replace else "no (that run named none)"))
     out("  variables set: %d (%d of the runner, the rest of the flight)" % (len(environment), len(settings)))
-    out("  start it with: %s" % os.path.join(out_dir, "fly.cmd"))
+    out("  start it with normal rights: %s" % os.path.join(out_dir, "fly.cmd"))
     return out_dir
 
 
 # ---------------------------------------------------------------- status
 
 def _lines(path):
+    """The lines of a file; None when it is not there. A file that is there and cannot be read is tried again and
+    then refused with a sentence: it must never be called "not there"."""
+    problem = None
+    for _attempt in range(3):
+        try:
+            with open(path, "rb") as handle:
+                return handle.read().decode("utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            problem = error
+            time.sleep(0.5)
+    raise TrialError("%s is there and cannot be read now (%s): run the command again" % (
+        path, problem.strerror or problem))
+
+
+def _trial(out_dir):
     try:
-        with open(path, "rb") as handle:
-            return handle.read().decode("utf-8", errors="replace").splitlines()
-    except OSError:
-        return None
+        with open(os.path.join(out_dir, TRIAL_FILE), encoding="utf-8") as handle:
+            trial = json.load(handle)
+    except (OSError, ValueError):
+        raise TrialError("%s holds no %s: give the folder that prepare got as --out" % (out_dir, TRIAL_FILE))
+    return trial if isinstance(trial, dict) else {}
+
+
+def data_folder_said(log, wanted):
+    """What the runner's own start-up lines say about its data folder: "own" (they name the trial's), "other"
+    (one names another place) or None (not said yet). wanted: the trial's title folder."""
+    wanted = wanted.replace("/", "\\").lower()
+    said = None
+    for line in log:
+        text = line.strip().replace("/", "\\").lower()
+        names_settings = text.startswith("settings") and "settings.ini" in text
+        names_storage = text.startswith("title") and "storage" in text
+        if names_settings or names_storage:
+            if wanted not in text:
+                return "other"
+            said = "own"
+    return said
 
 
 def status(out_dir, out=print):
     """Print where the trial stands; returns the state word."""
+    _trial(out_dir)
     run_out = os.path.join(out_dir, "run")
     proxy = _lines(os.path.join(run_out, "proxy.log"))
     if proxy is None:
         out("proxy.log: not there (the program did not load rbench's proxy, or was not started yet)")
     else:
         for line in proxy:
+            if "proxy active:" in line:
+                out("proxy.log: the game's process id is %s" % (line.partition("pid=")[2].split(" ")[0] or "unknown"))
             if "hook:" in line:
                 out("proxy.log: %s" % line.strip()[:200])
     loaded = _lines(os.path.join(run_out, "virage-loaded.txt"))
     out("virage-loaded.txt: %s" % ("not there" if loaded is None else " ".join(loaded).strip() or "empty"))
-    log = _lines(os.path.join(run_out, "runner.log")) or []
+    log = _lines(os.path.join(run_out, "runner.log"))
+    ended = _lines(os.path.join(out_dir, "exit.txt"))
+    code = " ".join(ended).strip() if ended is not None else None
+    out("runner.log: %s" % ("not there (fly.cmd has not started the program)" if log is None
+                            else "%d lines" % len(log)))
+    started = log is not None or proxy is not None
+    log = log or []
     own = [line.strip() for line in log if "virage:" in line]
     waiting = [line for line in own if "ready-check" in line]
     told = [line for line in own if "ready-check" not in line]
@@ -326,6 +443,10 @@ def status(out_dir, out=print):
         out("runner.log: %s" % line[:220])
     if waiting:
         out("runner.log: %d ready-check lines, the last: %s" % (len(waiting), waiting[-1][:200]))
+    out("game changed in memory: %s" % ("yes" if any(PATCHED in line for line in told) else "not yet"))
+    place = data_folder_said(log, os.path.join(out_dir, "data", TITLE_FOLDER))
+    out("data folder used: %s" % {"own": "the trial's own", "other": "ANOTHER PLACE (see the runner's settings and "
+                                  "title lines)", None: "not said yet"}[place])
     refused = [line for line in told if any(text in line for text in REFUSALS)]
     events = scenario.read_events(os.path.join(run_out, "scenario.jsonl"))
     marks = scenario.session_marks(events)
@@ -333,25 +454,70 @@ def status(out_dir, out=print):
     last = events[-1] if events else {}
     out("scenario.jsonl: %d events; passes finished: %s; last event: %s/%s" % (
         len(events), ", ".join(str(number) for number in done) or "none", last.get("event"), last.get("name")))
-    ended = _lines(os.path.join(out_dir, "exit.txt"))
-    if ended is not None:
-        out("exit.txt: the program ended with code %s" % " ".join(ended).strip())
-    if marks["error"]:
+    if code is not None:
+        out("exit.txt: %s" % ("fly.cmd was started as administrator and started nothing" if code == str(ELEVATED_EXIT)
+                              else "the program ended with code %s" % code))
+    if place == "other":
+        state = "WRONG_DATA_FOLDER"
+    elif marks["error"]:
         state = "ERROR"
         out("the flight file reported the error '%s'" % marks["error"])
-    elif marks["finished_qpc"] is not None:
-        state = "FINISHED"
-    elif ended is not None:
-        state = "ENDED"
     elif refused:
         state = "ERROR"
-        out("the flight file refused: %s" % refused[0][:200])
+        out("the flight file's start did not work: %s" % refused[0][:200])
+    elif marks["finished_qpc"] is not None:
+        state = "FINISHED"
+    elif code is not None:
+        state = "ENDED"
+    elif not started:
+        state = "NOT_STARTED"
     elif events:
         state = "FLYING"
     else:
         state = "WAITING"
     out(state)
     return state
+
+
+# ---------------------------------------------------------------- close
+
+def close(out_dir, out=print, waits=CLOSE_WAITS_S):
+    """Close the trial's game as rbench closes a runner (supervise.stop_runner): the close message to its main
+    window, again after the first wait, and an end by force only when it still runs after the second.
+    Returns "none", "closed" or "killed"."""
+    from rbench import winutil            # Windows only, and only this command needs it
+
+    program = _trial(out_dir).get("program")
+    if not isinstance(program, str) or not program:
+        raise TrialError("%s does not say which program the trial started" % TRIAL_FILE)
+    wanted = os.path.normcase(os.path.abspath(program))
+    found = [entry["pid"] for entry in winutil.list_processes()
+             if entry["name"].lower() == os.path.basename(wanted).lower()
+             and os.path.normcase(os.path.abspath(winutil.process_image(entry["pid"]) or "")) == wanted]
+    if not found:
+        out("no process of the trial's program is running")
+        return "none"
+    if len(found) > 1:
+        raise TrialError("%d processes run the trial's program (ids %s): nothing was closed" % (
+            len(found), ", ".join(str(pid) for pid in found)))
+    pid = found[0]
+    for wait in waits:
+        window = winutil.find_main_window(pid)
+        if window is not None and winutil.post_close(window):
+            out("close message posted to the window of process %d" % pid)
+        else:
+            out("process %d shows no window to close" % pid)
+        if winutil.wait_pid(pid, wait):
+            out("closed by the close message" if window is not None else "the process ended by itself")
+            return "closed"
+    # The same test again: a process id may be given to another program once its process has ended.
+    if os.path.normcase(os.path.abspath(winutil.process_image(pid) or "")) != wanted:
+        out("the process ended")
+        return "closed"
+    winutil.terminate_pid(pid)
+    winutil.wait_pid(pid, 10.0)
+    out("stopped by force after %d seconds" % sum(waits))
+    return "killed"
 
 
 # ---------------------------------------------------------------- command line
@@ -369,6 +535,8 @@ def main(argv=None):
     two.add_argument("--cache", help="the runner's shader cache folder for the trial (default <out>\\cache)")
     three = commands.add_parser("status", help="where a started trial stands")
     three.add_argument("out")
+    four = commands.add_parser("close", help="close the trial's game as rbench closes a runner")
+    four.add_argument("out")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "check":
@@ -378,9 +546,12 @@ def main(argv=None):
         if arguments.command == "prepare":
             prepare(arguments.run, arguments.program, arguments.dll, arguments.out, arguments.cache)
             return 0
+        if arguments.command == "close":
+            close(arguments.out)
+            return 0
         status(arguments.out)
         return 0
-    except (TrialError, route.RouteError) as error:
+    except (TrialError, route.RouteError, OSError, UnicodeError) as error:
         print("virage_trial: %s" % error, file=sys.stderr)
         return 2
 
