@@ -28,7 +28,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, HERE)
 
-from rbench import __version__, broker, elevate, fetch, pins, presentmon, updates, winutil  # noqa: E402
+from rbench import __version__, broker, elevate, fetch, pins, presentmon, updates, virage, winutil  # noqa: E402
 import build_dist  # noqa: E402
 import core_support  # noqa: E402
 
@@ -135,6 +135,11 @@ class Inputs:
         data["inno_setup"] = {"version": "6.7.1", "sha256": None, "pending": "constructed"}
         data["vise"] = {"version": "0", "url": "https://github.com/o/v/releases/download/v0/v.zip",
                         "hosts": ["github.com"], "sha256": "e" * 64, "bytes": 1}
+        # Downloaded by the installed app on request, never bundled: the entry reaches bundled.json as pinned.
+        data["virage"] = {"version": "9.9.9", "url": "https://github.com/o/f/releases/download/v9.9.9/f.zip",
+                          "hosts": ["github.com"], "sha256": "d" * 64, "bytes": 2, "commit": "c" * 40,
+                          "top_folder": "f", "about": "constructed, left out of bundled.json",
+                          "files": {name: {"sha256": "b" * 64, "bytes": 1} for name in virage.KEPT}}
         data["signing"] = {"publisher": None}
         data["source"] = {"url": source}
         self.data = data
@@ -240,6 +245,11 @@ class ReleaseBuild(_Build):
         self.assertTrue(bundled["hook_pack"]["pinned"])
         self.assertEqual(bundled["source"]["url"], PROJECT)
         self.assertEqual(bundled["vise"], self.inputs.data["vise"])
+        # The installed app reads its VIrage pin from here: every key it checks a download against is carried over.
+        pinned = {key: value for key, value in self.inputs.data["virage"].items() if key != "about"}
+        self.assertEqual(bundled["virage"], pinned)
+        self.assertEqual(virage.pin(bundled)["files"], pinned["files"])
+        self.assertEqual(build_dist.relative_files(os.path.join(self.out, "app", "rbench")).count("virage.py"), 1)
         self.assertIn("WebView2Loader.dll", bundled["webview2_nuget"]["files"])
         self.assertEqual(pins.source_url(bundled), PROJECT)          # the update check and About read it
 

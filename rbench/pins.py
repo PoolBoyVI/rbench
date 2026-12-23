@@ -16,7 +16,11 @@ packaging/pins.json, else {}), each entry a dict, for example:
 
     {"python_embed": {"version", "url", "sha256", ...}, "webview2_nuget": {...}, "webview2_bootstrapper": {...},
      "presentmon": {...}, "hook_pack": {"version", "files", "toolchain", ...}, "vise": {"version", "url", "sha256",
-     "bytes"}, "inno_setup": {...}, "signing": {"publisher"}, "source": {"url"}}
+     "bytes"}, "virage": {"version", "url", "sha256", "bytes", "commit", "top_folder", "files", "source_zip"},
+     "inno_setup": {...}, "signing": {"publisher"}, "source": {"url"}}
+
+vise and virage are not bundled: the app downloads them only when the user asks and checks them against these pins
+itself (rbench/vendor.py, rbench/virage.py). The release build copies their entries into bundled.json without "about".
 
 A pin that is not complete yet (its file is not available to the maintainers, or it is published only later: the
 python.org zip, the WebView2 packages, the hook pack before its first CI release, the Inno Setup compiler of the
@@ -40,13 +44,20 @@ PINS_RELATIVE = ("packaging", "pins.json")
 BUNDLED_NAME = "bundled.json"
 # Every entry of design 7.3.6, in the order the About screen lists them.
 ENTRIES = ("python_embed", "webview2_nuget", "webview2_bootstrapper", "presentmon", "hook_pack", "inno_setup", "vise",
-           "signing", "source")
+           "virage", "signing", "source")
 # The entries tools/fetch_pinned.py downloads for a release.
 FETCHED = ("python_embed", "webview2_nuget", "webview2_bootstrapper", "presentmon", "hook_pack")
 # The entries pinned by version and sha256 but not downloaded: the release workflow checks the tool on the build image
 # against the pin (tools/build_dist.py --check-inno), so a complete pin needs these keys.
 CHECKED = {"inno_setup": ("version", "sha256")}
+# The entries the app itself downloads on the user's request and checks file by file (rbench/virage.py): nothing of
+# such a download is kept unless all of these keys fit, so a complete pin needs every one of them.
+ON_REQUEST = {"virage": ("version", "url", "hosts", "bytes", "sha256", "commit", "top_folder", "files")}
+# The entries whose release carries its source as a second pinned file (GPL 6(d)).
+WITH_SOURCE_ZIP = ("hook_pack", "virage")
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 GITHUB_PAGE = re.compile(r"^https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 # Hosts a pin may name: each file comes from its publisher's own site (python.org, NuGet, Microsoft) or GitHub.
 KNOWN_HOSTS = ("www.python.org", "api.nuget.org", "go.microsoft.com", "github.com",
@@ -265,7 +276,7 @@ def validate(data):
             problems.append("%s.by_signer: only %s may be pinned by its signer alone, with \"by_signer\": true and "
                             "a signer named" % (name, ", ".join(BY_SIGNER)))
         if schema == PINS_SCHEMA and not pending:
-            needed = ("url", "sha256") if name in FETCHED else CHECKED.get(name, ())
+            needed = ("url", "sha256") if name in FETCHED else CHECKED.get(name) or ON_REQUEST.get(name, ())
             if by_signer(name, entry):
                 needed = tuple(key for key in needed if key != "sha256")
             for key in needed:
@@ -285,13 +296,26 @@ def validate(data):
         version = hook.get("version")
         if version is not None and (not isinstance(version, int) or isinstance(version, bool) or version < 1):
             problems.append("hook_pack.version must be a positive whole number")
-        source_zip = hook.get("source_zip")
+    virage = data.get("virage")
+    if isinstance(virage, dict):
+        # Both become part of what the app compares or of a folder's name (rbench/virage.py).
+        commit = virage.get("commit")
+        if commit is not None and not (isinstance(commit, str) and HEX40.match(commit)):
+            problems.append("virage.commit must be the 40 hex digits of the release's commit or null")
+        for key in ("version", "top_folder"):
+            value = virage.get(key)
+            if value is not None and not (isinstance(value, str) and PLAIN_NAME.match(value) and ".." not in value):
+                problems.append("virage.%s must be a plain name (letters, digits, dot, dash, underscore) or null"
+                                % key)
+    for name in WITH_SOURCE_ZIP:
+        entry = data.get(name)
+        source_zip = entry.get("source_zip") if isinstance(entry, dict) else None
         if source_zip is not None:
             if not isinstance(source_zip, dict):
-                problems.append("hook_pack.source_zip must be an object")
+                problems.append("%s.source_zip must be an object" % name)
             else:
-                _check_url("hook_pack", "source_zip.url", source_zip.get("url"), problems, hook.get("hosts"))
-                _check_sha("hook_pack", "source_zip.sha256", source_zip.get("sha256"), problems)
+                _check_url(name, "source_zip.url", source_zip.get("url"), problems, entry.get("hosts"))
+                _check_sha(name, "source_zip.sha256", source_zip.get("sha256"), problems)
     return problems
 
 

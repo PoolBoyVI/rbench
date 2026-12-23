@@ -22,7 +22,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
-from rbench import fetch, paths, pins, presentmon, vendor  # noqa: E402
+from rbench import fetch, paths, pins, presentmon, vendor, virage  # noqa: E402
 import fetch_pinned  # noqa: E402
 
 REPO_PINS = os.path.join(ROOT, "packaging", "pins.json")
@@ -113,6 +113,47 @@ class RepositoryPins(unittest.TestCase):
         for key in ("version", "url", "sha256", "bytes"):
             self.assertEqual(entry[key], vendor.VISE_PIN[key], key)
 
+    def test_virage_pin_is_complete_and_is_what_the_app_reads(self):
+        # Downloaded by the app on the user's request, never by the release build: the app checks the zip, the
+        # manifest inside it and every kept file against this entry, so it must hold all of them.
+        entry = self.data["virage"]
+        self.assertNotIn("virage", pins.FETCHED)
+        self.assertNotIn("pending", entry)
+        for key in pins.ON_REQUEST["virage"]:
+            self.assertTrue(entry.get(key), key)
+        found = virage.pin(self.data)
+        self.assertEqual(sorted(entry["files"]), sorted(virage.KEPT))
+        self.assertEqual(sorted(found["files"]), sorted(virage.KEPT))
+        for name, item in entry["files"].items():
+            self.assertRegex(item["sha256"], r"^[0-9a-f]{64}$", name)
+            self.assertLessEqual(item["bytes"], virage.MEMBER_LIMIT, name)
+        self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
+        self.assertEqual(entry["url"].rsplit("/", 1)[1], entry["file"])
+        self.assertEqual(entry["file"], entry["top_folder"] + ".zip")
+        self.assertIn("/v%s/" % entry["version"], entry["url"])
+        self.assertIn(entry["version"], entry["top_folder"])
+        # GPL: the source of exactly this release is pinned beside it, on the same hosts.
+        source_zip = entry["source_zip"]
+        self.assertRegex(source_zip["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(source_zip["url"].rsplit("/", 1)[0], entry["url"].rsplit("/", 1)[0])
+        self.assertEqual(source_zip["url"].rsplit("/", 1)[1], source_zip["file"])
+        self.assertIn("GPL-3.0-or-later", entry["licence"])
+        self.assertTrue(entry["source"].startswith("https://github.com/"))
+
+    def test_notice_names_the_pinned_virage_release_its_licences_and_its_source(self):
+        entry = self.data["virage"]
+        with open(os.path.join(ROOT, "NOTICE.md"), encoding="utf-8") as handle:
+            notice = handle.read()
+        on_request = notice.split("## Downloaded on your request", 1)[1].split("\n## ", 1)[0]
+        rows = [line for line in on_request.splitlines() if line.startswith("| VIrage")]
+        self.assertEqual(len(rows), 1, rows)
+        cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
+        self.assertEqual(len(cells), 4, cells)
+        self.assertEqual(cells[1], entry["version"])
+        self.assertIn(entry["source"], cells[2])
+        for words in ("GPL-3.0-or-later", "MIT", "CC BY 4.0", entry["source_zip"]["url"]):
+            self.assertIn(words, cells[3])
+
     def test_programs_name_their_signer(self):
         self.assertEqual(self.data["webview2_bootstrapper"]["signer"], "Microsoft Corporation")
         loader = self.data["webview2_nuget"]["files"]["runtimes/win-x64/native/WebView2Loader.dll"]
@@ -197,11 +238,38 @@ class Validate(unittest.TestCase):
             (minimal_pins(hook_pack={"pending": "x", "version": True}), "hook_pack.version"),
             (minimal_pins(hook_pack={"pending": "x", "source_zip": "nope"}), "source_zip"),
             (minimal_pins(presentmon={"pending": "x", "signer": ""}), "signer"),
+            (minimal_pins(virage={"pending": "x", "commit": "abc"}), "virage.commit"),
+            (minimal_pins(virage={"pending": "x", "version": "../1"}), "virage.version"),
+            (minimal_pins(virage={"pending": "x", "top_folder": "a/b"}), "virage.top_folder"),
+            (minimal_pins(virage={"pending": "x", "source_zip": "nope"}), "virage.source_zip"),
+            (minimal_pins(virage={"pending": "x", "hosts": ["github.com"],
+                                  "source_zip": {"url": "https://example.net/s.zip"}}), "virage.source_zip.url"),
+            (minimal_pins(virage={"pending": "x", "files": {"tools/virage.dll": {"sha256": "xyz"}}}), "64 hex"),
+            (minimal_pins(virage={"pending": "x", "hosts": ["evil.example.net"]}), "evil.example.net"),
         ]
         for data, word in cases:
             problems = pins.validate(data)
             self.assertTrue(problems, word)
             self.assertIn(word, " ".join(problems), problems)
+
+    def test_a_complete_virage_pin_needs_everything_the_app_checks(self):
+        complete = {"version": "9.9.9", "url": "https://github.com/o/v/releases/download/v9.9.9/v.zip",
+                    "hosts": ["github.com"], "bytes": 10, "sha256": "a" * 64, "commit": "b" * 40, "top_folder": "v",
+                    "files": {name: {"sha256": "c" * 64, "bytes": 1} for name in virage.KEPT}}
+        self.assertEqual(pins.validate(minimal_pins(virage=complete)), [])
+        self.assertEqual(virage.pin(minimal_pins(virage=complete))["version"], "9.9.9")
+        for key in pins.ON_REQUEST["virage"]:
+            lacking = {name: value for name, value in complete.items() if name != key}
+            problems = pins.validate(minimal_pins(virage=lacking))
+            self.assertTrue(any("virage.%s is empty" % key in problem for problem in problems), (key, problems))
+        # A pending entry may lack them, and the app then offers no download.
+        self.assertEqual(pins.validate(minimal_pins(virage={"pending": "constructed"})), [])
+        with self.assertRaises(virage.VirageError):
+            virage.pin(minimal_pins(virage={"pending": "constructed"}))
+        # An installed rbench reads the entry from bundled.json, where the same rules hold.
+        bundled = {"schema": pins.BUNDLED_SCHEMA, "virage": dict(complete, commit="abc")}
+        self.assertTrue(any("virage.commit" in problem for problem in pins.validate(bundled)))
+        self.assertEqual(pins.validate({"schema": pins.BUNDLED_SCHEMA, "virage": complete}), [])
 
     def test_completed_bootstrapper_pin_names_its_microsoft_download_host(self):
         # The pin completed the way its pending text says: the redirect host the record named is added to hosts.
@@ -229,7 +297,7 @@ class Validate(unittest.TestCase):
                      "*.microsoft.com", "cdn.microsoft.com:443", "cdn.microsoft.com/x", "-cdn.microsoft.com",
                      "", None, "example.net"):
             self.assertFalse(pins.host_allowed("webview2_bootstrapper", host), host)
-        for name in ("presentmon", "python_embed", "webview2_nuget", "hook_pack", "vise"):
+        for name in ("presentmon", "python_embed", "webview2_nuget", "hook_pack", "vise", "virage"):
             self.assertFalse(pins.host_allowed(name, good), name)
         problems = pins.validate(minimal_pins(presentmon={"pending": "x", "hosts": ["github.com", good]}))
         self.assertTrue(any(good in problem for problem in problems), problems)
@@ -404,6 +472,18 @@ class FetchPinned(unittest.TestCase):
         code, text = self.run_main(["--out", self.out, "--pins", self.pins_file(), "--only", "game"])
         self.assertEqual(code, fetch_pinned.EXIT_PENDING)
         self.assertIn("unknown entries game", text)
+
+    def test_what_the_app_downloads_on_request_is_not_fetched_for_a_release(self):
+        # vise and virage are never bundled: the release build downloads neither, and says so when asked.
+        for name in ("vise", "virage"):
+            self.assertIn(name, pins.ENTRIES)
+            self.assertNotIn(name, pins.FETCHED)
+            code, text = self.run_main(["--out", self.out, "--pins", self.pins_file(), "--only", name])
+            self.assertEqual(code, fetch_pinned.EXIT_PENDING, name)
+            self.assertIn("unknown entries %s" % name, text)
+            code, text = self.run_main(["--out", self.out, "--pins", self.pins_file(), "--record", name])
+            self.assertEqual(code, fetch_pinned.EXIT_PENDING, name)
+        self.assertEqual(os.listdir(self.out), [])
 
     def test_from_folder_verifies_size_and_hash_and_writes_fetched_json(self):
         data = b"constructed PresentMon stand-in" * 10

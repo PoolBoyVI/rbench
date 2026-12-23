@@ -644,7 +644,9 @@ def build(options, warn=None):
     copy_file(proxy, os.path.join(out, "proxy", "xinput1_4.dll"))
     bundled["proxy"] = file_record(proxy)
     copy_app(os.path.join(out, "app"))
-    for name in ("vise", "benchmark_save", "signing", "source", "inno_setup"):
+    # Carried over as pinned: vise, virage and benchmark_save are not bundled, the installed app downloads them on
+    # the user's request and checks them against these entries (rbench/vendor.py, virage.py, save.py).
+    for name in ("vise", "virage", "benchmark_save", "signing", "source", "inno_setup"):
         if isinstance(data.get(name), dict):
             bundled[name] = {key: value for key, value in data[name].items() if key not in ("about", "pending")}
     # the installer-only part

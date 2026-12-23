@@ -101,6 +101,133 @@ class CommandLineTest(unittest.TestCase):
                 self.assertEqual(cli.cmd_doctor(cfg, out), 0)
             self.assertIn(line, out.getvalue())
 
+    def test_doctor_tells_the_state_of_virages_flight_file_and_never_fails_on_it(self):
+        # The file is downloaded only on request and no run uses it yet: missing is a note, changed is a warning.
+        from rbench import vendor, virage
+        cfg = dict(self.cfg, fake=False)
+        machine = {"gpu": "constructed card", "driver": "1.0", "display": "1920x1080@60", "on_battery": False,
+                   "power_plan": "Balanced", "quiet": True, "cpu_load_percent": 0, "gpu_utilization_percent": 0}
+        folder = os.path.join(self.work, "vendor", "virage", "9.9.9")
+        missing = "VIrage 9.9.9 is not downloaded (%s)" % folder
+        changed = "VIrage's tools/virage.dll was changed: it is not the file this rbench pins"
+        cases = (({"installed": False, "verified": False, "version": "9.9.9", "dir": folder, "problems": [missing]},
+                  "[note] virage: %s; no run uses it yet" % missing),
+                 ({"installed": False, "verified": False, "version": None, "dir": None,
+                   "problems": ["this build of rbench names no VIrage release"]},
+                  "[note] virage: this build of rbench names no VIrage release; no run uses it yet"),
+                 ({"installed": True, "verified": True, "version": "9.9.9", "dir": folder, "problems": []},
+                  "[ok  ] virage: VIrage's flight file 9.9.9 is verified in %s" % folder),
+                 ({"installed": True, "verified": False, "version": "9.9.9", "dir": folder, "problems": [changed]},
+                  "[WARN] virage: VIrage's flight file is not ready: %s" % changed),
+                 (RuntimeError("broken"),
+                  "[WARN] virage: VIrage's flight file is not ready: its status cannot be read: RuntimeError: broken"))
+        for status, line in cases:
+            out = io.StringIO()
+            with unittest.mock.patch.object(runone, "preflight", return_value=[]), \
+                    unittest.mock.patch.object(winutil, "machine_state", return_value=machine), \
+                    unittest.mock.patch.object(vendor, "vise_status", return_value={"verified": True, "dir": "x"}), \
+                    unittest.mock.patch.object(virage, "status", side_effect=[status]):
+                self.assertEqual(cli.cmd_doctor(cfg, out), 0)
+            self.assertIn(line + "\n", out.getvalue())
+            self.assertIn("result: ready for a run", out.getvalue())
+        # The real status only reads: the doctor still changes nothing.
+        out = io.StringIO()
+        with unittest.mock.patch.object(runone, "preflight", return_value=[]), \
+                unittest.mock.patch.object(winutil, "machine_state", return_value=machine):
+            self.assertEqual(cli.cmd_doctor(cfg, out), 0)
+        self.assertIn("] virage: ", out.getvalue())
+        self.assertFalse(os.path.exists(os.path.join(self.work, "vendor")))
+
+    def test_virage_status_install_and_check(self):
+        from rbench import virage
+        cfg = dict(self.cfg, fake=False)
+        folder = os.path.join(self.work, "vendor", "virage", "9.9.9")
+        pinned = {"version": "9.9.9", "bytes": 1234, "url": "https://github.com/example/VIrage/v.zip",
+                  "licence": "constructed licence words"}
+        ready = {"installed": True, "verified": True, "version": "9.9.9", "dir": folder, "problems": [],
+                 "licence": "constructed licence words", "files": {"tools/virage.dll": {}, "README.txt": {}}}
+        absent = {"installed": False, "verified": False, "version": "9.9.9", "dir": folder, "licence": "x",
+                  "problems": ["VIrage 9.9.9 is not downloaded (%s)" % folder], "files": {}}
+
+        def run(action, cfg=cfg):
+            out = io.StringIO()
+            return cli.cmd_virage(cfg, action, out), out.getvalue()
+
+        with unittest.mock.patch.object(virage, "status", side_effect=[absent, ready]):
+            self.assertEqual(run("status"), (1, "VIrage 9.9.9 is not downloaded (%s)\n" % folder))
+            self.assertEqual(run("status"), (0, "VIrage 9.9.9 is downloaded and verified: %s\n"
+                                                "licence: constructed licence words\n" % folder))
+        # The licence is named before the download starts.
+        with unittest.mock.patch.object(virage, "pin", return_value=pinned), \
+                unittest.mock.patch.object(virage, "status", return_value=absent), \
+                unittest.mock.patch.object(virage, "install", return_value=ready) as install:
+            code, text = run("install")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(text.splitlines(), [
+            "downloading VIrage 9.9.9 (1234 bytes): https://github.com/example/VIrage/v.zip",
+            "licence: constructed licence words",
+            "VIrage 9.9.9 is downloaded and verified: %s" % folder,
+            "kept: README.txt, tools/virage.dll"])
+        self.assertEqual(install.call_args.args, (cfg,))
+        with unittest.mock.patch.object(virage, "pin", return_value=pinned), \
+                unittest.mock.patch.object(virage, "status", return_value=absent), unittest.mock.patch.object(
+                virage, "install", side_effect=virage.VirageError("constructed: nothing was kept")):
+            code, text = run("install")
+        self.assertEqual((code, text.splitlines()[-1]), (1, "FAILED: constructed: nothing was kept"))
+        with unittest.mock.patch.object(virage, "pin", side_effect=virage.VirageError("constructed: no release")), \
+                unittest.mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")):
+            self.assertEqual(run("install"), (1, "FAILED: constructed: no release\n"))
+        # What is there and verified is not downloaded again.
+        with unittest.mock.patch.object(virage, "status", return_value=ready), \
+                unittest.mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")):
+            self.assertEqual(run("install"), (0, "VIrage 9.9.9 is already downloaded and verified: %s\n" % folder))
+        # The check: what was found, then the sentence, and the exit code says whether the file loads.
+        good = {"ok": True, "verified": True, "still_there": True, "loaded": True, "simulated": False,
+                "windows_error": None, "text": "constructed good sentence"}
+        bad = dict(good, ok=False, loaded=False, windows_error=225, text="constructed bad sentence")
+        with unittest.mock.patch.object(virage, "check_loads", side_effect=[good, bad]) as asked:
+            code, text = run("check")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(text.splitlines()[1:], [
+                "the pinned file: yes; still there after the wait: yes; loaded by Windows in a test program: yes",
+                "constructed good sentence"])
+            self.assertIn("this takes about", text.splitlines()[0])
+            code, text = run("check")
+            self.assertEqual(code, 1, text)
+            self.assertEqual(text.splitlines()[1:], [
+                "the pinned file: yes; still there after the wait: yes; loaded by Windows in a test program: no",
+                "constructed bad sentence"])
+        self.assertEqual(asked.call_args.args, (cfg,))
+        # Never beside a measurement: a live run refuses the download and the check, not the reading.
+        held = {"what": "run", "info": {"pid": 4242}}
+        with unittest.mock.patch.object(lock, "busy", return_value=held), \
+                unittest.mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")), \
+                unittest.mock.patch.object(virage, "check_loads", side_effect=AssertionError("checked")), \
+                unittest.mock.patch.object(virage, "status", return_value=ready):
+            for action in ("install", "check"):
+                code, text = run(action)
+                self.assertEqual(code, runone.EXIT_REFUSED, text)
+                self.assertEqual(text, "refused: a run is live (process 4242); do this when it has ended\n")
+            self.assertEqual(run("status")[0], 0)
+
+    def test_virage_in_a_fake_configuration_downloads_and_loads_nothing(self):
+        from rbench import virage
+        self.assertEqual(cli.build_parser().parse_args(["virage", "check"]).action, "check")
+        self.assertEqual(self.main("--config", self.cfg_path, "virage")[0], runone.EXIT_USAGE)
+        self.assertEqual(self.main("--config", self.cfg_path, "virage", "remove")[0], runone.EXIT_USAGE)
+        with unittest.mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")), \
+                unittest.mock.patch.object(virage, "_load_in_child", side_effect=AssertionError("loaded")):
+            code, text = self.main("--config", self.cfg_path, "virage", "install")
+            self.assertEqual((code, text), (0, "nothing is downloaded with \"fake\": true\n"))
+            code, text = self.main("--config", self.cfg_path, "virage", "check")
+            self.assertEqual(code, 0, text)
+            # Nothing was checked, so no line says what was found.
+            self.assertEqual(text.splitlines(), ["Practice mode: nothing was checked and nothing was loaded."])
+            code, text = self.main("--config", self.cfg_path, "virage", "status")
+        self.assertEqual(code, 1, text)
+        self.assertIn("is not downloaded", text)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "vendor")))
+
     def test_setup_does_nothing_in_a_fake_configuration(self):
         code, text = self.main("--config", self.cfg_path, "setup")
         self.assertEqual(code, 0)
