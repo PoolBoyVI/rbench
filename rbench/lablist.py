@@ -188,21 +188,23 @@ def _fetch(url, hosts):
     return json.loads(body.decode("utf-8-sig"))
 
 
-def _answer(found, problem=None):
-    return dict({"site": SITE_URL, "source": LIST_URL, "title": lab.TITLE, "problem": problem, "fake": False}, **found)
+def _answer(found, problem=None, kept_s=None):
+    return dict({"site": SITE_URL, "source": LIST_URL, "title": lab.TITLE, "problem": problem, "fake": False,
+                 "kept_s": kept_s}, **found)
 
 
 def builds(vendor=None, refresh=False, ask=True, url=LIST_URL, hosts=None):
     """The Lab screen's answer: {"site", "source", "title", "fetched_utc", "updated_utc", "builds", "problem",
-    "fake"}. The list is asked for when none is kept, when the kept one is older than FRESH_S, or with refresh when
-    it is older than AGAIN_S; ask=False (a run is live) never asks. problem: why the list is missing or old, as a
-    plain sentence, else None."""
+    "kept_s", "fake"}. The list is asked for when none is kept, when the kept one is older than FRESH_S, or with
+    refresh when it is older than AGAIN_S; ask=False (a run is live) never asks. kept_s: how many seconds ago
+    the list was read, when the kept one was given, else None. problem: why the list is missing or old, as a plain
+    sentence, else None."""
     with _lock:
         known, at = _known["answer"], _known["at"]
         age = None if at is None else time.monotonic() - at
         if known is not None and known["vendor"] == vendor and (
                 age < (AGAIN_S if refresh else FRESH_S) or not ask):
-            return _answer(known["found"])
+            return _answer(known["found"], kept_s=int(age))
         old = known["found"] if known is not None else {"fetched_utc": None, "updated_utc": None, "builds": []}
         if not ask:
             return _answer(old, "the list is not asked for while a benchmark or a recording runs")

@@ -308,7 +308,7 @@ class Contract(unittest.TestCase):
 
     def case_lab_builds(self):
         data = self.ok("GET", "/api/lab/builds")
-        keys(self, data, "site", "source", "title", "fetched_utc", "updated_utc", "builds", "problem", "fake")
+        keys(self, data, "site", "source", "title", "fetched_utc", "updated_utc", "builds", "problem", "kept_s", "fake")
         self.assertTrue(data["fake"])
         for build in data["builds"]:
             keys(self, build, "id", "name", "repo", "address", "page", "score", "reached", "playable", "fps",
@@ -440,7 +440,7 @@ class Contract(unittest.TestCase):
         listed = [row for row in self.ok("GET", "/api/runs") if row["id"] == result["run"]]
         self.assertEqual(len(listed), 1)
         keys(self, detail["timed"], "smoothness", "memory", "stutter_rule", "problem")
-        keys(self, detail["lab"], "title", "standard", "rule", "numbers", "usable", "problems", "notes", "log_name")
+        keys(self, detail["lab"], "title", "standard", "rule", "numbers", "usable", "problems", "notes", "log_name", "seen")
         # The frame-time log for the Lab's form, and a run to its standard.
         saved = self.ok("POST", "/api/runs/%s/export" % result["run"], {"fmt": "lab"})
         self.assertTrue(saved["path"].endswith("-lab-frames.csv"), saved)

@@ -148,12 +148,13 @@ class Site(unittest.TestCase):
         self.assertRegex(first["fetched_utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual((first["site"], first["title"]), ("https://portwatch-vi.xyz/lab/", "PortWatch Lab"))
         self.now += lablist.FRESH_S - 1
-        self.assertEqual(self.ask(), first)
+        self.assertIsNone(first["kept_s"])
+        self.assertEqual(self.ask(), dict(first, kept_s=lablist.FRESH_S - 1))
         self.assertEqual(len(self.asked), 1, "the kept list was shown")
         self.ask(refresh=True)
         self.assertEqual(len(self.asked), 2)
         self.now += lablist.AGAIN_S - 1
-        self.ask(refresh=True)
+        self.assertEqual(self.ask(refresh=True)["kept_s"], lablist.AGAIN_S - 1, "the screen can say why nothing is new")
         self.assertEqual(len(self.asked), 2, "Refresh asks at most once a minute")
         self.now += lablist.FRESH_S
         self.ask()

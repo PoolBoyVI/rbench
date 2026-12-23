@@ -275,13 +275,15 @@
 
   // opts (the Lab testing screen): lab: the name of the Lab's build this is for (the Lab's standard is switched on
   // and the label filled in), title, text, onRun() after a recording ended.
+  const timedFor = new Map();          // a recording's task -> the Lab's build it was started for
   function timedCard(ctx, opts = {}) {
     const body = slot();
     const section = h("section", {class: "card mt16"},
       h("h3", null, opts.title || "Timed run: any runner, played by hand"),
       h("p", {class: "sub"}, opts.text || "Start the game the way you always do, then record it from here: a countdown, then a fixed time while you play the scene you name. No hook and no route are used, so it works with every runner. A played scene repeats less exactly than the flight above, and the game's settings are not checked: compare timed runs only with timed runs of the same scene."),
       body);
-    const panels = h("div", null, RB.runningTaskPanels(ctx, ["timed"], {title: "Timed run", recentMs: 10 * 60 * 1000}));
+    const panels = h("div", null, RB.runningTaskPanels(ctx, ["timed"], {title: task => task.runner ? `Timed run of ${task.runner}` : "Timed run", recentMs: 10 * 60 * 1000,
+      recentOf: task => !opts.lab || timedFor.get(task.id) === opts.lab}));
     let waiting = false;               // no game was running when the card was drawn
     const draw = async () => {
       fill(body, RB.loading("Looking for running programs..."));
@@ -324,6 +326,7 @@
           const answer = await RB.api.post("/api/timed", {pid: target ? target.pid : null, process: target ? target.exe : null,
             scene, seconds: Number(timedForm.seconds), countdown: Number(timedForm.countdown), label: timedForm.label,
             standard: standard && timedForm.lab ? standard.name : null, upscaler: standard && timedForm.lab ? timedForm.upscaler || null : null});
+          timedFor.set(answer.task, opts.lab || null);
           RB.toast("good", `Go back to the game: recording starts in ${answer.countdown} s`);
           panels.prepend(RB.taskPanel(ctx, answer.task, {kind: "timed", title: `Timed run of ${answer.process}`,
             onDone: record => { if (ctx.alive) { fill(result, timedResult(record)); if (opts.onRun) opts.onRun(); } }}));
@@ -338,7 +341,7 @@
       let labPart = null;
       if (standard) {
         const upscaler = RB.select("Upscaler you play with", [["", "choose..."]].concat(standard.upscalers), timedForm.upscaler, value => { timedForm.upscaler = value; });
-        const rule = h("div", {class: "mt8"}, h("p", {class: "small sub"}, `${standard.rule} You set this in the game yourself: rbench records that you said so and cannot check it. The recording is ${standard.min_seconds} s or longer.`),
+        const rule = h("div", {class: "mt8"}, h("p", {class: "small sub"}, `${standard.rule} You set this in the game yourself. Of a game that rbench's Play started, rbench reads in the game's log whether frame generation was off; the rest it cannot check. The recording is ${standard.min_seconds} s or longer.`),
           h("div", {class: "field"}, h("label", null, "Upscaler you play with"), upscaler));
         rule.hidden = !timedForm.lab;
         labPart = h("div", {class: "mt10"}, RB.switchEl(`I play to the ${standard.title}'s testing standard`, timedForm.lab, value => {

@@ -15,14 +15,15 @@ Lab's "Report a test" form, which the tester fills in and sends themselves:
 The Lab's testing standard (STANDARD) is a rule the tester follows, not something rbench can set: a 3840x2160
 output rendered at 2560x1440 through an upscaler on its Quality setting, ray tracing on, no frame generation and no
 driver upscaling. A timed run started "to the Lab's standard" records that the tester said so, with the upscaler
-they named; rbench checks only what it can see from outside (the desktop's size, the recording's length). The rule
+they named; rbench checks what it can see from outside (the desktop's size, the recording's length) and, of a game
+that its own Play started, what the game's log says (frame generation, the sizes; gamelog.py). The rule
 and the limits below are the Lab's as published on its page on 2026-12-18; they are the Lab's to change.
 """
 import csv
 import io
 import os
 
-from . import frames, scenario, stats
+from . import frames, gamelog, scenario, stats
 
 NAME = "portwatch-lab"
 TITLE = "PortWatch Lab"
@@ -38,6 +39,7 @@ UPSCALERS = {
 STANDARD = ("Ray tracing on; a 4K output (3840x2160), rendered at 1440p (2560x1440) and upscaled: DLSS or FSR on "
             "Quality, XeSS on Ultra Quality, or the game's own upscaler at a 67 % render scale. Driver supersampling "
             "to reach 4K on a smaller screen is fine. No driver upscaling and no frame generation of any kind.")
+SIZE_SLACK = 8                          # pixels: a runner may round the size it draws at
 LOG_RULE = {"min_frames": 300, "min_seconds": 60.0, "max_frames": 200000, "max_frame_ms": 5000.0}
 # A recording of exactly 60 s holds a little less than 60 s of frame times (the frame across the start mark is not
 # counted), which the Lab may or may not round up to its minute, so a run to its standard is this long at least.
@@ -62,6 +64,51 @@ def output_advice(display):
                                                                        OUTPUT[1]))
     return ("this screen is smaller than the standard's output: switch on the driver's supersampling so that "
             "Windows can be set to %dx%d, which the standard allows" % OUTPUT)
+
+
+def _is_size(size, wanted):
+    """Whether "2561x1440" is the size asked for, give or take SIZE_SLACK."""
+    try:
+        found = [int(part) for part in str(size).split("x")]
+    except ValueError:
+        return False
+    return len(found) == 2 and all(abs(a - b) <= SIZE_SLACK for a, b in zip(found, wanted))
+
+
+def is_output(size):
+    return _is_size(size, OUTPUT)
+
+
+def is_render(size):
+    return _is_size(size, RENDER)
+
+
+def render_said(run):
+    """The size the game was drawn at before upscaling, as its own log says it, of a run to the standard with DLSS;
+    None for another upscaler (the log's size is DLSS's) and when the log does not say."""
+    standard = run["timed"]["standard"] if is_standard_run(run) else {}
+    return (gamelog.of_run(run) or {}).get("render") if standard.get("upscaler") == "dlss" else None
+
+
+def _against_the_rule(run, average):
+    """What the game's own log says that the Lab's standard does not allow, as sentences for the tester."""
+    logged = gamelog.of_run(run) or {}
+    found = []
+    said = logged.get("frame_generation")
+    if said is not None and said["state"] != "off":
+        own = " (the game itself drew about %.0f a second)" % (average / said["factor"]) \
+            if average and said["factor"] and said["state"] == "on" else ""
+        may = "may count" if said["state"] == "unsure" else "count"
+        found.append("%s: these frame rates %s generated pictures%s. The standard allows none: switch it off in the "
+                     "game's menu and record again" % (gamelog.words(said), may, own))
+    if logged.get("output") and not is_output(logged["output"]):
+        found.append("the game's log says its picture was %s; the standard asks for %dx%d"
+                     % ((logged["output"],) + OUTPUT))
+    render = render_said(run)
+    if render and not is_render(render):
+        found.append("the game's log says it was drawn at %s before upscaling; the standard asks for %dx%d, which is "
+                     "%s" % ((render,) + RENDER + (UPSCALERS["dlss"],)))
+    return found
 
 
 def is_standard_run(run):
@@ -146,8 +193,9 @@ def measured_frames(run_dir, run):
 def lab_report(run_dir, run, detail_verdict=None):
     """What the run page shows for the Lab: {"title", "standard" (the record, or None), "rule", "numbers" ({avg_fps,
     low_1pct_fps, lowest_fps, highest_fps, frames, seconds, ram_gb, vram_gb}), "usable" (the log meets the Lab's
-    limits and the run is not invalid or fake), "problems" (why not), "notes" (what the tester has to see to
-    themselves), "log_name"}. Never raises for a damaged folder."""
+    limits, the run is not invalid or fake and the game's log says nothing against the rule), "problems" (why not),
+    "notes" (what the tester has to see to themselves), "seen" ({"frame_generation": a state of gamelog.py, "output",
+    "render"}, each None when rbench could not see it), "log_name"}. Never raises for a damaged folder."""
     run = run if isinstance(run, dict) else {}
     timed = run.get("timed") if isinstance(run.get("timed"), dict) else {}
     problems, notes = [], []
@@ -180,14 +228,21 @@ def lab_report(run_dir, run, detail_verdict=None):
         problems.append("the run's verdict is invalid (see its checks)")
     if run.get("mode") != "timed":
         problems.append("not a timed run: the Lab asks for frame rates from normal play")
+    problems.extend(_against_the_rule(run, summary["avg"]))
+    logged = gamelog.of_run(run) or {}
+    generated = logged.get("frame_generation")
     standard = timed.get("standard") if is_standard_run(run) else None
     if standard is None:
         notes.append("this run was not started to the Lab's standard: send it only if you played by the rule below")
     else:
-        notes.append("you said you played by the rule below, with %s; rbench cannot see the game's settings"
+        notes.append("you said you played by the rule below, with %s; rbench cannot see all of the game's settings"
                      % standard.get("upscaler_words"))
+    if generated is None:
+        notes.append("rbench could not see whether frame generation was off: it reads that only from the log of a "
+                     "game that its own Play started. With it on, these frame rates count generated pictures and are "
+                     "not for the Lab")
     display = str((run.get("machine") or {}).get("display") or "") if isinstance(run.get("machine"), dict) else ""
-    if display and not display.startswith("%dx%d" % OUTPUT):
+    if display and not logged.get("output") and not display.startswith("%dx%d" % OUTPUT):
         notes.append("the desktop was %s, not %dx%d: %s" % (
             display.split("@")[0], OUTPUT[0], OUTPUT[1], output_advice(display)))
     memory = timed.get("memory") if isinstance(timed.get("memory"), dict) else {}
@@ -203,6 +258,8 @@ def lab_report(run_dir, run, detail_verdict=None):
                     "ram_gb": round(ram / 1024.0, 1) if isinstance(ram, (int, float)) and ram > 0 else None,
                     "vram_gb": round(vram / 1024.0, 1) if isinstance(vram, (int, float)) and vram > 0 else None},
         "usable": bool(rows) and not problems, "problems": problems, "notes": notes,
+        "seen": {"frame_generation": generated["state"] if generated else None, "output": logged.get("output"),
+                 "render": render_said(run)},
         "log_name": "%s%s" % (run.get("id") or os.path.basename(os.path.normpath(run_dir)), LOG_SUFFIX),
     }
 

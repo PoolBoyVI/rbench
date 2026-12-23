@@ -112,7 +112,7 @@ import json
 import os
 import re
 
-from rbench import camcheck, display, fileio, gamesettings, logcheck, memory, plainwords, presets, runners
+from rbench import camcheck, display, fileio, gamelog, gamesettings, logcheck, memory, plainwords, presets, runners
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -601,6 +601,12 @@ def _timed_entries(run, results):
     else:
         out.append(entry("timed.stall", "pass", want, "the longest frame took %.0f ms" % worst,
                          "results.json zones[0].worst_frame_ms"))
+    # Only of a game that rbench's Play started, whose own log tells; of another nothing can be said, as before.
+    generated = (gamelog.of_run(run) or {}).get("frame_generation")
+    if generated is not None:
+        out.append(entry("timed.frame_generation", "pass" if generated["state"] == "off" else "warn",
+                         "frame generation off: every picture counted was drawn by the game",
+                         gamelog.words(generated), "the game's own log: %s" % generated["line"]))
     return out
 
 
@@ -611,7 +617,13 @@ def _lab_entries(run_dir, run):
     want = "the desktop at %dx%d, the standard's output" % lab.OUTPUT
     machine = run.get("machine") if isinstance(run.get("machine"), dict) else {}
     shown = str(machine.get("display") or "")
-    if not shown:
+    logged = gamelog.of_run(run) or {}
+    if logged.get("output"):
+        # The game's own log says how large its picture was; the desktop's size is then no longer asked.
+        out.append(entry("lab.output", "pass" if lab.is_output(logged["output"]) else "warn",
+                         "a picture of %dx%d, the standard's output" % lab.OUTPUT,
+                         "%s, as the game's own log says" % logged["output"], "run.json timed.game_log"))
+    elif not shown:
         out.append(entry("lab.output", "unknown", want, "", "run.json machine.display is not recorded"))
     else:
         status = "pass" if shown.startswith("%dx%d" % lab.OUTPUT) else "warn"
@@ -619,6 +631,10 @@ def _lab_entries(run_dir, run):
         # What to do is part of what was found, where a reader looks, not of the evidence.
         found = shown if status == "pass" else "%s: %s" % (shown, lab.output_advice(shown))
         out.append(entry("lab.output", status, want, found, evidence))
+    if lab.render_said(run):
+        out.append(entry("lab.render", "pass" if lab.is_render(logged["render"]) else "warn",
+                         "drawn at %dx%d before upscaling" % lab.RENDER,
+                         "%s, as the game's own log says" % logged["render"], "run.json timed.game_log"))
     want = "a frame-time log the Lab reads: %d frames and %d s of frame times or more, no frame of %d s" % (
         lab.LOG_RULE["min_frames"], lab.LOG_RULE["min_seconds"], lab.LOG_RULE["max_frame_ms"] / 1000.0)
     rows, problem = lab.measured_frames(run_dir, run)

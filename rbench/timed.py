@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from . import __version__, config, display, hosts, lab, lock, memory, runone, winutil
+from . import __version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runone, winutil
 from .events import Progress
 
 MODE = "timed"
@@ -384,7 +384,7 @@ def _record(run_id, label, target, scene, seconds, countdown, machine, display_s
         "route": {"name": ROUTE_NAME, "sha256": None, "fingerprint": fingerprint(scene, seconds, (standard or {}).get("name")), "zones": [1],
                   "warm_lap": False, "scene": scene, "seconds": seconds},
         "timed": {"scene": scene, "seconds": seconds, "countdown_s": countdown, "foreground": None, "tones": None,
-                  "memory": None, "standard": standard,
+                  "memory": None, "standard": standard, "game_log": None,
                   "started_by": "rbench did not start the program: it was already running"},
         "provider": None,
         "input": None,
@@ -463,6 +463,12 @@ def prepare(cfg, process=None, pid=None, scene=None, label="", seconds=None,
         raise TimedRefused("the label must be text of at most 200 characters", "invalid")
     target = resolve_target(cfg, process, pid)
     _refuse_if_live(cfg, target)
+    generating, factor = gamelog.generating_now(_play_of_ours(cfg)) if record else (False, None)
+    if generating:
+        times = " (%gx)" % factor if factor else ""
+        raise TimedRefused("the game's log says that frame generation is on%s, and the %s's standard allows none. "
+                           "Switch it off in the game's menu and start again; to record it as it is, switch off \"I "
+                           "play to the %s's testing standard\"" % (times, lab.TITLE, lab.TITLE), "invalid")
     return {"target": target, "runner": runner_name(target["exe"]), "scene": scene, "label": label.strip(),
             "seconds": seconds, "countdown": countdown, "standard": record}
 
@@ -493,6 +499,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
         raise TimedRefused("%s cannot be created: %s" % (lock.LOCK_NAME, error))
     state.lock_taken = time.time()
     status, failure = "failed", None
+    play = _play_of_ours(cfg)                   # the game is one that rbench's Play started (its log can be read)
     watch = _Watch(state, cancel, target, fake)
     try:
         try:
@@ -525,7 +532,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             log("display: %s" % display.describe(state.display_start))
             state.record = _record(run_id, label, target, scene, seconds, countdown, machine, state.display_start,
                                    exe_sha256, asked["standard"])
-            if _play_of_ours(cfg) is not None:
+            if play is not None:
                 state.record["timed"]["started_by"] = "rbench's Play started the program, as a normal game"
             if asked["standard"]:
                 log("to the %s standard, as the player says: %s" % (lab.TITLE, asked["standard"]["upscaler_words"]))
@@ -570,7 +577,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
                 log("recording starts in %d s" % left)
                 watch.wait(1.0 / speed)
             tones = {"start": _tone(fake, 880), "end": None}
-            marks.write("phase", "flight")
+            began = marks.write("phase", "flight")
             watch.recording_from = time.perf_counter()
             watch.count_from = watch.recording_from + FRONT_GRACE_S / speed
             watch.counting = True
@@ -627,6 +634,8 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             state.record["timed"]["target_alive_at_end"] = True if fake else winutil.pid_alive(target["pid"])
             state.record["timed"]["memory"] = dict(watch.memory.found) if watch.memory.measured and not fake else None
         runone._stop_capture(state)
+        if status == "complete" and play is not None:
+            _read_game_log(log, state.record, play, began)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)
         state.save()
@@ -642,6 +651,20 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
     return {"run": state.record["id"], "run_dir": state.run_dir, "status": status,
             "verdict": runone.run_verdict(state.run_dir), "fps": runone.fps_mean(state.run_dir),
             "exit_code": code, "failure": failure}
+
+
+def _read_game_log(log, record, play, began):
+    """What the game's own log says of the time of the recording (gamelog.py), into the run's record."""
+    found = gamelog.read_facts(play, logcheck.Clock(record), began, record["timeline_qpc"]["finished"])
+    record["timed"]["game_log"] = found
+    said = (found or {}).get("frame_generation")
+    if said is None:
+        log("the game's log says nothing about frame generation")
+    elif said["state"] == "off":
+        log("the game's log: %s" % gamelog.words(said))
+    else:
+        log("WARNING the game's log: %s; the frame rates of this recording %s not the game's own" % (
+            gamelog.words(said), "may be" if said["state"] == "unsure" else "are"))
 
 
 def _cleanup(state):

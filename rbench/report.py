@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamesettings, memory, shots, streamline, weather
+from rbench import display, fileio, gamelog, gamesettings, memory, shots, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -113,7 +113,7 @@ FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 
 # the lead. Information fields are only shown: the runner build is what is compared.
 BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "profile container", "hook",
                    "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
-                   "frame source", "weather")
+                   "frame source", "weather", "frame generation")
 SETTINGS_FIELD = "game settings in force"
 CAVEAT_FIELDS = ("warm state", "frames shown", "hook build", "plugin build", "runner rights",
                  "tool version")
@@ -900,6 +900,7 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "drawn over the picture": "not known" if timed else _overlay_words(run),
         "frame source": results.get("frame_source") or None,
         "weather": None if timed else _weather_words(run_dir, run),
+        "frame generation": _generation_words(run) if timed else "as the preset sets it" if run else None,
         SETTINGS_FIELD: NOT_PROVEN + ": a timed run does not check the game's settings" if timed
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
@@ -912,6 +913,16 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "save kind": save.get("kind") or None,
         "graphics vendor verified": gpu_vendor or None,
     }
+
+
+def _generation_words(run):
+    """Whether a timed run's frame rate counts generated pictures, as the game's own log says; None when nobody can
+    tell. (A flight's preset switches frame generation off, and its checks say so.)"""
+    said = (gamelog.of_run(run) or {}).get("frame_generation")
+    if said is None or said["state"] == "unsure":
+        return None
+    return {"off": "off", "part": "on for a part of the recording"}.get(
+        said["state"], "on (%.0fx)" % said["factor"] if said["factor"] else "on")
 
 
 def _overlay_words(run):

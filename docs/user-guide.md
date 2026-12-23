@@ -169,11 +169,11 @@ again when you press Refresh (at most once a minute). Nothing is sent, and nothi
 recording runs. When the site cannot be reached, the last list rbench read stays on show and a line says why.
 
 **Playable** shows the builds testers get to play with, which are the ones worth measuring; **Wants testers** those
-the Lab still asks reports for; **In my library** those you have (found by the
-repository, or by the name where the Lab gives no repository on GitHub). Each card shows the Lab's score, how far testers
-get, the frame rate, the number of testers, how many more are wanted, and what testers with a graphics card of your
-kind report. These are the Lab's figures from other people's PCs, not measurements of rbench. "Under review" means
-that many new accounts reported on the build and the Lab's staff are checking.
+the Lab still asks reports for; **In my library** those you have (found by the repository, or by the name where the
+Lab gives no repository on GitHub). Each card shows the Lab's score, how far testers get, the frame rate, the number
+of testers, how many more are wanted, and what testers with a graphics card of your kind report. These are the Lab's
+figures from other people's PCs, not measurements of rbench. "Under review" means that many new accounts reported on
+the build and the Lab's staff are checking.
 
 Anyone can put a runner on the list, and rbench checks none of them: get only what you trust.
 
@@ -184,7 +184,8 @@ Anyone can put a runner on the list, and rbench checks none of them: get only wh
   1. **Start the game.** Play starts the runner in your library with your main save, as on the Runners tab. Starting
      it yourself works too, also with a runner that rbench cannot add.
   2. **Record it.** The timed run (see [below](#timed-run-any-runner-played-by-hand)) with the Lab's standard
-     switched on and the build's name as the label. It finds the game by itself once it has a window.
+     switched on and the build's name as the label. It finds the game by itself once it has a window. If Play
+     started the game and frame generation is on, rbench says so before it records: the Lab's standard allows none.
   3. **Report it.** Your recordings of this build, each with its numbers for the Lab's form, and a link that opens
      the form in your browser. You fill it in and send it yourself.
 - **Fly the camera route**, at the end of that page, opens the Run tab with this runner ticked, to compare it with
@@ -278,6 +279,10 @@ What to keep in mind:
   same stretch the same way, and repeat it a few times.
 - rbench does not set or check the game's settings in a timed run. Set the same resolution, upscaler and options
   yourself before you compare.
+- **Frame generation** makes pictures up between the ones the game draws, and a timed run counts them all: the frame
+  rate then looks about twice as high. Of a game that rbench's Play started, rbench reads in the game's log whether
+  it was on: the run then says so, and Compare does not rank it against a run without. Of a game you started yourself
+  rbench cannot tell.
 - Compare shows timed runs together only when they name the same scene and the same length; a timed run is never
   ranked against a flight.
 
@@ -288,12 +293,14 @@ prepares what its "Report a test" form asks for, and you fill in and send the fo
 
 - On the timed-run card, switch on **I play to the PortWatch Lab's testing standard** and name the upscaler you
   use. The card shows the Lab's rule (a 4K output rendered at 1440p through an upscaler on Quality, ray tracing on,
-  no frame generation, no driver upscaling). You set this in the game yourself: rbench records that you said so
-  and cannot check it. Such a run records 120 seconds unless you choose otherwise, and at least 70, because the
-  Lab reads a frame-time log only from a full minute of frames.
+  no frame generation, no driver upscaling). You set this in the game yourself, and rbench records that you said so.
+  If rbench's Play started the game, rbench also reads in the game's log whether frame generation was off, how large
+  the picture was, and at which size DLSS drew it; it cannot check the rest. Such a run records 120 seconds unless
+  you choose otherwise, and at least 70, because the Lab reads a frame-time log only from a full minute of frames.
 - The run's page then has a card **Report for the PortWatch Lab** with the numbers to type into the form (average,
   lowest and highest frame rate, the 1% low as the Lab works it out, the game's peak RAM) and what stands in the
-  way, if anything (too short, a frame of 5 seconds or more, an invalid run, a desktop that was not 3840x2160).
+  way, if anything: too short, a frame of 5 seconds or more, an invalid run, or something in the game's log that the
+  rule does not allow. A desktop that was not 3840x2160 is a note there.
 - **Save the frame-time log** writes `<run>-lab-frames.csv`: the recorded frames in PresentMon's column names, with
   the program's file name and nothing else of your PC. Pick that file in the Lab's form; its server works the
   frame rates out again from it, and one recording backs one report.

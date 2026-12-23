@@ -214,11 +214,19 @@ WORDS = {
         "fail": ("The game stood still for several seconds (a loading screen or a pause), so the figures are not "
                  "of one scene.", "Record again once you are in the scene."),
         "warn": ("One frame took more than a second. That hitch is part of the figures.", "")},
+    "timed.frame_generation": {
+        "warn": ("The frame rate of this run is not the game's own: {observed}.",
+                 "Generated pictures count like drawn ones here. Switch frame generation off in the game's menu and "
+                 "record again, or compare this run only with runs made the same way.")},
     "timed.tones": {
         "warn": ("No sound could be played on this PC, so you could not hear the recording start and end.",
                  "Watch the clock: the recording starts when the countdown ends.")},
     "lab.output": {
-        "warn": ("The desktop was not at the 3840x2160 output the PortWatch Lab counts: {observed}.", "")},
+        "warn": ("The game's picture was not the 3840x2160 the PortWatch Lab counts: {observed}.",
+                 "Set the game's output to 3840x2160 and record again.")},
+    "lab.render": {
+        "warn": ("The game was not drawn at the 2560x1440 the PortWatch Lab's standard asks for: {observed}.",
+                 "Set the upscaler to Quality in the game's menu and record again.")},
     "lab.log": {
         "warn": ("The recording is too short for the PortWatch Lab's form, which reads a full minute of frames.",
                  "Record 70 seconds or longer.")},
@@ -324,6 +332,15 @@ def plain(check):
             headline = ("An older rbench checked this run and counted settings that rbench itself may have set: "
                         "{observed}.")
             advice = "Run again: the check now tells this run's own settings from others."
+    if check_id == "timed.frame_generation" and status == "warn" and "does not show whether" in str(
+            check.get("observed") or ""):
+        headline = "The frame rate of this run may not be the game's own: {observed}."
+    size, found, what = str(check.get("observed") or "").partition(": ")
+    if check_id == "lab.output" and status == "warn" and found:
+        # Only the desktop was seen: its size is the finding, and what to do about it the advice.
+        headline = ("The desktop was not at the 3840x2160 output the PortWatch Lab counts, but at %s."
+                    % size.partition("@")[0])
+        advice = "%s%s." % (what[:1].upper(), what[1:].rstrip("."))
     if check_id == "run.flags" and status == "warn":
         notes = [part for part in str(check.get("observed") or "").split("; ") if part.strip()]
         if len(notes) > 1:              # too much for one line: the list is under Details, whole
@@ -339,7 +356,8 @@ def plain(check):
         headline = headline.format(**values)
     except (KeyError, IndexError, ValueError):
         pass
-    headline = headline.replace(": .", ".").replace("..", ".")
+    headline = re.sub(r"\.{4,}$", "...", headline.replace(": .", "."))      # a finding cut short ends with three
+    headline = re.sub(r"(?<!\.)\.\.(?!\.)", ".", headline)
     if status == "unknown" and not advice:
         advice = NOTHING_TO_DO
     return {"headline": headline, "advice": advice}

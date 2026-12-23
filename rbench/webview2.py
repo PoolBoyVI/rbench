@@ -1241,7 +1241,7 @@ class WebViewWindow(HostWindow):
 
     def _blocked(self, how, uri):
         self.blocked.append((how, uri))
-        self.log("WebView2: %s to %s kept out" % (how, without_query(uri)))
+        self.log("WebView2: %s to %s not followed in rbench's window" % (how, without_query(uri)))
         if self.on_blocked is not None:
             self.post(self.on_blocked, self, how, uri)
 

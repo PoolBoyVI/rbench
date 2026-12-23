@@ -69,7 +69,7 @@
       h("div", {class: "row"}, mine ? test : RB.button(build.repo ? "Get it" : "Add a downloaded copy", () => get(build, redraw), "primary"), mine ? null : test));
   }
 
-  const when = data => data.updated_utc ? `The Lab's figures of ${RB.stamp(data.updated_utc)}.` : "";
+  const when = data => data.updated_utc ? `The Lab's figures of ${RB.local(data.updated_utc)}, your time.` : "";
 
   async function viewList(ctx) {
     const listSlot = slot(), noteSlot = slot("mb12"), count = h("span", {class: "muted small", "aria-live": "polite"});
@@ -103,6 +103,8 @@
       const [answer] = await Promise.all([refresh ? RB.api.get("/api/lab/builds?refresh=1") : RB.api.get("/api/lab/builds"),
                                           RB.loadRunners().catch(() => null)]);
       data = answer;
+      if (refresh && !answer.problem && RB.num(answer.kept_s)) RB.toast("info", answer.kept_s < 60
+        ? "This list is less than a minute old. rbench asks the Lab's site at most once a minute." : "The Lab's site is not asked while something is being recorded.");
       draw();
     };
     ctx.set(

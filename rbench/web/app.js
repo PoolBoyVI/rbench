@@ -86,6 +86,13 @@
     const m = /^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})/.exec(String(text || ""));
     return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : String(text || "-");
   };
+  // A time rbench keeps in UTC (2026-01-31T12:00:00Z), in this PC's own time.
+  RB.local = text => {
+    const at = new Date(String(text || ""));
+    if (Number.isNaN(at.getTime())) return RB.stamp(text);
+    const two = n => String(n).padStart(2, "0");
+    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+  };
   RB.hm = seconds => {
     if (!num(seconds)) return "-";
     const m = Math.max(0, Math.round(seconds / 60));
@@ -818,17 +825,20 @@
     return box;
   };
   // The running tasks of these kinds; with recentMs also those that ended that recently while this page was open, so
-  // a screen drawn again after a task keeps its outcome on show.
+  // a screen drawn again after a task keeps its outcome on show (opts.recentOf(task): only these of them). opts.title
+  // may be a function of the task.
   RB.runningTaskPanels = (ctx, kinds, opts = {}) => {
     const now = Date.now();
     const recent = opts.recentMs ? [...live.tasks.values()]
-      .filter(task => task.status !== "running" && !task.dismissed && task.endedHere && now - task.endedHere < opts.recentMs)
+      .filter(task => task.status !== "running" && !task.dismissed && task.endedHere && now - task.endedHere < opts.recentMs && (!opts.recentOf || opts.recentOf(task)))
       .sort((a, b) => b.endedHere - a.endedHere) : [];
     const panelOpts = Object.assign({}, opts);
     delete panelOpts.recentMs;
+    delete panelOpts.recentOf;
     return RB.tasksRunning().concat(recent)
       .filter(task => !kinds || kinds.includes(task.kind))
-      .map(task => RB.taskPanel(ctx, task.id, Object.assign({kind: task.kind}, panelOpts)));
+      .map(task => RB.taskPanel(ctx, task.id, Object.assign({kind: task.kind}, panelOpts,
+        typeof opts.title === "function" ? {title: opts.title(task)} : null)));
   };
 
   // ------------------------------------------------------------------ host dialogs (design 7.3.10)

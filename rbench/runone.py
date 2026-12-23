@@ -2054,11 +2054,13 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         log("play once (%s): %s, build %s, data folder %s" % (purpose, definition.display_name,
                                                               runners.build_label(definition), data_dir))
         runner_log = open(os.path.join(folder, "runner.log"), "ab")
+        log_from = runner_log.tell()            # where this session's lines begin (a timed run reads them, gamelog.py)
         job = winutil.kill_on_close_job()
         proc, tied = spawn_process(cfg, command, full_env, host["host_dir"], job, runner_log)
         if not tied:
             winutil.assign_to_job(job, proc._handle)
-        run_lock.update(runner_pid=proc.pid, runner_started=winutil.process_start_time(proc.pid))
+        run_lock.update(runner_pid=proc.pid, runner_started=winutil.process_start_time(proc.pid),
+                        runner_log_from=log_from)
         log("runner started: process %d (not a benchmark: no hook, plugin or capture)" % proc.pid)
         log.event("runner_started", pid=proc.pid, first_start=None, deadline_s=None)
         how = "ended"

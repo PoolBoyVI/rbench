@@ -644,6 +644,7 @@ class App:
             if self.bridge.confirm_open_url(uri):
                 try:
                     self.bridge.open_url(uri)
+                    self.log("opened in the default browser: %s" % webview2.without_query(uri))
                 except (OSError, ValueError) as error:
                     self.log("the address could not be opened: %s" % error)
 

@@ -211,7 +211,7 @@
       });
       fill(list, info.description ? h("p", {class: "sub small"}, info.description) : null,
         answer.fake ? h("p", {class: "note"}, "Fake mode: constructed releases; the download is simulated.") : null,
-        releases.length ? h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
+        releases.length ? h("div", {class: releases.length > 6 ? "table-wrap tall half" : "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
           h("th", null, "Release"), h("th", null, "Date"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
           : RB.statusLine("warn", "No release found", answer.note ? `${answer.note[0].toUpperCase()}${answer.note.slice(1)}.` : "This repository has no release with a Windows build."),
         releases.length ? null : sourceButton(),

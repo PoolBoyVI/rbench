@@ -262,7 +262,8 @@ check.
    - **blocking**: route (fingerprint), zones, preset (with it, whether the job asked for NVIDIA's Streamline layer at
      every start), the title's temporal anti-aliasing field, save, settings profile container, hook (`shvi` or
      `vise`), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source, the
-     weather (which one, kept or changed on the way, and for rain whether the drops could be switched on);
+     weather (which one, kept or changed on the way, and for rain whether the drops could be switched on), and for
+     timed runs whether the frame rate counts generated pictures, where the game's log says it;
      and the game's settings in force when both runs prove them and they differ. Builds are ranked together only when
      they agree in all of them; the largest such group is ranked when it is the only largest one, and the others are
      listed "not ranked" with the fields that differ.
@@ -279,10 +280,20 @@ check.
    rbench neither sets nor checks them, and a valid verdict says only that the recording is whole (the seconds
    asked for, the program running and in front, no frame longer than 8 seconds, a healthy capture).
 
+   A timed run counts every picture that reaches the screen, and generated pictures are among them when frame
+   generation is on. rbench cannot see that from outside. Of a game that its own Play started it has the runner's
+   console output and reads there, for the time of the recording, whether frame generation was on and how many pictures
+   were shown for each one the game drew (`timed.game_log` in `run.json`, check `timed.frame_generation`, which
+   warns). Where the log says nothing, or the game was started another way, the run says nothing either: not known is
+   never taken for off.
+
    A timed run can be started "to the PortWatch Lab's testing standard": the player names the upscaler and says
-   they keep the Lab's rule, which the run records as said, not as checked. Two checks are added (the desktop at
-   3840x2160; a recording the Lab reads as a frame-time log), and both only warn. The run's page offers the numbers
-   the Lab's form asks for, worked out with the Lab's published formulas, and the measured frames as a log file.
+   they keep the Lab's rule, which the run records as said, not as checked. Checks are added for the picture's size
+   (3840x2160 in the game's log, or else the desktop's), for the size DLSS drew it at (2560x1440, only where the log
+   says it) and for a recording the Lab reads as a frame-time log; all of them only warn. A recording whose log goes
+   against the rule is not offered as a report, and none is started while the log says frame generation is on. The
+   run's page offers the numbers the Lab's form asks for, worked out with the Lab's published formulas, and the
+   measured frames as a log file.
    rbench sends nothing: the player files the report.
 
 ## 10. Differences that no setting removes

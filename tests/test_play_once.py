@@ -126,11 +126,14 @@ class PlayOnce(unittest.TestCase):
         emitter = events.Emitter()
         watcher = emitter.subscribe()
 
+        known = []
+
         def cancel_when_started():
             while True:
                 event = watcher.get(timeout=60)
                 if event["type"] == "runner_started":
                     break
+            known.append(lock.read_lock(lock.lock_path(self.work)) or {})
             # Once its window is there, so that it is closed the orderly way (before, it would be ended by force).
             core_support.wait_for(lambda: winutil.find_main_window(event["data"]["pid"]), 30)
             cancel.set()
@@ -143,6 +146,8 @@ class PlayOnce(unittest.TestCase):
         self.assertLess(result["seconds"], 60)
         stopped = [event for event in emitter.replay(0) if event["type"] == "runner_stopped"]
         self.assertEqual(stopped[0]["data"]["how"], "closed", stopped)
+        self.assertEqual(known[0].get("runner_log_from"), 0, "where a timed run begins to read this session's log")
+        self.assertTrue(os.path.isfile(os.path.join(known[0]["play_dir"], "runner.log")))
         self.assertEqual(result["exit_code"], 0)
         self.assert_clean()
 
