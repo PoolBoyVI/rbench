@@ -23,6 +23,13 @@ static int hook_fault(EXCEPTION_POINTERS *fault)
     return s_fault_code == EXCEPTION_STACK_OVERFLOW ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER;
 }
 
+/* The hook's two variables:
+     RBENCH_HOOK_DLL    the file to load into the program; without it nothing is loaded
+     RBENCH_HOOK_ENTRY  the export to call once the file is loaded (default shvi_core_start);
+                        "-" means load only: nothing is called, for a file that starts by
+                        itself when it is loaded
+   A file without the named export stays loaded and uncalled. That is also what a proxy from
+   before "load only" does with "-": it looks for an export of that name and finds none. */
 static void start_hook(void)
 {
     static WCHAR given[RB_PATH_MAX];
@@ -34,6 +41,7 @@ static void start_hook(void)
     LONGLONG before;
     DWORD count;
     DWORD attributes;
+    int load_only;
     int result = 0;
     int returned = 0;
 
@@ -64,6 +72,7 @@ static void start_hook(void)
     count = GetEnvironmentVariableA("RBENCH_HOOK_ENTRY", entry, sizeof entry);
     if (count == 0 || count >= sizeof entry)
         memcpy(entry, "shvi_core_start", sizeof "shvi_core_start");
+    load_only = entry[0] == '-' && entry[1] == 0;
 
     rb_line_begin(&line);
     rb_line_str(&line, "hook: loading ");
@@ -81,7 +90,11 @@ static void start_hook(void)
     rb_line_begin(&line);
     rb_line_str(&line, "hook: loaded at ");
     rb_line_hex(&line, (ULONG_PTR)module);
+    if (load_only)
+        rb_line_str(&line, ", no start call asked");
     rb_line_end(&line);
+    if (load_only)
+        return;
 
     start = GetProcAddress(module, entry);
     if (start == NULL) {
