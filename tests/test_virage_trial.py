@@ -175,8 +175,12 @@ class Prepare(Base):
             self.assertNotIn(name, values)
         self.assertIn("for %%p in (ALDER_ LARP_ VICTORY_ KELVAROQ_ VISE_ VKD3D_ RBENCH_ BENCHMARK_ VIRAGE_) do",
                       [line for line in lines if line.startswith("for ")][0])
-        # Started as administrator it starts nothing: the test for it stands before anything else.
-        self.assertEqual(lines[2:4], ['whoami /groups | find "S-1-16-12288" >nul', "if errorlevel 1 goto rights_ok"])
+        # Started as administrator it starts nothing: rbench's own rule is asked before anything else, and what
+        # a refused start left behind is removed by the start that follows.
+        self.assertTrue(lines[2].endswith('virage_trial.py" rights'), lines[2])
+        self.assertEqual(lines[3], "if %ERRORLEVEL% EQU 0 goto rights_ok")
+        self.assertEqual(lines[lines.index(":rights_ok") + 1], 'if exist "{0}" del "{0}"'.format(
+            os.path.join(out, "exit.txt")))
         self.assertLess(lines.index(":rights_ok"), lines.index('cd /d "%s"' % os.path.dirname(self.program)))
         self.assertEqual(lines[-4:], [
             'cd /d "%s"' % os.path.dirname(self.program),
@@ -285,6 +289,21 @@ class Prepare(Base):
             self.assertIn(b"started as administrator", done.stdout)
         else:
             self.assertEqual((done.returncode, code), (0, "0"))
+        self.assertEqual(virage_trial.main(["rights"]), virage_trial.ELEVATED_EXIT if winutil.is_elevated() else 0)
+
+    @unittest.skipUnless(os.name == "nt", "cmd.exe")
+    def test_what_a_refused_start_left_is_gone_at_the_next_start(self):
+        dump = write(os.path.join(self.work, "dump.py"), "import time\ntime.sleep(3)\n")
+        exit_file = write(os.path.join(self.work, "exit.txt"), b"98\r\n")
+        text = virage_trial.cmd_text({"ALDER_X": "1"}, "ALDER", sys.executable, ['"%s"' % dump],
+                                     os.path.join(self.work, "runner.log"), exit_file, normal_rights=False)
+        path = write(os.path.join(self.work, "fly.cmd"), text.encode("ascii"))
+        running = subprocess.Popen(["cmd.exe", "/c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(core_support.wait_for(lambda: os.path.isfile(os.path.join(self.work, "runner.log")), 30))
+        self.assertFalse(os.path.exists(exit_file), "while the program runs there is no exit code of an earlier start")
+        self.assertEqual(running.wait(60), 0)
+        with open(exit_file, encoding="ascii") as handle:
+            self.assertEqual(handle.read().strip(), "0")
 
 
 class Status(Base):
@@ -313,7 +332,7 @@ class Status(Base):
         self.assertIn("the game's process id is 4242", self.text())
         self.assertIn("game changed in memory: not yet", self.text())
         self.assertIn("data folder used: not said yet", self.text())
-        self.log("settings       %s\\settings.ini: 3 of 9 options set" % own.upper(),
+        self.log("settings       %s\\settings.ini: 3 of 9 options set: a=1" % own.upper(),
                  "settings menu: nothing", "title          7952987A, storage %s\\storage (1 MB)" % own,
                  "title dll x at 0x1", "virage: patching from the load-time thread", "virage: tick after script_call",
                  *["virage: ready-check 1"] * 3)
@@ -335,9 +354,16 @@ class Status(Base):
         self.assertIn("camera_not_on_route", self.text())
 
     def test_a_game_that_uses_another_data_folder_is_said_at_once(self):
-        self.log("settings       D:\\data\\elsewhere\\7952987A\\settings.ini: written with its defaults")
+        self.log("settings       D:\\data\\elsewhere\\7952987A\\settings.ini written with its defaults")
         self.assertEqual(self.state(), "WRONG_DATA_FOLDER")
         self.assertIn("data folder used: ANOTHER PLACE", self.text())
+        own = os.path.join(self.work, "data", "7952987A")
+        # Lines that only look like the two: a DLL of the game with "storage" in its name, a menu line.
+        self.log("title dll      storage_helper.dll at 0x1", "settings menu: settings.ini is not used",
+                 "title          7952987A, storage %s\\storage (12 MB)" % own,
+                 "settings       %s\\settings.ini: every option at default (the title's own values)" % own)
+        self.assertEqual(self.state(), "WAITING")
+        self.assertIn("data folder used: the trial's own", self.text())
 
     def test_a_start_that_did_not_work_and_a_program_that_ended(self):
         for line in ("virage: file helper: unexpected code, nothing patched",

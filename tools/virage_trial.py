@@ -3,7 +3,8 @@
 r"""A trial, not a part of rbench's runs: can VIrage's released virage.dll fly the route when rbench's own
 controller proxy loads it, with no save, no script hook and no frame capture inside the game?
 
-Four commands. Only `close` touches a running program, and only the trial's own game.
+Four commands (and `rights`, which fly.cmd asks). Only `close` touches a running program, and only the trial's
+own game.
 
     python -I tools/virage_trial.py check <folder>
         rbench's own camera check and event reader over a folder that holds scenario.jsonl and the
@@ -17,7 +18,7 @@ Four commands. Only `close` touches a running program, and only the trial's own 
         settings of that rbench run, the route's settings for zones 1 to 6 (rbench.route.plugin_env), the
         proxy told to load the copy of virage.dll in <out>\run, and a data folder of its own that holds the
         settings file and the profile settings of that run and no save. Nothing of rbench is changed.
-        fly.cmd refuses to start the game when it is itself started as administrator (exit code 98).
+        fly.cmd starts the game only with normal rights, by rbench's own rule (exit code 98 otherwise).
 
     python -I tools/virage_trial.py status <out>
         Where a started trial stands, in one word on the last line: NOT_STARTED, WAITING, FLYING, FINISHED,
@@ -45,7 +46,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rbench import camcheck, route, scenario  # noqa: E402
+from rbench import camcheck, logcheck, route, scenario  # noqa: E402
 
 ROUTE_NAME = "virage-reference"
 TITLE_FOLDER = "7952987A"
@@ -62,7 +63,6 @@ PROFILE_SETTINGS = os.path.join("saves", "*", "*", "SettingsProfileSettings~*")
 TRIAL_FILE = "trial.json"
 SCHEMA = "rbench-virage-trial-1"
 ELEVATED_EXIT = 98
-HIGH_INTEGRITY = "S-1-16-12288"
 CLOSE_WAITS_S = (30.0, 60.0)
 
 
@@ -250,17 +250,23 @@ def copy_settings(source, target):
 
 
 def cmd_text(environment, prefix, program, arguments, log_path, exit_path, normal_rights=True):
-    """fly.cmd: refused when started as administrator, the family's inherited variables removed, ours set, the
-    program started in its own folder, its exit code written down."""
+    """fly.cmd: nothing started unless the rights are normal ones, the family's inherited variables removed, ours
+    set, the program started in its own folder, its exit code written down."""
     lines = ["@echo off", "setlocal"]
     if normal_rights:
-        # rbench starts runners with standard rights; a runner started as administrator may change driver settings.
-        lines += ['whoami /groups | find "%s" >nul' % HIGH_INTEGRITY,
-                  "if errorlevel 1 goto rights_ok",
+        # rbench starts runners with standard rights; one started as administrator may change driver settings.
+        # rbench's own rule (winutil.is_elevated) is asked of this helper, and only its exit code 0 starts the game.
+        probe = '"%s" -I "%s" rights' % (sys.executable, os.path.abspath(__file__))
+        if not probe.isascii():
+            raise TrialError("the path of Python or of this helper is not plain ASCII: %s" % probe)
+        lines += [probe.replace("%", "%%"),
+                  "if %ERRORLEVEL% EQU 0 goto rights_ok",
                   '> "%s" echo %d' % (exit_path, ELEVATED_EXIT),
-                  "echo This start file was started as administrator. Start it with normal rights. Nothing was started.",
+                  "echo This start file was started as administrator, or its rights could not be read. "
+                  "Nothing was started.",
                   "exit /b %d" % ELEVATED_EXIT,
                   ":rights_ok"]
+    lines.append('if exist "{0}" del "{0}"'.format(exit_path))          # what a refused start left there
     lines.append("for %%p in ({0}) do for /f \"delims==\" %%v in ('set %%p 2^>nul') do set \"%%v=\"".format(
         " ".join((prefix + "_",) + FAMILIES)))
     for name in sorted(environment):
@@ -345,18 +351,23 @@ def prepare(run_dir, program, dll, out_dir, cache=None, out=print):
     text = cmd_text(environment, prefix, program, arguments, os.path.join(run_out, "runner.log"),
                     os.path.join(out_dir, "exit.txt"))
 
-    os.makedirs(run_out)
-    os.makedirs(cache, exist_ok=True)
-    route.plugin_env(plan, passes, run_out, write=True, save=False)
-    copied = copy_settings(title, os.path.join(data, TITLE_FOLDER))
-    shutil.copyfile(dll, staged)
-    with open(os.path.join(out_dir, "fly.cmd"), "w", encoding="ascii", newline="") as handle:
-        handle.write(text)
-    with open(os.path.join(out_dir, TRIAL_FILE), "w", encoding="utf-8") as handle:
-        json.dump({"schema": SCHEMA, "prefix": prefix, "program": program,
-                   "program_sha256": runner.get("exe_sha256"), "dll_sha256": sha256_file(staged), "passes": passes,
-                   "settings_copied": copied, "variables": sorted(environment),
-                   "route_fingerprint": route.fingerprint(plan, None, False)}, handle, indent=1)
+    try:
+        os.makedirs(run_out)
+        os.makedirs(cache, exist_ok=True)
+        route.plugin_env(plan, passes, run_out, write=True, save=False)
+        copied = copy_settings(title, os.path.join(data, TITLE_FOLDER))
+        shutil.copyfile(dll, staged)
+        with open(os.path.join(out_dir, "fly.cmd"), "w", encoding="ascii", newline="") as handle:
+            handle.write(text)
+        with open(os.path.join(out_dir, TRIAL_FILE), "w", encoding="utf-8") as handle:
+            json.dump({"schema": SCHEMA, "prefix": prefix, "program": program,
+                       "program_sha256": runner.get("exe_sha256"), "dll_sha256": sha256_file(staged), "passes": passes,
+                       "settings_copied": copied, "variables": sorted(environment),
+                       "route_fingerprint": route.fingerprint(plan, None, False)}, handle, indent=1)
+    except BaseException:
+        # <out> was absent or empty (checked above): all that is in it now was made here.
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise
     out("prepared %s" % out_dir)
     out("  proxy beside the program: %s" % ("yes" if os.path.isfile(
         os.path.join(os.path.dirname(program), "xinput1_4.dll")) else "NO (the flight file cannot be loaded)"))
@@ -400,15 +411,16 @@ def _trial(out_dir):
 
 def data_folder_said(log, wanted):
     """What the runner's own start-up lines say about its data folder: "own" (they name the trial's), "other"
-    (one names another place) or None (not said yet). wanted: the trial's title folder."""
-    wanted = wanted.replace("/", "\\").lower()
+    (one names another place) or None (not said yet). wanted: the trial's title folder. The lines are the ones
+    rbench's own checks read (logcheck: the settings file, and the title's storage folder)."""
+    wanted = os.path.abspath(wanted).replace("/", "\\").lower()
     said = None
     for line in log:
-        text = line.strip().replace("/", "\\").lower()
-        names_settings = text.startswith("settings") and "settings.ini" in text
-        names_storage = text.startswith("title") and "storage" in text
-        if names_settings or names_storage:
-            if wanted not in text:
+        line = line.strip()
+        found = (logcheck.RX_SETTINGS.search(line) or logcheck.RX_SETTINGS_WRITTEN.search(line)
+                 or logcheck.RX_TITLE.search(line))
+        if found:
+            if wanted not in found.group(1).replace("/", "\\").lower():
                 return "other"
             said = "own"
     return said
@@ -491,31 +503,47 @@ def close(out_dir, out=print, waits=CLOSE_WAITS_S):
     if not isinstance(program, str) or not program:
         raise TrialError("%s does not say which program the trial started" % TRIAL_FILE)
     wanted = os.path.normcase(os.path.abspath(program))
-    found = [entry["pid"] for entry in winutil.list_processes()
-             if entry["name"].lower() == os.path.basename(wanted).lower()
-             and os.path.normcase(os.path.abspath(winutil.process_image(entry["pid"]) or "")) == wanted]
+
+    def program_of(pid):
+        image = winutil.process_image(pid)
+        return None if image is None else os.path.normcase(os.path.abspath(image))
+
+    named = [entry["pid"] for entry in winutil.list_processes()
+             if entry["name"].lower() == os.path.basename(wanted).lower()]
+    programs = {pid: program_of(pid) for pid in named}
+    found = [pid for pid in named if programs[pid] == wanted]
     if not found:
+        hidden = [pid for pid in named if programs[pid] is None and winutil.pid_alive(pid)]
+        if hidden:
+            raise TrialError("a process named %s runs whose program file this command is not allowed to read (ids "
+                             "%s); it may be the trial's game with more rights than this command: nothing was closed"
+                             % (os.path.basename(program), ", ".join(str(pid) for pid in hidden)))
         out("no process of the trial's program is running")
         return "none"
     if len(found) > 1:
         raise TrialError("%d processes run the trial's program (ids %s): nothing was closed" % (
             len(found), ", ".join(str(pid) for pid in found)))
-    pid = found[0]
+    pid, posted = found[0], False
     for wait in waits:
         window = winutil.find_main_window(pid)
         if window is not None and winutil.post_close(window):
+            posted = True
             out("close message posted to the window of process %d" % pid)
+        elif window is not None:
+            out("Windows did not let the close message through to the window of process %d" % pid)
         else:
             out("process %d shows no window to close" % pid)
         if winutil.wait_pid(pid, wait):
-            out("closed by the close message" if window is not None else "the process ended by itself")
+            out("closed by the close message" if posted else "the process ended by itself")
             return "closed"
     # The same test again: a process id may be given to another program once its process has ended.
-    if os.path.normcase(os.path.abspath(winutil.process_image(pid) or "")) != wanted:
+    if program_of(pid) != wanted:
         out("the process ended")
         return "closed"
-    winutil.terminate_pid(pid)
-    winutil.wait_pid(pid, 10.0)
+    accepted = winutil.terminate_pid(pid)
+    if not winutil.wait_pid(pid, 10.0):
+        raise TrialError("process %d could NOT be ended by force (%s): the game still runs" % (
+            pid, "it did not end within 10 seconds" if accepted else "Windows refused"))
     out("stopped by force after %d seconds" % sum(waits))
     return "killed"
 
@@ -537,6 +565,7 @@ def main(argv=None):
     three.add_argument("out")
     four = commands.add_parser("close", help="close the trial's game as rbench closes a runner")
     four.add_argument("out")
+    commands.add_parser("rights", help="used by fly.cmd: exit code 0 with normal rights, 98 as administrator")
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == "check":
@@ -549,6 +578,9 @@ def main(argv=None):
         if arguments.command == "close":
             close(arguments.out)
             return 0
+        if arguments.command == "rights":
+            from rbench import winutil
+            return ELEVATED_EXIT if winutil.is_elevated() else 0
         status(arguments.out)
         return 0
     except (TrialError, route.RouteError, OSError, UnicodeError) as error:
