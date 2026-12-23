@@ -209,6 +209,7 @@ class LibraryHostTest(unittest.TestCase):
         self.assertEqual(record["d3d12"]["version"], "1.620.2")
         self.assertIn("dlss_dir", record)
         self.assertIn("streamline_dir", record)
+        self.assertEqual(record["shader_replace_dir"], os.path.join(record["host_dir"], "shader-replace"))
         self.assertEqual(record["cache_dir"], library.cache_dir(self.cfg, self.runner))
         copied = sorted(snapshot(folder))
         self.assertEqual(copied, sorted([hosts.RECORD_NAME, "alder.exe", "LICENSE", "SDL3.dll", "vcruntime140.dll",

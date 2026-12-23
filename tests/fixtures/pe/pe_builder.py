@@ -195,11 +195,18 @@ def write_file(path, data):
     return path
 
 
+NEEDS_SHADERS = b"no replacement shaders: none of these folders exists: "
+
+
 def write_runner_folder(folder, exe_name="alder.exe", prefix="LARP", build_id=b"LIMITALDER-BUILD-ID:dev;",
-                        shader="beside", d3d12=None, extra=(), stray=False, dlls=True, licence=True, **pe_options):
+                        shader="beside", d3d12=None, extra=(), stray=False, dlls=True, licence=True,
+                        needs_shaders=True, **pe_options):
     """A constructed runner folder like a release or a cargo output: the program, shader-replace (beside it,
     "up" two folders above, or None), D3D12\\D3D12Core.dll of version d3d12 (None: no folder), SDL3.dll and a VC
-    runtime DLL, a licence, and with stray the items a pick must not copy. Returns the program's path."""
+    runtime DLL, a licence, and with stray the items a pick must not copy. needs_shaders: the program says that it
+    does not start without shader-replace (an older one). Returns the program's path."""
+    if needs_shaders:
+        extra = tuple(extra) + (NEEDS_SHADERS,)
     exe = write_file(os.path.join(folder, exe_name), runner_pe(prefix, build_id, extra=extra, **pe_options))
     if shader == "beside":
         base = folder

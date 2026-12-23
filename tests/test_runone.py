@@ -74,6 +74,10 @@ class EnvironmentTest(unittest.TestCase):
                                         host["host_dir"], runtime_dirs=host)
         self.assertEqual(played["LARP_DLSS_PATH"], host["dlss_dir"])
         self.assertEqual(played["LARP_STREAMLINE_DIR"], host["streamline_dir"])
+        # A build without shader-replace: a runner that is given a folder that does not exist stops at its start.
+        _full, bare = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\alder", host["host_dir"],
+                                       {}, {}, {}, runtime_dirs=dict(host, shader_replace_dir=None))
+        self.assertEqual(sorted(set(own) - set(bare)), ["LARP_SHADER_REPLACE"])
         # Not needed or not installed (None), or a host record without them: the folders beside the host's exe.
         for record in ({"dlss_dir": None, "streamline_dir": None}, {}, None):
             _full, own = runone.build_env(BASE_ENV, definition, "D:\\data\\runs\\r", "D:\\cache\\alder",

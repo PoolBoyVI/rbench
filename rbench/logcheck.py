@@ -455,7 +455,10 @@ def source_conditions(log, runner, preset, run, prefix=None):
             ("conditions.shader_replace", RX_SHADER_REPLACE, prefix + "_SHADER_REPLACE", "")):
         found = log.find(pattern)
         given = env.get(variable)
-        if not found:
+        if not found and not given and check_id == "conditions.shader_replace" and data_dir and covered:
+            # rbench names the folder of every build that has one: this build came without, and used none.
+            out.append(entry(check_id, "pass", "no folder: this build has none", "none", "the log names no folder"))
+        elif not found:
             out.append(entry(check_id, "unknown", given or "", "", nothing if not covered else "no line names the folder"))
         elif not given:
             out.append(entry(check_id, "unknown", "", found.group(1), "run.json env has no %s to compare with" % variable))

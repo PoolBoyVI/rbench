@@ -183,6 +183,13 @@ def d3d12_runtime_dir(cfg):
         return None
 
 
+def _shader_replace_dir(folder):
+    """The host's shader-replace, or None: newer programs of the family have none. Runs name it to the runner only
+    when it is there (runone.build_env)."""
+    path = os.path.join(folder, SHADER_REPLACE)
+    return path if os.path.isdir(path) else None
+
+
 def shared_runtime_paths(cfg):
     """{dlss_dir, streamline_dir} of the shared runtimes (None when not needed or not installed): runs pass them
     as <P>_DLSS_PATH and <P>_STREAMLINE_DIR (design 4.3)."""
@@ -385,6 +392,7 @@ def _library_sync(cfg, runner_id, build_key, provider, force):
     result["build"] = build
     result["cache_dir"] = library.cache_dir(cfg, runner_id)
     result.update(shared_runtime_paths(cfg))
+    result["shader_replace_dir"] = _shader_replace_dir(result["host_dir"])
     return result
 
 
@@ -508,6 +516,7 @@ def _configured_sync(cfg, runner, provider, force):
     version, commit = source_version(config.runner_config(cfg, runner).get("source_dir"))
     result["version"] = version
     result["source_commit"] = commit
+    result["shader_replace_dir"] = _shader_replace_dir(folder)
     return result
 
 
@@ -526,7 +535,8 @@ def host_status(cfg, runner_id, build_key, provider=None):
 def sync_host(cfg, runner_id, build_key, provider=None, force=False):
     """Make the host of a library build and provider an exact copy of the build's payload (plus the shared
     D3D12 runtime when the payload has none) and return its record, with copied_now, version (the build's label),
-    source_commit, build, cache_dir, dlss_dir and streamline_dir. Copies only when there is no host yet, when the
+    source_commit, build, cache_dir, dlss_dir, streamline_dir and shader_replace_dir (None: this build has no such
+    folder). Copies only when there is no host yet, when the
     program or the D3D12 runtime in it changed, or when force is set. Never writes outside the runner's hosts
     folder. sync_host(cfg, name, provider, force=...) for a runner of an old configuration file."""
     if _is_configured_call(build_key, provider):

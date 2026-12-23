@@ -767,7 +767,7 @@ def _payload_dirs(plan, exe_path):
     for candidate in (os.path.join(source, "target", library.SHADER_REPLACE),
                       os.path.join(os.path.dirname(exe_path), library.SHADER_REPLACE),
                       os.path.join(target, library.SHADER_REPLACE)):
-        if os.path.isdir(candidate):
+        if os.path.isdir(candidate) and library.has_files(candidate):
             shader = candidate
             break
     lists = os.path.join(source, library.PIPELINE_LISTS)

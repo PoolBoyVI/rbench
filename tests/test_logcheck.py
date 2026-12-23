@@ -83,10 +83,16 @@ class ConstructedPresetLogs(unittest.TestCase):
 class SmokeLogs(unittest.TestCase):
     """The constructed smoke logs (line formats of the runners' smoke runs with the hook and the plugin, zone 1)."""
 
-    def smoke(self, runner, preset=None):
-        log = logcheck.parse_log(cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log"))
-        return logcheck.source_conditions(log, cs.PROFILE, preset or presets.load_preset("a"),
-                                          cs.smoke_run_record(runner), cs.prefix_of(runner))
+    def smoke(self, runner, preset=None, no_folder_line=False, without=()):
+        """no_folder_line: the log without its line about shader-replace; without: variables the run did not set."""
+        raw = cs.fixture_bytes(cs.SMOKE[runner]["name"] + ".log")
+        if no_folder_line:
+            raw = b"\n".join(line for line in raw.split(b"\n") if b"shader replacements: folder read" not in line)
+        run = cs.smoke_run_record(runner)
+        for suffix in without:
+            del run["env"][cs.prefix_of(runner) + suffix]
+        return logcheck.source_conditions(logcheck.parse_log(raw), cs.PROFILE, preset or presets.load_preset("a"),
+                                          run, cs.prefix_of(runner))
 
     def test_with_the_smoke_runs_own_settings_every_condition_passes(self):
         for runner in SOURCE:
@@ -113,6 +119,18 @@ class SmokeLogs(unittest.TestCase):
         self.assertEqual(out["conditions.data_dir"]["status"], "pass")
         self.assertEqual(out["conditions.cache_dir"]["observed"], "D:\\cache\\birch\\dstorage")
         self.assertEqual(out["conditions.shader_replace"]["status"], "pass")
+
+    def test_a_build_without_a_shader_folder(self):
+        def found(**options):
+            return cs.by_id(self.smoke("birch", **options))["conditions.shader_replace"]
+
+        # A run whose build has the folder, and a log without the line: not known, as before.
+        self.assertEqual(found(no_folder_line=True)["status"], "unknown")
+        # The build has none, so the run named none, and the runner read none.
+        none = found(no_folder_line=True, without=("_SHADER_REPLACE",))
+        self.assertEqual((none["status"], none["observed"]), ("pass", "none"))
+        # The log names a folder that this run did not give: nobody can say which it was.
+        self.assertEqual(found(without=("_SHADER_REPLACE",))["status"], "unknown")
 
 
 class PlayLogs(unittest.TestCase):

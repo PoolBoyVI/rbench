@@ -87,9 +87,9 @@ Each run gets:
   every runner starts from the same state;
 - the runner's `settings.ini`, written from the preset;
 - an **environment built from scratch** for the runner: every inherited variable of the runners, the plugin, VISE
-  and rbench is removed first; then the data folder, the runner's shader cache, its shader-replace folder, the shared
-  DLSS and Streamline folders, the preset's variables (such as the output size and the DLSS model), the plugin's
-  `BENCHMARK_*` block and the proxy's variables are set. With a save, the plugin gives the character 12 seconds to
+  and rbench is removed first; then the data folder, the runner's shader cache, its shader-replace folder (when the
+  build has one), the shared DLSS and Streamline folders, the preset's variables (such as the output size and the
+  DLSS model), the plugin's `BENCHMARK_*` block and the proxy's variables are set. With a save, the plugin gives the character 12 seconds to
   settle before the first pass, as VIrage's own runner does. `rbench-cli run <runner> --dry-run` prints the command
   line and every variable.
 

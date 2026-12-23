@@ -23,7 +23,7 @@
          found.d3d12_sdk_version ? `D3D12 SDK ${found.d3d12_sdk_version}` : null,
          found.imports_xinput ? "controller input from xinput" : null, found.prefix ? `prefix ${found.prefix}` : null].filter(Boolean).join(", ")));
       lines.push(RB.statusLine("good", "Build", found.build_id ? `build id ${found.build_id}` : "no build id in the program"));
-      lines.push(found.shader_dir ? RB.statusLine("good", "Shader folder found", found.shader_dir) : RB.statusLine("info", "No shader folder next to the program"));
+      lines.push(found.shader_dir ? RB.statusLine("good", "Shader folder found", found.shader_dir) : RB.statusLine("info", "No shader folder next to the program", "This program runs without one."));
       if (!found.build_id && !found.git_commit) lines.push(RB.statusLine("warn", "No build id in the program", "The build is named by its program's hash."));
     } else {
       lines.push(RB.statusLine("crit", "This program cannot be added", found.reason || (found.problems || []).join("; ")));
@@ -361,6 +361,7 @@
 
   function updateBadge(runner) {
     const update = runner.update || {};
+    if (runner.unavailable_since) return RB.badge("warn", "no longer on GitHub");
     if (update.available) return RB.badge("info", `${update.available} available`);
     if (update.checked_utc) return RB.badge("good", "up to date");
     return null;

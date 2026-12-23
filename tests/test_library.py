@@ -263,6 +263,27 @@ class Picked(Base):
         with self.assertRaises(library.Refused):
             library.add_picked(self.cfg, exe, shader_dir=os.path.join(self.root, "no-such-folder"))
 
+    def test_a_program_that_starts_without_a_shader_folder_is_added_without(self):
+        # Live: a new version of a runner makes every shader itself, ships no such folder, and its update was refused.
+        exe = self.runner_folder(shader=None, needs_shaders=False)
+        found = library.inspect_program(self.cfg, exe)
+        self.assertTrue(found["ok"], found.get("reason"))
+        self.assertEqual((found["shader_dir"], found["problems"]), (None, []))
+        added = library.add_picked(self.cfg, exe)
+        build = library.get_build(self.cfg, added["runner"], added["build"])
+        self.assertEqual(build["shader_replace"]["files"], 0)
+        self.assertFalse(any(name.startswith("shader-replace") for name in tree(
+            library.payload_dir(self.cfg, added["runner"], added["build"]))))
+        self.assertIsNone(hosts.payload_problem(self.cfg, added["runner"], added["build"]))
+        # An empty folder beside it is as good as none; one that was named, and is empty, is still a mistake.
+        empty = os.path.join(os.path.dirname(exe), "shader-replace")
+        os.makedirs(empty)
+        self.assertTrue(library.inspect_program(self.cfg, exe)["ok"])
+        self.assertIn("is empty", library.inspect_program(self.cfg, exe, shader_dir=empty)["reason"])
+        older = self.runner_folder("older", shader=None)
+        os.makedirs(os.path.join(os.path.dirname(older), "shader-replace"))
+        self.assertIn("is empty", library.inspect_program(self.cfg, older)["reason"])
+
     def test_refusals_of_the_detection(self):
         exe = self.runner_folder(prefix=None)
         with self.assertRaises(library.Refused) as caught:
@@ -907,6 +928,23 @@ class Releases(ServerBase):
         record = library.get_runner(self.cfg, "alder")
         self.assertTrue(record["unavailable_since"])
         self.assertEqual(library.get_build(self.cfg, "alder", added["build"])["key"], added["build"])
+
+    def test_an_update_from_a_blocked_repository_is_no_longer_offered(self):
+        # Live: the project was blocked after the last check, and its card went on offering the new version.
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
+        library.add_release(self.cfg, REPO)
+        record = library.get_runner(self.cfg, "alder")
+        record["update"] = {"checked_utc": "2026-01-01T00:00:00Z", "checked_epoch": 1.0, "available": "v0.9.0",
+                            "kind": "release", "results": []}
+        library._save_runner(self.cfg, record)
+        for blocked in (library.github.Blocked(REPO, "dmca", None, None), library.github.NotFound("gone", 404)):
+            with mock.patch.object(library.github, "releases", side_effect=blocked):
+                with self.assertRaises(type(blocked)):
+                    library.add_release(self.cfg, REPO, runner_id="alder")
+            record = library.get_runner(self.cfg, "alder")
+            self.assertIsNone(record["update"]["available"])
+            self.assertTrue(record["unavailable_since"])
+            self.assertIn("its builds stay usable", record["update"]["results"][0]["error"])
 
 
 # ---------------------------------------------------------------- moving the data folders

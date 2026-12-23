@@ -616,7 +616,7 @@ def find_pipeline_lists(exe_dir):
     return None
 
 
-def _has_files(folder):
+def has_files(folder):
     for _root, _dirs, files in os.walk(folder):
         if files:
             return True
@@ -678,21 +678,27 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     """What a build's payload is made of, from the folder of a runner program: {items: [(source, name in the
     payload)], warnings, problems, d3d12: "payload" | "runtime"}. The original files are only read.
 
-    Copied: the program, shader-replace (beside it or two folders up, or shader_dir), pipeline-lists, D3D12\\ (when
-    its D3D12Core.dll is the version the program asks for), SDL3 and Visual C++ runtime DLLs beside the program,
-    and licence files beside it or in extra_roots (a release's top folder). Never copied: anything else, among it
-    mods\\, data\\, cache\\, birch.env and another xinput1_4.dll (a warning names them)."""
+    Copied: the program, shader-replace (beside it or two folders up, or shader_dir; newer programs start without
+    one, so only one that says it needs it is refused for it), pipeline-lists, D3D12\\ (when its D3D12Core.dll is the
+    version the program asks for), SDL3 and Visual C++ runtime DLLs beside the program, and licence files beside it
+    or in extra_roots (a release's top folder). Never copied: anything else, among it mods\\, data\\, cache\\,
+    birch.env and another xinput1_4.dll (a warning names them)."""
     exe_dir = os.path.dirname(os.path.abspath(exe_path))
     items = [(os.path.abspath(exe_path), os.path.basename(exe_path))]
     warnings, problems = [], []
     shader = os.path.abspath(shader_dir) if shader_dir else find_shader_replace(exe_dir)
+    needed = bool((detection.get("features") or {}).get("needs_shader_replace"))
     if shader_dir and not os.path.isdir(shader):
         problems.append("the shader folder %s does not exist" % shader_dir)
     elif not shader:
-        problems.append("no shader-replace folder beside the program or two folders above it: every runner of the "
-                        "family needs it; choose the folder (a source checkout's target\\shader-replace)")
-    elif not _has_files(shader):
-        problems.append("the shader folder %s is empty" % shader)
+        if needed:
+            problems.append("no shader-replace folder beside the program or two folders above it, and this program "
+                            "does not start without one; choose the folder (a source checkout's "
+                            "target\\shader-replace)")
+    elif not has_files(shader):
+        if needed or shader_dir:
+            problems.append("the shader folder %s is empty" % shader)
+        shader = None
     else:
         items.append((shader, SHADER_REPLACE))
     lists = pipeline_dir if pipeline_dir and os.path.isdir(pipeline_dir) else find_pipeline_lists(exe_dir)
@@ -1096,7 +1102,30 @@ def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, run
     it when there are several), only the runner's files kept. Key rel-<tag>-<asset sha256[:8]>. The repository's
     runner gets the build (a new runner when there is none). Returns {runner, build, added, label, warnings}."""
     with activity("downloading %s" % repo):
-        return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe)
+        try:
+            return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe)
+        except (github.NotFound, github.Blocked) as error:
+            if runner_id is not None and tag is None:
+                _mark_unavailable(cfg, runner_id, error)
+            raise
+
+
+def _mark_unavailable(cfg, runner_id, error):
+    """An update found the runner's repository gone or blocked: its card must no longer offer the update."""
+    try:
+        record = get_runner(cfg, runner_id)
+        record["unavailable_since"] = record.get("unavailable_since") or _now()
+        record["update"] = {"checked_utc": _now(), "checked_epoch": time.time(), "available": None, "kind": None,
+                            "results": [_unavailable_result(runner_id, "release", error, record)]}
+        with _lock:
+            _save_runner(cfg, record)
+    except (LibraryError, OSError):
+        pass                                    # the error of the update itself is what counts
+
+
+def _unavailable_result(runner_id, kind, error, record):
+    return {"runner": runner_id, "kind": kind, "current": None, "available": None,
+            "error": "%s; its builds stay usable (unavailable since %s)" % (error, record["unavailable_since"][:10])}
 
 
 def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
@@ -1299,9 +1328,7 @@ def _check_one(cfg, runner_id):
             record["unavailable_since"] = None
     except (github.NotFound, github.Blocked) as error:
         record["unavailable_since"] = record.get("unavailable_since") or _now()
-        found.append({"runner": runner_id, "kind": "release" if release_build else "rebuild", "current": None,
-                      "available": None, "error": "%s; its builds stay usable (unavailable since %s)"
-                      % (error, record["unavailable_since"][:10])})
+        found.append(_unavailable_result(runner_id, "release" if release_build else "rebuild", error, record))
     except github.GitHubError as error:
         found.append({"runner": runner_id, "kind": "release" if release_build else "rebuild", "current": None,
                       "available": None, "error": str(error)})

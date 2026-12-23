@@ -184,7 +184,9 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
     variables of any runner (the runner's own prefix included), of the
     plugin, of VISE and of this tool are removed first: nothing may leak
     into a runner's cache identity. runtime_dirs: the host record (its
-    dlss_dir and streamline_dir, see runtime_folders)."""
+    dlss_dir and streamline_dir, see runtime_folders; with a
+    shader_replace_dir of None the build has no such folder, and a runner
+    that is given one that does not exist would stop at its start)."""
     strip = runners.strip_prefixes(runner)
     full = {name: value for name, value in base_env.items() if not name.upper().startswith(strip)}
     dlss_dir, streamline_dir = runtime_folders(host_dir, runtime_dirs)
@@ -195,6 +197,8 @@ def build_env(base_env, runner, run_dir, cache_dir, host_dir, preset_env, plugin
         runner.var("DLSS_PATH"): dlss_dir,
         runner.var("STREAMLINE_DIR"): streamline_dir,
     }
+    if (runtime_dirs or {}).get("shader_replace_dir", "") is None:
+        del own[runner.var("SHADER_REPLACE")]
     for name, value in preset_env.items():
         if name in own:
             raise EnvError("the preset sets %s, which the harness sets itself" % name)

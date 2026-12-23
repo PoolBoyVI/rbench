@@ -52,7 +52,10 @@ class ProfileTable(unittest.TestCase):
         self.assertEqual(found["build_id"], "BIRCH:0f331e0aa1b2-20261201120000")
 
     def test_a_program_with_pipeline_lists(self):
+        older = inspect(pe_builder.runner_pe("SPRUCE", None, extra=[pe_builder.NEEDS_SHADERS]), "spruce.exe")
+        self.assertTrue(older["features"]["needs_shader_replace"])
         found = inspect(pe_builder.runner_pe("SPRUCE", None, extra=[b"pipeline-lists"]), "spruce.exe")
+        self.assertFalse(found["features"]["needs_shader_replace"])
         self.assertTrue(found["ok"], found["reason"])
         self.assertEqual(found["profile"], "larp-generic")
         self.assertEqual(found["prefix"], "SPRUCE")

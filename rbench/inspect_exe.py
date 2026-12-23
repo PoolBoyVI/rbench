@@ -63,6 +63,9 @@ _FEATURES = {
     # The program loads <its folder>\\xinput1_4.dll itself (it logs this when that fails): with a delay import, the
     # proxy still gets in, only later than through a static import.
     "xinput_self_load": (b"XInput proxy failed to load",),
+    # The program stops at its start without a shader-replace folder and says so with these words. Newer programs of
+    # the family make every shader themselves: they have no such words, and their releases may have no such folder.
+    "needs_shader_replace": (b"no replacement shaders: none of these folders exists",),
 }
 
 
