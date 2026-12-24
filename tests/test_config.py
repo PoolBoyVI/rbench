@@ -81,6 +81,8 @@ class ConfigTest(unittest.TestCase):
             ({"defaults": {"repeats": 0}}, "defaults.repeats"),
             ({"defaults": {"order": "random"}}, "defaults.order"),
             ({"defaults": {"zones": "1,x"}}, "defaults.zones"),
+            ({"defaults": {"provider": "virage"}}, "defaults.provider"),
+            ({"defaults": {"input": "none"}}, "defaults.input"),
             ({"capture": {"backend": "magic"}}, "capture.backend"),
             ({"advanced": {"runner_rights": "admin"}}, "advanced.runner_rights"),
             ({"library_dir": "relative"}, "library_dir"),
@@ -90,6 +92,33 @@ class ConfigTest(unittest.TestCase):
                 with self.assertRaises(config.ConfigError) as caught:
                     config.load_config(self.write(data), environ=self.env)
                 self.assertIn(word, str(caught.exception))
+
+    def test_the_saved_defaults_cannot_hold_what_only_the_command_line_offers(self):
+        # The saved defaults feed every job, the Run form and Setup's flight check. The provider that starts a
+        # new game and the input that presses nothing are offered by `rbench-cli run` alone, so no settings
+        # file may name them: not one that is loaded, not one that is saved.
+        self.assertEqual(config.PROVIDERS, ("shvi", "vise"))
+        self.assertEqual(config.INPUTS, ("keys", "script"))
+        self.assertEqual(config.settings_problems({"defaults": {"provider": "virage"}}),
+                         ["defaults.provider must be one of shvi, vise, not 'virage'"])
+        self.assertEqual(config.settings_problems({"defaults": {"input": "none"}}),
+                         ["defaults.input must be one of keys, script, not 'none'"])
+        both = config.settings_problems({"defaults": {"provider": "virage", "input": "none"}})
+        self.assertEqual(len(both), 2, both)
+        for provider in config.PROVIDERS:
+            for method in config.INPUTS:
+                self.assertEqual(config.settings_problems({"defaults": {"provider": provider, "input": method}}), [])
+        for data in ({"defaults": {"provider": "virage"}}, {"defaults": {"input": "none"}},
+                     {"fake": True, "defaults": {"provider": "virage", "input": "none"}}):
+            with self.subTest(data=data):
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.load_config(self.write(data), environ=self.env)
+                self.assertIn("defaults.", str(caught.exception))
+        settings = config.default_settings()
+        self.assertEqual((settings["defaults"]["provider"], settings["defaults"]["input"]), ("shvi", "keys"))
+        settings["defaults"]["provider"] = "virage"
+        with self.assertRaises(config.ConfigError):
+            config.validate_settings(settings)
 
     def test_missing_and_broken_files(self):
         with self.assertRaises(config.ConfigError):
@@ -189,12 +218,17 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual(settings["defaults"]["order"], "interleaved")
         self.assertTrue(settings["setup_done"])
         for change, word in (({"colour": "blue"}, "unknown key"), ({"defaults": {"repeats": 99}}, "repeats"),
-                             ({"game_exe": "relative.exe"}, "game_exe")):
+                             ({"game_exe": "relative.exe"}, "game_exe"),
+                             ({"defaults": {"provider": "virage"}}, "defaults.provider"),
+                             ({"defaults": {"input": "none"}}, "defaults.input"),
+                             ({"defaults": {"provider": "virage", "input": "none"}}, "defaults.provider")):
             with self.subTest(change=change):
                 with self.assertRaises(config.ConfigError) as caught:
                     config.update_settings(change)
                 self.assertIn(word, str(caught.exception))
         self.assertEqual(config.load_settings()["defaults"]["repeats"], 2, "a refused change writes nothing")
+        self.assertEqual((config.load_settings()["defaults"]["provider"], config.load_settings()["defaults"]["input"]),
+                         ("shvi", "keys"))
 
     def test_save_through_a_configuration(self):
         cfg = config.load_config(environ=self.env)

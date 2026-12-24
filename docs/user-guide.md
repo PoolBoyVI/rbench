@@ -68,7 +68,9 @@ wizard again on the next start.
    small save that loads straight into the open world (from the project's page on GitHub, checked against the hash
    rbench was built with); everyone who uses it starts from the same place. Have a save from somewhere else (another PC, a backup, one a friend
    gave you)? "Import a save from a folder": pick the folder that holds its `7952987A` folder (a folder or two
-   around it is fine), then one of its slots; rbench keeps its own copy. There is no Skip: a benchmark cannot start without a save.
+   around it is fine), then one of its slots; rbench keeps its own copy. There is no Skip: every benchmark the window
+   starts needs a save. (The command line has a first version of a flight without one:
+   [Flying without a save](#flying-without-a-save).)
 8. **Flight check.** One run of zone 1 (about 3 minutes) with the runner you choose: the hook loads, the plugin is
    ready, the game reaches the world, zone 1 is flown and the camera stays on the route. A failure names the step,
    for example "load this save in the game: does it start in free roam outside a mission?". "Skip (not checked)" is
@@ -337,8 +339,9 @@ the PC when something else was busy.
 ## Compare
 
 Ticked runs are compared; with none ticked, rbench takes each runner's last job with all its repeats ("Last job of
-each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there are flights. The
-rules are in [how rbench measures](method.md#9-comparing-runs); in short:
+each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there are flights, and
+runs that started a new game as long as there are flights from a save. The rules are in
+[how rbench measures](method.md#9-comparing-runs); in short:
 
 - **Banner.** "Comparable.", "Comparable, with caveats." or "Not comparable as a whole.", with the conditions in three
   groups: blocking differences (they stop a ranking), caveats (named beside the lead), information. "Show conditions"
@@ -357,6 +360,10 @@ rules are in [how rbench measures](method.md#9-comparing-runs); in short:
   that a runner draws around its picture are cut off first, so that the same place lies on the same place.
 - **Include invalid runs** adds invalid runs to the medians (off by default). **Export report** writes the comparison
   as Markdown, CSV or JSON.
+- **Runs that started a new game** (made on the command line: [Flying without a save](#flying-without-a-save)) are
+  never ranked with runs that started from a save. Two of them are ranked together only when the same flight file
+  flew both. Compare such runs with this version of rbench or a later one: an older rbench does not know them and
+  can rank them with the others.
 
 ## Settings
 
@@ -400,6 +407,7 @@ snapshots\saves\, profiles\      the copies of your save and your title profile;
 presets\                         presets made from your own settings
 play\<runner>\                   the runner's main save (data\) and its backups (backups\)
 vendor\vise\                     only after "Download VISE"
+vendor\virage\                   only after "rbench-cli virage install": VIrage's flight file and its licence texts
 cache\github\                    cached GitHub answers
 logs\                            app.log, api.log (5 files of 2 MB each, rotated)
 WebView2\                        the window's browser data
@@ -410,6 +418,11 @@ A run folder holds `run.json` (what was run, with every condition), `report.md`,
 `checks.json`, `harness.log` (rbench's own lines with seconds since the start), `runner.log`,
 `presentmon-frames.csv`, `scenario.jsonl` (the plugin's events), the camera files of each pass, the hook's log in
 `shvi\`, `screenshots\` when the run took any, and `data\`: the game's data folder of that run (made from your snapshots).
+
+A run that started a new game ([Flying without a save](#flying-without-a-save)) has no `shvi\` folder. It holds
+`virage\virage.dll` (the run's own copy of VIrage's flight file), `virage-loaded.txt` (written by the flight file:
+how it was started) and `proxy.log` (rbench's proxy: which file it loaded), and its `runner.log` has the flight
+file's own lines, marked `virage:`. Its `data\` folder holds no save.
 
 ## The game must be on a screen
 
@@ -482,6 +495,11 @@ from a console, `rbench-cli stop` does the same at once and ends what is left of
 page. rbench embeds Python, ships a controller proxy DLL and a hook DLL that loads into the runner's process; such
 patterns trigger heuristics. Report a false positive to your antivirus vendor.
 
+**A run with `--provider virage` is refused or fails.** [Flying without a save](#flying-without-a-save) lists the
+messages and what to do. VIrage's flight file is loaded into the runner and changes the game in its memory, which a
+protection program may not allow. Leave your protection on. When it blocks or removes the file, fly from the
+benchmark save: those flights do not use the file.
+
 ## Command line
 
 `rbench-cli.exe` (install folder) and `python -I bench.py` (a source checkout) take the same commands:
@@ -503,6 +521,7 @@ rbench-cli [--config FILE] [--fake] <command> ...
 | `compare [<run folder> ...] [--latest] [--preset a] [--out FILE]` | a comparison in Markdown; `--latest` takes the newest complete run of each runner for the preset |
 | `list` | the runs, newest first, with status, mean of zones and verdict |
 | `stop` | from a second console: ask the live run to stop, wait for it, then end what is left of rbench's own processes |
+| `virage status`, `virage install`, `virage check` | VIrage's flight file, which only `run --provider virage` needs: is it downloaded and unchanged; download it and check it; let Windows load it once in a test program (no game is started). See [Flying without a save](#flying-without-a-save) |
 
 Options of `run`:
 
@@ -515,8 +534,8 @@ Options of `run`:
 | `--screenshots` | three pictures of every zone in the warm lap (needs `--warm`) |
 | `--streamline runner` or `--streamline always` | NVIDIA's Streamline layer as the runner does it (the default), or at every start where the runner has a switch for it |
 | `--warm` | fly the zones twice and measure the second lap |
-| `--provider shvi` or `--provider vise` | the flight hook (default: `shvi`, the hook pack) |
-| `--input keys` or `--input script` | how buttons are pressed (default: `keys` for `shvi`, `script` for `vise`) |
+| `--provider shvi`, `vise` or `virage` | how the flight gets into the game. `shvi` (the default, the hook pack) and `vise` fly from the benchmark save. `virage` starts a new game without a save: see [Flying without a save](#flying-without-a-save) |
+| `--input keys`, `script` or `none` | how buttons are pressed (default: `keys` for `shvi`, `script` for `vise`, `none` for `virage`, which presses nothing) |
 | `--label TEXT` | free text stored with the run |
 | `--dry-run` | prepare the run folder and print the command line and environment; start nothing |
 
@@ -532,6 +551,9 @@ A job file (`rbench-job-1`); keys left out take the defaults of your settings:
  "provider": "shvi", "input": "keys", "label": "after driver update"}
 ```
 
+A job flies from the benchmark save: its `provider` is `shvi` or `vise` and its `input` is `keys` or `script`. A job
+that names `virage` or `none` is refused for now; they are for `run` only.
+
 The console shows one line per stage with the seconds since the start; the same lines go to the run's `harness.log`.
 Ctrl+C stops a run in order (a second Ctrl+C cuts the waits short). The installed `rbench-cli` uses the capture
 helper like the window; from a source checkout the capture needs a console started as administrator.
@@ -540,6 +562,85 @@ helper like the window; from a source checkout the capture needs a console start
 elevated. A fake run is quick and measures nothing; its checks warn that the frames are synthetic.
 `python -I tools/dev_server.py --fake --demo --open` serves the window's page to your browser in fake mode, with
 constructed demo runs, over a temporary data folder.
+
+### Flying without a save
+
+This is a first version, and only the command line offers it. A flight normally starts from your benchmark save.
+With `--provider virage` the game starts a new game and needs no save. The flight is then made by a file of the
+VIrage project, VIrage's flight file (`virage.dll`, GPL-3.0-or-later), which rbench loads into the runner. The
+flight file and rbench's proxy have flown this start in one trial, started by hand, with two runners, on one PC that
+has no antivirus program. The command below has not flown a game yet. Nothing more is proven. The benchmark save
+stays the default and the recommended way for now.
+
+You need what every run needs (the game file, the frame capture, a runner), but no benchmark save. A title profile is
+used when you have one; without it the run goes on with a warning. This start reaches no more runners than a flight
+from a save does, because the flight file gets into the runner the same way. It may reach fewer: a runner that
+loads the game-controller library late can load the file too late.
+
+**1. Download the flight file.** Once:
+
+```
+rbench-cli virage install
+```
+
+rbench names the file's licence, downloads VIrage's release 0.7.3 from VIrage's page on GitHub, checks it against the
+SHA-256 rbench was built with, and keeps the flight file, its licence texts, the release's README and the release's
+own list of its files in `vendor\virage\` of your data folder. It keeps nothing else of the release and starts
+nothing. Later, `rbench-cli virage status` says whether the file is still there and unchanged.
+
+**2. If you like, ask whether Windows lets the file load.**
+
+```
+rbench-cli virage check
+```
+
+This starts no game. It loads the file once in a small test program and says what Windows answered. When a
+protection program on your PC blocks or removes the file, the answer says so. Leave your protection on: flights from
+the benchmark save are not affected. A good answer does not show that a flight will work. Only a flight shows that.
+
+**3. Fly.** For a first try, zone 1 alone:
+
+```
+rbench-cli run <runner> --provider virage --zones 1
+```
+
+`rbench-cli runners` lists the names you can put for `<runner>`. Leave `--input` out: nothing is pressed in such a
+run. The other options of `run` are accepted with it, but the warm lap, another weather and screenshots have not
+been shown to work with this start yet.
+
+What happens: rbench checks the flight file and the game file, puts a checked copy of the flight file into the run
+folder and starts the runner. The game starts a new game by itself, without its start screens and without its own
+on-screen display, and writes no save. rbench presses nothing, and you should not touch the keyboard, the mouse or a
+controller either. Then the zones are flown, recorded and checked as in every run. In the trial all six zones took
+about 10 minutes with a filled shader cache. The run appears in Results and in `rbench-cli list` like any other; its
+conditions show the save as "none (new game)" and the hook as "virage" with the file's version and the first digits
+of its hash. [Your data](#your-data) says which files such a run folder holds.
+
+**When rbench refuses the run**, nothing was started, and the last lines say why:
+
+- "VIrage's flight file is not downloaded yet": do step 1.
+- The flight file "is gone or was changed": something on this PC changed or removed it, for example an antivirus
+  program. Download it again with step 1. If it happens again, fly from the benchmark save.
+- "no game file is chosen" or "the game file cannot be used": pick the game's program again in Setup, step 2. The
+  flight file knows one version of the game only.
+- "provider virage starts a new game and presses no button": leave `--input` out.
+
+**When the game starts and the run fails before the first flight**, the run's report (`report.md` in the run
+folder) says one of these, followed by what was found:
+
+- "VIrage's flight file was not loaded into the runner, or did not start there";
+- "VIrage's flight file stopped before the flight": the file itself said that it cannot go on, for example because
+  the game in the runner is not the version it knows;
+- "VIrage's flight file was loaded, but it did not change the game in time".
+
+In each of the three the flight file could not do its work in this run. The sentence that follows says what to do:
+run again where it says so, otherwise fly the runner from the benchmark save (leave `--provider` out).
+
+**Comparing.** A run that started a new game is not the same flight as a run from a save, and rbench never ranks
+the two together ([Compare](#compare)). Home's "Latest comparison", and Compare with no run ticked, keep taking
+the flights from the save as long as there is a valid one; runs that started a new game are taken only when there
+is none. To compare such runs, tick them on Compare. The window, a job and the saved settings do not offer this
+start yet.
 
 ## Portable data folder and environment variables
 

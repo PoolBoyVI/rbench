@@ -12,6 +12,13 @@ the polite way and ends it by force only when that fails.
 A scenario that waits writes nothing, so every step has its own timeout.
 Passes that wrote finish/flyover before a failure stay valid.
 
+What differs between the providers is asked, never tested by name. The provider's row in runners.PROVIDER_TRAITS
+says whether accepts are pressed and the camera is nudged, and how the first phase is worded. The watch that
+providers.start_watch makes for the provider says when that phase is over, when it has lasted too long, and in
+which words it failed. For a flight that VIrage's flight file starts as a new game there is no hook's log: the
+watch reads the proxy's log and the file's mark in the run folder, and it is handed every line of the runner's
+log as the supervisor reads it, because the file prints there what it does to the game.
+
 Besides its lines, the supervisor sends typed events (events.py, design 7.3.4) through `emit` (by default the
 event() of the Progress it logs to): runner_log for the runner's marker lines, loading while the game is not in
 the world yet, world_reached at the anchor, and pass for every phase of every pass (started, teleport, warm-up,
@@ -49,6 +56,8 @@ class Timing:
     """Every wait of the supervisor, in seconds."""
     poll_s: float = 0.05
     hook_timeout_s: float = 180.0
+    changed_timeout_s: float = 120.0      # the runner's line that the game is mapped to the flight file's word that
+                                          # it changed the game (a start as a new game)
     hook_poll_s: float = 0.25
     startup_timeout_s: float = 300.0      # process start to the anchor event; per runner
     accept_first_s: float = 15.0
@@ -81,6 +90,7 @@ class Timing:
         return replace(
             self, speed=s,
             hook_timeout_s=max(3.0, self.hook_timeout_s / s), hook_poll_s=min(self.hook_poll_s, 0.05),
+            changed_timeout_s=max(2.0, self.changed_timeout_s / s),
             startup_timeout_s=self.startup_timeout_s / s,
             accept_first_s=self.accept_first_s / s, accept_every_s=self.accept_every_s / s,
             nudge_every_s=self.nudge_every_s / s, pass_transition_s=self.pass_transition_s / s,
@@ -153,7 +163,7 @@ class Supervisor:
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
                  foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
-                 foreign_folder=None, frame_file_bytes=None, on_flight=None):
+                 foreign_folder=None, frame_file_bytes=None, on_flight=None, flight_file=None):
         self.proc = proc
         self.on_flight = on_flight                      # on_flight(pass entry, start ticks, window), or None
         self.frame_file_bytes = frame_file_bytes        # the capture's look at its file's size, or None
@@ -171,7 +181,12 @@ class Supervisor:
         self.emit_to = emit if emit is not None else getattr(log, "event", None)
         self.passes = list(passes)
         self.provider = provider
+        self.traits = runners.traits(provider)
         self.hook_log = hook_log
+        # flight_file: run.json hook_pack.flight_file of a run flown by VIrage's flight file (it names the version
+        # whose start-up texts the watch looks for), else None.
+        self.watch = providers.start_watch(provider, run_dir, hook_log, flight_file)
+        self.mapped_at = None               # when the runner's line that the game's image is mapped was read
         self.input = input_device
         self.timing = timing
         self.log = log
@@ -189,7 +204,8 @@ class Supervisor:
         self.step = 0
         self.flight_started_qpc = 0
         self.deadline = None                # (moment, failure text)
-        self.next_accept = self.started + timing.accept_first_s
+        # None: this provider's start has no screen to accept.
+        self.next_accept = self.started + timing.accept_first_s if self.traits.presses_accept else None
         self.next_nudge = None
         self.next_hook_poll = self.started
         self.next_scan = self.started + timing.process_scan_s
@@ -253,8 +269,13 @@ class Supervisor:
         self.last_log_bytes = now
         parts = (self.log_partial + data).split(b"\n")
         self.log_partial = parts.pop()
+        heard = False
         for raw in parts:
             line = runners.strip_ansi(raw.decode("utf-8", "replace")).strip()
+            if self.mapped_at is None and runners.MAPPED_MARKER in line:
+                self.mapped_at = now
+            # Every line passes here once, so the watch never reads the log a second time.
+            heard = bool(self.watch.line(line)) or heard
             made = _BEING_MADE.search(line)
             if made:
                 self.being_made = int(made.group(1))
@@ -267,7 +288,14 @@ class Supervisor:
                 self.log("runner: %s%s" % (text, (" | " + line[:160]) if text.startswith("WARNING") else ""))
                 self._emit("runner_log", text=text, level="warning" if text.startswith("WARNING") else "info",
                            line=line[:160])
-        return None
+        self._tell_notes()
+        # The watch heard in these lines that its phase is over, or that the run is: it is asked now and not at
+        # the next look, so that the events of this round never meet a phase the log has already ended.
+        return self._look_at_the_start() if heard else None
+
+    def _tell_notes(self):
+        for text in self.watch.notes():
+            self.log(text)
 
     def _check_stall(self, now):
         if now - self.last_log_bytes > self.timing.stall_s:
@@ -418,7 +446,7 @@ class Supervisor:
 
     def _where(self):
         if self.phase == "hook":
-            return "before the hook was up"
+            return self.traits.hook_words.before
         if self.phase == "world":
             return "before the game reached the world"
         if self.phase == "passes" and self.pass_index < len(self.passes):
@@ -439,7 +467,8 @@ class Supervisor:
             ticks = event.get("qpc_ticks") if isinstance(event.get("qpc_ticks"), int) else winutil.qpc()
             if self.outcome.events == 1:
                 self.outcome.timeline["first_event"] = ticks
-                self.next_nudge = now + self.timing.nudge_every_s
+                if self.traits.nudges_camera:
+                    self.next_nudge = now + self.timing.nudge_every_s
             result = self._on_event(kind, name, ticks, now)
             if result:
                 return result
@@ -452,7 +481,9 @@ class Supervisor:
         timing = self.timing
         if kind == "error":
             where = self._where()
-            return self._end("scenario_error", "%s%s" % (name, (" " + where) if where else ""))
+            sentence = self.watch.error_sentence(name)
+            return self._end("scenario_error", "%s%s%s" % (name, (" " + where) if where else "",
+                                                           (": " + sentence) if sentence else ""))
         if kind == "wait":
             self.log("plugin waits: %s" % name)
             return None
@@ -468,10 +499,9 @@ class Supervisor:
             self.deadline = (now + timing.pass_transition_s,
                              "%s: no phase/flight within %.0f s of the anchor" % (
                                  pass_label(self.passes[0]), timing.pass_transition_s * timing.speed))
-            self.log("plugin anchored: the game is in the world (%d accept(s) sent)" % getattr(
-                self.input, "accepts", 0))
-            self._emit("world_reached", seconds=round((now - self.started) * timing.speed, 1),
-                       accepts=getattr(self.input, "accepts", None))
+            self.log("plugin anchored: the game is in the world%s" % (
+                " (%d accept(s) sent)" % getattr(self.input, "accepts", 0) if self.traits.presses_accept else ""))
+            self._emit("world_reached", seconds=round((now - self.started) * timing.speed, 1), accepts=self._accepts())
             return None
         if self.phase == "session":
             if (kind, name) != ("finish", "session"):
@@ -544,6 +574,23 @@ class Supervisor:
 
     # ------------------------------------------------------------ phases
 
+    def _accepts(self):
+        """The accept presses so far for the events: None when the device does not count them, and for a provider
+        whose start has nothing to accept (a 0 there would be shown as a count)."""
+        return getattr(self.input, "accepts", None) if self.traits.presses_accept else None
+
+    def _look_at_the_start(self):
+        """Ask the watch how far the flight code is. Returns the run's end when the watch says it failed."""
+        state, code, detail = self.watch.look()
+        self._tell_notes()
+        if state == "failed":
+            return self._end(code, detail)
+        if state == "ready" and self.phase == "hook":
+            self.outcome.timeline["hook_ready"] = winutil.qpc()
+            self.phase = "world"
+            self.log(self.traits.hook_words.ready)
+        return None
+
     def _step_phase(self, now):
         timing = self.timing
         elapsed = now - self.started
@@ -554,43 +601,46 @@ class Supervisor:
         if self.phase == "hook":
             if now >= self.next_hook_poll:
                 self.next_hook_poll = now + timing.hook_poll_s
-                state = providers.hook_state(self.provider, self.hook_log)
-                if state == "ready":
-                    self.outcome.timeline["hook_ready"] = winutil.qpc()
-                    self.phase = "world"
-                    self.log("hook ready (%s)" % self.provider)
-                elif state.startswith("inert"):
-                    return self._end("hook_inert", state.partition(":")[2].strip() or state)
-            if self.phase == "hook" and elapsed > timing.hook_timeout_s:
-                tail = providers.hook_log_tail(self.hook_log)
-                return self._end("hook_timeout", "the hook was not ready %.0f s after the start; its log: %s" % (
-                    timing.hook_timeout_s * timing.speed, tail or "empty or missing"))
+                failed = self._look_at_the_start()
+                if failed:
+                    return failed
+            if self.phase == "hook":
+                late = self.watch.overdue(elapsed, None if self.mapped_at is None else now - self.mapped_at, timing)
+                if late:
+                    self._tell_notes()
+                    return self._end(*late)
+                # A start that can stay in this phase for minutes says now and then what it waits for. The watch
+                # of a hook's log has no such line, so that phase is told as it always was.
+                note = self.watch.wait_note()
+                if note and now >= self.next_wait_note:
+                    self.next_wait_note = now + timing.wait_note_s
+                    self.log("%s: %.0f s since the start" % (note, elapsed * timing.speed))
         elif now >= self.next_hook_poll and self.phase != "done":
             # A hook that gives up later (a faulted plugin under VISE, for example)
             # says so in its log; the event file would only stop growing.
             self.next_hook_poll = now + 8 * timing.hook_poll_s
-            state = providers.hook_state(self.provider, self.hook_log)
-            if state.startswith("inert"):
-                return self._end("hook_inert", state.partition(":")[2].strip() or state)
+            failed = self._look_at_the_start()
+            if failed:
+                return failed
         if self.phase == "world":
-            if now >= self.next_accept:
+            if self.next_accept is not None and now >= self.next_accept:
                 self.input.accept()
                 self.next_accept = max(self.next_accept + timing.accept_every_s, now)
             if now >= self.next_wait_note:
                 self.next_wait_note = now + timing.wait_note_s
                 self._emit("loading", seconds=round(elapsed * timing.speed, 1),
                            deadline_s=round(timing.startup_timeout_s * timing.speed),
-                           accepts=getattr(self.input, "accepts", None), pipelines=self.being_made)
-                self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s, "
-                         "%s accept(s) sent%s" % (
-                             elapsed * timing.speed, timing.startup_timeout_s * timing.speed,
-                             getattr(self.input, "accepts", "scripted"),
-                             "" if self.being_made is None else
-                             "; the runner reports %d pipeline(s) being made" % self.being_made))
+                           accepts=self._accepts(), pipelines=self.being_made)
+                # A start that presses nothing has no count to tell: not "0", and not "scripted".
+                pressed = ", %s accept(s) sent" % getattr(self.input, "accepts", "scripted") \
+                    if self.traits.presses_accept else ""
+                self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s%s%s" % (
+                    elapsed * timing.speed, timing.startup_timeout_s * timing.speed, pressed,
+                    "" if self.being_made is None else
+                    "; the runner reports %d pipeline(s) being made" % self.being_made))
             if elapsed > timing.startup_timeout_s:
-                tail = providers.hook_log_tail(self.hook_log)
-                return self._end("startup_timeout", "no anchor event %.0f s after the start; the hook's "
-                                 "log ends: %s" % (timing.startup_timeout_s * timing.speed, tail or "nothing"))
+                return self._end("startup_timeout",
+                                 self.watch.startup_detail(timing.startup_timeout_s * timing.speed))
         if self.next_nudge is not None and now >= self.next_nudge and self.phase in ("world", "passes", "session"):
             self.input.nudge()
             self.next_nudge = max(self.next_nudge + timing.nudge_every_s, now)

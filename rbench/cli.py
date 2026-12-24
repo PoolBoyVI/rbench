@@ -5,15 +5,16 @@
   doctor                     state of everything a run needs; changes nothing
   setup [--force]            hook pack and runtimes verified, proxy build, hosts of configured runners
   runners                    the runners a run may name, with profile and default build
-  run <runner> [...]         one benchmark run (--build <key> for a build other than the default)
+  run <runner> [...]         one benchmark run (--build <key> for a build other than the default). It starts from
+                             the benchmark save; --provider virage starts a new game without a save instead
   job <file> [--plan]        several runs as one job (a rbench-job-1 request); --plan prints the plan only
   play <runner> [...]        start a runner build normally, for a settings profile or a save ("Play once")
   summarize <run folder>     analyse, check and report again
   compare [<run folder> ...] side-by-side report of several runs
   list                       the runs, newest first
   stop                       emergency: end our runner and capture, clean up
-  virage <action>            VIrage's flight file (no run uses it yet): status, install (download and check it),
-                             check (can Windows load it on this PC; no game is started)
+  virage <action>            VIrage's flight file, which run --provider virage flies with: status, install
+                             (download and check it), check (can Windows load it on this PC; no game is started)
 
 --fake runs everything with the fake runner and a synthetic capture (no game, no runner). --config <file>
 names a settings file or a configuration file of the old form (tests, fake mode). Output is plain text, one
@@ -77,9 +78,14 @@ def build_parser():
     run.add_argument("--preset", default="a", help="preset name (default: a)")
     run.add_argument("--zones", default="all", help="zones to fly: 1,2 or all (default: all)")
     run.add_argument("--warm", action="store_true", help="fly the zones twice, measure the second lap")
-    run.add_argument("--provider", choices=runners.PROVIDERS, help="hook provider (default: shvi)")
+    # The words name every provider and each one's own input: a test keeps them in step with the providers' table.
+    run.add_argument("--provider", choices=runners.PROVIDERS,
+                     help="how the flight gets into the game. shvi (the default) and vise fly from the benchmark "
+                          "save. virage starts a new game without a save, with VIrage's flight file: download "
+                          "that file first (rbench-cli virage install)")
     run.add_argument("--input", choices=runners.INPUT_METHODS, dest="input_method",
-                     help="how buttons are pressed (default: keys for shvi, script for vise)")
+                     help="how buttons are pressed (default: keys for shvi, script for vise, none for virage, "
+                          "which presses nothing)")
     run.add_argument("--streamline", choices=streamline.CHOICES, default="runner",
                      help="NVIDIA's Streamline layer: as the runner does by itself (default), or at every start in a "
                           "runner that has a switch for it")
@@ -104,7 +110,8 @@ def build_parser():
     compare.add_argument("--out", metavar="FILE", help="write the comparison to this file instead of printing it")
     commands.add_parser("list", help="the runs, newest first")
     commands.add_parser("stop", help="emergency: end our runner and capture, clean up, remove the lock")
-    flight = commands.add_parser("virage", help="VIrage's flight file, downloaded on request (no run uses it yet)")
+    flight = commands.add_parser("virage", help="VIrage's flight file, downloaded on request: run --provider virage "
+                                 "flies with it")
     flight.add_argument("action", choices=VIRAGE_ACTIONS,
                         help="status: is it downloaded and unchanged; install: download it and check it against "
                              "its pin; check: let Windows load it once in a test program (no game is started)")
@@ -209,8 +216,10 @@ def cmd_doctor(cfg, out):
 
 
 def _virage_line(cfg):
-    """The doctor's line about VIrage's flight file. It is downloaded only on request and no run uses it yet, so
-    a file that was never downloaded is a note; one that is there and no longer the pinned file is a warning."""
+    """The doctor's line about VIrage's flight file. It is downloaded only on request, and only a run asked for with
+    --provider virage flies with it, so a file that was never downloaded is a note; one that is there and no longer
+    the pinned file is a warning. Neither changes the doctor's result, which is about a run from the benchmark
+    save."""
     try:
         found = runone.module("virage").status(cfg) or {}
     except Exception as error:                          # another owner's code: report, never crash
@@ -219,7 +228,7 @@ def _virage_line(cfg):
     if found.get("verified"):
         return "[ok  ] virage: VIrage's flight file %s is verified in %s" % (found.get("version"), found.get("dir"))
     if not found.get("installed"):
-        return "[note] virage: %s; no run uses it yet" % problems
+        return "[note] virage: %s; only a run with --provider virage needs it" % problems
     return "[WARN] virage: VIrage's flight file is not ready: %s" % problems
 
 

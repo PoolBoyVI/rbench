@@ -4,13 +4,21 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import json
 import subprocess
 import types
 import unittest
 from unittest import mock
 
+import checks_support as cs
 import core_support
-from rbench import lock, runone, supervise, winutil
+from rbench import inputs, lock, providers, report, runone, supervise, virage, winutil
+
+NEEDS_WINDOWS = "starts the practice runner, which needs Windows"
+# The start-up texts of VIrage's flight file that the constructed lines below are made of.
+RULES = virage.START_RULES[cs.FLIGHT_FILE_VERSION]
+SHVI_READY = ("title mapped at 00007FFEB1830000 with imports bound, after 412 ms\n"
+              "ready: 1 plugin(s); scripts start after 30 offline ticks\n")
 
 
 class OutcomeTest(unittest.TestCase):
@@ -179,6 +187,106 @@ class OutcomeTest(unittest.TestCase):
             foreign[0].kill()
             foreign[0].wait(5)
 
+    # ---- a run that VIrage's flight file starts as a new game (provider virage): the practice runner plays the
+    # proxy and the file, nothing is pressed, and the first phase ends when the file says the game is changed
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_complete_as_a_new_game(self):
+        from rbench import events
+        emitter = events.Emitter()
+        result = self.run_fake(zones="4,5", provider="virage", emit=emitter)
+        record, run_dir, output = result["record"], result["run_dir"], result["output"]
+        self.assertEqual(result["code"], 0, output)
+        self.assertEqual((record["status"], record["failure"], record["provider"], record["input"]),
+                         ("complete", None, "virage", "none"))
+        self.assertEqual(record["runner"]["exit_code"], 0)
+        timeline = record["timeline_qpc"]
+        for key, value in timeline.items():
+            self.assertGreater(value, 0, key)
+        # hook_ready is the moment the harness read the file's word, which the runner wrote earlier: it has no
+        # fixed place among the runner's own stamps.
+        self.assertTrue(timeline["capture_started"] <= timeline["runner_started"] <= timeline["first_event"]
+                        <= timeline["finished"] <= timeline["runner_exited"], timeline)
+        self.assertLessEqual(timeline["runner_started"], timeline["hook_ready"])
+        self.assertEqual(record["finished_passes"], [1, 2])
+        self.assertEqual(result["calls"], [("analyse", "complete"), ("checks", "complete"), ("report", "complete")])
+        # Nothing was pressed and nothing could be: no key file, no input script, no counts.
+        self.assertEqual(record["input_presses"], {"accepts": None, "nudges": None})
+        for name in ("keys.txt", "input-script.txt", "shvi"):
+            self.assertFalse(os.path.exists(os.path.join(run_dir, name)), name)
+        for name in ("runner.log", "scenario.jsonl", "proxy.log", RULES["loaded_file"], "p1-flight-camera.csv",
+                     "p2-flight-camera.csv", "harness.log"):
+            self.assertTrue(os.path.isfile(os.path.join(run_dir, name)), name)
+        # What the practice runner wrote in the proxy's and the file's place is what the watch looked for.
+        with open(os.path.join(run_dir, "runner.log"), "r", encoding="utf-8", errors="replace") as handle:
+            found = virage.classify(handle.read().splitlines(), record["hook_pack"]["flight_file"]["version"])
+        self.assertEqual((found["state"], found["missing"], found["in_order"], found["refusal"]),
+                         ("changed", [], True, None), found)
+        self.assertGreaterEqual(found["waiting"], 1)
+        with open(os.path.join(run_dir, "proxy.log"), "r", encoding="utf-8") as handle:
+            proxy = handle.read()
+        self.assertIn("hook: loading %s\n" % record["env"]["RBENCH_HOOK_DLL"], proxy)
+        self.assertIn("hook: loaded at ", proxy)
+        with open(os.path.join(run_dir, RULES["loaded_file"]), "r", encoding="utf-8") as handle:
+            self.assertEqual(virage.loaded_by(handle.read(), cs.FLIGHT_FILE_VERSION), "thread")
+        # The harness log words the start for this provider: no hook, and no word about accepts.
+        self.assertIn("the flight file changed the game\n", output)
+        self.assertIn("plugin anchored: the game is in the world\n", output)
+        self.assertNotIn("hook ready", output)
+        self.assertNotIn("accept(s) sent", output)
+        self.assertIn("close message posted", output)
+        told = emitter.replay(0)
+        reached = [event["data"] for event in told if event["type"] == "world_reached"]
+        self.assertEqual([item["accepts"] for item in reached], [None])
+        self.assertEqual([event["data"]["accepts"] for event in told if event["type"] == "loading"
+                          and event["data"]["accepts"] is not None], [])
+        self.assertEqual(len([event for event in told if event["type"] == "pass"
+                              and event["data"]["phase"] == "finished"]), 2)
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_new_game_the_file_is_never_loaded(self):
+        # In this mode hook_timeout means that the runner never loads the proxy: nothing is written at all.
+        result = self.run_fake(fail="hook_timeout", speed=60, provider="virage")
+        self.assert_failure(result, "failed", "flight_file_not_loaded", 1)
+        detail = result["record"]["failure"]["detail"]
+        self.assertTrue(detail.startswith("The runner did not load rbench's controller proxy within 180 s of its "
+                                          "start, so VIrage's flight file was never loaded."), detail)
+        self.assertFalse(os.path.exists(os.path.join(result["run_dir"], "proxy.log")))
+        self.assertEqual(result["record"]["timeline_qpc"]["hook_ready"], 0)
+        self.assertEqual(result["record"]["runner"]["exit_code"], 0)      # closed by its window
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_new_game_windows_does_not_load_the_file(self):
+        # In this mode hook_inert means that the proxy says so in its log: the run ends at once.
+        result = self.run_fake(fail="hook_inert", provider="virage")
+        self.assert_failure(result, "failed", "flight_file_not_loaded", 1)
+        detail = result["record"]["failure"]["detail"]
+        self.assertTrue(detail.startswith("rbench's controller proxy could not load VIrage's flight file into the "
+                                          "runner (its log says: hook: not loaded, LoadLibraryExW error 126)."), detail)
+        self.assertFalse(os.path.exists(os.path.join(result["run_dir"], RULES["loaded_file"])))
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_new_game_startup_timeout(self):
+        # The game is changed and never reaches the world.
+        result = self.run_fake(fail="startup_timeout", speed=60, provider="virage")
+        self.assert_failure(result, "failed", "startup_timeout", 1)
+        detail = result["record"]["failure"]["detail"]
+        self.assertTrue(detail.startswith("The flight file did not report the player in the open world within 1200 s "
+                                          "of the runner's start. Its last lines: %s " % RULES["marker"]), detail)
+        self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
+        self.assertEqual(result["record"]["timeline_qpc"]["first_event"], 0)
+        self.assertIn("waiting for the game to reach the world", result["output"])
+        self.assertNotIn("accept(s) sent", result["output"])
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_new_game_scenario_error_after_a_good_pass(self):
+        result = self.run_fake(fail="scenario_error", zones="4,5", provider="virage")
+        self.assert_failure(result, "incomplete", "scenario_error", 3)
+        self.assertEqual(result["record"]["failure"]["detail"],
+                         "camera_not_on_route in pass 2 zone 5 house: " + RULES["errors"]["camera_not_on_route"])
+        self.assertEqual(result["record"]["finished_passes"], [1])
+        self.assertIn("pass 1 zone 4 port-road: flight finished", result["output"])
+
 
 class PieceTest(unittest.TestCase):
     def setUp(self):
@@ -211,6 +319,8 @@ class PieceTest(unittest.TestCase):
         # Floors: starting Python and closing a window do not get faster.
         faster = supervise.Timing.for_runner(600, speed=100)
         self.assertEqual((faster.close_wait_s, faster.hook_timeout_s, faster.stall_s), (3.0, 3.0, 0.6))
+        # From the runner's line that the game is mapped to the flight file's word that it changed the game.
+        self.assertEqual((real.changed_timeout_s, fast.changed_timeout_s, faster.changed_timeout_s), (120.0, 6.0, 2.0))
 
     def start_fake(self, **environ):
         env = dict(os.environ, RBENCH_FAKE_SPEED="20", BENCHMARK_RUN_DIR=self.folder, **environ)
@@ -419,6 +529,392 @@ class FrontTest(unittest.TestCase):
         self.fly(grow=5000)
         self.assertEqual([line.split(": ")[-1] for line in self.lines if "frame file" in line],
                          ["the frame file grew by 0 bytes", "the frame file grew by 5000 bytes"])
+
+
+class Counting:
+    """An input device that notes what it is asked to press, and counts as the key file's device does."""
+
+    def __init__(self, pressed):
+        self.pressed, self.accepts, self.nudges = pressed, 0, 0
+
+    def accept(self):
+        self.pressed.append("accept")
+        self.accepts += 1
+
+    def nudge(self):
+        self.pressed.append("nudge")
+        self.nudges += 1
+
+
+class StartTest(unittest.TestCase):
+    """The first phase of a run, walked through with a made-up clock: a stand-in process, constructed files in the
+    run folder, and the steps of the supervisor's loop called in the loop's own order. A run that VIrage's flight
+    file starts as a new game is watched by other signs and in other words than a flight from a save, whose
+    words and presses stay what they were."""
+
+    PASSES = [{"pass": 1, "zone": 1, "name": "island-road", "seconds": 60, "measured": True}]
+    STEPS = dict(RULES["steps"])
+    MAPPED = "mapped at      0x7ffeb1830000 (preferred 0x140000000)"
+    CHANGED = "the flight file changed the game"
+    NOT_CHANGED = ("The flight file was loaded, but %d s after %s it had not reported that the game was changed. "
+                   "Likely causes: this runner loads its controller library too late for the file, or the game is "
+                   "another version than the file knows. Leave --provider out to fly this runner from the benchmark "
+                   "save.")
+
+    def setUp(self):
+        self.folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.folder)
+        self.lines, self.events, self.pressed, self.exit_code = [], [], [], None
+
+    def supervisor(self, provider="virage", speed=1.0):
+        hook_log = os.path.join(self.folder, "proxy.log" if provider == "virage" else "hook.log")
+        flight_file = {"version": cs.FLIGHT_FILE_VERSION} if provider == "virage" else None
+        return supervise.Supervisor(
+            types.SimpleNamespace(pid=1, poll=lambda: self.exit_code), self.folder, self.PASSES, provider, hook_log,
+            Counting(self.pressed), supervise.Timing.for_runner(1200, speed), self.lines.append, bring_to_front=False,
+            emit=lambda kind, **data: self.events.append((kind, data)), flight_file=flight_file)
+
+    def at(self, supervisor, seconds):
+        """One round of the supervisor's loop, `seconds` after the start: the runner's log, the events, the phase."""
+        now = supervisor.started + seconds
+        return (supervisor._follow_runner_log(now) or supervisor._follow_events(now)
+                or supervisor._step_phase(now))
+
+    def append(self, name, data):
+        with open(os.path.join(self.folder, name), "ab") as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    def runner_says(self, *lines):
+        self.append("runner.log", "".join(line + "\n" for line in lines))
+
+    def file_says(self, *pieces):
+        self.runner_says(*["%s %s (constructed rest)" % (RULES["marker"], piece) for piece in pieces])
+
+    def event(self, kind, name):
+        self.append("scenario.jsonl", json.dumps({"event": kind, "name": name, "qpc_ticks": 1000 + len(self.events)})
+                    + "\n")
+
+    def forget(self, *names):
+        """Take files of an earlier walk out of the run folder."""
+        for name in names:
+            if os.path.exists(os.path.join(self.folder, name)):
+                os.remove(os.path.join(self.folder, name))
+
+    def loaded(self):
+        """The proxy's word that Windows loaded the flight file, and the file's own mark."""
+        self.append("proxy.log", "\n".join(cs.proxy_lines("D:\\data\\runs\\r1\\virage\\virage.dll")) + "\n")
+        self.append(RULES["loaded_file"], RULES["loaded_text"])
+
+    def fly(self, supervisor, start):
+        """The events of the one pass and the end of the session; returns the outcome."""
+        for step, (kind, names) in enumerate(supervise.PASS_EVENTS):
+            self.event(kind, names[0] if names else "1")
+            self.assertIsNone(self.at(supervisor, start + step), kind)
+        self.event("finish", "session")
+        return self.at(supervisor, start + 10)
+
+    def test_a_new_game_is_watched_by_the_files_own_signs_and_nothing_is_pressed(self):
+        supervisor = self.supervisor()
+        self.assertIsNone(self.at(supervisor, 0.5))
+        self.assertEqual((supervisor.phase, self.lines), ("hook", []))
+        self.loaded()
+        self.runner_says(self.MAPPED)
+        self.file_says(self.STEPS["patching"], self.STEPS["boot"])
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertEqual(supervisor.phase, "hook")
+        self.assertEqual(self.lines, [
+            "runner: title image mapped",
+            "flight file: %s %s (constructed rest)" % (RULES["marker"], self.STEPS["patching"]),
+            "flight file: %s %s (constructed rest)" % (RULES["marker"], self.STEPS["boot"]),
+            "VIrage's flight file is in the runner and has started by itself (proxy.log: hook: loaded at "
+            "0x7FFEB1830000, no start call asked; %s: %s)" % (RULES["loaded_file"], RULES["loaded_text"])])
+        self.assertEqual(supervisor.outcome.timeline["hook_ready"], 0)
+        # The line that says the game is changed ends the phase, in this provider's words.
+        self.file_says(self.STEPS["tick"])
+        self.assertIsNone(self.at(supervisor, 2.0))
+        self.assertEqual((supervisor.phase, self.lines[-1]), ("world", self.CHANGED))
+        self.assertGreater(supervisor.outcome.timeline["hook_ready"], 0)
+        # Past the first accept of a flight from a save, and past the first note: nothing is pressed or counted.
+        for seconds in (15.5, 21.0, 31.0):
+            self.assertIsNone(self.at(supervisor, seconds))
+        self.assertEqual(self.lines[-1], "waiting for the game to reach the world: 31 s since the start, deadline "
+                                         "1200 s")
+        self.assertEqual(self.events[-1], ("loading", {"seconds": 31.0, "deadline_s": 1200, "accepts": None,
+                                                       "pipelines": None}))
+        self.event("anchor", "player")
+        self.assertIsNone(self.at(supervisor, 50.0))
+        self.assertEqual((supervisor.phase, self.lines[-1]), ("passes", "plugin anchored: the game is in the world"))
+        self.assertEqual(self.events[-1], ("world_reached", {"seconds": 50.0, "accepts": None}))
+        # Past the nudges of a flight from a save.
+        for seconds in (76.0, 101.0, 130.0):
+            self.assertIsNone(self.at(supervisor, seconds))
+        self.assertIsNone(supervisor.next_nudge)
+        outcome = self.fly(supervisor, 131.0)
+        self.assertEqual((outcome.code, outcome.finished_passes), (None, [1]))
+        self.assertEqual(self.pressed, [])
+        self.assertEqual([line for line in self.lines if "accept" in line or "hook" in line.replace("hook:", "")], [])
+
+    def test_a_flight_from_a_save_is_watched_pressed_and_worded_as_before(self):
+        supervisor = self.supervisor("shvi")
+        self.runner_says(self.MAPPED)
+        # A line of the flight file means nothing to this watch.
+        self.file_says(self.STEPS["tick"], RULES["refusals"][0][0])
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertEqual((supervisor.phase, self.lines), ("hook", ["runner: title image mapped"]))
+        self.append("hook.log", SHVI_READY)
+        self.assertIsNone(self.at(supervisor, 2.0))
+        self.assertEqual((supervisor.phase, self.lines[-1]), ("world", "hook ready (shvi)"))
+        for seconds in (15.5, 21.0, 31.0):
+            self.assertIsNone(self.at(supervisor, seconds))
+        self.assertEqual(self.pressed, ["accept", "accept", "accept"])
+        self.assertEqual(self.lines[-1], "waiting for the game to reach the world: 31 s since the start, deadline "
+                                         "1200 s, 3 accept(s) sent")
+        self.assertEqual(self.events[-1], ("loading", {"seconds": 31.0, "deadline_s": 1200, "accepts": 3,
+                                                       "pipelines": None}))
+        self.event("anchor", "player")
+        self.assertIsNone(self.at(supervisor, 50.0))
+        self.assertEqual(self.lines[-1], "plugin anchored: the game is in the world (3 accept(s) sent)")
+        self.assertEqual(self.events[-1], ("world_reached", {"seconds": 50.0, "accepts": 3}))
+        for seconds in (76.0, 101.0, 130.0):
+            self.assertIsNone(self.at(supervisor, seconds))
+        self.assertEqual(self.pressed, ["accept"] * 3 + ["nudge"] * 3)
+        outcome = self.fly(supervisor, 131.0)
+        self.assertEqual((outcome.code, outcome.finished_passes), (None, [1]))
+
+    def test_the_old_endings_of_the_first_phase_keep_their_codes_and_words(self):
+        late = self.supervisor("shvi")
+        self.assertIsNone(self.at(late, 179.9))
+        outcome = self.at(late, 180.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "hook_timeout", "the hook was not ready 180 s after the start; its log: empty or missing"))
+        self.append("hook.log", "title D:\\Games\\g.exe (build 1); waiting for the runner to map it\n"
+                                "title not found in memory after 600 s; staying inert\n")
+        outcome = self.at(self.supervisor("shvi"), 1.0)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "hook_inert", "title not found in memory after 600 s; staying inert"))
+        self.forget("hook.log")
+        self.append("hook.log", SHVI_READY)
+        stuck = self.supervisor("shvi")
+        self.assertIsNone(self.at(stuck, 1.0))
+        self.assertIsNone(self.at(stuck, 1199.9))
+        outcome = self.at(stuck, 1200.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "startup_timeout", "no anchor event 1200 s after the start; the hook's log ends: "
+                               + " | ".join(SHVI_READY.splitlines())))
+        # An error event and a runner that ends are told with the phase in the old words, and no sentence is added.
+        self.event("error", "camera_not_on_route")
+        outcome = self.at(self.supervisor("vise"), 1.0)
+        self.assertEqual((outcome.code, outcome.detail),
+                         ("scenario_error", "camera_not_on_route before the hook was up"))
+        self.forget("scenario.jsonl")
+        gone = self.supervisor("vise")
+        self.exit_code = 3
+        self.assertEqual(gone._check_process().detail, "the runner ended by itself with exit code 3 before the hook "
+                                                       "was up")
+
+    def test_a_flight_file_that_is_never_loaded_ends_the_run_after_the_hooks_time(self):
+        supervisor = self.supervisor()
+        self.runner_says(self.MAPPED)
+        # Not loaded: the time since the runner mapped the game does not count yet.
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertIsNone(self.at(supervisor, 179.9))
+        outcome = self.at(supervisor, 180.1)
+        self.assertEqual((outcome.code, supervisor.phase), ("flight_file_not_loaded", "hook"))
+        self.assertEqual(outcome.detail,
+                         "The runner did not load rbench's controller proxy within 180 s of its start, so VIrage's "
+                         "flight file was never loaded. This runner may load its controller library late, or in a way "
+                         "of its own. Leave --provider out to fly this runner from the benchmark save.")
+        self.assertEqual(self.pressed, [])
+
+    def test_a_loaded_file_that_says_nothing_ends_the_run_two_minutes_after_the_mapped_line(self):
+        supervisor = self.supervisor()
+        self.loaded()
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.runner_says(self.MAPPED)
+        self.file_says(self.STEPS["patching"])
+        self.assertIsNone(self.at(supervisor, 10.0))        # the mapped line is read 10 s after the start
+        self.assertIsNone(self.at(supervisor, 129.9))
+        outcome = self.at(supervisor, 130.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "game_not_changed", self.NOT_CHANGED % (120, "the runner had the game in memory")))
+        # A runner that prints no such line is not ended for that: the start-up time counts instead.
+        self.forget("runner.log")
+        quiet = self.supervisor()
+        self.assertIsNone(self.at(quiet, 1.0))
+        for seconds in (130.1, 181.0, 1199.9):
+            self.assertIsNone(self.at(quiet, seconds))
+        outcome = self.at(quiet, 1200.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "game_not_changed", self.NOT_CHANGED % (1200, "the runner's start")))
+        # A practice run counts its own, shorter seconds and tells the route's.
+        self.runner_says(self.MAPPED)
+        fast = self.supervisor(speed=40)
+        self.assertIsNone(self.at(fast, 0.1))
+        self.assertIsNone(self.at(fast, 3.0))
+        self.assertEqual(self.at(fast, 3.2).detail, self.NOT_CHANGED % (120, "the runner had the game in memory"))
+
+    def test_a_new_game_says_what_its_first_phase_waits_for_and_a_flight_from_a_save_does_not(self):
+        supervisor = self.supervisor()
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertEqual(self.lines, [])
+        self.assertIsNone(self.at(supervisor, 31.0))
+        self.assertEqual(self.lines, ["waiting for the runner to load VIrage's flight file: 31 s since the start"])
+        self.loaded()
+        self.assertIsNone(self.at(supervisor, 45.0))
+        self.assertEqual(len(self.lines), 2, self.lines)        # the file is in the runner: said once, no new note
+        self.assertIsNone(self.at(supervisor, 62.0))
+        self.assertEqual(self.lines[-1], "waiting for VIrage's flight file to change the game: 62 s since the start")
+        # A line of the harness log only: the events of this phase are as they were.
+        self.assertEqual(self.events, [])
+        # The next phase's own line follows at the same pace, in its own words.
+        self.file_says(self.STEPS["tick"])
+        self.assertIsNone(self.at(supervisor, 63.0))
+        self.assertEqual((supervisor.phase, self.lines[-1]), ("world", self.CHANGED))
+        self.assertIsNone(self.at(supervisor, 93.0))
+        self.assertEqual(self.lines[-1], "waiting for the game to reach the world: 93 s since the start, deadline "
+                                         "1200 s")
+        # A flight from a save: its first phase writes no such line, as before.
+        self.forget("runner.log", "proxy.log", RULES["loaded_file"])
+        del self.lines[:]
+        old = self.supervisor("shvi")
+        for seconds in (1.0, 31.0, 62.0, 179.9):
+            self.assertIsNone(self.at(old, seconds))
+        self.assertEqual((old.phase, self.lines), ("hook", []))
+
+    def test_every_refusal_of_the_file_ends_the_run_at_once(self):
+        self.loaded()
+        for piece, code, sentence in RULES["refusals"]:
+            with self.subTest(piece=piece):
+                self.forget("runner.log")
+                supervisor = self.supervisor()
+                self.assertIsNone(self.at(supervisor, 0.5))
+                # Behind a line of the runner, as two writers to one output can leave it.
+                self.runner_says("2026-12-23T10:00:00.000000Z  INFO alder: constructed %s constructed site: %s"
+                                 % (RULES["marker"], piece))
+                outcome = self.at(supervisor, 1.0)
+                self.assertEqual((outcome.code, outcome.detail), (code, sentence))
+                self.assertEqual(code, "flight_file_refused")
+        # A refusal after the game was changed ends the run as well, at once and not at the next look.
+        self.forget("runner.log")
+        supervisor = self.supervisor()
+        self.file_says(self.STEPS["tick"])
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertEqual(supervisor.phase, "world")
+        late = RULES["refusals"][-1]
+        self.file_says(late[0])
+        outcome = self.at(supervisor, 1.1)
+        self.assertEqual((outcome.code, outcome.detail), (late[1], late[2]))
+
+    def test_the_runners_log_is_followed_and_a_line_counts_once_when_it_is_complete(self):
+        supervisor = self.supervisor()
+        self.loaded()
+        read, real = [], providers._read_log
+
+        def recorded(path):
+            read.append(path)
+            return real(path)
+
+        line = "%s %s" % (RULES["marker"], self.STEPS["tick"])
+        with mock.patch.object(providers, "_read_log", recorded):
+            self.append("runner.log", self.MAPPED + "\n" + line[:-8])
+            self.assertIsNone(self.at(supervisor, 1.0))
+            self.assertEqual(supervisor.phase, "hook")
+            self.append("runner.log", line[-8:] + "\n")
+            self.assertIsNone(self.at(supervisor, 1.5))
+            self.assertEqual(supervisor.phase, "world")
+            self.assertIsNone(self.at(supervisor, 4.0))
+        self.assertEqual(self.lines.count("flight file: " + line), 1)
+        self.assertEqual(self.lines.count(self.CHANGED), 1)
+        # The watch read the proxy's log and the file's mark, never the runner's log, which the supervisor follows.
+        runner_log = os.path.join(self.folder, "runner.log")
+        self.assertNotIn(runner_log, read)
+        self.assertEqual(sorted(set(os.path.basename(path) for path in read)), ["proxy.log", RULES["loaded_file"]])
+        self.assertEqual(supervisor.runner_tail.offset, os.path.getsize(runner_log))
+
+    def test_an_error_of_a_new_game_is_told_with_the_sentence_for_its_name(self):
+        unknown = "a_name_nobody_knows"
+        for name, sentence in (("player_or_scene_unavailable", RULES["errors"]["player_or_scene_unavailable"]),
+                               (unknown, virage.error_sentence(unknown, cs.FLIGHT_FILE_VERSION))):
+            with self.subTest(name=name):
+                # Before the file's word that the game is changed, and after it. The last case: that word and
+                # the event are read in the same round of the loop, and the word still counts first.
+                for said, between, where in (((), True, "before the flight file had changed the game"),
+                                             ((self.STEPS["tick"],), True, "before the game reached the world"),
+                                             ((self.STEPS["tick"],), False, "before the game reached the world")):
+                    supervisor = self.supervisor()
+                    self.file_says(*said)
+                    if between:
+                        self.assertIsNone(self.at(supervisor, 1.0))
+                    self.event("error", name)
+                    outcome = self.at(supervisor, 2.0)
+                    self.assertEqual((outcome.code, outcome.detail), ("scenario_error", "%s %s: %s" % (
+                        name, where, sentence)))
+                    self.forget("runner.log", "scenario.jsonl")
+        self.assertIn(unknown, virage.error_sentence(unknown, cs.FLIGHT_FILE_VERSION))
+        # A runner that ends in the first phase is told in this provider's words too.
+        gone = self.supervisor()
+        self.exit_code = 3
+        self.assertEqual(gone._check_process().detail, "the runner ended by itself with exit code 3 before the flight "
+                                                       "file had changed the game")
+
+    def test_the_files_word_and_the_first_event_in_one_round_end_the_phase_in_the_files_words(self):
+        supervisor = self.supervisor()
+        self.assertIsNone(self.at(supervisor, 0.5))
+        self.file_says(self.STEPS["tick"])
+        self.event("anchor", "player")
+        self.assertIsNone(self.at(supervisor, 30.0))
+        self.assertEqual(self.lines, ["flight file: %s %s (constructed rest)" % (RULES["marker"], self.STEPS["tick"]),
+                                      self.CHANGED, "plugin anchored: the game is in the world"])
+        self.assertEqual(supervisor.phase, "passes")
+        self.assertGreater(supervisor.outcome.timeline["hook_ready"], 0)
+
+    def test_the_first_event_proves_the_start_whatever_the_other_signs_say(self):
+        # No proxy log, no mark and no line of the file: the flight's own event file says the file is at work.
+        supervisor = self.supervisor()
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.event("anchor", "player")
+        self.assertIsNone(self.at(supervisor, 30.0))
+        self.assertEqual(supervisor.phase, "passes")
+        self.assertGreater(supervisor.outcome.timeline["hook_ready"], 0)
+        self.assertEqual(self.events[-1], ("world_reached", {"seconds": 30.0, "accepts": None}))
+        outcome = self.fly(supervisor, 31.0)
+        self.assertEqual((outcome.code, self.pressed), (None, []))
+
+    def test_a_new_game_that_never_reaches_the_world(self):
+        supervisor = self.supervisor()
+        self.file_says(self.STEPS["tick"], self.STEPS["flyover"])
+        self.file_says(*["%s t=%d" % (RULES["waiting"], second) for second in (2, 4, 6, 8)])
+        self.assertIsNone(self.at(supervisor, 1.0))
+        self.assertIsNone(self.at(supervisor, 1199.9))
+        outcome = self.at(supervisor, 1200.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "startup_timeout",
+            "The flight file did not report the player in the open world within 1200 s of the runner's start. Its "
+            "last lines: " + " | ".join("%s %s t=%d (constructed rest)" % (RULES["marker"], RULES["waiting"], second)
+                                        for second in (4, 6, 8))))
+        self.assertEqual(self.pressed, [])
+        # Every code this start can end with has its words in the report.
+        for code in ("flight_file_not_loaded", "flight_file_refused", "game_not_changed", "startup_timeout",
+                     "scenario_error"):
+            self.assertIn(code, report.FAILURE_WORDS)
+
+    def test_the_real_devices_are_never_asked_by_a_new_game(self):
+        # The pair the command line makes: the provider that starts a new game with the input that presses nothing.
+        device = inputs.make_input("none", self.folder, None, 100)
+        supervisor = supervise.Supervisor(
+            types.SimpleNamespace(pid=1, poll=lambda: None), self.folder, self.PASSES, "virage",
+            os.path.join(self.folder, "proxy.log"), device, supervise.Timing(), self.lines.append,
+            bring_to_front=False, emit=lambda kind, **data: self.events.append((kind, data)))
+        self.assertIsNone(supervisor.next_accept)
+        with mock.patch.object(device, "accept", side_effect=AssertionError("an accept was pressed"), create=True), \
+                mock.patch.object(device, "nudge", side_effect=AssertionError("a nudge was sent"), create=True):
+            self.file_says(self.STEPS["tick"])
+            self.assertIsNone(self.at(supervisor, 1.0))
+            self.event("anchor", "player")
+            self.assertIsNone(self.at(supervisor, 40.0))
+            for seconds in (70.0, 100.0):
+                self.assertIsNone(self.at(supervisor, seconds))
+        self.assertEqual(supervisor.phase, "passes")
 
 
 if __name__ == "__main__":

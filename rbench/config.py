@@ -43,6 +43,10 @@ PRESENTMON_SHA256 = "809C339627136CB618B1C702A330045614D90BED42A9A4C74F0D817D814
 CAPTURE_BACKENDS = ("auto", "direct", "broker", "fake")
 ORDERS = ("interleaved", "grouped")
 RUNNER_RIGHTS = ("standard", "inherit")
+# What defaults.provider and defaults.input may hold. The saved defaults feed every job, the Run form and Setup's
+# flight check, so these are the lists that jobs take (runners.JOB_PROVIDERS and JOB_INPUT_METHODS; a test keeps
+# them equal), written out here because this module imports nothing of the run. A provider or an input method that
+# only `rbench-cli run` offers is not in them and cannot be saved.
 PROVIDERS = ("shvi", "vise")
 INPUTS = ("keys", "script")
 MAX_REPEATS = 20

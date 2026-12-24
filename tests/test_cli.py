@@ -7,12 +7,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import contextlib
 import io
 import json
+import re
 import subprocess
 import unittest
 import unittest.mock
 
 import core_support
-from rbench import cli, display, lock, runone, winutil
+from rbench import cli, display, lock, runners, runone, winutil
 
 BENCH = os.path.join(core_support.REPO, "bench.py")
 
@@ -38,6 +39,118 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((arguments.runner, arguments.zones, arguments.warm, arguments.input_method,
                           arguments.provider, arguments.preset, arguments.dry_run),
                          ("birch", "1,2", True, "script", None, "a", True))
+
+    def test_run_takes_every_provider_and_input_of_the_table(self):
+        parser = cli.build_parser()
+        # Nothing named stays nothing: the run itself takes the default provider and that provider's input.
+        arguments = parser.parse_args(["run", "birch"])
+        self.assertEqual((arguments.provider, arguments.input_method), (None, None))
+        # The start that only this command offers: its provider, alone or with the input that presses nothing.
+        arguments = parser.parse_args(["run", "birch", "--provider", "virage"])
+        self.assertEqual((arguments.provider, arguments.input_method), ("virage", None))
+        arguments = parser.parse_args(["run", "birch", "--provider", "virage", "--input", "none", "--zones", "1"])
+        self.assertEqual((arguments.provider, arguments.input_method, arguments.zones), ("virage", "none", "1"))
+        for provider in runners.PROVIDERS:
+            for method in runners.INPUT_METHODS:
+                # The parser takes every name; whether the two go together is the run's own question.
+                arguments = parser.parse_args(["run", "birch", "--provider", provider, "--input", method])
+                self.assertEqual((arguments.provider, arguments.input_method), (provider, method))
+        self.assertEqual((runners.PROVIDERS, runners.INPUT_METHODS),
+                         (("shvi", "vise", "virage"), ("keys", "script", "none")))
+        for wrong in (["--provider", "luau"], ["--input", "mouse"], ["--provider", "none"], ["--input", "virage"]):
+            with self.subTest(wrong=wrong):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                    parser.parse_args(["run", "birch"] + wrong)
+                self.assertEqual(caught.exception.code, runone.EXIT_USAGE)
+
+    def test_a_provider_and_an_input_that_do_not_go_together_are_wrong_arguments(self):
+        # Said before anything is made: no run folder, no host folder, no lock.
+        for provider, method, words in (
+                ("virage", "keys", "provider virage starts a new game and presses no button"),
+                ("virage", "script", "provider virage starts a new game and presses no button"),
+                ("shvi", "none", "input method none needs provider virage"),
+                ("vise", "none", "input method none needs provider virage"),
+                ("vise", "keys", "input method keys needs provider shvi")):
+            with self.subTest(provider=provider, input=method):
+                code, text = self.main("--config", self.cfg_path, "run", "alder", "--zones", "1",
+                                       "--provider", provider, "--input", method)
+                self.assertEqual(code, runone.EXIT_USAGE, text)
+                self.assertIn("wrong arguments: " + words, text)
+                self.assertNotIn("Traceback", text)
+        for name in ("runs", "hosts"):
+            self.assertFalse(os.path.exists(os.path.join(self.work, name)), name)
+        self.assertFalse(core_support.lock_exists(self.work))
+
+    def test_the_help_of_run_explains_every_provider_and_says_what_to_download_first(self):
+        from rbench import providers, virage
+
+        def squeezed(words):
+            # The help's line breaks are argparse's own and follow the console's width: compare without them.
+            return "".join(re.sub(r"\x1b\[[0-9;]*m", "", words).split())
+
+        with unittest.mock.patch.dict(os.environ, {"COLUMNS": "200", "NO_COLOR": "1"}):
+            code, text = self.main("run", "--help")
+            top_code, top = self.main("--help")
+        self.assertEqual((code, top_code), (0, 0), text + top)
+        said = squeezed(text)
+        # Every provider is named with the input it takes when none is given: the help follows the table.
+        for name, row in runners.PROVIDER_TRAITS.items():
+            self.assertIn(squeezed("%s for %s" % (row.inputs[0], name)), said, name)
+        self.assertIn(squeezed("%s (the default)" % runners.DEFAULT_PROVIDER), said)
+        self.assertIn(squeezed("benchmark save"), said)
+        # The start without a save: what it is, and the command that fetches its file. It is the command the
+        # refusal of a run names when the file was never downloaded.
+        fetch = "rbench-cli virage install"
+        self.assertIn(squeezed("virage starts a new game without a save"), said)
+        self.assertIn(squeezed(fetch), said)
+        self.assertIn(fetch, providers.FLIGHT_FILE_MISSING)
+        # The file has a use now, and every place that said otherwise says which.
+        for words in (text, top, cli.__doc__, virage.__doc__):
+            self.assertNotIn(squeezed("uses it yet"), squeezed(words))
+        for words in (top, cli.__doc__, virage.__doc__):
+            self.assertIn(squeezed("--provider virage"), squeezed(words))
+
+    def test_run_with_the_provider_that_starts_a_new_game_presses_nothing_unless_told_otherwise(self):
+        def dry_run(*more):
+            # The run folder this call made, found by what is new: two dry runs with different presets can fall
+            # into one second, and then the newest folder by name is not the newest run.
+            runs = os.path.join(self.work, "runs")
+            before = set(os.listdir(runs)) if os.path.isdir(runs) else set()
+            with core_support.stub_modules():
+                code, text = self.main("--config", self.cfg_path, "run", "alder", "--zones", "1", "--dry-run", *more)
+            self.assertEqual(code, 0, text)
+            (made,) = set(os.listdir(runs)) - before
+            return text, runone.read_run(os.path.join(runs, made))
+
+        # --provider virage alone: the run takes the input that presses nothing. A practice dry run prints what
+        # the game would be given: no key file and no input script.
+        for more in (("--provider", "virage"), ("--provider", "virage", "--input", "none")):
+            with self.subTest(more=more):
+                text, record = dry_run(*more)
+                self.assertIn(", provider virage, input none", text)
+                self.assertEqual((record["provider"], record["input"]), ("virage", "none"))
+                self.assertEqual((record["save"]["start"], record["save"]["kind"]), ("new_game", "none"))
+                for line in ("  RBENCH_HOOK_ENTRY=-", "  VIRAGE_FLIGHT=1", "  BENCHMARK_BOOT_FALLBACK=1",
+                             "  BENCHMARK_SCENARIO_STARTUP_TIMEOUT=1800"):
+                    self.assertIn(line + "\n", text)
+                self.assertEqual([name for name in record["env"]
+                                  if name == "RBENCH_KEYS_FILE" or name.endswith("_INPUT_SCRIPT")], [])
+        # The other options of `run` go with it.
+        text, record = dry_run("--provider", "virage", "--warm", "--screenshots", "--weather", "rain",
+                               "--streamline", "always", "--label", "wet", "--preset", "b")
+        self.assertIn(", weather rain, warm lap with screenshots, provider virage, input none", text)
+        self.assertEqual((record["label"], record["preset"]["name"], record["route"]["weather"],
+                          record["route"]["warm_lap"]), ("wet", "b", "rain", True))
+        # Without --provider the run is the one it always was: from the save, with the key presses.
+        text, record = dry_run()
+        self.assertIn(", provider shvi, input keys", text)
+        self.assertEqual((record["provider"], record["input"], record["save"]["start"]), ("shvi", "keys", "save"))
+        self.assertIn("  BENCHMARK_SCENARIO_STARTUP_TIMEOUT=300\n", text)
+        self.assertIn("RBENCH_KEYS_FILE", record["env"])
+        self.assertEqual([name for name in record["env"] if name.startswith("VIRAGE_")], [])
+        # Both starts fly from the same host folder.
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
+        self.assertFalse(core_support.lock_exists(self.work))
 
     def test_wrong_arguments_and_configuration(self):
         self.assertEqual(self.main("--config", self.cfg_path, "run", "larp")[0], runone.EXIT_USAGE)
@@ -102,7 +215,8 @@ class CommandLineTest(unittest.TestCase):
             self.assertIn(line, out.getvalue())
 
     def test_doctor_tells_the_state_of_virages_flight_file_and_never_fails_on_it(self):
-        # The file is downloaded only on request and no run uses it yet: missing is a note, changed is a warning.
+        # The file is downloaded only on request and only a run with --provider virage flies with it: missing is a
+        # note that says so, changed is a warning. The doctor's result is about a run from the benchmark save.
         from rbench import vendor, virage
         cfg = dict(self.cfg, fake=False)
         machine = {"gpu": "constructed card", "driver": "1.0", "display": "1920x1080@60", "on_battery": False,
@@ -110,11 +224,12 @@ class CommandLineTest(unittest.TestCase):
         folder = os.path.join(self.work, "vendor", "virage", "9.9.9")
         missing = "VIrage 9.9.9 is not downloaded (%s)" % folder
         changed = "VIrage's tools/virage.dll was changed: it is not the file this rbench pins"
+        only_then = "; only a run with --provider virage needs it"
         cases = (({"installed": False, "verified": False, "version": "9.9.9", "dir": folder, "problems": [missing]},
-                  "[note] virage: %s; no run uses it yet" % missing),
+                  "[note] virage: %s%s" % (missing, only_then)),
                  ({"installed": False, "verified": False, "version": None, "dir": None,
                    "problems": ["this build of rbench names no VIrage release"]},
-                  "[note] virage: this build of rbench names no VIrage release; no run uses it yet"),
+                  "[note] virage: this build of rbench names no VIrage release" + only_then),
                  ({"installed": True, "verified": True, "version": "9.9.9", "dir": folder, "problems": []},
                   "[ok  ] virage: VIrage's flight file 9.9.9 is verified in %s" % folder),
                  ({"installed": True, "verified": False, "version": "9.9.9", "dir": folder, "problems": [changed]},
@@ -453,6 +568,26 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.assertEqual(code, runone.EXIT_USAGE)
         self.assertIn("cannot be read", text)
 
+    def test_job_refuses_the_start_that_only_run_offers(self):
+        # `run` takes --provider virage; a job file that names it, or the input that presses nothing, is refused
+        # with wrong arguments, with and without --plan, and nothing is started or made.
+        for request, words in (({"provider": "virage"}, "provider virage cannot be used in a job yet."),
+                               ({"input": "none"}, "input none cannot be used in a job yet."),
+                               ({"provider": "virage", "input": "none"},
+                                "provider virage cannot be used in a job yet.")):
+            path = self.request(runs=["alder"], preset="a", zones="1", repeats=1, warm=False, **request)
+            for more in ((), ("--plan",)):
+                with self.subTest(request=request, more=more):
+                    with core_support.stub_modules():
+                        code, text = self.main("--config", self.cfg_path, "job", path, *more)
+                    self.assertEqual(code, runone.EXIT_USAGE, text)
+                    self.assertIn("wrong arguments: " + words, text)
+                    self.assertIn("rbench-cli run <runner> --provider virage", text)
+                    self.assertNotIn("plan:", text)
+        for name in ("jobs", "runs", "hosts"):
+            self.assertFalse(os.path.exists(os.path.join(self.work, name)), name)
+        self.assertFalse(core_support.lock_exists(self.work))
+
     def test_play_once(self):
         with core_support.stub_modules():
             code, text = self.main("--config", self.cfg_path, "play", "alder")
@@ -473,6 +608,78 @@ class JobsAndRunnersTest(unittest.TestCase):
                 code, text = self.main("--fake", "run", "birch", "--zones", "1")
         self.assertEqual(code, 0, text[-4000:])
         self.assertEqual(len(os.listdir(os.path.join(root, "runs"))), 1)
+
+
+class DocumentsTest(unittest.TestCase):
+    """The pages a user reads name the commands, the files and the figures of a flight without a save as the code
+    has them. Only what the code can say is compared: names, numbers and the code's own sentences, never the pages'
+    wording."""
+
+    @staticmethod
+    def page(*parts):
+        # A sentence may be broken over two lines anywhere: every run of white space counts as one blank.
+        with open(os.path.join(core_support.REPO, *parts), encoding="utf-8") as handle:
+            return " ".join(handle.read().split())
+
+    def test_the_pages_name_the_commands_and_the_files_of_a_flight_without_a_save(self):
+        from rbench import providers, report, virage
+        guide, readme = self.page("docs", "user-guide.md"), self.page("README.md")
+        method, security = self.page("docs", "method.md"), self.page("SECURITY.md")
+        fetch, fly = "rbench-cli virage install", "rbench-cli run <runner> --provider virage"
+        self.assertIn(fetch, providers.FLIGHT_FILE_MISSING)         # the command a refused run names
+        for name, text in (("user guide", guide), ("README", readme), ("method", method)):
+            self.assertIn(fetch, text, name)
+            self.assertIn(fly, text, name)
+        self.assertIn(fetch, security)
+        # The options of `run`: every provider with the input it takes when none is given.
+        for name, row in runners.PROVIDER_TRAITS.items():
+            self.assertIn("`%s` for `%s`" % (row.inputs[0], name), guide, name)
+        # Where the downloaded file is kept, and what a run folder then holds.
+        pinned = virage.pin()
+        rules = virage.start_rules(pinned["version"])
+        self.assertIn("vendor\\%s\\" % virage.FOLDER, guide)
+        staged = "`%s\\%s`" % (virage.STAGED_FOLDER, virage.STAGED_NAME)
+        for name, text in (("user guide", guide), ("SECURITY", security)):
+            for wanted in (staged, "`%s`" % providers.PROXY_LOG, "`%s`" % rules["loaded_file"],
+                           "`%s`" % rules["marker"]):
+                self.assertIn(wanted, text, "%s: %s" % (name, wanted))
+        for wanted in ("`%s`" % providers.PROXY_LOG, "`%s`" % rules["loaded_file"], "`%s`" % rules["marker"]):
+            self.assertIn(wanted, method, wanted)
+        # The release the pages name is the pinned one (NOTICE.md has a test of its own).
+        for name, text in (("user guide", guide), ("method", method)):
+            self.assertIn("VIrage's release %s" % pinned["version"], text, name)
+        # What a user is told is quoted as the code says it.
+        for code in ("flight_file_not_loaded", "flight_file_refused", "game_not_changed"):
+            self.assertIn('"%s"' % report.FAILURE_WORDS[code], guide, code)
+        self.assertIn('"%s"' % report.NO_SAVE_NEW_GAME, guide)
+        self.assertIn('"%s"' % report.NO_SAVE_NEW_GAME, method)
+        said = providers.check_combination("virage", "keys")
+        self.assertIn('"%s"' % said.split(":")[0], guide)
+        self.assertIn('"%s"' % providers.FLIGHT_FILE_MISSING.split(".")[0], guide)
+
+    def test_the_method_page_gives_the_figures_of_both_starts_as_the_route_has_them(self):
+        from rbench import camcheck, route
+        method = self.page("docs", "method.md")
+        part = method.split("### Two ways to start", 1)[1].split("### What makes the flight", 1)[0]
+        sources = route.load_route(runners.ROUTE_NAME)["sources"]
+        save, new_game = route.STARTS["save"], route.STARTS["new_game"]
+        figures = ("%.3f m" % sources["start_readback_dz_m"]["value"],
+                   "%.3f m" % sources["start_readback_dz_new_game_m"]["value"],
+                   "%g m" % camcheck.DEFAULT_TOLERANCES["position_m"],
+                   "%d seconds" % save.startup_timeout_s, "%d seconds" % new_game.startup_timeout_s,
+                   "%d seconds" % runners.GENERIC.startup_timeout_s)
+        self.assertEqual(len(set(figures)), len(figures), figures)
+        for figure in figures:
+            # As a number of its own, not as the end of a longer one.
+            self.assertRegex(part, r"(?<![\d.])%s" % re.escape(figure))
+        # The first line a fingerprint hashes, for each start, and the line only a new game adds.
+        self.assertNotEqual(save.schema, new_game.schema)
+        for row in (save, new_game):
+            self.assertIn("`%s`" % row.schema, part)
+        self.assertIn("`flight_file=`", part)
+        self.assertTrue(new_game.names_flight_file and not save.names_flight_file)
+        # rbench's own deadline must come first, as the page says.
+        self.assertGreater(new_game.startup_timeout_s, runners.GENERIC.startup_timeout_s)
 
 
 class EndToEndTest(unittest.TestCase):

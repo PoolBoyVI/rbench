@@ -11,7 +11,8 @@ A job request (POST /api/jobs, `rbench-cli job <file>`), schema rbench-job-1:
 
 Keys that are left out take the settings' defaults (settings.json `defaults`); a preset of null takes the preset by
 graphics vendor (a on NVIDIA, b elsewhere). "interleaved" runs repeat 1 of every runner, then repeat 2, ...;
-"grouped" every repeat of one runner, then the next.
+"grouped" every repeat of one runner, then the next. A job flies with the providers and input methods that
+runners.PROVIDER_TRAITS offers to jobs; one that only `rbench-cli run` offers is refused in a plain sentence.
 
 plan() checks a request and answers with the run order, the preflight of each runner and an estimate:
 
@@ -117,6 +118,21 @@ def _choice(request, key, default, allowed):
     return value
 
 
+def _not_for_jobs(request, defaults):
+    """UsageError for a provider or an input method that exists but that jobs do not offer (the request's, or
+    the default a hand-made configuration names): the window, Setup's flight check and a job file all come
+    through here, and only `rbench-cli run` may name such a one."""
+    provider = request.get("provider") or defaults.get("provider")
+    method = request.get("input") or defaults.get("input")
+    if provider in runners.PROVIDERS and provider not in runners.JOB_PROVIDERS:
+        raise UsageError("provider %s cannot be used in a job yet. Fly one run with it from the command line: "
+                         "rbench-cli run <runner> --provider %s" % (provider, provider))
+    if method in runners.INPUT_METHODS and method not in runners.JOB_INPUT_METHODS:
+        owner = next(name for name in runners.PROVIDERS if method in runners.traits(name).inputs)
+        raise UsageError("input %s cannot be used in a job yet. It goes with provider %s, which flies one run "
+                         "from the command line: rbench-cli run <runner> --provider %s" % (method, owner, owner))
+
+
 def default_preset(cfg):
     """The preset of a job that names none: settings defaults.preset, else by graphics vendor."""
     preset = _defaults(cfg).get("preset")
@@ -194,6 +210,7 @@ def normalize(cfg, request):
         raise UsageError("weather must be one of %s or null (the route's own), not %r"
                          % (", ".join(weather.CHOICES), sky))
     warm = _bool(request, "warm", bool(defaults.get("warm", True)))
+    _not_for_jobs(request, defaults)
     pictures = _bool(request, "screenshots", False)
     if pictures and not warm:
         raise UsageError(shots.NEEDS_WARM)
@@ -201,8 +218,8 @@ def normalize(cfg, request):
             "zones": _zones_text(request.get("zones")) or _zones_text(defaults.get("zones")) or "all",
             "repeats": repeats, "warm": warm,
             "order": _choice(request, "order", defaults.get("order", "interleaved"), ORDERS),
-            "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.PROVIDERS),
-            "input": _choice(request, "input", defaults.get("input", "keys"), runners.INPUT_METHODS),
+            "provider": _choice(request, "provider", defaults.get("provider", "shvi"), runners.JOB_PROVIDERS),
+            "input": _choice(request, "input", defaults.get("input", "keys"), runners.JOB_INPUT_METHODS),
             "label": label, **({"settings_from": source} if source else {}), **({"weather": sky} if sky else {}),
             **({"screenshots": True} if pictures else {}),
             **({"streamline": "always"} if _choice(request, "streamline", "runner", streamline.CHOICES) == "always"
@@ -245,12 +262,14 @@ def cold_cache(cfg, definition):
 def measured_startup(cfg, runner_id, build_key):
     """(start-up s, first-start extra s) measured in earlier runs of this build: the time from the runner's
     start to the plugin's first event, of the newest normal start and of the newest first start of a host. None
-    for what was never measured."""
+    for what was never measured. Only flights from a save are read, because that is what a job flies."""
     normal = first = None
     for record in _run_records(cfg):
         block = record.get("runner") or {}
         if block.get("name") != runner_id or ((record.get("build") or {}).get("key") != build_key):
             continue
+        if runners.start_of_run(record) != runners.START_SAVE:
+            continue                    # a job flies from a save: a new game's start-up is another length
         timeline = record.get("timeline_qpc") or {}
         hz = record.get("qpc_hz") or 0
         start, anchor = timeline.get("runner_started") or 0, timeline.get("first_event") or 0
@@ -273,8 +292,8 @@ def never_started(cfg, definition, provider):
     """True when this build has never been started from its host folder (its first start is slow)."""
     try:
         if cfg.get("fake"):
-            record = hosts.read_record(os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (definition.name,
-                                                                                           provider)))
+            record = hosts.read_record(os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (
+                definition.name, hosts.host_provider(provider))))
             return not record or not record.get("starts")
         from . import runone
         status = runone._host_status(cfg, definition, provider)

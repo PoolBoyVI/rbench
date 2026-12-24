@@ -4,9 +4,11 @@ r"""Hosts: the private copy of a runner build that a run starts.
 
 A library build (rbench.library) is immutable: its payload holds the program, its shader-replace folder and what
 else it shipped. A run never starts it there, because the provider's files (the proxy, the hook, the plugin) are
-put beside the program for the run. So each build gets one stable host folder per provider:
+put beside the program for the run. So each build gets one stable host folder per provider that has a host of its
+own (a provider may use another's: the `host` of its row in runners.PROVIDER_TRAITS; host_provider maps the name
+here and nowhere else, so that no caller can make or look for a folder under the wrong name):
 
-    <library>\runners\<runner id>\hosts\<build key>-<provider>\
+    <library>\runners\<runner id>\hosts\<build key>-<host provider>\
         <the payload: the program under its own name, shader-replace\, pipeline-lists\, D3D12\, DLLs>
         D3D12\D3D12Core.dll        from the shared runtime when the payload has none (design 4.3)
         .rbench-host.json          the record: build key, exe SHA-256, where D3D12 came from, starts
@@ -21,10 +23,11 @@ when forced, and it never writes outside the runner's hosts folder.
     host_dirs(cfg)                                              -> every host folder (library and old form)
     payload_problem(cfg, runner_id, build_key)                  -> None, or why the payload differs from build.json
     host_problem(cfg, runner_id, build_key, provider)           -> None, or why the host is not an exact copy
+    host_provider(provider)                                     -> the provider whose host folder that one uses
 
 A runner of an old configuration file (bench.py --config with runners.<name>.exe) still works through the
 three-argument form sync_host(cfg, name, provider) / host_status(cfg, name, provider): its host is
-<work_dir>\hosts\<name>-<provider>, copied from the configured exe's folder as before.
+<work_dir>\hosts\<name>-<host provider>, copied from the configured exe's folder as before.
 """
 import hashlib
 import json
@@ -130,6 +133,15 @@ def _remove_tree(folder, hosts_root):
         shutil.rmtree(folder)
 
 
+def host_provider(provider):
+    """The provider whose host folder a run of `provider` uses: its own name, unless its row in
+    runners.PROVIDER_TRAITS names another's. A name that is no provider comes back as it is (a folder some caller
+    names for a purpose of its own). Every host folder name is built with this, and a host's record names the
+    provider the folder belongs to."""
+    row = runners.PROVIDER_TRAITS.get(provider) if isinstance(provider, str) else None
+    return row.host if row is not None else provider
+
+
 def _is_configured_call(build_key, provider):
     """True for the old three-argument form (cfg, runner name, provider): build keys are never provider names."""
     return provider is None and build_key in runners.PROVIDERS
@@ -144,10 +156,10 @@ def _library():
 
 def host_dir(cfg, runner_id, build_key, provider=None):
     """The host folder of a library build and provider; host_dir(cfg, name, provider) for a runner of an old
-    configuration file."""
+    configuration file. The folder is named after the provider's host provider (host_provider)."""
     if _is_configured_call(build_key, provider):
-        return os.path.join(config.hosts_dir(cfg), "%s-%s" % (runner_id, build_key))
-    return os.path.join(_library().hosts_dir(cfg, runner_id), "%s-%s" % (build_key, provider))
+        return os.path.join(config.hosts_dir(cfg), "%s-%s" % (runner_id, host_provider(build_key)))
+    return os.path.join(_library().hosts_dir(cfg, runner_id), "%s-%s" % (build_key, host_provider(provider)))
 
 
 def _path_problems(folder):
@@ -325,6 +337,7 @@ def host_problem(cfg, runner_id, build_key, provider):
 def _library_sync(cfg, runner_id, build_key, provider, force):
     if provider not in runners.PROVIDERS:
         raise HostError("unknown provider %r" % provider)
+    provider = host_provider(provider)      # from here on the folder's owner: the record names it
     library = _library()
     build, payload, exe = _build_parts(cfg, runner_id, build_key)
     expected = build["exe"]["sha256"]
@@ -473,6 +486,7 @@ def _configured_sync(cfg, runner, provider, force):
         raise HostError("%r is not a source runner" % runner)
     if provider not in runners.PROVIDERS:
         raise HostError("unknown provider %r" % provider)
+    provider = host_provider(provider)      # from here on the folder's owner: the record names it
     hosts_root = config.hosts_dir(cfg)
     folder = host_dir(cfg, runner, provider)
     items = _sources(cfg, runner)

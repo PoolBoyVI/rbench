@@ -15,6 +15,11 @@ the practice runners alder, birch and spruce.
 Liveness of a runner is "new bytes in runner.log", never a parsed line: the markers below only feed the progress
 output. One of them has a name, MAPPED_MARKER: a deadline may be counted from the moment that line is read, and a
 runner that never prints it is not ended for that.
+
+The providers (the ways a flight gets into a runner's process) have one table here, PROVIDER_TRAITS: how a run
+starts, what is pressed, which input methods fit, whose host folder is used, what must be verified first, and who
+may offer it. The lists the command line, the jobs and the settings accept are derived from it. It lives in this
+module because this one imports nothing else of the package, so every reader can import it.
 """
 import importlib
 import re
@@ -89,9 +94,84 @@ def _builtin(name, kind="configured", build_key=None):
 SOURCE_RUNNERS = {name: _builtin(name) for name in PRACTICE_RUNNERS}
 ALL_RUNNERS = PRACTICE_RUNNERS
 
-PROVIDERS = ("shvi", "vise")
-INPUT_METHODS = ("keys", "script")
-DEFAULT_INPUT = {"shvi": "keys", "vise": "script"}
+
+# ---------------------------------------------------------------- providers: what differs between them
+
+# How a run starts. The one pair of words every module uses for it: here, in the route's table, in the camera
+# check, in the data folder's answer and in run.json at save.start (start_of_run).
+START_SAVE = "save"                 # the game loads the benchmark save
+START_NEW_GAME = "new_game"         # no save is copied; the flight file starts the game anew
+STARTS = (START_SAVE, START_NEW_GAME)
+# What must be verified before a run can start (preflight) and again when the run is staged.
+NEEDS = ("hook_pack", "hook_pack+vise", "flight_file")
+
+
+@dataclass(frozen=True)
+class HookWords:
+    """How the supervisor words the first phase of a run, until the flight code is at work in the game."""
+    before: str                # where a failure of that phase happened: "before the hook was up"
+    ready: str                 # the log line that ends the phase
+
+
+@dataclass(frozen=True)
+class ProviderTraits:
+    """One provider: a way the flight gets into a runner's process, and what follows from it. The other modules
+    ask these fields instead of testing a provider's name. What a provider does to put its files in place is in
+    rbench.providers."""
+    name: str
+    start: str                 # START_SAVE or START_NEW_GAME
+    presses_accept: bool       # accept presses carry the game from its first screen into the loaded save
+    nudges_camera: bool        # the camera is nudged now and then, so that the game does not cut to its idle one
+    inputs: tuple              # the input methods it goes with; the first is its default
+    host: str                  # the provider whose host folder a run uses (its own name: it has one itself)
+    proxy: bool                # rbench's own proxy is put beside the program, so it must be built
+    needs: str                 # one of NEEDS
+    container_required: bool   # a missing settings profile container refuses a live run (else: a warning)
+    hook_words: HookWords
+    offered_to_jobs: bool      # jobs, the saved defaults and the window may name it (else: `run` alone)
+
+
+_PROVIDER_ROWS = (
+    ProviderTraits("shvi", START_SAVE, True, True, ("keys", "script"), "shvi", True, "hook_pack", True,
+                   HookWords("before the hook was up", "hook ready (shvi)"), True),
+    # VISE brings a proxy of its own and takes it out again after the run, so it has a host folder of its own.
+    ProviderTraits("vise", START_SAVE, True, True, ("script",), "vise", False, "hook_pack+vise", True,
+                   HookWords("before the hook was up", "hook ready (vise)"), True),
+    # VIrage's flight file starts a new game by itself: nothing is pressed and no camera is nudged. It uses the
+    # host folder of "shvi" (the same proxy beside the same program), because a folder of its own would make every
+    # build's first flight slow: the folder is part of a runner's warm-cache identity. Nothing clicks through a
+    # first-run screen here, so a missing profile container does not refuse the run.
+    ProviderTraits("virage", START_NEW_GAME, False, False, ("none",), "shvi", True, "flight_file", False,
+                   HookWords("before the flight file had changed the game", "the flight file changed the game"),
+                   False),
+)
+# By name, the default provider first.
+PROVIDER_TRAITS = {row.name: row for row in _PROVIDER_ROWS}
+PROVIDERS = tuple(PROVIDER_TRAITS)
+DEFAULT_PROVIDER = PROVIDERS[0]
+INPUT_METHODS = tuple(dict.fromkeys(method for row in _PROVIDER_ROWS for method in row.inputs))
+DEFAULT_INPUT = {row.name: row.inputs[0] for row in _PROVIDER_ROWS}
+# What a job, the saved defaults and the window may name.
+JOB_PROVIDERS = tuple(row.name for row in _PROVIDER_ROWS if row.offered_to_jobs)
+JOB_INPUT_METHODS = tuple(dict.fromkeys(method for row in _PROVIDER_ROWS if row.offered_to_jobs
+                                        for method in row.inputs))
+
+
+class UnknownProvider(KeyError):
+    """No provider by that name."""
+
+    def __str__(self):
+        return str(self.args[0]) if self.args else "unknown provider"
+
+
+def traits(provider=None):
+    """The row of PROVIDER_TRAITS for a provider; the default provider's for None. KeyError (UnknownProvider) for
+    any other name."""
+    try:
+        return PROVIDER_TRAITS[DEFAULT_PROVIDER if provider is None else provider]
+    except (KeyError, TypeError):
+        raise UnknownProvider("unknown provider %r" % (provider,)) from None
+
 
 # What the runner copies beside its exe; a host gets the same (hosts.sync_host).
 HOST_ITEMS = ("D3D12", "dlss", "streamline", "ultrawide", "pipeline-lists", "bindings.ini")
@@ -132,6 +212,14 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # The runner's own word that the game's image is in its memory. It has a name so that a deadline can be counted
 # from this line without knowing its place among the markers.
 MAPPED_MARKER = "mapped at "
+
+# What rbench's own proxy writes into its log about the file it was told to load (proxy/worker.c): the path it
+# loads, and that Windows loaded it. They stand here because the watch of a run's start and the practice runner
+# need them, and this module imports nothing else of the package: a module that only wants these words must not
+# load the checks for them.
+PROXY_LOG = "proxy.log"
+PROXY_LOADING = "hook: loading "
+PROXY_LOADED = "hook: loaded at "
 
 # (text to find in a log line, progress text, repeat). Lines are shown once
 # unless repeat is true.
@@ -229,7 +317,7 @@ def start_of_run(run):
     never looks at the provider's name."""
     save = run.get("save") if isinstance(run, dict) else None
     start = save.get("start") if isinstance(save, dict) else None
-    return "new_game" if isinstance(start, str) and start == "new_game" else "save"
+    return START_NEW_GAME if isinstance(start, str) and start == START_NEW_GAME else START_SAVE
 
 
 # ---------------------------------------------------------------- which runner a run uses

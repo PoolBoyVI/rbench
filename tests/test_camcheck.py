@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import camcheck, plainwords, route  # noqa: E402
+from rbench import camcheck, plainwords, route, runners  # noqa: E402
 
 REAL_DATA = "RBENCH_REAL_DATA"
 CAMERA_FILE = re.compile(r"^p(\d+)-flight-camera\.csv$")
@@ -60,12 +60,6 @@ def recorded_track_verdicts(folder):
     return out
 
 
-def start_of(run):
-    """How a recorded run started, as its run.json says it: "new_game" only when the record says so, else "save"."""
-    save = run.get("save")
-    return "new_game" if isinstance(save, dict) and save.get("start") == "new_game" else "save"
-
-
 def flown_lower(zone, drop, delay=0.033):
     """Camera rows of a straight zone flown from a start `drop` metres below the route's A to the route's B, so the
     gap to the route's line shrinks to nothing at the end. One row a second from 1.0 s and a last one after the end,
@@ -98,7 +92,7 @@ def recorded_flights():
             name = run["route"].get("name") if isinstance(run.get("route"), dict) else run.get("route")
             zones = {entry["pass"]: entry["zone"] for entry in run.get("passes", [])
                      if isinstance(entry, dict) and isinstance(entry.get("pass"), int) and isinstance(entry.get("zone"), int)}
-            out.append((folder, name or "virage-reference", zones, verdicts, start_of(run)))
+            out.append((folder, name or "virage-reference", zones, verdicts, runners.start_of_run(run)))
     return out
 
 

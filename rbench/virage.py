@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-r"""VIrage's flight file, downloaded on request and kept verified. No run uses it yet.
+r"""VIrage's flight file, downloaded on request and kept verified. Only a run asked for with provider "virage"
+flies with it (`rbench-cli run <runner> --provider virage`): rbench.providers puts a checked copy into the run
+folder and rbench's proxy loads that copy into the runner. No other run touches the file.
 
 VIrage (VIrage-bench/VIrage, GPL-3.0-or-later) publishes releases whose `tools\virage.dll` flies the camera route
 from inside the game without a save. rbench bundles none of it. install() downloads the release that

@@ -692,8 +692,9 @@ def _active(cfg, what):
 def _flight_runs(cfg):
     try:
         report = _module("report")
+        # A flight that started a new game does not show that the flight from the save works on this PC.
         return [row for row in report.list_runs(paths.runs_dir(cfg), q=FLIGHT_LABEL)
-                if (row.get("label") or "") == FLIGHT_LABEL]
+                if (row.get("label") or "") == FLIGHT_LABEL and row.get("start") != "new_game"]
     except Exception:
         return []
 

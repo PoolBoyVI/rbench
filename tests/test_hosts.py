@@ -16,7 +16,7 @@ from unittest import mock
 
 import core_support
 import pe_builder
-from rbench import config, hosts, library
+from rbench import config, hosts, library, runners
 
 
 def write(path, data):
@@ -34,6 +34,50 @@ def snapshot(folder):
             with open(full, "rb") as handle:
                 found[os.path.relpath(full, folder)] = handle.read()
     return found
+
+
+class HostProviderTest(unittest.TestCase):
+    """Whose host folder a provider's run uses. hosts maps the name itself, in the one place where a folder's name
+    is built, so no caller can make or look for a folder under the new provider's own name. Only names and paths
+    are compared here; nothing is copied."""
+
+    def setUp(self):
+        self.base = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.base)
+        self.cfg = core_support.fake_config(self.base)
+
+    def test_the_mapping_is_the_tables(self):
+        self.assertEqual({name: hosts.host_provider(name) for name in runners.PROVIDERS},
+                         {"shvi": "shvi", "vise": "vise", "virage": "shvi"})
+        for name in runners.PROVIDERS:
+            self.assertEqual(hosts.host_provider(name), runners.traits(name).host)
+            # The answer is a provider that uses its own folder: asking twice changes nothing.
+            self.assertEqual(hosts.host_provider(hosts.host_provider(name)), hosts.host_provider(name))
+        # A name that is no provider comes back as it is.
+        for other in ("play", "luau", "", None, 3):
+            self.assertEqual(hosts.host_provider(other), other)
+
+    def test_the_folder_of_an_old_form_runner_is_named_after_the_host_provider(self):
+        root = os.path.join(self.base, "hosts")
+        self.assertEqual(hosts.host_dir(self.cfg, "alder", "shvi"), os.path.join(root, "alder-shvi"))
+        self.assertEqual(hosts.host_dir(self.cfg, "alder", "vise"), os.path.join(root, "alder-vise"))
+        self.assertEqual(hosts.host_dir(self.cfg, "alder", "virage"), os.path.join(root, "alder-shvi"))
+        # Asking for the state builds the same name and makes nothing.
+        status = hosts.host_status(self.cfg, "alder", "virage")
+        self.assertEqual((status["host_dir"], status["state"]), (os.path.join(root, "alder-shvi"), "no-source"))
+        self.assertEqual(os.listdir(self.base), [])
+
+    def test_the_folder_of_a_library_build_is_named_after_the_host_provider(self):
+        root = library.hosts_dir(self.cfg, "my-alder")
+        key = "rel-v1.0-0123abcd"
+        self.assertEqual(hosts.host_dir(self.cfg, "my-alder", key, "shvi"), os.path.join(root, key + "-shvi"))
+        self.assertEqual(hosts.host_dir(self.cfg, "my-alder", key, "vise"), os.path.join(root, key + "-vise"))
+        self.assertEqual(hosts.host_dir(self.cfg, "my-alder", key, "virage"), os.path.join(root, key + "-shvi"))
+        for provider in runners.PROVIDERS:
+            for folder in (hosts.host_dir(self.cfg, "my-alder", key, provider),
+                           hosts.host_dir(self.cfg, "alder", provider)):
+                self.assertFalse(folder.endswith("-virage"), folder)
+                self.assertTrue(folder.endswith("-" + runners.traits(provider).host), folder)
 
 
 class HostSyncTest(unittest.TestCase):
@@ -131,6 +175,33 @@ class HostSyncTest(unittest.TestCase):
         with self.assertRaises(hosts.HostError):
             hosts._remove_tree(self.install, config.hosts_dir(self.cfg))
         self.assertTrue(os.path.isfile(self.exe))
+
+    @unittest.skipUnless(os.name == "nt", "a host is copied by Windows' own path rules")
+    def test_the_new_game_provider_uses_the_host_of_the_default_provider(self):
+        folder = os.path.join(self.work, "hosts", "alder-shvi")
+        # A first sync under the new provider's name makes the default provider's folder, and the record says
+        # whose folder it is.
+        first = hosts.sync_host(self.cfg, "alder", "virage")
+        self.assertEqual((first["host_dir"], first["copied_now"], first["provider"]), (folder, True, "shvi"))
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["alder-shvi"])
+        with open(os.path.join(folder, hosts.RECORD_NAME), "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["provider"], "shvi")
+        # The default provider finds that folder current: nothing is copied again, under either name.
+        again = hosts.sync_host(self.cfg, "alder", "shvi")
+        self.assertEqual((again["host_dir"], again["copied_now"], again["provider"]), (folder, False, "shvi"))
+        self.assertFalse(hosts.sync_host(self.cfg, "alder", "virage")["copied_now"])
+        # One count of starts for both: a start under one name is no first start under the other.
+        self.assertEqual(hosts.note_start(folder, "run-1"), 0)
+        for provider in ("shvi", "virage"):
+            status = hosts.host_status(self.cfg, "alder", provider)
+            self.assertEqual((status["state"], status["host_dir"], status["starts"]), ("current", folder, 1),
+                             provider)
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["alder-shvi"])
+        self.assertEqual(hosts.host_dirs(self.cfg), [folder])
+        # The other provider keeps a folder of its own.
+        other = hosts.sync_host(self.cfg, "alder", "vise")
+        self.assertEqual((other["host_dir"], other["provider"]),
+                         (os.path.join(self.work, "hosts", "alder-vise"), "vise"))
 
     def test_missing_shader_replace_folder_is_an_error(self):
         self.cfg["runners"]["alder"]["shader_replace"] = os.path.join(self.base, "nowhere")
@@ -249,6 +320,53 @@ class LibraryHostTest(unittest.TestCase):
         vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")
         self.assertNotEqual(shvi["host_dir"], vise["host_dir"])
         self.assertTrue(vise["host_dir"].endswith("%s-vise" % self.key))
+
+    @unittest.skipUnless(os.name == "nt", "a host is copied by Windows' own path rules")
+    def test_the_new_game_provider_shares_the_host_of_the_default_provider(self):
+        hosts_root = library.hosts_dir(self.cfg, self.runner)
+        folder = os.path.join(hosts_root, "%s-shvi" % self.key)
+        shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        self.assertEqual((shvi["host_dir"], shvi["copied_now"]), (folder, True))
+        self.assertEqual(hosts.note_start(folder, "run-a"), 0)
+        # The same folder, not copied again, with the starts it has; the record still names the folder's owner.
+        new = hosts.sync_host(self.cfg, self.runner, self.key, "virage")
+        self.assertEqual((new["host_dir"], new["copied_now"], new["provider"], new["starts"]),
+                         (folder, False, "shvi", 1))
+        self.assertEqual(new["exe"], shvi["exe"])
+        self.assertEqual(hosts.host_dir(self.cfg, self.runner, self.key, "virage"), folder)
+        with mock.patch.object(hosts.shutil, "copytree", side_effect=AssertionError("copied")):
+            self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "virage")["copied_now"])
+        for provider in ("shvi", "virage"):
+            status = hosts.host_status(self.cfg, self.runner, self.key, provider)
+            self.assertEqual((status["state"], status["host_dir"], status["starts"]), ("current", folder, 1),
+                             provider)
+            self.assertIsNone(hosts.host_problem(self.cfg, self.runner, self.key, provider), provider)
+        # No folder under the new provider's own name, and the one there is listed once.
+        self.assertEqual(os.listdir(hosts_root), ["%s-shvi" % self.key])
+        self.assertEqual(hosts.host_dirs(self.cfg), [folder])
+        # A forced copy under the new name is a new copy of that same folder: its starts begin again.
+        forced = hosts.sync_host(self.cfg, self.runner, self.key, "virage", force=True)
+        self.assertEqual((forced["host_dir"], forced["copied_now"], forced["provider"], forced["starts"]),
+                         (folder, True, "shvi", 0))
+        self.assertEqual(os.listdir(hosts_root), ["%s-shvi" % self.key])
+
+    @unittest.skipUnless(os.name == "nt", "a host is copied by Windows' own path rules")
+    def test_a_first_sync_under_the_new_game_provider_makes_the_default_providers_host(self):
+        hosts_root = library.hosts_dir(self.cfg, self.runner)
+        folder = os.path.join(hosts_root, "%s-shvi" % self.key)
+        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "virage")["state"], "missing")
+        record = hosts.sync_host(self.cfg, self.runner, self.key, "virage")
+        self.assertEqual((record["host_dir"], record["copied_now"], record["provider"]), (folder, True, "shvi"))
+        with open(os.path.join(folder, hosts.RECORD_NAME), "r", encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["provider"], "shvi")
+        self.assertEqual(os.listdir(hosts_root), ["%s-shvi" % self.key])
+        # The default provider finds its host made: no second copy, so no second slow first start.
+        self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
+        # The other provider keeps a host of its own, as before.
+        vise = hosts.sync_host(self.cfg, self.runner, self.key, "vise")
+        self.assertEqual((vise["host_dir"], vise["provider"]),
+                         (os.path.join(hosts_root, "%s-vise" % self.key), "vise"))
+        self.assertEqual(sorted(os.listdir(hosts_root)), ["%s-shvi" % self.key, "%s-vise" % self.key])
 
     def test_changes_copy_again(self):
         record = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")

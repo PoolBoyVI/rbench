@@ -53,6 +53,9 @@ FAILURE_WORDS = {
     "flight_file_not_loaded": "VIrage's flight file was not loaded into the runner, or did not start there",
     "flight_file_refused": "VIrage's flight file stopped before the flight",
     "game_not_changed": "VIrage's flight file was loaded, but it did not change the game in time",
+    # The one older code that has words now: with a flight file every refusal of the preparation has this code,
+    # and its sentence for the user stands right behind these words.
+    "prepare_failed": "rbench could not prepare the run",
 }
 FLAG_WORDS = {
     "not_quiet": "the PC was busy when the run began (flag not_quiet)",
@@ -1720,6 +1723,7 @@ def run_summary(run_dir):
             "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
             "job": _dict(run.get("job")).get("id"),
             "mode": "timed" if is_timed_run(run) else "route",
+            "start": runners.start_of_run(run) if run else None,
             "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
             "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,
         }
@@ -1786,13 +1790,16 @@ def latest_repeats(rows):
     """The ids to compare when nothing is chosen, from list_runs' rows (newest first): for each runner its newest
     valid run together with that runner's other finished runs of the same job, so that every repeat counts. An invalid
     repeat comes along: the comparison leaves it out and says so. Timed runs are a different measurement and are
-    taken only when there is no valid flight at all."""
+    taken only when there is no valid flight at all. In the same way a flight that started a new game, which is never
+    ranked with flights from a save, is taken only when there is no valid flight from a save: one such run from the
+    command line does not change what the window compares."""
     valid = [row for row in rows if row.get("verdict") in ("valid", "valid_with_warnings")]
     mode = "route" if any(row.get("mode") == "route" for row in valid) else "timed"
+    valid = [row for row in valid if row.get("mode") == mode]
+    from_a_save = [row for row in valid if row.get("start") != runners.START_NEW_GAME]
     newest = {}
-    for row in valid:
-        if row.get("mode") == mode:
-            newest.setdefault(row.get("runner"), row)
+    for row in from_a_save or valid:
+        newest.setdefault(row.get("runner"), row)
 
     def taken(row):
         first = newest.get(row.get("runner"))

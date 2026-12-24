@@ -29,6 +29,24 @@ Environment:
                         the DLL named by RBENCH_HOOK_DLL)
   RBENCH_FAKE_MAX_S     the process ends itself after this many real seconds
                         (default 600), so that a failed test leaves nothing behind
+  VIRAGE_FLIGHT         1 (the staging of provider virage sets it): VIrage's flight file is in this runner and
+                        starts the game anew. No hook's log is written and nothing waits for a button. In the
+                        proxy's place the stand-in writes into RBENCH_PROXY_LOG what the proxy says about the file
+                        ("hook: loading <RBENCH_HOOK_DLL>", "hook: loaded at ..."). In the file's place it writes
+                        the file's mark virage-loaded.txt into BENCHMARK_RUN_DIR (only with
+                        BENCHMARK_BOOT_FALLBACK=1, as the file does) and prints the lines rbench looks for on its
+                        output: the pieces of virage.START_RULES in the order of a good start, each with a made-up
+                        rest (nothing when BENCHMARK_GAME_EXE is empty: the file finds no game then). The flights
+                        begin at the height the game gives the character after a new game.
+                        RBENCH_FAKE_FAIL has three more names here: refused_game (the file says the game's code is
+                        not what it expects), not_changed (the file is loaded and says nothing), start_error (the
+                        game never reaches the world and the file's only event is that error). Three names mean
+                        something else here: hook_timeout (the proxy is never loaded, so nothing is written),
+                        hook_inert (the proxy says that Windows did not load the file), startup_timeout (the game
+                        is changed and never reaches the world). The others are as without the variable
+  RBENCH_FAKE_FLIGHT_VERSION  with VIRAGE_FLIGHT=1: the flight file version whose start-up texts are played; the
+                        harness names the one its record names. Without it, or when this rbench holds no texts
+                        for it, the texts of providers.practice_start_version()
 
 The camera CSV's seconds column counts route seconds (real flight time times
 the speed factor), so that the track follows the route's model; the event
@@ -67,7 +85,14 @@ WARMUP_S = 14.0
 PASS_GAP_S = 0.1
 FPS_LINE_S = 5.0
 ANCHOR = (-2915.1633, -6491.8013, 4.321)
+# VIrage's flight file is in the runner and starts the game anew: its own switch, which staging sets for it.
+NEW_GAME = (os.environ.get("VIRAGE_FLIGHT") or "") == "1"
+# How far above a straight zone's start the game puts the character, as read back when the flight begins: after
+# a save, and after a new game. The route file's sources say how both were measured (tests/test_inputs.py keeps
+# these two equal to them).
 PLAYER_DZ = 1.027
+PLAYER_DZ_NEW_GAME = 0.942
+START_DZ = PLAYER_DZ_NEW_GAME if NEW_GAME else PLAYER_DZ
 CAMERA_DZ = 0.6
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -149,6 +174,10 @@ PROFILE = "larp-generic"
 # The repository, for the option tables and the title's start values the real runners print from.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from rbench import gamesettings, save, settings_ini  # noqa: E402
+if NEW_GAME:
+    # Read now, before the first line is printed: the harness counts the seconds from this runner's line that the
+    # game is mapped to the flight file's word that it changed the game, and reading modules takes a moment.
+    from rbench import providers, virage  # noqa: E402,F401
 
 
 # ------------------------------------------------------------------ the window
@@ -510,7 +539,7 @@ class Plugin:
         fraction = min(max(t / seconds, 0.0), 1.0)
         rows = setting["path"]
         if rows is None:
-            a = (setting["start"][0], setting["start"][1], setting["start"][2] + PLAYER_DZ)
+            a = (setting["start"][0], setting["start"][1], setting["start"][2] + START_DZ)
             b = setting["end"]
             position = tuple(a[i] + (b[i] - a[i]) * fraction for i in range(3))
             yaw = math.degrees(math.atan2(-(b[0] - a[0]), b[1] - a[1]))
@@ -536,7 +565,7 @@ class Plugin:
         if first:
             self.emit("anchor", "player", ANCHOR, hour=setting["hour"], population=True)
         self.emit("pass", str(number), self.player)
-        parked = (setting["start"][0], setting["start"][1], setting["start"][2] + PLAYER_DZ)
+        parked = (setting["start"][0], setting["start"][1], setting["start"][2] + START_DZ)
         if math.dist(self.player, setting["start"]) <= 2.0:
             self.emit("setup", "spawn", self.player)
         else:
@@ -714,10 +743,136 @@ def play(data_dir):
     state["closing"] = True                     # the player quits the game
 
 
+# ------------------------------------------------------------------ VIrage's flight file
+
+# A made-up module base in the proxy's own spelling: the one of this runner's "mapped at" line.
+PROXY_BASE = "0x7FFEB1830000"
+
+
+def proxy_lines(dll, entry="-", fail=""):
+    """What rbench's proxy writes into its log about the file it was told to load (proxy/worker.c), in the
+    proxy's place: the path as it was given, and that Windows loaded it. fail "hook_inert": Windows refuses it."""
+    from rbench import runners
+    lines = ["proxy active: pid=%d exe=%s (the practice runner in the proxy's place)" % (os.getpid(), sys.executable)]
+    if not dll:
+        return lines + ["hook: RBENCH_HOOK_DLL is not set, no hook is started"]
+    lines.append(runners.PROXY_LOADING + dll)
+    if fail == "hook_inert":
+        return lines + ["hook: not loaded, LoadLibraryExW error 126"]
+    loaded = runners.PROXY_LOADED + PROXY_BASE
+    if entry == "-":
+        return lines + [loaded + ", no start call asked"]
+    # Asked to call a start function, the proxy finds none in this file and leaves it loaded.
+    return lines + [loaded, "hook: not started, no export %s, GetProcAddress error 127" % (entry or "(default)")]
+
+
+def start_texts():
+    """The start-up texts (an entry of virage.START_RULES) this practice run plays: those of the version the
+    harness names in RBENCH_FAKE_FLIGHT_VERSION, which is the one its watch and the checks read. This process is a
+    child without the launcher's variables, so in an installed rbench it cannot look the pinned version up itself.
+    Without a name, or with one this rbench holds no texts for, the texts of providers.practice_start_version(),
+    which is where the watch turns then as well."""
+    from rbench import providers, virage
+    named = virage.start_rules(os.environ.get("RBENCH_FAKE_FLIGHT_VERSION") or "")
+    return named or virage.start_rules(providers.practice_start_version())
+
+
+def flight_file_lines(fail=""):
+    """(before, after): the lines VIrage's flight file prints before the game has loaded, and those it prints
+    after, as this stand-in says them. Each is the file's marker, the piece rbench looks for (start_texts) and a
+    rest made up here: none is a line of the file itself. They stand in the order of a good start. With a
+    failure they end where the file would fall silent."""
+    rules = start_texts()
+    marker = rules["marker"]
+    if fail in ("hook_timeout", "hook_inert", "not_changed"):
+        return [], []
+    # The piece of the last step ends where the file puts a number.
+    steps = ["%s %s%s (practice)" % (marker, piece, " 30 ticks" if name == "flyover" else "")
+             for name, piece in rules["steps"]]
+    if fail == "refused_game":
+        return [steps[0], "%s %s (practice: RBENCH_FAKE_FAIL=refused_game)" % (marker, rules["refusals"][0][0])], []
+    # The step that proves the game is changed ends the part before the load; the file's word about the game's
+    # opening comes from a thread of its own, here right after it.
+    cut = [name for name, _piece in rules["steps"]].index(rules["changed"]) + 1
+    before = steps[:cut] + ["%s %s (practice)" % (marker, rules["prologue"])]
+    return before, ([] if fail == "startup_timeout" else steps[cut:])
+
+
+def waiting_line(seconds):
+    """The line the flight file repeats while it waits for the player to stand in the world."""
+    rules = start_texts()
+    return "%s %s t=%d (practice)" % (rules["marker"], rules["waiting"], seconds)
+
+
+def says(text):
+    """A line of the flight file: on stderr as it is, without the runners' time stamp."""
+    if state["frozen"]:
+        return
+    with _print_lock:
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+
+
+def new_game():
+    """The runner's life when VIrage's flight file is in it: the game starts anew and no screen waits for a
+    button."""
+    rules = start_texts()
+    run_dir = os.environ.get("BENCHMARK_RUN_DIR") or os.getcwd()
+    before, after = flight_file_lines(FAIL)
+    sleep_until(HOOK_S)
+    loaded = FAIL not in ("hook_timeout", "hook_inert") and bool(os.environ.get("RBENCH_HOOK_DLL"))
+    proxy_log = os.environ.get("RBENCH_PROXY_LOG") or ""
+    if proxy_log and FAIL != "hook_timeout":
+        with open(proxy_log, "ab") as handle:
+            for line in proxy_lines(os.environ.get("RBENCH_HOOK_DLL") or "",
+                                    os.environ.get("RBENCH_HOOK_ENTRY") or "", FAIL):
+                handle.write(("%d %s\n" % (qpc(), line)).encode("utf-8"))
+    # The file starts its own thread only when it is told to, and that thread leaves the mark.
+    started = loaded and os.environ.get("BENCHMARK_BOOT_FALLBACK") == "1"
+    if started:
+        with open(os.path.join(run_dir, rules["loaded_file"]), "ab") as handle:
+            handle.write((rules["loaded_text"] + "\n").encode("utf-8"))
+    if not started or not os.environ.get("BENCHMARK_GAME_EXE"):
+        before, after = [], []              # no thread, or no game to look for: not a word
+    for number, line in enumerate(before):
+        sleep_until(HOOK_S + 0.5 * (number + 1))
+        says(line)
+    while not after:                        # the start ends here for good; the runner itself goes on
+        time.sleep(1.0)
+    state["draws"] = 4.0
+    time.sleep(LOAD_S / SPEED)
+    log("INFO", "%s_gpu::pipeline::make" % CRATE, "pipelines: the title's render phases are built, it was "
+        "held until every queued pipeline was made queued_at_its_start=0 ms=2")
+    state["world"], state["draws"], state["fps"] = True, 3800.0, 30.0
+    for line in after:
+        says(line)
+    plugin = Plugin()
+    try:
+        plugin.open()
+    except OSError as error:
+        cannot = [piece for piece, _code, _sentence in rules["refusals"] if "scenario.jsonl" in piece]
+        says("%s %s (%s)" % (rules["marker"], cannot[0] if cannot else "no event file", error))
+        return
+    waited = 0.0
+    while waited < READY_S:
+        time.sleep(2.0 / SPEED)
+        waited += 2.0
+        says(waiting_line(waited))
+    try:
+        if FAIL == "start_error":
+            plugin.fail("player_or_scene_unavailable")      # what the file reports when its own wait is over
+        plugin.run()
+    except ScenarioError as error:
+        log("INFO", "fake_plugin", "scenario ended with error %s" % error)
+
+
 def game(game_exe):
     """The runner's life after its start-up lines, on a worker thread."""
     if PLAY:
         play(os.environ.get(PREFIX + "_DATA_DIR") or "data")
+        return
+    if NEW_GAME:
+        new_game()
         return
     buttons = Buttons()
     sleep_until(HOOK_S)

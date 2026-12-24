@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""runners.py: profiles, profile_for, resolve (library, old configuration, fake), profile_of_run, build labels."""
+"""runners.py: profiles, profile_for, resolve (library, old configuration, fake), profile_of_run, build labels,
+and the table of the providers' traits with the lists derived from it."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import copy
+import re
 import unittest
 from unittest import mock
 
@@ -142,6 +144,132 @@ class Profiles(unittest.TestCase):
                          (0, "title image mapped", False))
         # The name is the same text the progress output looks for, not a second copy of it.
         self.assertIs(runners.LOG_MARKERS[0][0], runners.MAPPED_MARKER)
+
+
+class Providers(unittest.TestCase):
+    """The table of the providers' traits, and the lists that are derived from it."""
+
+    def test_the_lists_are_what_they_were_plus_the_new_provider_at_the_end(self):
+        # Before the table these were three literals: ("shvi", "vise"), ("keys", "script") and
+        # {"shvi": "keys", "vise": "script"}. With the new provider's row left out the table gives exactly those.
+        old = [row for row in runners.PROVIDER_TRAITS.values() if row.name != "virage"]
+        self.assertEqual(tuple(row.name for row in old), ("shvi", "vise"))
+        self.assertEqual(tuple(dict.fromkeys(method for row in old for method in row.inputs)), ("keys", "script"))
+        self.assertEqual({row.name: row.inputs[0] for row in old}, {"shvi": "keys", "vise": "script"})
+        # What jobs, the saved defaults and the window take is exactly the old lists.
+        self.assertEqual(runners.JOB_PROVIDERS, ("shvi", "vise"))
+        self.assertEqual(runners.JOB_INPUT_METHODS, ("keys", "script"))
+        # The command line's lists: the old values first and in their old order, the new ones last.
+        self.assertEqual(runners.PROVIDERS, ("shvi", "vise", "virage"))
+        self.assertEqual(runners.INPUT_METHODS, ("keys", "script", "none"))
+        self.assertEqual(runners.DEFAULT_INPUT, {"shvi": "keys", "vise": "script", "virage": "none"})
+        self.assertEqual(runners.DEFAULT_PROVIDER, "shvi")
+        for derived in (runners.PROVIDERS, runners.INPUT_METHODS, runners.JOB_PROVIDERS, runners.JOB_INPUT_METHODS):
+            self.assertIsInstance(derived, tuple)
+        self.assertEqual(list(runners.PROVIDER_TRAITS), list(runners.PROVIDERS))
+
+    def test_the_three_rows(self):
+        row, words = runners.ProviderTraits, runners.HookWords
+        self.assertEqual(runners.traits("shvi"), row(
+            name="shvi", start="save", presses_accept=True, nudges_camera=True, inputs=("keys", "script"),
+            host="shvi", proxy=True, needs="hook_pack", container_required=True,
+            hook_words=words("before the hook was up", "hook ready (shvi)"), offered_to_jobs=True))
+        self.assertEqual(runners.traits("vise"), row(
+            name="vise", start="save", presses_accept=True, nudges_camera=True, inputs=("script",),
+            host="vise", proxy=False, needs="hook_pack+vise", container_required=True,
+            hook_words=words("before the hook was up", "hook ready (vise)"), offered_to_jobs=True))
+        # The new start: a new game, nothing pressed, the default provider's host folder, the command line only.
+        new = runners.traits("virage")
+        self.assertEqual((new.start, new.presses_accept, new.nudges_camera, new.inputs, new.host, new.proxy,
+                          new.needs, new.container_required, new.offered_to_jobs),
+                         ("new_game", False, False, ("none",), "shvi", True, "flight_file", False, False))
+        self.assertEqual(new.hook_words, words("before the flight file had changed the game",
+                                               "the flight file changed the game"))
+        # No provider named means the default one. A name that is none is an error in plain words.
+        self.assertIs(runners.traits(), runners.PROVIDER_TRAITS["shvi"])
+        self.assertIs(runners.traits(None), runners.traits("shvi"))
+        for unknown in ("luau", "", "SHVI", 3, ["shvi"]):
+            with self.assertRaises(KeyError) as caught:
+                runners.traits(unknown)
+            self.assertEqual(str(caught.exception), "unknown provider %r" % (unknown,))
+
+    def test_every_row_fits_the_others(self):
+        import dataclasses
+        self.assertEqual(runners.STARTS, ("save", "new_game"))
+        self.assertEqual((runners.START_SAVE, runners.START_NEW_GAME), runners.STARTS)
+        self.assertEqual(runners.NEEDS, ("hook_pack", "hook_pack+vise", "flight_file"))
+        for name, row in runners.PROVIDER_TRAITS.items():
+            with self.subTest(provider=name):
+                self.assertEqual(row.name, name)
+                self.assertIn(row.start, runners.STARTS)
+                self.assertIn(row.needs, runners.NEEDS)
+                self.assertIsInstance(row.inputs, tuple)
+                self.assertTrue(row.inputs)
+                self.assertEqual(len(set(row.inputs)), len(row.inputs))
+                for method in row.inputs:
+                    self.assertIn(method, runners.INPUT_METHODS)
+                self.assertEqual(runners.DEFAULT_INPUT[name], row.inputs[0])
+                # A host folder belongs to a provider that uses its own: there is no chain to follow.
+                owner = runners.PROVIDER_TRAITS[row.host]
+                self.assertEqual(owner.host, owner.name)
+                # Two providers can share a folder only when both keep rbench's own proxy beside the program.
+                if owner is not row:
+                    self.assertTrue(row.proxy and owner.proxy)
+                for words in (row.hook_words.before, row.hook_words.ready):
+                    self.assertTrue(isinstance(words, str) and words.strip() == words and words)
+                for field in ("presses_accept", "nudges_camera", "proxy", "container_required", "offered_to_jobs"):
+                    self.assertIsInstance(getattr(row, field), bool, field)
+                with self.assertRaises(dataclasses.FrozenInstanceError):
+                    row.start = "save"
+        # The settings' default must be something a job can fly, and every input method has a provider.
+        self.assertTrue(runners.traits(runners.DEFAULT_PROVIDER).offered_to_jobs)
+        self.assertIn(runners.DEFAULT_INPUT[runners.DEFAULT_PROVIDER], runners.JOB_INPUT_METHODS)
+        # The input that presses nothing belongs to the provider that starts a new game, and to no other.
+        self.assertEqual([name for name, row in runners.PROVIDER_TRAITS.items() if "none" in row.inputs], ["virage"])
+        self.assertEqual([name for name, row in runners.PROVIDER_TRAITS.items() if row.start == "new_game"],
+                         ["virage"])
+
+    def test_the_words_for_a_start_are_the_routes_and_the_records(self):
+        from rbench import route
+        self.assertEqual(sorted(route.STARTS), sorted(runners.STARTS))
+        self.assertEqual(route.DEFAULT_START, runners.START_SAVE)
+        for start in runners.STARTS:
+            self.assertEqual(runners.start_of_run({"save": {"start": start}}), start)
+        # A record that says nothing started from a save, whatever its provider is called.
+        self.assertEqual(runners.start_of_run({"provider": "virage"}), runners.START_SAVE)
+
+    def test_the_saved_defaults_take_what_jobs_take_and_nothing_else(self):
+        from rbench import config
+        self.assertEqual(config.PROVIDERS, runners.JOB_PROVIDERS)
+        self.assertEqual(config.INPUTS, runners.JOB_INPUT_METHODS)
+        self.assertNotIn("virage", config.PROVIDERS)
+        self.assertNotIn("none", config.INPUTS)
+        defaults = config.default_settings()["defaults"]
+        self.assertEqual((defaults["provider"], defaults["input"]), ("shvi", "keys"))
+        self.assertEqual(defaults["provider"], runners.DEFAULT_PROVIDER)
+        self.assertEqual(defaults["input"], runners.DEFAULT_INPUT[runners.DEFAULT_PROVIDER])
+
+    def test_the_window_offers_what_jobs_take_and_nothing_else(self):
+        # The Run form and Settings each hold two written-out lists. They are the lists jobs take: the new
+        # provider and the input that presses nothing are offered by the command line only.
+        views = os.path.join(core_support.REPO, "rbench", "web", "views")
+        seen = 0
+        for name in ("run.js", "settings.js"):
+            with open(os.path.join(views, name), "r", encoding="utf-8") as handle:
+                text = handle.read()
+            for label, wanted in (("Flight hook", runners.JOB_PROVIDERS), ("Input", runners.JOB_INPUT_METHODS),
+                                  ("Input method", runners.JOB_INPUT_METHODS)):
+                for found in re.finditer(r'RB\.select\("%s", \[(\[.*?\])\], ' % re.escape(label), text):
+                    with self.subTest(file=name, select=label):
+                        self.assertEqual(tuple(re.findall(r'\["([^"]*)", "', found.group(1))), wanted)
+                    seen += 1
+            # What the page falls back to when the settings name nothing.
+            for key, wanted in (("provider", runners.DEFAULT_PROVIDER),
+                                ("input", runners.DEFAULT_INPUT[runners.DEFAULT_PROVIDER])):
+                for found in re.finditer(r'\bd\.%s \|\| "([^"]*)"' % key, text):
+                    self.assertEqual(found.group(1), wanted, name)
+                    seen += 1
+        self.assertEqual(seen, 8, "two selects and two fall-back values in each of the two pages")
 
 
 class Resolve(unittest.TestCase):

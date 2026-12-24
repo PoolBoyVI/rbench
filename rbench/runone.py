@@ -10,6 +10,12 @@ Whatever happens after the lock was taken, clean-up runs: the runner we
 started is gone, the capture is stopped, what the provider put beside the
 host exe is removed, the lock is removed, and run.json says what happened.
 
+How a run starts is a trait of its provider (runners.PROVIDER_TRAITS): from a copy of the benchmark save, or as a
+new game that VIrage's flight file starts by itself. A new game copies no save, presses nothing and needs the
+flight file where the others need the hook pack; preflight, the data folder, the record and the route fingerprint
+follow the provider's row, never its name. run.json says which start it was at save.start ("save" or "new_game");
+a record made before that word existed is a flight from a save (runners.start_of_run).
+
 run.json is rbench-run-2 (design 7.3.3b): the runner block names the runner id, its display name, its profile and
 prefix; the build block says which build of it ran. Every progress line is also a `stage` event, and the run sends
 the typed events of design 7.3.4 (run_created, preflight, elevation, capture_ready, runner_started, runner_log,
@@ -36,7 +42,7 @@ import time
 import traceback
 
 from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, memory, paths, providers, route,
-               runners, shots, streamline, supervise, weather, winutil)
+               runners, shots, streamline, supervise, virage, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -58,6 +64,15 @@ OTHER_MODULES = {
 }
 PRESENTMON_VERSION = "2.6.1"
 PLAY_PURPOSES = ("profile", "save")
+# Two of runners.NEEDS, what a provider's row says must be verified before a run: the hook pack with VISE's own
+# files beside it, and VIrage's flight file in place of the hook pack.
+NEEDS_VISE = "hook_pack+vise"
+NEEDS_FLIGHT_FILE = "flight_file"
+# hook_pack.flight_file.version of a practice run in a build that pins no VIrage release: there is no file and no
+# version to name.
+PRACTICE_FLIGHT_FILE_VERSION = "practice"
+SNAPSHOT_WITH_A_NEW_GAME = "provider %s starts a new game and uses no save: leave the save snapshot out"
+_GAME_NOT_STARTED = "The game was not started."
 
 
 class MissingModule(Exception):
@@ -329,12 +344,22 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     the same list; a run is refused when any check fails.
 
     runner: a runner id, a RunnerDef, or None for every runner of the configuration.
+    provider: the run's provider, or None for the default one (doctor). What it needs is read from its row in
+    runners.PROVIDER_TRAITS, never from its name: the hook pack or VIrage's flight file, the proxy, whose host
+    folder, and whether a run goes on without the settings profile container.
     purpose "dry" (a dry run starts nothing) turns the checks that only
     matter for a live run into warnings."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
     hard = "fail" if live else "warn"
+    try:
+        row = runners.traits(provider)
+    except KeyError as error:
+        # The other checks are still made, as for a runner that is not known: by the default provider's row.
+        _check(checks, "provider", "fail", str(error))
+        row = runners.traits()
+    flight_file = row.needs == NEEDS_FLIGHT_FILE
     definition = None
     if runner is not None:
         try:
@@ -418,9 +443,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     _display_check(checks, cfg, live)
 
     if fake:
-        for identifier in ("game", "presentmon", "vendor", "host"):
+        for identifier in ("game", "presentmon", "flight-file" if flight_file else "vendor", "host"):
             _check(checks, identifier, "skip", "not checked with \"fake\": true")
-        found = datadir.find_container(cfg)
+        found = datadir.find_container(cfg, row.start)
         if found["state"] in ("ok", "unlisted"):
             _check(checks, "profile", "ok", found["detail"])
         else:
@@ -429,7 +454,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
         return checks
 
     game = cfg.get("game_exe") or ""
-    if game and os.path.isfile(game):
+    if flight_file:
+        _flight_file_game_check(checks, game)
+    elif game and os.path.isfile(game):
         _check(checks, "game", "ok", game)
     else:
         _check(checks, "game", "fail", "game_exe is not a file: %r" % game)
@@ -454,27 +481,39 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             detail = "backend %s: %s" % (found.get("backend", "?"), found.get("detail") or "")
             _check(checks, "presentmon", "ok" if found.get("ready") else hard, detail.rstrip(": "))
 
-    vendor_problems = _vendor_problems(cfg)
-    # The profile container has a check of its own below; it is not said twice.
-    vendor_problems = [text for text in vendor_problems if "profile container" not in text]
-    if provider == "vise":
-        vise = providers.vendor_paths(cfg)["vise_dir"]
-        vendor_problems += ["VISE's %s is missing in %s" % (name, vise)
-                            for name in providers.VISE_ROOT_FILES
-                            if not os.path.isfile(os.path.join(vise, name))]
-    _check(checks, "vendor", "fail" if vendor_problems else "ok",
-           "; ".join(vendor_problems) + " (run: bench.py setup)" if vendor_problems
-           else "hook pack verified")
-    found = datadir.find_container(cfg)
+    if flight_file:
+        # Such a run uses nothing of the hook pack, so the pack's state neither refuses nor passes it. The helper's
+        # sentences say what to do themselves. A dry run is refused too: it stages the file like a live one.
+        found = providers.flight_file_preflight(cfg)
+        _check(checks, "flight-file", "fail" if found["problems"] else "ok",
+               " ".join(found["problems"]) if found["problems"] else found["ok"])
+    else:
+        vendor_problems = _vendor_problems(cfg)
+        # The profile container has a check of its own below; it is not said twice.
+        vendor_problems = [text for text in vendor_problems if "profile container" not in text]
+        if row.needs == NEEDS_VISE:
+            vise = providers.vendor_paths(cfg)["vise_dir"]
+            vendor_problems += ["VISE's %s is missing in %s" % (name, vise)
+                                for name in providers.VISE_ROOT_FILES
+                                if not os.path.isfile(os.path.join(vise, name))]
+        _check(checks, "vendor", "fail" if vendor_problems else "ok",
+               "; ".join(vendor_problems) + " (run: bench.py setup)" if vendor_problems
+               else "hook pack verified")
+    found = datadir.find_container(cfg, row.start)
     if found["state"] == "ok":
         _check(checks, "profile", "ok", "settings profile container: " + found["detail"])
     elif found["state"] == "unlisted":
         _check(checks, "profile", "warn", "settings profile container: %s; its hashes are recorded from the "
                "copy" % found["detail"])
+    elif found["state"] == "missing" and not row.container_required:
+        # Nothing is pressed in such a run, so nothing can click through the game's first-run setup.
+        _check(checks, "profile", "warn", "settings profile container: %s. The run goes on without it, and is then "
+               "ranked only with runs that had none either" % found["detail"])
     else:
-        # Without it the game shows its first-run setup, and the accept presses would click through it.
+        # Without it the game shows its first-run setup, and the accept presses would click through it. A
+        # container that is there and cannot be used refuses every run: the user's snapshot needs a look.
         _check(checks, "profile", hard, "settings profile container: " + found["detail"])
-    if provider in (None, "shvi"):
+    if row.proxy:
         proxy = providers.proxy_build_path()
         _check(checks, "proxy", "ok" if os.path.isfile(proxy) else "fail",
                proxy if os.path.isfile(proxy) else "the proxy DLL is not built: %s (run: bench.py setup)" % proxy)
@@ -491,7 +530,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "host-" + name, "warn", "not checked while a build runs (%s): reading the runner's exe "
                    "could make the build fail" % ", ".join(sorted({p["name"] for p in building})))
             continue
-        status = _host_status(cfg, target, provider or "shvi")
+        # Asked with the provider's own name: hosts knows whose host folder its runs use.
+        status = _host_status(cfg, target, row.name)
         identifier = "host-" + name
         if status["state"] == "current":
             _check(checks, identifier, "ok", "%s, %s, started %d time(s)" % (
@@ -531,6 +571,25 @@ def _all_runners(cfg):
         except KeyError:
             continue
     return found
+
+
+def _flight_file_game_check(checks, game):
+    """The check "game" of a run flown by VIrage's flight file. The file finds the game in the runner's memory by
+    the header of the program this path names, and gives up without a word when the two differ. So the rule Setup
+    applies to a picked file (firstrun.check_game) is applied again: its problems refuse the run, its warnings are
+    a note."""
+    from . import firstrun                              # late: firstrun starts its own runs through this module
+    if not game:
+        _check(checks, "game", "fail", "no game file is chosen. Pick the game's program in rbench's Setup.")
+        return
+    found = firstrun.check_game(game)
+    if found["problems"]:
+        _check(checks, "game", "fail", "the game file cannot be used (%s): %s. Pick the game's program again in "
+               "rbench's Setup." % (game, "; ".join(found["problems"])))
+    else:
+        _check(checks, "game", "ok", game)
+    if found["warnings"]:
+        _check(checks, "game-name", "note", "; ".join(found["warnings"]))
 
 
 def _vendor_problems(cfg):
@@ -878,12 +937,16 @@ def _new_run_dir(cfg, runner, preset_name, run_id=None):
 def _fake_host(cfg, runner, provider):
     """With "fake": true there is no installed runner: an empty folder stands
     in for the host and Python runs rbench/fake_runner.py. It gets a host record
-    of its own, so that its first start is told as for a real host."""
+    of its own, so that its first start is told as for a real host.
+
+    The folder is named as a real host is: after the provider whose host folder the run uses (hosts.host_provider),
+    which the record names too. A name that is no provider ("play") stays as it is."""
     definition = runner if isinstance(runner, runners.RunnerDef) else runners.get(runner)
-    folder = os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (definition.name, provider))
+    owner = hosts.host_provider(provider)
+    folder = os.path.join(config.hosts_dir(cfg), "fake-%s-%s" % (definition.name, owner))
     os.makedirs(folder, exist_ok=True)
     if hosts.read_record(folder) is None:
-        hosts._write_record(folder, {"schema": hosts.RECORD_SCHEMA, "runner": definition.name, "provider": provider,
+        hosts._write_record(folder, {"schema": hosts.RECORD_SCHEMA, "runner": definition.name, "provider": owner,
                                      "host_dir": folder, "fake": True, "copied_utc": winutil.utc_iso(),
                                      "starts": 0})
     return {"host_dir": folder, "exe": paths.python_exe(), "exe_name": definition.exe_name,
@@ -963,11 +1026,16 @@ def runner_block(cfg, definition, host, vendor=None):
 
 
 def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, provider, input_method,
-                 passes, machine, display_start=None, build_block=None, job=None):
+                 passes, machine, display_start=None, build_block=None, job=None, start=runners.START_SAVE):
+    """The record of a run as it stands before anything is prepared. start: how the run starts (the provider's
+    trait). A flight from a save gets its route fingerprint here. A new game's fingerprint names the file that
+    flew, which is only known once the run is staged: it stays open here (_late_fingerprint fills it in), and the
+    save block says at once that no save is used, so that a run which fails while it is prepared is never read as
+    a flight from a save."""
     machine = dict(machine or {})
     machine.setdefault("gpu_vendor", gpu_vendor(machine))
     fingerprint = None
-    if hasattr(route, "fingerprint"):
+    if start == runners.START_SAVE and hasattr(route, "fingerprint"):
         try:
             fingerprint = route.fingerprint(route_data, list(zones), bool(warm))
         except Exception:                               # another owner's code: a missing field, never a crash
@@ -999,7 +1067,7 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
         "env": {},
         "vendor": {},
         "hook_pack": {},
-        "save": {},
+        "save": {} if start == runners.START_SAVE else _no_save_block(start),
         "machine": machine,
         "job": dict(job) if job else None,
         # Whether the game's frames could be seen on a screen, at the start and at the end (display.py).
@@ -1014,18 +1082,102 @@ def _base_record(run_id, label, runner_block, preset, route_data, zones, warm, p
     }
 
 
-def _hook_pack_block(run, provider, host, run_dir, data):
-    """run.json hook_pack and save (rbench-run-2), and the older vendor block, which R still reads."""
+def _no_save_block(start, slots_before=None):
+    """run.json save of a run that copies no save: the game starts anew. slots_before: the save slots found in the
+    run's data folder before the start ([] when right); left out while nobody has looked. Never a hash and never a
+    snapshot: the active save is not this run's, and a hash here would be read as the save the run flew from."""
+    block = {"kind": "none", "start": start, "sha256": None, "snapshot": None}
+    if slots_before is not None:
+        block["slots_before"] = slots_before
+    return block
+
+
+def _save_slots(run, run_dir):
+    """The save slots in a run's data folder, by their folders' names: what the game could load. [] when there is
+    none, as it must be before a new game starts. Only slots count, never the settings profile container or the
+    player's record. None when nobody could look (a build without the save module)."""
+    saves = optional_module("save")
+    if saves is None:
+        run.log("WARNING the run's data folder could not be searched for saves: rbench's save module is missing")
+        return None
+    title = os.path.join(run_dir, "data", runners.TITLE_ID)
+    return [os.path.basename(path) for path in saves.containers_in(title)
+            if saves.SLOT.match(saves.container_name(path)[0])]
+
+
+def _flight_file_record(run, provider, host, run_dir):
+    """run.json hook_pack.flight_file of a run flown by VIrage's flight file: the pinned version, commit and
+    SHA-256, and the SHA-256 and size of the run's own copy as read here, after staging and before the game
+    starts. The route fingerprint and the hook value of the ranking are made from this hash, so it is the copy's
+    own, never the pin's repeated.
+
+    Practice mode stages no file: the block says so ("fake": true) and holds no hash; its version is the pinned
+    one, so that the checks know which start-up texts to look for.
+
+    The copy was checked against the pin when it was made (virage.stage). When it is gone or another file now,
+    the game must not start: _Failure("prepare_failed") with words for the user."""
+    try:
+        pinned = virage.pin()
+    except virage.VirageError as error:
+        if not run.fake:
+            raise _Failure("prepare_failed", "This rbench names no VIrage release to check the flight file "
+                           "against (%s). %s" % (error, _GAME_NOT_STARTED))
+        pinned = None
+    if run.fake:
+        return {"version": pinned["version"] if pinned else PRACTICE_FLIGHT_FILE_VERSION, "sha256": None,
+                "pinned_sha256": None, "bytes": None, "commit": None, "fake": True}
+    staged = providers.staged_files(provider, host, run_dir)["hook"]
+    want = pinned["files"][virage.FLIGHT_FILE]["sha256"]
+    changed = ("Something on this PC changed or removed it, for example an antivirus program. Run again, or leave "
+               "--provider out to fly from the benchmark save.")
+    try:
+        size = os.path.getsize(staged)
+        digest = hosts.sha256_file(staged)
+    except OSError as error:
+        raise _Failure("prepare_failed", "The run's copy of VIrage's flight file can no longer be read (%s: %s). "
+                       "%s %s" % (staged, error.strerror or error, changed, _GAME_NOT_STARTED))
+    if digest != want:
+        raise _Failure("prepare_failed", "The run's copy of VIrage's flight file is no longer the file rbench "
+                       "checked (%s). %s %s" % (staged, changed, _GAME_NOT_STARTED))
+    return {"version": pinned["version"], "sha256": digest, "pinned_sha256": want, "bytes": size,
+            "commit": pinned.get("commit")}
+
+
+def _late_fingerprint(route_data, zones, warm, start, flight_file):
+    """route.fingerprint of a run that does not start from a save, worked out after staging: a new game's
+    fingerprint names the file that flew (flight_file: the run's hook_pack.flight_file block, or None for a run
+    without one). Such a run never goes on without a fingerprint and never gets the one of a flight from a save:
+    a RouteError ends the preparation with words for the user."""
+    named = None
+    if flight_file is not None:
+        named = route.PRACTICE_FLIGHT_FILE if flight_file.get("fake") is True else flight_file.get("sha256")
+    try:
+        return route.fingerprint(route_data, list(zones), bool(warm), start=start, flight_file=named)
+    except route.RouteError as error:
+        raise _Failure("prepare_failed", "rbench could not work out which flight this run flies (%s), so the run "
+                       "could not be kept apart from other flights. %s" % (error, _GAME_NOT_STARTED))
+
+
+def _hook_pack_block(run, provider, host, run_dir, data, flight_file=None):
+    """run.json hook_pack and save (rbench-run-2), and the older vendor block, which R still reads.
+
+    flight_file: the block of _flight_file_record for a run flown by VIrage's flight file. Such a run uses
+    nothing of the hook pack: its record names the flight file alone, hook_pack.version stays empty (every reader
+    prints a value there as the hook pack's number), and vendor.run_record is not asked.
+
+    data: datadir.prepare's answer. Its "start" decides the save block: a run that copied no save records none,
+    whatever save is active."""
     cfg = run.cfg
     vendor = {}
     hook_pack = {"version": None, "provider": provider}
-    save = {"kind": "own", "sha256": data.get("save_sha256"), "snapshot": None}
-    if not run.fake:
-        hook = (os.path.join(run_dir, "shvi", "shvi_core.dll") if provider == "shvi"
-                else os.path.join(host["host_dir"], "vise_core.dll"))
-        plugin = (os.path.join(run_dir, "shvi", "plugins", providers.PLUGIN_NAME) if provider == "shvi"
-                  else os.path.join(host["host_dir"], "plugins", providers.PLUGIN_NAME))
-        vendor = {"hook_sha256": hosts.sha256_file(hook), "plugin_sha256": hosts.sha256_file(plugin),
+    if flight_file is not None:
+        digest = flight_file.get("sha256")
+        hook_pack.update({"hook_sha256": digest, "plugin_sha256": None, "flight_file": flight_file})
+        if digest:
+            vendor = {"hook_sha256": digest, "plugin_sha256": None}
+    elif not run.fake:
+        files = providers.staged_files(provider, host, run_dir)
+        vendor = {"hook_sha256": hosts.sha256_file(files["hook"]), "plugin_sha256": hosts.sha256_file(files["plugin"]),
                   "save_sha256": data.get("save_sha256")}
         hook_pack.update({"hook_sha256": vendor["hook_sha256"], "plugin_sha256": vendor["plugin_sha256"],
                           "natives_sha256": None})
@@ -1041,6 +1193,11 @@ def _hook_pack_block(run, provider, host, run_dir, data):
             run.log("WARNING the hook pack record cannot be read: %s: %s" % (type(error).__name__, error))
     else:
         hook_pack["fake"] = True
+    start = data.get("start") or runners.START_SAVE
+    if start != runners.START_SAVE:
+        # No save was copied, so none is named: not the active one either, which the run never touched.
+        return vendor, hook_pack, _no_save_block(start, _save_slots(run, run_dir))
+    save = {"kind": "own", "start": start, "sha256": data.get("save_sha256"), "snapshot": None}
     save_module = optional_module("save")
     if save_module is not None and hasattr(save_module, "active"):
         try:
@@ -1112,6 +1269,9 @@ def _refused_settings(cfg, definition):
 def _prepare_source(run, definition, preset, route_data, zones, warm, provider, input_method, passes, label,
                     machine, job=None, run_id=None):
     cfg, log = run.cfg, run.log
+    row = runners.traits(provider)
+    start = row.start
+    # The host is asked for with the run's own provider: hosts (and _fake_host) know whose folder its runs use.
     if run.fake:
         host = _fake_host(cfg, definition, provider)
     else:
@@ -1130,7 +1290,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     block = runner_block(cfg, definition, host, (machine or {}).get("gpu_vendor") or gpu_vendor(machine))
     run.record = _base_record(run_id, label, block, preset, route_data, zones, warm,
                               provider, input_method, passes, machine, run.display_start,
-                              runners.build_record(definition, host.get("exe_sha256")), job)
+                              runners.build_record(definition, host.get("exe_sha256")), job, start)
     if run.fake:
         run.record["fake"] = {"speed": fake_speed(), "fail": os.environ.get("RBENCH_FAKE_FAIL") or ""}
         run.flags.append("fake")
@@ -1139,8 +1299,12 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
 
     # A fresh copy of the benchmark save and the settings profile container:
     # every run starts from the same point, and no first-run setup appears.
+    # A run that starts a new game gets the container alone: no save is read, copied or needed.
     chosen = getattr(run, "save_snapshot", None)
-    if chosen:
+    if start != runners.START_SAVE:
+        # A snapshot named all the same is refused by datadir, never dropped without a word.
+        data = datadir.prepare(cfg, run_dir, fake=run.fake, save_snapshot=chosen or None, start=start)
+    elif chosen:
         log("benchmark save: the snapshot %s for this run (the job's choice; the active save is not changed)"
             % chosen)
         data = datadir.prepare(cfg, run_dir, fake=run.fake, save_snapshot=chosen)
@@ -1148,7 +1312,16 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         data = datadir.prepare(cfg, run_dir, fake=run.fake)
     profile = data["profile"]
     run.record["profile_container"] = profile
-    if profile["in_place"]:
+    if start != runners.START_SAVE:
+        if profile["in_place"]:
+            log("data folder: no save (a new game); settings profile container %s (%s) in place" % (
+                profile["name"], "/".join(profile["versions"])))
+        else:
+            log("WARNING data folder: no save (a new game) and no settings profile container (%s); the game "
+                "uses its own profile options, so this run is ranked only with runs that had none either"
+                % profile["reason"])
+            run.flags.append("no_profile_container")
+    elif profile["in_place"]:
         log("data folder: benchmark save and settings profile container %s (%s) in place" % (
             profile["name"], "/".join(profile["versions"])))
     else:
@@ -1199,7 +1372,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         log("WARNING an experiment: %s put into the data folder as storage\\settings\\settings.xml"
             % run.settings_xml)
     # With a save the plugin waits BENCHMARK_STABLE_SECONDS for the character to settle (design 7.4, WP-B).
-    plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")))
+    # The start decides how long the flight code waits for the game (route.STARTS).
+    plugin_env = route.plugin_env(route_data, passes, run_dir, save=bool(data.get("save_sha256")), start=start)
     held = {}
     if weather.set_by_route(plugin_env):
         held = weather.switches(host.get("exe"), definition.prefix, route_data.get("chosen_weather"))
@@ -1209,7 +1383,16 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
                 % ", ".join("%s=%s" % item for item in held.items()))
 
     run.staged = True                   # set first: clean-up undoes a staging that was cut short
-    staged = providers.stage(provider, cfg, host, run_dir, input_method)
+    try:
+        staged = providers.stage(provider, cfg, host, run_dir, input_method)
+    except providers.ProviderError as error:
+        # The provider's own words for what is missing or changed, without a class name or a traceback.
+        raise _Failure("prepare_failed", str(error))
+    # What only exists once the run is staged: the hash of the file that flies a new game, and with it the
+    # fingerprint of such a flight.
+    flight_file = _flight_file_record(run, provider, host, run_dir) if row.needs == NEEDS_FLIGHT_FILE else None
+    if start != runners.START_SAVE:
+        run.record["route"]["fingerprint"] = _late_fingerprint(route_data, zones, warm, start, flight_file)
     startup = definition.startup_timeout_s
     longest = startup + sum(90 + entry["seconds"] + 15 for entry in passes) + 60
     device = inputs.make_input(input_method, run_dir, definition, longest)
@@ -1221,6 +1404,10 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         extra["RBENCH_FAKE_PREFIX"] = definition.prefix
         if os.environ.get("RBENCH_FAKE_FAIL"):
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
+        if flight_file is not None:
+            # The practice runner is a child without the launcher's variables: it cannot look the pin up itself.
+            # It is told which version's start-up texts to play: the one the record names and the watch reads.
+            extra["RBENCH_FAKE_FLIGHT_VERSION"] = flight_file["version"]
     cache_dir = cache_dir_of(cfg, definition, run_dir)
     presets = module("presets")
     instead = dict(instead, **dict(always, **held))
@@ -1240,7 +1427,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         game = cfg.get("game_exe") or "game_scarlett_master.exe"
         command = [host["exe"], "run", game, "--execute", "--console", console]
 
-    vendor, hook_pack, save = _hook_pack_block(run, provider, host, run_dir, data)
+    vendor, hook_pack, save = _hook_pack_block(run, provider, host, run_dir, data, flight_file)
     if profile["in_place"]:
         vendor["profile_sha256"] = profile["sha256"]
     run.record["command"] = command
@@ -1250,8 +1437,10 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     run.record["save"] = save
     run.record["status"] = "prepared"
     run.save()
+    # flight_file: the record's hook_pack.flight_file block (None for a run flown by the hook pack). The watch of
+    # such a flight reads the version from it, to know which start-up texts to look for.
     return {"command": command, "env": full_env, "own_env": own_env, "device": device,
-            "hook_log": staged["hook_log"], "definition": definition}
+            "hook_log": staged["hook_log"], "definition": definition, "flight_file": flight_file}
 
 
 def spawn_process(cfg, command, env, cwd, job, stdout=None):
@@ -1283,9 +1472,36 @@ def integrity_of(pid):
         return None
 
 
+def _look_for_saves(run):
+    """Just before the game starts as a new game: look once more for save slots in the run's data folder and
+    record what is there (run.json save.slots_before). The folder was made without a save; the check save.none
+    reads this list. One slot in it means the game may load a save after all, so the run could not count: it
+    ends here, _Failure("prepare_failed"), and the runner is not started."""
+    if runners.start_of_run(run.record) != runners.START_NEW_GAME:
+        return
+    found = _save_slots(run, run.run_dir)
+    run.record["save"] = _no_save_block(runners.START_NEW_GAME, found)
+    if found:
+        raise _Failure("prepare_failed", "A save is in the run's data folder before the start (%s), so this would "
+                       "not be a new game. Run again. %s" % (", ".join(found), _GAME_NOT_STARTED))
+
+
+def _read_the_flight_file_again(run, prepared):
+    """Just before the game starts with VIrage's flight file: read the run's copy once more. The capture's start
+    lies between the preparation and this moment, and it can wait for a rights prompt for any length of time. A
+    copy that is gone or another file by now must not be loaded: _Failure("prepare_failed") with words for the
+    user, and the runner is not started. The proxy loads the copy some seconds after this look; nothing here can
+    close that last gap, and the check hook.pack hashes the copy again after the run. A practice run has no file."""
+    if prepared.get("flight_file") is None or run.fake:
+        return
+    _flight_file_record(run, run.provider, run.host, run.run_dir)
+
+
 def _start_runner(run, prepared):
     """Start the runner in its host folder, without a console window, with its
     output appended to runner.log."""
+    _look_for_saves(run)
+    _read_the_flight_file_again(run, prepared)
     run.runner_log = open(os.path.join(run.run_dir, "runner.log"), "ab")
     run.job = winutil.kill_on_close_job()
     try:
@@ -1457,11 +1673,16 @@ def _fly_source(run, prepared, passes):
     def emit(type, **data):
         watch.event(type, data)
         run.event(type, **data)
+    # The supervisor gets the run's provider: it asks runners.traits(provider) what is pressed and how the first
+    # phase is worded, and providers.start_watch for the watch of that phase. The watch reads the log that says
+    # whether the flight code was loaded (for VIrage's flight file the proxy's own log, <run>\proxy.log) and, for
+    # a start that the flight file makes by itself, needs the version of the file that flies: it stands in the
+    # record's hook_pack.flight_file block, which is None for a run flown by the hook pack.
     run.supervisor = supervise.Supervisor(
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
         bring_to_front=not run.fake, emit=emit, foreign_folder=foreign_folder(cfg),
-        frame_file_bytes=getattr(run.capture, "bytes_so_far", None))
+        frame_file_bytes=getattr(run.capture, "bytes_so_far", None), flight_file=prepared.get("flight_file"))
     shooter = shots.Shooter(run.run_dir, log, speed=run.timing.speed, fake=run.fake,
                             hours=run.screenshots) if run.screenshots else None
     if shooter is not None:
@@ -1595,7 +1816,9 @@ def run(cfg, runner, preset_name="a", zones="all", warm=False, provider=None, in
     events of the run. capture_factory(cfg, run_dir, process_name): the frame capture to use instead of the
     configured one. job: {id, index, of, repeat} when the run is part of a job (run.json job block).
     save_snapshot: the id of the save snapshot a library run copies instead of the active one (the
-    settings' save.active is not changed). streamline: "runner" (as the runner does by itself) or "always"
+    settings' save.active is not changed); wrong arguments with a provider that starts a new game, which uses no
+    save. provider and input_method: None is the default provider, and the provider's own input.
+    streamline: "runner" (as the runner does by itself) or "always"
     (streamline.py: its switch is set, when it has one). flight_weather: one of weather.CHOICES, or None for the
     route's own. screenshots: pictures of every zone in the warm lap (shots.py); needs warm.
     install_handlers makes Ctrl+C, Ctrl+Break and a closing console window
@@ -1670,11 +1893,13 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
             definition = resolve_runner(cfg, runner, build)
         except KeyError as error:
             raise UsageError(str(error))
-        provider = provider or "shvi"
+        provider = provider or runners.DEFAULT_PROVIDER
         input_method = input_method or runners.DEFAULT_INPUT.get(provider, "keys")
         problem = providers.check_combination(provider, input_method)
         if problem:
             raise UsageError(problem)
+        if save_snapshot and runners.traits(provider).start != runners.START_SAVE:
+            raise UsageError(SNAPSHOT_WITH_A_NEW_GAME % provider)
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", preset_name or ""):
             raise UsageError("bad preset name %r" % preset_name)
         if settings_xml and not os.path.isfile(settings_xml):

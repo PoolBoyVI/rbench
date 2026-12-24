@@ -569,6 +569,9 @@ class FlightAndDone(Base):
                 self.assertEqual(started[0]["label"], firstrun.FLIGHT_LABEL)
                 self.assertEqual(started[0]["runs"], [{"runner": "alder", "build": None}])
                 self.assertEqual((started[0]["repeats"], started[0]["warm"]), (1, False))
+                # No provider and no input are named: the saved defaults decide, and they cannot hold the provider
+                # that starts a new game.
+                self.assertEqual(sorted(started[0]), ["label", "repeats", "runs", "schema", "warm", "zones"])
                 self.refused("busy", "flight_check", {"action": "run", "runner": "alder"})
                 self.refused("busy", "welcome", {"action": "choose_data_dir",
                                                  "path": os.path.join(self.root, "rbench-data")})

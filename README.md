@@ -306,7 +306,7 @@ driver settings) except the NVIDIA profile when you apply it.
 
 | Host | What for | When |
 | --- | --- | --- |
-| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional VISE download | when you add or update a runner or download VISE; update checks at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
+| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of VISE and of VIrage's flight file | when you add or update a runner, download VISE, or run `rbench-cli virage install`; update checks at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
@@ -355,10 +355,20 @@ The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 | `rbench-cli timed [<program>] --scene TEXT [--seconds 60]` | a timed run of a game that is already running |
 | `rbench-cli list`, `summarize <run>`, `compare [<run> ...] [--latest]` | the runs; a run's report again; a comparison |
 | `rbench-cli stop` | from a second console: stop the live run and clean up |
+| `rbench-cli virage install` | download VIrage's flight file, for a flight without a save (see below) |
 | `rbench-cli --fake <command>` | the same with a stand-in runner and synthetic frames: no game, nothing elevated |
 
 The installed `rbench-cli` uses the capture helper like the app. Every command and option is in the
 [user guide](docs/user-guide.md#command-line).
+
+**Flying without a save: a first version.** A flight normally starts from your benchmark save. The command line has
+a first version of a second way. `rbench-cli virage install` downloads VIrage's flight file (a file of the VIrage
+project, GPL-3.0-or-later; it is no part of rbench). `rbench-cli run <runner> --provider virage` then starts a new
+game with it and flies the same route, with no save. The flight file and rbench's proxy have flown this way in one
+trial, started by hand, on one PC that has no antivirus program. The command itself has not flown a game yet, and
+nothing more is proven. The window does not offer it, and the benchmark save stays the default and the recommended
+way for now. Runs made this way are never ranked with runs from a save. The
+[user guide](docs/user-guide.md#flying-without-a-save) has the steps.
 
 ## Build rbench from source
 

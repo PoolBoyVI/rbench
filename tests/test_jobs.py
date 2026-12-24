@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import events, jobs, lock, runone
+from rbench import events, hosts, jobs, lock, runners, runone
 
 # The order of a run's typed events (design 7.3.4); stage and runner_log come at any time.
 RUN_ORDER = ("run_created", "preflight", "elevation", "capture_ready", "runner_started", "loading", "world_reached",
@@ -79,6 +79,64 @@ class Requests(unittest.TestCase):
                         jobs.plan(self.cfg, request)
                     self.assertIn(words, str(caught.exception))
 
+    def test_a_job_does_not_take_the_start_that_only_the_command_line_offers(self):
+        # The window's job, Setup's flight check and a job file all come through normalize. The provider that
+        # starts a new game and the input that presses nothing are refused there, in one plain sentence each.
+        provider_words = ("provider virage cannot be used in a job yet. Fly one run with it from the command line: "
+                          "rbench-cli run <runner> --provider virage")
+        input_words = ("input none cannot be used in a job yet. It goes with provider virage, which flies one run "
+                       "from the command line: rbench-cli run <runner> --provider virage")
+        for request, words in (({"provider": "virage"}, provider_words), ({"input": "none"}, input_words),
+                               ({"provider": "virage", "input": "none"}, provider_words),
+                               ({"provider": "shvi", "input": "none"}, input_words),
+                               ({"provider": "virage", "input": "keys"}, provider_words)):
+            with self.subTest(request=request):
+                with self.assertRaises(jobs.UsageError) as caught:
+                    jobs.normalize(self.cfg, dict(request, runs=["alder"]))
+                self.assertEqual(str(caught.exception), words)
+        # A hand-made configuration whose defaults name them gets the same answer (Settings cannot save them).
+        for defaults, words in (({"provider": "virage"}, provider_words), ({"input": "none"}, input_words)):
+            with self.subTest(defaults=defaults):
+                cfg = dict(self.cfg, defaults=dict(self.cfg["defaults"], **defaults))
+                with self.assertRaises(jobs.UsageError) as caught:
+                    jobs.normalize(cfg, {"runs": ["alder"]})
+                self.assertEqual(str(caught.exception), words)
+                # A request that names its own provider and input is not held back by such a default.
+                wanted = jobs.normalize(cfg, {"runs": ["alder"], "provider": "shvi", "input": "keys"})
+                self.assertEqual((wanted["provider"], wanted["input"]), ("shvi", "keys"))
+        # The plan refuses before it looks at a runner, a preset or a host.
+        with core_support.stub_modules():
+            with self.assertRaises(jobs.UsageError) as caught:
+                jobs.plan(self.cfg, {"runs": ["no-such-runner"], "preset": "a", "provider": "virage"})
+        self.assertEqual(str(caught.exception), provider_words)
+        # What a job takes is what it took before, and a name that never was gets the words it got before.
+        for provider in ("shvi", "vise"):
+            for method in ("keys", "script"):
+                wanted = jobs.normalize(self.cfg, {"runs": ["alder"], "provider": provider, "input": method})
+                self.assertEqual((wanted["provider"], wanted["input"]), (provider, method))
+        for request, words in (({"provider": "luau"}, "provider must be one of shvi, vise, not 'luau'"),
+                               ({"input": "mouse"}, "input must be one of keys, script, not 'mouse'"),
+                               ({"provider": ["virage"]}, "provider must be one of shvi, vise, not ['virage']")):
+            with self.assertRaises(jobs.UsageError) as caught:
+                jobs.normalize(self.cfg, dict(request, runs=["alder"]))
+            self.assertEqual(str(caught.exception), words)
+        self.assertEqual((jobs.normalize(self.cfg, {"runs": ["alder"]})["provider"],
+                          jobs.normalize(self.cfg, {"runs": ["alder"]})["input"]), ("shvi", "keys"))
+
+    def test_a_first_start_is_judged_by_the_host_folder_the_run_uses(self):
+        definition = runners.resolve(self.cfg, "alder")
+        for provider in ("shvi", "vise", "virage"):
+            self.assertTrue(jobs.never_started(self.cfg, definition, provider), provider)
+        folder = os.path.join(self.work, "hosts", "fake-alder-shvi")
+        os.makedirs(folder)
+        hosts._write_record(folder, {"schema": hosts.RECORD_SCHEMA, "runner": "alder", "provider": "shvi",
+                                     "host_dir": folder, "fake": True, "starts": 1})
+        # The provider that shares this folder has been started from it too; the other one has its own.
+        self.assertFalse(jobs.never_started(self.cfg, definition, "shvi"))
+        self.assertFalse(jobs.never_started(self.cfg, definition, "virage"))
+        self.assertTrue(jobs.never_started(self.cfg, definition, "vise"))
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
+
 
 class Plans(unittest.TestCase):
     def setUp(self):
@@ -123,13 +181,20 @@ class Plans(unittest.TestCase):
 
     def test_measured_start_up_times_are_used(self):
         hz = 10000000
-        for name, first, seconds in (("20261216T000001Z-alder-a", True, 200.0), ("20261216T000002Z-alder-a", False,
-                                                                                 45.0)):
+        # The two newest runs started a new game. A job flies from a save, so their start-up times are not read:
+        # not the normal start's and not the first start's of the host folder they share.
+        from_a_save = {"kind": "own", "start": "save", "sha256": None, "snapshot": None}
+        new_game = {"kind": "none", "start": "new_game", "sha256": None, "snapshot": None, "slots_before": []}
+        for name, first, seconds, save in (("20261216T000001Z-alder-a", True, 200.0, from_a_save),
+                                           ("20261216T000002Z-alder-a", False, 45.0, {}),
+                                           ("20261216T000003Z-alder-a", True, 20.0, new_game),
+                                           ("20261216T000004Z-alder-a", False, 9.0, new_game)):
             folder = os.path.join(self.work, "runs", name)
             os.makedirs(folder)
+            timeline = {"runner_started": 1000, "first_event": 1000 + int(seconds * hz)}
             runone.write_run(folder, {"id": name, "runner": {"name": "alder", "host_first_start": first},
-                                      "build": {"key": "fake"}, "flags": [], "qpc_hz": hz,
-                                      "timeline_qpc": {"runner_started": 1000, "first_event": 1000 + int(seconds * hz)}})
+                                      "build": {"key": "fake"}, "flags": [], "qpc_hz": hz, "save": save,
+                                      "timeline_qpc": timeline})
         self.assertEqual(jobs.measured_startup(self.cfg, "alder", "fake"), (45.0, 155.0))
         self.assertEqual(jobs.measured_startup(self.cfg, "birch", "fake"), (None, None))
         with core_support.stub_modules():
@@ -437,6 +502,68 @@ class ColdShaderCache(unittest.TestCase):
     def test_the_estimate_allows_for_it(self):
         from rbench import jobs
         self.assertGreaterEqual(jobs.COLD_CACHE_EXTRA_S, 600)
+
+
+class TheWindowsRoutes(unittest.TestCase):
+    """The window's own requests for a job and for the saved defaults, sent through the routes of the local server
+    (api.Api.handle) over a settings file in a temporary data folder. Only the command line offers the start as a
+    new game, so these routes must refuse its provider and its input before anything is made. The routes' other
+    tests are in test_api.py; this one stands here with the rule it proves (Requests above)."""
+
+    def setUp(self):
+        from rbench import api, config, hostbridge, tasks
+        self.root = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.root)
+        environ = {"RBENCH_DATA_ROOT": os.path.join(self.root, "data"),
+                   "LOCALAPPDATA": os.path.join(self.root, "profile", "Local"),
+                   "APPDATA": os.path.join(self.root, "profile", "Roaming"),
+                   "RBENCH_FAKE_SPEED": "40", "RBENCH_FAKE_FAIL": "", "RBENCH_FAKE_DISPLAY": ""}
+        for name in ("RBENCH_DATA_ROOT", "LOCALAPPDATA", "APPDATA"):
+            os.makedirs(environ[name])
+        patcher = mock.patch.dict(os.environ, environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("RBENCH_CONFIG", None)
+        self.cfg = config.load_config(environ=os.environ)
+        self.cfg["fake"] = True
+        emitter = events.Emitter()
+        registry = tasks.Registry(emitter)
+        self.addCleanup(registry.cancel_all, 30)
+        self.window = api.Api(self.cfg, emitter=emitter, bridge=hostbridge.ShellBridge(open_things=False),
+                              registry=registry)
+        self.window.out = io.StringIO()
+
+    def call(self, method, path, body=None):
+        response = self.window.handle(method, path, {}, body)
+        return response.status, response.data
+
+    def test_only_the_command_line_offers_the_start_as_a_new_game(self):
+        from rbench import paths
+        job_before = self.call("GET", "/api/jobs/current")
+        self.assertEqual(job_before[0], 200)
+        for method, path, body in (("POST", "/api/jobs/plan", {"runs": ["alder"], "provider": "virage"}),
+                                   ("POST", "/api/jobs/plan", {"runs": ["alder"], "input": "none"}),
+                                   ("POST", "/api/jobs", {"runs": ["alder"], "provider": "virage", "input": "none"}),
+                                   ("POST", "/api/jobs", {"runs": ["alder"], "input": "none"}),
+                                   ("PUT", "/api/settings", {"defaults": {"provider": "virage"}}),
+                                   ("PUT", "/api/settings", {"defaults": {"input": "none"}})):
+            with self.subTest(path=path, body=body):
+                code, data = self.call(method, path, body)
+                self.assertEqual(code, 400, data)
+                self.assertEqual(set(data), {"error"})
+                self.assertEqual(data["error"]["code"], "invalid", data)
+                self.assertIsInstance(data["error"]["message"], str)
+        # No job was started, no default was saved and no run folder was made.
+        self.assertEqual(self.call("GET", "/api/jobs/current"), job_before)
+        code, settings = self.call("GET", "/api/settings")
+        self.assertEqual((code, settings["defaults"]["provider"], settings["defaults"]["input"]),
+                         (200, "shvi", "keys"))
+        runs = paths.runs_dir(self.cfg)
+        self.assertEqual(os.listdir(runs) if os.path.isdir(runs) else [], [])
+        # The same routes take what they always took.
+        code, settings = self.call("PUT", "/api/settings", {"defaults": {"provider": "vise", "input": "script"}})
+        self.assertEqual((code, settings["defaults"]["provider"], settings["defaults"]["input"]),
+                         (200, "vise", "script"))
 
 
 if __name__ == "__main__":

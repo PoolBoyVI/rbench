@@ -48,17 +48,73 @@ tolerances rbench uses to check each flight. [NOTICE.md](../NOTICE.md) has the l
 **fingerprint**: a hash over exactly what the plugin receives (the zone settings and the way-point files), so that
 regenerating the file's descriptive parts does not make old and new runs look different.
 
-The flight is made by VIrage's plugin `benchmark_flyover.asi`, hosted by the script hook `shvi_core.dll`
-(ScriptHook VI's core). Both come in rbench's **hook pack**, built from public source in the hook pack's own
-repository and installed with rbench; rbench checks every file of the pack against its recorded SHA-256 before each
-run. The plugin reads its settings from `BENCHMARK_*` environment variables and writes two kinds of file into the run
-folder:
+### Two ways to start
+
+A flight starts in one of two ways.
+
+- **From the benchmark save.** The game loads a copy of your save, and the flight code takes over when the player
+  stands in the world. This is the default, and every flight the window starts is of this kind.
+- **As a new game.** No save is used. The game starts from its beginning, and the flight code takes it into the world
+  by itself. Only the command line offers this start: `rbench-cli run <runner> --provider virage`.
+
+The new game is a first version. It has flown in a trial on one PC that has no antivirus program: all six zones, on
+two runners. That trial was started by hand, with rbench's proxy, VIrage's flight file and the variables that rbench
+now sets by itself. Nothing more is proven yet, so the benchmark save stays the default and the recommended way for
+now.
+
+Both starts fly the same zones with the same settings. They are still two different flights, and rbench never ranks
+one against the other ([section 9](#9-comparing-runs)). Three things differ in what the route gives a run:
+
+- **The start height of the straight zones.** In zones 1 to 4 the camera's line begins 0.6 m above the place where
+  the game puts the player after the warm-up, and that place depends on the start. After a save the player stands
+  1.027 m above the zone's start point; in a new game, 0.942 m. Both values are measured: the first on rbench's own
+  flights from a save, the second on 2026-12-23 on seven flights of two runners that the flight file of VIrage 0.7.3
+  started as a new game. One second into such a flight the camera lay about 0.084 m below the line of a save start,
+  more than the check's limit of 0.05 m; at the end of the zone the two lines meet. So the route file holds one start
+  point for each start, the camera check judges a flight against the line of its own start, and the limit is the
+  same for both. The second value is to be measured again on the first new-game flights rbench itself records, and
+  for every later version of the flight file.
+- **The fingerprint.** The text that is hashed begins with one line that says which kind of flight it is:
+  `rbench-route-fingerprint-1` from a save, `rbench-route-fingerprint-new-game-1` for a new game. For a new game a
+  second line follows, `flight_file=` and the SHA-256 of the flight file the run used. A new game therefore never has
+  the fingerprint of a flight from a save, and two versions of the flight file never share one.
+- **The start-up wait.** The flight code is told how long it may wait for the game to reach the world
+  (`BENCHMARK_SCENARIO_STARTUP_TIMEOUT`): 300 seconds from a save, 1800 seconds in a new game, the value the trial
+  flew with. rbench gives a runner 1200 seconds to start, so in a new game it is always rbench's own deadline that
+  ends a start that takes too long. The value is part of what the fingerprint hashes.
+
+### What makes the flight
+
+**From a save**, the flight is made by VIrage's plugin `benchmark_flyover.asi`, hosted by the script hook
+`shvi_core.dll` (ScriptHook VI's core). Both come in rbench's **hook pack**, built from public source in the hook
+pack's own repository and installed with rbench; rbench checks every file of the pack against its recorded SHA-256
+before each run.
+
+**As a new game**, the flight is made by VIrage's **flight file**, `virage.dll` of VIrage's release 0.7.3
+(GPL-3.0-or-later; [NOTICE.md](../NOTICE.md) names its licences and its source). It is no part of rbench and is not
+installed with it. `rbench-cli virage install` downloads that one release from VIrage's page on GitHub when you ask,
+checks it against the SHA-256 values rbench was built with, and keeps the flight file, its licence texts, the
+release's README and its manifest in the data folder, unchanged. Every run gets a copy of its own in the run folder,
+checked against the same value when it is made and once more just before the runner is started. The flight file needs
+no script hook and no save. Once it is loaded into the runner it changes the game in the runner's memory, for the time
+of the run: the game shows no start screens, starts a new game, skips its opening, writes no save and draws none of
+its own on-screen display. It does this only to the version of the game it knows. When the game in the runner is
+another one, it says so and changes nothing, and rbench ends the run with that reason.
+
+Both read their settings from the same `BENCHMARK_*` environment variables and write the same two kinds of file into
+the run folder. Where this page says "the plugin" from here on, it means whichever of the two flew the run.
 
 - `scenario.jsonl`, one line per event, each with the value of Windows' high-resolution counter
   (QueryPerformanceCounter, the clock PresentMon uses as well): `anchor` when the game is in the world, then for each
   pass `pass`, `setup`, `phase warmup`, `phase flight`, `checkpoint quarter`, `checkpoint half`,
   `checkpoint three_quarters`, `finish flyover`, and at the end `finish session`;
 - `p<n>-flight-camera.csv`, the camera's position about once a second during the flight of pass n.
+
+The flight file leaves two more traces. It writes `virage-loaded.txt` into the run folder, one short text that says
+how it was started. And it tells what it does in lines marked `virage:` in the runner's output, which rbench keeps in
+`runner.log`. The flight file can also record frames or count inside the game when it is asked to. rbench never asks:
+it measures from outside the game, as in every run, and checks afterwards that nothing of the kind happened
+(`hook.no_capture`).
 
 ## 2. How the flight gets into a runner
 
@@ -71,27 +127,50 @@ run's own `shvi\` folder (the core, its native table and the plugin, copied from
 hook's overlay and crash helper switched off) and calls its documented start function; the hook then loads the
 plugin. Without that environment the proxy only passes controller calls on to Windows. This way is the provider
 `shvi`. A second way, `vise`, loads the same plugin through the VISE runtime (downloaded on request); it is less
-proven and used only when chosen.
+proven and used only when chosen. Both start from the benchmark save.
 
-The game stops at a screen that waits for a button before it loads the save. From 15 seconds after the start,
-rbench presses accept every 5 seconds until the plugin reports `anchor`. During the flight it nudges the camera stick
-left and right every 25 seconds, because the game switches to a cinematic idle camera after some time without input;
-the scripted camera ignores the nudge. The presses go through the proxy's virtual controller (`--input keys`, the
-default: rbench appends lines to a keys file that the proxy follows) or through the runner's own scripted-input file
-(`--input script`: all presses written in advance).
+The third provider, `virage`, is the one that starts a new game. It uses the same proxy in the same host folder as
+`shvi`: a host folder of its own would make the first flight of every build slow again, because the folder is part
+of what a runner keeps its shader cache for. Here the proxy loads the run's copy of VIrage's flight file from the
+run's own `virage\` folder and calls nothing in it: the file starts its work by itself as soon as it is loaded.
+Nothing but the proxy is put beside the runner's program. The proxy writes what it loaded, and whether Windows let
+it, into `proxy.log` in the run folder.
+
+What is pressed depends on the start. **From a save**, the game stops at a screen that waits for a button before it
+loads the save. From 15 seconds after the start, rbench presses accept every 5 seconds until the plugin reports
+`anchor`. During the flight it nudges the camera stick left and right every 25 seconds, because the game switches to
+a cinematic idle camera after some time without input; the scripted camera ignores the nudge. The presses go through
+the proxy's virtual controller (`--input keys`, the default: rbench appends lines to a keys file that the proxy
+follows) or through the runner's own scripted-input file (`--input script`: all presses written in advance). **In a
+new game** nothing is pressed and nothing is nudged: the run has no virtual controller, no keys file and no
+scripted-input file (`--input none`, the only input that goes with `virage`).
 
 Each run gets:
 
-- a **fresh data folder** with the benchmark save and the game's settings profile container, both copied from the
-  snapshots taken in the [setup wizard](user-guide.md#setup), so that the game shows no first-run screens and
-  every runner starts from the same state;
+- a **fresh data folder**. From a save it holds the benchmark save and the game's settings profile container, both
+  copied from the snapshots taken in the [setup wizard](user-guide.md#setup), so that the game shows no first-run
+  screens and every runner starts from the same state. In a new game it holds no save, and the profile container
+  when you have one. Without a container such a run goes on with a warning, and is ranked only with runs that had
+  none either. Just before the game starts, rbench looks into the folder once more and records the name of any save
+  it finds there (`save.slots_before` in `run.json`). A save found then ends the run before the game is started,
+  because a game that finds a save may load it and not start anew; the check `save.none` reads the same list;
 - the runner's `settings.ini`, written from the preset;
-- an **environment built from scratch** for the runner: every inherited variable of the runners, the plugin, VISE
-  and rbench is removed first; then the data folder, the runner's shader cache, its shader-replace folder (when the
-  build has one), the shared DLSS and Streamline folders, the preset's variables (such as the output size and the
-  DLSS model), the plugin's `BENCHMARK_*` block and the proxy's variables are set. With a save, the plugin gives the character 12 seconds to
-  settle before the first pass, as VIrage's own runner does. `rbench-cli run <runner> --dry-run` prints the command
-  line and every variable.
+- an **environment built from scratch** for the runner: every inherited variable of the runners, the plugin, VISE,
+  VIrage and rbench is removed first; then the data folder, the runner's shader cache, its shader-replace folder
+  (when the build has one), the shared DLSS and Streamline folders, the preset's variables (such as the output size
+  and the DLSS model), the plugin's `BENCHMARK_*` block and the proxy's variables are set. With a save, the plugin
+  gives the character 12 seconds to settle before the first pass, as VIrage's own runner does. A new game has no
+  such wait. It gets three variables for the flight file instead (`VIRAGE_FLIGHT=1`, `BENCHMARK_BOOT_FALLBACK=1`
+  and `BENCHMARK_GAME_EXE` with the path of your game file, by which the flight file finds the game in the
+  runner), and `RBENCH_HOOK_ENTRY=-`, which tells the proxy to load the file and call nothing. rbench never sets a
+  variable that makes the flight code record frames, count inside the game or scout a route.
+  `rbench-cli run <runner> --dry-run` prints the command line and every variable.
+
+Before a new game is prepared, rbench checks the flight file and the game file. The flight file must be downloaded
+and still be the file rbench pins. The game file must be the build Setup accepts (a 64-bit program with the expected
+build stamp and image size), because the flight file gives up when the game in the runner is not the one that path
+names. A run that fails one of the two is refused before anything is made. The hook pack is not asked: such a run
+uses nothing of it.
 
 The runner is started as `<host>\<program> run <game exe> --execute --console series-x`, with standard rights by
 default (a lowered token when rbench itself runs as administrator), inside a job object that ends it if rbench ends.
@@ -99,6 +178,23 @@ Its output goes to `runner.log`. rbench follows `runner.log`, the hook's log and
 for every step, and aborts the run as soon as the game or another runner is started on the PC. After the last flight
 it posts a close message to the runner's window and ends the runner by force only if it does not close within 20
 seconds.
+
+A new game has no hook's log. In its place rbench reads the proxy's line in `proxy.log` that says the flight file
+was loaded, the flight file's own mark `virage-loaded.txt`, and the flight file's lines in `runner.log`. Three
+things can end such a start early, each with one sentence that says why:
+
+- the proxy says that it could not load the flight file, or the file was not loaded and started within 180 seconds;
+- the flight file says that it cannot go on, for example because the game in the runner is not the version it
+  knows. The run ends at once;
+- the flight file was loaded but does not say that it changed the game. rbench waits 120 seconds for that, counted
+  from the runner's own line that the game is in its memory; for a runner that prints no such line, the start-up
+  deadline decides. When the file is loaded only after that line, the 120 seconds count from the moment it is
+  loaded. The likely reasons are a runner that loads its controller library late, so that the flight file comes too
+  late to change the game, or a game of another build.
+
+From the `anchor` event on, both starts are watched in the same way, except that nothing is pressed or nudged in a
+new game. What the flight file must say, and in which order, is a table for each version of the file that rbench has
+pinned ([section 8](#8-the-checks)).
 
 ## 3. The warm lap
 

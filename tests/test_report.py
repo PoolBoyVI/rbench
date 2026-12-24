@@ -1052,6 +1052,14 @@ class LatestRepeatsTest(unittest.TestCase):
         self.assertEqual(report.latest_repeats(rows[:1]), ["2"])
         self.assertEqual(report.latest_repeats([{"id": "0", "verdict": "invalid", "problem": "damaged"}]), [])
 
+    def test_a_new_game_only_without_a_flight_from_a_save(self):
+        rows = [dict(self.row("3", "alder"), start="new_game"), self.row("2", "alder", "J1"),
+                dict(self.row("1", "birch", "J1"), start="save")]
+        self.assertEqual(report.latest_repeats(rows), ["2", "1"])
+        self.assertEqual(report.latest_repeats(rows[:1]), ["3"])
+        # A runner that has only flown a new game is not compared while another has flown from a save.
+        self.assertEqual(report.latest_repeats([rows[0], rows[2]]), ["1"])
+
 
 class RunHistory(Folders):
     """list_runs, find_run, run_detail and set_label: the run history and the run page (design 7.3.9)."""
@@ -1567,7 +1575,9 @@ class NewGameRuns(Folders):
                "flight_file_refused": "VIrage's flight file stopped before the flight",
                "game_not_changed": "VIrage's flight file was loaded, but it did not change the game in time"}
         self.assertEqual({code: report.FAILURE_WORDS[code] for code in new}, new)
-        self.assertEqual(len(report.FAILURE_WORDS), 10)
+        # Every refusal of the preparation has one code, and with a flight file there are many of them.
+        self.assertEqual(report.FAILURE_WORDS["prepare_failed"], "rbench could not prepare the run")
+        self.assertEqual(len(report.FAILURE_WORDS), 11)
         from rbench import virage
         self.assertIn(virage.FLIGHT_FILE_REFUSED, new)
         for words in new.values():

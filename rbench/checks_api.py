@@ -915,10 +915,11 @@ def _record_entries(run, profile, log, run_dir=None):
 
 
 # The proxy's own lines about the file it was told to load (proxy/worker.c): the path it loads, and that Windows
-# loaded it. The log's name is the one staging gives it.
-PROXY_LOG = "proxy.log"
-PROXY_LOADING = "hook: loading "
-PROXY_LOADED = "hook: loaded at "
+# loaded it. The log's name is the one staging gives it. The words stand in runners, where the watch of a run's
+# start reads them too.
+PROXY_LOG = runners.PROXY_LOG
+PROXY_LOADING = runners.PROXY_LOADING
+PROXY_LOADED = runners.PROXY_LOADED
 
 
 def _same_path(first, second):

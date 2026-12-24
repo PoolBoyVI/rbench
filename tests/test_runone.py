@@ -4,17 +4,39 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import hashlib
 import io
 import json
 import shutil
 import time
+import types
 import unittest
 from unittest import mock
 
+import checks_support as cs
 import core_support
-from rbench import display, hosts, lock, paths, route, runners, runone
+from rbench import (checks_api, display, firstrun, hosts, lock, paths, providers, report, route, runners, runone, save,
+                    virage)
+from test_firstrun import game_pe
 
 SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
+# The three save slots of the fixture's data folder; its player record and its settings profile are no slots.
+FIXTURE_SLOTS = ["SARC0000~1111111111111111", "SARC0001~2222222222222222", "SARC0015~ffffffffffffffff"]
+# A made-up flight file: its bytes, and what virage.pin() would answer for it (only what a run's record reads).
+FLIGHT_BYTES = b"MZ constructed flight file for a run's record " * 8
+FLIGHT_SHA256 = hashlib.sha256(FLIGHT_BYTES).hexdigest()
+FLIGHT_PIN = {"version": "9.9.9", "commit": "c0ffee0",
+              "files": {virage.FLIGHT_FILE: {"sha256": FLIGHT_SHA256, "bytes": len(FLIGHT_BYTES)}}}
+NOT_STARTED = "The game was not started."
+NO_SAVE = {"kind": "none", "start": "new_game", "sha256": None, "snapshot": None}
+
+
+def write(path, data=b"x"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(data)
+
+
 BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
@@ -112,6 +134,34 @@ class EnvironmentTest(unittest.TestCase):
         self.assertFalse([name for name in own if name.startswith("BENCHMARK_") and not name.startswith(
             ("BENCHMARK_P", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT", "BENCHMARK_PASS_COUNT",
              "BENCHMARK_STABLE_SECONDS"))])
+
+    def test_the_block_of_a_new_game_and_what_staging_adds_set_nothing_forbidden(self):
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        data = route.load_route(runners.ROUTE_NAME)
+        passes = route.plan_passes(data, None, True)
+        from_save = route.plugin_env(data, passes, folder, write=False)
+        plugin = route.plugin_env(data, passes, folder, start="new_game")
+        # What providers.stage answers for the provider that starts a new game (tests/test_providers.py pins it).
+        staged = {"RBENCH_PROXY": "1", "RBENCH_HOOK_DLL": os.path.join(folder, "virage", "virage.dll"),
+                  "RBENCH_HOOK_ENTRY": "-", "RBENCH_PROXY_LOG": os.path.join(folder, "proxy.log"),
+                  "VIRAGE_FLIGHT": "1", "BENCHMARK_BOOT_FALLBACK": "1", "BENCHMARK_GAME_EXE": "D:\\Games\\game.exe"}
+        full, own = self.build(plugin=plugin, provider_env=staged)
+        # The flight code waits longer for a new game than rbench waits for any runner, and for no save to settle.
+        self.assertEqual(own["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"], "1800")
+        self.assertGreater(1800, runners.GENERIC.startup_timeout_s)
+        self.assertNotIn("BENCHMARK_STABLE_SECONDS", own)
+        # The block is the one of a flight from a save in everything but that wait: the same route is flown.
+        self.assertEqual({name: value for name, value in plugin.items() if value != from_save.get(name)},
+                         {"BENCHMARK_SCENARIO_STARTUP_TIMEOUT": "1800"})
+        self.assertEqual(sorted(plugin), sorted(from_save))
+        for name in runners.FORBIDDEN_VARIABLES:
+            self.assertNotIn(name, full)
+        for name, value in staged.items():
+            self.assertEqual(full[name], value)
+        # An inherited switch of the flight file never reaches the game; the one staging sets does.
+        self.assertEqual(sorted(name for name in full if name.upper().startswith("VIRAGE_")), ["VIRAGE_FLIGHT"])
+        self.assertNotIn("RBENCH_KEYS_FILE", full)
 
     def test_removed_variables(self):
         self.assertIn("LARP_DATA_DIR", runone.removed_variables(BASE_ENV))
@@ -261,6 +311,329 @@ class RecordBlocksTest(unittest.TestCase):
         self.assertEqual(asked, ["shvi", "vise"])
         self.assertEqual(lines, [])
 
+    # ---- a run flown by VIrage's flight file: it starts a new game and copies no save
+
+    def flight_run(self, fake=False):
+        """(what the block builders read of a run, its run folder, its host, the lines it logged). The run folder
+        has a data folder with the title's folder in it and nothing else."""
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        run_dir = os.path.join(work, "run")
+        os.makedirs(os.path.join(run_dir, "data", runners.TITLE_ID))
+        lines = []
+        run = types.SimpleNamespace(cfg={"work_dir": work}, fake=fake, log=lines.append)
+        return run, run_dir, {"host_dir": os.path.join(work, "host")}, lines
+
+    def key_of(self, vendor_block, hook_pack, save_block):
+        """The ranking values a reader makes of the three blocks."""
+        return report.comparability_key({"schema": "rbench-run-2", "provider": hook_pack["provider"],
+                                         "vendor": vendor_block, "hook_pack": hook_pack, "save": save_block}, {})
+
+    def same_shape_as_the_readers_tests(self, hook_pack, save_block, practice):
+        """The record the readers' tests are built on (checks_support.new_game_record) has the blocks runone
+        writes: the same keys in the same order, so those tests judge what a run really records."""
+        constructed = cs.new_game_record(cs.run_record("alder", "a", schema="rbench-run-2"), practice=practice)
+        self.assertEqual(list(constructed["save"]), list(save_block))
+        self.assertEqual(list(constructed["hook_pack"]), list(hook_pack))
+        self.assertEqual(list(constructed["hook_pack"]["flight_file"]), list(hook_pack["flight_file"]))
+        self.assertEqual((constructed["provider"], constructed["save"]["start"], constructed["save"]["kind"]),
+                         (hook_pack["provider"], save_block["start"], save_block["kind"]))
+        for name in ("sha256", "pinned_sha256", "bytes"):
+            self.assertEqual(constructed["hook_pack"]["flight_file"][name] is None,
+                             hook_pack["flight_file"][name] is None, name)
+
+    def test_the_needs_runone_asks_for_are_those_of_the_table(self):
+        self.assertIn(runone.NEEDS_FLIGHT_FILE, runners.NEEDS)
+        self.assertIn(runone.NEEDS_VISE, runners.NEEDS)
+        self.assertEqual({row.needs for row in runners.PROVIDER_TRAITS.values()}, set(runners.NEEDS))
+
+    def test_a_run_flown_by_the_flight_file_records_that_file_and_no_save(self):
+        run, run_dir, host, lines = self.flight_run()
+        staged = os.path.join(run_dir, "virage", "virage.dll")
+        write(staged, FLIGHT_BYTES)
+        self.assertEqual(providers.staged_files("virage", host, run_dir)["hook"], staged)
+        # The hook pack's record and the active save are no part of such a run: asking for either fails the test.
+        vendor = mock.Mock(spec=["run_record"], run_record=mock.Mock(side_effect=AssertionError("hook pack asked")))
+        data = {"save_sha256": None, "save": None, "start": "new_game", "profile": {"in_place": False}}
+        with mock.patch.dict(sys.modules, {"rbench.vendor": vendor}), \
+                mock.patch.object(save, "active", side_effect=AssertionError("the active save was asked")), \
+                mock.patch.object(virage, "pin", return_value=FLIGHT_PIN):
+            flight = runone._flight_file_record(run, "virage", host, run_dir)
+            vendor_block, hook_pack, save_block = runone._hook_pack_block(run, "virage", host, run_dir, data, flight)
+        vendor.run_record.assert_not_called()
+        # The hash and the size are the copy's own, read from the run folder; the rest is the pin's.
+        self.assertEqual(flight, {"version": "9.9.9", "sha256": FLIGHT_SHA256, "pinned_sha256": FLIGHT_SHA256,
+                                  "bytes": len(FLIGHT_BYTES), "commit": "c0ffee0"})
+        self.assertEqual(hook_pack, {"version": None, "provider": "virage", "hook_sha256": FLIGHT_SHA256,
+                                     "plugin_sha256": None, "flight_file": flight})
+        self.assertEqual(list(hook_pack), ["version", "provider", "hook_sha256", "plugin_sha256", "flight_file"])
+        # No hash of a save anywhere: a reader would take one for the save the run flew from.
+        self.assertEqual(vendor_block, {"hook_sha256": FLIGHT_SHA256, "plugin_sha256": None})
+        self.assertEqual(save_block, dict(NO_SAVE, slots_before=[]))
+        self.assertEqual(list(save_block), ["kind", "start", "sha256", "snapshot", "slots_before"])
+        self.assertEqual(lines, [])
+        # What the readers make of it.
+        key = self.key_of(vendor_block, hook_pack, save_block)
+        self.assertEqual((key["save"], key["hook"], key["save kind"]),
+                         ("none (new game)", "virage 9.9.9 (sha256 %s)" % FLIGHT_SHA256[:12], "none"))
+        self.assertEqual((key["hook build"], key["plugin build"]),
+                         ("VIrage 9.9.9 (sha256 %s)" % FLIGHT_SHA256[:12], report.FLIGHT_FILE_PLUGIN))
+        self.assertEqual(runners.start_of_run({"save": save_block}), "new_game")
+        self.same_shape_as_the_readers_tests(hook_pack, save_block, practice=False)
+
+    def test_a_practice_run_of_the_flight_file_records_that_there_was_no_file(self):
+        run, run_dir, host, lines = self.flight_run(fake=True)
+        # The version is the pinned one, so that the checks know which start-up texts to look for; a build that
+        # pins no release has no version to name.
+        for pinned, version in ((mock.Mock(return_value=FLIGHT_PIN), "9.9.9"),
+                                (mock.Mock(side_effect=virage.VirageError("this build names no release")),
+                                 runone.PRACTICE_FLIGHT_FILE_VERSION)):
+            with self.subTest(version=version), mock.patch.object(virage, "pin", pinned):
+                flight = runone._flight_file_record(run, "virage", host, run_dir)
+                vendor_block, hook_pack, save_block = runone._hook_pack_block(
+                    run, "virage", host, run_dir, {"save_sha256": None, "save": None, "start": "new_game"}, flight)
+                self.assertEqual(flight, {"version": version, "sha256": None, "pinned_sha256": None, "bytes": None,
+                                          "commit": None, "fake": True})
+                self.assertIs(flight["fake"], True)
+                self.assertEqual(hook_pack, {"version": None, "provider": "virage", "hook_sha256": None,
+                                             "plugin_sha256": None, "flight_file": flight})
+                self.assertEqual(vendor_block, {})
+                self.assertEqual(save_block, dict(NO_SAVE, slots_before=[]))
+                key = self.key_of(vendor_block, hook_pack, save_block)
+                self.assertEqual((key["save"], key["hook"], key["hook build"], key["plugin build"]),
+                                 ("none (new game)", "virage %s (practice)" % version, "fake", "fake"))
+                self.same_shape_as_the_readers_tests(hook_pack, save_block, practice=True)
+        self.assertEqual(runone.PRACTICE_FLIGHT_FILE_VERSION, "practice")
+        self.assertEqual(lines, [])
+
+    def test_a_copy_of_the_flight_file_that_is_gone_or_changed_ends_the_preparation(self):
+        run, run_dir, host, _lines = self.flight_run()
+        staged = os.path.join(run_dir, "virage", "virage.dll")
+
+        def refused(pinned=None):
+            with mock.patch.object(virage, "pin", pinned or mock.Mock(return_value=FLIGHT_PIN)):
+                with self.assertRaises(runone._Failure) as caught:
+                    runone._flight_file_record(run, "virage", host, run_dir)
+            self.assertEqual(caught.exception.code, "prepare_failed")
+            detail = caught.exception.detail
+            self.assertTrue(detail.endswith(NOT_STARTED), detail)
+            for word in ("Traceback", "Error:", "\n"):
+                self.assertNotIn(word, detail)
+            return detail
+
+        gone = refused()
+        self.assertIn("can no longer be read", gone)
+        self.assertIn(staged, gone)
+        write(staged, FLIGHT_BYTES + b"one byte more")
+        changed = refused()
+        self.assertIn("is no longer the file rbench checked", changed)
+        self.assertIn(staged, changed)
+        for detail in (gone, changed):
+            # What happened, the likely cause, what to do; never the advice to turn a protection off.
+            self.assertIn("for example an antivirus program. Run again, or leave --provider out to fly from the "
+                          "benchmark save. " + NOT_STARTED, detail)
+            self.assertNotIn("switch", detail.lower())
+        write(staged, FLIGHT_BYTES)
+        no_pin = refused(mock.Mock(side_effect=virage.VirageError("this build of rbench names no VIrage release")))
+        self.assertIn("this build of rbench names no VIrage release", no_pin)
+        with mock.patch.object(virage, "pin", return_value=FLIGHT_PIN):
+            self.assertEqual(runone._flight_file_record(run, "virage", host, run_dir)["sha256"], FLIGHT_SHA256)
+
+    def test_the_copy_is_read_once_more_just_before_the_runner_starts(self):
+        # The capture is started between the preparation and the runner's start, and that can wait for a rights
+        # prompt for any length of time. A copy that is another file or gone by then is not loaded: the runner
+        # is not started, and the words are those of the preparation.
+        run, run_dir, host, _lines = self.flight_run()
+        run.run_dir, run.host, run.provider = run_dir, host, "virage"
+        run.record = {"save": dict(NO_SAVE)}
+        staged = os.path.join(run_dir, "virage", "virage.dll")
+        write(staged, FLIGHT_BYTES)
+        started = mock.Mock(side_effect=AssertionError("the runner was started"))
+        with mock.patch.object(virage, "pin", return_value=FLIGHT_PIN), \
+                mock.patch.object(runone, "spawn_process", started):
+            prepared = {"flight_file": runone._flight_file_record(run, "virage", host, run_dir)}
+            self.assertIsNone(runone._read_the_flight_file_again(run, prepared))
+            for change, words in ((lambda: write(staged, FLIGHT_BYTES + b"one byte more"),
+                                   "is no longer the file rbench checked"),
+                                  (lambda: os.remove(staged), "can no longer be read")):
+                change()
+                with self.subTest(words=words):
+                    with self.assertRaises(runone._Failure) as caught:
+                        runone._start_runner(run, prepared)
+                    self.assertEqual(caught.exception.code, "prepare_failed")
+                    self.assertIn(words, caught.exception.detail)
+                    self.assertIn(staged, caught.exception.detail)
+                    self.assertTrue(caught.exception.detail.endswith(NOT_STARTED), caught.exception.detail)
+        started.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "runner.log")))
+        # The look for saves came first and stands in the record of the run that was not started.
+        self.assertEqual(run.record["save"], dict(NO_SAVE, slots_before=[]))
+        # A practice run has no file, and a flight from a save has no flight file: nothing is read for them.
+        with mock.patch.object(runone, "_flight_file_record", side_effect=AssertionError("a file was read")):
+            run.fake = True
+            self.assertIsNone(runone._read_the_flight_file_again(run, {"flight_file": {"version": "9.9.9",
+                                                                                       "fake": True}}))
+            run.fake = False
+            for from_a_save in ({"flight_file": None}, {}):
+                self.assertIsNone(runone._read_the_flight_file_again(run, from_a_save))
+
+    def test_the_saves_found_before_a_new_game_are_recorded_by_name(self):
+        run, run_dir, host, lines = self.flight_run()
+        data = {"save_sha256": None, "save": None, "start": "new_game"}
+        flight = {"version": "9.9.9", "sha256": None, "pinned_sha256": None, "bytes": None, "commit": None,
+                  "fake": True}
+        title = os.path.join(run_dir, "data", runners.TITLE_ID)
+        self.assertEqual(runone._save_slots(run, run_dir), [])
+        # A settings profile container and a player record are no saves: the game loads neither as one.
+        user = os.path.join(title, "saves", "0009000000000001", "00000000-0000-0000-0000-00007952987a")
+        for name in ("SettingsProfileSettings~fedcba9876543210", "Player~0123456789abcdef"):
+            os.makedirs(os.path.join(user, name, "v1"))
+        self.assertEqual(runone._save_slots(run, run_dir), [])
+        self.assertEqual(runone._hook_pack_block(run, "virage", host, run_dir, data, flight)[2],
+                         dict(NO_SAVE, slots_before=[]))
+        shutil.rmtree(os.path.join(run_dir, "data"))
+        self.assertEqual(runone._save_slots(run, run_dir), [], "no data folder: nothing the game could load")
+        shutil.copytree(SAVE_FIXTURE, os.path.join(run_dir, "data"))
+        self.assertEqual(runone._save_slots(run, run_dir), FIXTURE_SLOTS)
+        self.assertEqual(runone._hook_pack_block(run, "virage", host, run_dir, data, flight)[2],
+                         dict(NO_SAVE, slots_before=FIXTURE_SLOTS))
+        self.assertEqual(lines, [])
+        # Nobody could look: no list is recorded, and the check that reads it answers that it does not know.
+        with mock.patch.dict(sys.modules, {"rbench.save": None}):
+            self.assertEqual(runone._hook_pack_block(run, "virage", host, run_dir, data, flight)[2], NO_SAVE)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("could not be searched for saves", lines[0])
+
+    def test_the_look_for_saves_just_before_the_start(self):
+        run, run_dir, _host, lines = self.flight_run()
+        run.run_dir = run_dir
+        # A flight from a save: its record is left as it is.
+        from_save = {"kind": "own", "start": "save", "sha256": "5a7e00000001", "snapshot": "S1"}
+        for block in (dict(from_save), {"kind": "own", "sha256": None, "snapshot": None}, {}):
+            run.record = {"save": dict(block)}
+            runone._look_for_saves(run)
+            self.assertEqual(run.record["save"], block)
+        # A new game: the list is taken again at that moment, whatever was found while the run was prepared.
+        run.record = {"save": dict(NO_SAVE, slots_before=["SARC0009~0123456789abcdef"])}
+        runone._look_for_saves(run)
+        self.assertEqual(run.record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assertEqual(lines, [])
+        shutil.rmtree(os.path.join(run_dir, "data"))
+        shutil.copytree(SAVE_FIXTURE, os.path.join(run_dir, "data"))
+        # A save that is there at that moment: the list is recorded, and the run ends before the runner starts.
+        run.record = {"save": dict(NO_SAVE)}
+        with self.assertRaises(runone._Failure) as caught:
+            runone._look_for_saves(run)
+        self.assertEqual(run.record["save"], dict(NO_SAVE, slots_before=FIXTURE_SLOTS))
+        self.assertEqual(lines, [])
+        self.assertEqual(caught.exception.code, "prepare_failed")
+        said = caught.exception.detail
+        self.assertTrue(said.startswith("A save is in the run's data folder before the start ("), said)
+        self.assertTrue(said.endswith("so this would not be a new game. Run again. The game was not started."), said)
+        for name in FIXTURE_SLOTS:
+            self.assertIn(name, said)
+
+    def test_the_fingerprint_of_a_new_game_names_the_file_that_flew(self):
+        data = route.load_route(runners.ROUTE_NAME)
+        from_save = route.fingerprint(data, [1, 2], False)
+        real = runone._late_fingerprint(data, [1, 2], False, "new_game", {"sha256": FLIGHT_SHA256})
+        practice = runone._late_fingerprint(data, [1, 2], False, "new_game", {"sha256": None, "fake": True})
+        self.assertEqual(real, route.fingerprint(data, [1, 2], False, start="new_game", flight_file=FLIGHT_SHA256))
+        self.assertEqual(practice, route.fingerprint(data, [1, 2], False, start="new_game",
+                                                     flight_file=route.PRACTICE_FLIGHT_FILE))
+        self.assertEqual(len({from_save, real, practice}), 3)
+        # Where the report works a fingerprint out again, it gets the same one from what the run records.
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        env = route.plugin_env(data, route.plan_passes(data, [1, 2], False), folder, start="new_game")
+        for flight, expected in (({"sha256": FLIGHT_SHA256}, real), ({"sha256": None, "fake": True}, practice)):
+            again = report.route_fingerprint({"save": dict(NO_SAVE), "hook_pack": {"flight_file": flight},
+                                              "env": env, "route": {"fingerprint": None}}, folder)
+            self.assertEqual(again, expected)
+        # Without the file's hash there is no fingerprint, and the run does not go on with none or with the one of
+        # a flight from a save. Only practice mode ("fake": true, exactly) names no file.
+        for flight in (None, {}, {"sha256": None}, {"sha256": "not a hash"}, {"sha256": FLIGHT_SHA256.upper()},
+                       {"sha256": None, "fake": "yes"}):
+            with self.subTest(flight=flight):
+                with self.assertRaises(runone._Failure) as caught:
+                    runone._late_fingerprint(data, [1, 2], False, "new_game", flight)
+                self.assertEqual(caught.exception.code, "prepare_failed")
+                self.assertTrue(caught.exception.detail.endswith(NOT_STARTED), caught.exception.detail)
+                self.assertNotIn("RouteError", caught.exception.detail)
+
+    def base_record(self, **more):
+        data = route.load_route(runners.ROUTE_NAME)
+        return runone._base_record("20261224T000000Z-alder-a", "", {"name": "alder"}, {"name": "a"}, data, [1], False,
+                                   "virage", "none", route.plan_passes(data, [1], False), {"gpu": "Test GPU"},
+                                   **more)
+
+    def test_the_record_of_a_new_game_never_begins_as_a_flight_from_a_save(self):
+        data = route.load_route(runners.ROUTE_NAME)
+        from_save = self.base_record()
+        self.assertEqual(from_save["route"]["fingerprint"], route.fingerprint(data, [1], False))
+        self.assertEqual(from_save["save"], {})
+        self.assertEqual(self.base_record(start="save"), dict(from_save, created_utc=mock.ANY, clock_sync=mock.ANY))
+        # Before the run is staged nobody knows the file that will fly: no fingerprint yet, and the save block
+        # says at once that there is no save. A run that fails while it is prepared stays so.
+        new_game = self.base_record(start="new_game")
+        self.assertIsNone(new_game["route"]["fingerprint"])
+        self.assertEqual(new_game["save"], NO_SAVE)
+        self.assertEqual(list(new_game), list(from_save))
+        self.assertEqual((runners.start_of_run(from_save), runners.start_of_run(new_game)), ("save", "new_game"))
+        self.assertIsNone(report.route_fingerprint(new_game))
+        key = report.comparability_key(new_game, {})
+        self.assertEqual((key["route"], key["save"]), (None, "none (new game)"))
+
+    def test_a_run_from_a_save_says_so_and_no_reader_changes_its_answer(self):
+        # What runone writes for a flight from a save from now on: the word "save" at save.start.
+        lines = []
+        run = types.SimpleNamespace(cfg={"work_dir": "D:\\data"}, fake=True, log=lines.append)
+        with mock.patch.dict(sys.modules, {"rbench.save": None}):
+            for data in ({"save_sha256": None}, {"save_sha256": None, "save": None, "start": "save"}):
+                vendor_block, hook_pack, save_block = runone._hook_pack_block(run, "shvi", {}, "D:\\data\\r", data)
+                self.assertEqual(save_block, {"kind": "own", "start": "save", "sha256": None, "snapshot": None})
+                self.assertEqual((vendor_block, hook_pack), ({}, {"version": None, "provider": "shvi", "fake": True}))
+            copied = {"save_sha256": "5a7e00000001", "start": "save",
+                      "save": {"snapshot": "own-0123456789ab", "kind": "bundled", "title": "Downtown"}}
+            save_block = runone._hook_pack_block(run, "shvi", {}, "D:\\data\\r", copied)[2]
+        self.assertEqual(save_block, {"kind": "bundled", "start": "save", "sha256": "5a7e00000001",
+                                      "snapshot": "own-0123456789ab", "title": "Downtown"})
+        self.assertEqual(list(save_block), ["kind", "start", "sha256", "snapshot", "title"])
+        self.assertEqual(lines, [])
+        # A record with the word and the same record without it (every run made before) are read alike: the same
+        # start, the same checks word for word, the same verdict, the same ranking values.
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        record = cs.make_run(folder, "alder", "a", schema="rbench-run-2")
+        self.assertNotIn("start", record["save"])
+
+        def read():
+            checks = checks_api.run_checks(folder)
+            loaded = report.load_run(folder)
+            key = report.comparability_key(loaded["run"], loaded["results"], loaded["checks"], folder)
+            return runners.start_of_run(loaded["run"]), checks["checks"], checks["verdict"], checks["counts"], key
+
+        before = read()
+        record["save"] = {"kind": record["save"]["kind"], "start": "save", "sha256": record["save"]["sha256"],
+                          "snapshot": record["save"]["snapshot"]}
+        cs.write_json(os.path.join(folder, "run.json"), record)
+        after = read()
+        self.assertEqual(before[0], "save")
+        self.assertEqual(after, before)
+
+    def test_a_practice_host_is_named_after_the_provider_whose_folder_the_run_uses(self):
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        cfg = core_support.fake_config(work)
+        for provider, owner in (("shvi", "shvi"), ("vise", "vise"), ("virage", "shvi"), ("play", "play")):
+            with self.subTest(provider=provider):
+                host = runone._fake_host(cfg, "alder", provider)
+                self.assertEqual(host["host_dir"], os.path.join(work, "hosts", "fake-alder-%s" % owner))
+                self.assertEqual(hosts.read_record(host["host_dir"])["provider"], owner)
+        # The new start flies from the folder a practice flight from a save uses: no folder of its own.
+        self.assertEqual(sorted(os.listdir(os.path.join(work, "hosts"))),
+                         ["fake-alder-play", "fake-alder-shvi", "fake-alder-vise"])
+
 
 class HarnessTest(unittest.TestCase):
     def setUp(self):
@@ -385,6 +758,186 @@ class HarnessTest(unittest.TestCase):
         return core_support.fake_config(self.work, fake=False, runners={"alder": {
             "exe": os.path.join(self.work, "build", "alder.exe"), "cache_dir": os.path.join(self.work, "cache")}})
 
+    # ---- preflight of a run that starts a new game (provider virage), in a real configuration
+
+    def game_file(self, name=firstrun.GAME_EXE_NAME, data=None):
+        """A constructed program with the headers of the game build rbench supports (data: other bytes)."""
+        path = os.path.join(self.work, "game", name)
+        write(path, game_pe() if data is None else data)
+        return path
+
+    def real_checks(self, provider, purpose="run", flight_file=None, hook_pack=(), **cfg):
+        """{id: check} of a preflight in a real configuration with the runner alder. flight_file: what the helper
+        of providers answers (None: the helper itself is asked); hook_pack: the problems the hook pack reports."""
+        cfg = dict({"game_exe": self.game_file()} if "game_exe" not in cfg else {}, **cfg)
+        cfg = core_support.fake_config(self.work, fake=False, runners={"alder": {
+            "exe": os.path.join(self.work, "build", "alder.exe"), "cache_dir": os.path.join(self.work, "cache")}},
+            **cfg)
+        helper = mock.patch.object(providers, "flight_file_preflight", return_value=flight_file) \
+            if flight_file is not None else mock.patch.object(virage, "pin", return_value=FLIGHT_PIN)
+        # The screen of the PC that runs the test is not this test's business (and asking Windows takes a second).
+        screen = mock.patch.object(runone.winutil, "display_state", return_value=display.fake_state("open"))
+        with core_support.stub_modules(), screen, helper as asked:
+            sys.modules["rbench.vendor"].verify_vendor = lambda cfg: list(hook_pack)
+            checks = runone.preflight(cfg, "alder", provider, purpose=purpose)
+        self.assertEqual(len({check["id"] for check in checks}), len(checks), "every check has an id of its own")
+        self.asked = asked
+        return {check["id"]: check for check in checks}
+
+    def test_real_preflight_of_a_new_game_asks_for_the_flight_file_and_not_for_the_hook_pack(self):
+        broken = ["the hook pack's core is missing (constructed)"]
+        missing = {"problems": [providers.FLIGHT_FILE_MISSING], "ok": ""}
+        for purpose in ("run", "dry"):
+            # A dry run stages the file like a live one, so it is refused as well.
+            with self.subTest(purpose=purpose):
+                checks = self.real_checks("virage", purpose, flight_file=missing, hook_pack=broken)
+                self.assertEqual(self.asked.call_count, 1)
+                # The helper's sentence as it is: it says what to do itself, and nothing about a setup is added.
+                self.assertEqual(checks["flight-file"],
+                                 {"id": "flight-file", "state": "fail", "detail": providers.FLIGHT_FILE_MISSING})
+                self.assertEqual(runone.format_check(checks["flight-file"]),
+                                 "[FAIL] flight-file: VIrage's flight file is not downloaded yet. Download it first "
+                                 "(run: rbench-cli virage install), or leave --provider out to fly from the "
+                                 "benchmark save.")
+                self.assertIn(checks["flight-file"], runone.refusals(checks.values()))
+                # The hook pack is no part of such a run: its state is neither asked for nor told.
+                self.assertNotIn("vendor", checks)
+                self.assertFalse([check for check in checks.values() if "hook pack" in check["detail"]])
+        two = self.real_checks("virage", flight_file={"problems": ["One thing is wrong.", "Another too."], "ok": ""})
+        self.assertEqual(two["flight-file"]["detail"], "One thing is wrong. Another too.")
+        ready = providers.FLIGHT_FILE_OK % ("9.9.9", os.path.join(self.work, "vendor", "virage", "9.9.9", "virage.dll"))
+        checks = self.real_checks("virage", flight_file={"problems": [], "ok": ready}, hook_pack=broken)
+        self.assertEqual((checks["flight-file"]["state"], checks["flight-file"]["detail"]), ("ok", ready))
+        self.assertNotIn("vendor", checks)
+        # The helper itself, with a pinned release that was never downloaded: the same sentence.
+        checks = self.real_checks("virage", hook_pack=broken)
+        self.assertEqual((checks["flight-file"]["state"], checks["flight-file"]["detail"]),
+                         ("fail", providers.FLIGHT_FILE_MISSING))
+        # A flight from a save is judged as before: by the hook pack, with the advice to run the setup.
+        for provider in ("shvi", "vise", None):
+            with self.subTest(provider=provider):
+                checks = self.real_checks(provider, flight_file=missing, hook_pack=broken)
+                self.asked.assert_not_called()
+                self.assertNotIn("flight-file", checks)
+                self.assertEqual(checks["vendor"]["state"], "fail")
+                self.assertTrue(checks["vendor"]["detail"].startswith(broken[0]), checks["vendor"])
+                self.assertTrue(checks["vendor"]["detail"].endswith(" (run: bench.py setup)"), checks["vendor"])
+        checks = self.real_checks("shvi", flight_file=missing)
+        self.assertEqual((checks["vendor"]["state"], checks["vendor"]["detail"]), ("ok", "hook pack verified"))
+
+    def test_real_preflight_of_a_new_game_judges_the_game_file_as_the_setup_does(self):
+        ready = {"problems": [], "ok": "ready (constructed)"}
+        good = self.game_file()
+        checks = self.real_checks("virage", flight_file=ready, game_exe=good)
+        self.assertEqual(checks["game"], {"id": "game", "state": "ok", "detail": good})
+        self.assertNotIn("game-name", checks)
+        # The right program under another name: a note, never a refusal.
+        renamed = self.game_file("game.exe")
+        checks = self.real_checks("virage", flight_file=ready, game_exe=renamed)
+        self.assertEqual((checks["game"]["state"], checks["game-name"]["state"]), ("ok", "note"))
+        self.assertIn(firstrun.GAME_EXE_NAME, checks["game-name"]["detail"])
+        self.assertIn("game.exe", checks["game-name"]["detail"])
+        self.assertNotIn(checks["game-name"], runone.refusals(checks.values()))
+        # Another build of the game, a file that is no program, a file that is not there, no file at all: the
+        # flight file would give up without a word, so each refuses the run, a dry run too. A flight from a save
+        # asks only for a file, as before.
+        other_build = self.game_file("other-build.exe", game_pe(stamp=firstrun.GAME_TIME_DATE_STAMP + 1))
+        no_program = self.game_file("no-program.exe", b"not a program at all")
+        gone = os.path.join(self.work, "game", "gone.exe")
+        for path, words, from_save in ((other_build, "the program's build stamp is", "ok"),
+                                       (no_program, "this is not a Windows program", "ok"),
+                                       (gone, "the file does not exist", "fail")):
+            for purpose in ("run", "dry"):
+                with self.subTest(path=os.path.basename(path), purpose=purpose):
+                    found = self.real_checks("virage", purpose, flight_file=ready, game_exe=path)["game"]
+                    self.assertEqual(found["state"], "fail")
+                    self.assertTrue(found["detail"].startswith("the game file cannot be used (%s): " % path), found)
+                    self.assertIn(words, found["detail"])
+                    self.assertTrue(found["detail"].endswith(" Pick the game's program again in rbench's Setup."))
+            self.assertEqual(self.real_checks("shvi", flight_file=ready, game_exe=path)["game"]["state"], from_save)
+        found = self.real_checks("virage", flight_file=ready, game_exe="")["game"]
+        self.assertEqual((found["state"], found["detail"]),
+                         ("fail", "no game file is chosen. Pick the game's program in rbench's Setup."))
+        self.assertEqual(self.real_checks("shvi", flight_file=ready, game_exe="")["game"]["detail"],
+                         "game_exe is not a file: ''")
+
+    def test_real_preflight_of_a_new_game_goes_on_without_the_profile_container(self):
+        ready = {"problems": [], "ok": "ready (constructed)"}
+        # None chosen: a warning. Nothing is pressed in such a run, so nothing can click through a first-run
+        # setup. A flight from a save is refused, as before.
+        checks = self.real_checks("virage", flight_file=ready)
+        self.assertEqual(checks["profile"]["state"], "warn")
+        self.assertNotIn(checks["profile"], runone.refusals(checks.values()))
+        self.assertIn("no settings profile is chosen", checks["profile"]["detail"])
+        self.assertTrue(checks["profile"]["detail"].endswith(
+            ". The run goes on without it, and is then ranked only with runs that had none either"))
+        self.assertNotIn("accept", checks["profile"]["detail"])
+        self.assertEqual(self.real_checks("virage", "dry", flight_file=ready)["profile"]["state"], "warn")
+        for provider in ("shvi", None):
+            from_save = self.real_checks(provider, flight_file=ready)
+            self.assertEqual(from_save["profile"]["state"], "fail")
+            self.assertNotIn("goes on without it", from_save["profile"]["detail"])
+            self.assertEqual(self.real_checks(provider, "dry", flight_file=ready)["profile"]["state"], "warn")
+        # One that is in place and good.
+        core_support.make_profile_vendor(self.work)
+        for provider in ("virage", "shvi"):
+            self.assertEqual(self.real_checks(provider, flight_file=ready)["profile"]["state"], "ok", provider)
+        # A save setting that names a snapshot which is gone costs a flight from a save its container. A new game
+        # reads no save, and keeps it.
+        broken_save = {"active": "own-000000000000"}
+        self.assertEqual(self.real_checks("shvi", flight_file=ready, save=broken_save)["profile"]["state"], "fail")
+        self.assertEqual(self.real_checks("virage", flight_file=ready, save=broken_save)["profile"]["state"], "ok")
+        # One that is there and cannot be used (here: two of them) still refuses every run.
+        core_support.make_profile_vendor(self.work, name="SettingsProfileSettings~0123456789abcdef")
+        for provider in ("virage", "shvi"):
+            bad = self.real_checks(provider, flight_file=ready)
+            self.assertEqual(bad["profile"]["state"], "fail", provider)
+            self.assertIn("more than one profile container", bad["profile"]["detail"])
+            self.assertIn(bad["profile"], runone.refusals(bad.values()))
+            self.assertEqual(self.real_checks(provider, "dry", flight_file=ready)["profile"]["state"], "warn")
+
+    def test_real_preflight_reads_the_proxy_and_the_host_from_the_providers_traits(self):
+        ready = {"problems": [], "ok": "ready (constructed)"}
+        built = os.path.join(self.work, "proxy", "build", providers.PROXY_NAME)
+        host = {"state": "current", "host_dir": os.path.join(self.work, "hosts", "alder-shvi"),
+                "detail": "as installed (constructed)", "starts": 3}
+        with mock.patch.object(providers, "proxy_build_path", return_value=built), \
+                mock.patch.object(runone, "_host_status", return_value=host) as hosted:
+            # rbench's own proxy loads the flight file, so it must be built for the new start as for shvi; VISE
+            # brings its own.
+            for provider, wanted in (("virage", True), ("shvi", True), (None, True), ("vise", False)):
+                with self.subTest(provider=provider):
+                    checks = self.real_checks(provider, flight_file=ready)
+                    self.assertEqual("proxy" in checks, wanted)
+                    if wanted:
+                        self.assertEqual(checks["proxy"]["state"], "fail")
+                        self.assertIn(built, checks["proxy"]["detail"])
+                    # The host is asked for with the provider's own name: hosts knows whose folder its runs use.
+                    self.assertEqual(hosted.call_args[0][2], provider or "shvi")
+                    self.assertEqual(checks["host-alder"]["state"], "ok")
+            write(built, b"MZ constructed proxy")
+            for provider in ("virage", "shvi"):
+                found = self.real_checks(provider, flight_file=ready)["proxy"]
+                self.assertEqual((found["state"], found["detail"]), ("ok", built))
+            # A name that is no provider: said as a failed check, and the rest is judged as the default start.
+            checks = self.real_checks("luau", flight_file=ready)
+            self.assertEqual(checks["provider"],
+                             {"id": "provider", "state": "fail", "detail": "unknown provider 'luau'"})
+            self.assertEqual((checks["vendor"]["state"], hosted.call_args[0][2]), ("ok", "shvi"))
+            self.assertNotIn("provider", self.real_checks("virage", flight_file=ready))
+        self.assertEqual(hosts.host_provider("virage"), "shvi")
+
+    def test_preflight_of_a_new_game_in_a_fake_configuration(self):
+        cfg = core_support.fake_config(self.work)
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "virage")}
+            default = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
+        self.assertEqual(checks["flight-file"]["state"], "skip")
+        self.assertNotIn("vendor", checks)
+        self.assertEqual(sorted(set(default) - set(checks)), ["vendor"])
+        self.assertEqual(sorted(set(checks) - set(default)), ["flight-file"])
+        self.assertEqual(runone.refusals(checks.values()), [])
+
     def test_real_preflight_reports_a_capture_left_running_and_a_build(self):
         # Review findings S4 and S12.
         cfg = self.real_config()
@@ -503,6 +1056,410 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(plain["code"], 0, plain["output"])
         self.assertNotIn("BENCHMARK_STABLE_SECONDS", plain["record"]["env"])
         self.assertIsNone(plain["record"]["save"]["snapshot"])
+
+    # ---- a run that starts a new game (provider virage), in practice mode
+
+    def test_a_save_snapshot_does_not_go_with_a_new_game(self):
+        cfg = core_support.fake_config(self.work)
+        out = io.StringIO()
+        with core_support.stub_modules():
+            code = runone.run(cfg, "alder", zones="1", provider="virage", save_snapshot="own-0123456789ab", out=out,
+                              quiet_sample_s=0)
+        self.assertEqual(code, runone.EXIT_USAGE)
+        self.assertIn("wrong arguments: provider virage starts a new game and uses no save: leave the save snapshot "
+                      "out\n", out.getvalue())
+        # The pairs of provider and input that do not go together are refused in the same way.
+        for provider, method in (("virage", "keys"), ("virage", "script"), ("shvi", "none"), ("vise", "none")):
+            out = io.StringIO()
+            with core_support.stub_modules():
+                self.assertEqual(runone.run(cfg, "alder", zones="1", provider=provider, input_method=method, out=out),
+                                 runone.EXIT_USAGE, (provider, method))
+            self.assertIn("wrong arguments: ", out.getvalue())
+        # Refused before anything is made.
+        for name in ("runs", "hosts"):
+            self.assertFalse(os.path.exists(os.path.join(self.work, name)), name)
+        self.assert_clean()
+
+    def test_a_dry_run_of_a_new_game(self):
+        # A PC with everything a flight from a save uses: an active save snapshot and a settings profile. The new
+        # game takes the profile and leaves the save alone.
+        cfg = core_support.fake_config(self.work)
+        data = os.path.join(self.work, "user-data")
+        shutil.copytree(SAVE_FIXTURE, data)
+        snapshot = save.snapshot_save(cfg, data, "SARC0001~2222222222222222")
+        save.set_active(cfg, "save", snapshot["id"], persist=False)
+        _, tree = core_support.make_profile_vendor(self.work)
+        with mock.patch.object(virage, "pin", return_value=FLIGHT_PIN):
+            result = core_support.run_fake(self.work, dry_run=True, zones="1", cfg=cfg, provider="virage")
+        self.assertEqual(result["code"], 0, result["output"])
+        record, run_dir, output = result["record"], result["run_dir"], result["output"]
+        self.assertIn(", provider virage, input none", output)
+        self.assertEqual((record["provider"], record["input"], record["status"]), ("virage", "none", "prepared"))
+        # No save: none copied, none named, and the active one neither read into the record nor changed.
+        self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assertEqual(record["vendor"], {"profile_sha256": tree})
+        self.assertEqual(cfg["save"]["active"], snapshot["id"])
+        title = os.path.join(run_dir, "data", "7952987A")
+        self.assertEqual([os.path.basename(path) for path in save.containers_in(title)],
+                         [core_support.PROFILE_CONTAINER])
+        self.assertTrue(record["profile_container"]["in_place"])
+        self.assertNotIn("no_profile_container", record["flags"])
+        self.assertTrue(os.path.isfile(os.path.join(title, "settings.ini")))
+        said = [line for line in output.splitlines() if "data folder:" in line]
+        self.assertEqual(len(said), 1, output)
+        self.assertTrue(said[0].endswith("data folder: no save (a new game); settings profile container %s (v8) in "
+                                         "place" % core_support.PROFILE_CONTAINER), said[0])
+        # The flight file's place in the record. Practice mode stages no file, and says so.
+        flight = {"version": "9.9.9", "sha256": None, "pinned_sha256": None, "bytes": None, "commit": None,
+                  "fake": True}
+        self.assertEqual(record["hook_pack"], {"version": None, "provider": "virage", "hook_sha256": None,
+                                               "plugin_sha256": None, "flight_file": flight})
+        # What staging sets, and the flight code's longer wait for a new game. Nothing is pressed: no key file
+        # and no input script, as a variable or as a file. Nothing is recorded inside the game.
+        env = record["env"]
+        self.assertEqual({name: env.get(name) for name in (
+            "RBENCH_PROXY", "RBENCH_HOOK_DLL", "RBENCH_HOOK_ENTRY", "RBENCH_PROXY_LOG", "VIRAGE_FLIGHT",
+            "BENCHMARK_BOOT_FALLBACK", "BENCHMARK_GAME_EXE", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")}, {
+            "RBENCH_PROXY": "1", "RBENCH_HOOK_DLL": os.path.join(run_dir, "virage", "virage.dll"),
+            "RBENCH_HOOK_ENTRY": "-", "RBENCH_PROXY_LOG": os.path.join(run_dir, "proxy.log"), "VIRAGE_FLIGHT": "1",
+            "BENCHMARK_BOOT_FALLBACK": "1", "BENCHMARK_GAME_EXE": firstrun.GAME_EXE_NAME,
+            "BENCHMARK_SCENARIO_STARTUP_TIMEOUT": "1800"})
+        self.assertEqual([name for name in env if name in ("BENCHMARK_STABLE_SECONDS", "RBENCH_KEYS_FILE")
+                          or name.endswith("_INPUT_SCRIPT") or name in runners.FORBIDDEN_VARIABLES], [])
+        self.assertEqual(sorted(name for name in env if name.startswith("VIRAGE_")), ["VIRAGE_FLIGHT"])
+        self.assertEqual(env["RBENCH_FAKE_HOOK_LOG"], os.path.join(run_dir, "proxy.log"))
+        # The practice runner is told which version's start-up texts to play: the one the record names.
+        self.assertEqual(env["RBENCH_FAKE_FLIGHT_VERSION"], record["hook_pack"]["flight_file"]["version"])
+        for name in ("keys.txt", "input-script.txt", "shvi", "runner.log"):
+            self.assertFalse(os.path.exists(os.path.join(run_dir, name)), name)
+        self.assertTrue(os.path.isdir(os.path.join(run_dir, "virage")))
+        # It flies from the host folder of the default provider: no folder of its own.
+        self.assertEqual(record["runner"]["host_dir"], os.path.join(self.work, "hosts", "fake-alder-shvi"))
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
+        self.assertEqual(hosts.read_record(record["runner"]["host_dir"])["provider"], "shvi")
+        # The fingerprint is the one of a new game flown by "no file", worked out after staging.
+        flown = route.load_route(runners.ROUTE_NAME)
+        self.assertEqual(record["route"]["fingerprint"],
+                         route.fingerprint(flown, [1], False, start="new_game", flight_file=route.PRACTICE_FLIGHT_FILE))
+        self.assertEqual(report.route_fingerprint(record, run_dir), record["route"]["fingerprint"])
+        key = report.comparability_key(record, {}, None, run_dir)
+        self.assertEqual((key["save"], key["hook"]), ("none (new game)", "virage 9.9.9 (practice)"))
+        self.assert_clean()
+
+        # The same PC, the same zone, from the save: everything as it was, and the two are never ranked together.
+        with mock.patch.object(virage, "pin", side_effect=AssertionError("a flight from a save asked for the pin")):
+            old = core_support.run_fake(self.work, dry_run=True, zones="1", cfg=cfg)
+        self.assertEqual(old["code"], 0, old["output"])
+        from_save = old["record"]
+        self.assertEqual((from_save["provider"], from_save["input"]), ("shvi", "keys"))
+        self.assertEqual(from_save["save"], {"kind": "own", "start": "save", "sha256": snapshot["sha256"],
+                                             "snapshot": snapshot["id"], "title": snapshot["title"]})
+        self.assertEqual(from_save["hook_pack"], {"version": None, "provider": "shvi", "fake": True})
+        self.assertEqual(from_save["route"]["fingerprint"], route.fingerprint(flown, [1], False))
+        self.assertEqual((from_save["env"]["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"],
+                          from_save["env"]["BENCHMARK_STABLE_SECONDS"]), ("300", "12"))
+        self.assertEqual(from_save["env"]["RBENCH_KEYS_FILE"], os.path.join(old["run_dir"], "keys.txt"))
+        self.assertEqual([name for name in from_save["env"] if name.startswith(("VIRAGE_", "BENCHMARK_BOOT",
+                                                                               "BENCHMARK_GAME"))], [])
+        self.assertNotIn("RBENCH_HOOK_ENTRY", from_save["env"])
+        self.assertNotIn("RBENCH_FAKE_FLIGHT_VERSION", from_save["env"])
+        self.assertEqual(from_save["runner"]["host_dir"], record["runner"]["host_dir"])
+        self.assertIn("data folder: benchmark save and settings profile container", old["output"])
+        self.assertEqual(list(from_save), list(record))
+        old_key = report.comparability_key(from_save, {}, None, old["run_dir"])
+        differing = sorted(field for field in report.BLOCKING_FIELDS
+                           if key[field] is not None and old_key[field] is not None and key[field] != old_key[field])
+        self.assertEqual(differing, ["hook", "route", "save"])
+
+    def test_a_new_game_without_a_pinned_release_or_a_profile_and_with_the_other_run_options(self):
+        # A build that pins no release still flies a practice run; there is no version to name then.
+        with mock.patch.object(virage, "pin", side_effect=virage.VirageError("this build names no VIrage release")):
+            result = core_support.run_fake(self.work, dry_run=True, zones="1", provider="virage", input_method="none")
+        self.assertEqual(result["code"], 0, result["output"])
+        record = result["record"]
+        self.assertEqual(record["hook_pack"]["flight_file"]["version"], runone.PRACTICE_FLIGHT_FILE_VERSION)
+        self.assertIs(record["hook_pack"]["flight_file"]["fake"], True)
+        # No settings profile: the run goes on, says so without a word about presses, and carries the flag.
+        self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assertEqual(record["vendor"], {})
+        self.assertFalse(record["profile_container"]["in_place"])
+        self.assertIn("no_profile_container", record["flags"])
+        said = [line for line in result["output"].splitlines() if "data folder:" in line]
+        self.assertEqual(len(said), 1, result["output"])
+        self.assertIn("WARNING data folder: no save (a new game) and no settings profile container (", said[0])
+        self.assertTrue(said[0].endswith("so this run is ranked only with runs that had none either"), said[0])
+        self.assertNotIn("accept", said[0])
+        # Without a container the data folder holds the title's folder with settings.ini and nothing else.
+        title = os.path.join(result["run_dir"], "data", "7952987A")
+        self.assertEqual(os.listdir(title), ["settings.ini"])
+        # Another weather, a warm lap with screenshots, Streamline at every start and a label go with it.
+        with mock.patch.object(runone.streamline, "always_variables", return_value={"LARP_STREAMLINE_LAZY": "0"}):
+            more = core_support.run_fake(self.work, dry_run=True, zones="1,2", provider="virage", warm=True,
+                                         screenshots=True, flight_weather="rain", streamline="always", label="wet")
+        self.assertEqual(more["code"], 0, more["output"])
+        route_block = more["record"]["route"]
+        self.assertEqual((route_block["weather"], route_block["warm_lap"], route_block["zones"]),
+                         ("rain", True, [1, 2]))
+        self.assertEqual((more["record"]["label"], len(more["record"]["passes"])), ("wet", 4))
+        self.assertEqual(more["record"]["env"]["LARP_STREAMLINE_LAZY"], "0")
+        wet = runone.weather.applied(route.load_route(runners.ROUTE_NAME), "rain")
+        self.assertEqual(route_block["fingerprint"], route.fingerprint(wet, [1, 2], True, start="new_game",
+                                                                       flight_file=route.PRACTICE_FLIGHT_FILE))
+        self.assertNotEqual(route_block["fingerprint"], record["route"]["fingerprint"])
+
+    def test_a_staging_that_fails_is_told_in_the_providers_own_words(self):
+        words = "VIrage's flight file is gone or was changed (constructed). Download it again. " + NOT_STARTED
+        records = {}
+        for provider in ("virage", "shvi"):
+            with self.subTest(provider=provider):
+                with mock.patch.object(providers, "stage", side_effect=providers.ProviderError(words)):
+                    result = core_support.run_fake(self.work, zones="1", provider=provider)
+                record = records[provider] = result["record"]
+                self.assertEqual(result["code"], 1, result["output"])
+                # One plain sentence: no class name before it and no traceback after it.
+                self.assertEqual((record["status"], record["failure"]),
+                                 ("failed", {"code": "prepare_failed", "detail": words}))
+                self.assertIn("FAILED: prepare_failed: %s\n" % words, result["output"])
+                self.assertIn("(prepare_failed: %s)" % words, result["output"])
+                for word in ("ProviderError", "Traceback", "  File "):
+                    self.assertNotIn(word, result["output"])
+                self.assertIsNone(record["runner"]["process_id"])
+                self.assertFalse(os.path.exists(os.path.join(result["run_dir"], "runner.log")))
+                self.assertEqual(result["calls"], [("analyse", "failed"), ("checks", "failed"), ("report", "failed")])
+                self.assert_clean()
+        # The run that was to start a new game never reads as a flight from a save, although it ended before
+        # anybody knew the file that would have flown: no fingerprint, and a save block that says "no save".
+        new_game = records["virage"]
+        self.assertEqual((new_game["provider"], new_game["save"], new_game["route"]["fingerprint"]),
+                         ("virage", NO_SAVE, None))
+        self.assertEqual(runners.start_of_run(new_game), "new_game")
+        self.assertIsNone(report.route_fingerprint(new_game))
+        # A flight from a save that ends there keeps the record it always had at that point.
+        from_save = records["shvi"]
+        self.assertEqual((from_save["provider"], from_save["save"]), ("shvi", {}))
+        self.assertEqual(from_save["route"]["fingerprint"],
+                         route.fingerprint(route.load_route(runners.ROUTE_NAME), [1], False))
+
+    def test_a_new_game_never_goes_on_without_its_fingerprint(self):
+        def no_fingerprint(*arguments, **more):
+            raise route.RouteError("no fingerprint (constructed)")
+
+        with mock.patch.object(route, "fingerprint", no_fingerprint):
+            result = core_support.run_fake(self.work, zones="1", provider="virage")
+            # A flight from a save goes on without one, as it always did.
+            old = core_support.run_fake(self.work, dry_run=True, zones="1")
+        record = result["record"]
+        self.assertEqual(result["code"], 1, result["output"])
+        self.assertEqual((record["status"], record["failure"]["code"]), ("failed", "prepare_failed"))
+        self.assertEqual(record["failure"]["detail"],
+                         "rbench could not work out which flight this run flies (no fingerprint (constructed)), so "
+                         "the run could not be kept apart from other flights. " + NOT_STARTED)
+        for word in ("RouteError", "Traceback"):
+            self.assertNotIn(word, result["output"])
+        self.assertIsNone(record["runner"]["process_id"])
+        self.assertFalse(os.path.exists(os.path.join(result["run_dir"], "runner.log")))
+        self.assertIsNone(record["route"]["fingerprint"])
+        self.assertEqual(runners.start_of_run(record), "new_game")
+        self.assertIsNone(report.route_fingerprint(record, result["run_dir"]))
+        self.assertEqual((old["code"], old["record"]["route"]["fingerprint"]), (0, None))
+        self.assert_clean()
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_what_runone_does_around_the_start_of_a_new_game(self):
+        # How such a start is watched is the supervisor's subject. Here a stand-in supervisor ends at once, so
+        # that runone's own part is seen with a runner that was really started: the look for saves just before
+        # the start, what the supervisor is handed, and the record of a run that got that far.
+        handed = []
+
+        class EndsAtOnce(runone.supervise.Supervisor):
+            def __init__(self, *arguments, flight_file=None, **more):
+                handed.append({"provider": arguments[3], "hook_log": arguments[4], "flight_file": flight_file})
+                super().__init__(*arguments, **more)
+
+            def run(self):
+                self.outcome.code, self.outcome.detail = "ended_by_the_test", "the stand-in supervisor ended at once"
+                return self.outcome
+
+        def flown(**more):
+            with mock.patch.object(runone.supervise, "Supervisor", EndsAtOnce), \
+                    mock.patch.object(virage, "pin", return_value=FLIGHT_PIN):
+                result = core_support.run_fake(self.work, zones="1", **more)
+            record = result["record"]
+            self.assertEqual((result["code"], record["status"]), (1, "failed"), result["output"])
+            self.assertEqual(record["failure"], {"code": "ended_by_the_test",
+                                                 "detail": "the stand-in supervisor ended at once"})
+            self.assertIsInstance(record["runner"]["process_id"], int)
+            self.assertTrue(os.path.isfile(os.path.join(result["run_dir"], "runner.log")))
+            self.assert_clean()
+            return result, record
+
+        result, record = flown(provider="virage")
+        flight = {"version": "9.9.9", "sha256": None, "pinned_sha256": None, "bytes": None, "commit": None,
+                  "fake": True}
+        # The supervisor gets the run's provider, the proxy's log as the log to watch, and the record's block of
+        # the file that flies (its version says which start-up texts to look for).
+        self.assertEqual(handed, [{"provider": "virage", "hook_log": os.path.join(result["run_dir"], "proxy.log"),
+                                   "flight_file": flight}])
+        self.assertEqual(record["hook_pack"]["flight_file"], flight)
+        # Looked at just before the start: no save was in the data folder.
+        self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assertNotIn("save_sha256", record["vendor"])
+        # Nothing was pressed and nothing could be: no counts, not the number 0.
+        self.assertEqual(record["input_presses"], {"accepts": None, "nudges": None})
+        self.assertEqual(record["route"]["fingerprint"],
+                         route.fingerprint(route.load_route(runners.ROUTE_NAME), [1], False, start="new_game",
+                                           flight_file=route.PRACTICE_FLIGHT_FILE))
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
+        self.assertEqual(hosts.read_record(record["runner"]["host_dir"])["starts"], 1)
+
+        # A flight from a save around the same stand-in: nothing of the above is its business.
+        result, record = flown()
+        self.assertEqual(handed[1], {"provider": "shvi", "flight_file": None,
+                                     "hook_log": os.path.join(result["run_dir"], "shvi", "shvi.log")})
+        self.assertEqual(record["save"], {"kind": "own", "start": "save", "sha256": None, "snapshot": None})
+        self.assertEqual(record["input_presses"], {"accepts": 0, "nudges": 0})
+        self.assertEqual(hosts.read_record(record["runner"]["host_dir"])["starts"], 2)
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_a_practice_run_of_a_new_game_is_recorded_as_its_readers_expect(self):
+        # The recorder and the readers of one run, with nothing stood in for the analysis, the checks or the
+        # report: the practice runner plays the proxy and the flight file, the supervisor watches the start, and
+        # what the run leaves must be a new game to everything that reads it.
+        result = core_support.run_fake(self.work, zones="1,5", provider="virage", stubs=False)
+        record, run_dir, output = result["record"], result["run_dir"], result["output"]
+        self.assertEqual((result["code"], record["status"], record["failure"]), (0, "complete", None), output)
+        self.assertEqual((record["provider"], record["input"], record["finished_passes"]), ("virage", "none", [1, 2]))
+        self.assertIn("the flight file changed the game\n", output)
+        # No save: none copied, none found in the data folder just before the start, no hash of one anywhere.
+        self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assertIsNone(record["save"]["sha256"])
+        self.assertNotIn("save_sha256", record["vendor"])
+        self.assertEqual(runners.start_of_run(record), "new_game")
+        # The file that flew. Practice mode has none and says so; the version is the pinned one, so that the
+        # watch and the checks know which start-up texts to look for.
+        version = virage.pin()["version"]
+        flight = record["hook_pack"]["flight_file"]
+        self.assertEqual(record["hook_pack"], {
+            "version": None, "provider": "virage", "hook_sha256": None, "plugin_sha256": None,
+            "flight_file": {"version": version, "sha256": None, "pinned_sha256": None, "bytes": None,
+                            "commit": None, "fake": True}})
+        self.assertIs(flight["fake"], True)
+        # Nothing was pressed and nothing could be: no counts (not the number 0), no key file, no input script.
+        self.assertEqual(record["input_presses"], {"accepts": None, "nudges": None})
+        for name in ("keys.txt", "input-script.txt", "shvi"):
+            self.assertFalse(os.path.exists(os.path.join(run_dir, name)), name)
+        # The fingerprint of a new game flown by "no file": never the one of a flight from a save.
+        flown = route.load_route(runners.ROUTE_NAME)
+        fingerprint = route.fingerprint(flown, [1, 5], False, start="new_game",
+                                        flight_file=route.PRACTICE_FLIGHT_FILE)
+        self.assertEqual(record["route"]["fingerprint"], fingerprint)
+        self.assertNotEqual(fingerprint, route.fingerprint(flown, [1, 5], False))
+        self.assertEqual(report.route_fingerprint(record, run_dir), fingerprint)
+        # Its ranking values, from the folder as Compare reads it.
+        loaded = report.load_run(run_dir)
+        key = report.comparability_key(loaded["run"], loaded["results"], loaded["checks"], run_dir)
+        self.assertEqual((key["save"], key["hook"]), ("none (new game)", "virage %s (practice)" % version))
+        # Its checks: nothing failed, and no group of checks broke.
+        checks = loaded["checks"]["checks"]
+        self.assertEqual([item["id"] for item in checks if item["status"] == "fail" or item["id"].endswith(".error")],
+                         [], output)
+        self.assertIn(loaded["checks"]["verdict"], ("valid", "valid_with_warnings"))
+        found = cs.statuses(checks, "run")
+        # hook.boot passes: the practice runner wrote into proxy.log what the proxy says about the file named in
+        # RBENCH_HOOK_DLL, left the file's mark, and printed the pieces of the pinned version's table in order.
+        # hook.no_capture passes: no forbidden variable in the environment, no such line, no such file.
+        # save.none passes: no save slot before the start (slots_before) and none in the data folder after.
+        # save.kind passes with "no save"; hook.pack warns, as for every practice run: no file was staged.
+        self.assertEqual({name: found.get(name) for name in ("hook.boot", "hook.no_capture", "save.none",
+                                                              "save.kind", "hook.pack")},
+                         {"hook.boot": "pass", "hook.no_capture": "pass", "save.none": "pass", "save.kind": "pass",
+                          "hook.pack": "warn"}, cs.by_id(checks, "run").get("hook.boot"))
+        # camera.track passes in both zones. Zone 1 is a straight zone: the practice runner flew it from the height
+        # a new game gives the character, and the check judged it against that start's line (flown from the
+        # save's height it would lie 0.08 m off, beyond the 0.05 m limit). Zone 5 follows way-points, which no
+        # start changes.
+        for scope in ("pass:1", "pass:2"):
+            track = cs.by_id(checks, scope)["camera.track"]
+            self.assertEqual(track["status"], "pass", track)
+        self.assertIn("new game", cs.by_id(checks, "pass:1")["camera.track"]["expected"])
+        self.assert_clean()
+
+        # A practice run from a save of the same zones, on the same PC: the two are never ranked together.
+        old = core_support.run_fake(self.work, zones="1,5", stubs=False)
+        self.assertEqual((old["code"], old["record"]["status"]), (0, "complete"), old["output"])
+        self.assertEqual((old["record"]["provider"], old["record"]["input"]), ("shvi", "keys"))
+        before = report.load_run(old["run_dir"])
+        old_key = report.comparability_key(before["run"], before["results"], before["checks"], old["run_dir"])
+        self.assertEqual(sorted(report._blocking_differences(old_key, key)), ["hook", "route", "save"])
+        self.assertEqual(sorted(report._blocking_differences(key, old_key)), ["hook", "route", "save"])
+        self.assertEqual(old["record"]["route"]["fingerprint"], route.fingerprint(flown, [1, 5], False))
+        # The flight from a save pressed its buttons and got none of the new game's checks.
+        self.assertGreaterEqual(old["record"]["input_presses"]["accepts"], 1)
+        self.assertEqual([name for name in cs.statuses(before["checks"]["checks"], "run")
+                          if name in ("hook.boot", "hook.no_capture", "save.none")], [])
+        self.assertEqual(cs.by_id(before["checks"]["checks"], "pass:1")["camera.track"]["status"], "pass")
+        # Both flew from the one host folder of the default provider.
+        self.assertEqual(old["record"]["runner"]["host_dir"], record["runner"]["host_dir"])
+        self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
+        self.assertEqual(hosts.read_record(record["runner"]["host_dir"])["starts"], 2)
+        self.assert_clean()
+
+    def failed_new_game(self, fail, speed, code, detail):
+        """A practice run of a new game whose start fails in the way `fail` names: it must end failed with that
+        code, say why in one plain text in the record, and say the same in the report it writes."""
+        result = core_support.run_fake(self.work, zones="1", provider="virage", fail=fail, speed=speed, stubs=False)
+        record, output = result["record"], result["output"]
+        self.assertEqual((result["code"], record["status"]), (1, "failed"), output)
+        self.assertEqual(record["failure"], {"code": code, "detail": detail}, output)
+        for word in ("Traceback", "Error:", "  File ", "hook_"):
+            self.assertNotIn(word, detail)
+        self.assertIn("FAILED: %s: %s\n" % (code, detail), output)
+        with open(os.path.join(result["run_dir"], "report.md"), "r", encoding="utf-8") as handle:
+            self.assertIn("- the run failed: %s (%s)\n" % (report.FAILURE_WORDS[code], detail), handle.read())
+        self.assertEqual((record["provider"], record["finished_passes"]), ("virage", []))
+        self.assertEqual(record["input_presses"], {"accepts": None, "nudges": None})
+        # The runner was started, and closed by its window when the run was given up.
+        self.assertIsInstance(record["runner"]["process_id"], int)
+        self.assertEqual(record["runner"]["exit_code"], 0)
+        self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
+        self.assert_clean()
+        return result
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_a_new_game_whose_flight_file_refuses_the_game_fails_with_the_files_reason(self):
+        rules = virage.start_rules(virage.pin()["version"])
+        piece, code, sentence = rules["refusals"][0]
+        result = self.failed_new_game("refused_game", 40, "flight_file_refused", sentence)
+        self.assertEqual(code, "flight_file_refused")
+        # The file's own line is in the harness log; the record holds the sentence for it.
+        self.assertIn("flight file: %s %s" % (rules["marker"], piece), result["output"])
+        self.assertEqual(result["record"]["timeline_qpc"]["hook_ready"], 0)
+        # The check of the start says the same, from the run's own files.
+        with open(os.path.join(result["run_dir"], "checks.json"), "r", encoding="utf-8") as handle:
+            boot = cs.by_id(json.load(handle)["checks"], "run")["hook.boot"]
+        self.assertEqual((boot["status"], boot["observed"]), ("fail", sentence))
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_a_new_game_whose_flight_file_is_loaded_and_says_nothing_fails_after_two_minutes(self):
+        result = self.failed_new_game(
+            "not_changed", 60, "game_not_changed",
+            "The flight file was loaded, but 120 s after the runner had the game in memory it had not reported that "
+            "the game was changed. Likely causes: this runner loads its controller library too late for the file, or "
+            "the game is another version than the file knows. Leave --provider out to fly this runner from the "
+            "benchmark save.")
+        self.assertIn("VIrage's flight file is in the runner and has started by itself", result["output"])
+        self.assertEqual(result["record"]["timeline_qpc"]["hook_ready"], 0)
+        self.assertNotIn("the flight file changed the game", result["output"])
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_a_new_game_that_never_reaches_the_world_fails_with_the_flight_files_error(self):
+        rules = virage.start_rules(virage.pin()["version"])
+        result = self.failed_new_game(
+            "start_error", 40, "scenario_error",
+            "player_or_scene_unavailable before the game reached the world: "
+            + rules["errors"]["player_or_scene_unavailable"])
+        self.assertIn("the flight file changed the game\n", result["output"])
+        self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
 
     def test_dry_run_starts_nothing(self):
         result = core_support.run_fake(self.work, dry_run=True)
