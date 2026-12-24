@@ -56,7 +56,7 @@ import os
 import re
 import xml.etree.ElementTree as ElementTree
 
-from rbench import logcheck
+from rbench import logcheck, runners, virage
 
 TITLE_FOLDER = "7952987A"
 XML_PARTS = ("data", TITLE_FOLDER, "storage", "settings", "settings.xml")
@@ -64,6 +64,9 @@ SKIPPED_FIELDS = ("versionMajor", "versionMinor")
 
 RX_OWN_HEAD = re.compile(r"^settings\s+the title's own values at its first apply:(.*)$")
 RX_CONTINUATION = re.compile(r"^\s{4,}(\S.*)$")
+# VIrage's flight file writes its own lines into the runner's output, in the same seconds as the title's first
+# settings apply. A line with one of these marks may stand between two lines of the title's values.
+FLIGHT_FILE_MARKS = tuple(sorted({rules["marker"] for rules in virage.START_RULES.values()}))
 RX_FIRST_APPLY = re.compile(r"^settings\s+the title's first settings apply: (.*)$")
 RX_PUT_IN = re.compile(r"^(\w+) (.+?)(?: \(the title's (.*)\))?$")
 RX_ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -240,9 +243,15 @@ def logged_values(log):
             complete = True
             lines.append(text)
             parts = _items(head.group(1))
-            while index + 1 < len(texts) and RX_CONTINUATION.match(texts[index + 1]) \
-                    and "=" in texts[index + 1]:
-                index += 1
+            while True:
+                following = index + 1
+                # The flight file's lines are stepped over only when the title's values go on behind them.
+                while following < len(texts) and any(mark in texts[following] for mark in FLIGHT_FILE_MARKS):
+                    following += 1
+                if not (following < len(texts) and RX_CONTINUATION.match(texts[following])
+                        and "=" in texts[following]):
+                    break
+                index = following
                 lines.append(texts[index])
                 parts.extend(_items(texts[index]))
             for item in parts:
@@ -679,9 +688,9 @@ def check_settings_file(record, pins):
     """title.settings_file: (status, observed, evidence).
 
     The runners start without a settings.xml (the data folder holds only the save, the container
-    and settings.ini), so a file in the run folder was written by the title during the run: a setup
-    screen or a change in its own menu. It is a dump of the settings then in force, so a pin or an
-    unpinned field off its value there fails the run.
+    and settings.ini; no save when the run starts as a new game), so a file in the run folder was
+    written by the title during the run: a setup screen or a change in its own menu. It is a dump of
+    the settings then in force, so a pin or an unpinned field off its value there fails the run.
     """
     if record.get("xml_given"):
         return "warn", "a settings.xml was put into the data folder before the start (an experiment)", (
@@ -729,10 +738,19 @@ def container_now(run_dir, record):
 
 def check_profile_container(run_dir, run):
     """title.profile_container: (status, observed, evidence) from run.json profile_container and the
-    container in the run's data folder after the run."""
+    container in the run's data folder after the run.
+
+    The statuses are the same for every run. Two texts are not: a run that started as a new game
+    (runners.start_of_run) is flown by a file that never lets the title make its first-run pages, so its
+    evidence does not speak of a setup screen."""
     record = run.get("profile_container") if isinstance(run, dict) else None
+    new_game = runners.start_of_run(run) == "new_game"
     if not isinstance(record, dict):
         return "unknown", "", "run.json does not record the settings profile container"
+    if not record.get("in_place") and new_game:
+        return "warn", "no settings profile container", (
+            "%s: without it the title's profile options (camera, controls, display) are a fresh profile's, not the "
+            "ones the other runs have" % (record.get("reason") or "not in place"))
     if not record.get("in_place"):
         return "warn", "no settings profile container", (
             "%s: without it the title shows its first-run setup, and its profile options (camera, controls, "
@@ -751,5 +769,6 @@ def check_profile_container(run_dir, run):
         return "unknown", name, "the container is no longer in the run's data folder"
     if now["sha256"] != record.get("sha256"):
         return "warn", "%s; now %s" % (name, "/".join(now["versions"])), (
+            "the title saved the player's profile during the run" if new_game else
             "the title saved the player's profile during the run (a setup screen or a change in its menu)")
     return "pass", name, "as rbench's vendor copy, unchanged after the run"

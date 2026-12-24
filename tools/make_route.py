@@ -10,7 +10,9 @@ Everything the flight plugin receives (the zone settings and the way-point text)
 settings exactly as VIrage's own runner does (`track_config.read_track` and `record.pass_environment` at the
 commit named in the file). The camera model `rbench.camcheck` needs is derived from the source of VIrage's flight
 plugin at commit 53730c2 (`plugins/benchmark_flyover.cpp`); the source lines it rests on are checked, so a
-regeneration against another plugin revision fails instead of writing a wrong model.
+regeneration against another plugin revision fails instead of writing a wrong model. A straight zone gets two
+start points: one for a flight from a save and one for a flight that VIrage's flight file starts as a new game,
+where the game puts the character at another height.
 
 --source        a git clone of VIrage (the files are read at --commit with `git show`), or a plain folder that
                 holds the track files under tracks\ (as tests/fixtures/virage does)
@@ -25,7 +27,8 @@ regeneration against another plugin revision fails instead of writing a wrong mo
 --print         write the route to standard output instead of --out
 
 Standard library only; runs on Python 3.12 and later. Nothing in the written file comes from a measurement
-of this PC: the one measured constant, START_READBACK_DZ_M, comes from rbench's own flights.
+of this PC: the two measured constants, START_READBACK_DZ_M and START_READBACK_DZ_NEW_GAME_M, come from rbench's
+own flights and from the trial flights of a new game.
 """
 import argparse
 import datetime
@@ -69,6 +72,26 @@ START_READBACK_PROVENANCE = ("measured with rbench's own flights: the camera fil
                              "spruce fit FLIGHT_START + (0, 0, %.3f + %.1f) within 0.0001 m; re-measured in the "
                              "design's live step 9 (first camera row z - %.1f - FLIGHT_START z) and updated when it "
                              "differs by more than 0.01 m" % (START_READBACK_DZ_M, EYE_DZ_M, EYE_DZ_M))
+# The same height when the game was started as a new game (VIrage's flight file, no save): the character then stands
+# lower. A constant of its own and not the save value less a difference, so that measuring the save value again
+# cannot move it. The provenance keeps the figures it was computed from, and says how good they are.
+NEW_GAME_MEASURED_WITH = "0.7.3"         # the version of VIrage's flight file that flew the measured flights
+START_READBACK_DZ_NEW_GAME_M = 0.942
+START_READBACK_NEW_GAME_PROVENANCE = (
+    "measured on 2026-12-23 with seven flights of two runners that the flight file of VIrage %s started as a new "
+    "game: against the save-start line (start height 1.027 m) the first camera row, at 1.0 s, lay 0.0836 m too low "
+    "in the 60-second zones and 0.0833 m in the 51-second zone, and the gap shrank to 0.000 m at the end. rbench's "
+    "camera check reports these figures for rows flown from a start 0.085 m lower and read back one frame (0.033 s) "
+    "late, so the start height is 1.027 - 0.085 = %.3f m. Precision: the figures are rounded to 0.0001 m and do not "
+    "hold the read-back delay of the first row; for a delay from 0 to 0.26 s (the largest the way-point zones of "
+    "those flights showed) the two figures together allow a drop from 0.0846 to 0.0851 m, so the value is good to "
+    "about 0.0005 m, a hundredth of the 0.05 m limit. The flight file takes the first route point from the player's "
+    "read-back after the warm-up and puts the eye %.1f m above it, as the plugin does (VIrage %s, "
+    "crates/virage/src/flight.rs:577, 587 and 634). To be measured again on the first new-game flights rbench "
+    "itself records, and for every later version of the flight file: the z of a straight zone's phase flight event "
+    "less FLIGHT_START z (the event holds that read-back, flight.rs:658-665); updated when it differs by more than "
+    "0.01 m"
+    % (NEW_GAME_MEASURED_WITH, START_READBACK_DZ_NEW_GAME_M, EYE_DZ_M, NEW_GAME_MEASURED_WITH))
 HEADING_WINDOW_S = 0.6           # benchmark_flyover.cpp:553-554
 CAMERA_PITCH_RAD = -0.12         # benchmark_flyover.cpp:61
 CAMERA_FOV_DEG = 50.0            # benchmark_flyover.cpp:62
@@ -406,6 +429,13 @@ def linear_model(item):
                        "puts the eye %.1f m above a straight route's point (591); START_READBACK_DZ_M = %.3f "
                        "(sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, %.1f)."
                        % (EYE_DZ_M, EYE_DZ_M, START_READBACK_DZ_M, EYE_DZ_M)),
+        # The save start above keeps its bytes; a new game only gets a start point of its own beside it.
+        "A_new_game": [start[0], start[1], round(start[2] + START_READBACK_DZ_NEW_GAME_M + EYE_DZ_M, 6)],
+        "derivation_new_game": ("a flight that starts as a new game flies from A_new_game in place of A: "
+                                "A_new_game = FLIGHT_START + (0, 0, START_READBACK_DZ_NEW_GAME_M + %.1f), "
+                                "START_READBACK_DZ_NEW_GAME_M = %.3f (sources.start_readback_dz_new_game_m). T, B "
+                                "and the heading are the same for both starts."
+                                % (EYE_DZ_M, START_READBACK_DZ_NEW_GAME_M)),
     }
     orientation = {
         "model": "constant",
@@ -515,6 +545,8 @@ def make_route(source, plugin_lines, generated_utc, commit=VIRAGE_COMMIT, plugin
                        "facts": [{"file": path, "line": number, "text": text, "meaning": meaning}
                                  for path, number, text, meaning in PLUGIN_FACTS]},
             "start_readback_dz_m": {"value": START_READBACK_DZ_M, "provenance": START_READBACK_PROVENANCE},
+            "start_readback_dz_new_game_m": {"value": START_READBACK_DZ_NEW_GAME_M,
+                                             "provenance": START_READBACK_NEW_GAME_PROVENANCE},
         },
         "attribution": {
             "work": "VIrage reference track (zones, settings and way-points)",

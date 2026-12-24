@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import logcheck, presets  # noqa: E402
+from rbench import logcheck, presets, virage  # noqa: E402
 
 SOURCE = ("alder", "birch", "spruce")
 # No condition is undecided by design: a check that no runner's log could answer is not made at all.
@@ -78,6 +78,62 @@ class ConstructedPresetLogs(unittest.TestCase):
             found = cs.by_id(conditions(runner, cs.fixture_text("%s-preset-a.log" % runner)))
             self.assertNotIn("conditions.no_ultrawide", found)
             self.assertNotIn("conditions.display_mode", found)
+
+
+def everything_the_flight_file_says():
+    """Lines with everything the flight file of the trial's version may say, as its table has it: the lines of a
+    good start, the line it repeats while it waits, and a line for each refusal and each unwanted piece."""
+    rules = virage.START_RULES[cs.FLIGHT_FILE_VERSION]
+    pieces = [piece for piece, _code, _sentence in rules["refusals"]] + list(rules["unwanted"])
+    return list(cs.FLIGHT_FILE_LINES) + ["%s %s constructed=1" % (rules["marker"], rules["waiting"])] + [
+        "%s constructed: %s" % (rules["marker"], piece) for piece in pieces]
+
+
+class LinesOfTheFlightFile(unittest.TestCase):
+    """VIrage's flight file writes its own lines into the runner's output (a run that starts as a new game). No
+    check of the runner's log reads them, and none is thrown off by them."""
+
+    EVERYTHING = everything_the_flight_file_says()
+
+    def between_all(self, text, lines, every=3):
+        """The log with the file's lines put between its lines, one after every third line, over and over."""
+        out, count = [], 0
+        for index, line in enumerate(text.split("\n")):
+            out.append(line)
+            if index % every == every - 1:
+                out.append(lines[count % len(lines)])
+                count += 1
+        self.assertGreater(count, len(lines))           # every line of the file is there at least once
+        return "\n".join(out)
+
+    def test_the_conditions_of_the_preset_logs_stay_as_they_are(self):
+        for runner in SOURCE:
+            for preset_name in ("a", "b"):
+                with self.subTest(runner=runner, preset=preset_name):
+                    text = cs.fixture_text("%s-preset-%s.log" % (runner, preset_name))
+                    plain = conditions(runner, text, preset_name)
+                    self.assertEqual(conditions(runner, cs.with_flight_file_lines(text), preset_name), plain)
+                    mixed = conditions(runner, self.between_all(text, self.EVERYTHING), preset_name)
+                    self.assertEqual([(item["id"], item["status"], item["expected"], item["observed"])
+                                      for item in mixed],
+                                     [(item["id"], item["status"], item["expected"], item["observed"])
+                                      for item in plain])
+
+    def test_a_clean_flight_stays_clean(self):
+        run = cs.run_record("alder", "a")
+        plain = logcheck.cleanliness(logcheck.parse_log(with_lines([])), "alder", cs.windows(), logcheck.Clock(run))
+        text = self.between_all(with_lines([]), self.EVERYTHING, every=1)
+        mixed = logcheck.cleanliness(logcheck.parse_log(text), "alder", cs.windows(), logcheck.Clock(run))
+        self.assertEqual(mixed, plain)
+        self.assertEqual(set(item["status"] for item in mixed), {"pass"})
+        for runner in SOURCE:
+            with self.subTest(runner=runner):
+                smoke = cs.fixture_text(cs.SMOKE[runner]["name"] + ".log")
+                clock = logcheck.Clock(cs.smoke_run_record(runner))
+                found = [logcheck.cleanliness(logcheck.parse_log(log), runner, cs.smoke_windows(runner), clock)
+                         for log in (smoke, self.between_all(smoke, self.EVERYTHING))]
+                self.assertEqual([(item["id"], item["scope"], item["status"], item["observed"]) for item in found[1]],
+                                 [(item["id"], item["scope"], item["status"], item["observed"]) for item in found[0]])
 
 
 class SmokeLogs(unittest.TestCase):

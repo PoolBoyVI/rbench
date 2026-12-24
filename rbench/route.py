@@ -8,14 +8,19 @@ exactly as the plugin reads it from its path file, with its SHA-256.
 
 fingerprint() names what the plugin receives for a choice of zones (the run record's route key): two runs with the
 same fingerprint flew the same flight, whatever else in the route file changed.
+
+A run starts from a save or as a new game (STARTS). The start decides how long the flight code waits for the game and
+which word a fingerprint begins with, so a flight from a save and a flight of a new game never share a fingerprint.
 """
 import hashlib
 import json
 import os
+import re
+from dataclasses import dataclass
 
 from . import config
 
-STARTUP_TIMEOUT_S = 300          # BENCHMARK_SCENARIO_STARTUP_TIMEOUT
+STARTUP_TIMEOUT_S = 300          # BENCHMARK_SCENARIO_STARTUP_TIMEOUT of a flight from a save
 MAX_PASSES = 64                  # the plugin accepts 1..64
 MAX_VALUE_CHARS = 4095           # the plugin reads values into a 4096-byte buffer
 MAX_RUN_DIR_CHARS = 120
@@ -26,10 +31,43 @@ STABLE_SECONDS_WITH_SAVE = 12
 STABLE_SECONDS_NAME = "BENCHMARK_STABLE_SECONDS"
 RUN_PLACEHOLDER = "<run>"        # the run folder in a fingerprint
 FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
+# A practice run of a new game has no flight file to hash: it names this word where a real run names the SHA-256.
+PRACTICE_FLIGHT_FILE = "practice"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+@dataclass(frozen=True)
+class Start:
+    schema: str                # the first line a fingerprint hashes
+    startup_timeout_s: int     # BENCHMARK_SCENARIO_STARTUP_TIMEOUT
+    stable_seconds: object     # BENCHMARK_STABLE_SECONDS when a save was copied; None: no save, never set
+    names_flight_file: bool    # the fingerprint also names the file that flew
+
+
+# One row per way a run can start. The block and the fingerprint read the same row, so the seconds a flight was given
+# and the seconds its fingerprint stands for cannot drift apart.
+# A new game is started by VIrage's flight file, which is another file in every version: its SHA-256 is hashed too,
+# and the word differs, so that an older rbench, which knows neither, still keeps such runs apart from flights from a
+# save.
+# Its wait is the 1800 s the trial of 2026-12-23 flew with: longer than any runner's start-up deadline, so that a
+# first start with cold shaders is ended by rbench's own deadline and never by the flight file giving up first.
+DEFAULT_START = "save"
+STARTS = {
+    "save": Start(FINGERPRINT_SCHEMA, STARTUP_TIMEOUT_S, STABLE_SECONDS_WITH_SAVE, False),
+    "new_game": Start("rbench-route-fingerprint-new-game-1", 1800, None, True),
+}
 
 
 class RouteError(Exception):
     pass
+
+
+def start_row(start):
+    """The row of STARTS for "save" or "new_game". RouteError on any other word."""
+    row = STARTS.get(start) if isinstance(start, str) else None
+    if row is None:
+        raise RouteError("a run starts as one of %s, not %r" % (", ".join(sorted(STARTS)), start))
+    return row
 
 
 def route_path(name):
@@ -136,14 +174,15 @@ def path_file_name(pass_number):
     return "p%d-path.csv" % pass_number
 
 
-def _environment(route, passes, run_dir):
+def _environment(route, passes, run_dir, start=DEFAULT_START):
     """The plugin's block and the way-point files [(path, bytes)] for these passes, without checking run_dir."""
+    row = start_row(start)
     if not 1 <= len(passes) <= MAX_PASSES:
         raise RouteError("the plugin accepts 1 to %d passes, not %d" % (MAX_PASSES, len(passes)))
     env = {
         "BENCHMARK_PASS_COUNT": str(len(passes)),
         "BENCHMARK_RUN_DIR": run_dir,
-        "BENCHMARK_SCENARIO_STARTUP_TIMEOUT": str(STARTUP_TIMEOUT_S),
+        "BENCHMARK_SCENARIO_STARTUP_TIMEOUT": str(row.startup_timeout_s),
     }
     files = []
     for expected, entry in enumerate(passes, 1):
@@ -168,7 +207,7 @@ def _environment(route, passes, run_dir):
     return env, files
 
 
-def plugin_env(route, passes, run_dir, write=True, save=False):
+def plugin_env(route, passes, run_dir, write=True, save=False, start=DEFAULT_START):
     """The plugin's environment block for these passes (the settings VIrage's
     runner gives its flight plugin), as a dict of strings. Also writes the way-point files
     p<n>-path.csv into run_dir, byte for byte the route's text (write=False
@@ -177,7 +216,14 @@ def plugin_env(route, passes, run_dir, write=True, save=False):
     Every per-pass value carries the P<n>_ prefix: the plugin deletes the bare
     names itself at the start of each pass. With save (the run starts from a
     save snapshot) the plugin waits BENCHMARK_STABLE_SECONDS=12 for the
-    character to settle before the first pass, as VIrage's runner does."""
+    character to settle before the first pass, as VIrage's runner does.
+
+    start: "save" (the default) or "new_game". A new game gets its own start-up wait (STARTS) and never
+    BENCHMARK_STABLE_SECONDS: it copies no save, so save together with it is a RouteError. What only the staging of
+    VIrage's flight file sets (VIRAGE_FLIGHT and the like) is not part of this block."""
+    row = start_row(start)
+    if save and row.stable_seconds is None:
+        raise RouteError("a flight that starts as a new game copies no save")
     try:
         run_dir.encode("ascii")
     except UnicodeEncodeError:
@@ -185,9 +231,9 @@ def plugin_env(route, passes, run_dir, write=True, save=False):
                          "path with the ANSI code page): %r" % run_dir)
     if not os.path.isabs(run_dir):
         raise RouteError("the run folder must be an absolute path: %r" % run_dir)
-    env, files = _environment(route, passes, run_dir)
+    env, files = _environment(route, passes, run_dir, start)
     if save:
-        env[STABLE_SECONDS_NAME] = str(STABLE_SECONDS_WITH_SAVE)
+        env[STABLE_SECONDS_NAME] = str(row.stable_seconds)
     if write:
         for target, data in files:
             with open(target, "wb") as handle:
@@ -195,18 +241,34 @@ def plugin_env(route, passes, run_dir, write=True, save=False):
     return env
 
 
-def fingerprint(route, zones, warm):
+def fingerprint(route, zones, warm, start=DEFAULT_START, flight_file=None):
     """The flight-input fingerprint of a run (design 7.3.13): sha256 over the plugin's block for the chosen passes
     (names sorted, the run folder replaced by "<run>") and the bytes of each way-point file, in pass order.
     BENCHMARK_STABLE_SECONDS is left out: whether a run started from a save is the record's save key.
 
-    zones: zone numbers, None or "all" for every zone, or text such as "1,3"."""
+    zones: zone numbers, None or "all" for every zone, or text such as "1,3".
+
+    start "new_game": the first line is the new-game word of STARTS, the second line is "flight_file=" and the
+    SHA-256 of the flight file the run staged (64 lower-case hex digits; PRACTICE_FLIGHT_FILE for a practice run,
+    which stages none), then the block with the new game's start-up wait and the way-point files as before. So two
+    versions of the flight file never share a fingerprint. Without the value there is no fingerprint: RouteError.
+    start "save" hashes what it always hashed, and takes no flight file."""
+    row = start_row(start)
+    if not row.names_flight_file:
+        if flight_file is not None:
+            # A caller that names a flight file and forgot the start would file a new game among the save flights.
+            raise RouteError("only a flight that starts as a new game names a flight file")
+    elif flight_file != PRACTICE_FLIGHT_FILE and not (isinstance(flight_file, str) and _SHA256.fullmatch(flight_file)):
+        raise RouteError("the fingerprint of a flight that starts as a new game needs the SHA-256 of the flight "
+                         "file, not %r" % (flight_file,))
     if zones is None or isinstance(zones, str):
         zones = parse_zones(zones, route)
     passes = plan_passes(route, list(zones), bool(warm))
-    env, files = _environment(route, passes, RUN_PLACEHOLDER)
+    env, files = _environment(route, passes, RUN_PLACEHOLDER, start)
     digest = hashlib.sha256()
-    digest.update(("%s\n" % FINGERPRINT_SCHEMA).encode("ascii"))
+    digest.update(("%s\n" % row.schema).encode("ascii"))
+    if row.names_flight_file:
+        digest.update(("flight_file=%s\n" % flight_file).encode("ascii"))
     for name in sorted(env):
         digest.update(("%s=%s\n" % (name, env[name])).encode("utf-8"))
     for target, data in files:

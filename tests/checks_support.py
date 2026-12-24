@@ -9,6 +9,7 @@ zone 2 from 06:18:15.2 for 60 s. Everything here is built on that timeline.
 The folders the logs name (the work folder, the hosts, the smoke runs' ids) are read from the
 fixtures themselves, so the run records here always name the same folders as the logs.
 """
+import hashlib
 import json
 import math
 import os
@@ -17,7 +18,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rbench import camcheck, datadir, display, logcheck, presets, runners  # noqa: E402
+from rbench import camcheck, datadir, display, logcheck, presets, runners, virage  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = os.path.join(HERE, "fixtures")
@@ -73,7 +74,8 @@ def stamp(utc_text, plus_seconds=0.0):
 
 
 def synthetic_route():
-    """Two zones in the route file's own form: a straight one and a way-point one, 60 s each."""
+    """Two zones in the route file's own form: a straight one and a way-point one, 60 s each. The straight one has
+    both start points of the route file: A after a save, A_new_game (0.085 m lower) after a new game."""
     waypoints = []
     for index in range(121):
         path_s = index * 0.5
@@ -87,7 +89,8 @@ def synthetic_route():
         "checker": {"suggested_tolerances": dict(camcheck.DEFAULT_TOLERANCES)},
         "zones": [
             {"index": 1, "name": "island-road", "duration_s": 60,
-             "position": {"model": "linear", "T": 60, "A": [-6322.322, -6898.066, 19.047], "B": [-6031.066, -6969.968, 17.61]},
+             "position": {"model": "linear", "T": 60, "A": [-6322.322, -6898.066, 19.047],
+                          "B": [-6031.066, -6969.968, 17.61], "A_new_game": [-6322.322, -6898.066, 18.962]},
              "orientation": {"model": "constant", "yaw_deg": -103.867}},
             {"index": 2, "name": "downtown", "duration_s": 60,
              "position": {"model": "catmull_rom_path", "T": 60, "waypoints": waypoints},
@@ -97,13 +100,14 @@ def synthetic_route():
 
 
 def camera_rows(zone, lag=0.033, step=1.02, speed=1.0, offset=(0.0, 0.0, 0.0), offset_between=None,
-                stall=None, yaw_error=0.0, stop_at=None):
+                stall=None, yaw_error=0.0, stop_at=None, start=None):
     """Camera samples as the plugin would log them: (seconds, (x, y, z), yaw).
 
     speed scales the camera's clock, offset moves samples sideways (inside offset_between
     seconds only, when given), stall = (from, to) freezes the camera for that span.
+    start: how the game started, "save" (also None) or "new_game": a straight zone is flown from that start's point.
     """
-    track = camcheck.Track(zone)
+    track = camcheck.Track(zone, start)
     seconds = track.seconds
     times = []
     t = 1.0
@@ -305,8 +309,11 @@ def library_log(runner, preset_name):
 
 
 def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, results=True, cameras=True, route=None,
-             schema="rbench-run-1"):
-    """Write a complete synthetic run folder of a runner of the family and return its run.json dict."""
+             schema="rbench-run-1", start=None):
+    """Write a complete synthetic run folder of a runner of the family and return its run.json dict.
+
+    start: the camera files are flown from this start's point ("save", also None, or "new_game"). Only the camera
+    files follow it: the record written here is a save start's."""
     route = route or synthetic_route()
     run = run_record(runner, preset_name, passes, schema)
     run["profile_container"] = write_container(os.path.join(folder, "data", "7952987A"))
@@ -323,9 +330,120 @@ def make_run(folder, runner="alder", preset_name="a", log=None, passes=None, res
     if cameras:
         for item in run["passes"]:
             write_camera_csv(os.path.join(folder, "p%d-flight-camera.csv" % item["pass"]),
-                             camera_rows(camcheck.zone_of(route, item["zone"])))
+                             camera_rows(camcheck.zone_of(route, item["zone"]), start=start))
     if results:
         write_json(os.path.join(folder, "results.json"), results_record(run))
+    return run
+
+
+# ---- a run that started as a new game, flown by VIrage's flight file (no run of rbench has made one yet: the
+# record, the files and the lines below are what the settled design and the trial of 2026-12-23 say they will be)
+
+FLIGHT_FILE_VERSION = "0.7.3"
+_RULES = virage.START_RULES[FLIGHT_FILE_VERSION]
+_STEPS = dict(_RULES["steps"])
+# The lines of a good start in the order every trial flight printed them: the marker, the table's piece and a
+# constructed rest (the file's own lines are longer). The first one's rest holds the other start's words, as the
+# file's own line does: only virage-loaded.txt may be read for them.
+FLIGHT_FILE_LINES = (
+    "%s %s (constructed rest: no %s)" % (_RULES["marker"], _STEPS["patching"], _RULES["loaded_other_text"]),
+    "%s %s and more, constructed" % (_RULES["marker"], _STEPS["boot"]),
+    "%s %s" % (_RULES["marker"], _STEPS["tick"]),
+    "%s %s" % (_RULES["marker"], _RULES["prologue"]),
+    "%s %s 30 ticks, constructed rest" % (_RULES["marker"], _STEPS["flyover"]),
+)
+# A made-up file in the place of the flight file: only its hash counts here.
+FLIGHT_FILE_BYTES = b"a constructed file in the place of VIrage's flight file\n"
+FLIGHT_FILE_SHA256 = hashlib.sha256(FLIGHT_FILE_BYTES).hexdigest()
+GAME_EXE = "D:\\Games\\title\\game.exe"
+
+
+def run_folder_of(run):
+    """The folder a synthetic run's record names as its own (its files in a test lie in a temporary folder)."""
+    return "%s\\runs\\%s" % (WORK_ROOT, run["id"])
+
+
+def proxy_lines(path, loaded=True, older=False):
+    """The proxy's lines about the file it was told to load (proxy/worker.c), each with the counter value the
+    proxy writes in front. older: a proxy from before the load-only mode, which looks for a start function named
+    "-", finds none and leaves the file loaded."""
+    lines = ["2000000040000 hook: loading %s" % path]
+    if not loaded:
+        return lines + ["2000000050000 hook: not loaded, LoadLibraryExW error 126"]
+    if older:
+        return lines + ["2000000050000 hook: loaded at 0x7FFEB1830000",
+                        "2000000050100 hook: not started, no export -, GetProcAddress error 127"]
+    return lines + ["2000000050000 hook: loaded at 0x7FFEB1830000, no start call asked"]
+
+
+def with_flight_file_lines(log, lines=FLIGHT_FILE_LINES):
+    """A runner's log with the flight file's lines in it: the first after the runner's line that the game's image
+    is mapped, each next one a runner line later (the two write to the same output)."""
+    out, waiting = [], None
+    for text in log.split("\n"):
+        out.append(text)
+        if waiting is None and runners.MAPPED_MARKER in text:
+            waiting = list(lines)
+        if waiting:
+            out.append(waiting.pop(0))
+    # A log that ends early, or has no such line of the runner: the lines not placed yet stand at its end.
+    return "\n".join(out + (list(lines) if waiting is None else waiting))
+
+
+def new_game_record(run, digest=FLIGHT_FILE_SHA256, size=len(FLIGHT_FILE_BYTES), version=FLIGHT_FILE_VERSION,
+                    practice=False):
+    """Make an rbench-run-2 record the record of a run that started as a new game: no save (and no hash of one),
+    flown by the flight file `version` whose copy in the run has the SHA-256 `digest`, which is also the pinned
+    one. practice: as practice mode records it (no file, so no hash). Returns the same dict."""
+    folder = run_folder_of(run)
+    run.update(provider="virage", input="none", input_presses={"accepts": None, "nudges": None})
+    run["save"] = {"kind": "none", "start": "new_game", "sha256": None, "snapshot": None, "slots_before": []}
+    flight = {"version": version, "sha256": digest, "pinned_sha256": digest, "bytes": size, "commit": "c0ffee0"}
+    if practice:
+        flight = {"version": version, "sha256": None, "pinned_sha256": None, "bytes": None, "commit": None,
+                  "fake": True}
+    run["hook_pack"] = {"version": None, "provider": "virage", "hook_sha256": None if practice else digest,
+                        "plugin_sha256": None, "flight_file": flight}
+    run["route"]["fingerprint"] = "b2c3d4e5f6071829"
+    run.setdefault("env", {}).update({
+        "RBENCH_PROXY": "1", "RBENCH_HOOK_DLL": "%s\\virage\\virage.dll" % folder, "RBENCH_HOOK_ENTRY": "-",
+        "RBENCH_PROXY_LOG": "%s\\proxy.log" % folder, "VIRAGE_FLIGHT": "1", "BENCHMARK_BOOT_FALLBACK": "1",
+        "BENCHMARK_GAME_EXE": GAME_EXE, "BENCHMARK_RUN_DIR": folder, "BENCHMARK_SCENARIO_STARTUP_TIMEOUT": "1800"})
+    return run
+
+
+def make_new_game_run(folder, runner="alder", preset_name="a", route=None, lines=FLIGHT_FILE_LINES, proxy=None,
+                      loaded=None, change=None, cameras="new_game"):
+    """A synthetic run folder shaped like the trial's: the record of a new game, the copy of the flight file in
+    virage\\, proxy.log, virage-loaded.txt, the flight file's lines in runner.log, a data folder without a save,
+    and camera files flown from the new game's start point. Returns its run.json dict.
+
+    lines, proxy (the lines of proxy.log) and loaded (the text of virage-loaded.txt) replace what the trial had;
+    False for proxy or loaded leaves that file out. change(run) edits the record before it is written; cameras
+    names the start the camera files are flown from."""
+    run = make_run(folder, runner, preset_name, route=route, schema="rbench-run-2", start=cameras)
+    new_game_record(run)
+    staged = run["env"]["RBENCH_HOOK_DLL"]
+    if change is not None:
+        change(run)
+    write_json(os.path.join(folder, "run.json"), run)
+    os.makedirs(os.path.join(folder, virage.STAGED_FOLDER))
+    with open(os.path.join(folder, virage.STAGED_FOLDER, virage.STAGED_NAME), "wb") as handle:
+        handle.write(FLIGHT_FILE_BYTES)
+    rules = virage.START_RULES[FLIGHT_FILE_VERSION]
+    if proxy is None:
+        proxy = proxy_lines(staged)
+    if proxy is not False:
+        with open(os.path.join(folder, "proxy.log"), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("2000000000000 proxy: constructed first line\n" + "\n".join(proxy) + "\n")
+    if loaded is not False:
+        with open(os.path.join(folder, rules["loaded_file"]), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(rules["loaded_text"] if loaded is None else loaded)
+    path = os.path.join(folder, "runner.log")
+    with open(path, "r", encoding="utf-8") as handle:
+        log = handle.read()
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(with_flight_file_lines(log, lines))
     return run
 
 

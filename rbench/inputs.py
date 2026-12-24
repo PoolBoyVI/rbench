@@ -1,14 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-"""Input: the two ways the harness presses buttons that nobody is there to press.
+"""Input: the two ways the harness presses buttons that nobody is there to press, and the way that presses none.
 
 KeysInput    appends key lines to <run>/keys.txt, which our proxy follows and
              plays on its virtual controller. Presses happen when asked.
 ScriptInput  writes the runner's own pad script before the start. Its presses
              are fixed in advance: the runner reads the file once.
+NoInput      presses nothing and writes nothing: for a flight that starts a
+             new game by itself and has no screen to accept.
 
 An accept carries the game from its first screen into the loaded save. A nudge
 (look left, then right) keeps the game from cutting to its idle camera.
+
+Only KeysInput counts its presses, in `accepts` and `nudges`. The other two have no such attributes, so
+getattr(device, "accepts", None) is None for them: "not counted" for a script, "nothing to press" for NoInput.
+A 0 there would read as a count.
 """
 import os
 
@@ -109,9 +115,30 @@ class ScriptInput:
         pass
 
 
+class NoInput:
+    """A flight that needs no button: the game starts as a new game by itself, and such flights were flown without
+    an accept or a nudge. Nothing is pressed, no file is written and no variable is set.
+
+    It has no `accepts` and no `nudges` on purpose (see the module text): with an attribute set to None, a reader
+    that formats the count as a number would fail in the middle of a run."""
+
+    name = "none"
+
+    def prepare(self, env):
+        """Nothing to prepare: the environment stays as it is."""
+
+    def accept(self):
+        pass
+
+    def nudge(self):
+        pass
+
+
 def make_input(method, run_dir, runner, max_run_s):
     if method == "keys":
         return KeysInput(run_dir)
     if method == "script":
         return ScriptInput(run_dir, runner, max_run_s)
+    if method == "none":
+        return NoInput()
     raise ValueError("unknown input method %r" % method)

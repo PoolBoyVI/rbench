@@ -236,11 +236,17 @@ figures, a failed or aborted run).
 | `capture` | how PresentMon ran (`capture.backend`), its exit codes, lost events, and the capture's health | any problem of section 4 | more than one swap chain presented outside the windows; synthetic frames |
 | `cap` | per measured pass: the share of frames within 0.5 ms of 16.667 ms | - | more than 5 %: the title's 60 fps limit shaped the pass |
 | `runner` | the runner's rights as the setting asks (`runner.integrity`); whether the runner's NVIDIA driver profile was set (`runner.nvprofile`) | - | other rights than asked; the profile not set (apply it in Runners) |
-| `hook`, `save` | the verified hook pack hosted the flight; the save the run used (`save.kind`) | a save that the job did not ask for | no recorded save hash |
+| `hook`, `save` | a flight from a save: the verified hook pack hosted the flight (`hook.pack`); the save the run used (`save.kind`). A flight that starts a new game: the run's copy of VIrage's flight file was the file rbench pins (`hook.pack`); the run copied no save (`save.kind`) | the run's copy of the flight file was not the pinned file | no recorded save hash; a fake run, which stages no hook pack and no flight file |
+| `hook.boot`, `hook.no_capture`, `save.none` (only a flight that starts a new game) | rbench's proxy loaded the run's flight file, the file started by itself, and its lines in the runner's log show that the game was changed in the usual order; nothing recorded or counted inside the game; no save in the run's data folder | the flight file said that it cannot change this game; a variable, a line of the file or a file in the run folder shows that something recorded or counted inside the game; a save was in the data folder before the start | a save is in the data folder after the run |
 
 `evidence.unknown` lists the checks that answered `unknown`. One is `unknown` by design: with preset `b` no runner
 logs its render size. A condition that no runner's log could prove (the ultrawide module, the window mode) has no
 check.
+
+What VIrage's flight file must say while it starts is a table for each version of the file that rbench has pinned.
+A line of the file that is missing from the log leaves `hook.boot` `unknown` and never fails it: lines get lost,
+and the flight's own events prove the flight. A run flown by a version that this rbench has no table for is
+`unknown` in `hook.boot` and `hook.no_capture`. A flight from a save gets none of the three checks of a new game.
 
 ## 9. Comparing runs
 
@@ -260,8 +266,9 @@ check.
    3 % gets a warning. Per-zone leads use the same rule on the zone figures.
 6. **Who is ranked together.** Every condition a run was made under is a field of one of three classes:
    - **blocking**: route (fingerprint), zones, preset (with it, whether the job asked for NVIDIA's Streamline layer at
-     every start), the title's temporal anti-aliasing field, save, settings profile container, hook (`shvi` or
-     `vise`), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source, the
+     every start), the title's temporal anti-aliasing field, save (the save's hash, or "none (new game)"), settings
+     profile container, hook (`shvi`, `vise`, or VIrage's flight file with its version and the hash of the run's
+     copy), graphics card, graphics driver, display mode, power, lid, what is drawn over the picture, frame source, the
      weather (which one, kept or changed on the way, and for rain whether the drops could be switched on), and for
      timed runs whether the frame rate counts generated pictures, where the game's log says it;
      and the game's settings in force when both runs prove them and they differ. Builds are ranked together only when
@@ -271,7 +278,16 @@ check.
      force when one run cannot prove them. A caveat never stops a ranking; it is named beside the lead.
    - **information**: the runner build, the save kind, whether the graphics vendor is verified. Only shown.
 
-   A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block.
+   A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block. One
+   exception: a run that started a new game is kept apart from a run that records no save, because that run flew
+   from a save.
+
+   A flight that starts a new game is never ranked with a flight from a save: its save is "none (new game)", its hook
+   is the flight file, and its route fingerprint is of another kind, which also covers the flight file that flew. Two
+   flights that start a new game are ranked together only when the same flight file flew them, so every version of
+   that file is a group of its own. An older rbench reads the save and the hook of such a run as not recorded. It
+   keeps the run apart by its fingerprint, as long as every other build in the comparison records a fingerprint too.
+   Compare runs that started a new game with this version of rbench or a later one.
 
    A **timed run** (the Run tab's card "Timed run", or `rbench-cli timed`) has no route: rbench records a game that
    is already running for a fixed time while it is played by hand, with the same capture and the same figures, and

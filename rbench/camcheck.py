@@ -7,6 +7,12 @@ cam(t) = A + (B - A) * clamp(t / T, 0, 1); for zones 5 and 6 a uniform Catmull-R
 through timed way-points, stretched so that the last way-point is reached at t = T. The
 camera's place depends on the time since the flight started, not on the frame count.
 
+A straight zone starts where the game put the character, and that height depends on how the
+game was started: lower after a new game than after a save. The route file holds a start
+point for each (A and A_new_game, both measured; its sources say how), and the caller names
+the start of the run (START_POINTS). Way-point zones are flown as recorded: no start changes
+them.
+
 A row of p<n>-flight-camera.csv is the camera of the last rendered frame, read back when
 the row is written, so it trails the row's own time by one frame, sometimes by a few. A
 sample is therefore compared with the model at t - lag for the lag that fits best:
@@ -52,6 +58,9 @@ DEFAULT_TOLERANCES = {
     "yaw_deg_path_zones": 1.0,
     "end_position_m": 0.01,
 }
+# The start point of a straight zone's line in the route file, by how the run started (the words of route.STARTS).
+START_POINTS = {"save": "A", "new_game": "A_new_game"}
+DEFAULT_START = "save"
 QUARTER_TOLERANCE_S = 1.0
 MAX_GAP_S = 5.0
 LATE_SHARE = 0.05
@@ -91,9 +100,16 @@ def _path_rows(zone):
 
 
 class Track:
-    """The camera's place and heading as a function of the seconds since the flight started."""
+    """The camera's place and heading as a function of the seconds since the flight started.
 
-    def __init__(self, zone):
+    start: "save" (also None) or "new_game", how the run started. Any other word is a RouteError, and so is a
+    straight zone without the start point of a new game: a flight is never judged against the other start's line."""
+
+    def __init__(self, zone, start=None):
+        start = DEFAULT_START if start is None else start
+        if not isinstance(start, str) or start not in START_POINTS:
+            raise RouteError("a flight starts from a save or as a new game, not %r" % (start,))
+        self.start = start
         position = zone.get("position") or {}
         model = position.get("model")
         seconds = position.get("T", zone.get("duration_s"))
@@ -102,7 +118,12 @@ class Track:
         self.seconds = float(seconds)
         if model == "linear":
             self.kind = "linear"
-            self._a = _numbers(position.get("A"), 3)
+            point = position.get(START_POINTS[start])
+            if point is None and start != DEFAULT_START:
+                # A route file from before the new-game start: say so, and never fall back to the save start's line.
+                raise RouteError("zone %s has no start point for a flight that starts as a new game"
+                                 % zone.get("index"))
+            self._a = _numbers(point, 3)
             self._b = _numbers(position.get("B"), 3)
             yaw = (zone.get("orientation") or {}).get("yaw_deg")
             if isinstance(yaw, (int, float)) and not isinstance(yaw, bool):
@@ -264,21 +285,25 @@ def _median(values):
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
-def check_track(zone, rows, tolerances=None):
+def check_track(zone, rows, tolerances=None, start=None):
     """Compare a pass's camera samples with the zone's track.
 
+    start: how the run started, "save" (also None) or "new_game": a straight zone is judged against the line
+    from that start's point (see Track). The tolerances are the same for both.
+
     Returns a dict: status (pass, fail, unknown), reasons (plain sentences for a fail or an
-    unknown), and the numbers: rows, max_error_m and max_error_at_s (the largest distance of
-    a sample from the route at its best-fitting time), tolerance_m, lag_median_s, lag_max_s,
-    lag_limit_s, late_rows, early_rows, off_rows, max_yaw_error_deg, yaw_tolerance_deg,
+    unknown), start (the start whose line judged the samples), and the numbers: rows, max_error_m and
+    max_error_at_s (the largest distance of a sample from the route at its best-fitting time), tolerance_m,
+    lag_median_s, lag_max_s, lag_limit_s, late_rows, early_rows, off_rows, max_yaw_error_deg, yaw_tolerance_deg,
     end_error_m, max_gap_s.
     """
     limits = dict(DEFAULT_TOLERANCES)
     limits.update(tolerances or {})
-    track = Track(zone)
+    track = Track(zone, start)
     yaw_limit = limits["yaw_deg_linear_zones"] if track.kind == "linear" else limits["yaw_deg_path_zones"]
     result = {
-        "status": "unknown", "reasons": [], "rows": len(rows), "max_error_m": None, "max_error_at_s": None,
+        "status": "unknown", "reasons": [], "start": track.start,
+        "rows": len(rows), "max_error_m": None, "max_error_at_s": None,
         "tolerance_m": limits["position_m"], "lag_median_s": None, "lag_max_s": None, "lag_limit_s": limits["lag_max_s"],
         "late_rows": 0, "early_rows": 0, "off_rows": 0, "max_yaw_error_deg": None, "yaw_tolerance_deg": yaw_limit,
         "end_error_m": None, "max_gap_s": None,

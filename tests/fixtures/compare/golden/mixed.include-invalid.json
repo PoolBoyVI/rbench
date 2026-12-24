@@ -1,0 +1,599 @@
+{
+ "builds": [
+  {
+   "build": "rel-v1.0.0-0a0a0a0a",
+   "fps": 40.0,
+   "fps_pooled": 39.6,
+   "fps_runs": [
+    40.0
+   ],
+   "label": "alder v1.0.0 (release, exe 0a0a0a0a)",
+   "low_1pct_fps": 24.0,
+   "n_runs": 2,
+   "n_used": 1,
+   "n_valid": 1,
+   "p50_ms": 24.6,
+   "p50_spread_pct": null,
+   "ram_mb": null,
+   "runner": "alder",
+   "runs": [
+    "20261105T090000Z-alder-a",
+    "20261105T091000Z-alder-a"
+   ],
+   "spread_pct": null,
+   "vram_mb": null,
+   "zones": [
+    {
+     "fps": 42.0,
+     "low_1pct_fps": 29.4,
+     "n": 1,
+     "name": "island-road",
+     "p50_ms": 23.6,
+     "p50_spread_pct": null,
+     "spread_pct": null,
+     "zone": 1
+    },
+    {
+     "fps": 38.0,
+     "low_1pct_fps": 26.6,
+     "n": 1,
+     "name": "downtown",
+     "p50_ms": 25.6,
+     "p50_spread_pct": null,
+     "spread_pct": null,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "fps": 36.2,
+   "fps_pooled": 35.838,
+   "fps_runs": [
+    36.0,
+    36.4
+   ],
+   "label": "Birch v2.0.0 (release, exe 0b0b0b0b)",
+   "low_1pct_fps": 21.72,
+   "n_runs": 3,
+   "n_used": 2,
+   "n_valid": 2,
+   "p50_ms": 27.4,
+   "p50_spread_pct": 1.46,
+   "ram_mb": null,
+   "runner": "birch",
+   "runs": [
+    "20261105T092000Z-birch-a",
+    "20261105T093000Z-birch-a",
+    "20261105T094000Z-birch-a"
+   ],
+   "spread_pct": 1.1,
+   "vram_mb": null,
+   "zones": [
+    {
+     "fps": 38.2,
+     "low_1pct_fps": 26.740000000000002,
+     "n": 2,
+     "name": "island-road",
+     "p50_ms": 26.4,
+     "p50_spread_pct": 1.52,
+     "spread_pct": 1.05,
+     "zone": 1
+    },
+    {
+     "fps": 34.2,
+     "low_1pct_fps": 23.939999999999998,
+     "n": 2,
+     "name": "downtown",
+     "p50_ms": 28.4,
+     "p50_spread_pct": 1.41,
+     "spread_pct": 1.17,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v3.0.0-0c0c0c0c",
+   "fps": 33.0,
+   "fps_pooled": 32.67,
+   "fps_runs": [
+    33.0
+   ],
+   "label": "spruce v3.0.0 (release, exe 0c0c0c0c)",
+   "low_1pct_fps": 19.8,
+   "n_runs": 2,
+   "n_used": 1,
+   "n_valid": 1,
+   "p50_ms": 30.0,
+   "p50_spread_pct": null,
+   "ram_mb": null,
+   "runner": "spruce",
+   "runs": [
+    "20261105T095000Z-spruce-a",
+    "20261105T100000Z-spruce-a"
+   ],
+   "spread_pct": null,
+   "vram_mb": null,
+   "zones": [
+    {
+     "fps": 35.0,
+     "low_1pct_fps": 24.5,
+     "n": 1,
+     "name": "island-road",
+     "p50_ms": 29.0,
+     "p50_spread_pct": null,
+     "spread_pct": null,
+     "zone": 1
+    },
+    {
+     "fps": 31.0,
+     "low_1pct_fps": 21.7,
+     "n": 1,
+     "name": "downtown",
+     "p50_ms": 31.0,
+     "p50_spread_pct": null,
+     "spread_pct": null,
+     "zone": 2
+    }
+   ]
+  }
+ ],
+ "excluded": [
+  {
+   "reason": "invalid: the run failed: the script hook did not come up in time (the hook was not ready 120 s after the start; its log: empty or missing)",
+   "run": "20261105T094000Z-birch-a"
+  },
+  {
+   "reason": "invalid: the run failed: the script hook stayed inert in the runner (VISE loaded no plugin)",
+   "run": "20261105T100000Z-spruce-a"
+  },
+  {
+   "reason": "its conditions differ from the other repeats of its build: save",
+   "run": "20261105T091000Z-alder-a"
+  }
+ ],
+ "include_invalid": true,
+ "key": {
+  "blocking": {
+   "different": [
+    [
+     "hook",
+     [
+      "shvi",
+      "vise"
+     ]
+    ]
+   ],
+   "same": [
+    [
+     "route",
+     "virage-reference (fingerprint a1b2c3d4e5f6)"
+    ],
+    [
+     "zones",
+     "1, 2"
+    ],
+    [
+     "preset",
+     "a (sha256 pra)"
+    ],
+    [
+     "title temporal AA",
+     "1"
+    ],
+    [
+     "save",
+     "5a7e00000001"
+    ],
+    [
+     "profile container",
+     "v8 (sha256 c0c0c0c0c0c0)"
+    ],
+    [
+     "graphics card",
+     "Example GPU"
+    ],
+    [
+     "graphics driver",
+     "100.00"
+    ],
+    [
+     "display",
+     "3840x2160@60"
+    ],
+    [
+     "power",
+     "on mains, power plan Balanced"
+    ],
+    [
+     "lid",
+     "open"
+    ],
+    [
+     "drawn over the picture",
+     "nothing"
+    ],
+    [
+     "frame source",
+     "PresentMon 2.6.1, v1 metrics, start of the Present call, swap chain with the most presents"
+    ],
+    [
+     "weather",
+     "as the route sets it"
+    ],
+    [
+     "frame generation",
+     "as the preset sets it"
+    ],
+    [
+     "game settings in force",
+     "the pins and the Series X values"
+    ]
+   ]
+  },
+  "caveat": {
+   "different": [
+    [
+     "warm state",
+     [
+      "warm lap",
+      "none"
+     ]
+    ],
+    [
+     "frames shown",
+     [
+      "through Streamline",
+      "without Streamline"
+     ]
+    ],
+    [
+     "hook build",
+     [
+      "hook pack 1",
+      "hook d1d1d1d1"
+     ]
+    ],
+    [
+     "plugin build",
+     [
+      "hook pack 1",
+      "plugin e1e1e1e1"
+     ]
+    ],
+    [
+     "runner rights",
+     [
+      "standard (medium integrity)",
+      "inherit (high integrity)"
+     ]
+    ],
+    [
+     "tool version",
+     [
+      "0.1.0",
+      "0.4.0"
+     ]
+    ]
+   ],
+   "not_recorded": [
+    [
+     "route",
+     [
+      "20261105T093000Z-birch-a"
+     ]
+    ],
+    [
+     "save",
+     [
+      "20261105T093000Z-birch-a"
+     ]
+    ],
+    [
+     "weather",
+     [
+      "20261105T093000Z-birch-a",
+      "20261105T095000Z-spruce-a"
+     ]
+    ]
+   ],
+   "same": []
+  },
+  "information": [
+   [
+    "runner build",
+    [
+     "v1.0.0 (release, exe 0a0a0a0a)",
+     "v2.0.0 (release, exe 0b0b0b0b)",
+     "v3.0.0 (release, exe 0c0c0c0c)"
+    ]
+   ],
+   [
+    "save kind",
+    [
+     "own"
+    ]
+   ],
+   [
+    "graphics vendor verified",
+    [
+     "nvidia",
+     "nvidia (verified)"
+    ]
+   ]
+  ],
+  "unknown": []
+ },
+ "lead": {
+  "caveats": [
+   "warm state differs (alder: warm lap; Birch: none)",
+   "frames shown differs (alder: through Streamline; Birch: without Streamline)",
+   "hook build differs (alder: hook pack 1; Birch: hook d1d1d1d1)",
+   "plugin build differs (alder: hook pack 1; Birch: plugin e1e1e1e1)",
+   "runner rights differs (alder: standard (medium integrity); Birch: inherit (high integrity))",
+   "tool version differs (alder: 0.1.0; Birch: 0.4.0)",
+   "route not recorded in 1 run",
+   "save not recorded in 1 run",
+   "weather not recorded in 1 run"
+  ],
+  "margin_pct": 10.5,
+  "noise_mean_pct": 3.0,
+  "noise_median_pct": 3.0,
+  "p50_longer_pct": 11.4,
+  "text": "alder leads Birch by 10.5 % in the mean of zones; Birch's median frame time is 11.4 % longer: beyond the 3 % noise rule; caveat: warm state differs (alder: warm lap; Birch: none); frames shown differs (alder: through Streamline; Birch: without Streamline); hook build differs (alder: hook pack 1; Birch: hook d1d1d1d1); plugin build differs (alder: hook pack 1; Birch: plugin e1e1e1e1); runner rights differs (alder: standard (medium integrity); Birch: inherit (high integrity)); tool version differs (alder: 0.1.0; Birch: 0.4.0); route not recorded in 1 run; save not recorded in 1 run; weather not recorded in 1 run",
+  "warnings": [
+   "alder: one valid run: its spread is not known"
+  ],
+  "winner": "alder",
+  "winner_build": "rel-v1.0.0-0a0a0a0a"
+ },
+ "metric": "fps_mean_of_zones",
+ "not_ranked": [
+  {
+   "build": "rel-v3.0.0-0c0c0c0c",
+   "fields": [
+    "hook"
+   ],
+   "label": "spruce v3.0.0 (release, exe 0c0c0c0c)",
+   "reason": "not ranked: hook differs",
+   "runner": "spruce"
+  }
+ ],
+ "pooled": [
+  {
+   "build": "rel-v1.0.0-0a0a0a0a",
+   "fps": 39.6,
+   "runner": "alder"
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "fps": 35.838,
+   "runner": "birch"
+  },
+  {
+   "build": "rel-v3.0.0-0c0c0c0c",
+   "fps": 32.67,
+   "runner": "spruce"
+  }
+ ],
+ "ranking": [
+  {
+   "build": "rel-v1.0.0-0a0a0a0a",
+   "delta_pct": 0.0,
+   "fps": 40.0,
+   "label": "alder v1.0.0 (release, exe 0a0a0a0a)",
+   "rank": 1,
+   "runner": "alder"
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "delta_pct": -9.5,
+   "fps": 36.2,
+   "label": "Birch v2.0.0 (release, exe 0b0b0b0b)",
+   "rank": 2,
+   "runner": "birch"
+  }
+ ],
+ "runs": [
+  {
+   "build": "rel-v1.0.0-0a0a0a0a",
+   "build_label": "v1.0.0 (release, exe 0a0a0a0a)",
+   "fps_mean_of_zones": 40.0,
+   "fps_pooled": 39.6,
+   "frametime_p50_ms": 24.6,
+   "id": "20261105T090000Z-alder-a",
+   "low_1pct_fps": 24.0,
+   "memory": null,
+   "repeat": 1,
+   "runner": "alder",
+   "screenshots": [],
+   "used": true,
+   "verdict": "valid",
+   "zones": [
+    {
+     "fps": 42.0,
+     "low_1pct_fps": 29.4,
+     "name": "island-road",
+     "p50_ms": 23.6,
+     "zone": 1
+    },
+    {
+     "fps": 38.0,
+     "low_1pct_fps": 26.6,
+     "name": "downtown",
+     "p50_ms": 25.6,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v1.0.0-0a0a0a0a",
+   "build_label": "v1.0.0 (release, exe 0a0a0a0a)",
+   "fps_mean_of_zones": 40.4,
+   "fps_pooled": 39.996,
+   "frametime_p50_ms": 24.7,
+   "id": "20261105T091000Z-alder-a",
+   "low_1pct_fps": 24.24,
+   "memory": null,
+   "repeat": 2,
+   "runner": "alder",
+   "screenshots": [],
+   "used": false,
+   "verdict": "valid",
+   "zones": [
+    {
+     "fps": 42.4,
+     "low_1pct_fps": 29.68,
+     "name": "island-road",
+     "p50_ms": 23.7,
+     "zone": 1
+    },
+    {
+     "fps": 38.4,
+     "low_1pct_fps": 26.88,
+     "name": "downtown",
+     "p50_ms": 25.7,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "build_label": "v2.0.0 (release, exe 0b0b0b0b)",
+   "fps_mean_of_zones": 36.0,
+   "fps_pooled": 35.64,
+   "frametime_p50_ms": 27.2,
+   "id": "20261105T092000Z-birch-a",
+   "low_1pct_fps": 21.6,
+   "memory": null,
+   "repeat": 1,
+   "runner": "birch",
+   "screenshots": [],
+   "used": true,
+   "verdict": "valid_with_warnings",
+   "zones": [
+    {
+     "fps": 38.0,
+     "low_1pct_fps": 26.6,
+     "name": "island-road",
+     "p50_ms": 26.2,
+     "zone": 1
+    },
+    {
+     "fps": 34.0,
+     "low_1pct_fps": 23.8,
+     "name": "downtown",
+     "p50_ms": 28.2,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "build_label": "v2.0.0 (release, exe 0b0b0b0b)",
+   "fps_mean_of_zones": 36.4,
+   "fps_pooled": 36.036,
+   "frametime_p50_ms": 27.6,
+   "id": "20261105T093000Z-birch-a",
+   "low_1pct_fps": 21.84,
+   "memory": null,
+   "repeat": 2,
+   "runner": "birch",
+   "screenshots": [],
+   "used": true,
+   "verdict": "valid_with_warnings",
+   "zones": [
+    {
+     "fps": 38.4,
+     "low_1pct_fps": 26.88,
+     "name": "island-road",
+     "p50_ms": 26.6,
+     "zone": 1
+    },
+    {
+     "fps": 34.4,
+     "low_1pct_fps": 24.08,
+     "name": "downtown",
+     "p50_ms": 28.6,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v2.0.0-0b0b0b0b",
+   "build_label": "v2.0.0 (release, exe 0b0b0b0b)",
+   "fps_mean_of_zones": null,
+   "fps_pooled": null,
+   "frametime_p50_ms": null,
+   "id": "20261105T094000Z-birch-a",
+   "low_1pct_fps": null,
+   "memory": null,
+   "repeat": 3,
+   "runner": "birch",
+   "screenshots": [],
+   "used": false,
+   "verdict": "invalid",
+   "zones": []
+  },
+  {
+   "build": "rel-v3.0.0-0c0c0c0c",
+   "build_label": "v3.0.0 (release, exe 0c0c0c0c)",
+   "fps_mean_of_zones": 33.0,
+   "fps_pooled": 32.67,
+   "frametime_p50_ms": 30.0,
+   "id": "20261105T095000Z-spruce-a",
+   "low_1pct_fps": 19.8,
+   "memory": null,
+   "repeat": 1,
+   "runner": "spruce",
+   "screenshots": [],
+   "used": true,
+   "verdict": "valid",
+   "zones": [
+    {
+     "fps": 35.0,
+     "low_1pct_fps": 24.5,
+     "name": "island-road",
+     "p50_ms": 29.0,
+     "zone": 1
+    },
+    {
+     "fps": 31.0,
+     "low_1pct_fps": 21.7,
+     "name": "downtown",
+     "p50_ms": 31.0,
+     "zone": 2
+    }
+   ]
+  },
+  {
+   "build": "rel-v3.0.0-0c0c0c0c",
+   "build_label": "v3.0.0 (release, exe 0c0c0c0c)",
+   "fps_mean_of_zones": null,
+   "fps_pooled": null,
+   "frametime_p50_ms": null,
+   "id": "20261105T100000Z-spruce-a",
+   "low_1pct_fps": null,
+   "memory": null,
+   "repeat": 2,
+   "runner": "spruce",
+   "screenshots": [],
+   "used": false,
+   "verdict": "invalid",
+   "zones": []
+  }
+ ],
+ "schema": "rbench-compare-1",
+ "zone_leads": [
+  {
+   "text": "alder, +9.9 % over Birch",
+   "winner": "alder",
+   "zone": 1
+  },
+  {
+   "text": "alder, +11.1 % over Birch",
+   "winner": "alder",
+   "zone": 2
+  }
+ ]
+}

@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import camcheck, route, runners
+from rbench import camcheck, pins, route, runners
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURE = os.path.join(REPO, "tests", "fixtures", "virage")
@@ -32,6 +32,9 @@ COMMIT = "67c564ae59797324b91905f79396ffd505b72144"
 # status and max_error_m within 0.001 m (design 7.2 row B).
 BEFORE = {"alder-0.7.4": 6.707240330668869e-05, "birch-1.1.0": 7.200290381621189e-05,
           "spruce-2.7": 7.120437706190993e-05}
+# The height of a straight zone's start point by zone: (A, after a save; A_new_game, after a new game). The first of
+# each pair is the value committed before the new-game start was added: adding it moved no save-start point.
+START_Z = {1: (19.047, 18.962), 2: (17.447, 17.362), 3: (15.987, 15.902), 4: (36.977, 36.892)}
 
 
 def load_tool():
@@ -102,14 +105,22 @@ class RegenerationTest(unittest.TestCase):
     def test_camera_model_of_every_zone_flies_its_settings(self):
         for zone in self.made["zones"]:
             track = camcheck.Track(zone)
+            new_game = camcheck.Track(zone, "new_game")
             start = [float(v) for v in zone["settings"]["FLIGHT_START"].split()]
             end = [float(v) for v in zone["settings"]["FLIGHT_END"].split()]
             with self.subTest(zone=zone["index"]):
                 self.assertEqual(track.seconds, float(zone["settings"]["SCENARIO_SECONDS"]))
+                self.assertEqual(new_game.seconds, track.seconds)
+                self.assertEqual(new_game.end, track.end)
                 if zone["position"]["model"] == "linear":
                     self.assertAlmostEqual(track.position(0)[2], start[2] + mr.START_READBACK_DZ_M + mr.EYE_DZ_M, 6)
                     self.assertAlmostEqual(track.end[2], end[2] + mr.EYE_DZ_M, 6)
                     self.assertEqual(track.position(0)[:2], tuple(start[:2]))
+                    # A new game: the same place and heading, the start height of its own.
+                    self.assertAlmostEqual(new_game.position(0)[2],
+                                           start[2] + mr.START_READBACK_DZ_NEW_GAME_M + mr.EYE_DZ_M, 6)
+                    self.assertEqual(new_game.position(0)[:2], tuple(start[:2]))
+                    self.assertEqual(new_game.yaw(0), track.yaw(0))
                 else:
                     for got, want in zip(track.position(0), start):
                         self.assertAlmostEqual(got, want, 9)
@@ -117,6 +128,57 @@ class RegenerationTest(unittest.TestCase):
                         self.assertAlmostEqual(got, want, 9)
                     self.assertEqual(len(zone["position"]["waypoints"]), zone["path_rows"])
                     self.assertEqual(zone["position"]["waypoints"][-1][0], zone["duration_s"])
+                    # A recorded path is flown as recorded: no start height is in it.
+                    for seconds in (0.0, 1.0, zone["duration_s"] / 2.0, float(zone["duration_s"])):
+                        self.assertEqual(new_game.position(seconds), track.position(seconds))
+                        self.assertEqual(new_game.yaw(seconds), track.yaw(seconds))
+
+    def test_a_straight_zone_has_a_start_point_for_each_start(self):
+        straight = []
+        for zone in self.made["zones"]:
+            position = zone["position"]
+            with self.subTest(zone=zone["index"]):
+                if position["model"] != "linear":
+                    self.assertNotIn("A_new_game", position)
+                    self.assertNotIn("derivation_new_game", position)
+                    continue
+                straight.append(zone["index"])
+                start = [float(v) for v in zone["settings"]["FLIGHT_START"].split()]
+                self.assertEqual((position["A"][2], position["A_new_game"][2]), START_Z[zone["index"]])
+                self.assertEqual(position["A_new_game"][:2], start[:2])
+                self.assertEqual(position["A"][:2], start[:2])
+                self.assertEqual(list(position), ["model", "formula", "T", "A", "B", "derivation", "A_new_game",
+                                                  "derivation_new_game"])
+                for piece in ("A_new_game in place of A", "sources.start_readback_dz_new_game_m",
+                              "= %.3f " % mr.START_READBACK_DZ_NEW_GAME_M):
+                    self.assertIn(piece, position["derivation_new_game"])
+                self.assertNotIn("new_game", position["derivation"].lower())
+        self.assertEqual(straight, sorted(START_Z))
+
+    def test_the_new_game_start_height_and_where_it_comes_from(self):
+        self.assertEqual((mr.START_READBACK_DZ_M, mr.START_READBACK_DZ_NEW_GAME_M), (1.027, 0.942))
+        sources = self.made["sources"]
+        self.assertEqual(sources["start_readback_dz_m"]["value"], 1.027)
+        self.assertNotIn("new game", sources["start_readback_dz_m"]["provenance"])
+        block = sources["start_readback_dz_new_game_m"]
+        self.assertEqual(sorted(block), ["provenance", "value"])
+        self.assertEqual(block["value"], 0.942)
+        self.assertEqual(block["provenance"], mr.START_READBACK_NEW_GAME_PROVENANCE)
+        # The figures of the measurement, what they give and how good it is, and how to measure again.
+        for piece in ("2026-12-23", "seven flights of two runners", "VIrage 0.7.3", "started as a new game",
+                      "0.0836 m too low in the 60-second zones", "0.0833 m in the 51-second zone",
+                      "1.027 - 0.085 = 0.942 m", "from 0.0846 to 0.0851 m", "good to about 0.0005 m",
+                      "crates/virage/src/flight.rs:577, 587 and 634", "To be measured again",
+                      "phase flight event less FLIGHT_START z"):
+            self.assertIn(piece, block["provenance"])
+        self.assertEqual(self.committed["sources"]["start_readback_dz_new_game_m"], block)
+
+    def test_the_height_was_measured_with_the_pinned_flight_file(self):
+        # The start height of a new game was measured with one version of VIrage's flight file. A build that pins
+        # another version must measure it again (and say so here) before its flights are judged by this height.
+        pinned = pins.load(pins.pins_path())["virage"]["version"]
+        self.assertEqual(mr.NEW_GAME_MEASURED_WITH, pinned,
+                         "measure START_READBACK_DZ_NEW_GAME_M again with the pinned flight file")
 
     def test_no_foreign_data_or_analysis_in_the_file(self):
         text = mr.route_text(self.made)

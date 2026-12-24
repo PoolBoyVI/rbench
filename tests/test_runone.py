@@ -19,7 +19,7 @@ BASE_ENV = {
     "PATH": "C:\\Windows", "SystemRoot": "C:\\Windows",
     "LARP_DATA_DIR": "C:\\elsewhere", "larp_cache_dir": "lower case is the same name on Windows",
     "BIRCH_NO_MODS": "1", "SPRUCE_FULLSCREEN": "1", "VICTORY_LOAD_DLLS": "x",
-    "BENCHMARK_FLIGHT_START": "1 2 3", "VISE_ROOT": "x", "VKD3D_DEBUG": "x", "RBENCH_PROXY": "1",
+    "BENCHMARK_FLIGHT_START": "1 2 3", "VISE_ROOT": "x", "VIRAGE_SCOUT": "1", "VKD3D_DEBUG": "x", "RBENCH_PROXY": "1",
     "LARPX_OTHER": "kept: not a listed prefix",
 }
 

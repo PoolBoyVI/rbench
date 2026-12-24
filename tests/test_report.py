@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import difflib
 import hashlib
 import json
 import shutil
@@ -12,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import checks_support as cs
 from rbench import analyse, display, report
 from test_analyse import DEFAULT_ZONES, GOOD_RECORD, build_run, display_sample, window_of
 
@@ -1213,5 +1215,721 @@ class WeatherInAComparison(unittest.TestCase):
         self.assertIsNone(report._weather_words(self.folder([0, 0, 0, 0])))             # not told: never blocks
 
 
+class NewGameRuns(Folders):
+    """A run that started as a new game (run.json save.start): no save, flown by VIrage's flight file. Its key
+    values keep it apart from every flight from a save, and from a new game flown by another flight file. No run of
+    rbench has made such a record yet: the records are built as the settled design writes them
+    (checks_support.new_game_record)."""
+
+    FILE = cs.FLIGHT_FILE_SHA256
+    OTHER_FILE = hashlib.sha256(b"another constructed file in the place of a flight file\n").hexdigest()
+
+    def setUp(self):
+        super().setUp()
+        from rbench import route
+        self.route = route
+        self.data = route.load_route("virage-reference")
+        self.made = _fixture_helpers()
+
+    def fingerprint(self, digest=None):
+        """The fingerprint route.py gives the fixture runs' flight (zones 1 and 2 after a warm lap)."""
+        if digest is None:
+            return self.route.fingerprint(self.data, [1, 2], True)
+        return self.route.fingerprint(self.data, [1, 2], True, start="new_game", flight_file=digest)
+
+    def record(self, run_id, build, digest=None, version=cs.FLIGHT_FILE_VERSION, practice=False):
+        """run.json of a fixture run: from a save, or (with digest or practice) started as a new game."""
+        record = self.made.run_record(run_id, build)
+        record["route"]["fingerprint"] = self.fingerprint()
+        if digest or practice:
+            cs.new_game_record(record, digest, version=version, practice=practice)
+            record["route"]["fingerprint"] = self.fingerprint(self.route.PRACTICE_FLIGHT_FILE if practice else digest)
+        return record
+
+    def add(self, run_id, build, figures, digest=None, change=None, **options):
+        """A run folder with that record, valid checks and two zones of figures. change gets the record before it
+        is written."""
+        folder = os.path.join(self.root, run_id)
+        os.makedirs(folder)
+        record = self.record(run_id, build, digest, **options)
+        if change:
+            change(record)
+        self.made.write_json(os.path.join(folder, "run.json"), record)
+        self.made.write_json(os.path.join(folder, "checks.json"), self.made.checks_record(run_id))
+        zones, medians = self.made.plain(*figures)
+        self.made.write_json(os.path.join(folder, "results.json"),
+                             self.made.results_record(run_id, zones, medians, None, figures[1]))
+        return folder
+
+    def key(self, record):
+        return report.comparability_key(record, self.made.results_record(record["id"], *self.made.plain(40.0, 24.6)),
+                                        self.made.checks_record(record["id"]))
+
+    def test_the_key_values_of_a_new_game_run(self):
+        from_save = self.key(self.record("20261106T090000Z-alder-a", "alder"))
+        new_game = self.key(self.record("20261106T090000Z-alder-a", "alder", self.FILE))
+        changed = {field: new_game[field] for field in report.KEY_FIELDS if new_game[field] != from_save[field]}
+        self.assertEqual(changed, {
+            "route": "virage-reference (fingerprint %s)" % self.fingerprint(self.FILE)[:12],
+            "save": "none (new game)",
+            "hook": "virage 0.7.3 (sha256 %s)" % self.FILE[:12],
+            "hook build": "VIrage 0.7.3 (sha256 %s)" % self.FILE[:12],
+            "plugin build": "part of the flight file",
+            "save kind": "none"})
+        self.assertEqual((from_save["save"], from_save["hook"], from_save["hook build"], from_save["plugin build"]),
+                         ("5a7e00000001", "shvi", "hook pack 1", "hook pack 1"))
+        # The three that changed and block are enough to keep the two apart, each one alone.
+        self.assertEqual(report._blocking_differences(from_save, new_game), ["route", "save", "hook"])
+        for field in ("route", "save", "hook"):
+            self.assertIn(field, report.BLOCKING_FIELDS)
+            self.assertEqual(report._blocking_differences(from_save, dict(from_save, **{field: new_game[field]})),
+                             [field])
+        # A practice run stages no file: it says so, and is its own group.
+        practice = self.key(self.record("20261106T090000Z-alder-a", "alder", practice=True))
+        self.assertEqual((practice["save"], practice["hook"], practice["hook build"], practice["plugin build"]),
+                         ("none (new game)", "virage 0.7.3 (practice)", "fake", "fake"))
+        self.assertEqual(report._blocking_differences(practice, new_game), ["route", "hook"])
+
+    def test_only_what_the_record_says_makes_these_values(self):
+        def key_of(change):
+            record = self.record("20261106T090000Z-alder-a", "alder", self.FILE)
+            change(record)
+            return self.key(record)
+
+        # A hash a new-game record holds all the same is shown: a record that is wrong must not hide a save.
+        self.assertEqual(key_of(lambda record: record["save"].update(sha256="5a7e00000002"))["save"], "5a7e00000002")
+        self.assertEqual(key_of(lambda record: record["vendor"].update(save_sha256="5a7e00000003"))["save"],
+                         "5a7e00000003")
+        # Without the start in its save block a record is a flight from a save, whatever its provider is called:
+        # no save value is made up for it, and a name rbench does not know stays "not recorded".
+        for start in ("save", "new game", None, True):
+            key = key_of(lambda record: (record["save"].update(start=start), record["hook_pack"].pop("flight_file")))
+            self.assertEqual((key["save"], key["hook"], key["plugin build"]), (None, None, None), start)
+        self.assertEqual(report.comparability_key({"provider": "virage"}, {})["hook"], None)
+        self.assertEqual(report.comparability_key({"provider": "virage", "save": {"kind": "none"}}, {})["save"], None)
+        # The start alone gives the save value, the block alone the hook value.
+        key = key_of(lambda record: record["hook_pack"].pop("flight_file"))
+        self.assertEqual((key["save"], key["hook"]), ("none (new game)", None))
+        self.assertEqual(report.comparability_key({"save": {"start": "new_game"}}, {})["save"], "none (new game)")
+        key = key_of(lambda record: record["save"].update(start="save", sha256="5a7e00000001"))
+        self.assertEqual((key["save"], key["hook"]), ("5a7e00000001", "virage 0.7.3 (sha256 %s)" % self.FILE[:12]))
+        # A block with a gap still gives a value that blocks, never "not recorded".
+        for values, hook in (({"version": None}, "virage version not recorded (sha256 %s)" % self.FILE[:12]),
+                             ({"sha256": None}, "virage 0.7.3 (sha256 not recorded)"),
+                             ({"version": "0.8.0"}, "virage 0.8.0 (sha256 %s)" % self.FILE[:12])):
+            key = key_of(lambda record: record["hook_pack"]["flight_file"].update(values))
+            self.assertEqual(key["hook"], hook)
+        # Only "fake": true makes a practice run of it, for the hook and the two builds as for the fingerprint.
+        key = key_of(lambda record: record["hook_pack"]["flight_file"].update(fake="yes"))
+        self.assertEqual((key["hook"], key["hook build"], key["plugin build"]),
+                         ("virage 0.7.3 (sha256 %s)" % self.FILE[:12], "VIrage 0.7.3 (sha256 %s)" % self.FILE[:12],
+                          "part of the flight file"))
+        # The fields and their classes are the ones every run has.
+        self.assertEqual(sorted(key), sorted(report.KEY_FIELDS))
+
+    def test_a_new_game_and_a_flight_from_a_save_are_never_ranked_together(self):
+        # Two builds, the same preset and zones, one flown from a save and one as a new game.
+        from_save = self.add("20261106T090000Z-alder-a", "alder", (40.0, 24.6))
+        new_game = self.add("20261106T091000Z-birch-a", "birch", (36.0, 27.2), self.FILE)
+        data = report.compare_data([from_save, new_game])
+        self.assertEqual(data["ranking"], [])
+        self.assertEqual(data["lead"]["text"], "no lead: the builds were not made under the same conditions (route, "
+                                               "save and hook differ)")
+        self.assertIsNone(data["lead"]["winner"])
+        self.assertEqual([(item["runner"], item["fields"], item["reason"]) for item in data["not_ranked"]],
+                         [(runner, ["route", "save", "hook"],
+                           "not ranked: the builds differ in route, save and hook, and no group of builds with equal "
+                           "conditions is the largest") for runner in ("alder", "birch")])
+        self.assertEqual([field for field, _values in data["key"]["blocking"]["different"]], ["route", "save", "hook"])
+        text = report.compare([from_save, new_game])
+        self.assertIn("Lead: no lead: the builds were not made under the same conditions (route, save and hook "
+                      "differ).\n", text)
+        self.assertIn("- Birch v2.0.0 (release, exe 0b0b0b0b): not ranked: the builds differ in route, save and hook, "
+                      "and no group of builds with equal conditions is the largest.\n", text)
+        self.assertIn("- Different (blocking: builds that differ are not ranked together): route: virage-reference "
+                      "(fingerprint %s); virage-reference (fingerprint %s); save: 5a7e00000001; none (new game); "
+                      "hook: shvi; virage 0.7.3 (sha256 %s).\n"
+                      % (self.fingerprint()[:12], self.fingerprint(self.FILE)[:12], self.FILE[:12]), text)
+        # The figures are still shown, only no build is placed.
+        self.assertIn("| - | Birch v2.0.0 (release, exe 0b0b0b0b) | 36.00 | 1 of 1 | not known (one run) | not ranked "
+                      "|", text)
+        # One build flown both ways: its runs are no repeats of each other. The start most of them had stays.
+        second = self.add("20261106T092000Z-alder-a", "alder", (40.4, 24.7))
+        odd = self.add("20261106T093000Z-alder-a", "alder", (44.0, 22.0), self.FILE)
+        data = report.compare_data([from_save, second, odd])
+        self.assertEqual(data["excluded"], [{"run": "20261106T093000Z-alder-a",
+                                             "reason": "its conditions differ from the other repeats of its build: "
+                                                       "route, save, hook"}])
+        self.assertEqual(data["builds"][0]["fps_runs"], [40.0, 40.4])
+        more = self.add("20261106T094000Z-alder-a", "alder", (44.4, 22.2), self.FILE)
+        data = report.compare_data([from_save, odd, more])
+        self.assertEqual(data["excluded"], [{"run": "20261106T090000Z-alder-a",
+                                             "reason": "its conditions differ from the other repeats of its build: "
+                                                       "route, save, hook"}])
+        self.assertEqual(data["builds"][0]["fps_runs"], [44.0, 44.4])
+        # With a third build from a save the two flights from a save are ranked, and the new game stands apart.
+        third = self.add("20261106T095000Z-spruce-a", "spruce", (33.0, 30.0))
+        data = report.compare_data([from_save, new_game, third])
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "spruce"])
+        self.assertEqual([(item["runner"], item["reason"]) for item in data["not_ranked"]],
+                         [("birch", "not ranked: route, save and hook differ")])
+
+    def test_a_run_that_records_nothing_is_no_bridge_between_the_two_starts(self):
+        # A record that names no route, no save and no hook (made by hand, or damaged) differs from no run in a
+        # field it does not record. It does not say that it started a new game, so it flew from a save
+        # (runners.start_of_run): it is ranked with the flights from a save and never with a new game.
+        def nothing_recorded(record):
+            del record["route"]["fingerprint"]
+            record.update(save={}, hook_pack={}, provider=None)
+
+        from_save = self.add("20261106T090000Z-alder-a", "alder", (40.0, 24.6))
+        new_game = self.add("20261106T091000Z-birch-a", "birch", (36.0, 27.2), self.FILE)
+        bare = self.add("20261106T092000Z-spruce-a", "spruce", (33.0, 30.0), change=nothing_recorded)
+        keys = [_key_of(folder) for folder in (from_save, new_game, bare)]
+        self.assertEqual([keys[2][field] for field in ("route", "save", "hook")], [None, None, None])
+        self.assertEqual(report._blocking_differences(keys[0], keys[2]), [])
+        self.assertEqual(report._blocking_differences(keys[1], keys[2]), ["save"])
+        self.assertEqual(report._blocking_differences(keys[2], keys[1]), ["save"])
+        data = report.compare_data([from_save, new_game, bare])
+        self.assertEqual([(item["rank"], item["runner"]) for item in data["ranking"]], [(1, "alder"), (2, "spruce")])
+        self.assertEqual([(item["runner"], item["fields"], item["reason"]) for item in data["not_ranked"]],
+                         [("birch", ["save"], "not ranked: save differs")])
+        self.assertTrue(data["lead"]["text"].startswith("alder leads spruce by 21.2 % in the mean of zones"),
+                        data["lead"]["text"])
+        self.assertEqual(data["excluded"], [])
+        # Alone with the new game it is not ranked with it either, in whatever order the two are given.
+        for pair in ((new_game, bare), (bare, new_game)):
+            data = report.compare_data(list(pair))
+            self.assertEqual(data["ranking"], [])
+            self.assertEqual(data["lead"]["text"],
+                             "no lead: the builds were not made under the same conditions (save differs)")
+            self.assertEqual(sorted((item["runner"], tuple(item["fields"])) for item in data["not_ranked"]),
+                             [("birch", ("save",)), ("spruce", ("save",))])
+        # Two flights from a save of which one records no save are compared as before: no save value, no block.
+        data = report.compare_data([from_save, bare])
+        self.assertEqual(([item["runner"] for item in data["ranking"]], data["not_ranked"]), (["alder", "spruce"], []))
+        # One build flown both ways with such a record as its third repeat: the record is a repeat of the flight
+        # from a save, and the new game is left out with the fields named.
+        first = self.add("20261106T100000Z-alder-a", "alder", (40.0, 24.6))
+        odd = self.add("20261106T101000Z-alder-a", "alder", (44.0, 22.0), self.FILE)
+        third = self.add("20261106T102000Z-alder-a", "alder", (42.0, 23.0), change=nothing_recorded)
+        data = report.compare_data([first, odd, third])
+        self.assertEqual(data["excluded"], [{"run": "20261106T101000Z-alder-a",
+                                             "reason": "its conditions differ from the other repeats of its build: "
+                                                       "route, save, hook"}])
+        self.assertEqual(data["builds"][0]["fps_runs"], [40.0, 42.0])
+        # The new game and the bare record alone are no repeats of each other either.
+        data = report.compare_data([odd, third])
+        self.assertEqual([item["reason"] for item in data["excluded"]],
+                         ["its conditions differ from the other repeats of its build: save"])
+        self.assertEqual(len(data["builds"][0]["fps_runs"]), 1)
+
+    def test_two_flights_from_a_save_with_other_fingerprints_are_not_ranked_together(self):
+        # The route blocks between two flights from a save as well: the same zones without the warm lap are
+        # another flight. (No set of the golden data holds two recorded fingerprints that differ.)
+        other = self.route.fingerprint(self.data, [1, 2], False)
+        self.assertNotEqual(other, self.fingerprint())
+        first = self.add("20261106T090000Z-alder-a", "alder", (40.0, 24.6))
+        second = self.add("20261106T091000Z-birch-a", "birch", (36.0, 27.2),
+                          change=lambda record: record["route"].update(fingerprint=other))
+        self.assertEqual(report._blocking_differences(_key_of(first), _key_of(second)), ["route"])
+        data = report.compare_data([first, second])
+        self.assertEqual(data["ranking"], [])
+        self.assertEqual(data["lead"]["text"],
+                         "no lead: the builds were not made under the same conditions (route differs)")
+        self.assertEqual([(item["runner"], item["fields"]) for item in data["not_ranked"]],
+                         [("alder", ["route"]), ("birch", ["route"])])
+
+    def test_two_new_games_are_ranked_together_only_with_the_same_flight_file(self):
+        first = self.add("20261106T090000Z-alder-a", "alder", (40.0, 24.6), self.FILE)
+        same = self.add("20261106T091000Z-birch-a", "birch", (36.0, 27.2), self.FILE)
+        data = report.compare_data([first, same])
+        self.assertEqual([(item["rank"], item["runner"]) for item in data["ranking"]], [(1, "alder"), (2, "birch")])
+        self.assertEqual(data["lead"]["text"], "alder leads Birch by 11.1 % in the mean of zones; Birch's median "
+                                               "frame time is 10.6 % longer: beyond the 3 % noise rule")
+        self.assertEqual((data["not_ranked"], data["excluded"], data["lead"]["caveats"]), ([], [], []))
+        same_values = dict(data["key"]["blocking"]["same"])
+        self.assertEqual((same_values["save"], same_values["hook"]),
+                         ("none (new game)", "virage 0.7.3 (sha256 %s)" % self.FILE[:12]))
+        self.assertEqual(data["key"]["blocking"]["different"], [])
+        # Another file, under the same version number or another: another group, by the hook and by the route.
+        for name, options in (("b", {}), ("c", {"version": "0.8.0"})):
+            other = self.add("20261106T09%s000Z-birch-a" % {"b": 2, "c": 3}[name], "birch", (36.0, 27.2),
+                             self.OTHER_FILE, **options)
+            data = report.compare_data([first, other])
+            self.assertEqual(data["ranking"], [], name)
+            self.assertEqual(data["lead"]["text"], "no lead: the builds were not made under the same conditions "
+                                                   "(route and hook differ)")
+            self.assertEqual([item["reason"] for item in data["not_ranked"]],
+                             ["not ranked: the builds differ in route and hook, and no group of builds with equal "
+                              "conditions is the largest"] * 2)
+            self.assertIn(["save", "none (new game)"], data["key"]["blocking"]["same"])
+        # The same file under another version number is another group as well: the value is compared whole.
+        renamed = self.add("20261106T094000Z-birch-a", "birch", (36.0, 27.2), self.FILE, version="0.8.0")
+        self.assertEqual([item["fields"] for item in report.compare_data([first, renamed])["not_ranked"]],
+                         [["hook"], ["hook"]])
+        # A practice new game is never ranked with a flown one.
+        practice = self.add("20261106T095000Z-birch-a", "birch", (36.0, 27.2), practice=True)
+        self.assertEqual([item["fields"] for item in report.compare_data([first, practice])["not_ranked"]],
+                         [["route", "hook"], ["route", "hook"]])
+
+    def test_an_older_rbench_keeps_them_apart_by_the_route(self):
+        # Every released version reads the hook of such a record as "not recorded" (it knows two names) and its
+        # save as "not recorded" (no hash), and a value nobody recorded never blocks. The fingerprint is read as
+        # recorded by all of them, so the word of its own is what keeps the runs apart there. This proves the case
+        # of two runs only: with a third build that records no fingerprint, a released version compares no route
+        # at all and ranks the three together (docs/method.md, section 9, says so).
+        from_save = self.key(self.record("20261106T090000Z-alder-a", "alder"))
+        new_game = dict(self.key(self.record("20261106T090000Z-alder-a", "alder", self.FILE)), hook=None, save=None)
+        other_file = dict(self.key(self.record("20261106T090000Z-alder-a", "alder", self.OTHER_FILE)),
+                          hook=None, save=None)
+        self.assertEqual(report._blocking_differences(from_save, new_game), ["route"])
+        self.assertEqual(report._blocking_differences(new_game, other_file), ["route"])
+        self.assertEqual(report._blocking_differences(new_game, dict(new_game)), [])
+
+    def flown(self, run_id, zones, warm=False, digest=None, practice=False):
+        """(run folder, its record without a recorded fingerprint): what the flight code was given stands in env,
+        as route.plugin_env made it, and the way-point files lie in the folder."""
+        run_dir, _info = build_run(self.root, run_id=run_id, warm=warm,
+                                   zones=tuple((zone, "z%d" % zone, 3.0) for zone in zones))
+        passes = self.route.plan_passes(self.data, list(zones), warm)
+        new_game = bool(digest or practice)
+        env = self.route.plugin_env(self.data, passes, run_dir, start="new_game" if new_game else "save")
+        with open(os.path.join(run_dir, "run.json"), encoding="utf-8") as handle:
+            record = json.load(handle)
+        if new_game:
+            cs.new_game_record(record, digest, practice=practice)
+            del record["route"]["fingerprint"]
+        record["env"].update(env)
+        return run_dir, record
+
+    def test_a_fingerprint_computed_here_is_the_one_route_py_gives(self):
+        self.assertEqual((report.ROUTE_FINGERPRINT_SCHEMA, report.ROUTE_FINGERPRINT_SCHEMA_NEW_GAME,
+                          report.ROUTE_PRACTICE_FLIGHT_FILE, report.ROUTE_PLACEHOLDER),
+                         (self.route.STARTS["save"].schema, self.route.STARTS["new_game"].schema,
+                          self.route.PRACTICE_FLIGHT_FILE, self.route.RUN_PLACEHOLDER))
+        self.assertEqual(report.ROUTE_FINGERPRINT_SCHEMA, "rbench-route-fingerprint-1")
+        self.assertEqual(report.ROUTE_FINGERPRINT_SCHEMA_NEW_GAME, "rbench-route-fingerprint-new-game-1")
+        for index, (zones, warm) in enumerate((((1, 5), False), ((1, 5), True), ((2,), False), ((5, 6), False))):
+            with self.subTest(zones=zones, warm=warm):
+                run_dir, record = self.flown("20261106T09%d000Z-alder-a" % index, zones, warm, self.FILE)
+                self.assertNotIn("fingerprint", record["route"])
+                # What staging adds to the environment is no part of the fingerprint.
+                self.assertLessEqual({"BENCHMARK_BOOT_FALLBACK", "BENCHMARK_GAME_EXE", "VIRAGE_FLIGHT"},
+                                     set(record["env"]))
+                self.assertEqual(record["env"]["BENCHMARK_SCENARIO_STARTUP_TIMEOUT"], "1800")
+                found = report.route_fingerprint(record, run_dir)
+                self.assertEqual(found, self.route.fingerprint(self.data, list(zones), warm, start="new_game",
+                                                               flight_file=self.FILE))
+                # Never the fingerprint of the same flight from a save, and another one for another file.
+                self.assertNotEqual(found, self.route.fingerprint(self.data, list(zones), warm))
+                other = json.loads(json.dumps(record))
+                other["hook_pack"]["flight_file"]["sha256"] = self.OTHER_FILE
+                self.assertEqual(report.route_fingerprint(other, run_dir),
+                                 self.route.fingerprint(self.data, list(zones), warm, start="new_game",
+                                                        flight_file=self.OTHER_FILE))
+        # A practice run names the practice word where a flown run names its file.
+        run_dir, record = self.flown("20261106T100000Z-alder-a", (1, 5), practice=True)
+        self.assertEqual(report.route_fingerprint(record, run_dir),
+                         self.route.fingerprint(self.data, [1, 5], False, start="new_game",
+                                                flight_file=self.route.PRACTICE_FLIGHT_FILE))
+        # Without the file's hash there is no fingerprint, and never the one of a flight from a save.
+        run_dir, record = self.flown("20261106T101000Z-alder-a", (1, 5), digest=self.FILE)
+        for value in (None, "", "practice", self.FILE[:40], self.FILE.upper(), 7):
+            record["hook_pack"]["flight_file"]["sha256"] = value
+            self.assertIsNone(report.route_fingerprint(record, run_dir), value)
+        del record["hook_pack"]["flight_file"]
+        self.assertIsNone(report.route_fingerprint(record, run_dir))
+        # A recorded fingerprint is read as it is, for a new game as for every run.
+        record["route"]["fingerprint"] = "f" * 64
+        self.assertEqual(report.route_fingerprint(record, run_dir), "f" * 64)
+        # A flight from a save is recomputed as before, also when its record names a flight file by mistake.
+        run_dir, record = self.flown("20261106T102000Z-alder-a", (1, 5))
+        before = report.route_fingerprint(record, run_dir)
+        self.assertEqual(before, self.route.fingerprint(self.data, [1, 5], False))
+        record["hook_pack"] = {"flight_file": {"version": "0.7.3", "sha256": self.FILE}}
+        record["save"] = {"kind": "none"}
+        self.assertEqual(report.route_fingerprint(record, run_dir), before)
+
+    def test_the_failures_of_such_a_start_have_words(self):
+        # The sentences that were there stay letter for letter: the reports of runs already made hold them.
+        self.assertEqual({code: report.FAILURE_WORDS[code] for code in (
+            "hook_inert", "hook_timeout", "startup_timeout", "scenario_error", "runner_exited", "runner_stalled",
+            "foreign_process")}, {
+            "hook_inert": "the script hook stayed inert in the runner",
+            "hook_timeout": "the script hook did not come up in time",
+            "startup_timeout": "the game did not reach the open world in time",
+            "scenario_error": "the flight plugin reported an error",
+            "runner_exited": "the runner ended before the flight was over",
+            "runner_stalled": "the runner wrote nothing to its log for a minute",
+            "foreign_process": "another runner or engine was started on the PC during the run"})
+        new = {"flight_file_not_loaded": "VIrage's flight file was not loaded into the runner, or did not start there",
+               "flight_file_refused": "VIrage's flight file stopped before the flight",
+               "game_not_changed": "VIrage's flight file was loaded, but it did not change the game in time"}
+        self.assertEqual({code: report.FAILURE_WORDS[code] for code in new}, new)
+        self.assertEqual(len(report.FAILURE_WORDS), 10)
+        from rbench import virage
+        self.assertIn(virage.FLIGHT_FILE_REFUSED, new)
+        for words in new.values():
+            for untrue in ("hook", "plugin", "save", "accept"):
+                self.assertNotIn(untrue, words)
+        sentence = virage.START_RULES[cs.FLIGHT_FILE_VERSION]["refusals"][0][2]
+        for code, words in new.items():
+            with self.subTest(code=code):
+                run_dir = self.run_folder(run_id="20261106T09%d000Z-alder-a" % len(os.listdir(self.root)),
+                                          status="failed", failure={"code": code, "detail": sentence})
+                self.edit_run(run_dir, lambda record: cs.new_game_record(record))
+                text = report.write_report(run_dir)
+                self.assertIn("- the run failed: %s (%s)" % (words, sentence), text)
+                self.assertNotIn(code, text.split("## Checks")[0].replace("flag %s" % code, ""))
+
+    def test_a_missing_profile_container_is_told_without_accept_presses(self):
+        today = ("the game's settings profile container was not in the run's data folder, so the game may have shown "
+                 "its first-run setup and the accept presses may have clicked through it; its profile options were "
+                 "not those of the other runs (flag no_profile_container)")
+        new_game = ("the game's settings profile container was not in the run's data folder, so its profile options "
+                    "were not those of the other runs (flag no_profile_container)")
+        self.assertEqual(report.FLAG_WORDS["no_profile_container"], today)
+        self.assertEqual(report.flag_words("no_profile_container"), today)
+        self.assertEqual(report.flag_words("no_profile_container", {"save": {"kind": "own"}}), today)
+        self.assertEqual(report.flag_words("no_profile_container", {"save": {"start": "new_game"}}), new_game)
+        # Every other flag reads the same for both starts, and a flag without words is still named.
+        for flag in report.FLAG_WORDS:
+            if flag != "no_profile_container":
+                self.assertEqual(report.flag_words(flag, {"save": {"start": "new_game"}}), report.FLAG_WORDS[flag])
+        self.assertEqual(report.flag_words("constructed_flag", {"save": {"start": "new_game"}}),
+                         "flag constructed_flag")
+        for start, words in ((None, today), ("new_game", new_game)):
+            with self.subTest(start=start):
+                run_dir = self.run_folder(run_id="20261106T09%d000Z-alder-a" % len(os.listdir(self.root)),
+                                          flags=("no_profile_container",))
+                if start:
+                    self.edit_run(run_dir, lambda record: cs.new_game_record(record))
+                text = report.write_report(run_dir)
+                self.assertIn("Note: %s." % words, text)
+                self.assertEqual(report.run_detail(run_dir)["flags"],
+                                 [{"flag": "no_profile_container", "text": words}])
+                # What flew the run: a run from a save reads as it always did.
+                self.assertIn("| Hook and input | %s |\n" % (
+                    "provider virage (VIrage's flight file 0.7.3), input none" if start
+                    else "provider shvi, input keys"), text)
+
+
+# ---- golden data: what this code makes of the runs that exist (tests/fixtures/compare/golden)
+#
+# A run that was made keeps its place: its key values decide which runs it is ranked with, so a change to rbench
+# must give every existing record the values it gets today. The golden files hold them. keys.json has each key
+# field with its value for every run of the fixture sets and for the record shapes built below; for each set of
+# runs there is the Compare page's data (compare_data) and the command line's text (compare), without and with
+# the invalid runs.
+#
+# WRITING THE FILES AGAIN IS ONLY RIGHT WHEN A CHANGE OF EXISTING RANKINGS IS WANTED AND APPROVED. A golden test
+# that fails says that runs people already have would be ranked or worded differently. Report that; do not write
+# the files again to make the test pass. After the approval,
+#
+#     python -I tests/test_report.py --write-compare-golden
+#
+# writes them again and runs no test. The commit then shows, line by line, what changed for existing runs.
+
+GOLDEN = os.path.join(FIXTURES, "golden")
+GOLDEN_FLAG = "--write-compare-golden"
+GOLDEN_NOTE = "README.txt"                  # says what the folder holds; written by hand, never by the flag
+COMMITTED_SETS = ("repeats", "spread", "single")
+OLD_RUN = os.path.join(REPO, "tests", "fixtures", "runs", "rbench-run-1-birch")
+
+
+def _fixture_helpers():
+    """make_fixtures.py of the committed sets: the records built here are made with its helpers."""
+    sys.path.insert(0, FIXTURES)
+    try:
+        import make_fixtures
+    finally:
+        sys.path.remove(FIXTURES)
+    return make_fixtures
+
+
+def _key_of(folder):
+    """A run folder's key, asked for as the comparison and the run page ask for it."""
+    item = report.load_run(folder)
+    return report.comparability_key(item["run"], item["results"], item["checks"], item["dir"])
+
+
+def _json_text(value):
+    return json.dumps(value, indent=1, sort_keys=True) + "\n"
+
+
+def _edit_json(path, change):
+    with open(path, encoding="utf-8") as handle:
+        data = json.load(handle)
+    change(data)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(data, handle, indent=1, sort_keys=True)
+        handle.write("\n")
+
+
+def write_mixed_set(root):
+    """Writes the set "mixed" below root and returns its run folders in order. The committed sets hold one shape of
+    record (provider shvi, a save hash, a recorded fingerprint, a hook pack with a version, every run complete).
+    This set has the shapes they lack:
+
+      alder 1   as the committed sets; its frames went through Streamline and the weather held
+      alder 2   a repeat that flew another save: left out of its build
+      birch 1   every caveat field differs from alder's: no warm lap, no Streamline, hook and plugin known by their
+                hashes only, the runner's rights inherited, a later rbench; the weather held
+      birch 2   a repeat without a save hash and without a route fingerprint: a value nobody recorded never blocks
+      birch 3   a repeat that failed (the hook did not come up in time), flown without the profile container
+      spruce 1  provider vise: not ranked with the two shvi builds
+      spruce 2  a repeat that failed (the hook stayed inert)
+    """
+    made = _fixture_helpers()
+    folders = []
+
+    def add(run_id, build, figures, *changes, streamline=None, weather=False):
+        folder = os.path.join(root, "mixed", run_id)
+        os.makedirs(folder)
+        record = made.run_record(run_id, build)
+        for change in changes:
+            change(record)
+        made.write_json(os.path.join(folder, "run.json"), record)
+        checks = made.checks_record(run_id)
+        if streamline:
+            checks["checks"].append({"id": "conditions.streamline", "scope": "run", "status": streamline,
+                                     "expected": "", "observed": "", "evidence": "synthetic"})
+            if streamline == "warn":
+                checks["verdict"] = "valid_with_warnings"
+        made.write_json(os.path.join(folder, "checks.json"), checks)
+        if figures:
+            zones, medians = made.plain(*figures)
+            results = made.results_record(run_id, zones, medians, None, figures[1])
+        else:
+            # A run that ended before its first flight, as the analysis leaves it (cut to what report reads).
+            results = {"schema": "rbench-results-1", "run": run_id, "frame_source": made.FRAME_SOURCE, "zones": [],
+                       "overall": {"fps_mean": None, "frametime_p50_ms": None, "low_1pct_fps": None, "zones": []},
+                       "fps_mean_of_zones": None,
+                       "capture_health": {"ok": False, "problems": ["PresentMon wrote no capture file"],
+                                          "warnings": []}}
+        made.write_json(os.path.join(folder, "results.json"), results)
+        if weather:
+            with open(os.path.join(folder, "scenario.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
+                for event, name in (("phase", "flight"), ("checkpoint", "half"), ("finish", "flyover")):
+                    handle.write(json.dumps({"event": event, "name": name, "weather_hash": 7}) + "\n")
+        folders.append(folder)
+
+    def other_save(record):
+        record["save"]["sha256"] = "5a7e00000002"
+
+    def caveats(record):
+        # version None: the hook pack's own record could not be read, so only the two files' hashes are known.
+        record["hook_pack"].update(version=None, hook_sha256="d1d1d1d1", plugin_sha256="e1e1e1e1")
+        record["route"]["warm_lap"] = False
+        record["runner"].update(rights_setting="inherit", integrity="high")
+        record["tool_version"] = "0.4.0"
+
+    def unrecorded(record):
+        record["save"].update(sha256=None, snapshot=None)
+        del record["route"]["fingerprint"]
+
+    def no_container(record):
+        record["profile_container"] = {"in_place": False}
+        record["flags"].append("no_profile_container")
+
+    def vise(record):
+        record.update(provider="vise", input="script")
+        record["hook_pack"].update(provider="vise", hook_sha256="d2d2d2d2")
+        record["machine"]["gpu_vendor_verified"] = True
+
+    def failed(code, detail):
+        return lambda record: record.update(status="failed", failure={"code": code, "detail": detail})
+
+    add("20261105T090000Z-alder-a", "alder", (40.0, 24.6), streamline="pass", weather=True)
+    add("20261105T091000Z-alder-a", "alder", (40.4, 24.7), other_save, streamline="pass")
+    add("20261105T092000Z-birch-a", "birch", (36.0, 27.2), caveats, streamline="warn", weather=True)
+    add("20261105T093000Z-birch-a", "birch", (36.4, 27.6), caveats, unrecorded, streamline="warn")
+    add("20261105T094000Z-birch-a", "birch", None, caveats, no_container,
+        failed("hook_timeout", "the hook was not ready 120 s after the start; its log: empty or missing"))
+    add("20261105T095000Z-spruce-a", "spruce", (33.0, 30.0), vise, streamline="pass")
+    add("20261105T100000Z-spruce-a", "spruce", None, vise, failed("hook_inert", "VISE loaded no plugin"))
+    return folders
+
+
+def shape_keys(scratch):
+    """{name: key} of the record shapes that stand in no set. The folders some of them need are made below scratch."""
+    made = _fixture_helpers()
+    keys = {"tests/fixtures/runs/rbench-run-1-birch": _key_of(OLD_RUN)}
+
+    # A run of the first record format has no recorded fingerprint: its route key is computed from its env and, when
+    # a pass flew way-points, from the bytes of that file. The committed old run flies straight lines only.
+    for name, with_file in (("with a way-point file", True), ("whose way-point file is gone", False)):
+        folder = os.path.join(scratch, "old-run-%s" % ("with" if with_file else "without"))
+        shutil.copytree(OLD_RUN, folder)
+        _edit_json(os.path.join(folder, "run.json"), lambda record: record["env"].update(
+            BENCHMARK_P2_FLIGHT_PATH=record["env"]["BENCHMARK_RUN_DIR"] + "\\p2-path.csv"))
+        if with_file:
+            with open(os.path.join(folder, "p2-path.csv"), "wb") as handle:
+                handle.write(b"t,x,y,z\r\n0.0,-765.245,-810.482,15.82\r\n60.0,-710.06,-515.601,15.82\r\n")
+        keys["shape: an old run %s" % name] = _key_of(folder)
+
+    # The record most tests of this file use (rbench-run-1, hook, plugin and save only in the vendor block).
+    run_dir, _info = build_run(scratch)
+    analyse.analyse_run(run_dir)
+    write_checks(run_dir)
+    keys["shape: a run as the tests of this file build it"] = _key_of(run_dir)
+
+    fake = made.run_record("20261105T110000Z-alder-a", "alder")
+    fake.update(flags=["fake"], hook_pack={"version": None, "provider": "shvi", "fake": True})
+    fake["save"].update(sha256=None, snapshot=None)
+    keys["shape: a fake run"] = report.comparability_key(
+        fake, made.results_record(fake["id"], *made.plain(40.0, 24.6)), made.checks_record(fake["id"]))
+
+    timed = made.run_record("20261105T120000Z-alder-timed", "alder")
+    del timed["profile_container"]              # a timed run prepares no data folder
+    timed.update(mode="timed", provider=None, input=None, hook_pack={}, save={}, job=None,
+                 preset={"name": "as-played", "sha256": None, "content_sha256": None},
+                 route={"name": "timed", "sha256": None, "fingerprint": "7a7a7a7a7a7a7a7a", "zones": [1],
+                        "warm_lap": False, "scene": "Beach", "seconds": 60},
+                 timed={"scene": "Beach", "seconds": 60,
+                        "game_log": {"frame_generation": {"state": "on", "factor": 2, "line": "synthetic"}}})
+    timed["runner"].update(rights_setting=None, integrity=None)
+    keys["shape: a timed run"] = report.comparability_key(timed, {"frame_source": made.FRAME_SOURCE}, None)
+
+    keys["shape: a record that only names a provider rbench does not know"] = report.comparability_key(
+        {"provider": "other"}, {})
+    keys["shape: an empty record"] = report.comparability_key({}, {})
+    return keys
+
+
+def golden_now(scratch, fixtures=FIXTURES):
+    """{file name: text}: the golden files as this code makes them now. The committed sets are read from fixtures;
+    the folders built here are made below scratch (an empty folder), and nothing is written anywhere else."""
+    os.makedirs(scratch, exist_ok=True)
+    sets = {}
+    for name in COMMITTED_SETS:
+        folder = os.path.join(fixtures, name)
+        sets[name] = [os.path.join(folder, item) for item in sorted(os.listdir(folder))]
+    sets["mixed"] = write_mixed_set(scratch)
+    keys = {"%s/%s" % (name, os.path.basename(folder)): _key_of(folder)
+            for name, folders in sets.items() for folder in folders}
+    keys.update(shape_keys(scratch))
+    files = {"keys.json": _json_text(keys)}
+    for name, folders in sets.items():
+        for mark, invalid in (("", False), (".include-invalid", True)):
+            files["%s%s.json" % (name, mark)] = _json_text(report.compare_data(folders, include_invalid=invalid))
+            files["%s%s.md" % (name, mark)] = report.compare(folders, include_invalid=invalid)
+    return files
+
+
+def stored_golden(name, folder=GOLDEN):
+    with open(os.path.join(folder, name), "rb") as handle:
+        return handle.read().replace(b"\r\n", b"\n").decode("utf-8")
+
+
+def golden_difference(name, stored, now, most=80):
+    """What differs between a golden file and what this code makes, as lines for the failure text. keys.json names
+    the run and the field, because a line diff of it does not say whose value moved; the others are line diffs."""
+    lines = []
+    if name == "keys.json":
+        old, new = json.loads(stored), json.loads(now)
+        for run in sorted(set(old) | set(new)):
+            if run not in old or run not in new:
+                lines.append("%s: only in %s" % (run, "the golden file" if run in old else "what this code makes"))
+                continue
+            lines += ["%s: %s: %r became %r" % (run, field, old[run].get(field), new[run].get(field))
+                      for field in sorted(set(old[run]) | set(new[run])) if old[run].get(field) != new[run].get(field)]
+    if not lines:
+        lines = list(difflib.unified_diff(stored.splitlines(), now.splitlines(), "golden/%s" % name,
+                                          "what this code makes", n=2, lineterm=""))
+    return "\n".join(lines[:most]) + ("\n... and %d more lines" % (len(lines) - most) if len(lines) > most else "")
+
+
+def write_golden(target=GOLDEN):
+    """The flag --write-compare-golden: writes the golden files again and prints what it did. No test calls it.
+    Only right when a change of existing rankings is wanted and approved (see the comment above GOLDEN)."""
+    scratch = tempfile.mkdtemp(prefix="rbench-golden-")
+    try:
+        files = golden_now(scratch)
+    finally:
+        shutil.rmtree(scratch, True)
+    os.makedirs(target, exist_ok=True)
+    for name, text in sorted(files.items()):
+        path = os.path.join(target, name)
+        same = os.path.isfile(path) and stored_golden(name, target) == text
+        if not same:
+            with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        print("%-34s %s" % (name, "as it was" if same else "WRITTEN"))
+    for name in sorted(set(os.listdir(target)) - set(files) - {GOLDEN_NOTE}):
+        print("%-34s no longer made: remove it" % name)
+    return 0
+
+
+class GoldenComparisons(unittest.TestCase):
+    """Existing runs keep their key values, their place in a comparison and its words: the files of
+    tests/fixtures/compare/golden. The comment above GOLDEN says when they may be written again."""
+
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.mkdtemp(prefix="rbench-golden-")
+        cls.addClassCleanup(shutil.rmtree, scratch, True)
+        cls.now = golden_now(scratch)
+
+    def test_existing_runs_keep_their_keys_and_their_comparisons(self):
+        self.assertEqual(sorted(name for name in os.listdir(GOLDEN) if name != GOLDEN_NOTE), sorted(self.now))
+        for name, text in sorted(self.now.items()):
+            with self.subTest(file=name):
+                stored = stored_golden(name)
+                if stored != text:
+                    self.fail("%s: existing runs would not be ranked or worded as they are today. Write the golden "
+                              "files again only when that change is wanted and approved (the comment above GOLDEN)."
+                              "\n%s" % (name, golden_difference(name, stored, text)))
+
+    def test_the_golden_runs_cover_the_shapes_of_record_that_exist(self):
+        keys = json.loads(stored_golden("keys.json"))
+        for name, key in keys.items():
+            self.assertEqual(sorted(key), sorted(report.KEY_FIELDS), name)       # every field, null when not recorded
+
+        def values(field):
+            return {key[field] for key in keys.values()}
+
+        self.assertLessEqual({"shvi", "vise", "none (timed run)", None}, values("hook"))
+        for field in ("save", "route"):                             # with and without a hash, a fingerprint
+            self.assertIn(None, values(field), field)
+            self.assertGreater(len(values(field) - {None}), 1, field)
+        for field in report.CAVEAT_FIELDS:
+            self.assertGreater(len(values(field) - {None}), 1, field)
+        self.assertLessEqual({"hook pack 1", "hook d1d1d1d1", "hook 0123456789ab", "fake"}, values("hook build"))
+        mixed = json.loads(stored_golden("mixed.json"))
+        self.assertEqual([item["runner"] for item in mixed["ranking"]], ["alder", "birch"])
+        self.assertEqual([item["reason"] for item in mixed["not_ranked"]], ["not ranked: hook differs"])
+        for field in report.CAVEAT_FIELDS:                          # each one named beside the lead
+            self.assertTrue([text for text in mixed["lead"]["caveats"] if text.startswith(field + " differs (")],
+                            field)
+        for field in ("save", "route"):                             # a value nobody recorded never blocks
+            self.assertIn("%s not recorded in 1 run" % field, mixed["lead"]["caveats"])
+        reasons = {item["run"]: item["reason"] for item in mixed["excluded"]}
+        self.assertEqual(reasons["20261105T091000Z-alder-a"],
+                         "its conditions differ from the other repeats of its build: save")
+        self.assertEqual([run for run, reason in sorted(reasons.items()) if "the run failed: " in reason],
+                         ["20261105T094000Z-birch-a", "20261105T100000Z-spruce-a"])
+
+    def test_one_changed_value_in_one_run_is_noticed(self):
+        # The proof that the golden test can fail: the same runs in another folder give the same files, and one
+        # other save hash in one run changes that run's key and its set's comparison, and nothing else.
+        scratch = tempfile.mkdtemp(prefix="rbench-golden-")
+        self.addCleanup(shutil.rmtree, scratch, True)
+        copies = os.path.join(scratch, "the same runs")
+        for name in COMMITTED_SETS:
+            shutil.copytree(os.path.join(FIXTURES, name), os.path.join(copies, name))
+        self.assertEqual(golden_now(os.path.join(scratch, "first"), copies), self.now)
+        _edit_json(os.path.join(copies, "spread", "20261103T094000Z-birch-a", "run.json"),
+                   lambda record: record["save"].update(sha256="5a7e00000002"))
+        changed = golden_now(os.path.join(scratch, "second"), copies)
+        self.assertEqual(sorted(name for name in changed if changed[name] != self.now[name]),
+                         ["keys.json", "spread.include-invalid.json", "spread.include-invalid.md", "spread.json",
+                          "spread.md"])
+        self.assertIn("its conditions differ from the other repeats of its build: save", changed["spread.md"])
+
+
 if __name__ == "__main__":
+    if GOLDEN_FLAG in sys.argv[1:]:
+        sys.exit(write_golden())
     unittest.main()

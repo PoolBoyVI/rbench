@@ -121,6 +121,75 @@ class Headlines(unittest.TestCase):
         self.assertIn("left the route", both["headline"])
         self.assertIn("left the route", plainwords.plain({"id": "camera.track", "status": "warn"})["headline"])
 
+    def test_a_run_that_started_as_a_new_game_has_its_own_words(self):
+        # hook.pack and save.kind mean another thing in a run flown by VIrage's flight file: the words follow what
+        # the check itself says it expected, and a run with a hook pack keeps the sentences it had.
+        hook_pack = {"fail": ("The flight was not started by rbench's own verified hook pack.",
+                              "Check the hook pack (Settings, Hook), then run again."),
+                     "warn": ("The flight used another hook than rbench's own.", plainwords.SAME_SETTINGS)}
+        self.assertEqual(plainwords.WORDS["hook.pack"], hook_pack)
+        self.assertEqual(plainwords.FLIGHT_FILE_WANT, "the flight file rbench pins, copied into the run and checked")
+        for status in ("fail", "warn", "unknown"):
+            with self.subTest(status=status):
+                check = {"id": "hook.pack", "status": status, "expected": "the verified hook pack hosted the flight"}
+                old = plainwords.plain(check)
+                if status in hook_pack:
+                    self.assertEqual((old["headline"], old["advice"]), hook_pack[status])
+                else:
+                    self.assertEqual(old["headline"], "rbench could not check pack (the flight hook).")
+                new = plainwords.plain(dict(check, expected=plainwords.FLIGHT_FILE_WANT))
+                headline, advice = plainwords.FLIGHT_FILE_WORDS[status]
+                self.assertEqual((new["headline"], new["advice"]), (headline, advice or (
+                    plainwords.NOTHING_TO_DO if status == "unknown" else "")))
+                for text in (new["headline"], new["advice"]):
+                    self.assertNotIn("hook pack", text)
+                    self.assertNotIn("Settings, Hook", text)
+                self.assertTrue(new["headline"].endswith("."))
+                self.assertLessEqual(len(new["headline"]), 260)
+        self.assertEqual(plainwords.plain({"id": "hook.pack", "status": "pass",
+                                           "expected": plainwords.FLIGHT_FILE_WANT}), {"headline": "", "advice": ""})
+        contradiction = plainwords.plain({"id": "save.kind", "status": "unknown",
+                                          "expected": "no save: the flight file starts a new game"})
+        self.assertEqual(contradiction, {"headline": "This run says it started a new game, but it also records a save.",
+                                         "advice": plainwords.LEFT_OPEN})
+        # These three answers come from the run's record and its data folder: their advice names no runner's log.
+        self.assertEqual(plainwords.LEFT_OPEN, "Nothing to do: the result stands with this left open.")
+        self.assertEqual(plainwords.FLIGHT_FILE_WORDS["unknown"][1], plainwords.LEFT_OPEN)
+        self.assertEqual(plainwords.plain({"id": "save.none", "status": "unknown"})["advice"], plainwords.LEFT_OPEN)
+        # Nothing a user runs can set a variable of the flight: rbench strips them all before the start.
+        self.assertEqual(plainwords.WORDS["hook.no_capture"]["fail"][1],
+                         "Run again. If it happens again, send the run's folder with a bug report.")
+        self.assertEqual(plainwords.plain({"id": "save.kind", "status": "unknown", "expected": "a recorded save"}),
+                         {"headline": "rbench could not check kind (the save).", "advice": plainwords.NOTHING_TO_DO})
+        self.assertEqual(plainwords.plain({"id": "save.kind", "status": "warn", "expected": "a recorded save"}),
+                         {"headline": "Kind differs from what other runs have (the save).",
+                          "advice": plainwords.SAME_SETTINGS})
+
+    def test_a_refusal_of_the_flight_file_is_told_in_its_own_sentences(self):
+        from rbench import virage
+        for version, rules in virage.START_RULES.items():
+            for piece, _code, sentence in rules["refusals"]:
+                with self.subTest(version=version, piece=piece):
+                    words = plainwords.plain({"id": "hook.boot", "status": "fail", "observed": sentence,
+                                              "evidence": "runner.log: virage: constructed line"})
+                    # Whole sentences, not cut and not doubled: what happened first, what to do after it.
+                    self.assertEqual(words["headline"] + " " + words["advice"], sentence)
+                    self.assertTrue(words["headline"].endswith("."), words["headline"])
+                    self.assertNotIn(". ", words["headline"])
+                    self.assertLessEqual(len(words["headline"]), 260)
+                    self.assertTrue(words["advice"].endswith("."), words["advice"])
+                    self.assertNotRegex(sentence, r"[A-Z]{3,}_[A-Z_]{3,}", "no variable names")
+        # A finding that is no sentence of the table gets the check's own words.
+        plainly = plainwords.plain({"id": "hook.boot", "status": "fail", "observed": "something else"})
+        self.assertEqual((plainly["headline"], plainly["advice"]), plainwords.WORDS["hook.boot"]["fail"])
+        self.assertEqual(plainwords.plain({"id": "hook.boot", "status": "fail"})["headline"],
+                         "VIrage's flight file could not change the game the way a flight from a new game needs.")
+        # The three checks only such a run gets have words for every answer they can give that is no pass.
+        self.assertEqual({check_id: sorted(plainwords.WORDS[check_id]) for check_id in
+                          ("hook.boot", "hook.no_capture", "save.none")},
+                         {"hook.boot": ["fail", "unknown"], "hook.no_capture": ["fail", "unknown"],
+                          "save.none": ["fail", "unknown", "warn"]})
+
     def test_the_settings_warning_says_what_it_is_about(self):
         # Live flight: conditions.settings warned with expected equal to found; the reason hid in the evidence.
         words = plainwords.plain({"id": "conditions.settings", "status": "warn", "expected": "a=1", "observed": "a=1"})

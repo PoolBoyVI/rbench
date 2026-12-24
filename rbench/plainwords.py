@@ -13,7 +13,11 @@ and `short_evidence(text)`, the evidence cut to what a page can show: no colour 
 profile, and not longer than EVIDENCE_CHARS.
 
 The sentences are per check id and status (WORDS); a check without its own gets one from its group and its
-status, so that a new check never shows a blank. They name no runner and no product. Standard library only.
+status, so that a new check never shows a blank. They name no runner. Standard library only.
+
+A run that started as a new game was flown by VIrage's flight file and copied no save. Two of its checks carry
+the ids a run from a save has (hook.pack, save.kind) and mean another thing there, so their words are chosen by
+what the check itself says it expected.
 """
 import re
 
@@ -26,9 +30,20 @@ _PROFILE = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?:[^\\/\"'`:]+(?=[\\/])|[^
 _RUN_FOLDER = re.compile(r"(?i)%LOCALAPPDATA%[\\/]+rbench[\\/]+runs[\\/]+[^\\/\s\"'`]+[\\/]+")
 
 NOTHING_TO_DO = "Nothing to do: the runner's log does not say it, so the result stands with this left open."
+# The same for a check that reads the run's record or its data folder and never the runner's log.
+LEFT_OPEN = "Nothing to do: the result stands with this left open."
 RUN_AGAIN = "Run again."
 WARM_LAP = "Switch on the warm lap, or run again now that the shaders are built."
 SAME_SETTINGS = "The result stands, but compare it only with runs made the same way."
+# What hook.pack expects of a run flown by VIrage's flight file (checks_api writes it). plain() knows such a check
+# by these words, because the sentences of a hook pack name a thing that run never had.
+FLIGHT_FILE_WANT = "the flight file rbench pins, copied into the run and checked"
+FLIGHT_FILE_WORDS = {
+    "fail": ("The flight file in this run was not the VIrage file rbench pins.",
+             "Download VIrage's flight file again (run: rbench-cli virage install), then run again."),
+    "warn": ("This practice run staged no flight file. Nothing was measured.", ""),
+    "unknown": ("This run does not record which flight file it used.", LEFT_OPEN),
+}
 
 # id -> {status: (headline, advice)}. "{observed}" is the check's own finding, where that is already plain words.
 WORDS = {
@@ -197,6 +212,22 @@ WORDS = {
         "fail": ("The flight was not started by rbench's own verified hook pack.",
                  "Check the hook pack (Settings, Hook), then run again."),
         "warn": ("The flight used another hook than rbench's own.", SAME_SETTINGS)},
+    "hook.boot": {
+        "fail": ("VIrage's flight file could not change the game the way a flight from a new game needs.",
+                 "Fly this runner from the benchmark save instead."),
+        "unknown": ("rbench could not see in the run's files that the game was changed in the usual order before "
+                    "the flight.", "")},
+    "hook.no_capture": {
+        "fail": ("Something recorded or counted inside the game during the flight. rbench never does that: it "
+                 "measures from outside the game.",
+                 "Run again. If it happens again, send the run's folder with a bug report."),
+        "unknown": ("rbench could not tell from the run's files whether something recorded inside the game.", "")},
+    "save.none": {
+        "fail": ("A save was in the game's data folder before the start, so this run did not start as the new "
+                 "game it says it is.", RUN_AGAIN),
+        "warn": ("The game wrote a save during the run, which a flight from a new game should not do.",
+                 "The result stands. If it happens again, send the run's folder with a bug report."),
+        "unknown": ("rbench could not check that the game's data folder held no save.", LEFT_OPEN)},
     "runner.integrity": {
         "warn": ("The runner ran with administrator rights.", SAME_SETTINGS),
         "fail": ("The runner ran with other rights than the settings ask for.", RUN_AGAIN)},
@@ -314,6 +345,16 @@ def plain(check):
             own = ("%s differs from what other runs have (%s)." % (what[:1].upper() + what[1:], topic),
                    SAME_SETTINGS)
     headline, advice = own
+    if check_id == "hook.pack" and str(check.get("expected") or "") == FLIGHT_FILE_WANT:
+        headline, advice = FLIGHT_FILE_WORDS.get(status, own)
+    if check_id == "save.kind" and status == "unknown" and "new game" in str(check.get("expected") or ""):
+        headline, advice = "This run says it started a new game, but it also records a save.", LEFT_OPEN
+    if check_id == "hook.boot" and status == "fail":
+        # The finding is the flight file's own refusal in the sentences rbench keeps for it (virage.START_RULES):
+        # the first says what happened, the rest what to do. They are whole sentences, so they are not cut.
+        first, _, rest = " ".join(str(check.get("observed") or "").split()).partition(". ")
+        if first and rest:
+            return {"headline": first + ".", "advice": rest}
     if check_id == "camera.track" and status in ("fail", "warn") and _only_short_of_the_end(check.get("evidence")):
         # The camera stayed on the route; only its last recorded position was not yet at the end. That is another
         # finding than leaving the route, and reads as one.

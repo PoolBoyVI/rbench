@@ -24,6 +24,15 @@ def write(path, data):
         handle.write(data)
 
 
+def below(folder):
+    """(every folder, every file) below folder, as relative paths with forward slashes, sorted."""
+    folders, files = [], []
+    for base, dirs, names in os.walk(folder):
+        folders += [os.path.relpath(os.path.join(base, name), folder).replace(os.sep, "/") for name in dirs]
+        files += [os.path.relpath(os.path.join(base, name), folder).replace(os.sep, "/") for name in names]
+    return sorted(folders), sorted(files)
+
+
 class ContainerTest(unittest.TestCase):
     def setUp(self):
         self.work = core_support.temp_dir()
@@ -164,7 +173,26 @@ class ContainerTest(unittest.TestCase):
         self.assertEqual(record["container"], "saves/%s/%s" % (USER_DIR, PROFILE))
         self.assertTrue(record["manifest_match"])
         self.assertEqual(record["snapshot"], profile["id"])
+        self.assertEqual(list(result), ["save_sha256", "save", "profile", "start"])
+        self.assertEqual(result["start"], "save")
         json.dumps(result)
+
+    def test_the_default_start_is_the_save_start(self):
+        # No caller names a start yet: a run prepared without one gets what it got before, to the byte.
+        slot = self.save()
+        self.profile()
+        default = os.path.join(self.work, "runs", "default")
+        named = os.path.join(self.work, "runs", "named")
+        os.makedirs(default)
+        os.makedirs(named)
+        first = datadir.prepare(self.cfg, default)
+        second = datadir.prepare(self.cfg, named, start="save")
+        self.assertEqual(first, second)
+        self.assertEqual(below(default), below(named))
+        self.assertEqual(hosts.tree_sha256(default), hosts.tree_sha256(named))
+        self.assertEqual((first["start"], first["save_sha256"]), ("save", slot["sha256"]))
+        self.assertEqual(datadir.STARTS, ("save", "new_game"))
+        self.assertEqual(datadir.find_container(self.cfg), datadir.find_container(self.cfg, "save"))
 
     def test_prepare_copies_a_named_save_snapshot_and_leaves_the_active_one(self):
         # A run may name the save snapshot it copies; save.active stays the user's own.
@@ -219,6 +247,99 @@ class ContainerTest(unittest.TestCase):
         self.cfg["save"] = {"active": "own-000000000000"}
         with self.assertRaises(datadir.DataError):
             datadir.prepare(self.cfg, os.path.join(self.work, "runs", "r2"), fake=True)
+
+    # ------------------------------------------------------------ prepare, for a flight that starts a new game
+
+    def test_a_new_game_copies_no_save_though_one_is_active(self):
+        slot = self.save()
+        profile = self.profile()
+        run_dir = self.run_dir()
+        result = datadir.prepare(self.cfg, run_dir, start="new_game")
+        self.assertEqual((result["start"], result["save"], result["save_sha256"]), ("new_game", None, None))
+        self.assertEqual(list(result), ["save_sha256", "save", "profile", "start"])
+        # The data folder holds the profile container, at the place it has beside a save, and nothing else:
+        # no save slot, no player container, no file of the save snapshot.
+        inside = "7952987A/saves/%s/%s" % (USER_DIR, PROFILE)
+        folders, files = below(os.path.join(run_dir, "data"))
+        self.assertEqual(files, [inside + "/v8/" + name for name in ("0", "1", "manifest")])
+        self.assertEqual([name for name in folders if "SARC" in name or "Player" in name], [])
+        record = result["profile"]
+        self.assertTrue(record["in_place"])
+        self.assertEqual(record["container"], "saves/%s/%s" % (USER_DIR, PROFILE))
+        self.assertEqual((record["sha256"], record["snapshot"], record["manifest_match"]),
+                         (profile["sha256"], profile["id"], True))
+        self.assertEqual(datadir.digest(datadir.container_files(os.path.join(run_dir, "data", *inside.split("/")))),
+                         profile["sha256"])
+        # The user's choice of save is not touched, and the snapshot is as it was.
+        self.assertEqual(self.cfg["save"]["active"], slot["id"])
+        self.assertEqual(save.tree_sha256(slot["dir"]), slot["sha256"])
+        json.dumps(result)
+
+    def test_a_new_game_needs_no_save_in_a_real_run_or_a_fake_one(self):
+        for name, fake in (("real", False), ("fake", True)):
+            with self.subTest(fake=fake):
+                run_dir = os.path.join(self.work, "runs", name)
+                os.makedirs(run_dir)
+                result = datadir.prepare(self.cfg, run_dir, fake=fake, start="new_game")
+                self.assertEqual((result["start"], result["save"], result["save_sha256"]), ("new_game", None, None))
+                # No container either: the run records that, and the folder is the bare title folder (the
+                # caller writes settings.ini into it). No empty saves folder says "a save was looked for".
+                self.assertFalse(result["profile"]["in_place"])
+                self.assertIn("no settings profile is chosen", result["profile"]["reason"])
+                self.assertEqual(below(os.path.join(run_dir, "data")), (["7952987A"], []))
+        # With a container and no save, a real run gets the container at the same place.
+        profile = self.profile()
+        result = datadir.prepare(self.cfg, self.run_dir(), start="new_game")
+        self.assertEqual(result["profile"]["container"], "saves/%s/%s" % (USER_DIR, PROFILE))
+        self.assertEqual(result["profile"]["sha256"], profile["sha256"])
+
+    def test_a_new_game_takes_an_older_setups_container_too(self):
+        for layout in ("vendor", "flat"):
+            with self.subTest(layout=layout):
+                shutil.rmtree(os.path.join(self.work, "vendor", "profile"), ignore_errors=True)
+                container, tree = self.legacy(manifest=layout == "vendor", layout=layout)
+                run_dir = os.path.join(self.work, "runs", layout)
+                os.makedirs(run_dir)
+                record = datadir.prepare(self.cfg, run_dir, start="new_game")["profile"]
+                self.assertEqual(record["container"], "saves/%s/%s" % (USER_DIR, os.path.basename(container)))
+                self.assertEqual(record["sha256"], tree)
+
+    def test_a_save_snapshot_cannot_be_named_for_a_new_game(self):
+        slot = self.save()
+        run_dir = self.run_dir()
+        for fake in (False, True):
+            with self.assertRaises(datadir.DataError) as caught:
+                datadir.prepare(self.cfg, run_dir, fake=fake, save_snapshot=slot["id"], start="new_game")
+            self.assertIn("uses no save", str(caught.exception))
+            self.assertIn(slot["id"], str(caught.exception))
+        with self.assertRaises(ValueError):
+            datadir.prepare(self.cfg, run_dir, start="new game")
+        with self.assertRaises(ValueError):
+            datadir.prepare(self.cfg, run_dir, start=None)
+        self.assertEqual(os.listdir(run_dir), [])               # a refusal makes nothing
+
+    def test_a_save_setting_that_cannot_be_read_does_not_cost_a_new_game_its_container(self):
+        profile = self.profile()
+        self.cfg["save"] = {"active": "own-000000000000"}
+        # For a save start the whole answer is bad, and the run is refused.
+        self.assertEqual(datadir.find_container(self.cfg)["state"], "bad")
+        with self.assertRaises(datadir.DataError):
+            datadir.prepare(self.cfg, os.path.join(self.work, "runs", "r-save"), fake=True)
+        # A new game does not read the save setting.
+        found = datadir.find_container(self.cfg, "new_game")
+        self.assertEqual((found["state"], found["snapshot"]), ("ok", profile["id"]))
+        result = datadir.prepare(self.cfg, self.run_dir(), start="new_game")
+        self.assertTrue(result["profile"]["in_place"])
+        # A profile that cannot be read is bad for both starts.
+        self.cfg["profile"] = {"active": "profile-000000000000"}
+        self.assertEqual(datadir.find_container(self.cfg, "save")["state"], "bad")
+        found = datadir.find_container(self.cfg, "new_game")
+        self.assertEqual(found["state"], "bad")
+        self.assertIn("profile-000000000000", found["detail"])
+        self.assertNotIn("own-000000000000", found["detail"])
+        result = datadir.prepare(self.cfg, os.path.join(self.work, "runs", "r-bad"), start="new_game")
+        self.assertFalse(result["profile"]["in_place"])
+        self.assertIn("profile-000000000000", result["profile"]["reason"])
 
     def test_user_dir(self):
         title = os.path.join(self.work, "t")

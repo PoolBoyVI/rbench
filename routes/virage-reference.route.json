@@ -2,7 +2,7 @@
  "format": "rbench-route",
  "version": 2,
  "route": "virage-reference",
- "generated_utc": "2026-12-16T07:44:40Z",
+ "generated_utc": "2026-12-24T00:40:28Z",
  "generator": "tools/make_route.py",
  "sources": {
   "track": {
@@ -122,6 +122,10 @@
   "start_readback_dz_m": {
    "value": 1.027,
    "provenance": "measured with rbench's own flights: the camera files of zone 1 flown by alder, birch and spruce fit FLIGHT_START + (0, 0, 1.027 + 0.6) within 0.0001 m; re-measured in the design's live step 9 (first camera row z - 0.6 - FLIGHT_START z) and updated when it differs by more than 0.01 m"
+  },
+  "start_readback_dz_new_game_m": {
+   "value": 0.942,
+   "provenance": "measured on 2026-12-23 with seven flights of two runners that the flight file of VIrage 0.7.3 started as a new game: against the save-start line (start height 1.027 m) the first camera row, at 1.0 s, lay 0.0836 m too low in the 60-second zones and 0.0833 m in the 51-second zone, and the gap shrank to 0.000 m at the end. rbench's camera check reports these figures for rows flown from a start 0.085 m lower and read back one frame (0.033 s) late, so the start height is 1.027 - 0.085 = 0.942 m. Precision: the figures are rounded to 0.0001 m and do not hold the read-back delay of the first row; for a delay from 0 to 0.26 s (the largest the way-point zones of those flights showed) the two figures together allow a drop from 0.0846 to 0.0851 m, so the value is good to about 0.0005 m, a hundredth of the 0.05 m limit. The flight file takes the first route point from the player's read-back after the warm-up and puts the eye 0.6 m above it, as the plugin does (VIrage 0.7.3, crates/virage/src/flight.rs:577, 587 and 634). To be measured again on the first new-game flights rbench itself records, and for every later version of the flight file: the z of a straight zone's phase flight event less FLIGHT_START z (the event holds that read-back, flight.rs:658-665); updated when it differs by more than 0.01 m"
   }
  },
  "attribution": {
@@ -183,7 +187,9 @@
     "T": 60,
     "A": [-6322.322, -6898.066, 19.047],
     "B": [-6031.066, -6969.968, 17.61],
-    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6)."
+    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6).",
+    "A_new_game": [-6322.322, -6898.066, 18.962],
+    "derivation_new_game": "a flight that starts as a new game flies from A_new_game in place of A: A_new_game = FLIGHT_START + (0, 0, START_READBACK_DZ_NEW_GAME_M + 0.6), START_READBACK_DZ_NEW_GAME_M = 0.942 (sources.start_readback_dz_new_game_m). T, B and the heading are the same for both starts."
    },
    "orientation": {
     "model": "constant",
@@ -239,7 +245,9 @@
     "T": 60,
     "A": [-765.245, -810.482, 17.447],
     "B": [-710.06, -515.601, 16.42],
-    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6)."
+    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6).",
+    "A_new_game": [-765.245, -810.482, 17.362],
+    "derivation_new_game": "a flight that starts as a new game flies from A_new_game in place of A: A_new_game = FLIGHT_START + (0, 0, START_READBACK_DZ_NEW_GAME_M + 0.6), START_READBACK_DZ_NEW_GAME_M = 0.942 (sources.start_readback_dz_new_game_m). T, B and the heading are the same for both starts."
    },
    "orientation": {
     "model": "constant",
@@ -295,7 +303,9 @@
     "T": 60,
     "A": [2183.743, 1087.094, 15.987],
     "B": [2108.629, 796.65, 14.96],
-    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6)."
+    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6).",
+    "A_new_game": [2183.743, 1087.094, 15.902],
+    "derivation_new_game": "a flight that starts as a new game flies from A_new_game in place of A: A_new_game = FLIGHT_START + (0, 0, START_READBACK_DZ_NEW_GAME_M + 0.6), START_READBACK_DZ_NEW_GAME_M = 0.942 (sources.start_readback_dz_new_game_m). T, B and the heading are the same for both starts."
    },
    "orientation": {
     "model": "constant",
@@ -351,7 +361,9 @@
     "T": 51,
     "A": [-6638.154, 4243.032, 36.977],
     "B": [-6567.779, 4000.799, 23.03],
-    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6)."
+    "derivation": "A = FLIGHT_START + (0, 0, START_READBACK_DZ_M + 0.6): the plugin replaces the first route point by the player's read-back position after the warm-up (benchmark_flyover.cpp:537) and puts the eye 0.6 m above a straight route's point (591); START_READBACK_DZ_M = 1.027 (sources.start_readback_dz_m). B = FLIGHT_END + (0, 0, 0.6).",
+    "A_new_game": [-6638.154, 4243.032, 36.892],
+    "derivation_new_game": "a flight that starts as a new game flies from A_new_game in place of A: A_new_game = FLIGHT_START + (0, 0, START_READBACK_DZ_NEW_GAME_M + 0.6), START_READBACK_DZ_NEW_GAME_M = 0.942 (sources.start_readback_dz_new_game_m). T, B and the heading are the same for both starts."
    },
    "orientation": {
     "model": "constant",

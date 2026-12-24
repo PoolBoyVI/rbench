@@ -73,6 +73,39 @@ class Profiles(unittest.TestCase):
         self.assertEqual(runners.profile_of_run({}), (None, None))
         self.assertEqual(runners.profile_of_run(None), (None, None))
 
+    def test_how_a_run_started(self):
+        # A new game only when the record's own save block says so, in the one word every module uses.
+        self.assertEqual(runners.start_of_run({"save": {"start": "new_game"}}), "new_game")
+        self.assertEqual(runners.start_of_run({"schema": "rbench-run-2", "provider": "shvi", "save": {
+            "kind": "none", "start": "new_game", "sha256": None, "snapshot": None, "slots_before": []}}), "new_game")
+        # Every record made before a record could say it started from a save, and so does every record that says
+        # anything else, is damaged, or only looks like a new game (its provider's name, a save kind, no hash).
+        for record in ({}, None, [], "new_game", 7,
+                       {"schema": "rbench-run-1", "vendor": {"save_sha256": "5a7e00000001"}},
+                       {"save": None}, {"save": {}}, {"save": "new_game"}, {"save": ["new_game"]},
+                       {"save": {"kind": "own", "sha256": "5a7e00000001", "snapshot": "S1"}},
+                       {"save": {"kind": "bundled", "sha256": None}},
+                       {"save": {"kind": "none", "sha256": None}},
+                       {"save": {"start": "save"}}, {"save": {"start": "new game"}}, {"save": {"start": "NEW_GAME"}},
+                       {"save": {"start": " new_game"}}, {"save": {"start": None}}, {"save": {"start": True}},
+                       {"save": {"start": 1}}, {"save": {"start": ["new_game"]}}, {"save": {"start": {"new_game": 1}}},
+                       {"provider": "virage"}, {"provider": "virage", "input": "none"},
+                       {"start": "new_game"},
+                       {"hook_pack": {"provider": "virage", "flight_file": {"version": "0.7.3"}}},
+                       {"mode": "timed", "save": {}}):
+            with self.subTest(record=record):
+                self.assertEqual(runners.start_of_run(record), "save")
+        # The run records the repository holds all started from a save.
+        import json
+        fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+        seen = 0
+        for folder, _dirs, files in os.walk(fixtures):
+            if "run.json" in files:
+                with open(os.path.join(folder, "run.json"), encoding="utf-8-sig") as handle:
+                    self.assertEqual(runners.start_of_run(json.load(handle)), "save", folder)
+                seen += 1
+        self.assertGreater(seen, 15)
+
     def test_strip_prefixes_include_a_generic_runners_own(self):
         tequila = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA",
                                     "tequila.exe", 1200, 600, "rel-v1.0.0-01234567")
@@ -80,8 +113,35 @@ class Profiles(unittest.TestCase):
         self.assertEqual(runners.strip_prefixes(tequila)[-1], "TEQUILA_")
         self.assertEqual(runners.strip_prefixes(runners.get("alder")), tuple(runners.ENV_STRIP_PREFIXES))
         self.assertEqual(runners.ENV_STRIP_PREFIXES, ("LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "BENCHMARK_", "VISE_",
-                                                      "VKD3D_", "RBENCH_"))
+                                                      "VIRAGE_", "VKD3D_", "RBENCH_"))
         self.assertEqual(tequila.var("DATA_DIR"), "TEQUILA_DATA_DIR")
+
+    def test_inherited_variables_of_the_flight_file_never_reach_a_runner(self):
+        # VIrage's flight file reads its switches from the game's environment: one left over in the user's
+        # session would make it scout a route, or count inside the game, instead of flying.
+        for runner in (None, runners.get("birch")):
+            strip = runners.strip_prefixes(runner)
+            for name in ("VIRAGE_SCOUT", "VIRAGE_FLIGHT", "virage_scout", "BENCHMARK_METRICS_DIR"):
+                self.assertTrue(name.upper().startswith(strip), name)
+            self.assertFalse("VIRAGEX_OTHER".startswith(strip))
+
+    def test_variables_the_harness_never_sets(self):
+        self.assertEqual(runners.FORBIDDEN_RUNNER_SUFFIXES, ("MODS_DIR", "NO_MODS"))
+        self.assertEqual(runners.FORBIDDEN_VARIABLES, (
+            "BENCHMARK_FRAME_FILE", "BENCHMARK_POST_PHYSICS_TICK", "BENCHMARK_METRICS_DIR", "VIRAGE_SCOUT",
+            "BENCHMARK_SCOUT_DIR"))
+        # What a flight with VIrage's flight file needs is not among them.
+        for name in ("RBENCH_PROXY", "RBENCH_HOOK_DLL", "RBENCH_HOOK_ENTRY", "RBENCH_PROXY_LOG", "VIRAGE_FLIGHT",
+                     "BENCHMARK_BOOT_FALLBACK", "BENCHMARK_GAME_EXE", "BENCHMARK_RUN_DIR", "BENCHMARK_PASS_COUNT"):
+            self.assertNotIn(name, runners.FORBIDDEN_VARIABLES)
+
+    def test_the_mapped_line_has_a_name_and_stays_the_first_progress_marker(self):
+        self.assertEqual(runners.MAPPED_MARKER, "mapped at ")
+        self.assertEqual(runners.LOG_MARKERS[0], ("mapped at ", "title image mapped", False))
+        self.assertEqual(runners.progress_marker("mapped at      0x7ffeb1830000 (preferred 0x140000000)"),
+                         (0, "title image mapped", False))
+        # The name is the same text the progress output looks for, not a second copy of it.
+        self.assertIs(runners.LOG_MARKERS[0][0], runners.MAPPED_MARKER)
 
 
 class Resolve(unittest.TestCase):

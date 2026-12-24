@@ -26,6 +26,11 @@ the zip gives, and each only up to its pinned size.
     stage(cfg, run_dir)   a checked copy in <run_dir>\virage\virage.dll
     check_loads(cfg)      without a game: does Windows let a program load the file on this PC?
 
+What the file prints and writes while it starts in a game is kept here too, as one table for each pinned version
+(START_RULES), with the functions that read it: start_rules, loaded_by, classify, error_sentence, unwanted. They
+judge the text they are given and open no file of a run. Called without a version they look the pinned one up in
+the build's pins each time, so a caller that asks often names the version.
+
 Standard library only.
 """
 import hashlib
@@ -572,3 +577,220 @@ def check_loads(cfg, wait_s=CHECK_WAIT_S, sleep=time.sleep):
                        "This does not show that the file can change the game while it runs. Only a flight shows "
                        "that.")
     return result
+
+
+# ---------------------------------------------------------------- what the flight file says while it starts
+
+# The flight file tells what it does in short lines on the runner's output, and in one small file in the run
+# folder. START_RULES holds what rbench looks for in them, for each flight file version it has pinned: the texts
+# are data of that version, read in its source (tests/test_virage.py names the file and line of each). A new pin
+# gets a table of its own and the old one stays, because runs flown with the old file are still checked.
+#
+# Every text is a piece, never a whole line: the runner and the flight file write to the same output, so a line
+# may hold more than the file's own words. A piece counts only on a line that holds the marker, and only from
+# the marker on, so that the runner's own words on that line (a path, for example) are never read as the file's.
+#
+# The failure code of a run that ends because the file itself says it cannot go on.
+FLIGHT_FILE_REFUSED = "flight_file_refused"
+UNKNOWN_VERSION = "this rbench does not know that flight file version"
+_FROM_A_SAVE = "Fly this runner from the benchmark save instead."
+_RUN_AGAIN = "Run again."
+# The file refused what rbench itself gave it. The user can do nothing about that.
+_NOT_YOUR_SETUP = ("This is a fault in rbench or its route, not in your set-up, and running again will not help. "
+                   "Send the run's folder with a bug report.")
+_UNKNOWN_ERROR = "The flight file reported an error this rbench does not know (%s). The run counts as failed."
+
+START_RULES = {
+    "0.7.3": {
+        "marker": "virage:",
+        # The file's own mark in the run folder. The wanted text is written by the thread the file starts when
+        # it is loaded, the other one when the runner calls into the file. rbench asks for the first kind of
+        # start and cannot judge the second.
+        "loaded_file": "virage-loaded.txt",
+        "loaded_text": "load-time thread",
+        "loaded_other_text": "mapped-title call",
+        # In the order they must come. "tick" is the step that proves the game was changed in memory.
+        "steps": (("patching", "patching from the load-time thread"),
+                  ("boot", "startup screens, script fade-outs"),
+                  ("tick", "tick after script_call"),
+                  # Up to the number only: the file writes that number by itself, so a line of the runner can
+                  # land between the two and cut a longer piece.
+                  ("flyover", "story mode for")),
+        "changed": "tick",
+        # Printed by a thread of its own: it comes after the patching line, at no fixed place among the others.
+        "prologue": "prologue scripts refused",
+        # Repeated while the file waits for the player to stand in the world.
+        "waiting": "ready-check",
+        # (piece, failure code, sentence), tried in this order: a line can hold two of the pieces, and the first
+        # one found says more than the second.
+        "refusals": (
+            ("unexpected code", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file stopped: the game's code in this runner is not what the file expects. The game "
+             "may be another version than the file knows. " + _FROM_A_SAVE),
+            ("never appeared in memory", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file did not find the game's code in the runner's memory, so it changed nothing. "
+             "This runner may load the game in another way than the file knows, or the game may be another "
+             "version. " + _FROM_A_SAVE),
+            ("nothing patched", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file changed nothing in the game. " + _FROM_A_SAVE),
+            ("no tick", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file could not attach its flight to the game, so no flight can start. "
+             + _FROM_A_SAVE),
+            ("prologue not refused", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file could not skip the game's opening, so its flight cannot start. Run again. If "
+             "it happens again, fly this runner from the benchmark save instead."),
+            ("cannot open scenario.jsonl", FLIGHT_FILE_REFUSED,
+             "VIrage's flight file could not write its event file into the run folder, so the flight did not "
+             "start. " + _RUN_AGAIN),
+        ),
+        # The file measuring or recording from inside the game, or scouting a route instead of flying. rbench
+        # never asks for any of it (runners.FORBIDDEN_VARIABLES), so a flight that shows one was not flown the
+        # way rbench flies.
+        "unwanted": ("frame capture on", "cannot create the frame file", "cannot open metrics", "scout:"),
+        # What VIrage's own program lets the file write into a run folder for that: its frame file, and the
+        # folder of its counters.
+        "unwanted_files": ("presents.csv", "metrics"),
+        # The names of the error events in scenario.jsonl. The first six are about what rbench gave the file.
+        "errors": {
+            "invalid_pass_count": "The flight file did not accept the number of flights rbench asked for. "
+                                  + _NOT_YOUR_SETUP,
+            "invalid_flight_route": "The flight file did not accept a zone of the route as rbench gave it. "
+                                    + _NOT_YOUR_SETUP,
+            "flight_path_unreadable": "The flight file could not open the camera path rbench wrote for a zone. "
+                                      + _NOT_YOUR_SETUP,
+            "flight_path_invalid": "The flight file could not use the camera path rbench wrote for a zone. "
+                                   + _NOT_YOUR_SETUP,
+            "flight_path_start_mismatch": "The camera path rbench wrote for a zone does not begin at the zone's "
+                                          "start. " + _NOT_YOUR_SETUP,
+            "invalid_flight_waypoint": "The flight file could not read a way-point of the route. " + _NOT_YOUR_SETUP,
+            "player_or_scene_unavailable": "The game did not reach the open world before the flight file gave up "
+                                           "waiting. " + _RUN_AGAIN,
+            "player_unavailable": "The game had no player character when the flight was to begin. " + _RUN_AGAIN,
+            "flight_position_mismatch": "The player character was not at the start of the zone when the flight "
+                                        "began. " + _RUN_AGAIN,
+            "camera_telemetry_unavailable": "The flight file could not write the camera's track into the run "
+                                            "folder. " + _RUN_AGAIN,
+            "camera_not_on_route": "The camera did not stay on the route during the flight. " + _RUN_AGAIN,
+            "flight_clock_readback_mismatch": "The game's clock did not show the hour the route asks for. "
+                                              + _RUN_AGAIN,
+            "script_camera_no_owner_tick": "The game was not ready to give the flight its camera. " + _RUN_AGAIN,
+            "script_camera_not_created": "The game did not make the flight's camera. " + _RUN_AGAIN,
+        },
+    },
+}
+
+
+def start_rules(version=None):
+    """The start-up texts of one flight file version (an entry of START_RULES), or None when this rbench has no
+    table for it. version None: the pinned version; None as well when this build pins no release."""
+    if version is None:
+        try:
+            version = pin()["version"]
+        except VirageError:
+            return None
+    return START_RULES.get(version) if isinstance(version, str) else None
+
+
+def loaded_by(text, version=None):
+    """How the flight file says it was started, from what its mark in the run folder holds (the table's
+    loaded_file, as text or bytes): "thread" when only its own load-time thread wrote there, which is the start
+    rbench asks for; "call" when the runner called into the file (the file appends, so both texts can be there);
+    None when it holds neither, or the version has no table."""
+    rules = start_rules(version)
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    if rules is None or not isinstance(text, str):
+        return None
+    if rules["loaded_other_text"] in text:
+        return "call"
+    return "thread" if rules["loaded_text"] in text else None
+
+
+def classify(lines, version=None):
+    """What the flight file's own lines say about its start. lines: the lines of the runner's output collected so
+    far, oldest first; a line without the marker is skipped, so the whole output may be given as well.
+
+    Returns a dict that always has these keys:
+      known         False when the version has no table (state is then "unknown" and nothing was looked at)
+      state         "refused"  a refusal piece was found; refusal says which
+                    "changed"  the step that proves the game was changed was seen, or a later sign of the file
+                    "started"  the file wrote something, and not yet that the game is changed
+                    "silent"   no line of the file at all
+      steps         {step name: index in lines of the first line with its piece, or None}
+      missing       the names of the steps not seen, in the table's order
+      in_order      True when the steps that were seen came in the table's order (also true when none was seen)
+      prologue      index of the first line with the prologue piece that stands after the patching line, or None
+      waiting       how many waiting lines there were; last_waiting is the last one, or None
+      refusal       None, or {"piece", "code", "sentence", "index", "line"} of the first line that refuses
+      unwanted      [{"piece", "index", "line"}] for every line that holds an unwanted piece
+
+    A start is the one rbench expects when state is "changed", missing is empty, in_order is true and prologue is
+    not None. A watcher that follows a start needs less: a later step proves the earlier ones, so "changed" alone
+    ends its wait and a line that was lost never ends a run."""
+    rules = start_rules(version)
+    result = {"known": rules is not None, "state": "unknown", "steps": {}, "missing": [], "in_order": False,
+              "prologue": None, "waiting": 0, "last_waiting": None, "refusal": None, "unwanted": []}
+    if rules is None:
+        return result
+    steps = result["steps"]
+    steps.update((name, None) for name, _piece in rules["steps"])
+    patching = rules["steps"][0][0]
+    spoke = False
+    for index, line in enumerate(lines):
+        if isinstance(line, bytes):
+            line = line.decode("utf-8", "replace")
+        at = line.find(rules["marker"]) if isinstance(line, str) else -1
+        if at < 0:
+            continue
+        spoke = True
+        said = line[at:].strip()
+        if result["refusal"] is None:
+            for piece, code, sentence in rules["refusals"]:
+                if piece in said:
+                    result["refusal"] = {"piece": piece, "code": code, "sentence": sentence, "index": index,
+                                         "line": said}
+                    break
+        result["unwanted"] += [{"piece": piece, "index": index, "line": said} for piece in rules["unwanted"]
+                               if piece in said]
+        for name, piece in rules["steps"]:
+            if steps[name] is None and piece in said:
+                steps[name] = index
+        if (result["prologue"] is None and rules["prologue"] in said and steps[patching] is not None
+                and index > steps[patching]):
+            result["prologue"] = index
+        if rules["waiting"] in said:
+            result["waiting"] += 1
+            result["last_waiting"] = said
+    names = [name for name, _piece in rules["steps"]]
+    seen = [steps[name] for name in names if steps[name] is not None]
+    result["missing"] = [name for name in names if steps[name] is None]
+    result["in_order"] = seen == sorted(seen)
+    later = names[names.index(rules["changed"]):]
+    if result["refusal"] is not None:
+        result["state"] = "refused"
+    elif result["waiting"] or any(steps[name] is not None for name in later):
+        result["state"] = "changed"
+    else:
+        result["state"] = "started" if spoke else "silent"
+    return result
+
+
+def error_sentence(name, version=None):
+    """The plain sentence for the name of an error event the flight file wrote into scenario.jsonl. A name this
+    rbench does not know (or a version without a table) gets a sentence that says so: an unknown name is a failed
+    flight all the same."""
+    rules = start_rules(version)
+    known = rules["errors"] if rules is not None else {}
+    if isinstance(name, str) and name in known:
+        return known[name]
+    return _UNKNOWN_ERROR % " ".join(str(name).split())[:60]
+
+
+def unwanted(version=None):
+    """What must not be found after a flight: {"pieces": the pieces that must stand on none of the file's lines,
+    "files": the names that must not exist in the run folder (a file or a folder)}. None when the version has no
+    table."""
+    rules = start_rules(version)
+    if rules is None:
+        return None
+    return {"pieces": tuple(rules["unwanted"]), "files": tuple(rules["unwanted_files"])}

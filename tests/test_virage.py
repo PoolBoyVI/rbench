@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
 """virage.py: VIrage's flight file is downloaded on request, kept only when the zip, its manifest and every kept
-file agree with the pin, verified again before use, copied into a run folder, and tried in a test program.
+file agree with the pin, verified again before use, copied into a run folder, and tried in a test program. What
+the file says while it starts in a game is read from one table for each pinned version (StartRulesTest).
 
 Every file here is constructed: release() writes a zip shaped like a VIrage release, with a made-up small "DLL",
 and returns the pin that fits it. The pins are replaced by that constructed pin, the download by a copy of the zip,
@@ -796,6 +797,278 @@ class TestProgramTest(Case):
         self.assertEqual((ended, wrote), (0, b"0" + b"x" * (virage._ANSWER_LIMIT - 1)))
         with self.assertRaises(subprocess.TimeoutExpired):
             virage._run_child([sys.executable, "-I", "-c", "import time; time.sleep(30)"], virage.quiet_environ(), 0.5)
+
+
+# What a good start printed in the trial flights, in that order: each line is the marker, the table's piece, and a
+# constructed rest (the file's own lines are longer).
+GOOD_START = (
+    "virage: patching from the load-time thread (constructed rest)",
+    "virage: startup screens, script fade-outs and more, constructed",
+    "virage: tick after script_call",
+    "virage: prologue scripts refused",
+    "virage: story mode for 30 ticks, constructed rest",
+)
+WAITING = "virage: ready-check constructed=%d"
+
+
+class StartRulesTest(Case):
+    """The table of what the flight file says while it starts, and the functions that read it."""
+
+    def test_the_texts_of_0_7_3(self):
+        # Every text below is a piece of a message of VIrage 0.7.3, read in VIrage's source at its commit 9e2e6ad
+        # ("Version 0.7.3"). The comments name file and line there; a file without a folder lies in
+        # crates/virage/src/. A change here means: read the pinned release's source again.
+        rules = virage.START_RULES["0.7.3"]
+        self.assertEqual(sorted(rules), ["changed", "errors", "loaded_file", "loaded_other_text", "loaded_text",
+                                         "marker", "prologue", "refusals", "steps", "unwanted", "unwanted_files",
+                                         "waiting"])
+        # Each message begins with it: lib.rs:80, 135, 159; boot.rs:150, 155, 177, 195; tick.rs:53, 64;
+        # script.rs:141; flight.rs:846, 868; present.rs:222, 248; stats.rs:150; scout.rs:87.
+        self.assertEqual(rules["marker"], "virage:")
+        self.assertEqual(rules["loaded_file"], "virage-loaded.txt")             # lib.rs:54
+        self.assertEqual(rules["loaded_text"], "load-time thread")              # lib.rs:125
+        self.assertEqual(rules["loaded_other_text"], "mapped-title call")       # lib.rs:66
+        self.assertEqual(rules["steps"], (
+            ("patching", "patching from the load-time thread"),                 # lib.rs:159
+            ("boot", "startup screens, script fade-outs"),                      # boot.rs:195
+            ("tick", "tick after script_call"),                                 # tick.rs:64
+            ("flyover", "story mode for"),                                      # script.rs:141, up to its number
+        ))
+        self.assertEqual(rules["changed"], "tick")
+        # boot.rs:150, printed by a thread that is started at boot.rs:194, one line before the boot line.
+        self.assertEqual(rules["prologue"], "prologue scripts refused")
+        self.assertEqual(rules["waiting"], "ready-check")                       # flight.rs:846, every 2 s (843)
+        self.assertEqual([(piece, code) for piece, code, _sentence in rules["refusals"]], [
+            ("unexpected code", "flight_file_refused"),                         # boot.rs:177 and tick.rs:53
+            ("never appeared in memory", "flight_file_refused"),                # lib.rs:135, after 900 s (lib.rs:134)
+            ("nothing patched", "flight_file_refused"),                         # boot.rs:177 and lib.rs:135
+            ("no tick", "flight_file_refused"),                                 # tick.rs:53
+            ("prologue not refused", "flight_file_refused"),                    # boot.rs:155
+            ("cannot open scenario.jsonl", "flight_file_refused"),              # flight.rs:868
+        ])
+        self.assertEqual(rules["unwanted"], (
+            "frame capture on",                                                 # present.rs:248
+            "cannot create the frame file",                                     # present.rs:222
+            "cannot open metrics",                                              # stats.rs:150
+            "scout:",                                                           # scout.rs:87
+        ))
+        # The names VIrage's own program gives the file to write to: virage/record.py:505 and 954 (the frame
+        # file), virage/record.py:922 (the folder of the counters, filled at stats.rs:145).
+        self.assertEqual(rules["unwanted_files"], ("presents.csv", "metrics"))
+        self.assertEqual(sorted(rules["errors"]), sorted([
+            "invalid_pass_count",                                               # docs/failures.md:58
+            "invalid_flight_route",                                             # docs/failures.md:59
+            "flight_path_unreadable", "flight_path_invalid",                    # docs/failures.md:60
+            "flight_path_start_mismatch",                                       # docs/failures.md:61
+            "invalid_flight_waypoint",                                          # docs/failures.md:62
+            "player_or_scene_unavailable",                                      # docs/failures.md:68
+            "player_unavailable",                                               # docs/failures.md:69
+            "flight_position_mismatch",                                         # docs/failures.md:75
+            "camera_telemetry_unavailable",                                     # docs/failures.md:76
+            "camera_not_on_route",                                              # docs/failures.md:77
+            "flight_clock_readback_mismatch",                                   # docs/failures.md:78
+            # The document does not list these two, the file can write them: flight.rs:282 and 293.
+            "script_camera_no_owner_tick", "script_camera_not_created",
+        ]))
+
+    def test_every_table_has_the_same_shape_and_plain_sentences(self):
+        for version, rules in virage.START_RULES.items():
+            with self.subTest(version=version):
+                self.assertEqual(sorted(rules), sorted(virage.START_RULES["0.7.3"]))
+                names = [name for name, _piece in rules["steps"]]
+                self.assertEqual(len(set(names)), len(names))
+                self.assertIn(rules["changed"], names)
+                pieces = ([piece for _name, piece in rules["steps"]] + [rules["prologue"], rules["waiting"]]
+                          + [piece for piece, _code, _sentence in rules["refusals"]] + list(rules["unwanted"]))
+                self.assertEqual(len(set(pieces)), len(pieces))
+                for piece in pieces:
+                    # A piece is matched behind the marker, so it never holds the marker itself.
+                    self.assertTrue(piece and piece == piece.strip() and rules["marker"] not in piece, piece)
+                # No refusal or unwanted piece is part of a line of a good start, and the other way round.
+                good = [piece for _name, piece in rules["steps"]] + [rules["prologue"], rules["waiting"]]
+                for bad in pieces[len(good):]:
+                    self.assertEqual([piece for piece in good if bad in piece or piece in bad], [], bad)
+                sentences = ([sentence for _piece, _code, sentence in rules["refusals"]]
+                             + list(rules["errors"].values()) + [virage.error_sentence("constructed_name", version)])
+                for sentence in sentences:
+                    self.assertTrue(sentence[0].isupper() and sentence.endswith("."), sentence)
+                    self.assertLess(len(sentence), 260, sentence)
+                    # Plain words: no variable, no file type, no word of the trade, and never "weaken your PC".
+                    for word in ("BENCHMARK_", "VIRAGE_", "RBENCH_", "dll", "hook", "patch", "inject", "--",
+                                 "switch off", "turn off", "disable", "exclusion", "antivirus"):
+                        self.assertNotIn(word, sentence.lower() if word.islower() else sentence, sentence)
+                for _piece, code, sentence in rules["refusals"]:
+                    self.assertEqual(code, virage.FLIGHT_FILE_REFUSED)
+                    self.assertIn("VIrage's flight file", sentence)
+                    self.assertTrue("benchmark save" in sentence or "Run again." in sentence, sentence)
+
+    def test_the_pinned_version_has_a_table(self):
+        # This checkout's pin. A new pin fails here until that release's source was read and its table added:
+        # without one a run could not be watched, and its checks could only answer "unknown".
+        pinned = virage.pin(pins.load(pins.pins_path()))["version"]
+        self.assertIn(pinned, virage.START_RULES)
+        self.assertIs(virage.start_rules(pinned), virage.START_RULES[pinned])
+        entry = release(self.zip)
+        with self.pinned(dict(entry, version="0.7.3")):
+            self.assertIs(virage.start_rules(), virage.START_RULES["0.7.3"])
+            self.assertEqual(virage.classify(GOOD_START)["state"], "changed")
+        # A version without a table, and a build that pins nothing: no table, said without an error.
+        for entry in (entry, None):
+            with self.pinned(entry):
+                self.assertIsNone(virage.start_rules())
+                self.assertIsNone(virage.unwanted())
+                self.assertIsNone(virage.loaded_by("load-time thread\n"))
+                found = virage.classify(GOOD_START)
+                self.assertEqual((found["known"], found["state"], found["steps"], found["refusal"]),
+                                 (False, "unknown", {}, None))
+                self.assertIs(virage.start_rules("0.7.3"), virage.START_RULES["0.7.3"])
+        for unknown in ("9.9.9", "0.7", "", "practice", 7, ("0.7.3",)):
+            self.assertIsNone(virage.start_rules(unknown))
+        self.assertEqual(virage.UNKNOWN_VERSION, "this rbench does not know that flight file version")
+
+    def classify(self, lines):
+        found = virage.classify(list(lines), "0.7.3")
+        self.assertEqual(sorted(found), ["in_order", "known", "last_waiting", "missing", "prologue", "refusal",
+                                         "state", "steps", "unwanted", "waiting"])
+        self.assertTrue(found["known"])
+        return found
+
+    def test_a_good_start_is_read_step_by_step(self):
+        states = [self.classify(GOOD_START[:count])["state"] for count in range(len(GOOD_START) + 1)]
+        self.assertEqual(states, ["silent", "started", "started", "changed", "changed", "changed"])
+        found = self.classify(GOOD_START)
+        self.assertEqual(found["steps"], {"patching": 0, "boot": 1, "tick": 2, "flyover": 4})
+        self.assertEqual((found["missing"], found["in_order"], found["prologue"]), ([], True, 3))
+        self.assertEqual((found["refusal"], found["unwanted"], found["waiting"], found["last_waiting"]),
+                         (None, [], 0, None))
+        # Among the runner's own lines, as bytes or text, with the runner's words glued in front of a line.
+        # What is no text at all is passed over.
+        log = ["constructed runner line", b"mapped at 0x7ffeb1830000", "INFO constructed: " + GOOD_START[0],
+               "", GOOD_START[1].encode("ascii"), None] + list(GOOD_START[2:])
+        found = self.classify(log)
+        self.assertEqual(found["steps"], {"patching": 2, "boot": 4, "tick": 6, "flyover": 8})
+        self.assertEqual((found["state"], found["missing"], found["in_order"], found["prologue"]),
+                         ("changed", [], True, 7))
+        # The lines are only read: what was given is as it was.
+        self.assertEqual(log[4:6], [GOOD_START[1].encode("ascii"), None])
+        # The waiting lines are counted and only the last one is kept.
+        found = self.classify(list(GOOD_START) + [WAITING % number for number in range(40)])
+        self.assertEqual((found["waiting"], found["last_waiting"], found["state"]), (40, WAITING % 39, "changed"))
+
+    def test_the_prologue_line_has_no_fixed_place_after_the_patching_line(self):
+        patching, boot, tick, prologue, flyover = GOOD_START
+        for order in ((patching, prologue, boot, tick, flyover), (patching, boot, prologue, tick, flyover),
+                      (patching, boot, tick, flyover, prologue)):
+            found = self.classify(order)
+            self.assertEqual((found["state"], found["missing"], found["in_order"]), ("changed", [], True))
+            self.assertEqual(found["prologue"], order.index(prologue))
+        # Not seen, or only before the patching line: it does not count.
+        self.assertIsNone(self.classify((patching, boot, tick, flyover))["prologue"])
+        self.assertIsNone(self.classify((prologue, patching, boot, tick, flyover))["prologue"])
+        self.assertEqual(self.classify((prologue, patching, prologue))["prologue"], 2)
+
+    def test_steps_that_are_missing_or_out_of_order_are_said(self):
+        patching, boot, tick, prologue, flyover = GOOD_START
+        found = self.classify((patching, tick, boot, prologue, flyover))
+        self.assertEqual((found["state"], found["missing"], found["in_order"]), ("changed", [], False))
+        found = self.classify((boot, tick))
+        self.assertEqual((found["state"], found["missing"], found["in_order"]), ("changed", ["patching", "flyover"],
+                                                                                 True))
+        # A later sign of the file proves the earlier steps to a watcher, also when their lines were lost.
+        self.assertEqual(self.classify((flyover,))["state"], "changed")
+        self.assertEqual(self.classify((WAITING % 1,))["state"], "changed")
+        self.assertEqual(self.classify((patching, boot))["state"], "started")
+        # The other start (the runner called into the file) is not the patching step rbench waits for.
+        found = self.classify(("virage: patching from the constructed other mapped-title call",))
+        self.assertEqual((found["state"], found["steps"]["patching"]), ("started", None))
+        self.assertEqual(self.classify(())["state"], "silent")
+        self.assertEqual(self.classify(("constructed runner line", "tick after script_call"))["state"], "silent")
+
+    def test_each_refusal_is_found_with_its_code_and_sentence(self):
+        rules = virage.START_RULES["0.7.3"]
+        for piece, code, sentence in rules["refusals"]:
+            with self.subTest(piece=piece):
+                line = "virage: constructed site: %s (constructed)" % piece
+                found = self.classify([GOOD_START[0], "constructed runner line", "WARN glued in front " + line])
+                self.assertEqual(found["state"], "refused")
+                self.assertEqual(found["refusal"], {"piece": piece, "code": code, "sentence": sentence, "index": 2,
+                                                    "line": line})
+                self.assertEqual(found["steps"]["patching"], 0)
+        # A refusal that comes late still ends a start that had looked good.
+        found = self.classify(list(GOOD_START) + ["virage: constructed: prologue not refused"])
+        self.assertEqual((found["state"], found["refusal"]["piece"], found["refusal"]["index"]),
+                         ("refused", "prologue not refused", 5))
+        self.assertEqual(found["missing"], [])
+        # A line with two pieces is read as the one that is tried first, and the first refusing line decides.
+        for line, piece in (("virage: constructed: unexpected code, nothing patched (constructed)", "unexpected code"),
+                            ("virage: constructed: unexpected code, no tick", "unexpected code"),
+                            ("virage: constructed never appeared in memory; nothing patched",
+                             "never appeared in memory")):
+            found = self.classify([line, "virage: cannot open scenario.jsonl"])
+            self.assertEqual((found["refusal"]["piece"], found["refusal"]["index"]), (piece, 0))
+
+    def test_a_piece_counts_only_behind_the_marker(self):
+        rules = virage.START_RULES["0.7.3"]
+        every = ([piece for _name, piece in rules["steps"]] + [rules["prologue"], rules["waiting"]]
+                 + [piece for piece, _code, _sentence in rules["refusals"]] + list(rules["unwanted"]))
+        # On lines of the runner alone (the last one names the flight file, not its marker).
+        found = self.classify(["constructed runner line: %s" % piece for piece in every]
+                              + ["loading D:\\data\\runs\\r\\virage\\virage.dll: unexpected code"])
+        self.assertEqual((found["state"], found["refusal"], found["unwanted"], found["waiting"]),
+                         ("silent", None, [], 0))
+        self.assertEqual(found["missing"], ["patching", "boot", "tick", "flyover"])
+        # In the runner's words in front of the marker: a folder named like a refusal refuses nothing.
+        found = self.classify(["D:\\Games\\no tick\\unexpected code\\scout: " + GOOD_START[2]])
+        self.assertEqual((found["state"], found["refusal"], found["unwanted"]), ("changed", None, []))
+
+    def test_unwanted_pieces_and_files(self):
+        self.assertEqual(virage.unwanted("0.7.3"), {
+            "pieces": ("frame capture on", "cannot create the frame file", "cannot open metrics", "scout:"),
+            "files": ("presents.csv", "metrics")})
+        self.assertEqual(self.classify(GOOD_START)["unwanted"], [])
+        lines = list(GOOD_START) + ["virage: frame capture on (constructed)", "virage: scout: constructed words",
+                                    "virage: cannot open metrics, constructed", WAITING % 1,
+                                    "virage: cannot create the frame file"]
+        found = self.classify(lines)
+        self.assertEqual([(entry["piece"], entry["index"], entry["line"]) for entry in found["unwanted"]],
+                         [("frame capture on", 5, lines[5]), ("scout:", 6, lines[6]),
+                          ("cannot open metrics", 7, lines[7]), ("cannot create the frame file", 9, lines[9])])
+        # Unwanted is not refused: the flight goes on, and the checks say afterwards what it was.
+        self.assertEqual((found["state"], found["refusal"]), ("changed", None))
+        # None of the names is one rbench writes into a run folder itself.
+        for name in virage.unwanted("0.7.3")["files"]:
+            self.assertNotIn(name, ("runner.log", "scenario.jsonl", "proxy.log", "virage", "data", "run.json",
+                                    virage.START_RULES["0.7.3"]["loaded_file"]))
+
+    def test_the_mark_in_the_run_folder(self):
+        self.assertEqual(virage.loaded_by("load-time thread\n", "0.7.3"), "thread")
+        self.assertEqual(virage.loaded_by("load-time thread\nload-time thread\n", "0.7.3"), "thread")
+        # The file appends: when the runner called into it as well, both texts are there, and it is that start.
+        self.assertEqual(virage.loaded_by("mapped-title call\n", "0.7.3"), "call")
+        self.assertEqual(virage.loaded_by("load-time thread\nmapped-title call\n", "0.7.3"), "call")
+        self.assertEqual(virage.loaded_by(b"load-time thread\r\n", "0.7.3"), "thread")     # as read from the file
+        for text in ("", "constructed other words\n", None, b"", 7):
+            self.assertIsNone(virage.loaded_by(text, "0.7.3"))
+        self.assertIsNone(virage.loaded_by("load-time thread\n", "9.9.9"))
+
+    def test_error_names_get_a_sentence(self):
+        rules = virage.START_RULES["0.7.3"]
+        for name, sentence in rules["errors"].items():
+            self.assertEqual(virage.error_sentence(name, "0.7.3"), sentence)
+        self.assertEqual(virage.error_sentence("camera_not_on_route", "0.7.3"),
+                         "The camera did not stay on the route during the flight. Run again.")
+        # What rbench itself gave the file is not the user's to repair.
+        for name in ("invalid_pass_count", "invalid_flight_route", "flight_path_unreadable", "flight_path_invalid",
+                     "flight_path_start_mismatch", "invalid_flight_waypoint"):
+            self.assertIn("not in your set-up", rules["errors"][name])
+            self.assertNotIn("Run again.", rules["errors"][name])
+        # An unknown name is a failed flight all the same, and is said in a sentence, not as an error of rbench.
+        unknown = "The flight file reported an error this rbench does not know (%s). The run counts as failed."
+        self.assertEqual(virage.error_sentence("constructed_new_name", "0.7.3"), unknown % "constructed_new_name")
+        self.assertEqual(virage.error_sentence("camera_not_on_route", "9.9.9"), unknown % "camera_not_on_route")
+        self.assertEqual(virage.error_sentence(None, "0.7.3"), unknown % "None")
+        self.assertEqual(virage.error_sentence("a\nlong name " + "x" * 200, "0.7.3"),
+                         unknown % ("a long name " + "x" * 48))
 
 
 if __name__ == "__main__":

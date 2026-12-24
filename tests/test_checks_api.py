@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import checks_support as cs  # noqa: E402
-from rbench import checks_api, display, gamesettings, presets  # noqa: E402
+from rbench import checks_api, display, gamesettings, plainwords, presets, runners, virage  # noqa: E402
 
 
 # What every run shows that is not a pass: nothing. A check that no runner's log could answer is not made, and a
@@ -483,6 +483,467 @@ class RecordedFields(RunFolder):
         self.assertIn("fake run starts its stand-in runner", found["runner.integrity"]["evidence"])
         found = self.checked(lambda run: run["runner"].update({"integrity": "high"}))
         self.assertNotIn("fake run", found["runner.integrity"]["evidence"])
+
+
+class NewGameRuns(RunFolder):
+    """A run that started as a new game: no save, flown by VIrage's flight file (run.json save.start). No run of
+    rbench has made one yet; the folders are built as the trial's files and the settled record say."""
+
+    RULES = virage.START_RULES[cs.FLIGHT_FILE_VERSION]
+    NEW = {("hook.boot", "run"), ("hook.no_capture", "run"), ("save.none", "run")}
+
+    def made(self, **options):
+        """(folder, run.json dict) of a new-game run folder; options as cs.make_new_game_run takes them."""
+        self.count = getattr(self, "count", 0) + 1
+        folder = self.folder("new-game-%d" % self.count)
+        return folder, cs.make_new_game_run(folder, **options)
+
+    def checked(self, **options):
+        """The checks of such a run by id (for an id checked per pass: its last pass)."""
+        folder, _run = self.made(**options)
+        return cs.by_id(checks_api.run_checks(folder)["checks"])
+
+    def lines(self, swap=None, without=None, extra=None, at=None):
+        """The trial's lines: without one of them, or with one replaced (swap = (index, text)), or with more lines
+        put in front of line `at` (at the end when None)."""
+        lines = list(cs.FLIGHT_FILE_LINES)
+        if swap is not None:
+            lines[swap[0]] = swap[1]
+        if without is not None:
+            del lines[without]
+        if extra:
+            at = len(lines) if at is None else at
+            lines[at:at] = list(extra)
+        return lines
+
+    def test_a_folder_shaped_like_the_trials_is_valid(self):
+        for runner in ("alder", "birch", "spruce"):
+            with self.subTest(runner=runner):
+                folder = self.folder(runner)
+                cs.make_new_game_run(folder, runner)
+                result = checks_api.run_checks(folder)
+                self.assertEqual(self.odd(result), {})
+                self.assertEqual(result["verdict"], "valid")
+                found = cs.by_id(result["checks"])
+                self.assertEqual({key: found[key] for key in ("save.kind", "save.none")}, {
+                    "save.kind": {"id": "save.kind", "scope": "run", "status": "pass",
+                                  "expected": "no save: the flight file starts a new game",
+                                  "observed": "no save: a new game", "evidence": "run.json save"},
+                    "save.none": {"id": "save.none", "scope": "run", "status": "pass",
+                                  "expected": "no save in the game's data folder, before the start and after the run",
+                                  "observed": "none", "evidence": "run.json save.slots_before is empty, and the "
+                                                                  "data folder holds no save slot now"}})
+                pack = found["hook.pack"]
+                self.assertEqual((pack["status"], pack["expected"], pack["observed"]),
+                                 ("pass", plainwords.FLIGHT_FILE_WANT,
+                                  "VIrage 0.7.3, file %s" % cs.FLIGHT_FILE_SHA256[:12]))
+                self.assertIn("the copy in the run folder has the same hash", pack["evidence"])
+                boot = found["hook.boot"]
+                self.assertEqual((boot["status"], boot["observed"]),
+                                 ("pass", "loaded, started by itself, the game changed in 4 steps"))
+                # The proof names what was read: the proxy's line, the file's own mark, its lines in the log.
+                self.assertEqual(boot["evidence"], "proxy.log: hook: loaded at 0x7FFEB1830000, no start call asked; "
+                                                   "virage-loaded.txt: load-time thread; runner.log: the flight "
+                                                   "file's lines in order")
+                capture = found["hook.no_capture"]
+                self.assertEqual((capture["status"], capture["observed"]), ("pass", "none"))
+                for name in runners.FORBIDDEN_VARIABLES:
+                    self.assertIn(name, capture["evidence"])
+
+    def test_only_a_run_that_started_as_a_new_game_gets_the_new_checks(self):
+        ids = lambda result: set((item["id"], item["scope"]) for item in result["checks"])     # noqa: E731
+        save_start = self.folder("from-a-save")
+        cs.make_run(save_start, "alder", "a", schema="rbench-run-2")
+        old = checks_api.run_checks(save_start)
+        folder, _run = self.made()
+        new = checks_api.run_checks(folder)
+        self.assertEqual(ids(new) - ids(old), self.NEW)
+        self.assertEqual(ids(old) - ids(new), set())
+        # A run from a save keeps the two entries it always had, word for word, and gets none of the new ones:
+        # checking an old run again must not add an entry that could answer unknown.
+        found = cs.by_id(old["checks"])
+        self.assertEqual(found["save.kind"], {"id": "save.kind", "scope": "run", "status": "pass",
+                                              "expected": "a recorded save",
+                                              "observed": "own save, sha256 5a7e00000001", "evidence": "run.json save"})
+        self.assertEqual(found["hook.pack"], {"id": "hook.pack", "scope": "run", "status": "pass",
+                                              "expected": "the verified hook pack hosted the flight",
+                                              "observed": "hook pack 1 (shvi), hook d0d0d0d0, plugin e0e0e0e0",
+                                              "evidence": "run.json hook_pack"})
+        for start in ("save", "new game", "NEW_GAME", None, True, ["new_game"]):
+            # Only the word of the record's own save block makes a new game; neither does the provider's name.
+            with self.subTest(start=start):
+                other = self.folder("start-%s" % len(os.listdir(self.root)))
+                run = cs.make_run(other, "alder", "a", schema="rbench-run-2")
+                run["save"]["start"] = start
+                run.update(provider="virage", start="new_game")
+                cs.write_json(os.path.join(other, "run.json"), run)
+                result = checks_api.run_checks(other)
+                self.assertEqual(ids(result), ids(old))
+                self.assertEqual(cs.by_id(result["checks"])["save.kind"]["expected"], "a recorded save")
+        # A record without the fields of the second format gets the three checks all the same when it says so.
+        older = self.folder("older")
+        run = cs.make_run(older, "alder", "a")
+        run["save"] = {"start": "new_game"}
+        cs.write_json(os.path.join(older, "run.json"), run)
+        found = cs.by_id(checks_api.run_checks(older)["checks"])
+        self.assertEqual([found[check_id]["status"] for check_id, _scope in sorted(self.NEW)],
+                         ["unknown", "unknown", "unknown"])
+        self.assertIn(virage.UNKNOWN_VERSION, found["hook.boot"]["evidence"])
+
+    def test_the_camera_is_judged_against_the_new_games_start_point(self):
+        save_words = "within 0.05 m of the route, read-back delay up to 0.5 s"
+        new_words = "within 0.05 m of the route from a new game's start point, read-back delay up to 0.5 s"
+        folder, _run = self.made()
+        result = checks_api.run_checks(folder)
+        straight, waypoints = (cs.by_id(result["checks"], "pass:%d" % number)["camera.track"] for number in (1, 2))
+        self.assertEqual((straight["status"], straight["expected"]), ("pass", new_words))
+        # A zone flown along way-points has one line, whatever the start: its words stay as they are.
+        self.assertEqual((waypoints["status"], waypoints["expected"]), ("pass", save_words))
+        # The same record with the camera of a flight from a save, 0.085 m higher at the start: off the route.
+        folder, _run = self.made(cameras="save")
+        result = checks_api.run_checks(folder)
+        straight, waypoints = (cs.by_id(result["checks"], "pass:%d" % number)["camera.track"] for number in (1, 2))
+        self.assertEqual((straight["status"], straight["expected"]), ("fail", new_words))
+        self.assertIn("largest distance from the route 0.08", straight["observed"])
+        self.assertIn("(tolerance 0.05 m)", straight["evidence"])
+        self.assertEqual(waypoints["status"], "pass")
+        self.assertEqual(result["verdict"], "invalid")
+        # And the other way round: a flight from a save is still judged against the save's line, in today's words.
+        from_save = self.folder("from-a-save")
+        cs.make_run(from_save, "alder", "a", schema="rbench-run-2", start="new_game")
+        straight = cs.by_id(checks_api.run_checks(from_save)["checks"], "pass:1")["camera.track"]
+        self.assertEqual((straight["status"], straight["expected"]), ("fail", save_words))
+        cs.make_run(self.folder("from-a-save-2"), "alder", "a", schema="rbench-run-2")
+        straight = cs.by_id(checks_api.run_checks(os.path.join(self.root, "from-a-save-2"))["checks"],
+                            "pass:1")["camera.track"]
+        self.assertEqual((straight["status"], straight["expected"]), ("pass", save_words))
+        # A route file from before the second start point: never judged by the other start's line.
+        del self.route["zones"][0]["position"]["A_new_game"]
+        folder, _run = self.made(cameras="save")
+        result = checks_api.run_checks(folder)
+        straight = cs.by_id(result["checks"], "pass:1")["camera.track"]
+        self.assertEqual(straight["status"], "unknown")
+        self.assertIn("zone 1 has no start point for a flight that starts as a new game", straight["evidence"])
+        self.assertEqual(cs.by_id(result["checks"], "pass:2")["camera.track"]["status"], "pass")
+
+    def test_the_game_was_changed_in_the_usual_order(self):
+        steps = [piece for _name, piece in self.RULES["steps"]]
+        prologue = cs.FLIGHT_FILE_LINES[3]
+        self.assertIn(self.RULES["prologue"], prologue)
+        # A step's line that is not there leaves the check open and never fails it: a line can get lost.
+        for index, piece in zip((0, 1, 2, 4), steps):
+            with self.subTest(missing=piece):
+                self.assertIn(piece, cs.FLIGHT_FILE_LINES[index])
+                folder, _run = self.made(lines=self.lines(without=index))
+                result = checks_api.run_checks(folder)
+                boot = cs.by_id(result["checks"])["hook.boot"]
+                self.assertEqual((boot["status"], boot["observed"]), ("unknown", ""))
+                self.assertIn("runner.log holds no line of the flight file with '%s'" % piece, boot["evidence"])
+                self.assertEqual(result["verdict"], "valid_with_warnings")
+                self.assertIn("hook.boot", cs.by_id(result["checks"])["evidence.unknown"]["evidence"])
+                self.assertEqual(boot["headline"], "rbench could not see in the run's files that the game was "
+                                                   "changed in the usual order before the flight.")
+        # The line about the game's opening is printed by a thread of its own: anywhere after the first step.
+        for at in (1, 2, 3, 4):
+            with self.subTest(prologue_at=at):
+                found = self.checked(lines=self.lines(without=3, extra=[prologue], at=at))
+                self.assertEqual(found["hook.boot"]["status"], "pass")
+        for name, lines in (("missing", self.lines(without=3)),
+                            ("before the first step", self.lines(without=3, extra=[prologue], at=0))):
+            with self.subTest(prologue=name):
+                boot = self.checked(lines=lines)["hook.boot"]
+                self.assertEqual(boot["status"], "unknown")
+                self.assertIn("with '%s' after its first step" % self.RULES["prologue"], boot["evidence"])
+        swapped = self.lines(swap=(1, cs.FLIGHT_FILE_LINES[2]))
+        swapped[2] = cs.FLIGHT_FILE_LINES[1]
+        boot = self.checked(lines=swapped)["hook.boot"]
+        self.assertEqual(boot["status"], "unknown")
+        self.assertIn("not in the usual order (patching, boot, tick, flyover)", boot["evidence"])
+        # While it waits for the player the file repeats one line: more lines of it change nothing.
+        waiting = ["%s %s constructed=%d" % (self.RULES["marker"], self.RULES["waiting"], count) for count in range(3)]
+        self.assertEqual(self.checked(lines=self.lines(extra=waiting, at=4))["hook.boot"]["status"], "pass")
+        # Pieces count only on the file's own lines: a runner's line with the same words is not the file's.
+        runner_lines = ["constructed runner line: %s" % piece for piece in steps]
+        boot = self.checked(lines=self.lines(without=2, extra=runner_lines))["hook.boot"]
+        self.assertEqual(boot["status"], "unknown")
+        boot = self.checked(lines=[])["hook.boot"]
+        self.assertEqual((boot["status"], boot["evidence"]), ("unknown", "runner.log holds no line of the flight file"))
+
+    def test_a_refusal_of_the_flight_file_fails(self):
+        self.assertEqual([piece for piece, _code, _sentence in self.RULES["refusals"]],
+                         ["unexpected code", "never appeared in memory", "nothing patched", "no tick",
+                          "prologue not refused", "cannot open scenario.jsonl"])
+        for piece, _code, sentence in self.RULES["refusals"]:
+            with self.subTest(refusal=piece):
+                said = "%s constructed site: %s (constructed rest)" % (self.RULES["marker"], piece)
+                folder, _run = self.made(lines=self.lines(extra=[said], at=1)[:2])
+                result = checks_api.run_checks(folder)
+                found = cs.by_id(result["checks"])
+                boot = found["hook.boot"]
+                self.assertEqual((boot["status"], boot["observed"], boot["evidence"]),
+                                 ("fail", sentence, "runner.log: " + said))
+                self.assertEqual(result["verdict"], "invalid")
+                # The sentence rbench keeps for that refusal is told whole: what happened, then what to do.
+                first, _, rest = sentence.partition(". ")
+                self.assertEqual((boot["headline"], boot["advice"]), (first + ".", rest))
+                self.assertTrue(boot["headline"].startswith("VIrage's flight file "), boot["headline"])
+                # The log ends before the file would say that it records: that question stays open.
+                self.assertEqual(found["hook.no_capture"]["status"], "unknown")
+        # A refusal after a good start still fails, and the first piece of a line with two decides.
+        late = "%s constructed: %s, %s" % (self.RULES["marker"], "unexpected code", "no tick")
+        boot = self.checked(lines=self.lines(extra=[late]))["hook.boot"]
+        self.assertEqual((boot["status"], boot["observed"]), ("fail", self.RULES["refusals"][0][2]))
+        # The same words on a line of the runner are no refusal.
+        boot = self.checked(lines=self.lines(extra=["constructed runner line: unexpected code, nothing patched"]))
+        self.assertEqual(boot["hook.boot"]["status"], "pass")
+
+    def test_how_the_flight_file_was_loaded(self):
+        folder, run = self.made()
+        staged = run["env"]["RBENCH_HOOK_DLL"]
+        self.assertTrue(staged.endswith("\\virage\\virage.dll"), staged)
+        # The run's files lie in another folder than the record names (a run folder that was moved or copied):
+        # the proxy's line is compared with the path the run recorded, never with the folder being checked.
+        self.assertNotIn(os.path.basename(self.root), staged)
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["hook.boot"]["status"], "pass")
+        other, wanted = self.RULES["loaded_other_text"], self.RULES["loaded_text"]
+        self.assertEqual((other, wanted), ("mapped-title call", "load-time thread"))
+        cases = (
+            # The runner called into the file: rbench asks for the other start and cannot judge this one.
+            ({"loaded": other}, "unknown", "virage-loaded.txt says the runner called into the flight file "
+                                           "(mapped-title call)"),
+            ({"loaded": wanted + "\n" + other + "\n"}, "unknown", "the runner called into the flight file"),
+            ({"loaded": "something else"}, "unknown", "virage-loaded.txt does not say how the flight file was started"),
+            ({"loaded": False}, "unknown", "virage-loaded.txt cannot be read"),
+            ({"loaded": wanted + "\r\n"}, "pass", "virage-loaded.txt: load-time thread"),
+            ({"proxy": False}, "unknown", "proxy.log cannot be read"),
+            ({"proxy": ["2000000040000 proxy: constructed line"]}, "unknown",
+             "proxy.log does not say that the proxy loaded a file"),
+            ({"proxy": cs.proxy_lines(staged, loaded=False)}, "unknown",
+             "proxy.log does not say that Windows loaded the flight file"),
+            ({"proxy": cs.proxy_lines("C:\\elsewhere\\virage.dll")}, "unknown",
+             "proxy.log names another file than the run recorded"),
+            # A file loaded first by another path does not count for the run's own, loaded later.
+            ({"proxy": cs.proxy_lines("C:\\elsewhere\\virage.dll") + cs.proxy_lines(staged)}, "pass",
+             "hook: loaded at"),
+            ({"proxy": cs.proxy_lines(staged) + cs.proxy_lines("C:\\elsewhere\\virage.dll", loaded=False)}, "pass",
+             "hook: loaded at"),
+            # Windows may hand a path back in another spelling.
+            ({"proxy": cs.proxy_lines(staged.upper().replace("\\", "/"))}, "pass", "hook: loaded at"),
+            # A proxy from before the load-only mode finds no start function and leaves the file loaded.
+            ({"proxy": cs.proxy_lines(staged, older=True)}, "pass", "proxy.log: hook: loaded at 0x7FFEB1830000;"),
+            ({"change": lambda run: run["env"].pop("RBENCH_HOOK_DLL")}, "unknown",
+             "run.json env does not name the file the proxy was to load"),
+            ({"change": lambda run: run.pop("env")}, "unknown", "run.json env does not name the file"),
+        )
+        for options, status, words in cases:
+            with self.subTest(options=sorted(options), words=words):
+                boot = self.checked(**options)["hook.boot"]
+                self.assertEqual(boot["status"], status)
+                self.assertIn(words, boot["evidence"])
+        # The proxy's log under the name the run gave it.
+        folder, run = self.made(change=lambda run: run["env"].update(
+            RBENCH_PROXY_LOG=cs.run_folder_of(run) + "\\proxy-2.log"))
+        os.replace(os.path.join(folder, "proxy.log"), os.path.join(folder, "proxy-2.log"))
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["hook.boot"]["status"], "pass")
+        # No log of the runner at all.
+        folder, run = self.made()
+        os.remove(os.path.join(folder, "runner.log"))
+        found = cs.by_id(checks_api.run_checks(folder)["checks"])
+        self.assertEqual((found["hook.boot"]["status"], found["hook.no_capture"]["status"]), ("unknown", "unknown"))
+        self.assertIn("runner.log cannot be read", found["hook.boot"]["evidence"])
+        self.assertIn("runner.log cannot be read", found["hook.no_capture"]["evidence"])
+
+    def test_a_flight_file_version_this_rbench_has_no_table_for(self):
+        for version in ("9.9.9", "practice", "", None, 7):
+            with self.subTest(version=version):
+                found = self.checked(change=lambda run: run["hook_pack"]["flight_file"].update(version=version))
+                for check_id in ("hook.boot", "hook.no_capture"):
+                    self.assertEqual((found[check_id]["status"], found[check_id]["observed"]), ("unknown", ""))
+                    self.assertTrue(found[check_id]["evidence"].startswith(
+                        "this rbench does not know that flight file version ("), found[check_id]["evidence"])
+                self.assertIn("(%s)" % (version if isinstance(version, str) and version else "the run records none"),
+                              found["hook.boot"]["evidence"])
+                # What needs no table is still answered.
+                self.assertEqual((found["save.none"]["status"], found["save.kind"]["status"]), ("pass", "pass"))
+                self.assertEqual(found["hook.pack"]["status"], "pass")
+        # A table that is there is used by its version, whatever this build pins.
+        self.assertEqual(sorted(virage.START_RULES), [cs.FLIGHT_FILE_VERSION])
+        # Without the block the record names no version either; a forbidden variable is seen all the same.
+        found = self.checked(change=lambda run: (run["hook_pack"].pop("flight_file"),
+                                                 run["env"].update(VIRAGE_SCOUT="1")))
+        self.assertEqual((found["hook.boot"]["status"], found["hook.no_capture"]["status"]), ("unknown", "fail"))
+
+    def test_nothing_recorded_inside_the_game(self):
+        known = virage.unwanted(cs.FLIGHT_FILE_VERSION)
+        self.assertEqual(known, {"pieces": ("frame capture on", "cannot create the frame file", "cannot open metrics",
+                                            "scout:"), "files": ("presents.csv", "metrics")})
+        for name in runners.FORBIDDEN_VARIABLES:
+            with self.subTest(variable=name):
+                folder, _run = self.made(change=lambda run: run["env"].update({name: "1"}))
+                result = checks_api.run_checks(folder)
+                capture = cs.by_id(result["checks"])["hook.no_capture"]
+                self.assertEqual((capture["status"], capture["observed"]),
+                                 ("fail", "set in the run's environment: %s" % name))
+                self.assertEqual(result["verdict"], "invalid")
+                # The words for a person name no variable.
+                self.assertNotIn(name, capture["headline"] + capture["advice"])
+                self.assertTrue(capture["headline"].startswith("Something recorded or counted inside the game"))
+        for piece in known["pieces"]:
+            with self.subTest(piece=piece):
+                said = "%s constructed %s (constructed rest)" % (self.RULES["marker"], piece)
+                capture = self.checked(lines=self.lines(extra=[said]))["hook.no_capture"]
+                self.assertEqual((capture["status"], capture["observed"]), ("fail", "the flight file said: " + said))
+                # The same words on a line of the runner are not the file's.
+                capture = self.checked(lines=self.lines(extra=["constructed runner line: " + piece]))
+                self.assertEqual(capture["hook.no_capture"]["status"], "pass")
+        for name in known["files"]:
+            for as_folder in (False, True):
+                with self.subTest(file=name, folder=as_folder):
+                    folder, _run = self.made()
+                    path = os.path.join(folder, name)
+                    if as_folder:
+                        os.makedirs(path)
+                    else:
+                        with open(path, "w", encoding="ascii") as handle:
+                            handle.write("constructed\n")
+                    capture = cs.by_id(checks_api.run_checks(folder)["checks"])["hook.no_capture"]
+                    self.assertEqual((capture["status"], capture["observed"]), ("fail", "in the run folder: " + name))
+        # rbench's own frame file from PresentMon is none of them.
+        folder, run = self.made()
+        with open(os.path.join(folder, run["capture"]["csv"]), "w", encoding="ascii") as handle:
+            handle.write("Application,ProcessID\n")
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["hook.no_capture"]["status"], "pass")
+        # All three kinds of evidence at once are told together.
+        folder, _run = self.made(change=lambda run: run["env"].update(BENCHMARK_FRAME_FILE="x"),
+                                 lines=self.lines(extra=["%s %s" % (self.RULES["marker"], known["pieces"][0])]))
+        os.makedirs(os.path.join(folder, "metrics"))
+        capture = cs.by_id(checks_api.run_checks(folder)["checks"])["hook.no_capture"]
+        self.assertEqual(capture["observed"], "set in the run's environment: BENCHMARK_FRAME_FILE; the flight file "
+                                              "said: virage: frame capture on; in the run folder: metrics")
+        # No pass without evidence: no environment recorded, or a log that ends before the game was changed.
+        for name, options, words in (
+                ("no env", {"change": lambda run: run.update(env={})}, "run.json records no environment"),
+                ("an early end", {"lines": self.lines()[:2]}, "runner.log does not reach the point where the flight "
+                                                              "file would say that it records")):
+            with self.subTest(case=name):
+                capture = self.checked(**options)["hook.no_capture"]
+                self.assertEqual((capture["status"], capture["evidence"]), ("unknown", words))
+                self.assertEqual(capture["headline"], "rbench could not tell from the run's files whether something "
+                                                      "recorded inside the game.")
+
+    def slot(self, folder, name):
+        """A container folder in the run's data folder, beside the settings profile container."""
+        path = os.path.join(folder, "data", "7952987A", *cs.CONTAINER.split("/")[:-1], name, "v1")
+        os.makedirs(path)
+        with open(os.path.join(path, "0"), "wb") as handle:
+            handle.write(b"constructed")
+
+    def test_no_save_before_the_start_and_none_after_the_run(self):
+        # A save found before the start: the game may have loaded it, so this was no new game.
+        folder, _run = self.made(change=lambda run: run["save"].update(slots_before=["SARC0000~0123456789abcdef"]))
+        result = checks_api.run_checks(folder)
+        none = cs.by_id(result["checks"])["save.none"]
+        self.assertEqual((none["status"], none["observed"], none["evidence"]),
+                         ("fail", "before the start: SARC0000~0123456789abcdef", "run.json save.slots_before"))
+        self.assertEqual(result["verdict"], "invalid")
+        self.assertEqual((none["headline"], none["advice"]),
+                         ("A save was in the game's data folder before the start, so this run did not start as the "
+                          "new game it says it is.", "Run again."))
+        # A save slot that is there after the run: the game wrote it. The flight was over, so it only warns.
+        folder, _run = self.made()
+        self.slot(folder, "SARC0003~0123456789abcdef")
+        result = checks_api.run_checks(folder)
+        none = cs.by_id(result["checks"])["save.none"]
+        self.assertEqual((none["status"], none["observed"]), ("warn", "after the run: SARC0003~0123456789abcdef"))
+        self.assertEqual(self.odd(result), {("save.none", "run"): "warn"})
+        self.assertEqual(result["verdict"], "valid_with_warnings")
+        self.assertIn("The result stands.", none["advice"])
+        # Only save slots count: the player's record and the settings profile container are no save.
+        folder, _run = self.made()
+        self.slot(folder, "Player~0123456789abcdef")
+        self.slot(folder, "SARC00~0123456789abcdef")
+        self.assertTrue(os.path.isdir(os.path.join(folder, "data", "7952987A", *cs.CONTAINER.split("/"))))
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["save.none"]["status"], "pass")
+        # Before decides: a record that lists a save fails even when the folder is clean now, or gone.
+        folder, _run = self.made(change=lambda run: run["save"].update(slots_before=["SARC0000~0123456789abcdef"]))
+        shutil.rmtree(os.path.join(folder, "data"))
+        self.assertEqual(cs.by_id(checks_api.run_checks(folder)["checks"])["save.none"]["status"], "fail")
+        for name, change, gone, words in (
+                ("no list", lambda run: run["save"].pop("slots_before"), False,
+                 "run.json does not record which saves the data folder held before the start"),
+                ("not a list", lambda run: run["save"].update(slots_before=None), False,
+                 "run.json does not record which saves"),
+                ("no data folder", None, True, "the run's data folder is no longer there")):
+            with self.subTest(case=name):
+                folder, _run = self.made(change=change)
+                if gone:
+                    shutil.rmtree(os.path.join(folder, "data"))
+                none = cs.by_id(checks_api.run_checks(folder)["checks"])["save.none"]
+                self.assertEqual((none["status"], none["observed"]), ("unknown", ""))
+                self.assertIn(words, none["evidence"])
+                self.assertEqual(none["headline"], "rbench could not check that the game's data folder held no save.")
+
+    def test_the_save_and_the_flight_file_of_the_record(self):
+        digest = cs.FLIGHT_FILE_SHA256
+        other = digest[::-1]
+        self.assertNotEqual(other, digest)
+        # A new-game record that holds a save's hash all the same contradicts itself: left open, never passed.
+        for change in (lambda run: run["save"].update(sha256="5a7e00000001"),
+                       lambda run: run["vendor"].update(save_sha256="5a7e00000001")):
+            kind = self.checked(change=change)["save.kind"]
+            self.assertEqual((kind["status"], kind["expected"], kind["evidence"]),
+                             ("unknown", "no save: the flight file starts a new game",
+                              "run.json says the run started a new game and records the hash of a save"))
+            self.assertEqual(kind["headline"], "This run says it started a new game, but it also records a save.")
+
+        def flight(**values):
+            return lambda run: run["hook_pack"]["flight_file"].update(values)
+
+        # The run's copy against the pin the run itself recorded, whatever this rbench pins today.
+        pack = self.checked(change=flight(pinned_sha256=other))["hook.pack"]
+        self.assertEqual((pack["status"], pack["observed"]),
+                         ("fail", "VIrage 0.7.3, file %s, pinned %s" % (digest[:12], other[:12])))
+        self.assertEqual((pack["headline"], pack["advice"]),
+                         ("The flight file in this run was not the VIrage file rbench pins.",
+                          "Download VIrage's flight file again (run: rbench-cli virage install), then run again."))
+        self.assertEqual(self.checked(change=flight(pinned_sha256=digest.upper()))["hook.pack"]["status"], "pass")
+        for values, words in (({"sha256": None}, "the run's copy of the flight file"),
+                              ({"pinned_sha256": None}, "the pinned flight file"),
+                              ({"sha256": None, "pinned_sha256": None}, "the run's copy of the flight file")):
+            pack = self.checked(change=flight(**values))["hook.pack"]
+            self.assertEqual((pack["status"], pack["evidence"]), ("unknown", "run.json records no hash of " + words))
+            self.assertEqual(pack["headline"], "This run does not record which flight file it used.")
+        # The copy stays in the run folder: when it is there it must still be the file the run hashed.
+        folder, _run = self.made()
+        staged = os.path.join(folder, virage.STAGED_FOLDER, virage.STAGED_NAME)
+        with open(staged, "ab") as handle:
+            handle.write(b"changed")
+        pack = cs.by_id(checks_api.run_checks(folder)["checks"])["hook.pack"]
+        self.assertEqual(pack["status"], "fail")
+        self.assertIn("the copy in the run folder is now ", pack["observed"])
+        self.assertEqual(pack["evidence"], "virage\\virage.dll has another hash than run.json records")
+        os.remove(staged)
+        pack = cs.by_id(checks_api.run_checks(folder)["checks"])["hook.pack"]
+        self.assertEqual((pack["status"], pack["evidence"]), ("pass", "run.json hook_pack.flight_file"))
+        # A practice run stages no file: said in its own words, with or without the other marks of a fake run.
+        for more in (lambda run: None, lambda run: (run["flags"].append("fake"),
+                                                    run["capture"].update(backend="fake"))):
+            folder, _run = self.made(change=lambda run: (cs.new_game_record(run, practice=True), more(run)))
+            pack = cs.by_id(checks_api.run_checks(folder)["checks"])["hook.pack"]
+            self.assertEqual((pack["status"], pack["expected"], pack["observed"], pack["evidence"]),
+                             ("warn", plainwords.FLIGHT_FILE_WANT, "none (fake run)",
+                              "a fake run stages no flight file"))
+            self.assertEqual((pack["headline"], pack["advice"]),
+                             ("This practice run staged no flight file. Nothing was measured.", ""))
+
+    def test_a_missing_profile_container_is_told_without_a_setup_screen(self):
+        missing = {"in_place": False, "reason": "no settings profile container is active"}
+        found = self.checked(change=lambda run: run.update(profile_container=dict(missing)))
+        container = found["title.profile_container"]
+        self.assertEqual(container["status"], "warn")
+        self.assertEqual(container["evidence"], "no settings profile container is active: without it the title's "
+                                                "profile options (camera, controls, display) are a fresh profile's, "
+                                                "not the ones the other runs have")
 
 
 class SmokeRuns(unittest.TestCase):

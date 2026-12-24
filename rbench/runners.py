@@ -13,7 +13,8 @@ a runner of a configuration file in the old form (bench.py --config, runners.ald
 the practice runners alder, birch and spruce.
 
 Liveness of a runner is "new bytes in runner.log", never a parsed line: the markers below only feed the progress
-output.
+output. One of them has a name, MAPPED_MARKER: a deadline may be counted from the moment that line is read, and a
+runner that never prints it is not ended for that.
 """
 import importlib
 import re
@@ -106,11 +107,17 @@ FAKE_FOREIGN_PROCESS = "rbench-fake-foreign.exe"
 # Inherited variables with these prefixes never reach a runner: a runner of
 # the family may read LARP_* as its own, and the runners hash unknown PREFIX_*
 # variables into a cache identity. A runner's own prefix is stripped as well (strip_prefixes).
-ENV_STRIP_PREFIXES = ("LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "BENCHMARK_", "VISE_", "VKD3D_", "RBENCH_")
+# VIRAGE_: VIrage's flight file reads its switches from the game's environment, and an inherited one would make it
+# do something else than the flight rbench asked for.
+ENV_STRIP_PREFIXES = ("LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "BENCHMARK_", "VISE_", "VIRAGE_", "VKD3D_",
+                      "RBENCH_")
 # Variable suffixes the harness must never set for a runner (both change the
-# cache identity), and plugin variables it must never set.
+# cache identity), and plugin variables it must never set. The last three belong to VIrage's flight file: with
+# the first it samples its own counters inside the game once a second, where rbench measures only from outside,
+# and with the other two it runs its route scout in place of the flight.
 FORBIDDEN_RUNNER_SUFFIXES = ("MODS_DIR", "NO_MODS")
-FORBIDDEN_VARIABLES = ("BENCHMARK_FRAME_FILE", "BENCHMARK_POST_PHYSICS_TICK")
+FORBIDDEN_VARIABLES = ("BENCHMARK_FRAME_FILE", "BENCHMARK_POST_PHYSICS_TICK", "BENCHMARK_METRICS_DIR",
+                       "VIRAGE_SCOUT", "BENCHMARK_SCOUT_DIR")
 
 
 class UnknownRunner(KeyError):
@@ -122,10 +129,14 @@ class UnknownRunner(KeyError):
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
+# The runner's own word that the game's image is in its memory. It has a name so that a deadline can be counted
+# from this line without knowing its place among the markers.
+MAPPED_MARKER = "mapped at "
+
 # (text to find in a log line, progress text, repeat). Lines are shown once
 # unless repeat is true.
 LOG_MARKERS = (
-    ("mapped at ", "title image mapped", False),
+    (MAPPED_MARKER, "title image mapped", False),
     ("swap chain: presenting to a window", "swap chain up", False),
     ("pipelines: those of the title's creations in earlier runs are queued", "pipelines queued", False),
     ("startup queue drained", "start-up pipelines made", False),
@@ -206,6 +217,19 @@ def profile_of_run(run):
     if isinstance(name, str) and name in PRACTICE_PREFIXES:
         return GENERIC.name, prefix or PRACTICE_PREFIXES[name]
     return None, None
+
+
+def start_of_run(run):
+    """How a run started, from its run.json: "save" (the game loaded a save) or "new_game" (no save was copied and
+    the flight file started the game anew). "new_game" only when the record itself says so, in save.start. Every
+    other record is "save": a run made before a record could say it started from a save, and a record that is
+    damaged or says anything else is never taken for a new game.
+
+    The one place that answers this: what reads a run (its ranking values, its checks, its words) asks here and
+    never looks at the provider's name."""
+    save = run.get("save") if isinstance(run, dict) else None
+    start = save.get("start") if isinstance(save, dict) else None
+    return "new_game" if isinstance(start, str) and start == "new_game" else "save"
 
 
 # ---------------------------------------------------------------- which runner a run uses

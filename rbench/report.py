@@ -16,7 +16,7 @@ import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamelog, gamesettings, memory, shots, streamline, weather
+from rbench import display, fileio, gamelog, gamesettings, memory, runners, shots, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -48,6 +48,11 @@ FAILURE_WORDS = {
     "runner_exited": "the runner ended before the flight was over",
     "runner_stalled": "the runner wrote nothing to its log for a minute",
     "foreign_process": "another runner or engine was started on the PC during the run",
+    # A run that VIrage's flight file starts as a new game has codes of its own: it has no script hook, and the
+    # sentences above stay as they are, because the reports of runs already made are written again with them.
+    "flight_file_not_loaded": "VIrage's flight file was not loaded into the runner, or did not start there",
+    "flight_file_refused": "VIrage's flight file stopped before the flight",
+    "game_not_changed": "VIrage's flight file was loaded, but it did not change the game in time",
 }
 FLAG_WORDS = {
     "not_quiet": "the PC was busy when the run began (flag not_quiet)",
@@ -96,6 +101,10 @@ FLAG_WORDS = {
     display.FLAG_LID_CHANGED: "%s (flag %s)" % (display.FLAG_WORDS[display.FLAG_LID_CHANGED],
                                                 display.FLAG_LID_CHANGED),
 }
+# The same flag in a run that started as a new game: nothing presses accept there, so the sentence above would tell
+# of presses that never happened.
+NO_CONTAINER_NEW_GAME = ("the game's settings profile container was not in the run's data folder, so its profile "
+                         "options were not those of the other runs (flag no_profile_container)")
 # Flags that are among the warnings of the verdict, at the top of the report: the run was not flown as it should be.
 WINDOW_FLAGS = ("not_foreground", "lost_foreground", "window_over_game")
 VERDICT_FLAGS = ("not_quiet",) + WINDOW_FLAGS
@@ -203,6 +212,14 @@ def run_flags(run):
     if _dict(run.get("capture")).get("session_ended") is True and "session_ended" not in flags:
         flags.append("session_ended")
     return flags
+
+
+def flag_words(flag, run=None):
+    """The sentence for a flag of a run. The run counts for one flag only: a missing settings profile container
+    is told without the accept presses when the run started as a new game."""
+    if flag == "no_profile_container" and runners.start_of_run(run) == "new_game":
+        return NO_CONTAINER_NEW_GAME
+    return FLAG_WORDS.get(flag, "flag %s" % flag)
 
 
 def load_run(run_dir):
@@ -619,6 +636,9 @@ def _facts(run, results, pictures=None):
         if failure.get("detail"):
             outcome += " (%s)" % failure["detail"]
     preset_text, preset_note = _preset_words(run)
+    # A run flown by VIrage's flight file names the file's version here: the provider's name alone does not say it.
+    flight = _flight_file(run)
+    flown_by = " (VIrage's flight file %s)" % flight["version"] if flight.get("version") else ""
     if machine.get("on_battery") is True:
         power = "on battery"
     elif machine.get("on_battery") is False:
@@ -636,8 +656,8 @@ def _facts(run, results, pictures=None):
     facts += [
         ["Outcome", outcome],
         ["Hook and input", "none: rbench recorded a game that was already running and put nothing into it"
-         if is_timed_run(run) else "provider %s, input %s" % (run.get("provider") or "not recorded",
-                                                             run.get("input") or "not recorded")],
+         if is_timed_run(run) else "provider %s%s, input %s" % (run.get("provider") or "not recorded", flown_by,
+                                                               run.get("input") or "not recorded")],
         ["Graphics card", "%s, driver %s" % (machine.get("gpu") or "not recorded", machine.get("driver") or "not recorded")],
         ["Display and power", "%s; %s; power plan %s; PC quiet at the start: %s"
          % (machine.get("display") or "display not recorded", power, machine.get("power_plan") or "not recorded",
@@ -678,7 +698,7 @@ def _report_text(loaded):
                       "showed the same pictures."])
     for flag in run_flags(run_d):
         if flag not in VERDICT_FLAGS:
-            lines.extend(["", "Note: %s." % FLAG_WORDS.get(flag, "flag %s" % flag)])
+            lines.extend(["", "Note: %s." % flag_words(flag, run_d)])
     lines.append("")
 
     lines.extend(["## Figures", ""])
@@ -754,6 +774,11 @@ COMPARE_METRIC = "fps_mean_of_zones"
 SPREAD_WARNING_PERCENT = 3.0
 # The route key: the flight-input fingerprint of route.fingerprint (7.3.13), recomputed here for runs that predate it.
 ROUTE_FINGERPRINT_SCHEMA = "rbench-route-fingerprint-1"
+# The same for a flight that starts as a new game (route.STARTS): another first word, and a second line that names
+# the flight file that flew, or the practice word for a practice run, which stages none. A test compares these
+# with route.py's, as it does for the word above.
+ROUTE_FINGERPRINT_SCHEMA_NEW_GAME = "rbench-route-fingerprint-new-game-1"
+ROUTE_PRACTICE_FLIGHT_FILE = "practice"
 ROUTE_PLACEHOLDER = "<run>"
 ROUTE_BLOCK = ("BENCHMARK_PASS_COUNT", "BENCHMARK_RUN_DIR", "BENCHMARK_SCENARIO_STARTUP_TIMEOUT")
 PASS_VARIABLE = re.compile(r"^BENCHMARK_P\d+_[A-Z0-9_]+$")
@@ -761,15 +786,39 @@ NOT_PROVEN = "not proven"
 PROVEN_SETTINGS = "the pins and the Series X values"
 
 
+def _flight_file(run):
+    """hook_pack.flight_file of a run: what a run flown by VIrage's flight file records about that file (version,
+    sha256 of the run's copy, the pinned sha256). {} for every other run."""
+    return _dict(_dict(_dict(run).get("hook_pack")).get("flight_file"))
+
+
+def _fingerprint_flight_file(run):
+    """What the fingerprint of a new-game flight names as its flight file: the recorded SHA-256 of the run's copy,
+    the practice word for a practice run, None when the record holds neither."""
+    block = _flight_file(run)
+    digest = block.get("sha256")
+    if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+        return digest
+    return ROUTE_PRACTICE_FLIGHT_FILE if block.get("fake") is True else None
+
+
 def route_fingerprint(run, run_dir=None):
     """The route key of a run: run.json route.fingerprint when recorded (rbench-run-2); for an older run the same
-    sha256 recomputed from what it gave the plugin: run.json env (BENCHMARK_PASS_COUNT, BENCHMARK_RUN_DIR,
+    sha256 recomputed from what it gave the flight code: run.json env (BENCHMARK_PASS_COUNT, BENCHMARK_RUN_DIR,
     BENCHMARK_SCENARIO_STARTUP_TIMEOUT and every BENCHMARK_P<n>_ variable, the run folder replaced by "<run>") and
-    the bytes of its p<n>-path.csv files. None when the run gave no plugin block or a path file is missing."""
+    the bytes of its p<n>-path.csv files. None when the run gave no such block or a path file is missing.
+
+    A run that started as a new game is recomputed with the new-game word and its flight file's hash, as
+    route.fingerprint does it. Without that hash there is no key: such a run never gets the key of a flight from a
+    save."""
     run = _dict(run)
     given = _dict(run.get("route")).get("fingerprint")
     if isinstance(given, str) and given:
         return given
+    new_game = runners.start_of_run(run) == "new_game"
+    flight_file = _fingerprint_flight_file(run) if new_game else None
+    if new_game and flight_file is None:
+        return None
     env = _dict(run.get("env"))
     folder, count = env.get("BENCHMARK_RUN_DIR"), env.get("BENCHMARK_PASS_COUNT")
     if not isinstance(folder, str) or not folder or not isinstance(count, str) or not count.isdigit():
@@ -792,7 +841,10 @@ def route_fingerprint(run, run_dir=None):
         except OSError:
             return None
     digest = hashlib.sha256()
-    digest.update(("%s\n" % ROUTE_FINGERPRINT_SCHEMA).encode("ascii"))
+    if new_game:
+        digest.update(("%s\nflight_file=%s\n" % (ROUTE_FINGERPRINT_SCHEMA_NEW_GAME, flight_file)).encode("ascii"))
+    else:
+        digest.update(("%s\n" % ROUTE_FINGERPRINT_SCHEMA).encode("ascii"))
     for name in sorted(block):
         digest.update(("%s=%s\n" % (name, block[name])).encode("utf-8"))
     for target, data in files:
@@ -836,6 +888,32 @@ def _build_part(pack, digest, word):
     return "%s %s" % (word, str(digest)[:12]) if digest else None
 
 
+# The save value of a run that copied no save. It is a value, not "not recorded": it blocks, so that such a run is
+# never ranked with a flight from a save.
+NO_SAVE_NEW_GAME = "none (new game)"
+FLIGHT_FILE_PLUGIN = "part of the flight file"
+
+
+def _flight_file_hook(block):
+    """The hook value of a run flown by VIrage's flight file, from its hook_pack.flight_file: the version and the
+    first digits of the hash of the run's own copy, so that every version (and every other file) is a ranking group
+    of its own. A practice run has no file and says so."""
+    version = block.get("version") or "version not recorded"
+    if block.get("fake") is True:
+        return "virage %s (practice)" % version
+    digest = block.get("sha256")
+    return "virage %s (sha256 %s)" % (version, str(digest)[:12] if digest else "not recorded")
+
+
+def _flight_file_build(block):
+    """The "hook build" value of such a run. Its "plugin build" is FLIGHT_FILE_PLUGIN: the file is both."""
+    if block.get("fake") is True:
+        return "fake"
+    digest = block.get("sha256")
+    return "VIrage %s (sha256 %s)" % (block.get("version") or "version not recorded",
+                                      str(digest)[:12] if digest else "not recorded")
+
+
 def comparability_key(run, results, checks=None, run_dir=None):
     """The key fields of a run (KEY_FIELDS, 7.3.8): one printable value per field, None when the run does not
     record it. run_dir lets an older run's route key be computed from its path files."""
@@ -844,6 +922,10 @@ def comparability_key(run, results, checks=None, run_dir=None):
     machine, vendor = _dict(run.get("machine")), _dict(run.get("vendor"))
     pack, save = _dict(run.get("hook_pack")), _dict(run.get("save"))
     runner = _dict(run.get("runner"))
+    # Only a run flown by VIrage's flight file records this block, and only a run that started as a new game says
+    # so: every other record gets the values it always got.
+    flight = _flight_file(run)
+    new_game = runners.start_of_run(run) == "new_game"
 
     def named(name, digest):
         if not name and not digest:
@@ -889,9 +971,11 @@ def comparability_key(run, results, checks=None, run_dir=None):
         "zones": ", ".join(str(zone) for zone in zones) if zones else None,
         "preset": preset_key(),
         "title temporal AA": _dict(_dict(_dict(checks).get("title_settings")).get("temporal_aa")).get("value"),
-        "save": str(save_sha)[:12] if save_sha else None,
+        # A hash that a new-game record holds all the same is shown: a record that is wrong must not hide a save.
+        "save": str(save_sha)[:12] if save_sha else NO_SAVE_NEW_GAME if new_game else None,
         "profile container": _container_words(run),
-        "hook": "none (timed run)" if timed else hook if hook in ("shvi", "vise") else None,
+        "hook": "none (timed run)" if timed else _flight_file_hook(flight) if flight
+        else hook if hook in ("shvi", "vise") else None,
         "graphics card": machine.get("gpu") or None,
         "graphics driver": machine.get("driver") or None,
         "display": machine.get("display") or None,
@@ -905,8 +989,10 @@ def comparability_key(run, results, checks=None, run_dir=None):
         else _settings_in_force_words(checks),
         "warm state": "not known (the game was already running)" if timed else _warm_words(route),
         "frames shown": None if timed else _streamline_words(checks),
-        "hook build": _build_part(pack, pack.get("hook_sha256") or vendor.get("hook_sha256"), "hook"),
-        "plugin build": _build_part(pack, pack.get("plugin_sha256") or vendor.get("plugin_sha256"), "plugin"),
+        "hook build": _flight_file_build(flight) if flight
+        else _build_part(pack, pack.get("hook_sha256") or vendor.get("hook_sha256"), "hook"),
+        "plugin build": ("fake" if flight.get("fake") is True else FLIGHT_FILE_PLUGIN) if flight
+        else _build_part(pack, pack.get("plugin_sha256") or vendor.get("plugin_sha256"), "plugin"),
         "runner rights": rights or None,
         "tool version": run.get("tool_version") or None,
         "runner build": build_of(run)["label"] if run else None,
@@ -926,7 +1012,8 @@ def _generation_words(run):
 
 
 def _overlay_words(run):
-    """What is drawn over the measured pictures: nothing (the hook's overlay is switched off)."""
+    """What is drawn over the measured pictures: nothing (the hook's overlay is switched off, and VIrage's flight
+    file draws none and hides the game's own)."""
     return "nothing" if run else None
 
 
@@ -1197,6 +1284,10 @@ def _run_entry(item):
 
 def _comparable(field, first, second):
     """Whether two key values of a blocking field let the runs be ranked together."""
+    if field == "save" and NO_SAVE_NEW_GAME in (first, second):
+        # A run that does not say it started as a new game flew from a save (runners.start_of_run), also when nobody
+        # recorded that save's hash: "not recorded" is no bridge between the two starts.
+        return first == second
     if first is None or second is None:
         return True
     if field == SETTINGS_FIELD and (str(first).startswith(NOT_PROVEN) or str(second).startswith(NOT_PROVEN)):
@@ -1444,10 +1535,22 @@ def _compare(run_dirs, include_invalid=False):
     # Rule 6: builds whose blocking fields agree are ranked together; a field some builds do not record never
     # blocks, and an unproven "game settings in force" is a caveat.
     compared = [field for field in BLOCKING_FIELDS if all(build_value(build, field) is not None for build in usable)]
+    # How a build's runs started is known for every record (runners.start_of_run), so it is compared also when a
+    # build records no save: a value nobody recorded must not let a new game be ranked with flights from a save.
+    new_game = {(build["runner"], build["build"]): build_value(build, "save") == NO_SAVE_NEW_GAME for build in usable}
+    by_start = "save" not in compared and len(set(new_game.values())) > 1
+    if by_start:
+        compared = [field for field in BLOCKING_FIELDS if field in compared or field == "save"]
+
+    def compared_value(build, field):
+        if by_start and field == "save":
+            return new_game[(build["runner"], build["build"])]
+        return build_value(build, field)
+
     settings_values = [build_value(build, SETTINGS_FIELD) for build in usable]
     if usable and all(value is not None and not str(value).startswith(NOT_PROVEN) for value in settings_values):
         compared.append(SETTINGS_FIELD)
-    signature = {(build["runner"], build["build"]): tuple(build_value(build, field) for field in compared)
+    signature = {(build["runner"], build["build"]): tuple(compared_value(build, field) for field in compared)
                  for build in usable}
     sets = {}
     for build in usable:
@@ -1780,7 +1883,7 @@ def run_detail(run_dir):
                    "run_s": _seconds_between(run, "runner_started", "runner_exited")},
         "checks": {"counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
                    "issues": issues, "present": checks is not None},
-        "flags": [{"flag": flag, "text": FLAG_WORDS.get(flag, "flag %s" % flag)} for flag in run_flags(run)],
+        "flags": [{"flag": flag, "text": flag_words(flag, run)} for flag in run_flags(run)],
         "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": key.get(field)} for field in KEY_FIELDS],
         "capture": {"backend": capture.get("backend"), "broker_version": capture.get("broker_version"),
                     "tool": capture.get("tool")},

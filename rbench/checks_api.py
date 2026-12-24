@@ -31,7 +31,17 @@ The checks, by group (ids in checks.json):
                  how the frames were captured (direct or through the broker; fake measures
                  nothing); the runner's rights against the setting; the runner's NVIDIA
                  driver profile; the save the run started from; the hook pack that hosted the
-                 flight.
+                 flight. A run that started as a new game (runners.start_of_run) copied no save and
+                 was flown by VIrage's flight file: save.kind passes for "no save", and hook.pack
+                 passes when the run's copy of the file was the pinned one.
+- hook.boot, hook.no_capture, save.none  (only a run that started as a new game)
+                 the proxy loaded the run's own flight file, the file started by itself, and its
+                 lines in runner.log show the game changed in the usual order; nothing recorded
+                 or counted inside the game (no forbidden variable, no such line of the file, no
+                 such file in the run folder); no save in the data folder before the start (fail)
+                 or after the run (warn). What the file's lines must say is a table per version of
+                 the file (virage.START_RULES): a version this rbench has no table for is unknown.
+                 A run from a save gets none of the three, so checking an old run again adds nothing.
 - evidence.unknown  one entry that lists the checks that answered `unknown`.
 - timed.*        a timed run only (run.json "mode": "timed", timed.py): the recording lasted the seconds asked
                  for; the program was still running at the end; it was the window in front; no single frame
@@ -70,6 +80,11 @@ The verdict, and the reasoning for each class, so that the next reader can disag
   is, or holds frames back for them; an exception report is a stack walk on the
   faulting thread. Each changes frame times in a way the other runners do not see. A
   warm lap (`--warm`) exists to get this out of the measured passes.
+- A run that started as a new game: the flight file itself said that it cannot change this game (its
+  line is the evidence); something recorded or counted inside the game, where rbench measures only from
+  outside; or a save lay in the data folder before the start, so the game may have loaded it and the run
+  was not the new game its record says. A missing line of the file never fails: lines get lost, and the
+  flight's own events prove the flight.
 - No measured pass finished at all.
 - The PC ran on battery: Windows and the graphics driver lower the clocks on battery, so the
   figures describe another machine than the runs on mains.
@@ -102,17 +117,22 @@ something the reader should know.
   since the run, a warm-lap pass (not measured) failed its camera check.
 - The title's temporal anti-aliasing field is not the title's own value: what that changes
   is not known yet.
+- After a run that started as a new game a save lies in the data folder: the flight file should have kept
+  the game from writing one. The flight was over by then, so the figures stand.
 - Any check answered `unknown`: part of the proof is missing. That is the standing
   state of one thing by design: preset b (with the upscaler off no runner logs a render
   size).
 
 `valid`: no `fail`, no `warn`, hence also no `unknown`.
 """
+import hashlib
 import json
+import ntpath
 import os
 import re
 
 from rbench import camcheck, display, fileio, gamelog, gamesettings, logcheck, memory, plainwords, presets, runners
+from rbench import virage
 from rbench.logcheck import entry
 
 SCHEMA = "rbench-checks-1"
@@ -328,9 +348,11 @@ def _power_entry(machine):
     return entry("run.power", "unknown", want, "", "run.json does not record the power source")
 
 
-def _camera_entries(run_dir, windows, route, route_problem, speed=1.0):
+def _camera_entries(run_dir, windows, route, route_problem, speed=1.0, start=None):
     """camera.track and camera.timing per pass. speed: how many times faster than the route a fake run flew (its
-    quarters are then that many times shorter; a real run has 1.0)."""
+    quarters are then that many times shorter; a real run has 1.0). start: how the run started
+    (runners.start_of_run; None is "save"): a straight zone's line begins lower after a new game, so the samples
+    are judged against that start's line, with the same limits."""
     out = []
     limits = camcheck.tolerances_of(route) if route else dict(camcheck.DEFAULT_TOLERANCES)
     for window in windows:
@@ -339,6 +361,10 @@ def _camera_entries(run_dir, windows, route, route_problem, speed=1.0):
         measured = bool(window.get("measured", True))
         want_track = "within %.2f m of the route, read-back delay up to %.1f s" % (limits["position_m"], limits["lag_max_s"])
         zone = camcheck.zone_of(route, window.get("zone")) if route else None
+        if start == "new_game" and ((zone or {}).get("position") or {}).get("model") == "linear":
+            # Only a straight zone has a line per start; a way-point zone is flown as recorded after either.
+            want_track = "within %.2f m of the route from a new game's start point, read-back delay up to %.1f s" % (
+                limits["position_m"], limits["lag_max_s"])
         name = "p%s-flight-camera.csv" % number
         path = os.path.join(run_dir, name)
         path = path if os.path.isfile(path) else None
@@ -353,7 +379,7 @@ def _camera_entries(run_dir, windows, route, route_problem, speed=1.0):
         else:
             rows, problems = camcheck.read_camera_csv(path)
             try:
-                track = camcheck.check_track(zone, rows, limits)
+                track = camcheck.check_track(zone, rows, limits, start)
             except camcheck.RouteError as error:
                 out.append(entry("camera.track", "unknown", want_track, "", "the route's zone cannot be used: %s" % error, scope))
             if track is not None:
@@ -756,7 +782,47 @@ RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (
 EXPECTED_INTEGRITY = {"standard": ("medium", "low"), "inherit": ("low", "medium", "high", "system")}
 
 
-def _record_entries(run, profile, log):
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _flight_file_entry(run_dir, flight, fake):
+    """hook.pack of a run flown by VIrage's flight file (run.json hook_pack.flight_file). The file is compared
+    with the pin the run itself recorded, never with the pin of the rbench that checks: a later rbench pins another
+    version and must not fail an older run for it."""
+    want = plainwords.FLIGHT_FILE_WANT
+    if fake:
+        return entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no flight file")
+    staged, pinned = flight.get("sha256"), flight.get("pinned_sha256")
+    if not staged or not pinned:
+        return entry("hook.pack", "unknown", want, "", "run.json records no hash of %s" % (
+            "the run's copy of the flight file" if not staged else "the pinned flight file"))
+    staged, pinned = str(staged).lower(), str(pinned).lower()
+    seen = "VIrage %s, file %s" % (flight.get("version") or "of a version not recorded", staged[:12])
+    if staged != pinned:
+        return entry("hook.pack", "fail", want, "%s, pinned %s" % (seen, pinned[:12]),
+                     "run.json hook_pack.flight_file: the run's copy was not the file its rbench pinned")
+    # The copy stays in the run folder. When it is still there it must be the file the run hashed.
+    path = os.path.join(run_dir, virage.STAGED_FOLDER, virage.STAGED_NAME) if run_dir else None
+    evidence = "run.json hook_pack.flight_file"
+    if path and os.path.isfile(path):
+        try:
+            now = _file_sha256(path)
+        except OSError:
+            now = None
+        if now is not None and now != staged:
+            return entry("hook.pack", "fail", want, "%s; the copy in the run folder is now %s" % (seen, now[:12]),
+                         "%s\\%s has another hash than run.json records" % (virage.STAGED_FOLDER, virage.STAGED_NAME))
+        if now is not None:
+            evidence += "; the copy in the run folder has the same hash"
+    return entry("hook.pack", "pass", want, seen, evidence)
+
+
+def _record_entries(run, profile, log, run_dir=None):
     """The checks of the fields rbench-run-2 records: capture.backend, runner.integrity, runner.nvprofile,
     save.kind and hook.pack. An older run records none of them and gets none of these entries."""
     if run.get("schema") != "rbench-run-2":
@@ -809,9 +875,19 @@ def _record_entries(run, profile, log):
                          "neither the log nor run.json says whether it is set"))
 
     save = run.get("save") if isinstance(run.get("save"), dict) else {}
+    vendor_block = run.get("vendor") if isinstance(run.get("vendor"), dict) else {}
     want = "a recorded save"
     kind, digest = save.get("kind"), save.get("sha256")
-    if not kind:
+    if runners.start_of_run(run) == "new_game":
+        # No save was copied, so there is none to name. A hash recorded all the same contradicts the record; it is
+        # left open here, because save.none looks at the data folder itself.
+        want = "no save: the flight file starts a new game"
+        if digest or vendor_block.get("save_sha256"):
+            out.append(entry("save.kind", "unknown", want, "",
+                             "run.json says the run started a new game and records the hash of a save"))
+        else:
+            out.append(entry("save.kind", "pass", want, "no save: a new game", "run.json save"))
+    elif not kind:
         out.append(entry("save.kind", "unknown", want, "", "run.json records no save kind"))
     else:
         out.append(entry("save.kind", "pass" if digest else "warn", want,
@@ -819,11 +895,14 @@ def _record_entries(run, profile, log):
                          "run.json save" if digest else "run.json records no hash of the save"))
 
     pack = run.get("hook_pack") if isinstance(run.get("hook_pack"), dict) else {}
-    vendor_block = run.get("vendor") if isinstance(run.get("vendor"), dict) else {}
     want = "the verified hook pack hosted the flight"
     hook = pack.get("hook_sha256") or vendor_block.get("hook_sha256")
     plugin = pack.get("plugin_sha256") or vendor_block.get("plugin_sha256")
-    if pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or []):
+    flight = pack.get("flight_file") if isinstance(pack.get("flight_file"), dict) else None
+    fake = pack.get("fake") or backend == "fake" or "fake" in (run.get("flags") or [])
+    if flight:
+        out.append(_flight_file_entry(run_dir, flight, fake or flight.get("fake")))
+    elif fake:
         out.append(entry("hook.pack", "warn", want, "none (fake run)", "a fake run stages no hook pack"))
     elif hook and plugin:
         seen = "hook pack %s" % pack["version"] if pack.get("version") is not None else "hook pack"
@@ -833,6 +912,182 @@ def _record_entries(run, profile, log):
     else:
         out.append(entry("hook.pack", "unknown", want, "", "run.json records no hook or plugin hash"))
     return out
+
+
+# The proxy's own lines about the file it was told to load (proxy/worker.c): the path it loads, and that Windows
+# loaded it. The log's name is the one staging gives it.
+PROXY_LOG = "proxy.log"
+PROXY_LOADING = "hook: loading "
+PROXY_LOADED = "hook: loaded at "
+
+
+def _same_path(first, second):
+    """Whether two Windows paths name the same file, as far as their text can tell (case and separators)."""
+    return ntpath.normpath(first).lower() == ntpath.normpath(second).lower()
+
+
+def _proxy_loaded(run_dir, env):
+    """(the proxy's line that says the run's flight file was loaded, or None; why not). The path the proxy names
+    is compared with RBENCH_HOOK_DLL as the run recorded it: a run folder that was moved or copied since still
+    holds the log of the path it was flown at."""
+    wanted = env.get("RBENCH_HOOK_DLL") if isinstance(env, dict) else None
+    if not isinstance(wanted, str) or not wanted:
+        return None, "run.json env does not name the file the proxy was to load"
+    given = env.get("RBENCH_PROXY_LOG")
+    name = ntpath.basename(given) if isinstance(given, str) and ntpath.basename(given) else PROXY_LOG
+    try:
+        with open(os.path.join(run_dir, name), "rb") as handle:
+            lines = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError as error:
+        return None, "%s cannot be read: %s" % (name, error.strerror or error)
+    named, ours = None, False
+    for line in lines:
+        at = line.find(PROXY_LOADING)
+        if at >= 0:
+            named = line[at + len(PROXY_LOADING):].strip()
+            ours = _same_path(named, wanted)
+        elif PROXY_LOADED in line and ours:
+            return line[line.find(PROXY_LOADED):].strip(), None
+    if named is None:
+        return None, "%s does not say that the proxy loaded a file" % name
+    if not ours:
+        return None, "%s names another file than the run recorded" % name
+    return None, "%s does not say that Windows loaded the flight file" % name
+
+
+def _boot_entry(run_dir, env, version, log, found):
+    """hook.boot: the run's own flight file was loaded by the proxy, started by itself, and changed the game in
+    the order its version's table gives. found: virage.classify of the log's lines (None without a table)."""
+    want = "the run's flight file loaded by the proxy, started by itself, and the game changed in the usual order"
+    rules = virage.start_rules(version) if version else None
+    if rules is None or found is None:
+        return entry("hook.boot", "unknown", want, "", "%s (%s)" % (virage.UNKNOWN_VERSION,
+                                                                    version or "the run records none"))
+    refusal = found["refusal"]
+    if refusal is not None:
+        # The file's own word that it cannot go on: the table's sentence for it is the finding.
+        return entry("hook.boot", "fail", want, refusal["sentence"], "runner.log: %s" % refusal["line"])
+    missing = []
+    loaded, why = _proxy_loaded(run_dir, env)
+    if loaded is None:
+        missing.append(why)
+    mark = rules["loaded_file"]
+    try:
+        with open(os.path.join(run_dir, mark), "rb") as handle:
+            how = virage.loaded_by(handle.read(), version)
+    except OSError as error:
+        how = None
+        missing.append("%s cannot be read: %s" % (mark, error.strerror or error))
+    else:
+        if how == "call":
+            missing.append("%s says the runner called into the flight file (%s); rbench asks for the other start "
+                           "and cannot judge this one" % (mark, rules["loaded_other_text"]))
+        elif how is None:
+            missing.append("%s does not say how the flight file was started" % mark)
+    pieces = dict(rules["steps"])
+    if log.problem:
+        missing.append(log.problem)
+    elif found["state"] == "silent":
+        missing.append("runner.log holds no line of the flight file")
+    else:
+        missing += ["runner.log holds no line of the flight file with '%s'" % pieces[name]
+                    for name in found["missing"]]
+        if not found["in_order"]:
+            missing.append("the flight file's lines in runner.log are not in the usual order (%s)"
+                           % ", ".join(name for name, _piece in rules["steps"]))
+        if found["prologue"] is None:
+            missing.append("runner.log holds no line of the flight file with '%s' after its first step"
+                           % rules["prologue"])
+    if missing:
+        return entry("hook.boot", "unknown", want, "", "; ".join(missing))
+    return entry("hook.boot", "pass", want,
+                 "loaded, started by itself, the game changed in %d steps" % len(rules["steps"]),
+                 "%s: %s; %s: %s; runner.log: the flight file's lines in order"
+                 % (PROXY_LOG, loaded, mark, rules["loaded_text"]))
+
+
+def _no_capture_entry(run_dir, env, version, log, found):
+    """hook.no_capture: rbench measures from outside the game, so the flight file must not record frames, count
+    inside the game or scout a route. Three kinds of evidence, and any one of them fails the check: a variable
+    rbench never sets in the run's environment, a line of the file that says so, a file it would have written."""
+    want = "nothing recorded or counted inside the game"
+    wrong = []
+    if isinstance(env, dict):
+        names = [name for name in runners.FORBIDDEN_VARIABLES if name in env]
+        if names:
+            wrong.append("set in the run's environment: %s" % ", ".join(names))
+    known = virage.unwanted(version) if version else None
+    if known is not None and found is not None:
+        lines = []
+        for item in found["unwanted"]:
+            if item["line"] not in lines:
+                lines.append(item["line"])
+        if lines:
+            wrong.append("the flight file said: %s" % " | ".join(lines[:3]))
+        files = [name for name in known["files"] if os.path.lexists(os.path.join(run_dir, name))]
+        if files:
+            wrong.append("in the run folder: %s" % ", ".join(files))
+    if wrong:
+        return entry("hook.no_capture", "fail", want, "; ".join(wrong), "run.json env, runner.log and the run folder")
+    if not isinstance(env, dict) or not env:
+        return entry("hook.no_capture", "unknown", want, "", "run.json records no environment")
+    if known is None or found is None:
+        return entry("hook.no_capture", "unknown", want, "", "%s (%s)" % (virage.UNKNOWN_VERSION,
+                                                                          version or "the run records none"))
+    if log.problem:
+        return entry("hook.no_capture", "unknown", want, "", log.problem)
+    if found["state"] != "changed":
+        # The file says that it records only after it changed the game: a log that ends before proves nothing.
+        return entry("hook.no_capture", "unknown", want, "",
+                     "runner.log does not reach the point where the flight file would say that it records")
+    return entry("hook.no_capture", "pass", want, "none",
+                 "run.json env sets none of %s; no such line of the flight file in runner.log; no %s in the run folder"
+                 % (", ".join(runners.FORBIDDEN_VARIABLES), " or ".join(known["files"])))
+
+
+def _save_none_entry(run_dir, run):
+    """save.none: a run that says it started a new game had no save to load. Before the start the recorder lists
+    the save slots of the data folder (run.json save.slots_before, empty when right): one there fails, because the
+    game may have loaded it. After the run a slot only warns: the flight file should have kept the game from
+    writing one, and the flight was over. Only save slots count, never the settings profile container."""
+    from rbench import save as saves
+    want = "no save in the game's data folder, before the start and after the run"
+    record = run.get("save") if isinstance(run.get("save"), dict) else {}
+    before = record.get("slots_before")
+    if isinstance(before, list) and before:
+        return entry("save.none", "fail", want,
+                     "before the start: %s" % ", ".join(str(item) for item in before), "run.json save.slots_before")
+    if not isinstance(before, list):
+        return entry("save.none", "unknown", want, "",
+                     "run.json does not record which saves the data folder held before the start")
+    title = os.path.join(run_dir, "data", runners.TITLE_ID)
+    if not os.path.isdir(title):
+        return entry("save.none", "unknown", want, "", "the run's data folder is no longer there")
+    now = [os.path.basename(path) for path in saves.containers_in(title)
+           if saves.SLOT.match(saves.container_name(path)[0])]
+    if now:
+        return entry("save.none", "warn", want, "after the run: %s" % ", ".join(now),
+                     "data\\%s\\saves holds a save slot that was not there before the start" % runners.TITLE_ID)
+    return entry("save.none", "pass", want, "none",
+                 "run.json save.slots_before is empty, and the data folder holds no save slot now")
+
+
+def _new_game_entries(run_dir, run, log):
+    """hook.boot, hook.no_capture and save.none: the checks of a run that started as a new game. Every other run
+    gets none of them, so that checking an old run again never adds an entry."""
+    if runners.start_of_run(run) != "new_game":
+        return []
+    pack = run.get("hook_pack") if isinstance(run.get("hook_pack"), dict) else {}
+    flight = pack.get("flight_file") if isinstance(pack.get("flight_file"), dict) else {}
+    version = flight.get("version") if isinstance(flight.get("version"), str) else None
+    env = run.get("env") if isinstance(run.get("env"), dict) else None
+    if log is None:                     # not read yet: the run's runner is none whose log the other checks read
+        log = logcheck.read_log(os.path.join(run_dir, "runner.log"))
+    found = virage.classify([line.text for line in log.lines], version) \
+        if version and virage.start_rules(version) is not None else None
+    return [_boot_entry(run_dir, env, version, log, found),
+            _no_capture_entry(run_dir, env, version, log, found),
+            _save_none_entry(run_dir, run)]
 
 
 def _title_entries(run_dir, run, record, preset, runner, prefix=None):
@@ -912,7 +1167,8 @@ def run_checks(run_dir):
     checks.extend(_guarded("run", _run_entries, run, windows, windows_problem))
     log = logcheck.read_log(os.path.join(run_dir, "runner.log")) if family else None
     checks.extend(_guarded("run", _weather_entries, run_dir, run, log.text if log else None))
-    checks.extend(_guarded("run", _record_entries, run, profile, log))
+    checks.extend(_guarded("run", _record_entries, run, profile, log, run_dir))
+    checks.extend(_guarded("hook", _new_game_entries, run_dir, run, log))
     preset = None
     try:
         preset = presets.of_run(run.get("preset"))
@@ -961,7 +1217,8 @@ def run_checks(run_dir):
 
     route_name = (run.get("route") or {}).get("name") if isinstance(run.get("route"), dict) else None
     route, route_problem = _load_route(route_name or "virage-reference")
-    checks.extend(_guarded("camera", _camera_entries, run_dir, windows, route, route_problem, fake_speed(run)))
+    checks.extend(_guarded("camera", _camera_entries, run_dir, windows, route, route_problem, fake_speed(run),
+                           runners.start_of_run(run)))
 
     results, results_problem = _load(os.path.join(run_dir, "results.json"))
     checks.extend(_guarded("capture", _capture_entries, run, results, results_problem))

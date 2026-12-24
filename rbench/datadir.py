@@ -13,6 +13,10 @@ repository.
     <data>\\snapshots\\profiles\\<id>\\SettingsProfileSettings~<id>\\<version>\\...
     <run>\\data\\7952987A\\saves\\<user>\\<scid>\\SettingsProfileSettings~<id>\\<version>\\...
 
+A run says how it starts (STARTS). "save" is the above. "new_game" is a flight that starts a new game by itself:
+no save is read, copied or needed, and the folder holds the container alone, at the place it has beside a save.
+Without a container it holds nothing but the title folder, where the caller writes settings.ini.
+
 The save's hash is rbench's tree hash of the copied 7952987A folder (equal to
 the snapshot's); the container's hash is digest(): SHA-256 over the lines
 "<path>\\t<size>\\t<sha256>\\n" of its files, paths relative to the container
@@ -32,6 +36,8 @@ CONTAINER_PREFIX = "SettingsProfileSettings~"
 # does not show it by itself.
 SAVE_USER_DIR = os.path.join("0009000000000001", "00000000-0000-0000-0000-00007952987a")
 _SEARCH_DEPTH = 6
+# How a run starts: from a copy of the benchmark save, or as a new game without one.
+STARTS = ("save", "new_game")
 
 
 class DataError(Exception):
@@ -147,13 +153,18 @@ def _chosen_save(cfg, snapshot_id):
         raise DataError(str(error))
 
 
-def _active(cfg):
-    """save.active(cfg), or ({}, problem) when it cannot be read."""
+def _active(cfg, start="save"):
+    """save.active(cfg), or ({}, problem) when it cannot be read. For a new game only the active profile is read:
+    a save setting that names a missing snapshot must not cost a run that needs no save its container."""
     try:
         from . import save
     except ImportError:
         return {}, None
     try:
+        if start == "new_game":
+            section = (cfg or {}).get("profile")
+            chosen = section.get("active") if isinstance(section, dict) else None
+            return {"profile": save.load_snapshot(cfg, "profile", chosen) if chosen else None}, None
         return save.active(cfg) or {}, None
     except Exception as error:          # SaveError: an active id names a missing or broken snapshot
         return {}, str(error)
@@ -188,11 +199,14 @@ def _snapshot_container(record):
     return result
 
 
-def find_container(cfg):
+def find_container(cfg, start="save"):
     """The settings profile container a run copies: the active profile snapshot (settings profile.active), else an
     older setup's copy in vendor\\profile. {"state": "ok" | "unlisted" | "missing" | "bad", "detail", "dir",
-    "name", "container", "versions", "files", "sha256", "manifest_match", "snapshot"}. Reads only."""
-    snapshots, problem = _active(cfg)
+    "name", "container", "versions", "files", "sha256", "manifest_match", "snapshot"}. Reads only.
+
+    start "new_game": the answer for a run that copies no save. It is the same answer, except that an active save
+    that cannot be read is not looked at (for a save start it makes the answer "bad")."""
+    snapshots, problem = _active(cfg, start)
     if problem:
         result = _empty_result()
         result.update(state="bad", detail=problem)
@@ -270,37 +284,52 @@ def _put_save(record, title, data):
     return copied
 
 
-def prepare(cfg, run_dir, fake=False, save_snapshot=None):
-    """Make <run>\\data\\7952987A: the active save snapshot, then the profile container.
+def prepare(cfg, run_dir, fake=False, save_snapshot=None, start="save"):
+    """Make <run>\\data\\7952987A for one run.
 
-    save_snapshot: the id of the save snapshot to copy instead of the active one (the settings' save.active
-    stays as it is).
+    start "save" (the default): the active save snapshot, then the profile container. save_snapshot: the id of
+    the save snapshot to copy instead of the active one (the settings' save.active stays as it is).
 
-    Returns {"save_sha256", "save", "profile"} for run.json. save is {"snapshot", "kind", "title"} of the save
-    used, or None. profile is the container's record with "in_place" true, or {"in_place": false, "reason"} when
-    no container could be put in place (only a fake run goes on without one; preflight refuses a real run first).
-    Raises DataError when a real run has no usable save, or the save_snapshot named cannot be read."""
+    start "new_game": no save. The active save is not read, none is copied and none is needed, in a real run and
+    in a fake one alike; the folder gets the profile container only, and without one only the title folder (no
+    empty saves folder). A save_snapshot named with it is refused.
+
+    Returns {"save_sha256", "save", "profile", "start"} for run.json. save is {"snapshot", "kind", "title"} of
+    the save used, or None; start is the start as given. profile is the container's record with "in_place" true,
+    or {"in_place": false, "reason"} when no container could be put in place. Whether a run goes on without one
+    is the caller's rule, not this function's (preflight refuses a real run from a save before it gets here).
+    Raises DataError when a real run from a save has no usable save, when the save_snapshot named cannot be read,
+    or when one is named for a new game; ValueError for a start that is not in STARTS."""
+    if start not in STARTS:
+        raise ValueError("unknown start %r" % (start,))
     data = os.path.join(run_dir, "data")
     title = os.path.join(data, runners.TITLE_ID)
-    if save_snapshot is not None:
-        record = _chosen_save(cfg, save_snapshot)
-    else:
-        snapshots, problem = _active(cfg)
-        if problem:
-            raise DataError(problem)
-        record = snapshots.get("save")
     save_sha256 = None
     used = None
-    if record:
-        save_sha256 = _put_save(record, title, data)
-        used = {"snapshot": record.get("id"), "kind": record.get("kind"), "title": record.get("title")}
-    elif fake:
-        os.makedirs(os.path.join(title, "saves"))
+    if start == "new_game":
+        if save_snapshot is not None:
+            raise DataError("a flight that starts a new game uses no save: the save snapshot %s cannot be chosen "
+                            "for it" % save_snapshot)
+        os.makedirs(title)
     else:
-        raise DataError("no benchmark save is chosen: take a snapshot of a manual save in rbench's setup")
-    found = find_container(cfg)
+        if save_snapshot is not None:
+            record = _chosen_save(cfg, save_snapshot)
+        else:
+            snapshots, problem = _active(cfg)
+            if problem:
+                raise DataError(problem)
+            record = snapshots.get("save")
+        if record:
+            save_sha256 = _put_save(record, title, data)
+            used = {"snapshot": record.get("id"), "kind": record.get("kind"), "title": record.get("title")}
+        elif fake:
+            os.makedirs(os.path.join(title, "saves"))
+        else:
+            raise DataError("no benchmark save is chosen: take a snapshot of a manual save in rbench's setup")
+    found = find_container(cfg, start)
     if found["state"] not in ("ok", "unlisted"):
-        return {"save_sha256": save_sha256, "save": used, "profile": {"in_place": False, "reason": found["detail"]}}
+        return {"save_sha256": save_sha256, "save": used, "profile": {"in_place": False, "reason": found["detail"]},
+                "start": start}
     if found["container"]:
         target = os.path.join(title, found["container"].replace("/", os.sep))
     else:
@@ -315,4 +344,5 @@ def prepare(cfg, run_dir, fake=False, save_snapshot=None):
     return {"save_sha256": save_sha256, "save": used, "profile": {
         "in_place": True, "container": os.path.relpath(target, title).replace("\\", "/"),
         "name": found["name"], "versions": found["versions"], "files": found["files"], "sha256": copied,
-        "manifest_match": found["manifest_match"], "source": found["dir"], "snapshot": found["snapshot"]}}
+        "manifest_match": found["manifest_match"], "source": found["dir"], "snapshot": found["snapshot"]},
+        "start": start}

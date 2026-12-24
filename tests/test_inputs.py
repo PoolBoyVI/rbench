@@ -4,11 +4,12 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import types
 import unittest
 
 import core_support
 import fake_runner
-from rbench import inputs, runners
+from rbench import inputs, runners, supervise
 
 
 class KeysInputTest(unittest.TestCase):
@@ -89,8 +90,66 @@ class ScriptInputTest(unittest.TestCase):
         definition = runners.get("birch")
         self.assertIsInstance(inputs.make_input("keys", self.run_dir, definition, 100), inputs.KeysInput)
         self.assertIsInstance(inputs.make_input("script", self.run_dir, definition, 100), inputs.ScriptInput)
-        with self.assertRaises(ValueError):
-            inputs.make_input("mouse", self.run_dir, definition, 100)
+        self.assertIsInstance(inputs.make_input("none", self.run_dir, definition, 100), inputs.NoInput)
+        self.assertEqual([inputs.make_input(method, self.run_dir, definition, 100).name
+                          for method in ("keys", "script", "none")], ["keys", "script", "none"])
+        for unknown in ("mouse", "", None, "None", "NONE"):
+            with self.assertRaises(ValueError):
+                inputs.make_input(unknown, self.run_dir, definition, 100)
+
+
+class NoInputTest(unittest.TestCase):
+    """The input of a flight that starts a new game by itself: nothing is pressed, written or counted."""
+
+    PASSES = [{"pass": 1, "zone": 4, "name": "constructed zone", "seconds": 60, "measured": True}]
+
+    def setUp(self):
+        self.run_dir = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.run_dir)
+
+    def test_it_sets_nothing_writes_nothing_and_presses_nothing(self):
+        device = inputs.make_input("none", self.run_dir, runners.get("alder"), 100)
+        env = {"KEPT": "as it was"}
+        self.assertIsNone(device.prepare(env))
+        for _ in range(3):
+            self.assertIsNone(device.accept())
+            self.assertIsNone(device.nudge())
+        # No variable: RBENCH_KEYS_FILE alone would switch the proxy's virtual controller on.
+        self.assertEqual(env, {"KEPT": "as it was"})
+        self.assertEqual(os.listdir(self.run_dir), [])
+
+    def test_it_has_no_counters(self):
+        # run.json input_presses and the events world_reached and loading read getattr(device, "accepts", None).
+        # None there says that nothing was to be pressed. A 0 would be shown as a count ("0 accepts sent").
+        device = inputs.NoInput()
+        device.accept()
+        device.nudge()
+        for name in ("accepts", "nudges"):
+            self.assertFalse(hasattr(device, name), name)
+            self.assertIsNone(getattr(device, name, None))
+        # The two other devices are as they were: one counts, one does not.
+        keys = inputs.KeysInput(self.run_dir)
+        self.assertEqual((keys.accepts, keys.nudges), (0, 0))
+        script = inputs.ScriptInput(self.run_dir, runners.get("alder"), 100)
+        self.assertFalse(hasattr(script, "accepts") or hasattr(script, "nudges"))
+
+    def test_the_supervisor_can_use_it(self):
+        # The supervisor writes the accept count as a number when the game reaches the world. A counter that is
+        # there but None would end the run with a harness error at that line; a device without one does not.
+        events, lines = [], []
+        supervisor = supervise.Supervisor(
+            types.SimpleNamespace(pid=1, poll=lambda: None), self.run_dir, self.PASSES, "shvi", "", inputs.NoInput(),
+            supervise.Timing(), lines.append, bring_to_front=False,
+            emit=lambda kind, **data: events.append((kind, data)))
+        supervisor.phase = "world"
+        now = supervisor.started + supervisor.timing.wait_note_s + 1    # past the first accept and the first note
+        self.assertIsNone(supervisor._step_phase(now))
+        self.assertIsNone(supervisor._on_event("anchor", "player", 1, now))
+        self.assertEqual(supervisor.phase, "passes")
+        self.assertEqual([(kind, data["accepts"]) for kind, data in events],
+                         [("loading", None), ("world_reached", None)])
+        self.assertTrue(any("anchored" in line for line in lines), lines)
+        self.assertEqual(os.listdir(self.run_dir), [])
 
 
 class RunnerDefinitionTest(unittest.TestCase):

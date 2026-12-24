@@ -60,10 +60,32 @@ def recorded_track_verdicts(folder):
     return out
 
 
+def start_of(run):
+    """How a recorded run started, as its run.json says it: "new_game" only when the record says so, else "save"."""
+    save = run.get("save")
+    return "new_game" if isinstance(save, dict) and save.get("start") == "new_game" else "save"
+
+
+def flown_lower(zone, drop, delay=0.033):
+    """Camera rows of a straight zone flown from a start `drop` metres below the route's A to the route's B, so the
+    gap to the route's line shrinks to nothing at the end. One row a second from 1.0 s and a last one after the end,
+    as the flight code writes them; each row shows the camera `delay` seconds earlier (one frame)."""
+    position = zone["position"]
+    lower = (position["A"][0], position["A"][1], position["A"][2] - drop)
+    seconds = float(position["T"])
+    rows = []
+    for t in [*range(1, int(seconds)), seconds + 0.027]:
+        share = min(max((t - delay) / seconds, 0.0), 1.0)
+        point = tuple(a + (b - a) * share for a, b in zip(lower, position["B"]))
+        rows.append((float(t), point, zone["orientation"]["yaw_deg"]))
+    return rows
+
+
 def recorded_flights():
-    """[(folder, route name, {pass: zone}, {pass: verdict})] of the run folders under RBENCH_REAL_DATA with camera
-    files and a verdict recorded for them, told by content: rbench's run.json beside checks.json (the verdict of each
-    pass's camera.track check)."""
+    """[(folder, route name, {pass: zone}, {pass: verdict}, start)] of the run folders under RBENCH_REAL_DATA with
+    camera files and a verdict recorded for them, told by content: rbench's run.json beside checks.json (the verdict
+    of each pass's camera.track check). start: how the run started, which decides the line a straight zone is
+    judged against."""
     folders = sorted({os.path.dirname(path) for path in real_data_files(
         lambda path: CAMERA_FILE.match(os.path.basename(path)) is not None)})
     out = []
@@ -76,7 +98,7 @@ def recorded_flights():
             name = run["route"].get("name") if isinstance(run.get("route"), dict) else run.get("route")
             zones = {entry["pass"]: entry["zone"] for entry in run.get("passes", [])
                      if isinstance(entry, dict) and isinstance(entry.get("pass"), int) and isinstance(entry.get("zone"), int)}
-            out.append((folder, name or "virage-reference", zones, verdicts))
+            out.append((folder, name or "virage-reference", zones, verdicts, start_of(run)))
     return out
 
 
@@ -89,7 +111,7 @@ class RealFlights(unittest.TestCase):
         flights = recorded_flights()
         checked = 0
         routes = {}
-        for index, (folder, name, zones, verdicts) in enumerate(flights, 1):
+        for index, (folder, name, zones, verdicts, start) in enumerate(flights, 1):
             if name not in routes:
                 try:
                     routes[name] = route.load_route(name)
@@ -104,7 +126,8 @@ class RealFlights(unittest.TestCase):
                     continue
                 with self.subTest(run=index, flight=number):
                     rows, problems = camcheck.read_camera_csv(path)
-                    result = camcheck.check_track(camcheck.zone_of(routes[name], zones[number]), rows, limits)
+                    result = camcheck.check_track(camcheck.zone_of(routes[name], zones[number]), rows, limits,
+                                                  start)
                     self.assertEqual(result["status"], verdict, result["reasons"])
                     if verdict == "pass":
                         self.assertEqual(problems, [])
@@ -134,6 +157,123 @@ class RealFlights(unittest.TestCase):
                                              window["qpc_hz"], 60)
             self.assertEqual(result["status"], "pass", (runner, result))
             self.assertLess(abs(result["worst_s"]), 0.2)
+
+
+class NewGameStart(unittest.TestCase):
+    """The trial of 2026-12-23: VIrage 0.7.3's flight file started the game as a new game, in seven flights of two
+    runners. Judged against the line of a flight from a save, every straight zone failed in the same way: the first
+    camera row lay 0.0836 m below the line in the 60-second zones (0.0833 m in the 51-second zone), 24 of 60 samples
+    were off the route, and the gap was gone at the end. That is a start 0.085 m lower, which the route file now
+    holds as the start point of a new game. The limits are the same as before."""
+
+    DROP_M = 0.085
+    # zone: (its seconds, the largest distance from the save-start line in the trial, at 1.0 s)
+    TRIAL = {1: (60, 0.0836), 2: (60, 0.0836), 3: (60, 0.0836), 4: (51, 0.0833)}
+
+    def setUp(self):
+        self.route = real_route()
+        self.limits = camcheck.tolerances_of(self.route)
+
+    def test_the_limits_are_todays(self):
+        self.assertEqual(self.limits, camcheck.DEFAULT_TOLERANCES)
+        self.assertEqual(self.limits["position_m"], 0.05)
+        self.assertEqual(camcheck.DEFAULT_TOLERANCES,
+                         {"position_m": 0.05, "lag_max_s": 0.5, "yaw_deg_linear_zones": 0.1, "yaw_deg_path_zones": 1.0,
+                          "end_position_m": 0.01})
+
+    def test_judged_as_a_flight_from_a_save_it_fails_as_the_trial_did(self):
+        for number, (seconds, lowest) in self.TRIAL.items():
+            zone = camcheck.zone_of(self.route, number)
+            rows = flown_lower(zone, self.DROP_M)
+            with self.subTest(zone=number):
+                self.assertEqual(zone["duration_s"], seconds)
+                result = camcheck.check_track(zone, rows, self.limits)
+                self.assertEqual(camcheck.check_track(zone, rows, self.limits, "save"), result)
+                self.assertEqual((result["status"], result["start"], result["rows"]), ("fail", "save", seconds))
+                self.assertEqual((round(result["max_error_m"], 4), result["max_error_at_s"]), (lowest, 1.0))
+                self.assertGreater(result["max_error_m"], self.limits["position_m"])
+                # Nothing else is wrong with such a flight: on time, the right heading, and the end is reached.
+                self.assertEqual(len(result["reasons"]), 1, result["reasons"])
+                self.assertIn("camera samples are off the route", result["reasons"][0])
+                self.assertEqual((result["late_rows"], result["early_rows"]), (0, 0))
+                self.assertLess(result["max_yaw_error_deg"], 0.001)
+                if seconds == 60:
+                    # The words of the trial, and of rbench's first live flight (tests/test_plainwords.py CAMERA).
+                    self.assertEqual(result["off_rows"], 24)
+                    self.assertEqual(result["reasons"], ["24 of 60 camera samples are off the route, the farthest "
+                                                         "0.08 m from it at 1.0 s (tolerance 0.05 m)"])
+
+    def test_judged_as_a_new_game_it_passes(self):
+        for number in self.TRIAL:
+            zone = camcheck.zone_of(self.route, number)
+            with self.subTest(zone=number):
+                result = camcheck.check_track(zone, flown_lower(zone, self.DROP_M), self.limits, "new_game")
+                self.assertEqual((result["status"], result["reasons"], result["start"]), ("pass", [], "new_game"))
+                self.assertEqual(result["off_rows"], 0)
+                self.assertLess(result["max_error_m"], 0.0001)
+                self.assertEqual(result["tolerance_m"], 0.05)
+                self.assertAlmostEqual(result["lag_median_s"], 0.033, places=3)
+
+    def figures(self, drop, delay):
+        """The trial's two figures for a start `drop` lower: the largest distance in a 60-second zone and in the
+        51-second zone, judged from a save and rounded as the trial's were."""
+        out = []
+        for number in (1, 4):
+            zone = camcheck.zone_of(self.route, number)
+            out.append(round(camcheck.check_track(zone, flown_lower(zone, drop, delay), self.limits)["max_error_m"], 4))
+        return tuple(out)
+
+    def test_the_figures_leave_the_height_open_by_a_hundredth_of_the_limit(self):
+        # The figures do not hold the first row's read-back delay. One frame (0.033 s) gives 0.085 m; for a delay
+        # from none to 0.26 s the two figures together allow a drop from 0.0846 to 0.0851 m and nothing outside.
+        trial = (self.TRIAL[1][1], self.TRIAL[4][1])
+        self.assertEqual(self.figures(self.DROP_M, 0.033), trial)
+        self.assertEqual(self.figures(0.08505, 0.0), trial)
+        self.assertEqual(self.figures(0.08465, 0.26), trial)
+        for drop, delay in ((0.0849, 0.0), (0.0852, 0.0), (0.0845, 0.26), (0.0848, 0.26)):
+            with self.subTest(drop=drop, delay=delay):
+                self.assertNotEqual(self.figures(drop, delay), trial)
+        # Whichever it is, the new-game line is at most 0.0005 m off: a hundredth of the limit.
+        for drop in (0.0846, 0.0851):
+            for number in self.TRIAL:
+                zone = camcheck.zone_of(self.route, number)
+                with self.subTest(drop=drop, zone=number):
+                    result = camcheck.check_track(zone, flown_lower(zone, drop), self.limits, "new_game")
+                    self.assertEqual(result["status"], "pass", result["reasons"])
+                    self.assertLess(result["max_error_m"], 0.0005)
+
+    def test_a_flight_from_a_save_fails_as_a_new_game(self):
+        # The other way round: the smoke flights started from a save, 0.085 m above the new-game line.
+        zone = camcheck.zone_of(self.route, 1)
+        for runner in ("alder", "birch", "spruce"):
+            with self.subTest(runner=runner):
+                rows, _problems = camcheck.read_camera_csv(
+                    os.path.join(cs.FIXTURES, cs.SMOKE[runner]["name"] + "-p1-flight-camera.csv"))
+                self.assertEqual(camcheck.check_track(zone, rows, self.limits)["status"], "pass")
+                result = camcheck.check_track(zone, rows, self.limits, "new_game")
+                self.assertEqual((result["status"], result["off_rows"]), ("fail", 24))
+                self.assertEqual((round(result["max_error_m"], 4), round(result["max_error_at_s"], 1)), (0.0836, 1.0))
+
+    def test_the_route_holds_both_start_points(self):
+        self.assertEqual(camcheck.START_POINTS, {"save": "A", "new_game": "A_new_game"})
+        self.assertEqual(set(camcheck.START_POINTS), set(route.STARTS))
+        self.assertEqual(camcheck.DEFAULT_START, route.DEFAULT_START)
+        for zone in self.route["zones"]:
+            from_save, new_game = camcheck.Track(zone), camcheck.Track(zone, "new_game")
+            with self.subTest(zone=zone["index"]):
+                self.assertEqual((from_save.start, new_game.start), ("save", "new_game"))
+                self.assertEqual(camcheck.Track(zone, "save").position(0), from_save.position(0))
+                self.assertEqual(new_game.end, from_save.end)
+                self.assertEqual(new_game.yaw(0), from_save.yaw(0))
+                if zone["index"] in self.TRIAL:
+                    self.assertEqual(new_game.position(0)[:2], from_save.position(0)[:2])
+                    self.assertAlmostEqual(from_save.position(0)[2] - new_game.position(0)[2], self.DROP_M, 9)
+                else:
+                    # A way-point zone is flown as recorded, whatever the start.
+                    self.assertNotIn("A_new_game", zone["position"])
+                    for t in (0, 1.0, zone["duration_s"] / 3.0, zone["duration_s"]):
+                        self.assertEqual(new_game.position(t), from_save.position(t))
+                        self.assertEqual(new_game.yaw(t), from_save.yaw(t))
 
 
 class SyntheticTracks(unittest.TestCase):
@@ -226,6 +366,53 @@ class SyntheticTracks(unittest.TestCase):
         self.assertEqual(limits["position_m"], 0.2)
         self.assertEqual(limits["lag_max_s"], camcheck.DEFAULT_TOLERANCES["lag_max_s"])
         self.assertEqual(camcheck.tolerances_of(real_route())["position_m"], 0.05)
+
+    def test_each_start_is_judged_against_its_own_line(self):
+        for flown, other in (("save", "new_game"), ("new_game", "save")):
+            rows = cs.camera_rows(self.straight, start=flown)
+            with self.subTest(flown=flown):
+                right = camcheck.check_track(self.straight, rows, None, flown)
+                self.assertEqual((right["status"], right["reasons"], right["start"]), ("pass", [], flown))
+                self.assertLess(right["max_error_m"], 0.01)
+                wrong = camcheck.check_track(self.straight, rows, start=other)
+                self.assertEqual((wrong["status"], wrong["start"]), ("fail", other))
+                self.assertEqual(len(wrong["reasons"]), 1, wrong["reasons"])
+                self.assertIn("off the route", wrong["reasons"][0])
+                self.assertAlmostEqual(wrong["max_error_m"], 0.0836, places=3)
+                # The two lines meet at the end, and they point the same way.
+                self.assertLess(wrong["max_yaw_error_deg"], 0.001)
+        rows = cs.camera_rows(self.straight)
+        self.assertEqual(rows, cs.camera_rows(self.straight, start="save"))
+        default = camcheck.check_track(self.straight, rows)
+        self.assertEqual(camcheck.check_track(self.straight, rows, None, "save"), default)
+        self.assertEqual(default["start"], "save")
+
+    def test_a_way_point_zone_does_not_depend_on_the_start(self):
+        rows = cs.camera_rows(self.curve)
+        self.assertEqual(cs.camera_rows(self.curve, start="new_game"), rows)
+        from_save = camcheck.check_track(self.curve, rows)
+        new_game = camcheck.check_track(self.curve, rows, start="new_game")
+        self.assertEqual((from_save["status"], new_game["status"], new_game["start"]), ("pass", "pass", "new_game"))
+        self.assertEqual(dict(new_game, start="save"), from_save)
+
+    def test_never_judged_against_the_other_starts_line(self):
+        # A route file from before the new-game start has no such point: no verdict, never the save-start line.
+        old = {"index": 1, "duration_s": 60, "position": {key: value for key, value in self.straight["position"].items()
+                                                          if key != "A_new_game"}}
+        rows = cs.camera_rows(self.straight, start="new_game")
+        self.assertEqual(camcheck.check_track(old, cs.camera_rows(self.straight))["status"], "pass")
+        with self.assertRaises(camcheck.RouteError) as caught:
+            camcheck.check_track(old, rows, None, "new_game")
+        self.assertEqual(str(caught.exception), "zone 1 has no start point for a flight that starts as a new game")
+        for word in ("new game", "New_Game", "virage", "", 0, False, ("save",)):
+            with self.subTest(word=word):
+                for zone in (self.straight, self.curve):
+                    with self.assertRaises(camcheck.RouteError):
+                        camcheck.Track(zone, word)
+                    with self.assertRaises(camcheck.RouteError):
+                        camcheck.check_track(zone, rows, None, word)
+                with self.assertRaises(camcheck.RouteError):
+                    cs.camera_rows(self.straight, start=word)
 
     def test_a_zone_without_a_model(self):
         with self.assertRaises(camcheck.RouteError):

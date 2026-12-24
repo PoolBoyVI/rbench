@@ -192,6 +192,38 @@ class LoggedValues(unittest.TestCase):
         log = logcheck.parse_log(cs.fixture_bytes("birch-1.1.0-smoke.log"))
         self.assertEqual(gamesettings.logged_values(log)["put_in"]["frame_rate"], "60")
 
+    def test_lines_of_the_flight_file_between_the_titles_values(self):
+        # VIrage's flight file writes into the runner's output in the seconds of the title's first settings apply.
+        # One of its lines between two lines of the title's values must not end the list early.
+        self.assertEqual(gamesettings.FLIGHT_FILE_MARKS, ("virage:",))
+        text = cs.fixture_text("spruce-2.7-smoke.log")
+        plain = gamesettings.logged_values(text)
+        lines = text.split("\n")
+        head = next(index for index, line in enumerate(lines) if gamesettings.RX_OWN_HEAD.match(line))
+        block = len(plain["lines"]) - 1                    # the head, its continuation lines, the apply line
+        self.assertGreater(block, 4)
+        for name, places in (("after the head", [head + 1]), ("inside", [head + 3]),
+                             ("at every place", list(range(head + 1, head + block + 1))),
+                             ("before and after", [head, head + block])):
+            with self.subTest(place=name):
+                mixed, said = list(lines), list(cs.FLIGHT_FILE_LINES)
+                for count, place in enumerate(sorted(places, reverse=True)):
+                    # two of the file's lines in a row at the first place, one at each other
+                    mixed[place:place] = said[:2] if count == 0 else [said[2 + count % 3]]
+                logged = gamesettings.logged_values("\n".join(mixed))
+                self.assertEqual(logged, plain)
+                self.assertEqual(len(logged["own"]), 90)
+        # Only a line with the file's mark is stepped over: any other line still ends the list.
+        cut = list(lines)
+        cut[head + 3:head + 3] = ["constructed line of the runner"]
+        logged = gamesettings.logged_values("\n".join(cut))
+        self.assertLess(len(logged["own"]), 90)
+        self.assertTrue(logged["own_complete"])
+        # A line of the file is no value of the title, also when it holds an equals sign.
+        odd = list(lines)
+        odd[head + 3:head + 3] = ["    virage: constructed=1, frame_rate=999"]
+        self.assertEqual(gamesettings.logged_values("\n".join(odd)), plain)
+
 
 class Matching(unittest.TestCase):
 
@@ -423,6 +455,35 @@ class TitleChecks(unittest.TestCase):
         status, _observed, evidence = gamesettings.check_profile_container(folder, run)
         self.assertEqual(status, "warn")
         self.assertIn("not rbench's vendor copy", evidence)
+
+    def test_profile_container_of_a_run_that_started_as_a_new_game(self):
+        # The same answers; only two texts differ, because the file that flies such a run never lets the title
+        # make its first-run pages. A run from a save keeps its texts letter for letter.
+        folder = os.path.join(self.root, "run")
+        record = cs.write_container(os.path.join(folder, "data", "7952987A"))
+        new_game = {"kind": "none", "start": "new_game", "sha256": None}
+        missing = {"in_place": False, "reason": "none in vendor"}
+        from_save = gamesettings.check_profile_container(folder, {"profile_container": dict(missing)})
+        self.assertEqual(from_save, ("warn", "no settings profile container", (
+            "none in vendor: without it the title shows its first-run setup, and its profile options (camera, "
+            "controls, display) are a fresh profile's, not the ones the other runs have")))
+        self.assertEqual(gamesettings.check_profile_container(folder, {
+            "profile_container": dict(missing), "save": {"kind": "own", "sha256": "5a7e00000001"}}), from_save)
+        found = gamesettings.check_profile_container(folder, {"profile_container": dict(missing), "save": new_game})
+        self.assertEqual(found, ("warn", "no settings profile container", (
+            "none in vendor: without it the title's profile options (camera, controls, display) are a fresh "
+            "profile's, not the ones the other runs have")))
+        for run in ({"profile_container": record}, {"profile_container": record, "save": new_game}):
+            self.assertEqual(gamesettings.check_profile_container(folder, run),
+                             ("pass", "SettingsProfileSettings~0123456789abcdef v1, sha256 %s" % record["sha256"][:12],
+                              "as rbench's vendor copy, unchanged after the run"))
+        self.assertEqual(gamesettings.check_profile_container(folder, {"save": new_game})[0], "unknown")
+        cs.write_container(os.path.join(folder, "data", "7952987A"), "v2")
+        status, observed, evidence = gamesettings.check_profile_container(folder, {"profile_container": record})
+        self.assertEqual((status, evidence), ("warn", "the title saved the player's profile during the run (a setup "
+                                                      "screen or a change in its menu)"))
+        again = gamesettings.check_profile_container(folder, {"profile_container": record, "save": new_game})
+        self.assertEqual(again, ("warn", observed, "the title saved the player's profile during the run"))
 
     def test_summary_for_the_comparison(self):
         record = self.series_s_record()
