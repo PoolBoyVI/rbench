@@ -6,7 +6,8 @@ into the page as HTML (innerHTML, insertAdjacentHTML, document.write, ...) and n
 loads anything from outside the app (the only addresses are the SVG namespace and GitHub links the window opens in
 the default browser); every API call and the event stream use a path of api.ROUTES with the right method; the icon
 sprite is well-formed and holds every icon the code uses; every tab has its screen and the tabs take arrow keys;
-every chart card has a table view and a legend helper. No browser is started."""
+every chart card has a table view and a legend helper; the selects of the Settings page offer the values the server's
+settings check accepts, and every value a settings file can hold. No browser is started."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -15,7 +16,7 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 
-from rbench import api
+from rbench import api, config
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "rbench", "web")
@@ -529,6 +530,119 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("setTimeout(layoutUntilLoaded", helper)
         boot = block_after(app, "async function boot() {", "\n  }\n")
         self.assertLess(boot.index("layoutUntilLoaded();"), boot.index("render();"))
+
+
+def closing(code, literals, start):
+    """The index of the bracket that closes the one at start; brackets inside string literals do not count."""
+    ends = {}
+    for begin, end, _quote, _body in literals:
+        ends[begin] = max(end, ends.get(begin, end))
+    depth, index = 0, start
+    while index < len(code):
+        if index in ends:
+            index = ends[index]
+            continue
+        if code[index] in "([{":
+            depth += 1
+        elif code[index] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    raise AssertionError("the bracket at %d is never closed" % start)
+
+
+def selects_of(source):
+    """What a page's selects offer for the settings they save as chosen: {(block, key): [(value, text), ...]} for
+    each RB.select(label, [[value, text], ...], now, value => put({block: {key: value}})). The options of such a
+    select must be written out (AssertionError otherwise). A select that changes the value before it saves it (the
+    repeats, the preset) is not listed, and an option added in code (the stored zones themselves) is not seen."""
+    code, literals = scan_js(source)
+    spaces = re.compile(r"\s*")
+    comma = re.compile(r"\s*,\s*")
+    found = {}
+    for match in re.finditer(r"\bRB\.select\(", code):
+        call = code[match.end():closing(code, literals, match.end() - 1)]
+        saved = re.search(r"\bput\(\{\s*(\w+)\s*:\s*\{\s*(\w+)\s*:\s*value\s*\}\s*\}\)", call)
+        if not saved:
+            continue
+        where = (saved.group(1), saved.group(2))
+        if where in found:
+            raise AssertionError("%s.%s has two selects" % where)
+        label = literal_at(literals, match.end())
+        begin = comma.match(code, label[1]) if label else None
+        if begin is None or code[begin.end()] != "[":
+            raise AssertionError("%s.%s: the select's label and options must be written out" % where)
+        options = []
+        index, end = begin.end() + 1, closing(code, literals, begin.end())
+        while index < end:
+            if code[index] in " \t\n,":
+                index += 1
+                continue
+            value = literal_at(literals, spaces.match(code, index + 1).end()) if code[index] == "[" else None
+            after = comma.match(code, value[1]) if value and value[2] != "`" else None
+            if after is None:
+                raise AssertionError("%s.%s: every option must be written out as [\"value\", text]: %r" % (
+                    where + (code[index:index + 40],)))
+            text = literal_at(literals, after.end())
+            options.append((value[3], text[3] if text else None))
+            index = closing(code, literals, index) + 1
+        found[where] = options
+    return found
+
+
+class SettingsChoices(unittest.TestCase):
+    """The selects of the Settings page and the server's settings check (rbench/config.py) know the same values. The
+    page once offered "app" for the runner rights, which every save refused."""
+
+    # The settings that take one of a fixed list of values.
+    CHOICES = {("capture", "backend"): config.CAPTURE_BACKENDS, ("defaults", "order"): config.ORDERS,
+               ("defaults", "provider"): config.PROVIDERS, ("defaults", "input"): config.INPUTS,
+               ("advanced", "runner_rights"): config.RUNNER_RIGHTS}
+    # Values of those lists that are no choice for a user: the synthetic capture belongs to fake mode and the tests.
+    NOT_FOR_USERS = {("capture", "backend"): ("fake",)}
+
+    def setUp(self):
+        self.selects = selects_of(read("views/settings.js"))
+
+    def test_the_reader_on_a_constructed_page(self):
+        page = ('RB.select("A (b)", [["x", "X (1)"], ["y", `Y ${n}`]], now, value => put({one: {two: value}}));\n'
+                'RB.select("N", [1, 2].map(n => [String(n), n]), now, value => put({one: {n: Number(value)}}));\n'
+                'RB.select("Z", [["all", "all"]].concat(z ? [[z, z]] : []), z, value => put({one: {z: value}}));')
+        self.assertEqual(selects_of(page), {("one", "two"): [("x", "X (1)"), ("y", "Y ${n}")],
+                                            ("one", "z"): [("all", "all")]})
+        for hidden in ('RB.select("A", list, now, value => put({one: {two: value}}));',
+                       'RB.select("A", [["x", "X"], [y, "Y"]], now, value => put({one: {two: value}}));',
+                       'RB.select("A", [["x", "X"], other], now, value => put({one: {two: value}}));',
+                       'RB.select("A", [["x", "X"]], now, value => put({one: {two: value}}));\n'
+                       'RB.select("B", [["y", "Y"]], now, value => put({one: {two: value}}));'):
+            with self.subTest(page=hidden):
+                with self.assertRaises(AssertionError):
+                    selects_of(hidden)
+
+    def test_the_server_accepts_every_value_a_select_offers(self):
+        self.assertGreaterEqual(len(self.selects), len(self.CHOICES))
+        for (block, key), options in sorted(self.selects.items()):
+            self.assertIn(key, config.default_settings().get(block, {}), "%s.%s is no setting" % (block, key))
+            self.assertTrue(options, "%s.%s" % (block, key))
+            for value, _text in options:
+                with self.subTest(setting="%s.%s" % (block, key), value=value):
+                    self.assertEqual(config.settings_problems({block: {key: value}}), [])
+
+    def test_a_select_shows_every_value_a_settings_file_can_hold(self):
+        # A stored value without its option would leave the select empty.
+        for where, allowed in sorted(self.CHOICES.items()):
+            with self.subTest(setting="%s.%s" % where):
+                self.assertIn(where, self.selects, "the Settings page has a select that saves it as chosen")
+                offered = [value for value, _text in self.selects[where]]
+                self.assertEqual(sorted(offered), sorted(set(allowed) - set(self.NOT_FOR_USERS.get(where, ()))))
+
+    def test_the_runner_rights_keep_their_words(self):
+        options = self.selects[("advanced", "runner_rights")]
+        self.assertEqual(tuple(value for value, _text in options), config.RUNNER_RIGHTS)
+        self.assertEqual(dict(options), {"standard": "Standard rights", "inherit": "The app's rights"})
+        # The row calls the standard rights the default.
+        self.assertEqual(config.default_settings()["advanced"]["runner_rights"], "standard")
 
 
 if __name__ == "__main__":

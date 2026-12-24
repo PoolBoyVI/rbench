@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import config, paths
+from rbench import config, elevate, paths
 
 ENV = {"LOCALAPPDATA": "C:\\Users\\someone\\AppData\\Local", "APPDATA": "C:\\Users\\someone\\AppData\\Roaming",
        "DATAROOT": "D:\\data"}
@@ -229,6 +229,23 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual(config.load_settings()["defaults"]["repeats"], 2, "a refused change writes nothing")
         self.assertEqual((config.load_settings()["defaults"]["provider"], config.load_settings()["defaults"]["input"]),
                          ("shvi", "keys"))
+
+    def test_each_of_the_runner_rights_is_saved_and_read_again(self):
+        # The values the Settings page sends (tests/test_web_static.py holds its select to this list) are the ones a
+        # runner can be started with.
+        self.assertEqual(config.RUNNER_RIGHTS, elevate.RIGHTS)
+        cfg = config.load_config(environ=self.env)
+        for rights in reversed(config.RUNNER_RIGHTS):
+            with self.subTest(rights=rights):
+                saved = config.save_cfg_settings(cfg, {"advanced": {"runner_rights": rights}})
+                self.assertEqual(saved["advanced"]["runner_rights"], rights)
+                self.assertEqual(config.load_settings()["advanced"]["runner_rights"], rights)
+                again = config.load_config(environ=self.env)
+                self.assertEqual(config.settings_of(again)["advanced"]["runner_rights"], rights)
+        with self.assertRaises(config.ConfigError) as caught:
+            config.save_cfg_settings(cfg, {"advanced": {"runner_rights": "app"}})    # what the page once sent
+        self.assertIn("advanced.runner_rights", str(caught.exception))
+        self.assertEqual(config.load_settings()["advanced"]["runner_rights"], config.RUNNER_RIGHTS[0])
 
     def test_save_through_a_configuration(self):
         cfg = config.load_config(environ=self.env)
