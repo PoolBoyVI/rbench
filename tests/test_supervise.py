@@ -556,10 +556,12 @@ class StartTest(unittest.TestCase):
     STEPS = dict(RULES["steps"])
     MAPPED = "mapped at      0x7ffeb1830000 (preferred 0x140000000)"
     CHANGED = "the flight file changed the game"
-    NOT_CHANGED = ("The flight file was loaded, but %d s after %s it had not reported that the game was changed. "
-                   "Likely causes: this runner loads its controller library too late for the file, or the game is "
-                   "another version than the file knows. Leave --provider out to fly this runner from the benchmark "
-                   "save.")
+    CAUSES = (" Likely causes: this runner loads its controller library too late for the file, or the game is "
+              "another version than the file knows. Leave --provider out to fly this runner from the benchmark save.")
+    NOT_CHANGED = ("The flight file was loaded and the runner had the game in memory, but 120 s later the file had "
+                   "not reported that the game was changed." + CAUSES)
+    NOT_CHANGED_AT_ALL = ("The flight file was loaded, but 1200 s after the runner's start it had not reported that "
+                          "the game was changed." + CAUSES)
 
     def setUp(self):
         self.folder = core_support.temp_dir()
@@ -736,7 +738,7 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(self.at(supervisor, 129.9))
         outcome = self.at(supervisor, 130.1)
         self.assertEqual((outcome.code, outcome.detail), (
-            "game_not_changed", self.NOT_CHANGED % (120, "the runner had the game in memory")))
+            "game_not_changed", self.NOT_CHANGED))
         # A runner that prints no such line is not ended for that: the start-up time counts instead.
         self.forget("runner.log")
         quiet = self.supervisor()
@@ -745,13 +747,13 @@ class StartTest(unittest.TestCase):
             self.assertIsNone(self.at(quiet, seconds))
         outcome = self.at(quiet, 1200.1)
         self.assertEqual((outcome.code, outcome.detail), (
-            "game_not_changed", self.NOT_CHANGED % (1200, "the runner's start")))
+            "game_not_changed", self.NOT_CHANGED_AT_ALL))
         # A practice run counts its own, shorter seconds and tells the route's.
         self.runner_says(self.MAPPED)
         fast = self.supervisor(speed=40)
         self.assertIsNone(self.at(fast, 0.1))
         self.assertIsNone(self.at(fast, 3.0))
-        self.assertEqual(self.at(fast, 3.2).detail, self.NOT_CHANGED % (120, "the runner had the game in memory"))
+        self.assertEqual(self.at(fast, 3.2).detail, self.NOT_CHANGED)
 
     def test_a_new_game_says_what_its_first_phase_waits_for_and_a_flight_from_a_save_does_not(self):
         supervisor = self.supervisor()

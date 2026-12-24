@@ -1443,10 +1443,10 @@ class HarnessTest(unittest.TestCase):
     def test_a_new_game_whose_flight_file_is_loaded_and_says_nothing_fails_after_two_minutes(self):
         result = self.failed_new_game(
             "not_changed", 60, "game_not_changed",
-            "The flight file was loaded, but 120 s after the runner had the game in memory it had not reported that "
-            "the game was changed. Likely causes: this runner loads its controller library too late for the file, or "
-            "the game is another version than the file knows. Leave --provider out to fly this runner from the "
-            "benchmark save.")
+            "The flight file was loaded and the runner had the game in memory, but 120 s later the file had not "
+            "reported that the game was changed. Likely causes: this runner loads its controller library too late "
+            "for the file, or the game is another version than the file knows. Leave --provider out to fly this "
+            "runner from the benchmark save.")
         self.assertIn("VIrage's flight file is in the runner and has started by itself", result["output"])
         self.assertEqual(result["record"]["timeline_qpc"]["hook_ready"], 0)
         self.assertNotIn("the flight file changed the game", result["output"])

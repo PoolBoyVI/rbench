@@ -709,10 +709,15 @@ class FlightFileWatch:
                 "%s" % (seconds, _USE_THE_SAVE))
 
     @staticmethod
-    def _not_changed(seconds, since):
-        return ("The flight file was loaded, but %.0f s after %s it had not reported that the game was changed. "
-                "Likely causes: this runner loads its controller library too late for the file, or the game is "
-                "another version than the file knows. %s" % (seconds, since, _USE_THE_SAVE))
+    def _not_changed(seconds, whole_start=False):
+        # The short wait counts from the later of two moments, so its sentence names both and is the same whichever
+        # came last.
+        waited = ("The flight file was loaded, but %.0f s after the runner's start it had not reported that the "
+                  "game was changed." if whole_start else
+                  "The flight file was loaded and the runner had the game in memory, but %.0f s later the file had "
+                  "not reported that the game was changed.") % seconds
+        return ("%s Likely causes: this runner loads its controller library too late for the file, or the game is "
+                "another version than the file knows. %s" % (waited, _USE_THE_SAVE))
 
     def overdue(self, elapsed_s, since_mapped_s, timing):
         if self.changed or self.refusal is not None:
@@ -730,12 +735,9 @@ class FlightFileWatch:
                 self.in_runner_at = elapsed_s
             in_runner_s = elapsed_s - self.in_runner_at
             if since_mapped_s is not None and min(since_mapped_s, in_runner_s) > timing.changed_timeout_s:
-                return GAME_NOT_CHANGED, self._not_changed(
-                    timing.changed_timeout_s * timing.speed,
-                    "the runner had the game in memory" if since_mapped_s <= in_runner_s else "that")
+                return GAME_NOT_CHANGED, self._not_changed(timing.changed_timeout_s * timing.speed)
             if elapsed_s > timing.startup_timeout_s:
-                return GAME_NOT_CHANGED, self._not_changed(timing.startup_timeout_s * timing.speed,
-                                                           "the runner's start")
+                return GAME_NOT_CHANGED, self._not_changed(timing.startup_timeout_s * timing.speed, whole_start=True)
         return None
 
     def wait_note(self):

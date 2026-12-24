@@ -343,12 +343,14 @@ class StartWatchTest(unittest.TestCase):
         self.assertIsNone(watch.overdue(1.0, None, self.timing))
         self.assertIsNone(watch.overdue(180.01, 120.0, self.timing))
         self.assertIsNone(watch.overdue(1200.0, None, self.timing))
-        for elapsed, mapped, since in ((180.01, 120.01, "120 s after the runner had the game in memory"),
-                                       (150.0, 120.01, "120 s after the runner had the game in memory"),
-                                       (1200.01, None, "1200 s after the runner's start")):
+        short = "The flight file was loaded and the runner had the game in memory, but 120 s later the file had not "
+        for elapsed, mapped, said in ((180.01, 120.01, short),
+                                      (150.0, 120.01, short),
+                                      (1200.01, None, "The flight file was loaded, but 1200 s after the runner's "
+                                                      "start it had not ")):
             code, detail = watch.overdue(elapsed, mapped, self.timing)
             self.assertEqual(code, "game_not_changed")
-            self.assertTrue(detail.startswith("The flight file was loaded, but %s it had not reported" % since), detail)
+            self.assertTrue(detail.startswith(said + "reported that the game was changed. "), detail)
         # Without a line of the file the old answer stands, whatever the runner said about the game.
         silent = self.watch()
         silent.line("2026-12-23T10:00:00.000000Z  INFO alder: constructed line without the file's marker")
@@ -389,8 +391,8 @@ class StartWatchTest(unittest.TestCase):
         self.assertIsNone(watch.overdue(2.0, None, self.timing))
         self.assertIsNone(watch.overdue(500.0, 120.0, self.timing))
         self.assertEqual(watch.overdue(500.0, 120.01, self.timing), (
-            "game_not_changed", "The flight file was loaded, but 120 s after the runner had the game in memory it had "
-                                "not reported that the game was changed. " + causes))
+            "game_not_changed", "The flight file was loaded and the runner had the game in memory, but 120 s later "
+                                "the file had not reported that the game was changed. " + causes))
         # A runner that prints no such line gets the whole start-up time.
         self.assertIsNone(watch.overdue(1200.0, None, self.timing))
         self.assertEqual(watch.overdue(1200.01, None, self.timing), (
@@ -399,7 +401,7 @@ class StartWatchTest(unittest.TestCase):
         fast = supervise.Timing.for_runner(1200, 40)
         self.assertEqual(fast.changed_timeout_s, 3.0)
         self.assertIsNone(watch.overdue(6.0, 3.0, fast))
-        self.assertIn("120 s after the runner had the game in memory", watch.overdue(6.0, 3.01, fast)[1])
+        self.assertIn("the runner had the game in memory, but 120 s later", watch.overdue(6.0, 3.01, fast)[1])
         self.assertIn("1200 s after the runner's start", watch.overdue(30.01, None, fast)[1])
         # Once the game is changed no deadline of this phase counts any more.
         watch.line(self.said(self.STEPS["tick"]))
@@ -418,8 +420,9 @@ class StartWatchTest(unittest.TestCase):
         self.assertIsNone(watch.overdue(250.0, 245.0, self.timing))
         code, text = watch.overdue(251.0, 246.0, self.timing)
         self.assertEqual(code, "game_not_changed")
-        self.assertTrue(text.startswith("The flight file was loaded, but 120 s after that it had not reported that "
-                                        "the game was changed. "), text)
+        # The sentence names both moments, so it reads the same whichever came last.
+        self.assertTrue(text.startswith("The flight file was loaded and the runner had the game in memory, but 120 s "
+                                        "later the file had not reported that the game was changed. "), text)
 
     def test_the_files_lines_are_told_and_never_kept_without_bound(self):
         watch = self.watch()
