@@ -224,6 +224,180 @@ class Refusals(unittest.TestCase):
         self.assertIn("D3D12SDKVersion", found["reason"])
 
 
+LATE_WORDS = ("This runner loads its controller file too late for rbench's flight, so rbench cannot fly it on the "
+              "camera route.")
+TIMED_WORDS = ('You can still measure it: start the game yourself and record a timed run on the Run tab, under "Timed '
+               'run: any runner, played by hand".')
+SETTINGS_WORDS = ("This program does not read the settings rbench gives a runner, so rbench cannot fly it on the "
+                  "camera route.")
+OWN_PROGRAM_WORDS = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
+                     "release's main Windows zip (GitHub release).")
+MAIN_ZIP_WORDS = ("Pick the release's main Windows zip (GitHub release), or the runner's own program in the folder "
+                  "where it is installed (Pick program).")
+
+
+def page(*parts):
+    """A file of the repository with every run of white space as one blank (a sentence may be broken anywhere)."""
+    with open(os.path.join(os.path.dirname(HERE), *parts), encoding="utf-8") as handle:
+        return " ".join(handle.read().split())
+
+
+class PlainWords(unittest.TestCase):
+    """What a user reads first when rbench can fly none of the programs: one sentence chosen from what the programs
+    are, then what to do. A picked program, a release's zip and a program built from source get the same words."""
+
+    def setUp(self):
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        self.late = inspect(pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True), "alder.exe")
+        self.never = inspect(pe_builder.runner_pe("LARP", ALDER_ID, xinput=False), "alder-v2.exe")
+        self.no_settings = inspect(pe_builder.runner_pe(None, ALDER_ID), "birch.exe")
+        self.launcher = inspect(other, "launcher.exe")
+        self.installer = inspect(other, "alder-setup.exe")
+        self.updater = inspect(other, "Alder-Updater.exe")
+        self.uninstaller = inspect(other, "unins000.exe")
+        self.tool = inspect(other, "spruce.exe")
+        self.narrow = inspect(pe_builder.runner_pe("LARP", ALDER_ID, machine=0x14C, pe32_plus=False), "alder32.exe")
+        self.arm = inspect(pe_builder.runner_pe("LARP", ALDER_ID, machine=0xAA64), "alder-arm.exe")
+        self.damaged = inspect(b"not a program", "alder.exe")
+        self.runner = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "alder.exe")
+
+    def words(self, *detections, one=False):
+        return inspect_exe.refusal_words(list(detections), one)
+
+    def test_a_runner_that_loads_its_controller_file_too_late(self):
+        # Live: a release's main zip held the runner, a second build of it, a launcher and an installer. The runner
+        # takes its controllers another way, so the refusal was right, but nobody could read why.
+        wanted = {"cause": "late", "headline": LATE_WORDS, "advice": TIMED_WORDS}
+        self.assertEqual(self.late["problems"], [self.late["reason"][len("not a runner rbench can fly: "):]])
+        self.assertIn("only delay-loaded", self.late["reason"])
+        self.assertEqual(self.words(self.late, one=True), wanted)                # picked, or built from source
+        self.assertEqual(self.words(self.late, self.never, self.launcher, self.installer), wanted)    # a release
+        self.assertEqual(self.words(self.never, one=True), wanted)
+
+    def test_a_file_without_any_runner_says_what_it_holds(self):
+        def headline(*detections):
+            found = self.words(*detections)
+            self.assertEqual((found["cause"], found["advice"]), ("none", MAIN_ZIP_WORDS))
+            return found["headline"]
+
+        # Live: a release's update zip, which holds an updater and nothing else.
+        self.assertEqual(headline(self.updater), "This file holds no runner program, only an updater.")
+        self.assertEqual(headline(self.launcher, self.installer),
+                         "This file holds no runner program, only a launcher and an installer.")
+        self.assertEqual(headline(self.launcher, self.installer, self.launcher, self.narrow, self.uninstaller),
+                         "This file holds no runner program, only launchers, an installer, a 32-bit program and an "
+                         "uninstaller.")
+        self.assertEqual(headline(self.arm, self.arm), "This file holds no runner program, only programs for another "
+                                                       "kind of processor.")
+        # A program whose name and processor tell nothing is not guessed at. rbench knows no runner by name, so the
+        # words are the window's own: of a kind rbench can fly.
+        for unknown in (self.tool, self.damaged):
+            self.assertEqual(headline(self.launcher, unknown),
+                             "This file holds no runner program of a kind rbench can fly.")
+        self.assertEqual(headline(), "This file holds no program at all.")
+
+    def test_one_program_that_is_no_runner(self):
+        def headline(detection):
+            found = self.words(detection, one=True)
+            self.assertEqual((found["cause"], found["advice"]), ("none", OWN_PROGRAM_WORDS))
+            return found["headline"]
+
+        self.assertEqual(headline(self.launcher), "This program is a launcher, not a runner.")
+        self.assertEqual(headline(self.installer), "This program is an installer, not a runner.")
+        # The processor tells as much of one program as it does of a zip's. Such a program may be a build of a
+        # runner, so it is not called none.
+        self.assertEqual(headline(self.narrow), "This is a 32-bit program, so rbench cannot fly it.")
+        self.assertEqual(headline(self.arm), "This is a program for another kind of processor, so rbench cannot fly "
+                                             "it.")
+        self.assertEqual(headline(inspect(pe_builder.build_pe(imports=["kernel32.dll"], machine=0x14C,
+                                                              pe32_plus=False), "alder-setup.exe")),
+                         "This program is an installer, not a runner.")          # the name tells more
+        # A program that nothing is known of may be a runner of a kind rbench has never seen.
+        self.assertEqual(headline(self.tool), "This program is not a runner of a kind rbench can fly.")
+        self.assertEqual(headline(self.damaged), "This file is not a program rbench can read.")
+        self.assertEqual(headline(inspect_exe.inspect(os.path.join(HERE, "no-such-folder", "alder.exe"))),
+                         "This file is not a program rbench can read.")
+
+    def test_a_program_without_a_runners_settings(self):
+        wanted = {"cause": "settings", "headline": SETTINGS_WORDS, "advice": TIMED_WORDS}
+        self.assertEqual(self.words(self.no_settings, one=True), wanted)
+        neither = inspect(pe_builder.runner_pe(None, ALDER_ID, xinput=False), "birch.exe")
+        self.assertEqual(len(neither["problems"]), 2)
+        self.assertEqual(self.words(neither, self.launcher), wanted)
+        # A launcher that draws with Direct3D 12 has the export too: its name says what it is.
+        drawing = inspect(pe_builder.runner_pe(None, ALDER_ID), "birch-launcher.exe")
+        self.assertEqual(drawing["problems"], self.no_settings["problems"])
+        self.assertEqual(self.words(drawing)["headline"], "This file holds no runner program, only a launcher.")
+        self.assertEqual(self.words(drawing, one=True)["headline"], "This program is a launcher, not a runner.")
+        # A runner in every respect but the controller file is one whatever its name.
+        named = inspect(pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True), "alder-launcher.exe")
+        self.assertEqual(self.words(named, one=True)["cause"], "late")
+
+    def test_the_order_when_several_causes_meet(self):
+        # The program nearest to a runner is what the file is about, wherever it stands in the list.
+        for programs in ((self.late, self.launcher), (self.launcher, self.late),
+                         (self.updater, self.no_settings, self.late, self.narrow)):
+            self.assertEqual(self.words(*programs)["cause"], "late")
+            self.assertEqual(self.words(*programs)["headline"], LATE_WORDS)
+        for programs in ((self.no_settings, self.launcher), (self.installer, self.damaged, self.no_settings)):
+            self.assertEqual(self.words(*programs)["cause"], "settings")
+        # A program rbench can fly is no part of a refusal.
+        self.assertEqual(self.words(self.runner, self.launcher)["headline"],
+                         "This file holds no runner program, only a launcher.")
+
+    def test_the_technical_reasons_follow_as_details(self):
+        reason = self.late["reason"]
+        self.assertTrue(reason.startswith("not a runner rbench can fly: xinput1_4.dll is not a static import"), reason)
+        self.assertEqual(inspect_exe.refusal_text([self.late], reason, one=True),
+                         "%s %s Details: %s" % (LATE_WORDS, TIMED_WORDS, reason))
+        listed = "launcher.exe: %s; alder.exe: %s" % (self.launcher["reason"], self.late["reason"])
+        self.assertEqual(inspect_exe.refusal_text([self.launcher, self.late], listed),
+                         "%s %s Details: %s" % (LATE_WORDS, TIMED_WORDS, listed))
+        self.assertEqual(inspect_exe.with_details("Plain words.", ""), "Plain words.")
+        self.assertEqual(inspect_exe.with_details("Plain words.", "the reason"), "Plain words. Details: the reason")
+
+    def test_the_words_are_plain_and_name_no_program(self):
+        cases = [self.words(self.late), self.words(self.no_settings), self.words(), self.words(self.tool),
+                 self.words(self.launcher, self.updater, self.narrow, self.arm, self.uninstaller, self.installer)]
+        cases += [self.words(found, one=True) for found in (self.late, self.launcher, self.tool, self.damaged,
+                                                            self.narrow, self.arm)]
+        for found in cases:
+            with self.subTest(headline=found["headline"]):
+                text = "%s %s" % (found["headline"], found["advice"])
+                self.assertTrue(found["headline"].startswith("This "), found["headline"])
+                self.assertTrue(found["headline"].endswith(".") and found["advice"].endswith("."), text)
+                self.assertNotRegex(text, r"(?i)xinput|\.dll|\.exe|d3d12|export|import|prefix|[A-Z]{3,}_[A-Z_]{3,}")
+                for name in ("alder", "birch", "spruce"):
+                    self.assertNotIn(name, text.lower())
+                self.assertNotIn("Details", text)
+
+    def test_the_words_name_the_places_of_the_window_as_it_does(self):
+        # The advice sends the user to a card of the Run tab and to two tabs of the Add runner dialog, by the words
+        # shown there.
+        self.assertEqual(inspect_exe.TIMED_CARD, "Timed run: any runner, played by hand")
+        self.assertIn('"%s"' % inspect_exe.TIMED_CARD, page("rbench", "web", "views", "run.js"))
+        self.assertIn('["run", "Run"]', page("rbench", "web", "app.js"))
+        dialog = page("rbench", "web", "views", "runners.js")
+        self.assertIn('["pick", "Pick program"], ["release", "GitHub release"]', dialog)
+        # The view cuts a refusal at the same mark, to show the details in a line of their own.
+        self.assertEqual(inspect_exe.DETAILS, " Details: ")
+        self.assertIn('text.indexOf("%s")' % inspect_exe.DETAILS, dialog)
+        # No heading runs into the reason: the plain sentence is a sentence of its own.
+        self.assertIn('RB.statusLine("crit", "This program cannot be added", refusalLines(found.reason', dialog)
+        self.assertNotIn("cannot be added: ${", dialog)
+
+    def test_the_user_guide_names_the_case_and_the_timed_run(self):
+        said = inspect_exe.LATE[:inspect_exe.LATE.index(", so rbench")]
+        self.assertEqual(said, "This runner loads its controller file too late for rbench's flight")
+        with open(os.path.join(os.path.dirname(HERE), "docs", "user-guide.md"), encoding="utf-8") as handle:
+            parts = [" ".join(part.split()) for part in handle.read().split("\n\n")]
+        self.assertIn("### %s" % inspect_exe.TIMED_CARD, parts)
+        entries = [part for part in parts if part.startswith('**"%s' % said)]
+        self.assertEqual(len(entries), 1, "one entry of Troubleshooting quotes the message")
+        self.assertIn("(#timed-run-any-runner-played-by-hand)", entries[0])
+        self.assertIn("Details", entries[0])
+
+
 class Details(unittest.TestCase):
     def test_header_facts(self):
         found = inspect(pe_builder.runner_pe("LARP", ALDER_ID), "alder.exe")

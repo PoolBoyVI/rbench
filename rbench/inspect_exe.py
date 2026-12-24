@@ -18,6 +18,11 @@ export, without a way for the proxy to get in or without a prefix is refused wit
 
     inspect(path) -> {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id,
                       exe_name, profile, sha256, ...}
+    refusal_words(detections, one) -> {cause, headline, advice}: the refusal for the user, in plain words
+    refusal_text(detections, details, one) -> the same as one text, the technical reasons after "Details: "
+
+The reason of a detection is technical: it is for a report of the problem. What the user reads first is made by
+refusal_words from what the programs are, for every way of adding a runner alike (library.py, source_build.py).
 
 Rust string literals are not NUL-terminated, so the text before "-BUILD-ID" runs into the literal before it
 ("LIMITALDER-BUILD-ID:dev;"): only a name that ends the run and is the program's own (its stem, its prefix or a
@@ -67,6 +72,12 @@ _FEATURES = {
     # the family make every shader themselves: they have no such words, and their releases may have no such folder.
     "needs_shader_replace": (b"no replacement shaders: none of these folders exists",),
 }
+
+
+# How two of a program's problems begin. refusal_words tells the causes of a refusal apart by them, so they are
+# written once.
+NO_XINPUT = "xinput1_4.dll is not a static import"
+NO_PREFIX = "no environment prefix"
 
 
 class NotAProgram(ValueError):
@@ -334,11 +345,11 @@ def inspect_bytes(data, exe_name="program.exe"):
         problems.append("no D3D12SDKVersion export (a launcher or an installer, or not a runner of this family)")
     self_loaded = bool(result["xinput_delay_loaded"] and result["features"].get("xinput_self_load"))
     if not result["imports_xinput"] and not self_loaded:
-        problems.append("xinput1_4.dll is not a static import%s: rbench's flight hook cannot load" % (
+        problems.append(NO_XINPUT + "%s: rbench's flight hook cannot load" % (
             " (only delay-loaded, and nothing shows that the program loads the copy beside it)"
             if result["xinput_delay_loaded"] else ""))
     if not result["prefix"]:
-        problems.append("no environment prefix (<P>_DATA_DIR, <P>_CACHE_DIR, <P>_SHADER_REPLACE, ...)")
+        problems.append(NO_PREFIX + " (<P>_DATA_DIR, <P>_CACHE_DIR, <P>_SHADER_REPLACE, ...)")
     result["problems"] = problems
     warnings = []
     if result["subsystem"] != "console":
@@ -365,7 +376,8 @@ def inspect(path):
     """The detection of design 4.2 for the program at path, read as bytes (never started):
     {ok, reason, machine, subsystem, d3d12_sdk_version, imports_xinput, prefix, build_id, exe_name, profile,
     sha256, bytes, problems, warnings, build_ids, prefix_candidates, imports, vc_runtime, d3d12_sdk_path, features,
-    family, is_dll}. ok is False with reason (a plain sentence) for anything rbench cannot fly."""
+    family, is_dll}. ok is False with reason (the technical reasons; refusal_words says it in plain words) for
+    anything rbench cannot fly."""
     name = os.path.basename(path)
     try:
         size = os.path.getsize(path)
@@ -393,3 +405,121 @@ def sdk_version_of_runtime(path):
     except (OSError, NotAProgram):
         return None
     return image.export_u32(image.exports(), "D3D12SDKVersion")
+
+
+# ---------------------------------------------------------------- a refusal in plain words
+
+# A refusal is one text: what is the case for the user, what to do, then DETAILS and the technical reasons (they
+# help when a problem is reported). The window shows the details in a line of their own (web/views/runners.js).
+DETAILS = " Details: "
+# The heading of the timed run's card on the Run tab (web/views/run.js) and of its part of the user guide.
+TIMED_CARD = "Timed run: any runner, played by hand"
+LATE = ("This runner loads its controller file too late for rbench's flight, so rbench cannot fly it on the camera "
+        "route.")
+NO_SETTINGS = ("This program does not read the settings rbench gives a runner, so rbench cannot fly it on the camera "
+               "route.")
+# A timed run records any program that is running with a window (timed.py): it needs no runner in the library.
+TIMED_RUN = ('You can still measure it: start the game yourself and record a timed run on the Run tab, under "%s".'
+             % TIMED_CARD)
+# The two ways to the runner's own program, the nearer one first: for a program that was picked, and for a zip.
+OWN_PROGRAM = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
+               "release's main Windows zip (GitHub release).")
+MAIN_ZIP = ("Pick the release's main Windows zip (GitHub release), or the runner's own program in the folder where "
+            "it is installed (Pick program).")
+# What a program that is no runner is, told by a word in its file name: (the word, one of them, several of them).
+# No runner is known by its name here; these are the words publishers use for what comes with a runner. Where the
+# name tells nothing, the processor the program is made for may.
+_KINDS = (("unins", "an uninstaller", "uninstallers"), ("install", "an installer", "installers"),
+          ("setup", "an installer", "installers"), ("updat", "an updater", "updaters"),
+          ("launch", "a launcher", "launchers"))
+_32_BIT = ("a 32-bit program", "32-bit programs")
+_OTHER_PROCESSOR = ("a program for another kind of processor", "programs for another kind of processor")
+
+
+def _cause(detection):
+    """Why one program was refused: "late" (a runner in every respect but the controller file: its only problem is
+    the one about xinput1_4.dll), "settings" (it has the export, as every Direct3D 12 game of this kind, but not a
+    runner's settings, and its name does not say that it is something else) or "none" (no runner at all: a
+    launcher, an installer, a 32-bit program, a damaged file)."""
+    problems = detection.get("problems") or []
+    others = [text for text in problems if not text.startswith(NO_XINPUT)]
+    if problems and not others:
+        return "late"
+    if others and all(text.startswith(NO_PREFIX) for text in others) and not _named_kind(detection):
+        return "settings"
+    return "none"
+
+
+def _named_kind(detection):
+    """(one of them, several of them) for a program whose file name says what it is, or None."""
+    stem = os.path.splitext(str(detection.get("exe_name") or ""))[0].lower()
+    return next(((one, several) for word, one, several in _KINDS if word in stem), None)
+
+
+def _processor_kind(detection):
+    """(one of them, several of them) for a program that is not made for 64-bit x64 processors, or None."""
+    machine = detection.get("machine")
+    return _32_BIT if machine == "x86" else _OTHER_PROCESSOR if machine not in (None, "x64") else None
+
+
+def _kind(detection):
+    """What the program's name tells, else what its processor tells; None when nothing tells what the program is."""
+    return _named_kind(detection) or _processor_kind(detection)
+
+
+def _listed(words):
+    return words[0] if len(words) == 1 else "%s and %s" % (", ".join(words[:-1]), words[-1])
+
+
+def _no_runner(refused, one):
+    """The sentence for programs none of which is a runner: what they are, where their names or processors tell.
+    rbench knows no runner by name, so a program that nothing is known of is only said not to be of a kind rbench
+    can fly. A program for another processor may be a build of a runner: it is said to be that, not to be none."""
+    if one:
+        if not refused or refused[0].get("machine") is None:
+            return "This file is not a program rbench can read."
+        named, made_for = _named_kind(refused[0]), _processor_kind(refused[0])
+        if named:
+            return "This program is %s, not a runner." % named[0]
+        if made_for:
+            return "This is %s, so rbench cannot fly it." % made_for[0]
+        return "This program is not a runner of a kind rbench can fly."
+    if not refused:
+        return "This file holds no program at all."
+    kinds = [_kind(found) for found in refused]
+    if not all(kinds):
+        return "This file holds no runner program of a kind rbench can fly."
+    counts = {}
+    for kind in kinds:
+        counts[kind] = counts.get(kind, 0) + 1
+    return "This file holds no runner program, only %s." % _listed(
+        [kind[0] if count == 1 else kind[1] for kind, count in counts.items()])
+
+
+def refusal_words(detections, one=False):
+    """Why rbench can fly none of these programs, for the user: {"cause", "headline", "advice"}. detections are
+    those of every program of a release's zip, or of the one program that was picked or built (one=True). The
+    headline is one plain sentence that says what is the case, the advice what to do; both are chosen from what
+    the programs are, so every way of adding a runner says the same for the same cause.
+
+    When several causes meet, the one nearest to a runner counts: "late" (a program that is a runner but for its
+    controller file) before "settings" before "none" (a file with such a runner and a launcher is about the
+    runner). Programs rbench can fly are left out: this is about a refusal."""
+    refused = [found for found in detections if not found.get("ok")]
+    causes = {_cause(found) for found in refused}
+    if "late" in causes:
+        return {"cause": "late", "headline": LATE, "advice": TIMED_RUN}
+    if "settings" in causes:
+        return {"cause": "settings", "headline": NO_SETTINGS, "advice": TIMED_RUN}
+    return {"cause": "none", "headline": _no_runner(refused, one), "advice": OWN_PROGRAM if one else MAIN_ZIP}
+
+
+def with_details(plain, details):
+    """A refusal's text: the plain sentences, then DETAILS and the technical reasons (none: the sentences alone)."""
+    return plain + DETAILS + details if details else plain
+
+
+def refusal_text(detections, details, one=False):
+    """The refusal of these programs as one text: refusal_words' headline and advice, then the technical reasons."""
+    words = refusal_words(detections, one)
+    return with_details("%s %s" % (words["headline"], words["advice"]), details)

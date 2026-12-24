@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
-from rbench import elevate, fetch, github, hosts, library, winutil  # noqa: E402
+from rbench import elevate, fetch, github, hosts, inspect_exe, library, winutil  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
@@ -288,13 +288,49 @@ class Picked(Base):
         exe = self.runner_folder(prefix=None)
         with self.assertRaises(library.Refused) as caught:
             library.add_picked(self.cfg, exe)
-        self.assertTrue(str(caught.exception).startswith("not a runner rbench can fly: "))
-        self.assertIn("no environment prefix", str(caught.exception))
+        # What is the case and what to do come first; the detection's reason follows as it always was.
+        self.assertTrue(str(caught.exception).startswith("This program does not read the settings rbench gives a "
+                                                         "runner, so rbench cannot fly it on the camera route. "))
+        self.assertTrue(str(caught.exception).endswith(" Details: not a runner rbench can fly: no environment prefix "
+                                                       "(<P>_DATA_DIR, <P>_CACHE_DIR, <P>_SHADER_REPLACE, ...)"))
         with self.assertRaises(library.Refused):
             library.add_picked(self.cfg, os.path.join(self.root, "missing.exe"))
         text = pe_builder.write_file(os.path.join(self.root, "notes.txt"), b"constructed")
         with self.assertRaises(library.Refused):
             library.add_picked(self.cfg, text)
+
+    def test_a_runner_that_loads_its_controller_file_too_late_is_refused_in_plain_words(self):
+        # Live: the refusal was right, but it began with the name of a DLL and nobody could tell what to do.
+        exe = self.runner_folder("late", xinput=False, delay_xinput=True)
+        found = library.inspect_program(self.cfg, exe)
+        self.assertEqual((found["ok"], found["payload"], found["profile"]), (False, None, None))
+        self.assertEqual(len(found["problems"]), 1)
+        self.assertIn("only delay-loaded", found["problems"][0])
+        self.assertEqual(found["reason"], "This runner loads its controller file too late for rbench's flight, so "
+                         "rbench cannot fly it on the camera route. You can still measure it: start the game "
+                         "yourself and record a timed run on the Run tab, under \"Timed run: any runner, played by "
+                         "hand\". Details: not a runner rbench can fly: %s" % found["problems"][0])
+        with self.assertRaises(library.Refused) as caught:
+            library.add_picked(self.cfg, exe)
+        self.assertEqual(str(caught.exception), found["reason"])          # the check and the add say the same
+        self.assertEqual(caught.exception.code, "refused")
+        self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")))
+
+    def test_a_program_that_is_no_runner_is_refused_in_plain_words(self):
+        launcher = pe_builder.write_file(os.path.join(self.root, "src", "alder", "Launcher.exe"),
+                                         pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2))
+        found = library.inspect_program(self.cfg, launcher)
+        self.assertTrue(found["reason"].startswith(
+            "This program is a launcher, not a runner. Pick the runner's own program in the folder where it is "
+            "installed (Pick program), or add the release's main Windows zip (GitHub release). Details: not a runner "
+            "rbench can fly: no D3D12SDKVersion export"), found["reason"])
+        self.assertEqual(found["reason"].split(" Details: ")[1], inspect_exe.inspect(launcher)["reason"])
+        with self.assertRaises(library.Refused) as caught:
+            library.add_picked(self.cfg, launcher)
+        self.assertEqual(str(caught.exception), found["reason"])
+        notes = pe_builder.write_file(os.path.join(self.root, "src", "alder", "notes.exe"), b"constructed notes")
+        self.assertTrue(library.inspect_program(self.cfg, notes)["reason"].startswith(
+            "This file is not a program rbench can read. Pick the runner's own program"))
 
     def test_d3d12_runtime_for_the_sdk_version(self):
         exe = self.runner_folder("old", sdk_version=618)
@@ -783,9 +819,90 @@ class Releases(ServerBase):
         self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip(runner=False)})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
-        self.assertIn("no program in this release is a runner", str(caught.exception))
-        self.assertIn("launcher.exe", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith(
+            "This file holds no runner program, only a launcher. Pick the release's main Windows zip (GitHub "
+            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
+            "alder-win64/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export"), caught.exception)
         self.assertTrue(self.staging_empty())
+
+    def refused_release(self, entries, **options):
+        """The refusal of a release whose zip holds these entries: (its text, its error code)."""
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": zip_bytes(entries)})
+        with self.assertRaises(library.Refused) as caught:
+            library.add_release(self.cfg, REPO, **options)
+        self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")))
+        return str(caught.exception), caught.exception.code
+
+    def test_a_zip_whose_runner_loads_its_controller_file_too_late(self):
+        # Live: a release's main zip with the runner, a second build of it for older processors, a launcher and an
+        # installer. The refusal named the programs and a DLL; what it meant for the user was said nowhere.
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        late = pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True)
+        older = pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True, extra=[b"older processors"])
+        text, code = self.refused_release([("alder/alder.exe", late), ("alder/alder-v2.exe", older),
+                                           ("alder/launcher.exe", other), ("alder/alder-setup.exe", other),
+                                           ("alder/shader-replace/a.bin", b"constructed shader")])
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "%s %s" % (inspect_exe.LATE, inspect_exe.TIMED_RUN))
+        self.assertTrue(plain.startswith("This runner loads its controller file too late for rbench's flight, so "
+                                         "rbench cannot fly it on the camera route. You can still measure it: "))
+        reason = inspect_exe.inspect_bytes(late, "alder.exe")["reason"]
+        self.assertIn("only delay-loaded", reason)
+        # Every program with its reason, as before.
+        self.assertEqual(details.split("; ")[0], "alder/alder-setup.exe: not a runner rbench can fly: no "
+                                                 "D3D12SDKVersion export (a launcher or an installer, or not a "
+                                                 "runner of this family)")
+        for name in ("alder/alder-v2.exe", "alder/alder.exe"):
+            self.assertIn("%s: %s" % (name, reason), details)
+        self.assertIn("alder/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export", details)
+        self.assertEqual(code, "refused")
+
+    def test_a_zip_with_an_updater_only(self):
+        # Live: a release's update zip. It holds an updater and nothing else.
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        text, code = self.refused_release([("update/alder-updater.exe", other), ("update/notes.txt", b"constructed")])
+        self.assertTrue(text.startswith(
+            "This file holds no runner program, only an updater. Pick the release's main Windows zip (GitHub "
+            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
+            "update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
+        self.assertEqual(code, "refused")
+
+    def test_a_zip_without_any_program(self):
+        text, code = self.refused_release([("update/notes.txt", b"constructed")])
+        self.assertEqual(text, "This file holds no program at all. Pick the release's main Windows zip (GitHub "
+                         "release), or the runner's own program in the folder where it is installed (Pick program). "
+                         "Details: it holds no .exe")
+        self.assertEqual(code, "refused")
+
+    def test_the_details_name_the_program_the_first_sentence_is_about(self):
+        # The reasons of the first six programs are listed. The sentence about a runner that loads its controller
+        # file late is chosen from all of them, so that runner's reason follows the six: a report needs it.
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        late = pe_builder.runner_pe("LARP", ALDER_ID, xinput=False, delay_xinput=True)
+        tools = [("alder/tool-%d.exe" % number, other) for number in range(1, 8)]
+        text, _code = self.refused_release(tools + [("alder/bin/alder.exe", late), ("alder/bin/alder-v2.exe", late)])
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "%s %s" % (inspect_exe.LATE, inspect_exe.TIMED_RUN))
+        no_runner = inspect_exe.inspect_bytes(other, "tool-1.exe")["reason"]
+        self.assertEqual(details, "; ".join(
+            ["alder/tool-%d.exe: %s" % (number, no_runner) for number in range(1, 7)]
+            + ["alder/bin/alder-v2.exe: %s" % inspect_exe.inspect_bytes(late, "alder-v2.exe")["reason"]]))
+
+    def test_the_details_of_a_zip_with_many_programs_that_are_no_runners(self):
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        text, _code = self.refused_release([("alder/launcher-%d.exe" % number, other) for number in range(1, 9)])
+        plain, details = text.split(" Details: ")
+        self.assertTrue(plain.startswith("This file holds no runner program, only launchers. "), plain)
+        no_runner = inspect_exe.inspect_bytes(other, "launcher-1.exe")["reason"]
+        self.assertEqual(details, "; ".join("alder/launcher-%d.exe: %s" % (number, no_runner)
+                                            for number in range(1, 7)))          # the first six, as ever
+
+    def test_a_program_named_that_the_zip_does_not_hold(self):
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
+        with self.assertRaises(library.Refused) as caught:
+            library.add_release(self.cfg, REPO, exe="alder-win64/birch.exe")
+        self.assertEqual(str(caught.exception), "This release holds no runner program named alder-win64/birch.exe. "
+                         "Add the release again and pick one of its runner programs: alder-win64/alder.exe.")
 
     def test_unsafe_zip_is_refused(self):
         data = zip_bytes([("../evil.exe", b"MZ")])

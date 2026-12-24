@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
-from rbench import fetch, github, library, source_build, winutil  # noqa: E402
+from rbench import fetch, github, inspect_exe, library, source_build, winutil  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
@@ -208,6 +208,48 @@ class Analysis(unittest.TestCase):
         files = {path: text for path, text in REPO_FILES.items() if path != "Cargo.lock"}
         self.assertIn("--locked", source_build.analyse_sources(files)["problems"][0])
 
+    def test_a_source_rbench_cannot_build_in_plain_words(self):
+        instead = ("Add a release instead (GitHub release), or build it yourself and pick the program in your "
+                   "build's folder (Pick program).")
+        # Live: a repository with the runner and a second program that carries the same export.
+        two = dict(REPO_FILES, **{"apps/other/build.rs": BUILD_RS, "apps/other/src/main.rs": ""})
+        self.assertEqual(source_build.source_words(two), {
+            "cause": "several", "advice": instead,
+            "headline": "rbench cannot build this source by itself: it holds more than one program that could be "
+                        "the runner, and rbench cannot tell which one is."})
+        none = {path: text for path, text in REPO_FILES.items() if path != "apps/larp/build.rs"}
+        self.assertEqual(source_build.source_words(none), {
+            "cause": "none",
+            "headline": "rbench cannot build this source by itself: it does not look like the source of a runner "
+                        "rbench can fly.",
+            "advice": "Check that the address is the runner's own repository. If it is, add a release instead "
+                      "(GitHub release), or build it yourself and pick the program in your build's folder (Pick "
+                      "program)."})
+        unlocked = {path: text for path, text in REPO_FILES.items() if path != "Cargo.lock"}
+        nameless = dict(REPO_FILES, **{"apps/larp/Cargo.toml": "[workspace]\n"})
+        for files in (unlocked, nameless):
+            self.assertEqual(len(source_build.analyse_sources(files)["problems"]), 1)
+            self.assertEqual(source_build.source_words(files), {
+                "cause": "incomplete", "advice": instead,
+                "headline": "rbench cannot build this source by itself: a file that the build needs is missing or "
+                            "incomplete."})
+        # When several causes meet, which program is the runner comes first.
+        both = {path: text for path, text in two.items() if path != "Cargo.lock"}
+        self.assertEqual(len(source_build.analyse_sources(both)["problems"]), 2)
+        self.assertEqual(source_build.source_words(both)["cause"], "several")
+        neither = {path: text for path, text in none.items() if path != "Cargo.lock"}
+        self.assertEqual(source_build.source_words(neither)["cause"], "none")
+        # The problems follow as they always were, with the repository and the ref.
+        problems = source_build.analyse_sources(two)["problems"]
+        self.assertEqual(problems, ["several build.rs export D3D12SDKVersion (apps/larp/build.rs, "
+                                    "apps/other/build.rs): rbench cannot tell which program is the runner"])
+        words = source_build.source_words(two)
+        self.assertEqual(source_build.source_refusal(two, problems, REPO, "v0.7.6"),
+                         "%s %s Details: %s at v0.7.6: %s" % (words["headline"], words["advice"], REPO, problems[0]))
+        for files in (two, none, unlocked):
+            text = "%(headline)s %(advice)s" % source_build.source_words(files)
+            self.assertNotRegex(text, r"(?i)build\.rs|cargo|d3d12|export|--locked|crate")
+
     def test_local_files_skip_target_and_git(self):
         root = tempfile.mkdtemp(prefix="rb-src-local-")
         self.addCleanup(shutil.rmtree, root, True)
@@ -316,6 +358,26 @@ class Plans(ServerBase):
         with self.assertRaises(library.Refused) as caught:
             self.plan()
         self.assertIn("not a runner of the family", str(caught.exception))
+        self.assertTrue(str(caught.exception).startswith(
+            "rbench cannot build this source by itself: it does not look like the source of a runner rbench can "
+            "fly. Check that the address is the runner's own repository."), caught.exception)
+        self.assertTrue(str(caught.exception).endswith(
+            " Details: %s at v0.7.6: no build.rs exports D3D12SDKVersion: this is not a runner of the family" % REPO))
+
+    def test_several_programs_that_could_be_the_runner(self):
+        # Live: "<repository> at <tag> cannot be built by rbench: several build.rs export D3D12SDKVersion (...)".
+        self.serve_tree(TAG_COMMIT, dict(REPO_FILES, **{
+            "apps/other/build.rs": BUILD_RS, "apps/other/Cargo.toml": '[package]\nname = "other"\n',
+            "apps/other/src/main.rs": "fn main() {}\n"}))
+        with self.assertRaises(library.Refused) as caught:
+            self.plan()
+        self.assertEqual(str(caught.exception), (
+            "rbench cannot build this source by itself: it holds more than one program that could be the runner, "
+            "and rbench cannot tell which one is. Add a release instead (GitHub release), or build it yourself and "
+            "pick the program in your build's folder (Pick program). Details: %s at v0.7.6: several build.rs export "
+            "D3D12SDKVersion (apps/larp/build.rs, apps/other/build.rs): rbench cannot tell which program is the "
+            "runner") % REPO)
+        self.assertEqual(caught.exception.code, "refused")
 
     def test_unknown_repository(self):
         with self.assertRaises(github.NotFound):
@@ -597,6 +659,103 @@ class Builds(ServerBase):
         child.kill()
         child.wait()
         self.assertEqual(source_build.running(self.cfg), set())
+
+
+class Leaving(Replay):
+    """A replay that leaves something else behind than a build that can be added: a second program that could be
+    the runner in the checkout ("two"), no program ("nothing"), a runner that delay-loads its controller file
+    ("late"), or a program that is no runner ("other")."""
+
+    def __init__(self, test, what):
+        super().__init__(test)
+        self.what = what
+
+    def __call__(self, argv, cwd, env, on_line, cancel):
+        code = super().__call__(argv, cwd, env, on_line, cancel)
+        step = self.step_of(argv)
+        program = os.path.join(env["CARGO_TARGET_DIR"], "x86_64-pc-windows-msvc", "release", "alder.exe")
+        if step == "clone" and self.what == "two":
+            for name, text in (("build.rs", BUILD_RS), ("Cargo.toml", '[package]\nname = "other"\n'),
+                               ("src/main.rs", "fn main() {}\n")):
+                pe_builder.write_file(os.path.join(argv[-1], "apps", "other", *name.split("/")), text)
+        elif step == "build" and self.what == "nothing":
+            os.remove(program)
+        elif step == "build" and self.what == "late":
+            pe_builder.write_file(program, pe_builder.runner_pe(
+                "LARP", ("LIMITALDER-BUILD-ID:%s;" % env["ALDER_BUILD_ID"]).encode("ascii"), xinput=False,
+                delay_xinput=True))
+        elif step == "build" and self.what == "other":
+            pe_builder.write_file(program, pe_builder.build_pe(imports=["kernel32.dll"]))
+        return code
+
+
+class BuildRefusals(ServerBase):
+    """A build whose result cannot be added says so as the other ways of adding a runner do: what is the case, what
+    to do, then the technical reasons. The tools are taken as found (Preflight has their tests), so that these
+    builds are replayed on every system."""
+
+    INSTEAD = ("Add a release instead (GitHub release), or build it yourself and pick the program in your build's "
+               "folder (Pick program).")
+
+    def setUp(self):
+        super().setUp()
+        self.commit = TAG_COMMIT
+        self.plan_ = self.plan()
+        tools = {name: os.path.join(self.tools, name + ".exe") for name in ("git", "rustup", "cargo", "dxc", "link")}
+        patcher = mock.patch.object(source_build, "preflight", return_value={
+            "ok": True, "items": [], "needs": [], "tools": tools, "toolchain_installed": True, "free_bytes": None,
+            "msvc_version": "14.44.35207", "sdk_version": "10.0.26100.0"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def refused(self, what):
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            source_build.build(self.cfg, self.plan_, execute=Leaving(self, what), env=self.env, run_vswhere=False)
+        folder = os.path.join(self.lib, "runners", "example-runner")
+        self.assertFalse(os.path.isdir(os.path.join(folder, "builds")) and os.listdir(os.path.join(folder, "builds")))
+        self.assertFalse(os.path.isfile(os.path.join(folder, "runner.json")))
+        self.assertEqual(source_build.running(self.cfg), set())
+        self.assertEqual(caught.exception.code, "refused")
+        with open(caught.exception.log, encoding="utf-8") as handle:
+            return str(caught.exception), caught.exception.kind, handle.read()
+
+    def test_a_checkout_with_two_programs_that_could_be_the_runner(self):
+        text, kind, log = self.refused("two")
+        self.assertEqual(kind, "not-a-runner")
+        self.assertEqual(text, (
+            "rbench cannot build this source by itself: it holds more than one program that could be the runner, "
+            "and rbench cannot tell which one is. %s Details: %s at v0.7.6: several build.rs export D3D12SDKVersion "
+            "(apps/larp/build.rs, apps/other/build.rs): rbench cannot tell which program is the runner")
+            % (self.INSTEAD, REPO))
+        self.assertIn("failed: %s" % text, log)
+
+    def test_a_build_that_leaves_no_program(self):
+        text, kind, _log = self.refused("nothing")
+        self.assertEqual(kind, "no-program")
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "The build ran to its end, but rbench did not find the program it should have made. "
+                         + self.INSTEAD)
+        self.assertTrue(details.startswith("cargo finished, but alder.exe is not where it should be ("), details)
+
+    def test_a_built_runner_that_loads_its_controller_file_too_late(self):
+        # The same words as for a picked program and for a release (inspect_exe.refusal_words).
+        text, kind, log = self.refused("late")
+        self.assertEqual(kind, "not-a-runner")
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "%s %s" % (inspect_exe.LATE, inspect_exe.TIMED_RUN))
+        self.assertTrue(details.startswith("the program built is not a runner rbench can fly: xinput1_4.dll is not a "
+                                           "static import (only delay-loaded"), details)
+        self.assertIn("failed: not a runner rbench can fly: xinput1_4.dll is not a static import", log)
+
+    def test_a_built_program_that_is_no_runner(self):
+        # One program was built: the words are those for a picked program, not those for a release's zip.
+        text, kind, _log = self.refused("other")
+        self.assertEqual(kind, "not-a-runner")
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "This program is not a runner of a kind rbench can fly. %s" % inspect_exe.OWN_PROGRAM)
+        self.assertTrue(plain.endswith("or add the release's main Windows zip (GitHub release)."), plain)
+        self.assertTrue(details.startswith("the program built is not a runner rbench can fly: no D3D12SDKVersion "
+                                           "export"), details)
 
 
 class ForgedPlans(ServerBase):

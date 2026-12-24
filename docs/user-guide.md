@@ -131,7 +131,10 @@ antivirus program.
 rbench knows no runner by name. It reads a runner's program, never the name you give it, and flies every runner
 of the supported family with one profile, `larp-generic`: the prefix the program itself uses, the log lines the
 family shares, and the preset's settings checked against the program's own strings. A program that does not export its Direct3D 12 version,
-does not import the controller library or has no prefix is refused with the reason.
+does not import the controller library or has no prefix is refused with the reason. A runner that loads the
+controller library too late for rbench's flight is refused on all three tabs: rbench cannot fly it on the camera
+route, but you can still measure it with a [timed run](#timed-run-any-runner-played-by-hand) (see
+[Troubleshooting](#troubleshooting)).
 
 ### Builds and actions
 
@@ -486,6 +489,13 @@ Microsoft's WebView2 page (its Evergreen Standalone Installer works offline); No
 (the file is deleted), or GitHub's limit of 60 requests an hour without an account (the message says when it resets).
 
 **A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added.
+
+**"This runner loads its controller file too late for rbench's flight".** rbench's flight gets into a runner through
+the game-controller library that the runner loads when it starts. This runner loads that library later, or takes its
+controllers another way, so rbench cannot fly it on the camera route, whichever way you add it (program, release or
+source). You can still measure it: start the game yourself and record a
+[timed run](#timed-run-any-runner-played-by-hand) on the Run tab. What follows "Details:" in the message is the
+technical reason; copy it when you report the problem.
 
 **rbench was ended during a run** (Task Manager, a crash). The runner ends with it (job object) and the capture helper
 stops its capture when it sees rbench gone. The next run marks the unfinished run aborted and removes its stale lock;

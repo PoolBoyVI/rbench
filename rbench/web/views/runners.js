@@ -14,6 +14,16 @@
 
   // ------------------------------------------------------------------ the Add runner dialog
 
+  // A refusal is one text (rbench/inspect_exe.py): what is the case and what to do, then "Details: " and the
+  // technical reasons. The details stand in a line of their own, so that the plain sentences are read first; a
+  // short notice leaves them out (the task's box keeps the whole text).
+  const detailsAt = text => text.indexOf(" Details: ");
+  const plainPart = text => detailsAt(text) < 0 ? text : text.slice(0, detailsAt(text));
+  const refusalLines = text => detailsAt(text) < 0 ? text
+    : [h("div", null, plainPart(text)), h("div", {class: "mt4"}, text.slice(detailsAt(text) + 1))];
+  // A reason that starts in lower case, as a sentence of its own.
+  const asSentence = text => `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+
   function inspectLines(found) {
     if (!found) return null;
     const lines = [];
@@ -26,7 +36,7 @@
       lines.push(found.shader_dir ? RB.statusLine("good", "Shader folder found", found.shader_dir) : RB.statusLine("info", "No shader folder next to the program", "This program runs without one."));
       if (!found.build_id && !found.git_commit) lines.push(RB.statusLine("warn", "No build id in the program", "The build is named by its program's hash."));
     } else {
-      lines.push(RB.statusLine("crit", "This program cannot be added", found.reason || (found.problems || []).join("; ")));
+      lines.push(RB.statusLine("crit", "This program cannot be added", refusalLines(found.reason || (found.problems || []).join("; "))));
     }
     for (const w of found.warnings || []) lines.push(RB.statusLine("warn", w));
     if (found.ok) for (const p of found.problems || []) lines.push(RB.statusLine("crit", p));
@@ -189,7 +199,7 @@
           rel.asset ? h("div", null, hasChecks(rel.asset) ? `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`
             : `Download ${fileWords(rel.asset)} from github.com and keep only the runner program and its folders. The publisher gives no SHA-256 to check the file against.`)
             : choices.length ? h("div", null, "Download the build you pick from github.com, check it against the release's SHA-256 values, and keep only the runner program and its folders.")
-            : h("div", null, rel.reason ? `This release cannot be added: ${rel.reason}.` : "This release has no Windows build rbench can use."),
+            : h("div", null, rel.reason ? refusalLines(asSentence(rel.reason)) : "This release has no Windows build rbench can use."),
           choices.length && !rel.asset ? choiceList(rel) : null,
           rel.asset || choices.length ? null : sourceButton(),
           known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
@@ -473,7 +483,7 @@
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task, {title, onDone: record => {
         const status = (record && record.status) || "ended";
         RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
-          `${title}: ${RB.words(status)}${record && record.message ? ". " + record.message : ""}`, 9000);
+          `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
         ctx.later(1500, () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}));
       }}));
       tasksSlot.scrollIntoView({block: "nearest"});

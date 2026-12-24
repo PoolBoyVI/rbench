@@ -872,10 +872,12 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
 
 def inspect_program(cfg, exe_path, shader_dir=None):
     """What "Pick program" shows before adding: the detection, the folders found, warnings and problems
-    (POST /api/runners/inspect)."""
+    (POST /api/runners/inspect). The reason of a program rbench cannot fly is the refusal as add_picked words it:
+    what is the case and what to do, then the detection's own reason as the details."""
     detection = inspect_exe.inspect(exe_path)
     result = dict(detection)
     if not detection["ok"]:
+        result["reason"] = inspect_exe.refusal_text([detection], detection["reason"], one=True)
         result["payload"] = None
         return result
     plan = plan_payload(exe_path, detection, shader_dir)
@@ -943,7 +945,7 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
     refuse_while_running(cfg, "Adding a runner")
     detection = inspect_exe.inspect(exe_path)
     if not detection["ok"]:
-        raise Refused(detection["reason"])
+        raise Refused(inspect_exe.refusal_text([detection], detection["reason"], one=True))
     plan = plan_payload(exe_path, detection, shader_dir)
     if plan["problems"]:
         raise Refused("this program cannot be added: %s" % "; ".join(plan["problems"]))
@@ -1200,9 +1202,20 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
             if len(same) == 1:
                 usable = same
         if not usable:
-            reasons = "; ".join("%s: %s" % (path, detection["reason"]) for path, detection in programs[:6])
-            raise Refused("no program in this release is a runner rbench can fly%s" % (
-                " (%s)" % reasons if reasons else ": it holds no .exe"))
+            flyable = [path for path, detection in programs if detection["ok"]]
+            if flyable:                         # exe names none of the zip's runner programs
+                raise Refused("This release holds no runner program named %s. Add the release again and pick one "
+                              "of its runner programs: %s." % (exe, ", ".join(flyable)))
+            found = [detection for _path, detection in programs]
+            cause = inspect_exe.refusal_words(found)["cause"]
+            # The reasons of the first six programs, as ever. The first sentence is chosen from all of them: when it
+            # is about a program further down (a runner that loads its controller file late, in a zip with many
+            # programs), that program's reason follows the six, because a report of the problem needs it.
+            about = next((index for index, detection in enumerate(found)
+                          if inspect_exe.refusal_words([detection])["cause"] == cause), 0)
+            listed = programs[:6] + (programs[about:about + 1] if about >= 6 else [])
+            reasons = "; ".join("%s: %s" % (path, detection["reason"]) for path, detection in listed)
+            raise Refused(inspect_exe.refusal_text(found, reasons or "it holds no .exe"))
         if len(usable) > 1:
             raise Ambiguous("this release holds several runner programs: pick one under Add runner, GitHub release",
                             [path for path, _detection in usable])

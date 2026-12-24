@@ -7,6 +7,7 @@ r"""Build a runner from its GitHub source with the user's own tools (design 4.1,
     build(cfg, plan, progress, cancel)   -> {runner, build, added, label, warnings, log, seconds}
     preflight(cfg, toolchain=None)       -> git, rustup/cargo, MSVC, dxc.exe, free disk (nothing is installed)
     explain_failure(step, output, code)  -> (kind, plain sentence) for a failed command
+    source_words(files)                  -> {cause, headline, advice}: a source rbench cannot build, in plain words
     running(cfg)                         -> runner ids with a source build in progress
 
 The ref is resolved to a commit first (the newest release tag by default, else the default branch head; a typed
@@ -356,12 +357,8 @@ def _builds_a_program(files, build_rs):
     return bool(re.search(r"(?m)^\s*\[\[\s*bin\s*\]\]", manifest))
 
 
-def analyse_sources(files):
-    """{package, bin, build_rs, build_id_env, toolchain, crates, problems} from the repository's files
-    ({relative path with forward slashes: text}): build.rs files, the Cargo.toml beside them, rust-toolchain(.toml)
-    and Cargo.lock."""
-    result = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
-              "crates": None, "problems": []}
+def _exporting(files):
+    """The build.rs files that could be the runner's: those that export D3D12SDKVersion."""
     exporting = sorted(path for path, text in files.items()
                        if path.split("/")[-1] == "build.rs" and EXPORT_MARK in text)
     if len(exporting) > 1:
@@ -370,6 +367,16 @@ def analyse_sources(files):
         programs = [path for path in exporting if _builds_a_program(files, path)]
         if len(programs) == 1:
             exporting = programs
+    return exporting
+
+
+def analyse_sources(files):
+    """{package, bin, build_rs, build_id_env, toolchain, crates, problems} from the repository's files
+    ({relative path with forward slashes: text}): build.rs files, the Cargo.toml beside them, rust-toolchain(.toml)
+    and Cargo.lock."""
+    result = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
+              "crates": None, "problems": []}
+    exporting = _exporting(files)
     if len(exporting) != 1:
         result["problems"].append("no build.rs exports D3D12SDKVersion: this is not a runner of the family"
                                   if not exporting else "several build.rs export D3D12SDKVersion (%s): rbench cannot "
@@ -405,6 +412,38 @@ def analyse_sources(files):
     else:
         result["problems"].append("the repository has no Cargo.lock: rbench builds only with --locked")
     return result
+
+
+# A source rbench cannot build, for the user: what is the case, then what to do. The problems analyse_sources found
+# follow as the details (inspect_exe.with_details), as in every refusal on the ways of adding a runner.
+NOT_BY_ITSELF = "rbench cannot build this source by itself: "
+SOURCE_CAUSES = {
+    "several": "it holds more than one program that could be the runner, and rbench cannot tell which one is.",
+    "none": "it does not look like the source of a runner rbench can fly.",
+    "incomplete": "a file that the build needs is missing or incomplete.",
+}
+INSTEAD = ("Add a release instead (GitHub release), or build it yourself and pick the program in your build's folder "
+           "(Pick program).")
+RIGHT_ADDRESS = ("Check that the address is the runner's own repository. If it is, add a release instead (GitHub "
+                 "release), or build it yourself and pick the program in your build's folder (Pick program).")
+
+
+def source_words(files):
+    """Why rbench cannot build these files, for the user: {"cause", "headline", "advice"}. When several causes
+    meet, the question which program is the runner comes first: "several" (more than one program could be the
+    runner) or "none" (no program could), then "incomplete" (a file of the one runner's crate or the lock file)."""
+    candidates = _exporting(files)
+    cause = "several" if len(candidates) > 1 else "incomplete" if candidates else "none"
+    return {"cause": cause, "headline": NOT_BY_ITSELF + SOURCE_CAUSES[cause],
+            "advice": RIGHT_ADDRESS if cause == "none" else INSTEAD}
+
+
+def source_refusal(files, problems, repo, ref):
+    """The refusal of a source rbench cannot build, as one text: source_words' headline and advice, then the
+    problems (analyse_sources) of repo at ref."""
+    words = source_words(files)
+    return inspect_exe.with_details("%s %s" % (words["headline"], words["advice"]),
+                                    "%s at %s: %s" % (repo, ref, "; ".join(problems)))
 
 
 def _wanted(path):
@@ -554,8 +593,10 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
     repo = github.parse_repo(repo)
     ref_name, ref_kind, commit = resolve_ref(repo, ref)
     warnings = []
+    files = {}
     try:
-        found = analyse_sources(remote_files(repo, commit, cancel))
+        files = remote_files(repo, commit, cancel)
+        found = analyse_sources(files)
     except github.GitHubError as error:
         found = {"package": None, "bin": None, "build_rs": None, "build_id_env": None, "toolchain": None,
                  "crates": None, "problems": []}
@@ -567,7 +608,7 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
         warnings.append("the repository's files could not be read before the download (%s): the package is found "
                         "after the clone" % error)
     if found["problems"]:
-        raise library.Refused("%s at %s cannot be built by rbench: %s" % (repo, ref_name, "; ".join(found["problems"])))
+        raise library.Refused(source_refusal(files, found["problems"], repo, ref_name))
     if found["build_rs"] and not found["build_id_env"]:
         warnings.append("its build script sets no build id: results name the build by its commit only")
     checks = preflight(cfg, found["toolchain"], env, run_vswhere)
@@ -912,9 +953,10 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                     log.write("failed: %s" % message)
                     raise SourceBuildError(message, kind="commit-mismatch", log=log.path,
                                            tail=log.tail[-LOG_TAIL_LINES:], step="verify")
-        found = analyse_sources(local_files(work["source_dir"]))
+        files = local_files(work["source_dir"])
+        found = analyse_sources(files)
         if found["problems"]:
-            message = "This commit cannot be built by rbench: %s." % "; ".join(found["problems"])
+            message = source_refusal(files, found["problems"], work["repo"], work["ref"])
             log.write("failed: %s" % message)
             raise SourceBuildError(message, kind="not-a-runner", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
         warnings = list(work.get("warnings") or [])
@@ -931,13 +973,16 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                 run(step)
         exe_path = os.path.join(work["target_dir"], TARGET, "release", "%s.exe" % work["bin"])
         if not os.path.isfile(exe_path):
-            message = "cargo finished, but %s.exe is not where it should be (%s)." % (work["bin"], exe_path)
+            message = inspect_exe.with_details(
+                "The build ran to its end, but rbench did not find the program it should have made. " + INSTEAD,
+                "cargo finished, but %s.exe is not where it should be (%s)." % (work["bin"], exe_path))
             log.write("failed: %s" % message)
             raise SourceBuildError(message, kind="no-program", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
         detection = inspect_exe.inspect(exe_path)
         if not detection["ok"]:
             log.write("failed: %s" % detection["reason"])
-            raise SourceBuildError("The program built is %s" % detection["reason"], kind="not-a-runner",
+            raise SourceBuildError(inspect_exe.refusal_text([detection], "the program built is %s"
+                                                            % detection["reason"], one=True), kind="not-a-runner",
                                    log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
         if work.get("build_id_env"):
             values = [text.split(":", 1)[1] for text in detection.get("build_ids") or []]
