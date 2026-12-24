@@ -395,10 +395,20 @@ class FetchPinned(unittest.TestCase):
         self.assertEqual(os.listdir(self.out), [])
 
     def test_the_repository_pins_refuse_a_release_while_pending(self):
-        code, text = self.run_main(["--out", self.out, "--only", "python_embed"])
-        if pins.is_pending(pins.read(REPO_PINS)["python_embed"]):
-            self.assertEqual(code, fetch_pinned.EXIT_PENDING)
-            self.assertIn("python_embed is pending", text)
+        # A copy of packaging/pins.json with python_embed pending again, as it was until its sha256 was recorded
+        # (the file itself is complete now, and a run against it would download from python.org). Asked for alone
+        # or with the whole release, the pending pin is refused and named, and no download is started, of the
+        # complete pins either.
+        data = pins.read(REPO_PINS)
+        data["python_embed"] = dict(data["python_embed"], sha256=None, bytes=None, pending="constructed for a test")
+        path = write_json(os.path.join(self.folder, "pins.json"), data)
+        with mock.patch.object(fetch, "download", side_effect=AssertionError("a download was started")) as download:
+            for only in (["--only", "python_embed"], []):
+                code, text = self.run_main(["--out", self.out, "--pins", path] + only)
+                self.assertEqual(code, fetch_pinned.EXIT_PENDING, text)
+                self.assertIn("the pin python_embed is pending (constructed for a test)", text)
+        download.assert_not_called()
+        self.assertEqual(os.listdir(self.out), [])
 
     def test_unknown_entry_is_a_usage_error(self):
         code, text = self.run_main(["--out", self.out, "--pins", self.pins_file(), "--only", "game"])
