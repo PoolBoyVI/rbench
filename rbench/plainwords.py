@@ -30,7 +30,8 @@ _PROFILE = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?:[^\\/\"'`:]+(?=[\\/])|[^
 _RUN_FOLDER = re.compile(r"(?i)%LOCALAPPDATA%[\\/]+rbench[\\/]+runs[\\/]+[^\\/\s\"'`]+[\\/]+")
 
 NOTHING_TO_DO = "Nothing to do: the runner's log does not say it, so the result stands with this left open."
-# The same for a check that reads the run's record or its data folder and never the runner's log.
+# The same for a check that reads the run's record or its data folder and never the runner's log, and for one that
+# can stay open although the log has its line (runner.nvprofile).
 LEFT_OPEN = "Nothing to do: the result stands with this left open."
 RUN_AGAIN = "Run again."
 WARM_LAP = "Switch on the warm lap, or run again now that the shaders are built."
@@ -44,6 +45,11 @@ FLIGHT_FILE_WORDS = {
     "warn": ("This practice run staged no flight file. Nothing was measured.", ""),
     "unknown": ("This run does not record which flight file it used.", LEFT_OPEN),
 }
+# What runner.nvprofile finds when the profile is set with less memory than the runner wants (checks_api writes it
+# with the two sizes). plain() knows the finding by these words, whole: "not set" would be untrue of it, and a line
+# of an older build that only begins like it keeps the sentence it always had.
+PROFILE_SMALL = "set to %s MiB, under the %s MiB the runner wants"
+_PROFILE_SMALL = re.compile(re.escape(PROFILE_SMALL) % (r"\d+", r"\d+"))
 
 # id -> {status: (headline, advice)}. "{observed}" is the check's own finding, where that is already plain words.
 WORDS = {
@@ -233,7 +239,8 @@ WORDS = {
         "fail": ("The runner ran with other rights than the settings ask for.", RUN_AGAIN)},
     "runner.nvprofile": {
         "warn": ("The runner's NVIDIA driver profile is not set, which can cost speed.",
-                 "Runners, this runner, Apply NVIDIA profile; then run again.")},
+                 "Runners, this runner, Apply NVIDIA profile; then run again."),
+        "unknown": ("rbench could not tell whether the runner's NVIDIA driver profile is set.", LEFT_OPEN)},
     "timed.window": {
         "fail": ("The recording did not last as long as asked.", RUN_AGAIN)},
     "timed.program": {
@@ -376,6 +383,10 @@ def plain(check):
     if check_id == "timed.frame_generation" and status == "warn" and "does not show whether" in str(
             check.get("observed") or ""):
         headline = "The frame rate of this run may not be the game's own: {observed}."
+    if check_id == "runner.nvprofile" and status == "warn" and _PROFILE_SMALL.fullmatch(
+            str(check.get("observed") or "")):
+        # Set, only too small. The advice stays: a build that has the command writes the size it wants with it.
+        headline = "The runner's NVIDIA driver profile is {observed}, which can cost speed."
     size, found, what = str(check.get("observed") or "").partition(": ")
     if check_id == "lab.output" and status == "warn" and found:
         # Only the desktop was seen: its size is the finding, and what to do about it the advice.

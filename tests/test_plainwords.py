@@ -196,6 +196,28 @@ class Headlines(unittest.TestCase):
         self.assertIn("longer or shorter than the list rbench was built with", words["headline"])
         self.assertIn("The result stands", words["advice"])
 
+    def test_an_nvidia_profile_that_is_set_too_small_is_not_called_not_set(self):
+        check = {"id": "runner.nvprofile", "status": "warn",
+                 "expected": "the runner's NVIDIA driver profile set (the shader heap setting)"}
+        # Not set, as run.json's record and a newer build say it, and as an older build's log line says it. The
+        # last is a made-up line of an older build that only begins like the finding below: its sentence stays.
+        for observed in ("not set", "the shader heap setting is not set setting=0x001abc0f value=0x00000000",
+                         "set to another value than this program wants"):
+            words = plainwords.plain(dict(check, observed=observed))
+            self.assertEqual(words["headline"], "The runner's NVIDIA driver profile is not set, which can cost speed.")
+        small = plainwords.plain(dict(check, observed=plainwords.PROFILE_SMALL % (1024, 2048)))
+        self.assertEqual(small["headline"], "The runner's NVIDIA driver profile is set to 1024 MiB, under the 2048 MiB "
+                                            "the runner wants, which can cost speed.")
+        # What to do is the same for both.
+        self.assertEqual(small["advice"], words["advice"])
+        self.assertIn("Apply NVIDIA profile", small["advice"])
+        # Left open (no line and no record, or the runner found no NVIDIA driver settings): the sentence shows no
+        # check name, and it does not say that the log is silent, because the log may hold the runner's line.
+        for observed in ("", "unknown", "no NVIDIA driver settings, says the runner"):
+            left = plainwords.plain(dict(check, status="unknown", observed=observed))
+            self.assertEqual(left, {"headline": "rbench could not tell whether the runner's NVIDIA driver profile "
+                                                "is set.", "advice": plainwords.LEFT_OPEN})
+
 
 class Evidence(unittest.TestCase):
     def test_a_flight_nobody_could_see(self):

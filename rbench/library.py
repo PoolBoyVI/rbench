@@ -73,11 +73,13 @@ VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 UPDATE_EVERY_S = 6 * 3600
 MAX_DISPLAY_NAME = 80
 NVPROFILE_TIMEOUT_S = 120
+# 2 has two meanings that rbench cannot tell apart: the runner's own "needs administrator rights", and the answer
+# of a build whose command line does not know the command at all. Its sentence must be true of both.
 NVPROFILE_TEXT = {
     0: ("set", "The NVIDIA profile for this build is set; its next start uses it."),
     1: ("failed", "The runner could not set the NVIDIA profile (it reported a failure); runs work without it."),
-    2: ("needs_admin", "The runner says it needs administrator rights to set the NVIDIA profile, and it did not "
-                       "get them; nothing was changed."),
+    2: ("needs_admin", "The runner did not set the NVIDIA profile: it says it needs administrator rights, or this "
+                       "build does not know the command; nothing was changed."),
     3: ("nothing_to_do", "Nothing to do: the NVIDIA profile was already set, or this PC has no NVIDIA driver."),
 }
 

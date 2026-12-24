@@ -1383,6 +1383,20 @@ class NvProfile(Base):
         self.assertEqual(fake.calls, [])
 
 
+class NvProfileWords(unittest.TestCase):
+    def test_exit_code_2_is_said_in_words_true_of_both_its_meanings(self):
+        # A build whose command line does not know the command ends with 2, like one that lacks the rights. So the
+        # sentence must not say for certain that rights were missing. What the code is recorded as stays.
+        state, text = library.nvprofile_text(2)
+        self.assertEqual(state, "needs_admin")
+        self.assertIn("it says it needs administrator rights, or this build does not know the command", text)
+        self.assertIn("nothing was changed", text)
+        self.assertNotIn("did not get them", text)
+        # The other codes are read as before.
+        self.assertEqual([library.nvprofile_text(code)[0] for code in (0, 1, 3, 7)],
+                         ["set", "failed", "nothing_to_do", "unknown"])
+
+
 class NameOfAPickedProgram(unittest.TestCase):
     def test_a_version_folder_names_no_runner(self):
         # Live: a game running from ...\\SomeRunner\\versions\\v1.0.1\\game.exe became the runner "v1-0-1".

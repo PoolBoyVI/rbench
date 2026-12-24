@@ -777,6 +777,19 @@ def verdict_of(checks):
 
 
 RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (not set|set)\b[^\n]*|[^\n]*)")
+# Newer builds print another line at their start: "NVIDIA shader heap (DRS <setting>) for <program>: " and then one
+# of four things. "<N> MiB": set, and the runner is content. "<N> MiB, under <M> MiB": set, but smaller than the
+# runner wants. "not set, ...". "no NVIDIA profile store": the runner found no NVIDIA driver settings on this PC.
+# What may follow behind "; " is about other things and can name another program, so it is neither judged nor
+# shown. Any other wording does not match: a line the runner words anew later must never become a warning.
+# RX_SHADER_HEAP_LINE finds such a line by its first words, whatever follows them; RX_SHADER_HEAP reads it. The
+# program's name and the sizes have length limits (a file name has at most 255 characters, a size is a 32-bit
+# number): no made-up text can then make a search for the pattern slow, or a finding too long to keep whole.
+RX_SHADER_HEAP_LINE = re.compile(r"NVIDIA shader heap \(DRS [^\n]*")
+RX_SHADER_HEAP = re.compile(
+    r"NVIDIA shader heap \(DRS 0x[0-9A-Fa-f]+\) for [^\n:]{1,260}: "
+    r"(?:(?P<mib>\d{1,10}) MiB(?:, under (?P<under>\d{1,10}) MiB)?"
+    r"|(?P<unset>not set)(?:, [^\n]*?)?|no NVIDIA profile store)(?=; |$)", re.M)
 # advanced.runner_rights (design 2.4): "standard" starts the runner at Medium integrity; "inherit" gives it the app's
 # own token, so any level is what the setting asked for (the level is still shown and compared as "runner rights").
 EXPECTED_INTEGRITY = {"standard": ("medium", "low"), "inherit": ("low", "medium", "high", "system")}
@@ -856,20 +869,43 @@ def _record_entries(run, profile, log, run_dir=None):
         out.append(entry("runner.integrity", "pass" if integrity in wanted else "warn", want,
                          "%s integrity" % integrity, evidence))
     want = "the runner's NVIDIA driver profile set (the shader heap setting)"
-    found = log.find(RX_NVPROFILE) if log is not None and not log.problem else None
+    readable = log is not None and not log.problem
+    found = log.find(RX_NVPROFILE) if readable else None
+    # The newer line is looked for only in a log without the older one, so no run with the older line gets
+    # another answer. A runner that sets the profile at its start begins anew and prints the line again, so the
+    # last such line counts: it is of the start that flew. When that line is in words rbench does not know, it is
+    # no finding, and no earlier line stands in for it. The evidence is the line up to the end of what was
+    # judged: nothing behind "; " is repeated.
+    heap_lines = log.find_all(RX_SHADER_HEAP_LINE) if readable and not found else []
+    heap = RX_SHADER_HEAP.match(log.text, heap_lines[-1].start()) if heap_lines else None
+    line = log.text[log.text.rfind("\n", 0, heap.start()) + 1:heap.end()] if heap else None
     recorded = runner.get("nvprofile")
     vendor = machine.get("gpu_vendor")
+    other_card = entry("runner.nvprofile", "pass", "no NVIDIA driver profile on this card", vendor,
+                       "run.json machine.gpu_vendor")
     if found and found.group(2) == "set":
         out.append(entry("runner.nvprofile", "pass", want, "set", log.line_at(found.start())))
     elif found:
         out.append(entry("runner.nvprofile", "warn", want, found.group(1), log.line_at(found.start())))
+    elif heap and heap.group("under"):
+        out.append(entry("runner.nvprofile", "warn", want,
+                         plainwords.PROFILE_SMALL % (heap.group("mib"), heap.group("under")), line))
+    elif heap and heap.group("mib"):
+        # rbench has no size limit of its own: the runner says so when the size is under what it wants.
+        out.append(entry("runner.nvprofile", "pass", want, "set", line))
+    elif heap and heap.group("unset"):
+        out.append(entry("runner.nvprofile", "warn", want, "not set", line))
+    elif heap:
+        # No NVIDIA driver settings, says the runner. That is as it should be on a card of AMD or Intel; on any
+        # other card it leaves the question open, whatever run.json recorded earlier.
+        out.append(other_card if vendor in ("amd", "intel") else entry(
+            "runner.nvprofile", "unknown", want, "no NVIDIA driver settings, says the runner", line))
     elif recorded == "set":
         out.append(entry("runner.nvprofile", "pass", want, "set", "run.json runner.nvprofile"))
     elif recorded == "unset":
         out.append(entry("runner.nvprofile", "warn", want, "not set", "run.json runner.nvprofile"))
     elif vendor in ("amd", "intel"):
-        out.append(entry("runner.nvprofile", "pass", "no NVIDIA driver profile on this card", vendor,
-                         "run.json machine.gpu_vendor"))
+        out.append(other_card)
     else:
         out.append(entry("runner.nvprofile", "unknown", want, str(recorded or ""),
                          "neither the log nor run.json says whether it is set"))

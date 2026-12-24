@@ -414,6 +414,156 @@ class RecordedFields(RunFolder):
         found = self.checked(lambda run: run["runner"].pop("nvprofile"), log=without)
         self.assertEqual(found["runner.nvprofile"]["status"], "unknown")
 
+    # The line newer builds print at their start, up to the program's name. What follows is the finding.
+    HEAP = "NVIDIA shader heap (DRS 0x001ABC0F) for alder.exe: "
+    # What a build may add behind the finding, in words of this test's own: a hint that names another program and
+    # a size that is not this program's, and a remark on another matter.
+    HINT = "; birch.exe is set to 2048 MiB, which does not count here"
+    REMARK = "; a file is missing beside alder.exe: it is not used"
+
+    def heap_log(self, rest, level="INFO", older=None, first=False):
+        """The fixture log with the newer line in place of the older one. older: the older line's finding to keep
+        as well ("set" or "not set"), after the newer line or, with first, before it."""
+        text = cs.fixture_text("alder-preset-a.log")
+        line = next(item for item in text.splitlines() if "NVIDIA driver profile" in item)
+        newer = line.partition("NVIDIA driver profile")[0].replace(" INFO ", " %s " % level) + self.HEAP + rest
+        if older is None:
+            return text.replace(line, newer)
+        kept = line.replace("setting is set", "setting is %s" % older)
+        return text.replace(line, "\n".join((kept, newer) if first else (newer, kept)))
+
+    def nvidia(self, log, change=lambda run: None):
+        return self.checked(change, log=log)["runner.nvprofile"]
+
+    def test_nvidia_profile_as_newer_builds_say_it(self):
+        # The line decides, whatever run.json recorded: the record says "set" for the findings that warn and
+        # "unset" for those that pass.
+        small = "set to 1024 MiB, under the 2048 MiB the runner wants"
+        cases = (("2048 MiB", "unset", "pass", "set"),
+                 ("1024 MiB", "unset", "pass", "set"),          # no size limit of rbench's own
+                 ("1024 MiB, under 2048 MiB", "set", "warn", small),
+                 ("not set, the driver default 512 MiB", "set", "warn", "not set"),
+                 ("no NVIDIA profile store", "set", "unknown", "no NVIDIA driver settings, says the runner"))
+        for rest, recorded, status, observed in cases:
+            for added, level in (("", "INFO"), (self.HINT, "WARN"), (self.HINT + self.REMARK, "WARN")):
+                with self.subTest(rest=rest, added=added):
+                    found = self.nvidia(self.heap_log(rest + added, level),
+                                        lambda run: run["runner"].update({"nvprofile": recorded}))
+                    self.assertEqual((found["status"], found["observed"]), (status, observed))
+                    # The evidence is the log's line, cut behind the finding: no other program is named again.
+                    self.assertIn(" %s " % level, found["evidence"])
+                    self.assertTrue(found["evidence"].endswith(self.HEAP + rest), found["evidence"])
+                    self.assertNotIn("birch", json.dumps(found))
+                    self.assertNotIn("missing beside", json.dumps(found))
+        # The level in front of the line is not read: a remark on another matter makes the runner warn too.
+        self.assertEqual(self.nvidia(self.heap_log("2048 MiB", "WARN"))["status"], "pass")
+        self.assertEqual(self.nvidia(self.heap_log("not set, the driver default 512 MiB", "INFO"))["status"], "warn")
+        # The setting's number reads the same in small letters.
+        log = self.heap_log("2048 MiB").replace("0x001ABC0F", "0x001abc0f")
+        found = self.nvidia(log, lambda run: run["runner"].update({"nvprofile": "unset"}))
+        self.assertEqual((found["status"], found["observed"]), ("pass", "set"))
+        self.assertIn("0x001abc0f", found["evidence"])
+        # A log with colour codes reads the same.
+        log = self.heap_log("1024 MiB, under 2048 MiB" + self.HINT, "WARN")
+        found = self.nvidia(log.replace(" WARN ", " \x1b[33mWARN\x1b[0m "))
+        self.assertEqual((found["status"], found["observed"]), ("warn", small))
+        self.assertTrue(found["evidence"].endswith(self.HEAP + "1024 MiB, under 2048 MiB"), found["evidence"])
+
+    def test_nvidia_profile_words_of_a_newer_build(self):
+        found = self.nvidia(self.heap_log("1024 MiB, under 2048 MiB" + self.HINT, "WARN"))
+        self.assertEqual(found["headline"], "The runner's NVIDIA driver profile is set to 1024 MiB, under the 2048 MiB "
+                                            "the runner wants, which can cost speed.")
+        not_set = self.nvidia(self.heap_log("not set, the driver default 512 MiB" + self.HINT, "WARN"))
+        self.assertEqual(not_set["headline"], "The runner's NVIDIA driver profile is not set, which can cost speed.")
+        self.assertEqual(found["advice"], not_set["advice"])
+        self.assertIn("Apply NVIDIA profile", found["advice"])
+
+    def test_no_nvidia_driver_settings_on_a_card_of_another_maker(self):
+        # "No NVIDIA driver settings" is right on an AMD or Intel card, and leaves the question open on any other.
+        log = self.heap_log("no NVIDIA profile store" + self.REMARK, "WARN")
+        for vendor in ("amd", "intel"):
+            found = self.nvidia(log, lambda run: run["machine"].update({"gpu_vendor": vendor}))
+            self.assertEqual((found["status"], found["expected"], found["observed"], found["evidence"]),
+                             ("pass", "no NVIDIA driver profile on this card", vendor, "run.json machine.gpu_vendor"))
+        for vendor in ("nvidia", "other", None):
+            found = self.nvidia(log, lambda run: run["machine"].update({"gpu_vendor": vendor}))
+            self.assertEqual(found["status"], "unknown", vendor)
+            self.assertTrue(found["evidence"].endswith(self.HEAP + "no NVIDIA profile store"), found["evidence"])
+            # The log has the runner's line, so the words must not say that the log is silent.
+            self.assertEqual((found["headline"], found["advice"]),
+                             ("rbench could not tell whether the runner's NVIDIA driver profile is set.",
+                              plainwords.LEFT_OPEN))
+
+    def test_the_older_nvidia_line_decides_when_a_log_has_both(self):
+        for first in (False, True):
+            found = self.nvidia(self.heap_log("not set, the driver default 512 MiB", "WARN", older="set", first=first))
+            self.assertEqual((found["status"], found["observed"]), ("pass", "set"))
+            self.assertIn("NVIDIA driver profile: the shader heap setting is set", found["evidence"])
+            found = self.nvidia(self.heap_log("2048 MiB", older="not set", first=first))
+            self.assertEqual(found["status"], "warn")
+            self.assertIn("the shader heap setting is not set", found["observed"])
+            self.assertNotIn("MiB", found["evidence"])
+
+    def test_the_last_newer_nvidia_line_counts(self):
+        # A build that sets the profile at its start begins anew and says it again: the second start flew.
+        text = self.heap_log("not set, the driver default 512 MiB" + self.HINT, "WARN")
+        first = next(item for item in text.splitlines() if self.HEAP in item)
+        again = first.partition(self.HEAP)[0].replace(" WARN ", " INFO ") + self.HEAP + "2048 MiB"
+        found = self.nvidia(text.replace(first, first + "\n" + again),
+                            lambda run: run["runner"].update({"nvprofile": "unset"}))
+        self.assertEqual((found["status"], found["observed"]), ("pass", "set"))
+        self.assertTrue(found["evidence"].endswith(self.HEAP + "2048 MiB"), found["evidence"])
+        self.assertIn(" INFO ", found["evidence"])
+        found = self.nvidia(text.replace(first, again + "\n" + first))
+        self.assertEqual((found["status"], found["observed"]), ("warn", "not set"))
+        self.assertIn(" WARN ", found["evidence"])
+        self.assertNotIn("birch", json.dumps(found))
+        # A last line in words rbench does not know is no finding, and the line before it does not stand in.
+        again = first.partition(self.HEAP)[0] + self.HEAP + "2048 MiB (of 4096 MiB)"
+        found = self.nvidia(text.replace(first, first + "\n" + again))
+        self.assertEqual((found["status"], found["evidence"]), ("pass", "run.json runner.nvprofile"))
+
+    def test_what_stands_behind_a_newer_nvidia_finding_is_never_a_finding(self):
+        # Even where it reads like one: behind a finding, and behind words rbench does not know.
+        other = "; " + self.HEAP.replace("alder", "birch") + "2048 MiB"
+        found = self.nvidia(self.heap_log("not set, the driver default 512 MiB" + other, "WARN"))
+        self.assertEqual((found["status"], found["observed"]), ("warn", "not set"))
+        self.assertTrue(found["evidence"].endswith(self.HEAP + "not set, the driver default 512 MiB"),
+                        found["evidence"])
+        self.assertNotIn("birch", json.dumps(found))
+        found = self.nvidia(self.heap_log("about 512 MiB" + other, "WARN"),
+                            lambda run: run["runner"].update({"nvprofile": "unset"}))
+        self.assertEqual((found["status"], found["evidence"]), ("warn", "run.json runner.nvprofile"))
+        self.assertNotIn("birch", json.dumps(found))
+
+    def test_a_newer_nvidia_line_with_a_very_long_program_name(self):
+        # A file name has at most 255 characters, and the pattern reads no name much longer than that. Without the
+        # limit, a search for it takes minutes on a made-up line that repeats the line's first words.
+        log = self.heap_log("not set, the driver default 512 MiB", "WARN")
+        found = self.nvidia(log.replace("for alder.exe: ", "for %s.exe: " % ("a" * 251)))
+        self.assertEqual((found["status"], found["observed"]), ("warn", "not set"))
+        found = self.nvidia(log.replace("for alder.exe: ", "for %s.exe: " % ("a" * 300)))
+        self.assertEqual((found["status"], found["evidence"]), ("pass", "run.json runner.nvprofile"))
+
+    def test_a_newer_nvidia_line_in_other_words_is_not_judged(self):
+        # A finding rbench does not know is no finding: run.json's record decides, then the card, as without a line.
+        for rest in ("2048 MiB (of 4096 MiB)", "about 2048 MiB", "1024 MiB, under 2048 MiB, raised at the next start",
+                     "1024 MiB, too small", "not settled", "set", "", "no NVIDIA profile store found",
+                     "no NVIDIA driver", "20480000000 MiB"):
+            with self.subTest(rest=rest):
+                found = self.nvidia(self.heap_log(rest + self.HINT, "WARN"))
+                self.assertEqual((found["status"], found["evidence"]), ("pass", "run.json runner.nvprofile"))
+        log = self.heap_log("not set at all" + self.HINT, "WARN")
+        found = self.nvidia(log, lambda run: run["runner"].update({"nvprofile": "unset"}))
+        self.assertEqual((found["status"], found["evidence"]), ("warn", "run.json runner.nvprofile"))
+        found = self.nvidia(log, lambda run: (run["runner"].pop("nvprofile"),
+                                              run["machine"].update({"gpu_vendor": "amd"})))
+        self.assertEqual((found["status"], found["evidence"]), ("pass", "run.json machine.gpu_vendor"))
+        found = self.nvidia(log, lambda run: run["runner"].pop("nvprofile"))
+        self.assertEqual((found["status"], found["evidence"]),
+                         ("unknown", "neither the log nor run.json says whether it is set"))
+        self.assertNotIn("birch", json.dumps(found))
+
     def test_save_kind(self):
         self.assertEqual(self.checked(lambda run: None)["save.kind"]["status"], "pass")
         self.assertEqual(self.checked(lambda run: run["save"].update({"sha256": None}))["save.kind"]["status"], "warn")
