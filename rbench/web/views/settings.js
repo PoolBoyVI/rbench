@@ -135,7 +135,9 @@
         row("Input", "how the flight is driven", RB.select("Input method", [["keys", "virtual controller (keys)"], ["script", "flight script"]], d.input || "keys", value => put({defaults: {input: value}}))),
         row("Flight hook", "hook pack (default) or the VISE fallback", RB.select("Flight hook", [["shvi", "Hook pack"], ["vise", "VISE"]], d.provider || "shvi", value => put({defaults: {provider: value}}))),
         row("Runner rights", "Standard rights (default). Matters only when rbench itself runs as administrator; the NVIDIA runner profile is applied per runner in Runners.",
-          RB.select("Runner rights", [["standard", "Standard rights"], ["app", "The app's rights"]], (settings.advanced && settings.advanced.runner_rights) || "standard",
+          // The values are the server's own (config.RUNNER_RIGHTS): "inherit" starts a runner with the app's rights.
+          RB.select("Runner rights", [["standard", "Standard rights"], ["inherit", "The app's rights"]],
+            (settings.advanced && settings.advanced.runner_rights) || "standard",
             value => put({advanced: {runner_rights: value}})))));
   }
 
