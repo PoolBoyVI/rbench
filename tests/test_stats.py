@@ -211,6 +211,70 @@ class Pooled(unittest.TestCase):
         self.assertIsNone(stats.mean_of_zones([empty]))
 
 
+class Stutters(unittest.TestCase):
+    """The stutter rule and the unevenness: one rule for a timed run and for a flight's zones (timed.smoothness
+    takes its count from here, tests/test_lab.py class Smoothness)."""
+
+    # name: (frame times in time order, median, frames longer than this are stutters, stutters, time lost,
+    #        the longest stutter, p25, p50, p75, unevenness in percent)
+    LISTS = {
+        "A": ([10.0] * 96 + [20.0, 20.0, 40.0, 120.0], 10.0, 20.0, 2, 140.0, 120.0, 10.0, 10.0, 10.0, 0.0),
+        "B": ([2.0] * 50 + [5.0], 2.0, 6.0, 0, 0.0, None, 2.0, 2.0, 2.0, 0.0),
+        "C": ([2.0] * 50 + [7.0], 2.0, 6.0, 1, 5.0, 7.0, 2.0, 2.0, 2.0, 0.0),
+        "D": ([15.0] * 25 + [16.0] * 50 + [18.0] * 25, 16.0, 32.0, 0, 0.0, None, 15.0, 16.0, 16.0, 6.25),
+        "E": ([16.0, 17.0, 16.0, 18.0, 40.0, 16.0, 17.0, 16.0], 16.5, 33.0, 1, 23.5, 40.0, 16.0, 16.0, 17.0, 6.25),
+        "F": ([16.7], 16.7, 33.4, 0, 0.0, None, 16.7, 16.7, 16.7, 0.0),
+        "G": ([10.0, 30.0], 20.0, 40.0, 0, 0.0, None, 10.0, 10.0, 30.0, 200.0),
+        "H": ([10.0, 10.0, 30.0], 10.0, 20.0, 1, 20.0, 30.0, 10.0, 10.0, 30.0, 200.0),
+        "I": ([10.0, 10.0, 12.0, 12.0, 25.0, 11.0], 11.5, 23.0, 1, 13.5, 25.0, 10.0, 11.0, 12.0, 100.0 * 2.0 / 11.0),
+    }
+
+    def test_the_stutter_rule_on_small_lists(self):
+        for name, (times, median, over, stutters, lost, longest, p25, p50, p75, uneven) in self.LISTS.items():
+            with self.subTest(name):
+                found = stats.stutter_figures(times)
+                self.assertEqual(found, {"median_ms": median, "stutters": stutters, "stutter_lost_ms": lost,
+                                         "stutter_longest_ms": longest})
+                self.assertEqual(stats.stutter_over_ms(median), over)
+                self.assertEqual(sum(1 for value in times if stats.is_stutter(value, median)), stutters)
+                ordered = sorted(times)
+                self.assertEqual([stats.nearest_rank(ordered, share) for share in (0.25, 0.5, 0.75)], [p25, p50, p75])
+                self.assertAlmostEqual(stats.unevenness_pct(ordered), uneven, places=9)
+        # "More than" on both sides: twice the median is no stutter, and neither is exactly 4 ms more.
+        self.assertFalse(stats.is_stutter(20.0, 10.0))
+        self.assertTrue(stats.is_stutter(20.5, 10.0))
+        self.assertFalse(stats.is_stutter(7.0, 3.0))
+        self.assertTrue(stats.is_stutter(7.5, 3.0))
+        # The time lost is summed in time order, each frame's part beyond the median.
+        self.assertEqual(stats.stutter_figures([10.0, 50.0, 10.0, 31.0, 10.0])["stutter_lost_ms"], 40.0 + 21.0)
+
+    def test_the_median_of_an_even_count_is_the_mean_of_the_middle_two(self):
+        self.assertEqual(stats.median([16.0, 16.0, 16.0, 16.0, 17.0, 17.0, 18.0, 40.0]), 16.5)
+        self.assertEqual(stats.median([10.0, 30.0]), 20.0)
+        self.assertEqual(stats.median([10.0, 10.0, 30.0]), 10.0)
+        self.assertEqual(stats.median([7.5]), 7.5)
+        # The figures' p50 is the nearest rank, which never takes a mean: the two are told apart by list E.
+        self.assertEqual(stats.nearest_rank([16.0, 16.0, 16.0, 16.0, 17.0, 17.0, 18.0, 40.0], 0.5), 16.0)
+
+    def test_an_empty_list(self):
+        self.assertIsNone(stats.stutter_figures([]))
+        self.assertIsNone(stats.unevenness_pct([]))
+        with self.assertRaises(ValueError):
+            stats.median([])
+
+    def test_unevenness_is_the_middle_half_over_the_middle_value(self):
+        for name in ("D", "G", "I"):
+            times, p25, p50, p75, uneven = self.LISTS[name][0], *self.LISTS[name][6:]
+            with self.subTest(name):
+                self.assertEqual(stats.unevenness_pct(sorted(times)), 100.0 * (p75 - p25) / p50)
+                self.assertAlmostEqual(stats.unevenness_pct(sorted(times)), uneven, places=9)
+        self.assertEqual(round(stats.unevenness_pct(sorted(self.LISTS["I"][0])), 2), 18.18)
+        # A stutter does not move it: the middle half is the same with and without the one long frame.
+        self.assertEqual(stats.unevenness_pct([10.0] * 99 + [500.0]), 0.0)
+        # A middle value of 0 gives nothing to divide by.
+        self.assertIsNone(stats.unevenness_pct([0.0, 0.0, 5.0]))
+
+
 def golden_expected():
     with open(os.path.join(GOLDEN, "expected.json"), encoding="utf-8") as handle:
         return json.load(handle)

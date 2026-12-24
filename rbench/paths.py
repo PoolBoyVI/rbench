@@ -180,6 +180,21 @@ def settings_path(cfg=None):
     return os.path.join(_work(cfg), "settings.json")
 
 
+def cache_dir(cfg=None):
+    """What rbench worked out and can work out again at any time (cache\\github, cache\\advanced)."""
+    return os.path.join(_work(cfg), "cache")
+
+
+def advanced_cache_dir(cfg=None):
+    """What the Advanced page worked out from the runs: index.jsonl and frames\\<run id>.rbfc. Safe to delete."""
+    return os.path.join(cache_dir(cfg), "advanced")
+
+
+def advanced_page_path(cfg=None):
+    """The Advanced page's own settings (rbench-advanced-page-1), beside settings.json."""
+    return os.path.join(_work(cfg), "advanced-page.json")
+
+
 # ---------------------------------------------------------------- the rules
 
 def check_path(path, kind="folder"):

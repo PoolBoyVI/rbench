@@ -11,7 +11,7 @@
   // ------------------------------------------------------------------ constants
 
   RB.TABS = [["home", "Home"], ["setup", "Setup"], ["runners", "Runners"], ["lab", "Lab testing"], ["run", "Run"], ["results", "Results"],
-             ["compare", "Compare"], ["settings", "Settings"], ["about", "About"]];
+             ["compare", "Compare"], ["advanced", "Advanced"], ["settings", "Settings"], ["about", "About"]];
   RB.EVENT_TYPES = ["job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
                     "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
                     "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
@@ -696,6 +696,9 @@
     tabs.replaceChildren(...RB.TABS.map(([id, title]) => h("button", {class: "tab", role: "tab", id: "tab-" + id,
       "aria-selected": id === active ? "true" : "false", "aria-controls": "main", tabindex: id === active ? 0 : -1,
       onclick: () => RB.go(id)}, title)));
+    // Ten tabs do not fit a narrow window: the row moves so that the chosen tab is in sight.
+    const chosen = document.getElementById("tab-" + active);
+    if (chosen) chosen.scrollIntoView({inline: "nearest", block: "nearest"});
   }
   function render() {
     const route = parseHash();
@@ -748,7 +751,7 @@
 
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
                       snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
-                      vise: "VISE download", cleanup: "Clean-up", timed: "Timed run"};
+                      vise: "VISE download", cleanup: "Clean-up", timed: "Timed run", frames: "Reading frames"};
   // A task whose outcome was dealt with where it was started: no other screen shows its box any more.
   RB.dismissTask = id => {
     const task = live.tasks.get(id);

@@ -1,0 +1,72 @@
+{
+ "request": {
+  "method": "GET", "path": "/api/advanced/live", "query": {"after": ["9"], "measured": ["1"]}, "body": null},
+ "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-live-1", "state": "flying", "job": "J20261203T110000Z",
+  "run": "20261203T110000Z-alder-a", "practice": true, "speed": 5.0, "capture": "fake", "estimate_left_s": 23,
+  "run_s": 15.203,
+  "pass": {
+   "pass": 1, "zone": 1, "name": "island-road", "measured": false, "planned_s": 60, "window_s": 12.0,
+   "phase": "quarter", "flight_s": null, "elapsed_s": 4.079},
+  "passes": [
+   {
+    "pass": 1, "zone": 1, "name": "island-road", "measured": false, "planned_s": 60, "window_s": 12.0,
+    "phase": "quarter", "flight_s": null, "game_reports": 3, "game_fps": 29.2, "shader_reports": 2, "shader_most": 9,
+    "hitch_lines": 0, "hitch_longest_ms": null, "stall_lines": 1},
+   {
+    "pass": 2, "zone": 1, "name": "island-road", "measured": true, "planned_s": 60, "window_s": 12.0, "phase": null,
+    "flight_s": null, "game_reports": 0, "game_fps": null, "shader_reports": null, "shader_most": null,
+    "hitch_lines": 0, "hitch_longest_ms": null, "stall_lines": 0}],
+  "game": {"lines": 29, "lag_ms": 19}, "memory": {"card_mb": null}, "frames": {"state": "on", "note": null},
+  "first": 1, "last": 18, "dropped": 0, "more": false,
+  "points": [
+   {
+    "seq": 10, "kind": "stretch", "source": "game", "pass": null, "s": null, "run_s": 9.257, "len_s": 1.0, "n": 153,
+    "fps": 30.6, "mean_ms": 32.7, "min_ms": 29.4, "p25_ms": null, "p50_ms": 32.7, "p75_ms": null, "p95_ms": 35.9,
+    "p99_ms": 39.2, "max_ms": 45.8, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3800,
+    "being_made": 0, "draws_dropped": 0},
+   {
+    "seq": 11, "kind": "stretch", "source": "game", "pass": null, "s": null, "run_s": 10.258, "len_s": 1.0, "n": 146,
+    "fps": 29.3, "mean_ms": 34.1, "min_ms": 30.7, "p25_ms": null, "p50_ms": 34.1, "p75_ms": null, "p95_ms": 37.5,
+    "p99_ms": 41.0, "max_ms": 47.8, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 14, "draws_dropped": 0},
+   {
+    "seq": 12, "kind": "stretch", "source": "game", "pass": 1, "s": 0.134, "run_s": 11.258, "len_s": 1.0, "n": 142,
+    "fps": 28.5, "mean_ms": 35.1, "min_ms": 31.6, "p25_ms": null, "p50_ms": 35.1, "p75_ms": null, "p95_ms": 38.6,
+    "p99_ms": 42.1, "max_ms": 49.1, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 9, "draws_dropped": 0},
+   {
+    "seq": 13, "kind": "stall", "source": "game", "pass": 1, "s": 1.147, "run_s": 12.27, "len_s": 0.054, "ms": 54.0,
+    "shaders": true},
+   {
+    "seq": 14, "kind": "stretch", "source": "game", "pass": 1, "s": 1.134, "run_s": 12.258, "len_s": 1.0, "n": 144,
+    "fps": 28.9, "mean_ms": 34.6, "min_ms": 31.1, "p25_ms": null, "p50_ms": 34.6, "p75_ms": null, "p95_ms": 38.1,
+    "p99_ms": 41.5, "max_ms": 48.4, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 4, "draws_dropped": 0},
+   {
+    "seq": 15, "kind": "stretch", "source": "game", "pass": 1, "s": 2.135, "run_s": 13.258, "len_s": 1.0, "n": 150,
+    "fps": 30.1, "mean_ms": 33.2, "min_ms": 29.9, "p25_ms": null, "p50_ms": 33.2, "p75_ms": null, "p95_ms": 36.5,
+    "p99_ms": 39.9, "max_ms": 46.5, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 0, "draws_dropped": 0},
+   {
+    "seq": 16, "kind": "stretch", "source": "measured", "pass": 1, "s": 0.0, "run_s": 11.124, "len_s": 1.0, "n": 30,
+    "fps": 30.0, "mean_ms": 33.786, "min_ms": 30.867, "p25_ms": 32.648, "p50_ms": 33.955, "p75_ms": 34.908,
+    "p95_ms": null, "p99_ms": null, "max_ms": 35.836, "never_shown": 0, "stutters": 0, "stutter_lost_ms": 0.0,
+    "draws": null, "being_made": null, "draws_dropped": null},
+   {
+    "seq": 17, "kind": "stretch", "source": "measured", "pass": 1, "s": 1.0, "run_s": 12.124, "len_s": 1.0, "n": 29,
+    "fps": 29.0, "mean_ms": 32.698, "min_ms": 30.86, "p25_ms": 31.47, "p50_ms": 32.419, "p75_ms": 33.598,
+    "p95_ms": null, "p99_ms": null, "max_ms": 35.759, "never_shown": 0, "stutters": 0, "stutter_lost_ms": 0.0,
+    "draws": null, "being_made": null, "draws_dropped": null},
+   {
+    "seq": 18, "kind": "stretch", "source": "measured", "pass": 1, "s": 2.0, "run_s": 13.124, "len_s": 1.0, "n": 30,
+    "fps": 30.0, "mean_ms": 34.812, "min_ms": 30.715, "p25_ms": 31.985, "p50_ms": 32.657, "p75_ms": 34.164,
+    "p95_ms": null, "p99_ms": null, "max_ms": 86.722, "never_shown": 0, "stutters": 1, "stutter_lost_ms": 54.065,
+    "draws": null, "being_made": null, "draws_dropped": null}],
+  "next_s": 1.0,
+  "cost": {
+   "asked": 4, "lines": 45, "read": 29, "points": 18, "parse_ms": 2.03, "lag_ms": {"mean": 10, "max": 19},
+   "frames": {
+    "looks": 1, "opens": 2, "failed_opens": 0, "bytes": 119071, "rows": 445, "candles": 3, "wall_ms": 0.4,
+    "cpu_ms": 0.3, "longest_look_ms": 1.2, "cut_short": 0, "jumps": 0, "state": "on"}}}}

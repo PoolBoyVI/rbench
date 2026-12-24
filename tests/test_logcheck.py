@@ -3,6 +3,7 @@
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import re
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -399,6 +400,24 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(logcheck.format_utc(logcheck.parse_utc("2026-12-15T06:15:00.123456Z")), "2026-12-15T06:15:00.123Z")
         self.assertIsNone(logcheck.parse_utc("2026-12-15 06:15"))
 
+    def test_ticks_is_the_other_direction_of_utc_us(self):
+        run = cs.run_record("alder", "a")
+        one_pair = dict(run, clock_sync=run["clock_sync"][:1])
+        for record, note in ((run, "two clock pairs"), (one_pair, "one clock pair")):
+            with self.subTest(note):
+                clock = logcheck.Clock(record)
+                self.assertIn(note, clock.note)
+                for plus in (0.0, 0.000001, 1.5, 60.04, 135.25):
+                    ticks = cs.qpc_of(START, plus)                  # on a whole microsecond of the run's clock
+                    back = clock.ticks(clock.utc_us(ticks))
+                    self.assertIsInstance(back, float)
+                    self.assertLess(abs(back - ticks), 1.0, "there and back within one tick")
+                    stamp = logcheck.parse_utc(START) + int(round(plus * 1e6))
+                    self.assertEqual(clock.utc_us(clock.ticks(stamp)), stamp)
+                # A tick between two microseconds comes back to the microsecond utc_us rounded it to.
+                ticks = cs.qpc_of(START, 1.5) + 3
+                self.assertLess(abs(clock.ticks(clock.utc_us(ticks)) - ticks), cs.QPC_HZ // 1000000)
+
 
 class Cleanliness(unittest.TestCase):
     """Synthetic logs on the timeline of checks_support: pass 1 from 06:17:00 for 60.04 s, pass 2 from 06:18:15.2."""
@@ -610,6 +629,168 @@ class AnotherVersionsWording(unittest.TestCase):
                      "INFO x: Streamline: not loaded, frame generation is off at this start"):
             self.assertIsNotNone(logcheck.RX_STREAMLINE_SKIPPED.search(line), line)
         self.assertIsNone(logcheck.RX_STREAMLINE_SKIPPED.search("INFO x: Streamline: on; proxy"))
+
+
+def presents_line(utc, plus, longest=46.7, interval=True, module="larp_gpu::host"):
+    """The runner's other periodic line; one runner format ends without the time the line covers."""
+    return ("%s  INFO %s: times between presents over 150 frames: shortest 30.0 ms, median 33.3, 95th percentile 36.7, "
+            "99th 40.0, longest %.1f; change from one to the next: median 0.4 ms, 95th percentile 1.9, largest 4.2%s"
+            % (cs.stamp(utc, plus), module, longest, "; total interval 5000000 us" if interval else ""))
+
+
+def stall_line(utc, plus, ms):
+    return ("%s  INFO larp_gpu::pipeline::make: pipeline: stall on draw/dispatch ms=%d kind=\"graphics_no_depth\" rts=1"
+            % (cs.stamp(utc, plus), ms))
+
+
+class TheGamesOwnAccount(unittest.TestCase):
+    """read_line, reports and pass_figures: what the game's log says about its frames, read one way for the checks
+    of a finished run, for the Advanced page's marks and figures, and for a run as it flies."""
+
+    def us(self, plus):
+        return logcheck.parse_utc(START) + int(round(plus * 1e6))
+
+    def test_read_line_agrees_with_the_checks_on_every_constructed_log(self):
+        names = sorted(name for name in os.listdir(cs.FIXTURES) if name.endswith(".log"))
+        self.assertGreaterEqual(len(names), 14)
+        count = {"fps": 0, "presents": 0, "hitch": 0, "stall": 0}
+        forms = set()
+        for name in names:
+            with self.subTest(name):
+                raw = cs.fixture_bytes(name).decode("utf-8", "replace")
+                log = logcheck.parse_log(raw)
+                fps, hitches, stalls, _exceptions = logcheck._events_of(log, None)
+                mine = dict((kind, []) for kind in count)
+                for text in raw.replace("\r\n", "\n").split("\n"):
+                    found = logcheck.read_line(text)
+                    if found is not None:
+                        mine[found["kind"]].append(found)
+                self.assertEqual([(item["utc_us"], item["draws_dropped"], item["being_made"], item["indirect"])
+                                  for item in mine["fps"]], [item[:4] for item in fps])
+                self.assertEqual([(item["utc_us"], item["ms"], item["shaders"]) for item in mine["hitch"]],
+                                 [item[:3] for item in hitches])
+                self.assertEqual([(item["utc_us"], item["ms"]) for item in mine["stall"]],
+                                 [item[:2] for item in stalls])
+                self.assertEqual(len(mine["presents"]), raw.count("times between presents over"))
+                forms.update(item["span_us"] is None for item in mine["presents"])
+                # reports() is built on read_line: the same entries, without their kind.
+                said = logcheck.reports(log)
+                for kind, key in (("fps", "reports"), ("hitch", "hitches"), ("stall", "stalls")):
+                    self.assertEqual(said[key], [dict((name, value) for name, value in item.items() if name != "kind")
+                                                 for item in mine[kind]], key)
+                for kind in count:
+                    count[kind] += len(mine[kind])
+        self.assertTrue(all(count.values()), count)
+        self.assertEqual(forms, {True, False}, "the percentile line with and without the time it covers")
+
+    def test_the_percentile_line_in_both_forms(self):
+        want = {"kind": "presents", "utc_us": self.us(5.0), "frames": 150, "min_ms": 30.0, "p50_ms": 33.3,
+                "p95_ms": 36.7, "p99_ms": 40.0, "max_ms": 46.7, "step_p50_ms": 0.4, "step_p95_ms": 1.9,
+                "step_max_ms": 4.2, "span_us": 5000000}
+        self.assertEqual(logcheck.read_line(presents_line(START, 5.0)), want)
+        self.assertEqual(logcheck.read_line(presents_line(START, 5.0, interval=False)), dict(want, span_us=None))
+        self.assertEqual(logcheck.read_line(presents_line(START, 5.0, longest=83.2))["max_ms"], 83.2)
+        # Colour codes and the line's end do not matter; a line without a time, or without a cue, says nothing.
+        self.assertEqual(logcheck.read_line("\x1b[2m" + presents_line(START, 5.0) + "\x1b[0m\r\n"), want)
+        self.assertIsNone(logcheck.read_line(presents_line(START, 5.0).split("  INFO ", 1)[1]))
+        self.assertIsNone(logcheck.read_line("%s  INFO larp_gpu::host: swap chain: presenting to a window"
+                                             % cs.stamp(START, 5.0)))
+        self.assertIsNone(logcheck.read_line("%s  INFO larp: 12 fps, nothing else" % cs.stamp(START, 5.0)))
+        self.assertIsNone(logcheck.read_line(""))
+
+    def test_reports_reads_all_six_figures_of_a_report(self):
+        report = "larp: first-chance exception 0xc0000005 at title+0x1d2f30 (read 0x0: unreadable)"
+        marker = "%s  INFO larp_gpu::host: swap chain: presenting to a window width=3840" % cs.stamp(START, 1.0)
+        refused = "%s  WARN larp::input: input script: refused (no pad)" % cs.stamp(START, 2.0)
+        other = "%s  WARN larp_gpu::list: indirect execution: dropped (said once)" % cs.stamp(START, 3.0)
+        lines = [marker, refused, other,
+                 presents_line(START, 30.4999), fps_line(START, 30.5, dropped=12, making=120, indirect=3),
+                 hitch_line(START, 31.0, 155.5, pso_wait_ms=20.0), hitch_line(START, 32.0, 83.2),
+                 stall_line(START, 33.0, 54), report, fps_line(START, 35.5)]
+        said = logcheck.reports(logcheck.parse_log("\n".join(lines) + "\n"))
+        self.assertEqual(sorted(said), ["errors", "hitches", "reports", "stalls", "steps", "warnings"])
+        self.assertEqual(said["reports"][0], {"utc_us": self.us(30.5), "fps": 43.7, "frame_ms": 22.9, "draws": 2544,
+                                              "draws_dropped": 12, "being_made": 120, "indirect": 3})
+        self.assertEqual(len(said["reports"]), 2, "the percentile line is no report of its own")
+        self.assertEqual(said["hitches"], [{"utc_us": self.us(31.0), "ms": 155.5, "shaders": True},
+                                           {"utc_us": self.us(32.0), "ms": 83.2, "shaders": False}])
+        self.assertEqual(said["stalls"], [{"utc_us": self.us(33.0), "ms": 54.0}])
+        self.assertEqual(said["errors"], [{"before_us": self.us(33.0), "after_us": self.us(35.5), "text": report}])
+        self.assertEqual(said["steps"], [{"utc_us": self.us(1.0), "text": "swap chain up", "warning": False},
+                                         {"utc_us": self.us(2.0), "text": "WARNING input script refused",
+                                          "warning": True}])
+        self.assertEqual(said["warnings"], [{"utc_us": self.us(3.0), "text": other.split(" WARN ", 1)[1]}])
+        empty = logcheck.reports(logcheck.parse_log(""))
+        self.assertEqual(set(len(items) for items in empty.values()), {0})
+
+    def observed(self, out, scope, check_id, pattern):
+        """The numbers of one sentence of a clean.* check, or None when the check does not say it."""
+        found = re.search(pattern, cs.by_id(out, scope)[check_id]["observed"])
+        return tuple(int(value) for value in found.groups()) if found else None
+
+    def test_pass_figures_counts_as_the_checks_do(self):
+        being_made = r"(\d+) fps line\(s\) with pipelines being made \(most (\d+)\)"
+        clean = r"(\d+) fps line\(s\) in the pass, all with 0 being made"
+        waited = r"(\d+) hitch line\(s\) that waited for or made pipelines"
+        draws = r"(\d+) draw\(s\) waited for a pipeline \(longest (\d+) ms\)"
+        hitches = r"(\d+) hitch line\(s\), longest (\d+) ms"
+        clock = logcheck.Clock(cs.run_record("birch", "a"))
+
+        # The constructed log: it begins inside pass 1 (no report of the game there) and covers pass 2.
+        log = logcheck.parse_log(cs.fixture_bytes("birch-1.1.0-dropped-draws.log"))
+        out = logcheck.cleanliness(log, "birch", cs.windows(), clock)
+        first, second = (logcheck.pass_figures(logcheck.reports(log), clock, window) for window in cs.windows())
+        self.assertEqual(sorted(first), ["hitch_lines", "hitch_longest_ms", "hitch_shader_lines", "reports",
+                                         "shader_most", "shader_reports", "stall_lines", "stall_longest_ms"])
+        self.assertEqual(cs.statuses(out, "pass:1")["clean.pipelines"], "unknown")
+        self.assertEqual((first["reports"], first["shader_reports"], first["shader_most"]), (0, None, None))
+        self.assertEqual((first["hitch_lines"], int(first["hitch_longest_ms"])),
+                         self.observed(out, "pass:1", "clean.hitches", hitches))
+        self.assertEqual((first["hitch_shader_lines"], first["stall_lines"], first["stall_longest_ms"]),
+                         (0, None, None))
+        self.assertEqual((second["reports"],), self.observed(out, "pass:2", "clean.pipelines", clean))
+        self.assertEqual((second["shader_reports"], second["shader_most"]), (0, 0))
+        self.assertEqual(cs.by_id(out, "pass:2")["clean.hitches"]["observed"], "none")
+        self.assertEqual((second["hitch_lines"], second["hitch_longest_ms"], second["hitch_shader_lines"]),
+                         (0, None, 0))
+        self.assertEqual((second["stall_lines"], second["stall_longest_ms"]), (0, None))
+
+        # A log that has every kind of line: in pass 1, around its two ends, and none of them in pass 2.
+        text = with_lines([
+            (10.5, fps_line(START, 10.5, making=120)), (15.5, fps_line(START, 15.5, making=7)),
+            (20.0, hitch_line(START, 20.0, 250.0, pso_wait_ms=180.0)), (25.0, hitch_line(START, 25.0, 90.0)),
+            (0.2, hitch_line(START, 0.2, 300.0)),               # began before the pass and ended in it: counts
+            (-0.5, hitch_line(START, -0.5, 300.0)),             # ended before the pass
+            (40.0, stall_line(START, 40.0, 102)), (41.0, stall_line(START, 41.0, 54)),
+            (-0.2, stall_line(START, -0.2, 30)),                # ended before the pass
+            (61.0, fps_line(START, 61.0, making=9))])           # after the pass's end
+        log = logcheck.parse_log(text)
+        out = logcheck.cleanliness(log, "birch", cs.windows(), clock)
+        first, second = (logcheck.pass_figures(logcheck.reports(log), clock, window) for window in cs.windows())
+        self.assertEqual((first["shader_reports"], first["shader_most"]),
+                         self.observed(out, "pass:1", "clean.pipelines", being_made))
+        self.assertEqual((first["hitch_shader_lines"],), self.observed(out, "pass:1", "clean.pipelines", waited))
+        self.assertEqual((first["stall_lines"], int(first["stall_longest_ms"])),
+                         self.observed(out, "pass:1", "clean.pipelines", draws))
+        self.assertEqual((first["hitch_lines"], int(first["hitch_longest_ms"])),
+                         self.observed(out, "pass:1", "clean.hitches", hitches))
+        self.assertEqual((first["reports"], first["shader_reports"], first["shader_most"], first["hitch_lines"],
+                          first["hitch_longest_ms"], first["hitch_shader_lines"], first["stall_lines"],
+                          first["stall_longest_ms"]), (15, 2, 120, 3, 300.0, 1, 2, 102.0))
+        self.assertEqual((second["reports"],), self.observed(out, "pass:2", "clean.pipelines", clean))
+        self.assertEqual((second["shader_reports"], second["shader_most"], second["hitch_lines"],
+                          second["stall_lines"]), (0, 0, 0, 0))
+
+        # A pass the log does not reach: nobody knows, so nothing is a 0.
+        late = dict(cs.windows()[1], start_qpc=cs.qpc_of(START, 600.0), end_qpc=cs.qpc_of(START, 660.0))
+        self.assertEqual(logcheck.pass_figures(logcheck.reports(log), clock, late),
+                         {"reports": 0, "shader_reports": None, "shader_most": None, "hitch_lines": None,
+                          "hitch_longest_ms": None, "hitch_shader_lines": None, "stall_lines": None,
+                          "stall_longest_ms": None})
+
+    def test_the_limit_for_a_log_read_beside_a_job(self):
+        self.assertEqual(logcheck.QUIET_LOG_BYTES, 1000000)
+        self.assertEqual(logcheck.LINE_CUES, (" fps, ", "times between presents", "hitch: ", "stall on draw"))
 
 
 if __name__ == "__main__":

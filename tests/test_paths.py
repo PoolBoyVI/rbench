@@ -67,6 +67,24 @@ class Roots(unittest.TestCase):
             self.assertEqual(paths.runs_dir(None), "D:\\data\\root\\runs")
             self.assertEqual(paths.settings_path(), "D:\\data\\root\\settings.json")
 
+    def test_the_advanced_paths(self):
+        work = os.path.join("D:\\data", "rbench")
+        cfg = {"work_dir": work}
+        self.assertEqual(paths.cache_dir(cfg), os.path.join(work, "cache"))
+        self.assertEqual(paths.advanced_cache_dir(cfg), os.path.join(work, "cache", "advanced"))
+        self.assertEqual(paths.advanced_page_path(cfg), os.path.join(work, "advanced-page.json"))
+        self.assertEqual(os.path.dirname(paths.advanced_page_path(cfg)), os.path.dirname(paths.settings_path(cfg)))
+        # They stay in the data folder when the runs and the library were moved: nothing of them is a run's.
+        moved = dict(cfg, runs_dir=os.path.join("E:\\elsewhere", "runs"),
+                     library_dir=os.path.join("E:\\elsewhere", "library"))
+        self.assertEqual(paths.advanced_cache_dir(moved), os.path.join(work, "cache", "advanced"))
+        self.assertEqual(paths.advanced_page_path(moved), os.path.join(work, "advanced-page.json"))
+        with mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": os.path.join("D:\\data", "root")}):
+            root = paths.data_root()
+            self.assertEqual(paths.cache_dir(), os.path.join(root, "cache"))
+            self.assertEqual(paths.advanced_cache_dir(None), os.path.join(root, "cache", "advanced"))
+            self.assertEqual(paths.advanced_page_path(), os.path.join(root, "advanced-page.json"))
+
 
 class Rules(unittest.TestCase):
 

@@ -17,8 +17,8 @@ Fake mode (cfg["fake"], tools/dev_server.py --fake): runs use the fake runner, t
 actions that would reach the network, start a toolchain or ask for administrator rights (GitHub releases and
 source plans, release downloads, source builds, runtime, VISE and VIrage downloads, the NVIDIA profile, the app's
 update check) are simulated: they report progress, can be cancelled and change nothing. The load check of VIrage's
-flight file loads nothing and says so. Everything local (the library, runs, compare, exports, settings, snapshots,
-data moves, Play once with the fake runner) is real.
+flight file loads nothing and says so. Everything local (the library, runs, compare, the Advanced page's routes,
+exports, settings, snapshots, data moves, Play once with the fake runner) is real.
 """
 import datetime
 import json
@@ -99,6 +99,17 @@ ROUTES = (
     ("POST", "/api/runs/<id>/export", "run_export"),
     ("POST", "/api/compare", "compare"),
     ("POST", "/api/compare/export", "compare_export"),
+    ("GET", "/api/advanced/columns", "advanced_columns"),
+    ("POST", "/api/advanced/table", "advanced_table"),
+    ("POST", "/api/advanced/read", "advanced_read"),
+    ("GET", "/api/advanced/runs/<id>", "advanced_run"),
+    ("GET", "/api/advanced/runs/<id>/candles", "advanced_candles"),
+    ("GET", "/api/advanced/runs/<id>/frames", "advanced_frames"),
+    ("GET", "/api/advanced/runs/<id>/marks", "advanced_marks"),
+    ("POST", "/api/advanced/overlay", "advanced_overlay"),
+    ("GET", "/api/advanced/page", "advanced_page_get"),
+    ("PUT", "/api/advanced/page", "advanced_page_put"),
+    ("GET", "/api/advanced/live", "advanced_live"),
     ("GET", "/api/settings", "settings_get"),
     ("PUT", "/api/settings", "settings_put"),
     ("POST", "/api/data/move", "data_move"),
@@ -273,6 +284,22 @@ def _flag(value):
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _run_json(folder):
+    """run.json of a run folder as a dict; {} when it cannot be read."""
+    try:
+        with open(os.path.join(folder, "run.json"), "rb") as handle:
+            run = json.loads(handle.read().decode("utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return run if isinstance(run, dict) else {}
+
+
+def _capture_started(folder):
+    """The counter stamp at which a run's frame capture started, as run.json has it: the zero of a whole flight."""
+    timeline = _run_json(folder).get("timeline_qpc")
+    return timeline.get("capture_started") if isinstance(timeline, dict) else None
 
 
 # ---------------------------------------------------------------- fake mode stand-ins
@@ -1105,6 +1132,244 @@ class Api:
             return {"path": None}
         return {"path": export.export_compare([folder for _id, folder in picked], dest, fmt,
                                               include_invalid=_flag(body.get("include_invalid")))}
+
+    # ------------------------------------------------------------ the Advanced page
+
+    def _advanced_index(self):
+        return _module("advindex").of(self._runs_dir(), paths.advanced_cache_dir(self.cfg))
+
+    def _advanced_quiet(self):
+        """Whether a frame file or a large log may be read for the first time now: not beside a benchmark of this
+        or another rbench program, a timed run or Play once."""
+        return self.busy() is None and not self.registry.running(kinds=("timed", "play"))
+
+    def _advanced_budget(self):
+        """The seconds one request may spend on making entries of the index: a tenth of them beside a benchmark."""
+        return 0.5 if self._advanced_quiet() else 0.05
+
+    def _advanced_frames(self, run_id):
+        """(run folder, Frames): from the cache, else by a first reading when that is allowed now (else Busy). A
+        new cache's figures are handed to the index. The index is never brought up to date here: only a table
+        request makes entries."""
+        advcache = _module("advcache")
+        folder = self._run_dir(run_id)
+        cache = paths.advanced_cache_dir(self.cfg)
+        found = advcache.load(cache, folder)
+        if found is None:
+            found = advcache.get(cache, folder, may_read=self._advanced_quiet())
+            self._advanced_index().note_frames(run_id, found.header)
+        return folder, found
+
+    def _advanced_scope(self, query):
+        """("pass", n), ("lap", "warm" | "measured") or ("run",) from exactly one of ?pass=, ?lap=, ?whole=1."""
+        value = lambda name: self.query_value(query, name)            # noqa: E731
+        given = [name for name in ("pass", "lap", "whole") if value(name) not in (None, "")]
+        if len(given) != 1:
+            raise ApiError("invalid", "one of pass, lap or whole is required (?pass=3, ?lap=measured or ?whole=1)")
+        if given[0] == "pass":
+            try:
+                return ("pass", int(value("pass")))
+            except (TypeError, ValueError):
+                raise ApiError("invalid", "pass must be a whole number")
+        if given[0] == "lap":
+            if value("lap") not in ("warm", "measured"):
+                raise ApiError("invalid", "lap must be warm or measured")
+            return ("lap", value("lap"))
+        return ("run",)
+
+    def _advanced_number(self, query, name, required=False):
+        """A query value as a finite number, or None when it is not given."""
+        value = self.query_value(query, name)
+        if value in (None, ""):
+            if required:
+                raise ApiError("invalid", "%s is required" % name)
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ApiError("invalid", "%s must be a number" % name)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise ApiError("invalid", "%s must be a number" % name)
+        return number
+
+    def advanced_columns(self, params, query, body):
+        advindex, advchart = _module("advindex"), _module("advchart")
+        return {"schema": "rbench-advanced-columns-1", "columns": list(advindex.COLUMNS),
+                "groups": [list(group) for group in advindex.GROUPS],
+                "ops": {kind: list(words) for kind, words in advindex.OPS.items()},
+                "defaults": {rows: list(ids) for rows, ids in advindex.DEFAULT_COLUMNS.items()},
+                "limits": {"rows": advindex.MAX_LIMIT, "default_rows": advindex.DEFAULT_LIMIT,
+                           "filters": advindex.MAX_FILTERS, "sort": advindex.MAX_SORT,
+                           "candles": advchart.MAX_CANDLES, "frames": advchart.MAX_FRAMES,
+                           "overlay": advchart.MAX_OVERLAY, "steps_s": list(advchart.LADDER_S)},
+                "explain": dict(advindex.EXPLAIN), "frames_states": dict(advindex.FRAMES_STATES)}
+
+    def advanced_table(self, params, query, body):
+        """The table's rows. This is the one route that makes entries of the index, and never without a budget;
+        beside a benchmark only a request for all runs makes any, and none reads a large log of the game."""
+        request = dict(_need_dict(body, "a table query"))
+        fresh = _flag(request.pop("fresh", False))
+        index = self._advanced_index()
+        quiet = self._advanced_quiet()
+        index.refresh(force=fresh, budget_s=self._advanced_budget(), make=quiet or request.get("runs") is None,
+                      read_logs=quiet)
+        return _module("advindex").query(index, request)
+
+    def advanced_read(self, params, query, body):
+        """Start the task that reads the frame files of runs whose frames were not read yet: those named, else
+        every such run the index knows. Not in HEAVY_TASKS: a job may start beside it, and the task then stops by
+        itself within one run."""
+        advcache, advindex = _module("advcache"), _module("advindex")
+        body = _need_dict(body)
+        self._refuse_during_job("Reading frames")
+        if self.registry.running(kinds=("frames",)):
+            raise ApiError("busy", "rbench is already reading frames")
+        wanted = body.get("runs")
+        if wanted is not None and (not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted)):
+            raise ApiError("invalid", "runs must be a list of run ids")
+        index = self._advanced_index()
+        index.refresh(budget_s=0.5)
+        cache = paths.advanced_cache_dir(self.cfg)
+        find_run = _module("report").find_run
+        names, size = [], 0
+        for name in dict.fromkeys(wanted) if wanted is not None else list(index.order):
+            folder = find_run(self._runs_dir(), name)
+            if folder is None or name not in index.entries or advindex.frames_state(index.entries[name]) != "not_read":
+                continue
+            names.append(name)
+            try:
+                size += os.path.getsize(os.path.join(folder, "presentmon-frames.csv"))
+            except OSError:
+                pass
+        if not names:
+            return {"task": None, "runs": 0, "bytes": 0}
+
+        def read(progress=None, cancel=None):
+            done = 0
+            for name in names:
+                if cancel is not None and cancel.is_set():
+                    return {"cancelled": True, "read": done, "of": len(names)}
+                if not self._advanced_quiet():
+                    return {"read": done, "of": len(names), "message":
+                            "Stopped: a benchmark started. %d of %d runs were read." % (done, len(names))}
+                folder = find_run(self._runs_dir(), name)
+                problem = None if folder else "This run's folder is no longer there."
+                if folder:
+                    try:
+                        index.note_frames(name, advcache.get(cache, folder).header)
+                        done += 1
+                    except Exception as error:          # one run that cannot be read does not end the task
+                        problem = str(error) or type(error).__name__
+                if problem:
+                    progress(line="%s: %s" % (name, problem))
+                progress(line="%d of %d runs read" % (done, len(names)))
+            return {"read": done, "of": len(names)}
+        return dict(self._start("frames", read), runs=len(names), bytes=size)
+
+    def advanced_run(self, params, query, body):
+        """One run for the chart, without reading a frame file and without waiting for the index."""
+        advcache, advindex = _module("advcache"), _module("advindex")
+        folder = self._run_dir(params["id"])
+        index = self._advanced_index()
+        index.refresh(make=False)
+        frames = advcache.load(paths.advanced_cache_dir(self.cfg), folder)
+        return advindex.run_view(index, params["id"], folder, frames.header if frames else None,
+                                 read_log=self._advanced_quiet())
+
+    def advanced_candles(self, params, query, body):
+        advchart = _module("advchart")
+        scope = self._advanced_scope(query)
+        step, want = self._advanced_number(query, "step"), self._advanced_number(query, "want")
+        from_s, to_s = self._advanced_number(query, "from"), self._advanced_number(query, "to")
+        folder, found = self._advanced_frames(params["id"])
+        started = _capture_started(folder) if scope == ("run",) else None
+        return advchart.candles(found, scope, step, from_s, to_s, int(want) if want else advchart.DEFAULT_CANDLES,
+                                capture_started=started)
+
+    def advanced_frames(self, params, query, body):
+        advchart = _module("advchart")
+        scope = self._advanced_scope(query)
+        from_s, to_s = self._advanced_number(query, "from", True), self._advanced_number(query, "to", True)
+        folder, found = self._advanced_frames(params["id"])
+        started = _capture_started(folder) if scope == ("run",) else None
+        return advchart.frame_line(found, scope, from_s, to_s, capture_started=started)
+
+    def advanced_marks(self, params, query, body):
+        """The marks and the lower charts' series. A large log of the game is not read beside a benchmark."""
+        scope = self._advanced_scope(query)
+        from_s, to_s = self._advanced_number(query, "from"), self._advanced_number(query, "to")
+        folder, found = self._advanced_frames(params["id"])
+        return _module("advmarks").marks(folder, _run_json(folder), found, scope, from_s, to_s,
+                                         jobs_dir=paths.jobs_dir(self.cfg), may_read=self._advanced_quiet())
+
+    def advanced_overlay(self, params, query, body):
+        """Up to four runs on one zone's time axis. What is said of each run against the base run (its verdict,
+        whether Compare would rank the two together) comes from the index's entries, taken without waiting for
+        the index."""
+        advchart, advindex = _module("advchart"), _module("advindex")
+        body = _need_dict(body, "an overlay request")
+        ids = body.get("runs")
+        if not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids):
+            raise ApiError("invalid", "runs must be a list of run ids")
+        ids = list(dict.fromkeys(ids))
+        if len(ids) > advchart.MAX_OVERLAY:
+            raise ApiError("invalid", "At most %d runs can be laid over each other, not %d."
+                           % (advchart.MAX_OVERLAY, len(ids)))
+        base = body.get("base") or ids[0]
+        if base not in ids:
+            raise ApiError("invalid", "base must be one of the runs")
+        zone, lap = body.get("zone"), body.get("lap", "measured")
+        if lap not in ("warm", "measured"):
+            raise ApiError("invalid", "lap must be warm or measured")
+        if isinstance(zone, bool) or not isinstance(zone, int):
+            raise ApiError("invalid", "zone must be a zone's number")
+        for name in ("step", "from", "to"):
+            if body.get(name) is not None and (isinstance(body[name], bool)
+                                               or not isinstance(body[name], (int, float))):
+                raise ApiError("invalid", "%s must be a number" % name)
+        index = self._advanced_index()
+        index.refresh(make=False)
+        quiet = self._advanced_quiet()
+        base_entry = index.peek(base, self._run_dir(base), read_log=quiet)
+        runs = []
+        for run_id in ids:
+            folder, found = self._advanced_frames(run_id)
+            entry = base_entry if run_id == base else index.peek(run_id, folder, read_log=quiet)
+            flown = advchart.pass_of_zone(found, zone, lap)
+            cells = next((item for item in entry.get("zones") or []
+                          if flown is not None and item.get("pass") == flown["pass"]), None)
+            said = {"marked": False, "why": []} if run_id == base else advindex.against_base(base_entry, entry, zone)
+            runs.append({"id": run_id, "frames": found,
+                         "camera": {"track": cells.get("camera_track"), "timing": cells.get("camera_timing")}
+                         if cells else None,
+                         "verdict": (entry.get("run") or {}).get("verdict"),
+                         "status": (entry.get("run") or {}).get("status"), "against_base": said})
+        step = float(body["step"]) if body.get("step") is not None else None
+        return advchart.overlay(runs, zone, lap, step, ids.index(base), body.get("from"), body.get("to"))
+
+    def advanced_page_get(self, params, query, body):
+        return _module("advpage").load(self.cfg)
+
+    def advanced_page_put(self, params, query, body):
+        """Save the page's own settings: the whole document. Not refused while a job flies: the page holds its
+        saves back during a measured lap."""
+        advpage = _module("advpage")
+        with self.lock:
+            saved = advpage.save(self.cfg, _need_dict(body, "the page's settings"))
+        return {"settings": saved, "problem": None, "saved": True}
+
+    def advanced_live(self, params, query, body):
+        """What is known about the run that flies now (advlive.py). The page asks only while its live view is
+        shown; measured=1 also asks for the newest seconds of the frame file. Never refused while a job runs: it
+        is for that. It is no task and reads no run folder."""
+        after = self.query_value(query, "after") or 0
+        try:
+            after = max(0, int(after))
+        except (TypeError, ValueError):
+            raise ApiError("invalid", "after must be a whole number")
+        current = self._job_running()
+        return _module("advlive").answer(after, measured=_flag(self.query_value(query, "measured")),
+                                         estimate_left_s=current.get("estimate_left_s") if current else None)
 
     # ------------------------------------------------------------ settings and data
 

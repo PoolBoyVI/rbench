@@ -1,0 +1,60 @@
+{
+ "request": {
+  "method": "POST", "path": "/api/advanced/table", "query": null,
+  "body": {
+   "rows": "runs", "columns": ["runner", "build_label", "preset", "fps", "change_fps_pct", "change_word"],
+   "base": {"kind": "run", "id": "20261201T100000Z-alder-a"}, "sort": [{"key": "change_fps_pct", "dir": "desc"}],
+   "limit": 3}},
+ "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-table-1", "rows": "runs", "total": 10, "matched": 10, "offset": 0, "limit": 3,
+  "columns": [
+   {"id": "runner", "title": "Runner", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
+   {
+    "id": "build_label", "title": "Build", "unit": null, "type": "text", "level": "run", "group": "run",
+    "better": null},
+   {"id": "preset", "title": "Preset", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
+   {
+    "id": "fps", "title": "Frame rate", "unit": "fps", "type": "number", "level": "both", "group": "speed",
+    "better": "higher"},
+   {
+    "id": "change_fps_pct", "title": "Frame rate against the base", "unit": "%", "type": "number", "level": "both",
+    "group": "speed", "better": "higher"},
+   {
+    "id": "change_word", "title": "Against the base", "unit": null, "type": "text", "level": "both", "group": "speed",
+    "better": null}],
+  "data": [
+   {
+    "key": "20261202T093000Z-alder-b", "run": "20261202T093000Z-alder-b", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
+    "problem": null, "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", "b", 83.87106958003199, 44.61, "faster"],
+    "change": {
+     "fps_pct": 44.61, "p50_pct": -30.76, "low_pct": 54.67, "word": "faster", "marked": true,
+     "why": ["Compare would not rank these two together. They differ in: preset."],
+     "against": {
+      "kind": "run", "id": "20261201T100000Z-alder-a", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "created_utc": "2026-12-01T10:00:00Z"}}},
+   {
+    "key": "20261201T103000Z-alder-a", "run": "20261201T103000Z-alder-a", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
+    "problem": null, "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", 65.24958923881985, 12.5, "faster"],
+    "change": {
+     "fps_pct": 12.5, "p50_pct": -11.01, "low_pct": 18.28, "word": "faster", "marked": false, "why": [],
+     "against": {
+      "kind": "run", "id": "20261201T100000Z-alder-a", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "created_utc": "2026-12-01T10:00:00Z"}}},
+   {
+    "key": "20261202T100000Z-alder-a", "run": "20261202T100000Z-alder-a", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
+    "problem": null, "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", 65.18297867810094, 12.39, "faster"],
+    "change": {
+     "fps_pct": 12.39, "p50_pct": -11.0, "low_pct": 17.76, "word": "faster", "marked": true,
+     "why": ["Compare would not rank these two together. They differ in: zones."],
+     "against": {
+      "kind": "run", "id": "20261201T100000Z-alder-a", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "created_utc": "2026-12-01T10:00:00Z"}}}],
+  "base": {
+   "kind": "run", "id": "20261201T100000Z-alder-a", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+   "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "created_utc": "2026-12-01T10:00:00Z"},
+  "index": {"runs": 10, "read": 10, "building": false, "frames_read": 10, "frames_to_read": 0, "problem": null},
+  "notes": []}}

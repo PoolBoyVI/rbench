@@ -20,8 +20,12 @@ from rbench import api, config
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "rbench", "web")
-VIEWS = ("home", "setup", "runners", "lab", "run", "results", "compare", "settings", "about")
-FILES = ["index.html", "app.css", "app.js", "charts.js", "shots.js", "icons.svg"] + ["views/%s.js" % name for name in VIEWS]
+VIEWS = ("home", "setup", "runners", "lab", "run", "results", "compare", "advanced", "settings", "about")
+# The Advanced screen's own scripts: what its parts share, then one file for each part or group of parts.
+ADVANCED = ["advcore.js", "advdata.js", "advcharts.js", "advtable.js", "advframes.js", "advover.js", "advlive.js",
+            "advextra.js"]
+FILES = (["index.html", "app.css", "app.js", "charts.js", "shots.js", "icons.svg"]
+         + ["views/%s.js" % name for name in VIEWS] + ADVANCED)
 SVG_NS = "http://www.w3.org/2000/svg"
 ALLOWED_URL_PREFIXES = (SVG_NS, "https://github.com/", "https://portwatch-vi.xyz/lab/")
 METHODS = {"get": "GET", "text": "GET", "src": "GET", "post": "POST", "put": "PUT", "del": "DELETE"}
@@ -360,7 +364,7 @@ class Scripts(unittest.TestCase):
         self.assertIn('if (!tableEl) throw new Error("a chart needs its table view");', charts)
         cards = 0
         for name in js_files():
-            if not name.startswith("views/"):
+            if not name.startswith("views/") and name not in ADVANCED:
                 continue
             code, _literals = scan_js(read(name))
             for match in re.finditer(r"RB\.charts\.card\(", code):

@@ -43,6 +43,11 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
+      - name: Node for the page's script tests
+        # tests/test_web_scripts.py runs tests/web/*.test.js with Node and skips them where there is none: an
+        # image without Node fails here, loudly, instead of leaving the page's own tests out in silence.
+        run: node --version
+
       - name: Tests (each file alone, as on a clean PC)
         # The tests' scratch folders stay in the account's own temp folder: the data-move tests need a folder
         # that only the account and administrators can change, which the runner's D:\a\_temp is not.

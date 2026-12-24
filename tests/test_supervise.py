@@ -287,6 +287,108 @@ class OutcomeTest(unittest.TestCase):
         self.assertEqual(result["record"]["finished_passes"], [1])
         self.assertIn("pass 1 zone 4 port-road: flight finished", result["output"])
 
+    # ---- the feed of the Advanced page's live view (advlive.py): a run opens one and hands it what its own
+    # threads have in hand anyway; what the feed says of itself becomes run.json "live"
+
+    class Feed:
+        """Stands in for advlive.Feed and keeps what it is handed."""
+
+        def __init__(self):
+            self.lines, self.events, self.flights, self.looks, self.ended = [], [], [], [], 0
+
+        def line(self, text):
+            self.lines.append(text)
+
+        def event(self, type, data):
+            self.events.append((type, dict(data)))
+
+        def flight(self, entry, ticks):
+            self.flights.append((entry["pass"], ticks))
+
+        def memory(self, look):
+            self.looks.append(dict(look))
+
+        def end(self):
+            self.ended += 1
+
+        def account(self):
+            return {"asked": 3, "lines": len(self.lines), "read": 0, "points": 0, "parse_ms": 0.0, "lag_ms": None,
+                    "frames": None}
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_a_run_hands_itself_to_the_live_feed(self):
+        from rbench import advlive, memory
+        feed, opened = self.Feed(), []
+
+        def open_feed(run_id, job_id=None, record=None, **options):
+            opened.append((run_id, job_id, record.get("id"), dict(options)))
+            return feed
+        with mock.patch.object(advlive, "open", side_effect=open_feed), \
+                mock.patch.object(advlive, "words", side_effect=lambda account: "asked %d time(s)" % account["asked"]):
+            result = self.run_fake(zones="4", warm=True)
+        record = result["record"]
+        self.assertEqual((result["code"], record["status"]), (0, "complete"), result["output"])
+        self.assertEqual(len(opened), 1)
+        run_id, job_id, record_id, options = opened[0]
+        self.assertEqual((run_id, job_id, record_id), (record["id"], None, record["id"]))
+        self.assertEqual(sorted(options), ["capture", "now", "pid", "practice", "speed"])
+        self.assertEqual((options["practice"], options["speed"], options["pid"]),
+                         (True, 40.0, record["runner"]["process_id"]))
+        self.assertGreater(options["now"](), 0)
+        # Every line of the runner's log, as text without colour codes; the practice runner prints its fps lines.
+        self.assertTrue([line for line in feed.lines if " fps, " in line and "being made" in line], feed.lines[:5])
+        self.assertFalse([line for line in feed.lines if not isinstance(line, str) or "\x1b" in line])
+        # The typed events, each pass's phases in their order, and each flight's own start mark.
+        phases = {}
+        for type, data in feed.events:
+            if type == "pass":
+                phases.setdefault(data["pass"], []).append(data["phase"])
+        self.assertEqual(sorted(phases), [1, 2])
+        for number, seen in phases.items():
+            self.assertEqual([phase for phase in seen if phase in ("flight", "finished")], ["flight", "finished"],
+                             (number, seen))
+        self.assertEqual([number for number, _ticks in feed.flights], [1, 2])
+        first, second = (ticks for _number, ticks in feed.flights)
+        self.assertTrue(0 < first < second, feed.flights)
+        # The memory looks of the measured lap: each handed on, and the same looks in the run's file.
+        self.assertGreater(len(feed.looks), 0)
+        for look in feed.looks:
+            self.assertGreater(look["qpc"], second, "a look of the measured flight is taken after its start mark")
+            self.assertEqual(look["card_mb"], 12288.0)
+        kept = memory.read_looks(result["run_dir"])
+        self.assertEqual([row[0] for row in kept["rows"]], [look["qpc"] for look in feed.looks])
+        self.assertEqual(len(kept["rows"]), record["memory"]["samples"])
+        # The end is told once, and what the feed says of itself is the run's block and one harness line.
+        self.assertEqual(feed.ended, 1)
+        self.assertEqual(record["live"], feed.account())
+        self.assertIn("live view: asked 3 time(s)", result["output"])
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_a_feed_that_cannot_say_what_it_cost_fails_no_run(self):
+        from rbench import advlive
+
+        class Silent(self.Feed):
+            def account(self):
+                raise RuntimeError("no account")
+        with mock.patch.object(advlive, "open", side_effect=lambda *args, **options: Silent()):
+            result = self.run_fake(zones="4")
+        self.assertEqual((result["code"], result["record"]["status"]), (0, "complete"), result["output"])
+        self.assertNotIn("live", result["record"])
+        self.assertNotIn("live view:", result["output"])
+        self.assertIn("flight complete: 1 of 1 passes", result["output"])
+
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_the_feed_of_this_build_costs_a_run_one_block_and_one_line(self):
+        # The feed as it is in this build, whatever it does: the run's record gains the block "live" with the
+        # seven keys of an account, harness.log one line, and the run folder the looks of the measured lap.
+        from rbench import advlive, memory
+        result = self.run_fake(zones="4", warm=True)
+        record = result["record"]
+        self.assertEqual((result["code"], record["status"]), (0, "complete"), result["output"])
+        self.assertEqual(sorted(record["live"]), sorted(advlive.EMPTY_ACCOUNT))
+        self.assertEqual(result["output"].count("] live view: "), 1)
+        self.assertEqual(len(memory.read_looks(result["run_dir"])["rows"]), record["memory"]["samples"])
+
 
 class PieceTest(unittest.TestCase):
     def setUp(self):
@@ -529,6 +631,82 @@ class FrontTest(unittest.TestCase):
         self.fly(grow=5000)
         self.assertEqual([line.split(": ")[-1] for line in self.lines if "frame file" in line],
                          ["the frame file grew by 0 bytes", "the frame file grew by 5000 bytes"])
+
+
+class LinesTest(unittest.TestCase):
+    """Every line of the runner's log is handed to on_line as the supervisor reads it: once, whole and without
+    colour codes. The Advanced page's live view listens there, and it must never be able to end a flight."""
+
+    FPS = ("%s  INFO alder_gpu::host: 30.0 fps, 33.3 ms/frame (13.3 ms preparing: copies 0.1 ms 0.9 MB; 0.1 ms on "
+           "the GPU; 0.1 ms copying back 0.0 MB), 3600 draws/frame; dropped per frame: 0 without a host pipeline "
+           "(%d being made), 0 indirect executions")
+
+    def setUp(self):
+        self.folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.folder)
+        self.said = []
+
+    def supervisor(self, on_line):
+        made = supervise.Supervisor(types.SimpleNamespace(pid=1, poll=lambda: None), self.folder, FrontTest.PASSES,
+                                    "shvi", "", None, supervise.Timing(), self.said.append, on_line=on_line)
+        self.now = made.started
+        return made
+
+    def fps(self, plus, being_made):
+        return self.FPS % (cs.stamp(cs.FLIGHTS[1][0], plus), being_made)
+
+    def write(self, text):
+        with open(os.path.join(self.folder, "runner.log"), "ab") as handle:
+            handle.write(text.encode("utf-8"))
+
+    def follow(self, supervisor):
+        self.now += 0.05
+        return supervisor._follow_runner_log(self.now)
+
+    def test_every_line_once_and_whole(self):
+        heard = []
+        supervisor = self.supervisor(heard.append)
+        self.assertIsNone(self.follow(supervisor), "no log yet")
+        first, second = self.fps(5, 14), "console        Xbox Series X"
+        self.write(first + "\r\n" + second + "\n")
+        self.assertIsNone(self.follow(supervisor))
+        self.assertEqual(heard, [first, second])
+        self.assertIsNone(self.follow(supervisor))
+        self.assertEqual(heard, [first, second], "nothing new: nothing is handed on twice")
+        # A line that arrives in two pieces waits for its end.
+        third = self.fps(10, 9)
+        self.write(third[:40])
+        self.follow(supervisor)
+        self.assertEqual(len(heard), 2)
+        self.write(third[40:] + "\n")
+        self.follow(supervisor)
+        self.assertEqual(heard[2:], [third])
+        self.assertEqual(supervisor.being_made, 9)
+        # Colour codes are taken out before a line is handed on; three lines in one read come in their order.
+        fourth, fifth = self.fps(15, 4), self.fps(20, 0)
+        self.write("\x1b[2m" + fourth[:27] + "\x1b[0m" + fourth[27:] + "\n\n" + "\x1b[32m" + fifth + "\x1b[0m\n")
+        self.follow(supervisor)
+        self.assertEqual(heard[3:], [fourth, "", fifth])
+        self.assertEqual(supervisor.being_made, 0)
+
+    def test_a_listener_that_raises_is_dropped(self):
+        calls = []
+
+        def broken(line):
+            calls.append(line)
+            raise RuntimeError("the live view is gone")
+        supervisor = self.supervisor(broken)
+        self.write(self.fps(5, 14) + "\n" + self.fps(10, 9) + "\n")
+        self.assertIsNone(self.follow(supervisor))
+        self.assertEqual(calls, [self.fps(5, 14)], "it is not asked again")
+        self.assertIsNone(supervisor.on_line)
+        self.assertEqual(supervisor.being_made, 9, "the supervisor read on in the same round")
+        self.write("%s  INFO alder_gpu::host: swap chain: presenting to a window width=3840 height=2160\n"
+                   % cs.stamp(cs.FLIGHTS[1][0], 11))
+        self.assertIsNone(self.follow(supervisor))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("runner: swap chain up", self.said)
+        self.assertEqual(self.supervisor(None).on_line, None, "without a listener nothing is called")
 
 
 class Counting:

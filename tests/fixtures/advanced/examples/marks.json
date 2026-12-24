@@ -1,0 +1,74 @@
+{
+ "request": {
+  "method": "GET", "path": "/api/advanced/runs/20261201T102000Z-alder-a/marks", "query": {"pass": ["4"]},
+  "body": null},
+ "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-marks-1", "run": "20261201T102000Z-alder-a", "scope": "pass", "origin": "pass_start",
+  "from_s": 0.0, "to_s": 60.04, "left_out": 0,
+  "marks": [
+   {
+    "kind": "checkpoint", "source": "route", "at_s": 15.0, "within_s": 0.0, "about": false,
+    "text": "a quarter of the flight", "pass": 4},
+   {
+    "kind": "hitch", "source": "game", "at_s": 21.448, "within_s": 0.001, "about": false,
+    "text": "the game reported a hitch of 120 ms; it waited for shaders", "ms": 120.0, "shaders": true,
+    "from_s": 21.328},
+   {
+    "kind": "hitch", "source": "game", "at_s": 24.894, "within_s": 0.001, "about": false,
+    "text": "the game reported a hitch of 85 ms; it waited for shaders", "ms": 85.0, "shaders": true,
+    "from_s": 24.809},
+   {
+    "kind": "stall", "source": "game", "at_s": 25.6, "within_s": 0.001, "about": false,
+    "text": "a draw waited 54 ms for a shader", "ms": 54.0, "from_s": 25.546},
+   {
+    "kind": "hitch", "source": "game", "at_s": 27.262, "within_s": 0.001, "about": false,
+    "text": "the game reported a hitch of 140 ms; it waited for shaders", "ms": 140.0, "shaders": true,
+    "from_s": 27.122},
+   {
+    "kind": "shaders", "source": "game", "from_s": 14.923, "at_s": 29.923, "within_s": 0.001, "about": false,
+    "count": 3, "most": 14, "text": "the game reported shaders being built in 3 reports in a row, up to 14 at once"},
+   {
+    "kind": "checkpoint", "source": "route", "at_s": 30.0, "within_s": 0.0, "about": false,
+    "text": "half of the flight", "pass": 4},
+   {
+    "kind": "hitch", "source": "game", "at_s": 30.108, "within_s": 0.001, "about": false,
+    "text": "the game reported a hitch of 88 ms", "ms": 88.0, "shaders": false, "from_s": 30.02},
+   {
+    "kind": "checkpoint", "source": "route", "at_s": 45.0, "within_s": 0.0, "about": false,
+    "text": "three quarters of the flight", "pass": 4}],
+  "sources": {
+   "route": {"known": true, "text": ""},
+   "game": {"known": true, "text": "", "clock": "two clock pairs 345.2 s apart", "lines": 74, "reports": 68},
+   "rbench": {"known": true, "text": "", "from": "harness.log, placed by 22 of its lines"}},
+  "series": {
+   "game": {
+    "known": true, "text": "as the game reports it, about every 5 seconds",
+    "t_s": [4.923, 9.923, 14.923, 19.923, 24.923, 29.923, 34.923, 39.923, 44.923, 49.923, 54.923, 59.923],
+    "len_s": [5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
+    "fps": [63.0, 64.6, 65.6, 66.6, 51.4, 51.8, 64.8, 65.2, 64.4, 63.4, 63.4, 63.6],
+    "frame_ms": [15.9, 15.5, 15.2, 15.0, 19.5, 19.3, 15.4, 15.3, 15.5, 15.8, 15.8, 15.7],
+    "being_made": [0, 0, 0, 14, 14, 14, 0, 0, 0, 0, 0, 0], "draws_dropped": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]},
+   "memory": {
+    "known": true, "card_mb": 12288.0, "every_s": 2.0, "looks": 30,
+    "t_s": [
+     0.005, 2.007, 4.009, 6.012, 8.015, 10.018, 12.02, 14.022, 16.024, 18.027, 20.03, 22.032, 24.034, 26.037, 28.04,
+     30.043, 32.045, 34.047, 36.049, 38.052, 40.055, 42.057, 44.059, 46.062, 48.065, 50.068, 52.07, 54.072, 56.074,
+     58.077],
+    "text": "",
+    "vram_mb": [
+     7582.9, 7583.2, 7585.5, 7590.4, 7597.9, 7607.8, 7619.9, 7633.4, 7647.4, 7661.2, 7673.9, 7684.8, 7693.3, 7699.2,
+     7702.5, 7703.5, 7702.8, 7701.2, 7699.4, 7698.4, 7698.9, 7701.6, 7706.9, 7714.8, 7725.1, 7737.4, 7751.0, 7765.1,
+     7778.8, 7791.2],
+    "card_used_mb": [
+     8642.9, 8643.2, 8645.5, 8650.4, 8657.9, 8667.8, 8679.9, 8693.4, 8707.4, 8721.2, 8733.9, 8744.8, 8753.3, 8759.2,
+     8762.5, 8763.5, 8762.8, 8761.2, 8759.4, 8758.4, 8758.9, 8761.6, 8766.9, 8774.8, 8785.1, 8797.4, 8811.0, 8825.1,
+     8838.8, 8851.2],
+    "ram_mb": [
+     9545.0, 9549.1, 9553.1, 9557.0, 9560.7, 9564.3, 9567.7, 9571.0, 9574.2, 9577.3, 9580.2, 9582.9, 9585.6, 9588.1,
+     9590.5, 9592.7, 9594.8, 9596.7, 9598.6, 9600.3, 9601.8, 9603.2, 9604.5, 9605.7, 9606.7, 9607.6, 9608.3, 9608.9,
+     9609.4, 9609.7],
+    "private_mb": [
+     12405.0, 12409.8, 12414.4, 12418.8, 12423.1, 12427.2, 12431.2, 12435.0, 12438.7, 12442.2, 12445.6, 12448.8,
+     12451.8, 12454.7, 12457.4, 12460.0, 12462.4, 12464.7, 12466.8, 12468.8, 12470.6, 12472.2, 12473.7, 12475.0,
+     12476.2, 12477.2, 12478.0, 12478.8, 12479.3, 12479.7]}}}}

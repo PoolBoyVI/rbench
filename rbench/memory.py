@@ -5,18 +5,33 @@ r"""How much memory the game used while it was measured: its video memory and it
     run.json memory (a flight)      {"working_set_peak_mb", "private_peak_mb", "vram_peak_mb", "samples",
                                      "card_mb", "card_used_peak_mb"}
     run.json timed.memory           the first four, for a timed run (timed.py)
+    <run>\memory.jsonl              every look of a flight's measured lap, one line each (rbench-memory-1)
 
 They are Windows' own counters, which Task Manager's Details page shows as "Dedicated GPU memory" and "Working set
 (memory)", so they work with every graphics card and need no rights. (Its first page counts RAM without the parts a
 program shares with others, which is a little less.) One look costs a few milliseconds on a thread of its own, outside
 the game, and is taken every EVERY_S seconds, only while a measured lap is flown: a warm lap would add what the
 building of the graphics needs, and runs with and without one could not be compared. The figures never decide a ranking.
+
+memory.jsonl is for the Advanced page's memory charts. Its first line says what the others hold, every further line
+is one look: the counter's ticks read just before it, the game's video memory, the card's memory in use by all
+programs, the game's working set and its private bytes (megabytes; null where Windows gave nothing), and how long
+the look took (ms). It is written once, when the flights are over: the measured lap sees no write.
 """
+import json
+import os
 import threading
 
 from . import winutil
 
 EVERY_S = 2.0
+LOOKS_NAME = "memory.jsonl"
+LOOKS_SCHEMA = "rbench-memory-1"
+LOOKS_COLUMNS = ("qpc", "vram_mb", "card_used_mb", "ram_mb", "private_mb", "took_ms")
+MAX_LOOKS = 5000                # looks kept of one run: nearly three hours of measured flight; more are dropped
+# A look's single values by the name of the peak they raise: what Peaks.last, on_look and memory.jsonl call them.
+_LOOK_OF = {"vram_peak_mb": "vram_mb", "card_used_peak_mb": "card_used_mb", "working_set_peak_mb": "ram_mb",
+            "private_peak_mb": "private_mb"}
 FLYING = ("flight", "quarter", "half", "three_quarters")        # the phases of a pass from its first mark to its last
 NEARLY_FULL = 0.95
 CARD_MIN_MB = 2048              # a chip with less uses the PC's memory, and its own is always full
@@ -34,6 +49,7 @@ class Peaks:
     def __init__(self, pid):
         self.pid = pid
         self.found = {"working_set_peak_mb": None, "private_peak_mb": None, "vram_peak_mb": None, "samples": 0}
+        self.last = {}                  # what the last look read, in megabytes, by column name (absent: not read)
         self.video = None
         self.reopened = 0
 
@@ -50,12 +66,15 @@ class Peaks:
             self.video = None
 
     def higher(self, name, value):
-        if isinstance(value, int) and value > 0 and (self.found.get(name) is None
-                                                     or megabytes(value) > self.found[name]):
-            self.found[name] = megabytes(value)
+        if isinstance(value, int) and value > 0:
+            if name in _LOOK_OF:
+                self.last[_LOOK_OF[name]] = megabytes(value)
+            if self.found.get(name) is None or megabytes(value) > self.found[name]:
+                self.found[name] = megabytes(value)
 
     def look(self):
         self.open()
+        self.last = {}
         try:
             video = self.video.read(self.pid)
         except Exception:
@@ -127,18 +146,62 @@ class PracticePeaks(CardPeaks):
         self.found["card_mb"] = 12288.0
 
     def look(self):
+        self.last = {}
         self.found["samples"] += 1
         for name, size in (("working_set_peak_mb", 9), ("private_peak_mb", 12), ("vram_peak_mb", 7),
                            ("card_used_peak_mb", 8)):
             self.higher(name, (size << 30) + (self.found["samples"] % 9 << 26))
 
 
-class Watch:
-    """Looks at a run's game on a thread of its own, so that the supervision never waits for it."""
+class LooksFile:
+    """A run's memory.jsonl. add() keeps a look's row in memory, close() writes the head and every row in one go,
+    and only when there is a row. Neither raises: a look must not end a run, so a file that cannot be written is
+    given up and the peaks stand."""
 
-    def __init__(self, pid, practice=False, every_s=EVERY_S):
+    def __init__(self, path, every_s):
+        self.path, self.every_s = path, every_s
+        self.rows, self.card_mb = [], None
+
+    def add(self, ticks, peaks, took_ms):
+        try:
+            if len(self.rows) < MAX_LOOKS:
+                self.card_mb = peaks.found.get("card_mb")
+                self.rows.append([ticks] + [peaks.last.get(name) for name in LOOKS_COLUMNS[1:5]]
+                                 + [round(took_ms, 1)])
+        except Exception:
+            pass
+
+    def close(self):
+        """The file's path when it was written now, else None. A second call writes nothing."""
+        rows, self.rows = self.rows, []
+        if not rows or not self.path:
+            return None
+        try:
+            head = {"schema": LOOKS_SCHEMA, "qpc_hz": winutil.qpc_hz(), "every_s": self.every_s,
+                    "card_mb": self.card_mb, "columns": list(LOOKS_COLUMNS)}
+            text = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in [head] + rows)
+            with open(self.path, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(text)
+        except Exception:
+            self.path = None
+            return None
+        return self.path
+
+
+class Watch:
+    """Looks at a run's game on a thread of its own, so that the supervision never waits for it.
+
+    looks_path: where the looks are kept as a file when the watch is closed (LooksFile), or None.
+    on_look(look): called on the watch's thread right after each look, or None. look holds "qpc" (the counter's
+    ticks read just before the look), "took_ms", and what was read, in megabytes: "vram_mb", "card_used_mb",
+    "ram_mb", "private_mb" and "card_mb" (the card's size). A value Windows did not give has no key. An on_look
+    that raises is not called again."""
+
+    def __init__(self, pid, practice=False, every_s=EVERY_S, looks_path=None, on_look=None):
         self.peaks = (PracticePeaks if practice else CardPeaks)(pid)
         self.every_s = every_s
+        self.looks = LooksFile(looks_path, every_s) if looks_path else None
+        self.on_look = on_look
         self.flying, self.ending = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self._work, name="rbench-memory", daemon=True)
         self.thread.start()
@@ -159,20 +222,72 @@ class Watch:
                 self.flying.wait()
                 if self.ending.is_set():
                     return
+                began = self._ticks()
                 self.peaks.look()
+                self._hand_on(began)
                 self.ending.wait(self.every_s)
         finally:
             self.peaks.close()
 
+    def _ticks(self):
+        try:
+            return winutil.qpc()
+        except Exception:               # the look counts, its place in time is an extra
+            return None
+
+    def _hand_on(self, began):
+        """The look just taken: a row for the run's file, then on_look. Never raises into the watch."""
+        if began is None or (self.looks is None and self.on_look is None):
+            return
+        try:
+            took_ms = (winutil.qpc() - began) * 1000.0 / winutil.qpc_hz()
+            if self.looks is not None:
+                self.looks.add(began, self.peaks, took_ms)
+            if self.on_look is not None:
+                look = dict(self.peaks.last, qpc=began, took_ms=round(took_ms, 1))
+                if self.peaks.found.get("card_mb"):
+                    look["card_mb"] = self.peaks.found["card_mb"]
+                self.on_look(look)
+        except Exception:
+            self.on_look = None
+
     def close(self, timeout_s=5.0):
-        """The block for run.json, or None when nothing could be read."""
+        """The block for run.json, or None when nothing could be read. The file of looks is written here."""
         self.ending.set()
         self.flying.set()
         self.thread.join(timeout_s)
+        if self.looks is not None:
+            self.looks.close()
         return dict(self.peaks.found) if self.peaks.measured else None
 
 
 # ---------------------------------------------------------------- what a run holds
+
+def read_looks(run_dir):
+    """A run's memory.jsonl: {"card_mb", "every_s", "qpc_hz", "rows": [[qpc, vram_mb, card_used_mb, ram_mb,
+    private_mb, took_ms], ...]} with the rows sorted by qpc. None without the file, or when its first line is not
+    this file's head. A line that is not a list of six with a whole number first is left out (a cut-off last line).
+    Never raises."""
+    try:
+        with open(os.path.join(run_dir, LOOKS_NAME), "rb") as handle:
+            lines = handle.read().decode("utf-8-sig", errors="replace").split("\n")
+        head = json.loads(lines[0])
+    except Exception:                   # no file, no text, no JSON: this run has no looks to show
+        return None
+    if not isinstance(head, dict) or head.get("schema") != LOOKS_SCHEMA or head.get("columns") != list(LOOKS_COLUMNS):
+        return None
+    rows = []
+    for line in lines[1:]:
+        try:
+            row = json.loads(line) if line.strip() else None
+        except Exception:
+            continue
+        if isinstance(row, list) and len(row) == len(LOOKS_COLUMNS) and isinstance(row[0], int) \
+                and not isinstance(row[0], bool):
+            rows.append(row)
+    rows.sort(key=lambda row: row[0])
+    return {"card_mb": head.get("card_mb"), "every_s": head.get("every_s"), "qpc_hz": head.get("qpc_hz"), "rows": rows}
+
 
 def of_run(run):
     """{"vram_mb", "ram_mb", "card_mb", "card_used_mb"} of a run's record (each None when not recorded), or None when

@@ -34,6 +34,18 @@ def nearest_rank(sorted_values, p):
     return sorted_values[max(0, min(n - 1, index))]
 
 
+def median(sorted_values):
+    """The middle value of an ascending list; for an even count the mean of the middle two. ValueError when empty.
+
+    This is the median of the stutter rule (and of series.py's spike rule). The figures' p50 is the nearest rank.
+    """
+    count = len(sorted_values)
+    if count == 0:
+        raise ValueError("median of an empty list")
+    middle = count // 2
+    return sorted_values[middle] if count % 2 else (sorted_values[middle - 1] + sorted_values[middle]) / 2.0
+
+
 def low_fps(sorted_values, fraction):
     """Frame rate over the slowest ceil(n * fraction) frame times of an ascending list, as 1000 * k / sum.
 
@@ -170,3 +182,49 @@ def mean_of_zones(zones):
     if not values:
         return None
     return naive_sum(values) / len(values)
+
+
+# ---------------------------------------------------------------- stutters and unevenness
+
+# A stutter: a frame more than STUTTER_FACTOR times as long as the median frame of its zone (of a timed run: of the
+# recording), and longer than it by more than STUTTER_MIN_MS (so that a fast game's small wobble is none).
+STUTTER_FACTOR = 2.0
+STUTTER_MIN_MS = 4.0
+
+
+def is_stutter(value_ms, median_ms):
+    """The rule itself: "more than" on both sides."""
+    return value_ms > STUTTER_FACTOR * median_ms and value_ms - median_ms > STUTTER_MIN_MS
+
+
+def stutter_over_ms(median_ms):
+    """For showing only: frames longer than this are stutters. is_stutter is the rule."""
+    return max(STUTTER_FACTOR * median_ms, median_ms + STUTTER_MIN_MS)
+
+
+def stutter_figures(frametimes_ms):
+    """{"median_ms", "stutters", "stutter_lost_ms", "stutter_longest_ms"} of frame times in time order; None for an
+    empty list.
+
+    stutters is how many frames are stutters by is_stutter with the list's median. stutter_lost_ms is what they
+    took beyond the median, (frame time - median_ms) summed left to right in time order. stutter_longest_ms is the
+    longest of them, None when there is none.
+    """
+    if not frametimes_ms:
+        return None
+    middle = median(sorted(frametimes_ms))
+    found = [value for value in frametimes_ms if is_stutter(value, middle)]
+    return {"median_ms": middle, "stutters": len(found),
+            "stutter_lost_ms": naive_sum(value - middle for value in found),
+            "stutter_longest_ms": max(found) if found else None}
+
+
+def unevenness_pct(sorted_values):
+    """100 x (p75 - p25) / p50 of an ascending list, the three by nearest_rank: the width of the middle half of the
+    frame times as a share of the middle one. None when the list is empty or its p50 is not above 0."""
+    if not sorted_values:
+        return None
+    p50 = nearest_rank(sorted_values, 0.5)
+    if p50 <= 0:
+        return None
+    return 100.0 * (nearest_rank(sorted_values, 0.75) - nearest_rank(sorted_values, 0.25)) / p50

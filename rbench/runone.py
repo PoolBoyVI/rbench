@@ -21,11 +21,17 @@ prefix; the build block says which build of it ran. Every progress line is also 
 the typed events of design 7.3.4 (run_created, preflight, elevation, capture_ready, runner_started, runner_log,
 loading, world_reached, pass, stop_requested, runner_stopped, analysis, run_finished) through `emit`.
 
+A run that flies opens the feed of the Advanced page's live view (advlive.py) and hands it what its own threads have
+in hand: the runner's lines, the typed events, each flight's start mark, the memory looks. What the feed says of
+itself becomes run.json "live"; the looks of the measured lap are kept as memory.jsonl (memory.py); and when the
+analysis is over the run's frames are kept in the form the Advanced page reads (advcache.py). None of the three
+can fail a run.
+
 play_once starts a runner build the normal way (no proxy, hook, plugin, capture or settings.ini pins) with a fresh
 data folder, so that the player can make a settings profile or a free-roam save there.
 
 The other owners' modules (presets, settings_ini, presentmon, capture, elevate, analyse, checks_api, report,
-vendor, save, library) are imported late and by name, so that this module loads without them and a
+vendor, save, library, advcache) are imported late and by name, so that this module loads without them and a
 missing one is reported in words.
 """
 import importlib
@@ -41,8 +47,8 @@ import threading
 import time
 import traceback
 
-from . import (__version__, config, datadir, display, fileio, hosts, inputs, lock, memory, paths, providers, route,
-               runners, shots, streamline, supervise, virage, weather, winutil)
+from . import (__version__, advlive, config, datadir, display, fileio, hosts, inputs, lock, memory, paths, providers,
+               route, runners, shots, streamline, supervise, virage, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -61,6 +67,7 @@ OTHER_MODULES = {
     "presentmon": "measure", "analyse": "measure", "report": "measure",
     "vendor": "B",
     "capture": "D", "elevate": "D", "save": "B", "library": "E2",
+    "advcache": "advanced",
 }
 PRESENTMON_VERSION = "2.6.1"
 PLAY_PURPOSES = ("profile", "save")
@@ -683,6 +690,19 @@ def summarize(run_dir, log):
                 log("    " + line)
             event("analysis", step=step, done=True, failed="%s: %s" % (type(error).__name__, error))
     return flags
+
+
+def _keep_frames(cfg, run_dir, log):
+    """Keep the run's frames in the form the Advanced page reads, now that nothing is measured: the page can then
+    show this run while the job's next run flies, when it may not read a frame file. Raises no flag and never
+    raises: the page reads the frames itself when this did not work."""
+    try:
+        count = module("advcache").keep(cfg, run_dir)
+        if count is not None:
+            log("frames kept for the Advanced page (%d frames)" % count)
+    except Exception as error:
+        log("the frames were not kept for the Advanced page (%s: %s); the page reads them when it is opened"
+            % (type(error).__name__, error))
 
 
 def check_counts(run_dir):
@@ -1404,6 +1424,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         extra["RBENCH_FAKE_PREFIX"] = definition.prefix
         if os.environ.get("RBENCH_FAKE_FAIL"):
             extra["RBENCH_FAKE_FAIL"] = os.environ["RBENCH_FAKE_FAIL"]
+        if os.environ.get("RBENCH_FAKE_LIVELY") == "1":
+            extra["RBENCH_FAKE_LIVELY"] = "1"       # the practice runner's periodic lines move (fake_runner.py)
         if flight_file is not None:
             # The practice runner is a child without the launcher's variables: it cannot look the pin up itself.
             # It is told which version's start-up texts to play: the one the record names and the watch reads.
@@ -1668,11 +1690,23 @@ def _fly_source(run, prepared, passes):
     _, foreign, builds = blocking_names(cfg)
     winutil.keep_awake(True)
     _start_runner(run, prepared)
-    watch = memory.Watch(run.proc.pid, practice=run.fake)
+    # The Advanced page's live view: a feed that is handed what this run's threads have in hand anyway (the
+    # runner's lines, the typed events, the flights' start marks, the memory looks). It reads and writes nothing.
+    feed = advlive.open(run.record.get("id"), (run.record.get("job") or {}).get("id"), run.record,
+                        speed=run.timing.speed, practice=run.fake, capture=run.capture, pid=run.proc.pid,
+                        now=winutil.qpc)
+    watch = memory.Watch(run.proc.pid, practice=run.fake, looks_path=os.path.join(run.run_dir, memory.LOOKS_NAME),
+                         on_look=feed.memory)
 
     def emit(type, **data):
+        feed.event(type, data)          # before the memory watch: its first look of a flight must find the flight
         watch.event(type, data)
         run.event(type, **data)
+
+    def on_flight(entry, ticks, hwnd):
+        feed.flight(entry, ticks)
+        if shooter is not None:
+            shooter.flight(entry, ticks, hwnd)
     # The supervisor gets the run's provider: it asks runners.traits(provider) what is pressed and how the first
     # phase is worded, and providers.start_watch for the watch of that phase. The watch reads the log that says
     # whether the flight code was loaded (for VIrage's flight file the proxy's own log, <run>\proxy.log) and, for
@@ -1682,14 +1716,15 @@ def _fly_source(run, prepared, passes):
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
         bring_to_front=not run.fake, emit=emit, foreign_folder=foreign_folder(cfg),
-        frame_file_bytes=getattr(run.capture, "bytes_so_far", None), flight_file=prepared.get("flight_file"))
+        frame_file_bytes=getattr(run.capture, "bytes_so_far", None), flight_file=prepared.get("flight_file"),
+        on_line=feed.line)
     shooter = shots.Shooter(run.run_dir, log, speed=run.timing.speed, fake=run.fake,
                             hours=run.screenshots) if run.screenshots else None
-    if shooter is not None:
-        run.supervisor.on_flight = shooter.flight
+    run.supervisor.on_flight = on_flight
     try:
         outcome = run.supervisor.run()
     finally:
+        feed.end()                      # first: no look at the frame file from here on, the capture is stopped below
         used = watch.close()
         if used is not None:
             run.record["memory"] = used
@@ -1697,6 +1732,11 @@ def _fly_source(run, prepared, passes):
             run.record["screenshots"] = shooter.close()
     if used is not None:
         log("memory in the measured lap: %s" % memory.words(memory.of_run(run.record)))
+    try:
+        run.record["live"] = feed.account()
+        log("live view: %s" % advlive.words(run.record["live"]))
+    except Exception:
+        pass                            # an extra must not fail a run that flew
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags
     for key in ("hook_ready", "first_event", "finished"):
@@ -2052,6 +2092,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         # ---- 8. analyse, also a failed run, for the passes that finished
         if not state.hurry:
             state.flags += summarize(state.run_dir, log)
+            _keep_frames(state.cfg, state.run_dir, log)
     except KeyboardInterrupt:
         log("interrupted during the analysis")
         state.flags.append("analysis_interrupted")

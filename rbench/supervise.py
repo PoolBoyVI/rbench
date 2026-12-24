@@ -164,9 +164,10 @@ class Supervisor:
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
                  foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
-                 foreign_folder=None, frame_file_bytes=None, on_flight=None, flight_file=None):
+                 foreign_folder=None, frame_file_bytes=None, on_flight=None, flight_file=None, on_line=None):
         self.proc = proc
         self.on_flight = on_flight                      # on_flight(pass entry, start ticks, window), or None
+        self.on_line = on_line                          # on_line(text): every line of the runner's log, or None
         self.frame_file_bytes = frame_file_bytes        # the capture's look at its file's size, or None
         self.flight_started_bytes = None
         self.next_recording_look = None     # before the first flight: do frames arrive at all?
@@ -280,6 +281,11 @@ class Supervisor:
             made = _BEING_MADE.search(line)
             if made:
                 self.being_made = int(made.group(1))
+            if self.on_line is not None:
+                try:
+                    self.on_line(line)
+                except Exception:                       # an extra must not end a flight, and is not asked again
+                    self.on_line = None
             found = runners.progress_marker(line)
             if found is None:
                 continue

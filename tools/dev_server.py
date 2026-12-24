@@ -19,7 +19,9 @@ actions are simulated (rbench/api.py). Nothing of this PC's real data is read or
     GitHub links) is given; the pickers answer --pick-folder / --pick-file (else "cancelled").
 
 --demo copies the constructed runs of tests\fixtures into the runs folder, so the Runs, Compare and Run screens
-have something to show. --setup-done marks the setup as done (the main screens instead of the wizard).
+have something to show, and makes the ten constructed runs of tests\fixtures\advanced\make_runs.py there (runs with
+frame files, logs of the game and memory readings, about 60 MB), so the Advanced screen has too. --setup-done marks
+the setup as done (the main screens instead of the wizard).
 """
 import argparse
 import os
@@ -106,6 +108,28 @@ def copy_demo_runs(cfg, repo=REPO):
     return copied
 
 
+def make_demo_runs(cfg, repo=REPO):
+    """Make the constructed runs of the Advanced screen in the runs folder (those not there yet); returns their
+    ids. They are made in code by tests/fixtures/advanced/make_runs.py: nothing of them is committed."""
+    from rbench import paths
+    folder = os.path.join(repo, "tests", "fixtures", "advanced")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    import make_runs
+    runs = paths.runs_dir(cfg)
+    made = make_runs.write(runs)
+    try:
+        from rbench import report
+        for name in made:
+            try:
+                report.write_report(os.path.join(runs, name))
+            except Exception:
+                pass
+    except ImportError:
+        pass
+    return made
+
+
 class DevBridge:
     """The host bridge of a browser session (hostbridge.ShellBridge): pickers answer the paths given on the command
     line, and folders and links open only with --shell."""
@@ -124,7 +148,9 @@ def parse(argv):
     parser.add_argument("--fake", action="store_true", help="fake mode (required: the only mode of this tool)")
     parser.add_argument("--data", help="the data root (default: a new folder in the temp folder)")
     parser.add_argument("--keep", action="store_true", help="keep a temp data root at the end")
-    parser.add_argument("--demo", action="store_true", help="copy the constructed fixture runs into the runs folder")
+    parser.add_argument("--demo", action="store_true",
+                        help="copy the constructed fixture runs into the runs folder and make those of the "
+                             "Advanced screen")
     parser.add_argument("--setup-done", action="store_true", help="mark the setup as done")
     parser.add_argument("--port", type=int, default=0, help="the port (default: one the system picks)")
     parser.add_argument("--web", help="the page's folder (default rbench\\web)")
@@ -152,6 +178,13 @@ def main(argv=None):
     from rbench import api as api_module
     cfg = fake_config(root, setup_done=args.setup_done)
     demo = copy_demo_runs(cfg) if args.demo else []
+    constructed = []
+    if args.demo:
+        try:
+            constructed = make_demo_runs(cfg)
+        except Exception as error:              # the page is worth serving without them
+            print("  demo runs : those of the Advanced screen could not be made (%s: %s)"
+                  % (type(error).__name__, error), flush=True)
     bridge = DevBridge.make(args.shell, args.pick_folder, args.pick_file)
     app = api_module.Api(cfg, bridge=bridge)
     httpd = server.AppServer(app, web_dir=os.path.abspath(args.web) if args.web else server.WEB_DIR,
@@ -160,8 +193,8 @@ def main(argv=None):
     app.startup(background=False, check_updates=False)
     print("rbench dev server (fake mode)", flush=True)
     print("  data root : %s%s" % (root, " (temporary)" if made and not args.keep else ""), flush=True)
-    if demo:
-        print("  demo runs : %d copied" % len(demo), flush=True)
+    if args.demo:
+        print("  demo runs : %d copied, %d made" % (len(demo), len(constructed)), flush=True)
     print("  open      : %s" % url, flush=True)
     print("  (Enter: a new start address; Ctrl+C: stop)" if not args.no_input else "  (Ctrl+C: stop)", flush=True)
     if args.open:

@@ -1,0 +1,32 @@
+{
+ "request": {"method": "GET", "path": "/api/advanced/live", "query": {"after": ["55"]}, "body": null}, "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-live-1", "state": "flying", "job": "J20261203T110000Z",
+  "run": "20261203T110000Z-alder-a", "practice": true, "speed": 5.0, "capture": "fake", "estimate_left_s": 5,
+  "run_s": 33.239,
+  "pass": {
+   "pass": 2, "zone": 1, "name": "island-road", "measured": true, "planned_s": 60, "window_s": 12.0, "phase": "half",
+   "flight_s": null, "elapsed_s": 7.292},
+  "passes": [
+   {
+    "pass": 1, "zone": 1, "name": "island-road", "measured": false, "planned_s": 60, "window_s": 12.0,
+    "phase": "finished", "flight_s": 12.0, "game_reports": 12, "game_fps": 30.2, "shader_reports": 2,
+    "shader_most": 9, "hitch_lines": 1, "hitch_longest_ms": 83.2, "stall_lines": 1},
+   {
+    "pass": 2, "zone": 1, "name": "island-road", "measured": true, "planned_s": 60, "window_s": 12.0, "phase": "half",
+    "flight_s": null, "game_reports": 6, "game_fps": 30.4, "shader_reports": 0, "shader_most": 0, "hitch_lines": 1,
+    "hitch_longest_ms": 83.2, "stall_lines": 0}],
+  "game": {"lines": 67, "lag_ms": 20}, "memory": {"card_mb": 12288.0}, "frames": {"state": "on", "note": null},
+  "first": 1, "last": 56, "dropped": 0, "more": false,
+  "points": [
+   {
+    "seq": 56, "kind": "stretch", "source": "game", "pass": 2, "s": 5.317, "run_s": 31.264, "len_s": 1.0, "n": 146,
+    "fps": 29.2, "mean_ms": 34.2, "min_ms": 30.8, "p25_ms": null, "p50_ms": 34.2, "p75_ms": null, "p95_ms": 37.7,
+    "p99_ms": 41.1, "max_ms": 83.2, "never_shown": null, "stutters": 1, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 0, "draws_dropped": 0}],
+  "next_s": 1.0,
+  "cost": {
+   "asked": 18, "lines": 83, "read": 67, "points": 56, "parse_ms": 4.69, "lag_ms": {"mean": 10, "max": 20},
+   "frames": {
+    "looks": 15, "opens": 16, "failed_opens": 0, "bytes": 350134, "rows": 1304, "candles": 17, "wall_ms": 6.0,
+    "cpu_ms": 5.2, "longest_look_ms": 1.2, "cut_short": 0, "jumps": 0, "state": "on"}}}}

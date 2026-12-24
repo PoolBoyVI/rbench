@@ -1,0 +1,98 @@
+{
+ "request": {
+  "method": "POST", "path": "/api/advanced/table", "query": null,
+  "body": {"rows": "runs", "limit": 3, "base": {"kind": "build_before"}}},
+ "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-table-1", "rows": "runs", "total": 10, "matched": 10, "offset": 0, "limit": 3,
+  "columns": [
+   {
+    "id": "created_utc", "title": "Date (UTC)", "unit": null, "type": "time", "level": "run", "group": "run",
+    "better": null},
+   {"id": "runner", "title": "Runner", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
+   {
+    "id": "build_label", "title": "Build", "unit": null, "type": "text", "level": "run", "group": "run",
+    "better": null},
+   {"id": "preset", "title": "Preset", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
+   {
+    "id": "zones", "title": "Zones flown", "unit": null, "type": "list", "level": "run", "group": "run",
+    "better": null},
+   {"id": "verdict", "title": "Verdict", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
+   {
+    "id": "fps", "title": "Frame rate", "unit": "fps", "type": "number", "level": "both", "group": "speed",
+    "better": "higher"},
+   {
+    "id": "change_fps_pct", "title": "Frame rate against the base", "unit": "%", "type": "number", "level": "both",
+    "group": "speed", "better": "higher"},
+   {
+    "id": "low_1pct_fps", "title": "1 % low", "unit": "fps", "type": "number", "level": "both", "group": "smoothness",
+    "better": "higher"},
+   {
+    "id": "low_0_1pct_fps", "title": "0.1 % low", "unit": "fps", "type": "number", "level": "both",
+    "group": "smoothness", "better": "higher"},
+   {
+    "id": "p50_ms", "title": "Median frame time", "unit": "ms", "type": "number", "level": "both", "group": "speed",
+    "better": "lower"},
+   {
+    "id": "worst_ms", "title": "Worst frame", "unit": "ms", "type": "number", "level": "both", "group": "smoothness",
+    "better": "lower"},
+   {
+    "id": "stutters", "title": "Stutters", "unit": null, "type": "number", "level": "both", "group": "smoothness",
+    "better": "lower"},
+   {
+    "id": "stutter_lost_ms", "title": "Time lost to stutters", "unit": "ms", "type": "number", "level": "both",
+    "group": "smoothness", "better": "lower"},
+   {
+    "id": "unevenness_pct", "title": "Unevenness", "unit": "%", "type": "number", "level": "both",
+    "group": "smoothness", "better": "lower"},
+   {
+    "id": "vram_mb", "title": "Video memory (game)", "unit": "MB", "type": "number", "level": "both",
+    "group": "memory", "better": null},
+   {
+    "id": "shader_reports", "title": "Reports with shaders being built", "unit": null, "type": "number",
+    "level": "both", "group": "shaders", "better": "lower"},
+   {
+    "id": "never_shown_pct", "title": "Frames never shown", "unit": "%", "type": "number", "level": "both",
+    "group": "health", "better": "lower"}],
+  "data": [
+   {
+    "key": "20261202T100000Z-alder-a", "run": "20261202T100000Z-alder-a", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
+    "problem": null,
+    "cells": [
+     "2026-12-02T10:00:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", [1, 2, 3, 4, 5, 6],
+     "valid_with_warnings", 65.18297867810094, 12.75, 54.13507040025715, 28.865849237133332, 15.3109, 84.0, null,
+     null, null, 7810.0, 0, 0.0],
+    "change": {
+     "fps_pct": 12.75, "p50_pct": -11.28, "low_pct": 18.07, "word": "faster", "marked": true,
+     "why": ["Compare would not rank these two together. They differ in: zones."],
+     "against": {
+      "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}}},
+   {
+    "key": "20261202T093000Z-alder-b", "run": "20261202T093000Z-alder-b", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
+    "problem": null,
+    "cells": [
+     "2026-12-02T09:30:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "b", [1, 2], "valid_with_warnings",
+     83.87106958003199, 45.07, 71.10592953050374, 42.838460837468546, 11.9115, 70.0, null, null, null, 7810.0, 0, 0.0],
+    "change": {
+     "fps_pct": 45.07, "p50_pct": -30.98, "low_pct": 55.08, "word": "faster", "marked": true,
+     "why": ["Compare would not rank these two together. They differ in: preset."],
+     "against": {
+      "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}}},
+   {
+    "key": "20261201T111000Z-spruce-a", "run": "20261201T111000Z-spruce-a", "zone": null, "pass": null,
+    "runner": "spruce", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
+    "problem": null,
+    "cells": [
+     "2026-12-01T11:10:00Z", "spruce", "v3.0.0 (release, exe 0c0c0c0c)", "a", [1, 2], "valid_with_warnings",
+     38.769164945618, null, 23.228905892338172, 12.88659793814433, 25.6026, 110.0, null, null, null, 10950.0, 0, 0.0],
+    "change": {
+     "fps_pct": null, "p50_pct": null, "low_pct": null, "word": null, "marked": true,
+     "why": ["There is nothing to set this row against."], "against": null}}],
+  "base": {"kind": "build_before"},
+  "index": {"runs": 10, "read": 10, "building": false, "frames_read": 0, "frames_to_read": 10, "problem": null},
+  "notes": [
+   "Stutters, time lost to stutters and unevenness need every frame of a run. rbench has not read the frames of some of these runs yet."]}}

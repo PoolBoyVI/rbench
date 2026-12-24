@@ -9,8 +9,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import http.client
+import importlib.util
+import inspect
 import io
 import json
+import re
 import shutil
 import threading
 import time
@@ -49,6 +52,11 @@ DESIGN_TABLE = [
     ("GET", "/api/runs/<id>/checks"), ("GET", "/api/runs/<id>/frames"), ("GET", "/api/runs/<id>/histogram"),
     ("GET", "/api/runs/<id>/report.md"), ("GET", "/api/runs/<id>/screenshots/<name>"), ("PUT", "/api/runs/<id>"), ("POST", "/api/runs/<id>/open-folder"),
     ("POST", "/api/runs/<id>/export"), ("POST", "/api/compare"), ("POST", "/api/compare/export"),
+    ("GET", "/api/advanced/columns"), ("POST", "/api/advanced/table"), ("POST", "/api/advanced/read"),
+    ("GET", "/api/advanced/runs/<id>"), ("GET", "/api/advanced/runs/<id>/candles"),
+    ("GET", "/api/advanced/runs/<id>/frames"), ("GET", "/api/advanced/runs/<id>/marks"),
+    ("POST", "/api/advanced/overlay"), ("GET", "/api/advanced/page"), ("PUT", "/api/advanced/page"),
+    ("GET", "/api/advanced/live"),
     ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/data/move"), ("GET", "/api/runtimes"),
     ("POST", "/api/runtimes/install"), ("POST", "/api/runtimes/verify"), ("GET", "/api/hook"),
     ("POST", "/api/hook/verify"), ("GET", "/api/vise"), ("POST", "/api/vise/install"),
@@ -148,6 +156,15 @@ def error_code(test, data, code):
     test.assertIsInstance(data["error"]["message"], str)
 
 
+def forget_advanced(test):
+    """What the Advanced tab's engine keeps for as long as the app runs (the list of runs, the files of the runs
+    read last, the live feed) is dropped now and when the test ends: it must not outlive a test's data folder."""
+    for name in ("advindex", "advmarks", "advlive"):
+        module = api._module(name)
+        module.forget()
+        test.addCleanup(module.forget)
+
+
 def http_session(url):
     """(connection factory, cookie) after the one-time start address."""
     parts = urllib.parse.urlsplit(url)
@@ -169,8 +186,19 @@ class Contract(unittest.TestCase):
         for method, pattern, name in api.ROUTES:
             self.assertTrue(callable(getattr(api.Api, name)), name)
 
+    def test_no_route_hides_another(self):
+        """Every row's own path, with x for each of its parameters, reaches that row's handler: no pattern that
+        stands earlier in the table takes it."""
+        for method, pattern, name in api.ROUTES:
+            with self.subTest(route="%s %s" % (method, pattern)):
+                found, params, matched = api.match(method, re.sub(r"<[a-z]+>", "x", pattern))
+                self.assertEqual((found, matched), (name, pattern))
+                self.assertEqual(sorted(params), sorted(re.findall(r"<([a-z]+)>", pattern)))
+                self.assertEqual(set(params.values()) - {"x"}, set())
+
     def test_every_route_answers_its_documented_shape(self):
         env = Env(self)
+        forget_advanced(self)
         env.copy_runs()
         added, exe = env.add_runner("my-alder")
         self.runner, self.build = added["runner"], added["build"]
@@ -613,6 +641,237 @@ class Contract(unittest.TestCase):
                                                        "fmt": "md"})
         self.assertTrue(os.path.isfile(data["path"]))
 
+    # The Advanced tab's routes. Each case is written for the finished route: a case fails by name until the
+    # package that builds its route is in.
+
+    def advanced_table(self, body):
+        """The table's answer once the list of runs is whole: asked again while it is still being made."""
+        data = self.ok("POST", "/api/advanced/table", dict(body, fresh=True))
+        for _ in range(50):
+            if not data["index"]["building"]:
+                break
+            data = self.ok("POST", "/api/advanced/table", body)
+        self.assertFalse(data["index"]["building"], "the list of runs is whole after 50 requests")
+        return data
+
+    def case_advanced_columns(self):
+        data = self.ok("GET", "/api/advanced/columns")
+        keys(self, data, "schema", "columns", "groups", "ops", "defaults", "limits", "explain", "frames_states")
+        self.assertEqual(data["schema"], "rbench-advanced-columns-1")
+        for column in data["columns"]:
+            keys(self, column, "id", "title", "unit", "type", "level", "group", "better")
+            self.assertIn(column["type"], data["ops"])
+            self.assertIn(column["group"], [group for group, _title in data["groups"]])
+        ids = [column["id"] for column in data["columns"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len(ids), 100)
+        for name in ("fps", "stutters", "stutter_lost_ms", "unevenness_pct", "live_frames_read"):
+            self.assertIn(name, ids)
+        self.assertEqual([len(data["defaults"][rows]) for rows in ("runs", "zones")], [18, 18])
+        for rows in ("runs", "zones"):
+            self.assertEqual([name for name in data["defaults"][rows] if name not in ids], [], rows)
+        keys(self, data["limits"], "rows", "default_rows", "filters", "sort", "candles", "frames", "overlay", "steps_s")
+        self.assertEqual(len(data["limits"]["steps_s"]), 10)
+        self.assertEqual([name for name in data["explain"] if name not in ids], [])
+        self.assertIn("more than 2 times", data["explain"]["stutters"])
+        self.assertEqual(sorted(data["frames_states"]), ["live", "none", "not_read", "ready"])
+
+    def case_advanced_table(self):
+        data = self.advanced_table({"rows": "runs"})
+        keys(self, data, "schema", "rows", "total", "matched", "offset", "limit", "columns", "data", "base", "index",
+             "notes")
+        self.assertEqual((data["schema"], data["rows"], data["base"]), ("rbench-advanced-table-1", "runs", None))
+        keys(self, data["index"], "runs", "read", "building", "frames_read", "frames_to_read", "problem")
+        self.assertEqual([column["id"] for column in data["columns"]],
+                         self.ok("GET", "/api/advanced/columns")["defaults"]["runs"])
+        self.assertIn(ALDER_RUN, [row["run"] for row in data["data"]])
+        for row in data["data"]:
+            keys(self, row, "key", "run", "zone", "pass", "runner", "verdict", "status", "frames_state", "problem",
+                 "cells")
+            self.assertEqual(len(row["cells"]), len(data["columns"]))
+            self.assertNotIn("change", row)
+        zones = self.advanced_table({"rows": "zones", "runs": [ALDER_RUN]})
+        self.assertEqual([(row["run"], row["zone"]) for row in zones["data"]], [(ALDER_RUN, 1), (ALDER_RUN, 2)])
+        against = self.advanced_table({"rows": "runs", "base": {"kind": "run", "id": ALDER_RUN}})
+        self.assertEqual((against["base"]["kind"], against["base"]["id"]), ("run", ALDER_RUN))
+        for row in against["data"]:
+            keys(self, row["change"], "fps_pct", "p50_pct", "low_pct", "word", "marked", "why", "against")
+        own = [row["change"] for row in against["data"] if row["run"] == ALDER_RUN]
+        self.assertEqual([(change["fps_pct"], change["word"]) for change in own], [(0.0, "the base")])
+        code, wrong, _ = self.env.call("POST", "/api/advanced/table", {"columns": ["price"]})
+        self.assertEqual(code, 400)
+        error_code(self, wrong, "invalid")
+        self.assertEqual(self.env.call("POST", "/api/advanced/table", ["not", "an", "object"])[0], 400)
+        self.assertEqual(self.env.call("POST", "/api/advanced/table",
+                                       {"base": {"kind": "run", "id": "20991231T000000Z-none-a"}})[0], 404)
+
+    def case_advanced_read(self):
+        # A run without a frame file has nothing to read: no task is started.
+        self.assertEqual(self.ok("POST", "/api/advanced/read", {"runs": [ALDER_RUN]}),
+                         {"task": None, "runs": 0, "bytes": 0})
+        code, wrong, _ = self.env.call("POST", "/api/advanced/read", {"runs": "x"})
+        self.assertEqual(code, 400)
+        error_code(self, wrong, "invalid")
+
+    def case_advanced_run(self):
+        data = self.ok("GET", "/api/advanced/runs/%s" % SERIES_RUN)
+        keys(self, data, "schema", "run", "status", "verdict", "runner", "runner_name", "build_label", "label",
+             "created_utc", "frames_state", "frames_problem", "practice_speed", "passes", "start", "memory")
+        self.assertEqual((data["schema"], data["run"]), ("rbench-advanced-run-1", SERIES_RUN))
+        self.assertIn(data["frames_state"], ("not_read", "ready"))
+        self.assertEqual([(entry["pass"], entry["zone"], entry["measured"]) for entry in data["passes"]],
+                         [(1, 1, True), (2, 2, True)])
+        for entry in data["passes"]:
+            keys(self, entry, "pass", "zone", "name", "measured", "planned_s", "duration_s", "complete", "reason",
+                 "since_start_s", "fps", "frames", "median_ms", "stutters", "stutter_over_ms", "worst")
+        self.assertTrue(data["start"])
+        for step in data["start"]:
+            keys(self, step, "step", "text", "at_s", "took_s")
+        keys(self, data["memory"], "looks", "peaks")
+        for wrong in ("20991231T000000Z-none-a", ".."):
+            self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s" % wrong)[0], 404, wrong)
+
+    def case_advanced_candles(self):
+        path = "/api/advanced/runs/%s/candles" % SERIES_RUN
+        data = self.ok("GET", path, query={"pass": ["1"], "step": ["1"]})
+        keys(self, data, "schema", "run", "scope", "origin", "from_s", "to_s", "span_s", "step_s", "steps_s",
+             "frames", "usual", "parts", "notes", "part", "s", "len_s", "n", "min_ms", "p25_ms", "p50_ms", "p75_ms",
+             "max_ms", "mean_ms", "never_shown", "stutters", "stutter_lost_ms", "fps")
+        self.assertEqual((data["schema"], data["scope"], data["origin"], data["frames"], data["step_s"]),
+                         ("rbench-advanced-candles-1", "pass", "pass_start", 237, 1.0))
+        # Six stretches of a second; the last takes what is left over. The frame of 120 ms is a stutter.
+        self.assertEqual((data["s"], data["n"]), ([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], [39, 37, 40, 40, 40, 41]))
+        self.assertEqual((data["max_ms"][1], data["stutters"], data["stutter_lost_ms"][1], data["fps"][0]),
+                         (120.0, [0, 1, 0, 0, 0, 0], 95.0, 39.0))
+        whole = self.ok("GET", path, query={"whole": ["1"]})
+        self.assertEqual([part["kind"] for part in whole["parts"]], ["before", "pass", "between", "pass", "after"])
+        for query, status in (({}, 400), ({"pass": ["one"]}, 400), ({"pass": ["1"], "lap": ["measured"]}, 400),
+                              ({"pass": ["1"], "step": ["3"]}, 400), ({"pass": ["1"], "from": ["soon"]}, 400),
+                              ({"pass": ["9"]}, 404), ({"lap": ["warm"]}, 404)):
+            with self.subTest(query=query):
+                code, wrong, _ = self.env.call("GET", path, query=query)
+                self.assertEqual(code, status, wrong)
+                error_code(self, wrong, "invalid" if status == 400 else "not_found")
+        code, none, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % ALDER_RUN, query={"pass": ["1"]})
+        self.assertEqual(code, 404)
+        self.assertEqual(none["error"]["message"], "This run has no frame file, so there are no frames to show.")
+
+    def case_advanced_frames(self):
+        path = "/api/advanced/runs/%s/frames" % SERIES_RUN
+        data = self.ok("GET", path, query={"pass": ["1"], "from": ["1"], "to": ["1.2"]})
+        keys(self, data, "schema", "run", "scope", "origin", "from_s", "to_s", "frames", "parts", "t_s", "ms", "part",
+             "never_shown", "stutters", "notes")
+        self.assertEqual((data["schema"], data["frames"]), ("rbench-advanced-frames-1", 5))
+        self.assertEqual((data["ms"], data["stutters"], data["never_shown"]),
+                         ([120.0, 25.0, 25.0, 25.0, 25.0], [0], []))
+        code, wrong, _ = self.env.call("GET", path, query={"pass": ["1"], "to": ["1.2"]})
+        self.assertEqual(code, 400)
+        error_code(self, wrong, "invalid")
+
+    def case_advanced_marks(self):
+        path = "/api/advanced/runs/%s/marks" % SERIES_RUN
+        data = self.ok("GET", path, query={"pass": ["1"]})
+        keys(self, data, "schema", "run", "scope", "origin", "from_s", "to_s", "left_out", "marks", "sources", "series")
+        self.assertEqual((data["schema"], data["run"], data["scope"]), ("rbench-advanced-marks-1", SERIES_RUN, "pass"))
+        for mark in data["marks"]:
+            keys(self, mark, "kind", "source", "at_s", "within_s", "about", "text")
+        self.assertEqual([mark["text"] for mark in data["marks"] if mark["kind"] == "checkpoint"],
+                         ["a quarter of the flight", "half of the flight", "three quarters of the flight"])
+        keys(self, data["sources"], "route", "game", "rbench")
+        keys(self, data["series"], "game", "memory")
+        # This run has the route's events and nothing else: each thing it lacks is said in a sentence.
+        self.assertTrue(data["sources"]["route"]["known"])
+        for name in ("game", "rbench"):
+            self.assertFalse(data["sources"][name]["known"], name)
+            self.assertTrue(data["sources"][name]["text"], name)
+        self.assertFalse(data["series"]["game"]["known"])
+        memory = data["series"]["memory"]
+        self.assertEqual((memory["known"], memory["peaks"], memory["text"]),
+                         (False, None, "This run has no memory figures."))
+        self.assertEqual(self.env.call("GET", path)[0], 400)
+
+    def case_advanced_overlay(self):
+        data = self.ok("POST", "/api/advanced/overlay", {"runs": [SERIES_RUN], "zone": 2})
+        keys(self, data, "schema", "zone", "name", "lap", "step_s", "steps_s", "difference_step_s", "base", "runs",
+             "differences", "only_one_stuttered", "place", "notes")
+        self.assertNotIn("biggest", data)
+        self.assertEqual((data["schema"], data["zone"], data["lap"], data["base"], data["differences"]),
+                         ("rbench-advanced-overlay-1", 2, "measured", "A", []))
+        self.assertEqual([(run["label"], run["id"], run["base"]) for run in data["runs"]], [("A", SERIES_RUN, True)])
+        keys(self, data["runs"][0], "label", "id", "base", "pass", "duration_s", "left_out", "place", "candles",
+             "verdict", "status", "against_base")
+        self.assertEqual(data["runs"][0]["against_base"], {"marked": False, "why": []})
+        keys(self, data["runs"][0]["candles"], "s", "len_s", "n", "p50_ms", "stutters", "stutter_lost_ms", "fps")
+        five = ["2026110%dT090000Z-alder-a" % number for number in range(1, 6)]
+        for body in ({"runs": five, "zone": 2}, {"runs": [SERIES_RUN], "zone": "two"}, {"runs": SERIES_RUN, "zone": 2},
+                     {"runs": [SERIES_RUN], "zone": 2, "base": ALDER_RUN},
+                     {"runs": [SERIES_RUN], "zone": 2, "lap": "cold"}, ["not", "an", "object"]):
+            with self.subTest(body=body):
+                code, wrong, _ = self.env.call("POST", "/api/advanced/overlay", body)
+                self.assertEqual(code, 400, wrong)
+                error_code(self, wrong, "invalid")
+        self.assertEqual(self.env.call("POST", "/api/advanced/overlay", {"runs": [SERIES_RUN], "zone": 9})[0], 404)
+
+    ADVANCED_PAGE = {
+        "schema": "rbench-advanced-page-1",
+        "table": {"rows": "zones", "columns": ["runner", "build_label", "zone", "fps", "stutters"],
+                  "sort": [{"key": "stutters", "dir": "desc"}],
+                  "filters": [{"key": "stutters", "op": "ge", "value": 3}], "q": ""},
+        "screens": [{"name": "Zones that stutter", "rows": "zones",
+                     "columns": ["runner", "build_label", "zone", "fps", "stutters"],
+                     "sort": [{"key": "stutters", "dir": "desc"}],
+                     "filters": [{"key": "stutters", "op": "ge", "value": 3}], "q": ""}],
+        "chart": {"type": "line", "scale": "all", "scope": "flight", "step_s": None,
+                  "panes": ["stutters", "memory"], "marks": ["checkpoint"]},
+        "watch": [ALDER_RUN], "base": {"kind": "run", "id": ALDER_RUN},
+        "layout": {"panes": [{"id": "chart", "size": None, "open": True},
+                             {"id": "table", "size": None, "open": False}]},
+        "colours": {"change": "none"}, "live": {"open_on_start": True, "measured": False}}
+
+    def case_advanced_page_get(self):
+        data = self.ok("GET", "/api/advanced/page")
+        self.assertEqual(sorted(data), ["problem", "saved", "settings"])
+        self.assertEqual((data["problem"], data["saved"]), (None, False))
+        self.assertEqual(sorted(data["settings"]), ["base", "chart", "colours", "layout", "live", "schema", "screens",
+                                                    "table", "watch"])
+        self.assertEqual(data["settings"]["live"], {"open_on_start": False, "measured": False})
+        self.assertFalse(os.path.exists(paths.advanced_page_path(self.env.cfg)), "a look writes no file")
+
+    def case_advanced_page_put(self):
+        document = json.loads(json.dumps(self.ADVANCED_PAGE))
+        saved = self.ok("PUT", "/api/advanced/page", document)
+        self.assertEqual(saved, {"settings": self.ADVANCED_PAGE, "problem": None, "saved": True})
+        path = paths.advanced_page_path(self.env.cfg)
+        self.assertEqual(os.path.normcase(os.path.dirname(path)), os.path.normcase(self.env.work))
+        with open(path, encoding="utf-8-sig") as handle:
+            self.assertEqual(json.load(handle), self.ADVANCED_PAGE)
+        self.assertEqual(self.ok("GET", "/api/advanced/page"),
+                         {"settings": self.ADVANCED_PAGE, "problem": None, "saved": True})
+        for wrong in ({"zoom": 1}, {"live": {"measured": "yes"}}, ["not", "an", "object"]):
+            with self.subTest(document=wrong):
+                code, answer, _ = self.env.call("PUT", "/api/advanced/page", wrong)
+                self.assertEqual(code, 400, answer)
+                error_code(self, answer, "invalid")
+        self.assertEqual(self.ok("GET", "/api/advanced/page")["settings"], self.ADVANCED_PAGE,
+                         "a document that was refused changes nothing")
+
+    def case_advanced_live(self):
+        data = self.ok("GET", "/api/advanced/live")
+        keys(self, data, "schema", "state", "job", "run", "practice", "speed", "capture", "estimate_left_s", "run_s",
+             "pass", "passes", "game", "memory", "frames", "first", "last", "dropped", "more", "points", "next_s",
+             "cost")
+        self.assertEqual(len(data), 21)
+        self.assertEqual(data["schema"], "rbench-advanced-live-1")
+        self.assertIn(data["state"], ("idle", "ended"), "no job flies when this case runs")
+        self.assertIsNone(data["next_s"])
+        self.assertIsNone(data["estimate_left_s"])
+        keys(self, data["frames"], "state", "note")
+        self.assertEqual(self.ok("GET", "/api/advanced/live", query={"after": [str(10 ** 9)], "measured": ["1"]})[
+            "points"], [])
+        code, wrong, _ = self.env.call("GET", "/api/advanced/live", query={"after": ["soon"]})
+        self.assertEqual(code, 400)
+        error_code(self, wrong, "invalid")
+
     def case_settings_get(self):
         data = self.ok("GET", "/api/settings")
         keys(self, data, "schema", "setup_done", "defaults", "updates", "capture")
@@ -1045,6 +1304,212 @@ class Cancel(unittest.TestCase):
                     and event["data"]["task"] == task_id]
         self.assertEqual([item["status"] for item in finished], ["cancelled"])
         return snapshot
+
+
+class Advanced(unittest.TestCase):
+    """The Advanced tab's routes beside a benchmark: nothing heavy is read then, and only the table makes the list
+    of runs."""
+
+    JOB = {"job": "J20261203T100000Z", "run": None, "index": 1, "of": 1}
+    HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They "
+                 "can be shown when the benchmark has finished.")
+
+    def setUp(self):
+        self.env = Env(self)
+        forget_advanced(self)
+
+    def beside_a_job(self):
+        return mock.patch.object(self.env.api, "busy", return_value=dict(self.JOB))
+
+    def maker(self):
+        spec = importlib.util.spec_from_file_location(
+            "rbench_advanced_runs", os.path.join(TESTS, "fixtures", "advanced", "make_runs.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def table(self, body):
+        """The table's answer once the list of runs is whole."""
+        code, data, _ = self.env.call("POST", "/api/advanced/table", dict(body, fresh=True))
+        for _ in range(50):
+            self.assertEqual(code, 200, data)
+            if not data["index"]["building"]:
+                break
+            code, data, _ = self.env.call("POST", "/api/advanced/table", body)
+        return data
+
+    def test_a_first_reading_is_held_back_beside_a_job(self):
+        self.env.copy_runs()
+        path = "/api/advanced/runs/%s/candles" % SERIES_RUN
+        cache = os.path.join(paths.advanced_cache_dir(self.env.cfg), "frames")
+        with self.beside_a_job():
+            for route in ("candles", "marks"):
+                code, data, _ = self.env.call("GET", "/api/advanced/runs/%s/%s" % (SERIES_RUN, route),
+                                              query={"pass": ["1"]})
+                self.assertEqual(code, 409, data)
+                error_code(self, data, "busy")
+                self.assertEqual(data["error"]["message"], self.HELD_BACK)
+            self.assertFalse(os.path.isdir(cache) and os.listdir(cache), "no frame file was read")
+            # The table and the run still answer: they need no frame file.
+            self.assertEqual(self.env.call("POST", "/api/advanced/table", {"rows": "runs"})[0], 200)
+            code, run, _ = self.env.call("GET", "/api/advanced/runs/%s" % SERIES_RUN)
+            self.assertEqual((code, run["frames_state"]), (200, "not_read"))
+        code, first, _ = self.env.call("GET", path, query={"pass": ["1"]})
+        self.assertEqual(code, 200, first)
+        self.assertEqual(os.listdir(cache), [SERIES_RUN + ".rbfc"])
+        with self.beside_a_job():
+            code, again, _ = self.env.call("GET", path, query={"pass": ["1"]})
+            self.assertEqual(code, 200, again)
+            self.assertEqual(again, first, "a run whose frames were read is shown from the cache beside a job too")
+            self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s" % SERIES_RUN)[1]["frames_state"], "ready")
+            self.assertEqual(self.env.call("POST", "/api/advanced/table", {"rows": "zones"})[0], 200)
+
+    def test_reading_frames_is_refused_beside_a_job(self):
+        with self.beside_a_job():
+            code, data, _ = self.env.call("POST", "/api/advanced/read", {})
+        self.assertEqual(code, 409, data)
+        error_code(self, data, "busy")
+        self.assertEqual(data["error"]["message"],
+                         "Reading frames is not possible while a benchmark runs (job %s)" % self.JOB["job"])
+        self.assertEqual(self.env.registry.running(), [])
+
+    def test_the_frames_task_reads_and_ends(self):
+        ids = self.maker().write_small(paths.runs_dir(self.env.cfg))
+        before = self.table({"rows": "runs"})
+        self.assertEqual((before["index"]["runs"], before["index"]["frames_to_read"]), (2, 2))
+        self.assertEqual({row["frames_state"] for row in before["data"]}, {"not_read"})
+        code, started, _ = self.env.call("POST", "/api/advanced/read", {})
+        self.assertEqual(code, 200, started)
+        self.assertEqual(sorted(started), ["bytes", "runs", "task"])
+        self.assertEqual(started["runs"], 2)
+        self.assertEqual(started["bytes"], sum(os.path.getsize(os.path.join(
+            paths.runs_dir(self.env.cfg), run_id, "presentmon-frames.csv")) for run_id in ids))
+        snapshot = self.env.wait_task(started["task"])
+        self.assertEqual((snapshot["kind"], snapshot["status"]), ("frames", "ok"), snapshot)
+        self.assertEqual(snapshot["result"], {"read": 2, "of": 2})
+        lines = [event["data"].get("line") for event in self.env.emitter.replay(0)
+                 if event["type"] == "task_progress" and event["data"]["task"] == started["task"]]
+        self.assertEqual(lines, ["1 of 2 runs read", "2 of 2 runs read"])
+        for run_id in ids:
+            self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s" % run_id)[1]["frames_state"], "ready")
+        after = self.table({"rows": "runs", "columns": ["stutters"]})
+        self.assertEqual((after["index"]["frames_read"], after["index"]["frames_to_read"]), (2, 0))
+        self.assertEqual(sorted(row["cells"][0] for row in after["data"]), [3, 4],
+                         "the figures that need every frame are in the table once the frames were read")
+        self.assertEqual(self.env.call("POST", "/api/advanced/read", {})[1], {"task": None, "runs": 0, "bytes": 0})
+
+    def test_only_a_table_request_makes_the_index(self):
+        """Counted, never timed: beside a job the run's own route makes one entry for itself and stores none, a
+        table of some runs makes none, and only a table of all runs works the list off."""
+        from rbench import advindex
+        runs = paths.runs_dir(self.env.cfg)
+        source = os.path.join(FIXTURE_RUN_SETS[1], "20261104T090000Z-alder-a")
+        ids = ["202611%02dT090000Z-alder-a" % day for day in range(1, 26)] + [
+            "202611%02dT100000Z-alder-a" % day for day in range(1, 26)]
+        for run_id in ids:
+            shutil.copytree(source, os.path.join(runs, run_id))
+        index = self.env.api._advanced_index()
+        index.refresh(force=True, make=False)
+        self.assertEqual((len(index.pending), len(index.entries)), (50, 0))
+        made = mock.Mock(side_effect=advindex.entry_of)
+        with self.beside_a_job(), mock.patch.object(advindex, "entry_of", made):
+            code, run, _ = self.env.call("GET", "/api/advanced/runs/%s" % ids[7])
+            self.assertEqual((code, run.get("run")), (200, ids[7]), run)
+            self.assertEqual((len(index.pending), made.call_count), (50, 1))
+            code, some, _ = self.env.call("POST", "/api/advanced/table", {"rows": "runs", "runs": ids[:3]})
+            self.assertEqual(code, 200, some)
+            self.assertEqual((len(index.pending), made.call_count), (50, 1))
+            code, every, _ = self.env.call("POST", "/api/advanced/table", {})
+            self.assertEqual(code, 200, every)
+            self.assertLess(len(index.pending), 50)
+            self.assertEqual(made.call_count, 1 + 50 - len(index.pending))
+            self.assertEqual(every["index"]["building"], bool(index.pending))
+
+    def test_what_is_refused_before_anything_is_read(self):
+        """A question that is put wrongly gets its sentence at once, whatever run it names: nothing is looked up
+        and no file is read for it."""
+        run = "/api/advanced/runs/20991231T000000Z-none-a"
+        scope = "one of pass, lap or whole is required (?pass=3, ?lap=measured or ?whole=1)"
+        over = {"runs": [SERIES_RUN], "zone": 2}
+        five = ["2026110%dT090000Z-alder-a" % number for number in range(1, 6)]
+        table = [
+            ("GET", run + "/candles", {}, None, scope),
+            ("GET", run + "/candles", {"pass": ["1"], "whole": ["1"]}, None, scope),
+            ("GET", run + "/candles", {"pass": ["1.5"]}, None, "pass must be a whole number"),
+            ("GET", run + "/candles", {"lap": ["second"]}, None, "lap must be warm or measured"),
+            ("GET", run + "/candles", {"pass": ["1"], "step": ["fine"]}, None, "step must be a number"),
+            ("GET", run + "/candles", {"pass": ["1"], "want": ["many"]}, None, "want must be a number"),
+            ("GET", run + "/candles", {"whole": ["1"], "to": ["nan"]}, None, "to must be a number"),
+            ("GET", run + "/frames", {"pass": ["1"]}, None, "from is required"),
+            ("GET", run + "/frames", {"pass": ["1"], "from": ["1"]}, None, "to is required"),
+            ("GET", run + "/frames", {"pass": ["1"], "from": ["inf"], "to": ["2"]}, None, "from must be a number"),
+            ("GET", run + "/marks", {}, None, scope),
+            ("GET", run + "/marks", {"lap": ["measured"], "from": ["soon"]}, None, "from must be a number"),
+            ("POST", "/api/advanced/overlay", {}, ["a", "list"], "an overlay request must be a JSON object"),
+            ("POST", "/api/advanced/overlay", {}, {"zone": 2}, "runs must be a list of run ids"),
+            ("POST", "/api/advanced/overlay", {}, {"runs": [], "zone": 2}, "runs must be a list of run ids"),
+            ("POST", "/api/advanced/overlay", {}, {"runs": [1, 2], "zone": 2}, "runs must be a list of run ids"),
+            ("POST", "/api/advanced/overlay", {}, {"runs": five, "zone": 2},
+             "At most 4 runs can be laid over each other, not 5."),
+            ("POST", "/api/advanced/overlay", {}, dict(over, base=ALDER_RUN), "base must be one of the runs"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, lap="cold"), "lap must be warm or measured"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, zone="2"), "zone must be a zone's number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, zone=True), "zone must be a zone's number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, step="1"), "step must be a number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, to=False), "to must be a number"),
+            ("POST", "/api/advanced/table", {}, ["a", "list"], "a table query must be a JSON object"),
+            ("POST", "/api/advanced/read", {}, {"runs": "x"}, "runs must be a list of run ids"),
+            ("POST", "/api/advanced/read", {}, {"runs": [1]}, "runs must be a list of run ids"),
+            ("PUT", "/api/advanced/page", {}, ["a", "list"], "the page's settings must be a JSON object"),
+            ("GET", "/api/advanced/live", {"after": ["soon"]}, None, "after must be a whole number"),
+            ("GET", "/api/advanced/live", {"after": ["1.5"]}, None, "after must be a whole number"),
+        ]
+        with mock.patch.object(self.env.api, "_run_dir", side_effect=AssertionError("no run is looked up")):
+            for method, path, query, body, sentence in table:
+                with self.subTest(path=path, query=query, body=body):
+                    code, data, _ = self.env.call(method, path, body, query)
+                    self.assertEqual((code, data["error"]["message"]), (400, sentence))
+                    error_code(self, data, "invalid")
+        # A number below 0 is as good as 0 for the live view, and what is not "1" does not ask for measured frames.
+        self.assertEqual(self.env.call("GET", "/api/advanced/live", query={"after": ["-3"], "measured": ["0"]})[0], 200)
+        # A run that is not there is said after the question itself was understood.
+        for path, query in ((run, {}), (run + "/candles", {"pass": ["1"]}), (run + "/marks", {"whole": ["1"]}),
+                            (run + "/frames", {"pass": ["1"], "from": ["1"], "to": ["2"]})):
+            code, data, _ = self.env.call("GET", path, query=query)
+            self.assertEqual((code, data["error"]["message"]), (404, "no run '20991231T000000Z-none-a'"), path)
+        code, data, _ = self.env.call("POST", "/api/advanced/overlay", {"runs": ["20991231T000000Z-none-a"], "zone": 1})
+        self.assertEqual((code, data["error"]["code"]), (404, "not_found"))
+
+    def test_the_new_errors_carry_the_names_the_api_knows(self):
+        """api.translate goes by the name of an error's class: a class of another name would come out as 500."""
+        from rbench import advcache, advchart, advindex, advpage
+        for error, status, code in ((advcache.Busy("x"), 409, "busy"), (advcache.NotFound("x"), 404, "not_found"),
+                                    (advchart.UsageError("x"), 400, "invalid"),
+                                    (advchart.NotFound("x"), 404, "not_found"),
+                                    (advindex.UsageError("x"), 400, "invalid"),
+                                    (advindex.NotFound("x"), 404, "not_found"),
+                                    (advpage.ConfigError("x"), 400, "invalid")):
+            with self.subTest(error=type(error).__module__ + "." + type(error).__name__):
+                found = api.translate(error)
+                self.assertEqual((found.status, found.code, found.message), (status, code, "x"))
+
+    def test_no_handler_refreshes_without_a_budget(self):
+        """Read as text: every refresh of the list of runs in api.py is told how long it may take, or that it may
+        make no entry. A handler that refreshed without either would make every entry in one go, beside a job too."""
+        with open(api.__file__, encoding="utf-8") as handle:
+            text = handle.read()
+        calls = []
+        for found in re.finditer(r"\.refresh\(", text):
+            depth, end = 1, found.end()
+            while depth:
+                depth += {"(": 1, ")": -1}.get(text[end], 0)
+                end += 1
+            calls.append(text[found.end():end - 1])
+        self.assertGreaterEqual(len(calls), 4, "the table, the reading of frames, a run and several runs")
+        for arguments in calls:
+            self.assertTrue("budget_s=" in arguments or "make=False" in arguments, arguments)
+        self.assertNotIn(".refresh(", inspect.getsource(api.Api._advanced_frames))
+        self.assertIn("budget_s=self._advanced_budget()", inspect.getsource(api.Api.advanced_table))
 
 
 class UpdatesAndStartup(unittest.TestCase):

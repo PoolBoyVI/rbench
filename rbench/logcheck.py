@@ -38,10 +38,13 @@ import os
 import re
 import time
 
-from rbench import presets, settings_ini, streamline, weather
+from rbench import presets, runners, settings_ini, streamline, weather
 
 FPS_COUNTER_SPAN_S = 1.1
 FPS_LINE_PERIOD_S = 5.0
+# A runner's log larger than this is not read for the Advanced page while a benchmark runs: reading costs about
+# 30 ms a megabyte, on the PC that measures. It is read when the benchmark has finished.
+QUIET_LOG_BYTES = 1_000_000
 TITLE_FOLDER = settings_ini.TITLE_FOLDER
 
 CONSOLE_NAMES = {"series-x": "Xbox Series X", "series-s": "Xbox Series S"}
@@ -114,6 +117,14 @@ RX_HITCH_PRESENTS = re.compile(
     r"hitch: (\d+) ms between presents; title threads meanwhile: (\d+) ms \(summed over threads\) on (\d+) pipelines\s+"
     r"not made yet, (\d+) made by them; host pipelines made meanwhile: (\d+) from their blobs, (\d+) compiled; (\d+) queued")
 RX_PIPELINE_STALL = re.compile(r"pipeline: stall on draw/dispatch ms=(\d+)")
+# The runner's other periodic line, printed with the fps line while frames are shown: how long the times between two
+# presents were in the seconds since the line before. The groups: frames, shortest, median, 95th, 99th, longest (ms);
+# the change from one frame to the next: median, 95th, largest (ms); the time the line covers (microseconds), which
+# not every runner prints.
+RX_PRESENTS = re.compile(
+    r"times between presents over (\d+) frames: shortest ([0-9.]+) ms, median ([0-9.]+), 95th percentile ([0-9.]+),"
+    r" 99th ([0-9.]+), longest ([0-9.]+); change from one to the next: median ([0-9.]+) ms, 95th percentile ([0-9.]+),"
+    r" largest ([0-9.]+)(?:; total interval (\d+) us)?")
 RX_EXCEPTION = re.compile(r"^\w+: (first-chance exception|unhandled exception) (0x[0-9a-fA-F]+) at (.*)$")
 RX_PANIC = re.compile(r"^\w+: panic on thread ")
 
@@ -277,6 +288,10 @@ class Clock:
 
     def utc_us(self, ticks):
         return int(round(self._origin[1] + (ticks - self._origin[0]) * self._us_per_tick))
+
+    def ticks(self, utc_us):
+        """Counter ticks (a float) of a UTC stamp in microseconds: the other direction of utc_us()."""
+        return self._origin[0] + (utc_us - self._origin[1]) / self._us_per_tick
 
 
 def _norm_path(path):
@@ -717,6 +732,57 @@ def _upscaler_entries(log, expect, contexts, features, taken, covered, nothing):
     return out
 
 
+# What a line must hold before any expression is tried: read_line is called for every line of a run as it flies.
+LINE_CUES = (" fps, ", "times between presents", "hitch: ", "stall on draw")
+
+
+def read_line(text):
+    """What one line of the runner's log says about the frames, or None: for every other line, and for a line
+    without a time. One of
+
+        {"kind": "fps", "utc_us", "fps", "frame_ms", "draws", "draws_dropped", "being_made", "indirect"}
+        {"kind": "presents", "utc_us", "frames", "min_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms", "step_p50_ms",
+         "step_p95_ms", "step_max_ms", "span_us"}           span_us None when the line does not say it
+        {"kind": "hitch", "utc_us", "ms", "shaders"}        shaders: it waited for, or made, pipelines
+        {"kind": "stall", "utc_us", "ms"}                   a draw waited for a pipeline
+
+    The same expressions, in the same order, as the checks of a finished run use (_events_of), so that a line means
+    the same while a run flies and afterwards."""
+    for cue in LINE_CUES:
+        if cue in text:
+            break
+    else:
+        return None
+    match = _TIMED.match(_ANSI.sub("", text).strip())
+    if not match:
+        return None
+    utc_us, message = _stamp(match.groups()[:7]), match.group(9)
+    found = RX_FPS.search(message)
+    if found:
+        return {"kind": "fps", "utc_us": utc_us, "fps": float(found.group(1)), "frame_ms": float(found.group(2)),
+                "draws": int(found.group(3)), "draws_dropped": int(found.group(4)),
+                "being_made": int(found.group(5)), "indirect": int(found.group(6))}
+    found = RX_PRESENTS.search(message)
+    if found:
+        numbers = [float(found.group(index)) for index in range(2, 10)]
+        return dict(zip(("min_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms", "step_p50_ms", "step_p95_ms",
+                         "step_max_ms"), numbers), kind="presents", utc_us=utc_us, frames=int(found.group(1)),
+                    span_us=int(found.group(10)) if found.group(10) else None)
+    found = RX_HITCH.search(message)
+    if found:
+        fields = dict((name, float(value)) for name, value in RX_HITCH_FIELD.findall(message))
+        return {"kind": "hitch", "utc_us": utc_us, "ms": float(found.group(1)),
+                "shaders": fields.get("pso_wait_ms", 0.0) > 0.0 or fields.get("making", 0.0) > 0.0}
+    found = RX_HITCH_PRESENTS.search(message)
+    if found:
+        return {"kind": "hitch", "utc_us": utc_us, "ms": float(found.group(1)),
+                "shaders": any(int(found.group(index)) > 0 for index in (3, 4, 5, 6, 7))}
+    found = RX_PIPELINE_STALL.search(message)
+    if found:
+        return {"kind": "stall", "utc_us": utc_us, "ms": float(found.group(1))}
+    return None
+
+
 def _events_of(log, runner):
     """The timed and untimed lines the cleanliness checks read, as plain tuples."""
     fps, hitches, stalls, exceptions = [], [], [], []
@@ -832,3 +898,69 @@ def cleanliness(log, runner, windows, clock):
         else:
             out.append(entry(ids[3], "unknown", wanted[3], "", not_covered, scope))
     return out
+
+
+# ---------------------------------------------------------------- the game's own account, for the Advanced page
+
+def reports(log):
+    """What the game's own log says, each entry with its line's UTC microseconds:
+
+        {"reports": [{utc_us, fps, frame_ms, draws, draws_dropped, being_made, indirect}],   the fps lines
+         "hitches": [{utc_us, ms, shaders}], "stalls": [{utc_us, ms}],                       as the checks read them
+         "errors": [{before_us, after_us, text}],            exception and panic reports, which have no time
+         "steps": [{utc_us, text, warning}],                 the lines of runners.LOG_MARKERS, with the marker's text
+         "warnings": [{utc_us, text}]}                       other WARN and ERROR lines, their first 160 characters
+
+    The first three are read by read_line, so a line says the same here, in the checks and while a run flies."""
+    out = {"reports": [], "hitches": [], "stalls": [], "errors": [], "steps": [], "warnings": []}
+    lists = {"fps": out["reports"], "hitch": out["hitches"], "stall": out["stalls"]}
+    for line in log.lines:
+        if line.utc_us is None:
+            if RX_EXCEPTION.match(line.text) or RX_PANIC.match(line.text):
+                out["errors"].append({"before_us": line.before_us, "after_us": line.after_us, "text": line.text[:160]})
+            continue
+        found = read_line(line.text)
+        if found is not None:
+            kind = found.pop("kind")
+            if kind in lists:
+                lists[kind].append(found)
+            continue                    # the percentile line belongs to its fps line and is no entry of its own
+        marker = runners.progress_marker(line.text)
+        if marker is not None:
+            out["steps"].append({"utc_us": line.utc_us, "text": marker[1], "warning": marker[1].startswith("WARNING")})
+        elif line.level in ("WARN", "ERROR"):
+            out["warnings"].append({"utc_us": line.utc_us, "text": line.message[:160]})
+    return out
+
+
+def pass_figures(found, clock, window):
+    """The game's own account of one pass, counted exactly as cleanliness counts it. found: reports(log). window:
+    {"start_qpc", "end_qpc"}. With start and end the UTC of the two marks:
+
+        reports             the game's reports (fps lines) with start <= stamp <= end
+        shader_reports      those of them that said shaders were being built (being_made above 0)
+        shader_most         the largest number being built at once among them
+        hitch_lines         hitch lines whose long interval overlaps the pass (stamp > start and stamp - ms < end)
+        hitch_longest_ms    the longest of them
+        hitch_shader_lines  those of them that waited for, or made, shaders
+        stall_lines         lines of a draw that waited for a shader, counted like the hitch lines
+        stall_longest_ms    the longest of them
+
+    Without a report inside the pass nobody knows what was built: shader_reports and shader_most are None, and the
+    counts of hitch and stall lines are None unless such a line is there."""
+    start, end = clock.utc_us(window["start_qpc"]), clock.utc_us(window["end_qpc"])
+    inside = [item for item in found["reports"] if start <= item["utc_us"] <= end]
+
+    def overlaps(item):                 # the long interval ended at the line's stamp and began `ms` before it
+        return item["utc_us"] > start and item["utc_us"] - int(item["ms"] * 1000) < end
+    hits = [item for item in found["hitches"] if overlaps(item)]
+    waits = [item for item in found["stalls"] if overlaps(item)]
+    known = bool(inside)
+    return {"reports": len(inside),
+            "shader_reports": sum(1 for item in inside if item["being_made"] > 0) if known else None,
+            "shader_most": max(item["being_made"] for item in inside) if known else None,
+            "hitch_lines": len(hits) if known or hits else None,
+            "hitch_longest_ms": max((item["ms"] for item in hits), default=None),
+            "hitch_shader_lines": sum(1 for item in hits if item["shaders"]) if known or hits else None,
+            "stall_lines": len(waits) if known or waits else None,
+            "stall_longest_ms": max((item["ms"] for item in waits), default=None)}

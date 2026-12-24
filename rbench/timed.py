@@ -29,7 +29,7 @@ import os
 import re
 import time
 
-from . import __version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runone, winutil
+from . import __version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runone, stats, winutil
 from .events import Progress
 
 MODE = "timed"
@@ -171,9 +171,10 @@ def resolve_target(cfg, process=None, pid=None):
 # ---------------------------------------------------------------- how smooth a recording was
 
 # A stutter: a frame more than STUTTER_FACTOR times as long as the recording's median frame, and longer than it by
-# more than STUTTER_MIN_MS (so that a fast game's small wobble is none).
-STUTTER_FACTOR = 2.0
-STUTTER_MIN_MS = 4.0
+# more than STUTTER_MIN_MS (so that a fast game's small wobble is none). The rule is stats.py's, the same one a
+# flight's zones are counted by: the two names stay here for those who read them here.
+STUTTER_FACTOR = stats.STUTTER_FACTOR
+STUTTER_MIN_MS = stats.STUTTER_MIN_MS
 FRAME_BUDGET_60_MS = 1000.0 / 60.0
 SMOOTHNESS_LIMITS_MS = (("over_16_67ms", FRAME_BUDGET_60_MS), ("over_33_3ms", 100.0 / 3.0), ("over_50ms", 50.0),
                         ("over_100ms", 100.0))
@@ -186,16 +187,14 @@ def smoothness(times_ms):
     count = len(times_ms)
     if not count:
         return None
-    ordered = sorted(times_ms)
-    median = ordered[(count - 1) // 2] if count % 2 else (ordered[count // 2 - 1] + ordered[count // 2]) / 2.0
+    rule = stats.stutter_figures(times_ms)
     total = sum(times_ms)
-    found = {"frames": count, "median_ms": round(median, 3), "longest_ms": round(ordered[-1], 3)}
+    found = {"frames": count, "median_ms": round(rule["median_ms"], 3), "longest_ms": round(max(times_ms), 3)}
     for key, limit in SMOOTHNESS_LIMITS_MS:
         found[key] = sum(1 for value in times_ms if value > limit)
     beyond = sum(value - FRAME_BUDGET_60_MS for value in times_ms if value > FRAME_BUDGET_60_MS)
     found["over_60fps_budget_pct"] = round(100.0 * beyond / total, 2) if total > 0 else 0.0
-    found["stutters"] = sum(1 for value in times_ms
-                            if value > STUTTER_FACTOR * median and value - median > STUTTER_MIN_MS)
+    found["stutters"] = rule["stutters"]
     return found
 
 
@@ -638,6 +637,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             _read_game_log(log, state.record, play, began)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)
+        runone._keep_frames(state.cfg, state.run_dir, log)
         state.save()
     finally:
         watch.close()

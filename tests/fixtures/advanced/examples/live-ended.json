@@ -1,0 +1,31 @@
+{
+ "request": {"method": "GET", "path": "/api/advanced/live", "query": {"after": ["66"]}, "body": null}, "status": 200,
+ "answer": {
+  "schema": "rbench-advanced-live-1", "state": "ended", "job": "J20261203T110000Z", "run": "20261203T110000Z-alder-a",
+  "practice": true, "speed": 5.0, "capture": "fake", "estimate_left_s": null, "run_s": 38.251,
+  "pass": {
+   "pass": 2, "zone": 1, "name": "island-road", "measured": true, "planned_s": 60, "window_s": 12.0,
+   "phase": "finished", "flight_s": 12.001, "elapsed_s": null},
+  "passes": [
+   {
+    "pass": 1, "zone": 1, "name": "island-road", "measured": false, "planned_s": 60, "window_s": 12.0,
+    "phase": "finished", "flight_s": 12.0, "game_reports": 12, "game_fps": 30.2, "shader_reports": 2,
+    "shader_most": 9, "hitch_lines": 1, "hitch_longest_ms": 83.2, "stall_lines": 1},
+   {
+    "pass": 2, "zone": 1, "name": "island-road", "measured": true, "planned_s": 60, "window_s": 12.0,
+    "phase": "finished", "flight_s": 12.001, "game_reports": 11, "game_fps": 30.5, "shader_reports": 0,
+    "shader_most": 0, "hitch_lines": 1, "hitch_longest_ms": 83.2, "stall_lines": 0}],
+  "game": {"lines": 77, "lag_ms": 20}, "memory": {"card_mb": 12288.0}, "frames": {"state": "ended", "note": null},
+  "first": 1, "last": 67, "dropped": 0, "more": false,
+  "points": [
+   {
+    "seq": 67, "kind": "stretch", "source": "game", "pass": 2, "s": 10.319, "run_s": 36.265, "len_s": 1.0, "n": 157,
+    "fps": 31.4, "mean_ms": 31.8, "min_ms": 28.7, "p25_ms": null, "p50_ms": 31.8, "p75_ms": null, "p95_ms": 35.0,
+    "p99_ms": 38.2, "max_ms": 44.6, "never_shown": null, "stutters": 0, "stutter_lost_ms": null, "draws": 3600,
+    "being_made": 0, "draws_dropped": 0}],
+  "next_s": null,
+  "cost": {
+   "asked": 23, "lines": 93, "read": 77, "points": 67, "parse_ms": 5.39, "lag_ms": {"mean": 10, "max": 20},
+   "frames": {
+    "looks": 19, "opens": 20, "failed_opens": 0, "bytes": 383542, "rows": 1427, "candles": 21, "wall_ms": 7.6,
+    "cpu_ms": 6.6, "longest_look_ms": 1.2, "cut_short": 0, "jumps": 0, "state": "ended"}}}}
