@@ -19,6 +19,10 @@ redirect checked against that list), and checks:
 
 A pending pin (packaging/pins.json "pending", or a missing sha256) is refused: exit code 2, naming the entry and why.
 
+The entries that are not bundled are not fetched here: vise, virage and benchmark_save are downloaded by the installed
+app, only when its user asks, and checked there against the same pins (rbench/vendor.py, rbench/virage.py,
+rbench/save.py). tools/build_dist.py copies their entries into the image's bundled.json.
+
 --from FOLDER  takes each file from FOLDER (by the pin's file name) instead of the network, with the same checks
                (a maintainer's cache; offline builds).
 --local NAME=FOLDER  takes one entry's files from FOLDER and the others as usual, with the same checks (the hook

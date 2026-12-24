@@ -92,6 +92,7 @@ setup offers it.
 | DLSS (NVIDIA), NVIDIA cards only | 310.9.16 | NVIDIA's GitHub repository `NVIDIA/DLSS` (`github.com`, `raw.githubusercontent.com`) | NVIDIA RTX SDKs licence (`LICENSE.txt` of that repository at the pinned commit) |
 | Streamline (NVIDIA), NVIDIA cards only | 2.14.16 | NVIDIA's GitHub repository `NVIDIA-RTX/Streamline` (`github.com`, `release-assets.githubusercontent.com`) | MIT (`license.txt`), with NVIDIA's DLSS and Reflex licences and the third-party notices in the package |
 | VISE Runner Bundle, the optional second way to load the flight plugin | 0.6.2 | `letilav0/VISE` on GitHub | MIT, with the licences of the parts it bundles |
+| VIrage's flight file `tools\virage.dll`, unmodified, with the two licence texts that cover it, the release's README and its manifest (nothing else of the release is kept) | 0.7.3 | `VIrage-bench/VIrage` on GitHub, https://github.com/VIrage-bench/VIrage, release v0.7.3 | GPL-3.0-or-later (`licenses\VIrage.txt`); built with the `windows-sys` crate, MIT (`licenses\windows-sys.txt`); its native addresses come from ScriptHook VI's NativeDB, CC BY 4.0. Source of this release: https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-source.zip |
 | Runners | the build you choose | their GitHub releases or source repositories, or your own files | each runner's own licence |
 | Microsoft Edge WebView2 Runtime, installed by Microsoft's bootstrapper at install, only if missing | Evergreen | Microsoft | Microsoft's terms |
 

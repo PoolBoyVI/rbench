@@ -10,8 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Every case runs in a child process (tests\proxy_fixtures\child.py) that loads
 # the DLL by full path, because the DLL decides at load time, from the
 # environment and the command line, whether it is active. Small C fixtures (a
-# stand-in hook, a stand-in "real" XInput DLL, a native timing loop, a program
-# that imports xinput1_4.dll as the runners do) are built by the test.
+# stand-in hook, a file that starts by itself when it is loaded, a stand-in
+# "real" XInput DLL, a native timing loop, a program that imports
+# xinput1_4.dll as the runners do) are built by the test.
 #
 # Everything this file writes goes into one scratch folder: RBENCH_TEST_SCRATCH
 # when it is set, else the user's temporary folder (rbench-test-proxy). The
@@ -227,6 +228,7 @@ def fixtures():
         folder = os.path.join(SCRATCH, "fixtures")
         paths = {
             "hook": os.path.join(folder, "hook_dummy.dll"),
+            "selfstart": os.path.join(folder, "selfstart_dummy.dll"),
             "fake": os.path.join(folder, "fake_xinput.dll"),
             "bench": os.path.join(folder, "bench_helper.dll"),
             "host": os.path.join(folder, "host_sim.exe"),
@@ -328,6 +330,19 @@ class ProxyCase(unittest.TestCase):
     def assert_in_log(self, wanted):
         text = self.log_text()
         self.assertIn(wanted, text, "the proxy log is:\n" + text)
+
+    def hook_lines(self):
+        return [text for _, text in self.log_lines() if text.startswith("hook: ")]
+
+    def assert_started_by_itself(self, marker, program_thread):
+        """The marker of selfstart_dummy.dll: loaded on a thread that is not the program's (the proxy's worker
+        thread loads it), then running on the thread the file started for itself."""
+        with open(marker, encoding="ascii") as file:
+            marks = file.read().splitlines()
+        self.assertEqual([mark.split(" ")[0] for mark in marks], ["loaded", "running"], marks)
+        loaded, running = [int(mark.partition("thread=")[2]) for mark in marks]
+        self.assertNotEqual(loaded, program_thread, "the file must not be loaded on the program's own thread")
+        self.assertNotIn(running, (loaded, program_thread), "the file's own thread did not run")
 
     def assert_close(self, measured, wanted, slack=TIMING_SLACK_MS, what="time"):
         self.assertLessEqual(abs(measured - wanted), slack,
@@ -804,6 +819,54 @@ class Hook(ProxyCase):
         self.assertNotIn("hook: calling", self.log_text())
         self.assert_keys_still_work(out, 1, 2)
 
+    def test_a_file_without_the_named_export_stays_loaded(self):
+        # What a proxy from before "load only" does with "-": it finds no export of that name. The file must
+        # stay in the program then, because a file that starts by itself is already at work. Only "-" alone
+        # asks for load only: "-x" is a name like any other.
+        selfstart = fixtures()["selfstart"]
+        out = self.child([["thread_id"], ["wait_file", self.marker, "running thread=", 15],
+                          ["wait_log", "hook: not started", 15], ["module_base", os.path.basename(selfstart)]],
+                         env=self.hook_env(selfstart, "-x", keys=False))
+        self.assertEqual(out["results"][1:3], [True, True], "the file's own thread, then the line in the log")
+        hooks = self.hook_lines()
+        self.assertEqual(len(hooks), 3, hooks)
+        self.assertEqual(hooks[0], "hook: loading " + selfstart)
+        loaded = re.match(r"^hook: loaded at 0x([0-9A-F]+)$", hooks[1])
+        self.assertIsNotNone(loaded, hooks)
+        self.assertEqual(hooks[2], "hook: not started, no export -x, GetProcAddress error 127")
+        self.assertEqual(out["results"][3], int(loaded.group(1), 16), "the file is not loaded where the log says")
+        self.assert_started_by_itself(self.marker, out["results"][0])
+
+    def test_load_only_loads_the_file_and_calls_nothing(self):
+        # The stand-in hook has the export that is called by default: with "-" even that one stays uncalled.
+        hook = fixtures()["hook"]
+        # The base is asked last: the worker follows the keys only after the hook's code has returned, so a
+        # file that was let go again after its log line would be gone by then.
+        out = self.child([FOLLOWING, ["append", "Enter 0.100\n"], ["watch", 0.3],
+                          ["module_base", os.path.basename(hook)]], env=self.hook_env(hook, "-"))
+        hooks = self.hook_lines()
+        # Two lines and no more: no export was looked for, called or missed.
+        self.assertEqual(len(hooks), 2, hooks)
+        self.assertEqual(hooks[0], "hook: loading " + hook)
+        loaded = re.match(r"^hook: loaded at 0x([0-9A-F]+), no start call asked$", hooks[1])
+        self.assertIsNotNone(loaded, hooks)
+        self.assertEqual(out["results"][3], int(loaded.group(1), 16), "the file is not loaded where the log says")
+        self.assertFalse(os.path.exists(self.marker), "load only must call nothing in the file")
+        self.assert_keys_still_work(out, 1, 2)
+
+    def test_load_only_lets_a_file_start_by_itself(self):
+        # As a flight file without a start function does: its own code runs when it is loaded, and the thread
+        # it starts then runs on.
+        selfstart = fixtures()["selfstart"]
+        out = self.child([["thread_id"], ["wait_file", self.marker, "running thread=", 15],
+                          ["wait_log", "no start call asked", 15]], env=self.hook_env(selfstart, "-", keys=False))
+        self.assertEqual(out["results"][1:], [True, True], "the file's own thread, then the line in the log")
+        hooks = self.hook_lines()
+        self.assertEqual(len(hooks), 2, hooks)
+        self.assertEqual(hooks[0], "hook: loading " + selfstart)
+        self.assertRegex(hooks[1], r"^hook: loaded at 0x[0-9A-F]+, no start call asked$")
+        self.assert_started_by_itself(self.marker, out["results"][0])
+
     def test_hook_file_that_is_no_dll_is_logged_and_keys_still_work(self):
         fake = os.path.join(self.folder, "text.dll")
         with open(fake, "w", encoding="ascii") as file:
@@ -1034,6 +1097,27 @@ class StaticImport(ProxyCase):
             marks = file.read()
         self.assertIn("shvi_core_start thread=", marks)
         self.assertNotIn("thread=%s\n" % parsed["thread"], marks, "the hook ran on the program's main thread")
+
+    def test_load_only_in_a_program_that_imports_it(self):
+        # The way in for a flight file without a start function: the proxy loads it, and it starts by itself.
+        marker = os.path.join(self.folder, "marker.txt")
+        selfstart = fixtures()["selfstart"]
+        process, local = self.start_host({"RBENCH_PROXY": "1", "RBENCH_PROXY_LOG": self.log,
+                                          "RBENCH_HOOK_DLL": selfstart, "RBENCH_HOOK_ENTRY": "-",
+                                          "RBENCH_TEST_MARKER": marker}, 2000)
+        try:
+            output, errors = process.communicate(timeout=60)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        self.assertEqual(process.returncode, 0, errors)
+        parsed = self.parse(output)
+        self.assertEqual(os.path.normcase(parsed["module"]), os.path.normcase(local))
+        hooks = self.hook_lines()
+        self.assertEqual(len(hooks), 2, hooks)
+        self.assertEqual(hooks[0], "hook: loading " + selfstart)
+        self.assertRegex(hooks[1], r"^hook: loaded at 0x[0-9A-F]+, no start call asked$")
+        self.assert_started_by_itself(marker, int(parsed["thread"]))
 
 
 @timing_tolerant

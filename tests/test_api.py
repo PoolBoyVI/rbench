@@ -52,6 +52,7 @@ DESIGN_TABLE = [
     ("GET", "/api/settings"), ("PUT", "/api/settings"), ("POST", "/api/data/move"), ("GET", "/api/runtimes"),
     ("POST", "/api/runtimes/install"), ("POST", "/api/runtimes/verify"), ("GET", "/api/hook"),
     ("POST", "/api/hook/verify"), ("GET", "/api/vise"), ("POST", "/api/vise/install"),
+    ("GET", "/api/virage"), ("POST", "/api/virage/install"), ("POST", "/api/virage/check"),
     ("POST", "/api/dialog/file"), ("POST", "/api/dialog/folder"), ("GET", "/api/update"),
     ("POST", "/api/update/install"), ("GET", "/api/capture"), ("POST", "/api/capture/test"),
     ("POST", "/api/capture/cleanup"), ("POST", "/api/logs/open"), ("GET", "/api/diagnostics"),
@@ -658,6 +659,20 @@ class Contract(unittest.TestCase):
     def case_vise_install(self):
         self.assertEqual(self.task_ends(self.ok("POST", "/api/vise/install"))["kind"], "vise")
 
+    def case_virage(self):
+        data = self.ok("GET", "/api/virage")
+        keys(self, data, "available", "installed", "verified", "version", "dir", "files", "problems", "licence")
+        self.assertFalse(data["installed"])
+
+    def case_virage_install(self):
+        self.assertEqual(self.task_ends(self.ok("POST", "/api/virage/install"))["kind"], "download")
+        self.assertFalse(self.ok("GET", "/api/virage")["installed"])        # fake mode downloads nothing
+
+    def case_virage_check(self):
+        data = self.ok("POST", "/api/virage/check")
+        keys(self, data, "ok", "verified", "still_there", "loaded", "simulated", "text")
+        self.assertTrue(data["simulated"])
+
     def case_dialog_file(self):
         self.assertEqual(self.ok("POST", "/api/dialog/file", {"purpose": "runner_exe"})["path"], None)
         self.env.bridge.answer("file", self.exe)
@@ -758,6 +773,108 @@ class Errors(unittest.TestCase):
         error_code(self, data, "refused")
 
 
+class Virage(unittest.TestCase):
+    """VIrage's flight file through the API: its status, its download as a task, the load check. Nothing is
+    downloaded and no program is started: the module's functions are replaced where they would."""
+
+    def setUp(self):
+        self.env = Env(self)
+
+    def real(self):
+        """The session outside fake mode, where the routes call the module itself."""
+        return mock.patch.object(self.env.api, "cfg", dict(self.env.cfg, fake=False))
+
+    def test_status_reads_only_and_names_the_pinned_release(self):
+        from rbench import pins, virage
+        code, data, _ = self.env.call("GET", "/api/virage")
+        self.assertEqual(code, 200, data)
+        pinned = pins.read(os.path.join(paths.app_root(), "packaging", "pins.json"))["virage"]
+        self.assertEqual((data["available"], data["installed"], data["verified"], data["version"]),
+                         (True, False, False, pinned["version"]))
+        self.assertEqual(data["dir"], os.path.join(paths.vendor_dir(self.env.cfg), "virage", pinned["version"]))
+        self.assertEqual(data["licence"], pinned["licence"])
+        self.assertFalse(os.path.exists(os.path.join(paths.vendor_dir(self.env.cfg), "virage")))
+        with mock.patch.object(virage, "pin", side_effect=virage.VirageError("constructed: no release")):
+            code, data, _ = self.env.call("GET", "/api/virage")
+        self.assertEqual((code, data["available"], data["problems"]), (200, False, ["constructed: no release"]))
+
+    def test_fake_mode_downloads_and_loads_nothing(self):
+        from rbench import virage
+        with mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")), \
+                mock.patch.object(virage, "_load_in_child", side_effect=AssertionError("loaded")):
+            code, started, _ = self.env.call("POST", "/api/virage/install")
+            self.assertEqual(code, 200, started)
+            snapshot = self.env.wait_task(started["task"])
+            self.assertEqual((snapshot["kind"], snapshot["status"]), ("download", "ok"))
+            code, data, _ = self.env.call("POST", "/api/virage/check")
+        self.assertEqual((code, data["ok"], data["simulated"]), (200, True, True))
+        self.assertIn("Practice mode", data["text"])
+
+    def test_the_download_is_a_task_and_its_failure_is_the_tasks_sentence(self):
+        from rbench import virage
+        seen = []
+
+        def install(cfg, progress=None, cancel=None):
+            seen.append((cfg.get("fake"), callable(progress), cancel is not None))
+            if len(seen) > 1:
+                raise virage.VirageError("constructed: the download is not the pinned release")
+            return {"installed": True, "verified": True}
+
+        with self.real(), mock.patch.object(virage, "install", side_effect=install):
+            code, started, _ = self.env.call("POST", "/api/virage/install")
+            self.assertEqual(code, 200, started)
+            snapshot = self.env.wait_task(started["task"])
+            self.assertEqual((snapshot["kind"], snapshot["status"]), ("download", "ok"))
+            self.assertEqual(snapshot["result"], {"installed": True, "verified": True})
+            snapshot = self.env.wait_task(self.env.call("POST", "/api/virage/install")[1]["task"])
+            self.assertEqual((snapshot["status"], snapshot["message"]),
+                             ("failed", "constructed: the download is not the pinned release"))
+        self.assertEqual(seen, [(False, True, True), (False, True, True)])
+
+    def test_the_load_check_answers_what_the_module_found(self):
+        from rbench import virage
+        answer = {"ok": False, "verified": True, "still_there": False, "loaded": False, "simulated": False,
+                  "windows_error": None, "text": "constructed sentence"}
+        with self.real(), mock.patch.object(virage, "check_loads", return_value=answer) as asked:
+            code, data, _ = self.env.call("POST", "/api/virage/check")
+            self.assertEqual((code, data), (200, answer))
+            self.assertIs(asked.call_args.args[0], self.env.api.cfg)
+        with self.real(), mock.patch.object(virage, "check_loads",
+                                            side_effect=virage.VirageError("constructed refusal")):
+            code, data, _ = self.env.call("POST", "/api/virage/check")
+        self.assertEqual(code, 403)
+        error_code(self, data, "refused")
+        self.assertEqual(data["error"]["message"], "constructed refusal")
+        found = api.translate(virage.VirageError("x"))
+        self.assertEqual((found.status, found.code), (403, "refused"))
+
+    def test_neither_runs_beside_a_measurement(self):
+        from rbench import virage
+        with self.real(), mock.patch.object(virage, "install", side_effect=AssertionError("downloaded")), \
+                mock.patch.object(virage, "check_loads", side_effect=AssertionError("checked")), \
+                mock.patch.object(self.env.api, "busy", return_value={"job": None, "run": "a-run", "what": "run"}):
+            for path in ("/api/virage/install", "/api/virage/check"):
+                code, data, _ = self.env.call("POST", path)
+                self.assertEqual(code, 409, path)
+                error_code(self, data, "busy")
+            self.assertEqual(self.env.call("GET", "/api/virage")[0], 200)       # reading is always allowed
+        self.assertEqual(self.env.registry.running(), [])
+
+    def test_about_lists_it_like_the_other_part_that_is_downloaded_on_request(self):
+        from rbench import pins
+        listed = [key for key, _name, _licence in api.ABOUT_COMPONENTS]
+        self.assertEqual(listed[-2:], ["vise", "virage"])
+        for key in listed:
+            self.assertIn(key, pins.ENTRIES)
+        pinned = pins.read(os.path.join(paths.app_root(), "packaging", "pins.json"))["virage"]
+        code, data, _ = self.env.call("GET", "/api/about")
+        self.assertEqual(code, 200, data)
+        row = [item for item in data["components"] if item["id"] == "virage"][0]
+        self.assertEqual((row["version"], row["source"]), (pinned["version"], pinned["source"]))
+        self.assertIn("downloaded on request", row["component"])
+        self.assertIn("GPL-3.0-or-later", row["licence"])
+
+
 class PickedVersion(unittest.TestCase):
     """POST /api/runners {kind:"picked"} takes an optional version label for the build (WP-H request)."""
 
@@ -807,6 +924,8 @@ class JobsAndTasks(unittest.TestCase):
                 for method, path, body in (("POST", "/api/jobs", request),
                                            ("POST", "/api/runtimes/install", {"names": ["d3d12"]}),
                                            ("POST", "/api/vise/install", None),
+                                           ("POST", "/api/virage/install", None),
+                                           ("POST", "/api/virage/check", None),
                                            ("POST", "/api/data/move", {"what": "runs",
                                                                        "dest": os.path.join(self.env.root, "x")}),
                                            ("POST", "/api/runners/alder/play", {"purpose": "save"}),

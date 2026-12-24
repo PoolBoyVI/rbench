@@ -160,6 +160,43 @@
     "licence": "MIT",
     "source": "https://github.com/letilav0/VISE"
   },
+  "virage": {
+    "name": "VIrage flight file (downloaded on request, not bundled)",
+    "version": "0.7.3",
+    "url": "https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-win-x64.zip",
+    "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+    "file": "virage-v0.7.3-win-x64.zip",
+    "top_folder": "virage-v0.7.3-win-x64",
+    "bytes": 6748613,
+    "sha256": "157326c0b9a89ea5d6f0e2a7c1322a75779559e3c521ba218e2f1e714ef6be3d",
+    "commit": "051e97eaab99fe924df185c4359494193c92dad2",
+    "about": "rbench keeps only the files listed here, unchanged (rbench/virage.py): the flight file, the two licence texts that cover it, the release's README and its manifest. Recorded from a download whose sha256 equals the publisher's SHA256SUMS",
+    "files": {
+      "tools/virage.dll": {
+        "sha256": "17c17de93b19e736ef7fdb3d0563879ed5033e275593cb5288d12f30638b4593",
+        "bytes": 400384
+      },
+      "licenses/VIrage.txt": {
+        "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809",
+        "bytes": 35823
+      },
+      "licenses/windows-sys.txt": {
+        "sha256": "9906940f61b1f0b533fa7d99baf55178b2808fbe113ea51dfbfad8572ccd5f2b",
+        "bytes": 1162
+      },
+      "README.txt": {
+        "sha256": "8138929c3d8a2a13ebf1aeab7ee5951dcd63666c0e764b642be4aea9043c2436",
+        "bytes": 1588
+      },
+      "manifest.json": {
+        "sha256": "999286def66ef6b66705b27b3359d61d54b992fcabdd15bb646d172a597bb5c3",
+        "bytes": 8640
+      }
+    },
+    "source_zip": {"file": "virage-v0.7.3-source.zip", "url": "https://github.com/VIrage-bench/VIrage/releases/download/v0.7.3/virage-v0.7.3-source.zip", "sha256": "a801708a48617b6e3e5b32386febaca6907bc6d3f565b2f5973eee75de84cbb4"},
+    "licence": "GPL-3.0-or-later (licenses/VIrage.txt); built with the windows-sys crate, MIT (licenses/windows-sys.txt); its native addresses come from ScriptHook VI's NativeDB, CC BY 4.0",
+    "source": "https://github.com/VIrage-bench/VIrage"
+  },
   "signing": {
     "publisher": null,
     "about": "null while the releases are unsigned: the app's Update then only opens the release page (design 8.5)"

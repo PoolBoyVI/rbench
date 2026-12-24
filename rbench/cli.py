@@ -12,6 +12,8 @@
   compare [<run folder> ...] side-by-side report of several runs
   list                       the runs, newest first
   stop                       emergency: end our runner and capture, clean up
+  virage <action>            VIrage's flight file (no run uses it yet): status, install (download and check it),
+                             check (can Windows load it on this PC; no game is started)
 
 --fake runs everything with the fake runner and a synthetic capture (no game, no runner). --config <file>
 names a settings file or a configuration file of the old form (tests, fake mode). Output is plain text, one
@@ -30,6 +32,7 @@ STOP_GRACE_S = 120.0
 STOP_GRACE_FAKE_S = 20.0
 RUNNER_ORDER = {name: index for index, name in enumerate(runners.ALL_RUNNERS)}
 STOP_ORIGIN = "rbench-cli stop"          # LIVE-RUN.stop "origin": the stopped run's record says where it was asked
+VIRAGE_ACTIONS = ("status", "install", "check")
 
 
 def build_parser():
@@ -101,6 +104,10 @@ def build_parser():
     compare.add_argument("--out", metavar="FILE", help="write the comparison to this file instead of printing it")
     commands.add_parser("list", help="the runs, newest first")
     commands.add_parser("stop", help="emergency: end our runner and capture, clean up, remove the lock")
+    flight = commands.add_parser("virage", help="VIrage's flight file, downloaded on request (no run uses it yet)")
+    flight.add_argument("action", choices=VIRAGE_ACTIONS,
+                        help="status: is it downloaded and unchanged; install: download it and check it against "
+                             "its pin; check: let Windows load it once in a test program (no game is started)")
     return parser
 
 
@@ -187,6 +194,7 @@ def cmd_doctor(cfg, out):
             "ok  " if vise.get("verified") else "WARN",
             "is verified in %s" % vise.get("dir") if vise.get("verified")
             else "is not ready: %s" % "; ".join(vise.get("problems") or ["not verified (%s)" % vise.get("dir")])))
+        _say(out, _virage_line(cfg))
     machine = winutil.machine_state(2.0)
     _say(out, "machine: %s, driver %s, display %s, %s, power plan %s" % (
         machine["gpu"], machine["driver"], machine["display"],
@@ -198,6 +206,69 @@ def cmd_doctor(cfg, out):
     _say(out, "result: %s" % ("a run would be refused: %d check(s) failed" % len(failed) if failed
                               else "ready for a run"))
     return runone.EXIT_REFUSED if failed else 0
+
+
+def _virage_line(cfg):
+    """The doctor's line about VIrage's flight file. It is downloaded only on request and no run uses it yet, so
+    a file that was never downloaded is a note; one that is there and no longer the pinned file is a warning."""
+    try:
+        found = runone.module("virage").status(cfg) or {}
+    except Exception as error:                          # another owner's code: report, never crash
+        found = {"installed": True, "problems": ["its status cannot be read: %s: %s" % (type(error).__name__, error)]}
+    problems = "; ".join(found.get("problems") or ["not verified"])
+    if found.get("verified"):
+        return "[ok  ] virage: VIrage's flight file %s is verified in %s" % (found.get("version"), found.get("dir"))
+    if not found.get("installed"):
+        return "[note] virage: %s; no run uses it yet" % problems
+    return "[WARN] virage: VIrage's flight file is not ready: %s" % problems
+
+
+def cmd_virage(cfg, action, out):
+    """VIrage's flight file from the command line: its state, its download, and the load check."""
+    from . import virage
+    if action == "status":
+        found = virage.status(cfg)
+        if not found["verified"]:
+            _say(out, "; ".join(found["problems"]))
+            return 1
+        _say(out, "VIrage %s is downloaded and verified: %s" % (found["version"], found["dir"]))
+        _say(out, "licence: %s" % found["licence"])
+        return 0
+    held = lock.busy(cfg["work_dir"])
+    if held is not None:
+        # A download or a second program beside a measurement would change what is measured. Only a run that is
+        # live now is refused: one that starts while the download or the check runs is not held back.
+        _say(out, "refused: a %s is live (process %s); do this when it has ended" % (
+            held["what"], held["info"].get("pid", "?")))
+        return runone.EXIT_REFUSED
+    if action == "install":
+        if cfg.get("fake"):
+            _say(out, "nothing is downloaded with \"fake\": true")
+            return 0
+        try:
+            found = virage.status(cfg)
+            if found["verified"]:
+                _say(out, "VIrage %s is already downloaded and verified: %s" % (found["version"], found["dir"]))
+                return 0
+            pinned = virage.pin()
+            _say(out, "downloading VIrage %s (%d bytes): %s" % (pinned["version"], pinned["bytes"], pinned["url"]))
+            _say(out, "licence: %s" % pinned.get("licence"))
+            found = virage.install(cfg)
+        except virage.VirageError as error:
+            _say(out, "FAILED: %s" % error)
+            return 1
+        _say(out, "VIrage %s is downloaded and verified: %s" % (found["version"], found["dir"]))
+        _say(out, "kept: %s" % ", ".join(sorted(found["files"])))
+        return 0
+    if not cfg.get("fake"):
+        _say(out, "checking VIrage's flight file: this takes about %d seconds" % (virage.CHECK_WAIT_S + 2))
+    result = virage.check_loads(cfg)
+    if not result.get("simulated"):         # practice mode checked nothing: it gets no line that says what was found
+        word = {True: "yes", False: "no"}
+        _say(out, "the pinned file: %s; still there after the wait: %s; loaded by Windows in a test program: %s" % (
+            word[result["verified"]], word[result["still_there"]], word[result["loaded"]]))
+    _say(out, result["text"])
+    return 0 if result["ok"] else 1
 
 
 def cmd_setup(cfg, force, out):
@@ -735,6 +806,8 @@ def main(argv):
             return cmd_list(cfg, out)
         if arguments.command == "stop":
             return cmd_stop(cfg, out)
+        if arguments.command == "virage":
+            return cmd_virage(cfg, arguments.action, out)
     except KeyboardInterrupt:
         _say(out, "interrupted")
         return runone.EXIT_CODES["aborted"]

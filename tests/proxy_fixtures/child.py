@@ -22,6 +22,8 @@ kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 kernel32.QueryPerformanceCounter.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
 kernel32.QueryPerformanceFrequency.argtypes = [ctypes.POINTER(ctypes.c_longlong)]
 kernel32.GetCurrentThreadId.restype = ctypes.c_uint
+kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+kernel32.GetModuleHandleW.restype = ctypes.c_void_p
 
 
 class State(ctypes.Structure):
@@ -361,14 +363,15 @@ def run(plan):
             result = [fake.fake_count(which) for which in range(4)]
         elif name == "fake_motors":
             result = [fake.fake_last_motor(0), fake.fake_last_motor(1)]
-        elif name == "wait_log":
-            # Until the proxy's log holds the text, or the time is up.
-            stop = time.monotonic() + arguments[1]
+        elif name in ("wait_log", "wait_file"):
+            # Until the proxy's log (wait_file: the file named first) holds the text, or the time is up.
+            path, text, seconds = [log_path] + arguments if name == "wait_log" else arguments
+            stop = time.monotonic() + seconds
             found = False
             while not found and time.monotonic() < stop:
                 try:
-                    with open(log_path, "rb") as file:
-                        found = arguments[0].encode("ascii") in file.read()
+                    with open(path, "rb") as file:
+                        found = text.encode("ascii") in file.read()
                 except OSError:
                     pass
                 if not found:
@@ -376,6 +379,9 @@ def run(plan):
             result = found
         elif name == "thread_id":
             result = kernel32.GetCurrentThreadId()
+        elif name == "module_base":
+            # Where the DLL of this file name is loaded in this process; 0 when it is not loaded.
+            result = kernel32.GetModuleHandleW(arguments[0]) or 0
         elif name == "bench":
             if bench is None:
                 bench = ctypes.CDLL(plan["bench"])

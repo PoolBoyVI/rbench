@@ -2,8 +2,8 @@
 rem SPDX-License-Identifier: GPL-3.0-or-later
 rem Copyright (C) 2026 The rbench contributors
 rem Builds the test fixtures of tests\test_proxy.py into the folder given as
-rem the first argument: hook_dummy.dll, fake_xinput.dll, bench_helper.dll,
-rem host_sim.exe.
+rem the first argument: hook_dummy.dll, selfstart_dummy.dll, fake_xinput.dll,
+rem bench_helper.dll, host_sim.exe.
 rem Exit code 0 on success, 1 on any failure.
 setlocal EnableExtensions
 
@@ -19,6 +19,10 @@ if not exist "%OUT%\obj" goto failed
 
 cl /nologo /W4 /WX /O2 /MT /LD /Fo"%OUT%\obj\\" /Fe"%OUT%\hook_dummy.dll" "%SRC%hook_dummy.c" ^
     /link /NOLOGO /IMPLIB:"%OUT%\obj\hook_dummy.lib" kernel32.lib user32.lib
+if errorlevel 1 goto failed
+
+cl /nologo /W4 /WX /O2 /MT /LD /Fo"%OUT%\obj\\" /Fe"%OUT%\selfstart_dummy.dll" "%SRC%selfstart_dummy.c" ^
+    /link /NOLOGO /IMPLIB:"%OUT%\obj\selfstart_dummy.lib" kernel32.lib user32.lib
 if errorlevel 1 goto failed
 
 cl /nologo /W4 /WX /O2 /MT /LD /Fo"%OUT%\obj\\" /Fe"%OUT%\fake_xinput.dll" "%SRC%fake_xinput.c" ^

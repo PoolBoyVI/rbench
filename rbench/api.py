@@ -15,9 +15,10 @@ Errors are {"error": {"code", "message", ...}} with the status of their code:
 
 Fake mode (cfg["fake"], tools/dev_server.py --fake): runs use the fake runner, the capture is synthetic, and the
 actions that would reach the network, start a toolchain or ask for administrator rights (GitHub releases and
-source plans, release downloads, source builds, runtime and VISE downloads, the NVIDIA profile, the app's update
-check) are simulated: they report progress, can be cancelled and change nothing. Everything local (the library,
-runs, compare, exports, settings, snapshots, data moves, Play once with the fake runner) is real.
+source plans, release downloads, source builds, runtime, VISE and VIrage downloads, the NVIDIA profile, the app's
+update check) are simulated: they report progress, can be cancelled and change nothing. The load check of VIrage's
+flight file loads nothing and says so. Everything local (the library, runs, compare, exports, settings, snapshots,
+data moves, Play once with the fake runner) is real.
 """
 import datetime
 import json
@@ -48,6 +49,8 @@ ABOUT_COMPONENTS = (
     ("hook_pack", "Hook pack (ScriptHook VI, MinHook, Dear ImGui, Zydis, Zycore, VIrage flight plugin)",
      "GPL-3.0-or-later, BSD-2-Clause, MIT, CC BY 4.0 (native names)"),
     ("vise", "VISE (downloaded on request)", "MIT"),
+    ("virage", "VIrage flight file (downloaded on request)",
+     "GPL-3.0-or-later, MIT (windows-sys), CC BY 4.0 (native addresses)"),
 )
 
 # ---------------------------------------------------------------- the contract (design 7.3.9)
@@ -106,6 +109,9 @@ ROUTES = (
     ("POST", "/api/hook/verify", "hook_verify"),
     ("GET", "/api/vise", "vise"),
     ("POST", "/api/vise/install", "vise_install"),
+    ("GET", "/api/virage", "virage"),
+    ("POST", "/api/virage/install", "virage_install"),
+    ("POST", "/api/virage/check", "virage_check"),
     ("POST", "/api/dialog/file", "dialog_file"),
     ("POST", "/api/dialog/folder", "dialog_folder"),
     ("GET", "/api/update", "update"),
@@ -235,7 +241,7 @@ def translate(error):
         return ApiError("refused", str(error))
     if name == "TimedRefused":
         return ApiError(code if code in ERROR_STATUS else "refused", str(error))
-    if name in ("PlayRefused", "SaveError", "VendorError", "HookPackError"):
+    if name in ("PlayRefused", "SaveError", "VendorError", "HookPackError", "VirageError"):
         return ApiError("refused", str(error))
     return ApiError("internal", "%s: %s" % (name, error))
 
@@ -1164,6 +1170,21 @@ class Api:
         if self.fake:
             return self._start("vise", tasks.simulated(what="the VISE download"))
         return self._start("vise", _module("vendor").install_vise, self.cfg)
+
+    def virage(self, params, query, body):
+        return _module("virage").status(self.cfg)
+
+    def virage_install(self, params, query, body):
+        self._refuse_during_job("Downloading VIrage")
+        if self.fake:
+            return self._start("download", tasks.simulated(what="the VIrage download"))
+        return self._start("download", _module("virage").install, self.cfg)
+
+    def virage_check(self, params, query, body):
+        # It starts a program and loads a file: not while a benchmark runs. It is no task, so a benchmark that is
+        # started while the check runs is not held back. As a task of a heavy kind it would be.
+        self._refuse_during_job("The load check of VIrage's file")
+        return _module("virage").check_loads(self.cfg)
 
     def dialog_file(self, params, query, body):
         body = _need_dict(body)
