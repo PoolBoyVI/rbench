@@ -839,7 +839,7 @@ class NewGameRuns(RunFolder):
             handle.write(b"constructed")
 
     def test_no_save_before_the_start_and_none_after_the_run(self):
-        # A save found before the start: the game may have loaded it, so this was no new game.
+        # A save found before the start: the game could load it, so this cannot be a new game.
         folder, _run = self.made(change=lambda run: run["save"].update(slots_before=["SARC0000~0123456789abcdef"]))
         result = checks_api.run_checks(folder)
         none = cs.by_id(result["checks"])["save.none"]
@@ -847,8 +847,8 @@ class NewGameRuns(RunFolder):
                          ("fail", "before the start: SARC0000~0123456789abcdef", "run.json save.slots_before"))
         self.assertEqual(result["verdict"], "invalid")
         self.assertEqual((none["headline"], none["advice"]),
-                         ("A save was in the game's data folder before the start, so this run did not start as the "
-                          "new game it says it is.", "Run again."))
+                         ("A save was in the game's data folder before the start, so this run could not start as a "
+                          "new game.", "Run again."))
         # A save slot that is there after the run: the game wrote it. The flight was over, so it only warns.
         folder, _run = self.made()
         self.slot(folder, "SARC0003~0123456789abcdef")

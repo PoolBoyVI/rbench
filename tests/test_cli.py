@@ -413,6 +413,27 @@ class CommandLineTest(unittest.TestCase):
             # A dry run is never "the latest complete run".
             self.assertEqual(cli.cmd_compare(self.cfg, [], True, "a", None, io.StringIO()), 1)
 
+    def test_the_latest_runs_are_flights_from_a_save_as_long_as_there_is_one(self):
+        # A run that started a new game is never ranked with flights from a save: one such run must not take its
+        # runner's flight from the save out of `compare --latest`.
+        def made(day, runner, start=None):
+            run_dir = os.path.join(self.work, "runs", "202612%sT061500Z-%s-a" % (day, runner))
+            os.makedirs(run_dir)
+            record = {"id": os.path.basename(run_dir), "status": "complete", "flags": [], "runner": {"name": runner},
+                      "preset": {"name": "a"}, "created_utc": "2026-12-%sT06:15:00Z" % day}
+            if start:
+                record["save"] = {"kind": "none", "start": start, "sha256": None, "snapshot": None}
+            runone.write_run(run_dir, record)
+            return run_dir
+
+        alder, birch = made("15", "alder"), made("16", "birch", "save")
+        new_game = made("17", "alder", "new_game")
+        self.assertEqual(cli.latest_complete(self.cfg, "a"), [alder, birch])
+        # Without a flight from a save the runs that started a new game are what there is to compare.
+        for folder in (alder, birch):
+            core_support.remove_dir(folder)
+        self.assertEqual(cli.latest_complete(self.cfg, "a"), [new_game])
+
     def test_stop_without_a_run(self):
         out = io.StringIO()
         self.assertEqual(cli.cmd_stop(self.cfg, out), 0)
@@ -649,7 +670,7 @@ class DocumentsTest(unittest.TestCase):
         for name, text in (("user guide", guide), ("method", method)):
             self.assertIn("VIrage's release %s" % pinned["version"], text, name)
         # What a user is told is quoted as the code says it.
-        for code in ("flight_file_not_loaded", "flight_file_refused", "game_not_changed"):
+        for code in ("flight_file_not_loaded", "flight_file_refused", "game_not_changed", "prepare_failed"):
             self.assertIn('"%s"' % report.FAILURE_WORDS[code], guide, code)
         self.assertIn('"%s"' % report.NO_SAVE_NEW_GAME, guide)
         self.assertIn('"%s"' % report.NO_SAVE_NEW_GAME, method)

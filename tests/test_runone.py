@@ -532,6 +532,15 @@ class RecordBlocksTest(unittest.TestCase):
         self.assertTrue(said.endswith("so this would not be a new game. Run again. The game was not started."), said)
         for name in FIXTURE_SLOTS:
             self.assertIn(name, said)
+        # Through the start itself: the look comes first, so the runner is not started and has no log.
+        started = mock.Mock(side_effect=AssertionError("the runner was started"))
+        run.record = {"save": dict(NO_SAVE)}
+        with mock.patch.object(runone, "spawn_process", started):
+            with self.assertRaises(runone._Failure) as caught:
+                runone._start_runner(run, {"flight_file": None})
+        self.assertEqual((caught.exception.code, caught.exception.detail), ("prepare_failed", said))
+        started.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "runner.log")))
 
     def test_the_fingerprint_of_a_new_game_names_the_file_that_flew(self):
         data = route.load_route(runners.ROUTE_NAME)

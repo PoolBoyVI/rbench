@@ -553,6 +553,20 @@ class FlightAndDone(Base):
         self.assertEqual(self.act("flight_check", {"action": "skip"})["state"], "optional")
         self.assertEqual(self.act("flight_check")["runs"], [])
 
+    def test_a_run_that_started_a_new_game_is_not_the_flight_check(self):
+        # The step shows that a flight from the save works on this PC. A run from the command line that started a
+        # new game does not show that, whatever its label.
+        from rbench import report
+        rows = [{"id": "3", "label": firstrun.FLIGHT_LABEL, "start": "new_game", "status": "complete"},
+                {"id": "2", "label": "another label", "start": "save", "status": "complete"}]
+        with mock.patch.object(report, "list_runs", return_value=rows):
+            self.assertEqual(firstrun._flight_runs(self.cfg), [])
+            self.assertEqual(firstrun._step_flight(self.cfg)[0], "optional")
+        rows.append({"id": "1", "label": firstrun.FLIGHT_LABEL, "status": "complete", "verdict": "valid"})
+        with mock.patch.object(report, "list_runs", return_value=rows):
+            self.assertEqual([row["id"] for row in firstrun._flight_runs(self.cfg)], ["1"])
+            self.assertEqual(firstrun._step_flight(self.cfg), ("done", "zone 1 flown (1, verdict valid)"))
+
     def test_the_flight_check_is_a_zone_one_job_labelled_setup_check(self):
         started = []
         real_start = jobs.start

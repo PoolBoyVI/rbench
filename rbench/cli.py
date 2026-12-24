@@ -105,7 +105,8 @@ def build_parser():
     compare = commands.add_parser("compare", help="side-by-side report of several runs")
     compare.add_argument("run_folders", nargs="*", metavar="run_folder")
     compare.add_argument("--latest", action="store_true",
-                         help="take the newest complete run of each runner for the preset")
+                         help="take the newest complete run of each runner for the preset (runs that started a new "
+                              "game only when none flew from the save)")
     compare.add_argument("--preset", default="a", help="preset for --latest (default: a)")
     compare.add_argument("--out", metavar="FILE", help="write the comparison to this file instead of printing it")
     commands.add_parser("list", help="the runs, newest first")
@@ -156,16 +157,22 @@ def find_runs(cfg):
 
 
 def latest_complete(cfg, preset):
-    """The newest complete run of each runner for a preset, in runner order."""
-    chosen = {}
+    """The newest complete run of each runner for a preset, in runner order. A run that started a new game is never
+    ranked with flights from a save, so such runs are taken only when no complete run of the preset flew from a
+    save (as report.latest_repeats does for the window)."""
+    found = []
     for folder, record in find_runs(cfg):
         if not record or record.get("status") != "complete":
             continue
         if (record.get("preset") or {}).get("name") != preset or "dry_run" in (record.get("flags") or []):
             continue
         name = (record.get("runner") or {}).get("name")
-        if name and name not in chosen:
-            chosen[name] = folder
+        if name:
+            found.append((name, folder, runners.start_of_run(record)))
+    from_a_save = [item for item in found if item[2] != runners.START_NEW_GAME]
+    chosen = {}
+    for name, folder, _start in from_a_save or found:
+        chosen.setdefault(name, folder)
     return [chosen[name] for name in sorted(chosen, key=lambda name: (RUNNER_ORDER.get(name, 99), name))]
 
 

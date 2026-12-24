@@ -2028,9 +2028,12 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                     providers.ProviderError: "prepare_failed", hosts.HostError: "prepare_failed",
                     route.RouteError: "prepare_failed", EnvError: "prepare_failed"}.get(type(error), "harness_error")
             status = _status_after_error(state, passes, False)
-            failure = {"code": code, "detail": "%s: %s" % (type(error).__name__, error)}
-            log("FAILED: %s: %s" % (type(error).__name__, error))
-            log.event("error", code=code, message="%s: %s" % (type(error).__name__, error))
+            # A refusal of the preparation is a sentence for the user, told like a _Failure. Only an error nobody
+            # expected names its class.
+            said = str(error) if code == "prepare_failed" else "%s: %s" % (type(error).__name__, error)
+            failure = {"code": code, "detail": said}
+            log("FAILED: %s" % (("%s: %s" % (code, said)) if code == "prepare_failed" else said))
+            log.event("error", code=code, message=said)
             for line in traceback.format_exc().rstrip().splitlines()[-8:]:
                 log("    " + line)
         if state.record is None:

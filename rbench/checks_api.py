@@ -1048,8 +1048,8 @@ def _no_capture_entry(run_dir, env, version, log, found):
 
 def _save_none_entry(run_dir, run):
     """save.none: a run that says it started a new game had no save to load. Before the start the recorder lists
-    the save slots of the data folder (run.json save.slots_before, empty when right): one there fails, because the
-    game may have loaded it. After the run a slot only warns: the flight file should have kept the game from
+    the save slots of the data folder (run.json save.slots_before, empty when right): one there fails: the
+    game could load it, so the recorder does not start the game then (runone._look_for_saves). After the run a slot only warns: the flight file should have kept the game from
     writing one, and the flight was over. Only save slots count, never the settings profile container."""
     from rbench import save as saves
     want = "no save in the game's data folder, before the start and after the run"

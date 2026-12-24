@@ -56,8 +56,9 @@ class Timing:
     """Every wait of the supervisor, in seconds."""
     poll_s: float = 0.05
     hook_timeout_s: float = 180.0
-    changed_timeout_s: float = 120.0      # the runner's line that the game is mapped to the flight file's word that
-                                          # it changed the game (a start as a new game)
+    changed_timeout_s: float = 120.0      # a start as a new game: from the runner's line that the game is mapped, or
+                                          # from the flight file being in the runner when that is later, to the
+                                          # file's word that it changed the game
     hook_poll_s: float = 0.25
     startup_timeout_s: float = 300.0      # process start to the anchor event; per runner
     accept_first_s: float = 15.0

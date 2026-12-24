@@ -339,8 +339,8 @@ the PC when something else was busy.
 ## Compare
 
 Ticked runs are compared; with none ticked, rbench takes each runner's last job with all its repeats ("Last job of
-each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there are flights, and
-runs that started a new game as long as there are flights from a save. The rules are in
+each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there is a valid
+flight, and runs that started a new game as long as there is a valid flight from a save. The rules are in
 [how rbench measures](method.md#9-comparing-runs); in short:
 
 - **Banner.** "Comparable.", "Comparable, with caveats." or "Not comparable as a whole.", with the conditions in three
@@ -518,7 +518,7 @@ rbench-cli [--config FILE] [--fake] <command> ...
 | `job <file> [--plan]` | several runs as one job; `--plan` prints the order, the preflight and the estimate only |
 | `play <runner> [--build KEY] [--purpose profile\|save] [--data-dir FOLDER]` | Play once; `--data-dir` continues in the folder of an earlier one |
 | `summarize <run folder or run id>` | analyse, check and report a run again |
-| `compare [<run folder> ...] [--latest] [--preset a] [--out FILE]` | a comparison in Markdown; `--latest` takes the newest complete run of each runner for the preset |
+| `compare [<run folder> ...] [--latest] [--preset a] [--out FILE]` | a comparison in Markdown; `--latest` takes the newest complete run of each runner for the preset (runs that started a new game only when none flew from the save) |
 | `list` | the runs, newest first, with status, mean of zones and verdict |
 | `stop` | from a second console: ask the live run to stop, wait for it, then end what is left of rbench's own processes |
 | `virage status`, `virage install`, `virage check` | VIrage's flight file, which only `run --provider virage` needs: is it downloaded and unchanged; download it and check it; let Windows load it once in a test program (no game is started). See [Flying without a save](#flying-without-a-save) |
@@ -625,6 +625,11 @@ of its hash. [Your data](#your-data) says which files such a run folder holds.
   flight file knows one version of the game only.
 - "provider virage starts a new game and presses no button": leave `--input` out.
 
+**When rbench stops the run while it prepares it**, the game was not started either. The run's report (`report.md`
+in the run folder) then says "rbench could not prepare the run", followed by the reason and what to do: for example
+that the run's copy of the flight file was changed, or that a save lay in the run's data folder, where a new game
+must find none.
+
 **When the game starts and the run fails before the first flight**, the run's report (`report.md` in the run
 folder) says one of these, followed by what was found:
 
@@ -637,10 +642,10 @@ In each of the three the flight file could not do its work in this run. The sent
 run again where it says so, otherwise fly the runner from the benchmark save (leave `--provider` out).
 
 **Comparing.** A run that started a new game is not the same flight as a run from a save, and rbench never ranks
-the two together ([Compare](#compare)). Home's "Latest comparison", and Compare with no run ticked, keep taking
-the flights from the save as long as there is a valid one; runs that started a new game are taken only when there
-is none. To compare such runs, tick them on Compare. The window, a job and the saved settings do not offer this
-start yet.
+the two together ([Compare](#compare)). Home's "Latest comparison", Compare with no run ticked and
+`rbench-cli compare --latest` keep taking the flights from the save as long as there is one they can take; runs
+that started a new game are taken only when there is none. To compare such runs, tick them on Compare, or name
+their run folders after `rbench-cli compare`. The window, a job and the saved settings do not offer this start yet.
 
 ## Portable data folder and environment variables
 

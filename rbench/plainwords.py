@@ -223,8 +223,8 @@ WORDS = {
                  "Run again. If it happens again, send the run's folder with a bug report."),
         "unknown": ("rbench could not tell from the run's files whether something recorded inside the game.", "")},
     "save.none": {
-        "fail": ("A save was in the game's data folder before the start, so this run did not start as the new "
-                 "game it says it is.", RUN_AGAIN),
+        "fail": ("A save was in the game's data folder before the start, so this run could not start as a new "
+                 "game.", RUN_AGAIN),
         "warn": ("The game wrote a save during the run, which a flight from a new game should not do.",
                  "The result stands. If it happens again, send the run's folder with a bug report."),
         "unknown": ("rbench could not check that the game's data folder held no save.", LEFT_OPEN)},

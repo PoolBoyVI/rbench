@@ -57,10 +57,10 @@ A flight starts in one of two ways.
 - **As a new game.** No save is used. The game starts from its beginning, and the flight code takes it into the world
   by itself. Only the command line offers this start: `rbench-cli run <runner> --provider virage`.
 
-The new game is a first version. It has flown in a trial on one PC that has no antivirus program: all six zones, on
-two runners. That trial was started by hand, with rbench's proxy, VIrage's flight file and the variables that rbench
-now sets by itself. Nothing more is proven yet, so the benchmark save stays the default and the recommended way for
-now.
+The new game is a first version. Its parts have flown in one trial on one PC that has no antivirus program: all six
+zones, on two runners. That trial was started by hand, with rbench's proxy, VIrage's flight file and the variables
+that rbench now sets by itself. The command itself has not flown a game yet, and nothing more is proven, so the
+benchmark save stays the default and the recommended way for now.
 
 Both starts fly the same zones with the same settings. They are still two different flights, and rbench never ranks
 one against the other ([section 9](#9-comparing-runs)). Three things differ in what the route gives a run:
@@ -94,7 +94,7 @@ before each run.
 (GPL-3.0-or-later; [NOTICE.md](../NOTICE.md) names its licences and its source). It is no part of rbench and is not
 installed with it. `rbench-cli virage install` downloads that one release from VIrage's page on GitHub when you ask,
 checks it against the SHA-256 values rbench was built with, and keeps the flight file, its licence texts, the
-release's README and its manifest in the data folder, unchanged. Every run gets a copy of its own in the run folder,
+release's README and its manifest in the data folder, unchanged. Each such run gets its own copy in the run folder,
 checked against the same value when it is made and once more just before the runner is started. The flight file needs
 no script hook and no save. Once it is loaded into the runner it changes the game in the runner's memory, for the time
 of the run: the game shows no start screens, starts a new game, skips its opening, writes no save and draws none of
