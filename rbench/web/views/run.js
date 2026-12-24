@@ -146,7 +146,12 @@
         const answer = await RB.api.post("/api/jobs", request());
         sessionStorage.removeItem(dismissedKey);
         RB.toast("good", `Job ${answer.job} started`);
-        ctx.later(200, () => RB.render());
+        // One question at Start, before the game is on screen: does the Advanced tab's live view open by itself
+        // (its Page settings)? The job has started either way, so a failure here only leaves this screen shown.
+        const page = RB.adv.panes.live ? await RB.adv.data.page().catch(() => null) : null;
+        const live = page && page.settings ? page.settings.live : null;
+        if (live && live.open_on_start) RB.go("advanced", "live");
+        else ctx.later(200, () => RB.render());
       } catch (error) {
         fill(planSlot, RB.errorBox(error, "The job did not start"), error.extra && error.extra.plan ? planCard(error.extra.plan, null) : null);
       }
@@ -493,7 +498,9 @@
         jobBar,
         timelineSlot),
       h("section", {class: "card"}, h("h3", null, "Runner and harness log"), logBox, noLine, errorSlot,
-        h("p", {class: "note mt10"}, "Frame rates appear when the run ends: the capture file is locked while PresentMon records."),
+        h("p", {class: "note mt10"}, "rbench's measured figures come when the run ends. While a run flies, the "
+          + "Advanced tab shows the game's own figures about every 5 seconds."),
+        h("p", {class: "note"}, "Do not click in rbench once the game is on screen: the game must stay in front."),
         h("p", {class: "note"}, "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.")));
     const draw = () => {
       const job = RB.live.job;

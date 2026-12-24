@@ -9,6 +9,10 @@ other: the repeats of a build are aggregated with their median.
 
 The run history and the run page of the app read the same files: list_runs,
 run_summary, run_detail, find_run and set_label (design 7.3.9).
+
+The Advanced tab sets rows against a base without ranking them. It takes the
+rule from here, so that it stays in one place: summary_of, pair_words,
+pair_reading and capped_zones.
 """
 import hashlib
 import json
@@ -1205,6 +1209,12 @@ def _capped_zones(loaded):
     return out
 
 
+def capped_zones(item):
+    """The zones of one loaded run (load_run) in which the title's 60 fps limit shaped the measured pass: the rule
+    a comparison names no lead by, for callers that set runs against each other without ranking them."""
+    return _capped_zones([item])[0]
+
+
 def _number(value):
     return value if _is_number(value) and value > 0 else None
 
@@ -1367,7 +1377,8 @@ def _noise_words(noise_mean, noise_median):
 
 def _lead_between(first, second, name1, name2, zone=False):
     """The 7.3.8 rule 5 between the first two builds (or one zone's figures of them): a dict with winner, margin,
-    p50 longer, both noises and the text."""
+    p50 longer, both noises, the text, and the kind of answer: "lead", "noise" (the two "no lead" answers) or
+    "unclear" (the three "no clear lead" answers)."""
     fps1, fps2 = first["fps"], second["fps"]
     p1, p2 = first["p50_ms"], second["p50_ms"]
     margin = 100.0 * (fps1 - fps2) / fps2
@@ -1378,7 +1389,9 @@ def _lead_between(first, second, name1, name2, zone=False):
                                                  if _is_number(value)])
     where = "" if zone else " in the mean of zones"
     winner = None
+    kind = "unclear"
     if margin < NOISE_FPS_PERCENT:
+        kind = "noise"
         text = "no lead: %s and %s are %.1f %% apart%s, within the noise" % (name1, name2, margin, where)
     elif longer is None:
         text = ("no clear lead: %s has the higher mean (+%.1f %% over %s) but the median frame times are not known"
@@ -1397,16 +1410,54 @@ def _lead_between(first, second, name1, name2, zone=False):
         for entry, name in ((first, name1), (second, name2)):
             if _is_number(entry["p50_spread_pct"]) and entry["p50_spread_pct"] > longer:
                 parts.append("repeats of %s spread %.1f %% in the median frame time" % (name, entry["p50_spread_pct"]))
+        kind = "noise"
         text = "no lead: " + "; ".join(parts)
     else:
         winner = first
+        kind = "lead"
         if zone:
             text = "%s, +%.1f %% over %s" % (name1, margin, name2)
         else:
             text = ("%s leads %s by %.1f %% in the mean of zones; %s's median frame time is %.1f %% longer: beyond %s"
                     % (name1, name2, margin, name2, longer, _noise_words(noise_mean, noise_median)))
     return {"winner": winner, "margin_pct": _round(margin, 1), "p50_longer_pct": _round(longer, 1),
-            "noise_mean_pct": _round(noise_mean, 1), "noise_median_pct": _round(noise_median, 1), "text": text}
+            "noise_mean_pct": _round(noise_mean, 1), "noise_median_pct": _round(noise_median, 1), "text": text,
+            "kind": kind}
+
+
+def pair_words(first_key, second_key):
+    """Whether Compare would rank two runs together, from their comparability keys (comparability_key):
+    {"together": bool, "fields": [the blocking fields that differ], "text": "" or one sentence that names them}."""
+    fields = _blocking_differences(first_key, second_key)
+    text = "Compare would not rank these two together. They differ in: %s." % _and(fields) if fields else ""
+    return {"together": not fields, "fields": fields, "text": text}
+
+
+_PAIR_WORDS = {"noise": "within the noise", "unclear": "no clear change"}
+
+
+def pair_reading(base, other, spread_pct=None, p50_spread_pct=None):
+    """How `other` stands against `base` ({"fps", "p50_ms"} each), by the rule a lead is called with:
+    {"fps_pct", "p50_pct", "word"}. The two spreads are those of the base's repeats, when it has repeats.
+
+    fps_pct and p50_pct are 100 x (other - base) / base; a figure that is missing or not above 0 gives None for its
+    percentage. word is "faster", "slower", "within the noise" or "no clear change", and None when a frame rate is
+    missing or not above 0. The word follows Compare's rule, which measures the faster of the two against the slower:
+    100 x (faster - slower) / slower for the frame rate, and the same for the median frame time. The percentages are
+    against the base, so a row that shows between -2.92 % and -3 % can be called slower."""
+    fps_base, fps_other = _number(_dict(base).get("fps")), _number(_dict(other).get("fps"))
+    p50_base, p50_other = _number(_dict(base).get("p50_ms")), _number(_dict(other).get("p50_ms"))
+    out = {"fps_pct": 100.0 * (fps_other - fps_base) / fps_base if fps_base and fps_other else None,
+           "p50_pct": 100.0 * (p50_other - p50_base) / p50_base if p50_base and p50_other else None, "word": None}
+    if not fps_base or not fps_other:
+        return out
+    ahead = fps_other >= fps_base
+    there = {"fps": fps_base, "p50_ms": p50_base, "spread_pct": spread_pct, "p50_spread_pct": p50_spread_pct}
+    here = {"fps": fps_other, "p50_ms": p50_other, "spread_pct": None, "p50_spread_pct": None}
+    leader, behind = (here, there) if ahead else (there, here)
+    kind = _lead_between(leader, behind, "the first", "the second", zone=True)["kind"]
+    out["word"] = _PAIR_WORDS.get(kind) or ("faster" if ahead else "slower")
+    return out
 
 
 def rank(entries, caveats=()):
@@ -1699,34 +1750,40 @@ def shown_mean(results):
     return _number(results.get("fps_mean_of_zones"))
 
 
+def summary_of(item):
+    """(run_summary's row, the verdict it was made with) for a run whose three files are loaded already (load_run):
+    a caller that needs more of the same files reads them once. It may raise on a record of an unexpected shape;
+    run_summary catches that."""
+    run, results = _dict(item["run"]), _dict(item["results"])
+    verdict = validity(item["run"], item["results"], item["checks"])
+    grouped = _checks_by_status(item["checks"])
+    build = build_of(run)
+    route = _dict(run.get("route"))
+    created = run.get("created_utc") if isinstance(run.get("created_utc"), str) else None
+    return {
+        "id": _run_id(item), "schema": run.get("schema"), "created_utc": created,
+        "date": created[:10] if created else None, "runner": build["runner"] if run else None,
+        "runner_name": build["display"] if run else None, "build": build["key"] if run else None,
+        "build_label": build["label"] if run else None, "version": _dict(run.get("runner")).get("version"),
+        "preset": _dict(run.get("preset")).get("name"), "zones": _list(route.get("zones")),
+        "weather": weather.choice_of_run(run),
+        "warm_lap": route.get("warm_lap"), "label": run.get("label") or "", "status": run.get("status"),
+        "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
+        "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
+        "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
+        "job": _dict(run.get("job")).get("id"),
+        "mode": "timed" if is_timed_run(run) else "route",
+        "start": runners.start_of_run(run) if run else None,
+        "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
+        "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,
+    }, verdict
+
+
 def run_summary(run_dir):
     """One row of the run history: id, date, runner, build, preset, zones, label, verdict, mean of zones and the
     check counts. Never raises; an unreadable folder gives a row whose fields are None."""
     try:
-        item = load_run(run_dir)
-        run, results = _dict(item["run"]), _dict(item["results"])
-        verdict = validity(item["run"], item["results"], item["checks"])
-        grouped = _checks_by_status(item["checks"])
-        build = build_of(run)
-        route = _dict(run.get("route"))
-        created = run.get("created_utc") if isinstance(run.get("created_utc"), str) else None
-        return {
-            "id": _run_id(item), "schema": run.get("schema"), "created_utc": created,
-            "date": created[:10] if created else None, "runner": build["runner"] if run else None,
-            "runner_name": build["display"] if run else None, "build": build["key"] if run else None,
-            "build_label": build["label"] if run else None, "version": _dict(run.get("runner")).get("version"),
-            "preset": _dict(run.get("preset")).get("name"), "zones": _list(route.get("zones")),
-            "weather": weather.choice_of_run(run),
-            "warm_lap": route.get("warm_lap"), "label": run.get("label") or "", "status": run.get("status"),
-            "verdict": verdict["verdict"], "fps_mean_of_zones": shown_mean(results),
-            "counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
-            "fails": sorted({str(check.get("id")) for check in grouped.get("fail", [])}),
-            "job": _dict(run.get("job")).get("id"),
-            "mode": "timed" if is_timed_run(run) else "route",
-            "start": runners.start_of_run(run) if run else None,
-            "scene": _dict(run.get("timed")).get("scene") if is_timed_run(run) else None,
-            "standard": _dict(_dict(run.get("timed")).get("standard")).get("name") if is_timed_run(run) else None,
-        }
+        return summary_of(load_run(run_dir))[0]
     except Exception as error:   # one damaged folder must not take the history down
         return {"id": os.path.basename(os.path.normpath(str(run_dir))), "verdict": "invalid", "fps_mean_of_zones": None,
                 "problem": "%s: %s" % (type(error).__name__, error)}

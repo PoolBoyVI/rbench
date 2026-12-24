@@ -6,14 +6,14 @@ troubleshooting cases. The [README](../README.md) is the short version; [how rbe
 flight, the figures, the checks and the comparison rules.
 
 Contents: [The window](#the-window) · [Setup](#setup) · [Runners](#runners) · [Lab testing](#lab-testing) · [Run](#run) · [Results](#results) ·
-[Compare](#compare) · [Settings](#settings) · [About](#about) · [Your data](#your-data) ·
+[Compare](#compare) · [Advanced](#advanced) · [Settings](#settings) · [About](#about) · [Your data](#your-data) ·
 [The game must be on a screen](#the-game-must-be-on-a-screen) · [Troubleshooting](#troubleshooting) · [Command line](#command-line) ·
 [Portable data folder](#portable-data-folder-and-environment-variables)
 
 ## The window
 
-rbench's window has nine tabs: **Home**, **Setup**, **Runners**, **Lab testing**, **Run**, **Results**, **Compare**,
-**Settings** and **About**. The pill at the top right says what rbench is doing: "Ready", "Running 4/9" during a job,
+rbench's window has ten tabs: **Home**, **Setup**, **Runners**, **Lab testing**, **Run**, **Results**, **Compare**,
+**Advanced**, **Settings** and **About**. The pill at the top right says what rbench is doing: "Ready", "Running 4/9" during a job,
 or "Setup incomplete". Every status is shown with an icon and a word; every chart has a table view; the tabs and all controls
 can be reached with the keyboard (Tab and the arrow keys).
 
@@ -242,8 +242,9 @@ a build that never ran (its runner prepares its shaders first).
 One administrator prompt appears for the capture helper if this app session has none yet. Then for each run: the run
 folder is prepared, the capture starts, the runner starts, rbench presses accept until the game is in the world,
 then flies each zone (teleport, 14 seconds of warm-up, the flight), with the zone timer and the runner's warning lines
-on screen. Do not touch the mouse or keyboard, and keep the game on a screen. Frame rates appear when the run ends:
-PresentMon's file is locked while it records.
+on screen. Do not touch the mouse or keyboard, and keep the game on a screen. rbench's measured frame rates come
+when the run ends. While a run flies, the **Advanced** tab shows what the game itself reports, about every 5
+seconds; open it before the game is on screen and leave rbench alone after that.
 
 **Stop** asks for a confirmation, then closes the runner's window, waits up to 20 seconds, stops the capture and marks
 the run aborted; the remaining runs are skipped. **Force stop** appears 60 seconds after Stop and ends the runner at
@@ -368,6 +369,132 @@ flight, and runs that started a new game as long as there is a valid flight from
   flew both. Compare such runs with this version of rbench or a later one: an older rbench does not know them and
   can rank them with the others.
 
+## Advanced
+
+The Advanced tab is for looking closer. It is as wide as the window and has two views, chosen with "Show" in its
+head: **Runs** and **Live**. The Runs view says of itself: "Every run and every zone in one table, each flight frame
+by frame, and runs laid over each other. Select a row of the table below to see its frames." On the right of the
+head are "Base" (what every change on this page is worked out against), "Layout" (**All**, **Chart** or **Table**)
+and "Page settings". This tab shows a change against a base and never ranks: Compare does.
+
+**All runs and zones** is the table. "Rows" gives one row per run (**Runs**) or one per zone (**Zones**).
+
+- **Columns.** 18 columns are shown at first. "Choose columns" lists all there are, in seven groups (The run,
+  Speed, Smoothness, Memory, Shaders, Run health, Settings): tick what the table shows, and move a column with
+  "Up" and "Down"; "Use the usual columns" brings the first 18 back. Point at a column head to read what its
+  figure means and whether higher or lower is better.
+- **Sorting.** Click a column head to sort by it, and again for the other way round; Shift and a click adds a
+  second or a third column. rbench sorts all rows that match, not only the rows shown.
+- **Filters.** "+ Add filter" asks for a column, a condition and a value, for example "Stutters is at least 1".
+  Every filter stands as a chip that can be changed or removed. The search field finds a label, a build or a
+  runner.
+- **Filter sets.** "Filter set" holds five sets of rbench ("All runs", "All zones", "Stutters first", "Shaders
+  being built in the measured lap", "Slower than the base") and up to 30 of your own: "Save set" keeps the filters,
+  the kind of row, the sorting and the columns under a name. The name reads " (changed)" when the table no longer
+  equals the set.
+- **How many rows.** 200 rows are shown, "Show 200 more" adds the next 200, up to 1,000; narrow the filters to see
+  the others. Stutters, the time lost to stutters and unevenness need every frame of a run. Where rbench has not
+  read a run's frames yet the cell shows `-`, and "Read the frames of 5 runs" reads them (not while a benchmark
+  runs).
+- **The selected row.** Click a row, or use Up and Down, to select it; the chart follows. "Add to chart", "Use as
+  base" and "Open in Results" work on the selected row.
+
+**The base, and the change against it.** "Base" is "The build before (same runner)" at first. The other choices
+are "The run before (same build)", the selected run and the selected run's build. A change is 100 x (figure - base)
+/ base, and it always has a sign and a figure: a triangle that points up is faster, a triangle that points down is
+slower, two level bars are about the same ("within the noise", or "no clear change" when the frame rate moved and
+the median frame time did not move with it). Faster and slower are called by Compare's 3 % rule. The tag "differs"
+with a hollow sign marks a pair that Compare would not rank together; point at it to read why. "Page settings" can
+show the changes with "No colour".
+
+**Frames of one run** draws the flight of the selected row.
+
+- **Candles or Line.** "Each candle is one second of the flight: the thin line runs from the shortest to the longest
+  frame, the box holds the middle half, the tick is the median (half of the frames were shorter). A filled box
+  holds a stutter. Shorter is better." "Line" draws the median with the middle half as a band and the longest frame
+  as a thin line. Zoomed in far enough, the chart shows single frames: every dot is one frame, a larger dot is a
+  stutter, a hollow dot a frame that never reached the screen.
+- **Scale.** "Usual frames" fits the usual frame times; longer frames are cut off at the top and marked. "Everything"
+  reaches from 0 to the longest frame. The numbers on the left are ms; the numbers on the right are the same grid
+  lines "as fps" (1000 / ms: 20 ms is 50 fps).
+- **Reading and zooming.** Point at the chart, or click it and use the arrow keys, to read a second: the read-out
+  above the chart then says in words how many frames it had, the longest and the shortest, the middle half, the
+  median, the stutters and the time they took. `+` and `-` zoom (the keys or the buttons), and so does the mouse
+  wheel after a click on the chart; drag the chart to move sideways. "Show all" (key `0`) shows the whole time
+  frame again.
+- **Time frame.** "One zone" is the measured pass of the zone, in seconds since the pass began. "Warm lap" is the
+  same zone in the warm lap, marked "warm lap: not measured": its frames help to find a fault and never enter a
+  figure. "Whole flight" is every frame of the recording in minutes and seconds since it began; its shaded parts
+  are not measured (loading, the warm lap and the waits between zones).
+- **Marks.** A letter above the chart marks what happened at that second: **S** shaders being built, **H** a hitch
+  the game reported, **W** a draw that waited for a shader, **D** parts of the picture left out, **E** an error
+  report in the game's log, **!** a warning, **C** the route changes the game's clock, **P** a picture taken, **N**
+  rbench's own note, and a dot for the steps of the start and the end (whole flight only). Dotted lines are the
+  quarters of the zone. `~` before a letter means "About here": the moment is known only to about a tenth of a
+  second. The legend names the kinds in view; click one there to switch it off or on.
+- **Lower charts.** Six can be ticked under the chart, each on the same time line: "Stutters" (the time lost to
+  stutters), "Never shown" (frames that never reached the screen), "Shaders being built" (the game's own reports),
+  "Video memory", "RAM" and "Frame rate" (the line is what rbench measured, the grey lines are the game's own
+  reports).
+- **Longest frames, and the start.** "Longest frames of this zone" lists the ten longest frames of the zone as
+  buttons such as "175.0 ms at 27.26 s"; one moves the read-out line to its second. In "Whole flight", "Start of
+  this run" lists the steps of the start and how long each took.
+- **Table.** "Table" in the card's head shows every value of the chart, and of the lower charts, as rows.
+
+**Runs on one chart** lays up to four runs of one zone over each other: select a row and choose "Add to chart",
+and the chart goes from "One run" to "Several runs". Every run has its runner's colour, a letter from A to D, a
+marker of its own shape and an entry in the legend. The chart draws the median frame time of each second, one line
+per run; the same second is "about the same place" on the route in every run. A run whose camera checks did not
+pass or are not known has the tag "place not proven"; a run that is not valid shows its verdict, and one that
+Compare would not rank with the base run has the tag "differs", with the reason. Under the lines, one chart per run
+shows its difference to the "Base run of the chart", second by second ("Above the line B is slower"). "Seconds that
+stand out" first says the usual difference ("B against A: usually faster by 1.8 ms.") and then lists the seconds
+that are far from it; select a row to move the read-out line there.
+
+**Watched runs**, beside the chart, are runs you keep an eye on. "Watch" puts the selected run on the list (50 at
+most), "Stop watching" takes it off, and rbench keeps the list. Each row shows the run's frame rate, its change
+against the base and a tiny line: the median frame time along one zone of the measured lap. All lines share one
+scale: a flatter line is a steadier run.
+
+**Newest runs**, beside the chart, lists the 30 newest runs, each against the run before it of the same build.
+
+**Rows: Map** shows the table's runs as a map of zones against runs: each cell is the change of the zone's frame
+rate against the base, in percent. The colours change at 3, 6 and 12 %. A cell that compares runs whose conditions
+differ has no colour and a dashed edge; an empty cell is a zone the run did not fly; `-` means there is nothing to
+set against. The figure stands in every cell, so the map can be read with "No colour" too.
+
+**Live** shows what is known while a run flies; nothing in it needs a click. Its banner says: "Do not click in
+rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second
+screen before you start." Seven tiles show which run of the job is on, the zone that is being flown, how far the
+pass is and about how long the job still takes, the game's own frame rate, how many shaders are being built, the
+hitches in this pass, and the game's video memory (read in the measured lap only). The chart "This pass, live"
+draws the game's own figures, as the game reports them about every 5 seconds: one grey level line for each report
+and a thin line up for a hitch. A hitch has the mark **H** and a draw that waited for a shader the mark **W**, each
+with its length in ms ("H 140"). "Passes of this run" lists every pass with the game's own figures. rbench's
+measured figures and the verdict come when the run ends. When the job is over the last run stays on screen under
+"The job is over: 3 of 3 runs flown.", and "Show its runs" lists them in the table. The view follows only runs
+started in this window. "Open the live view when a job starts" in "Page settings" is off at first: "Then no click
+is needed after Start: rbench shows this tab's live view by itself."
+
+"Measured frames while a run flies" in "Page settings" is off at first too: "With this on, the Live view also shows
+measured frames: while it is open during a run, rbench reads the newest part of the frame file about once a second.
+This is new and what it costs on your PC is not proven yet: leave it off for runs you want to compare. The table's
+column Frame file read during the run shows which runs were flown with it." The measured frames are a preview, one
+candle a second in the runner's colour under the grey lines; where the frame file cannot be read during a run, one
+sentence under the chart says so and only the game's own figures are shown.
+
+**What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
+run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2
+seconds of the measured lap." For a run whose frame file was never read the table says "rbench has not read this
+run's frames yet."; selecting the run reads them, but not while a benchmark runs. "This run has no frame file."
+means that there are no frames to show: the run's figures are in the table.
+
+**Where it is kept.** The page remembers how you left it: columns, sorting, filters and filter sets, the chart's
+choices, the base, the layout and the colours. rbench writes that to `advanced-page.json` in the data folder half a
+second after a change, and not while a measured lap is flown. "Reset this page" in "Page settings" starts again.
+What the tab works out from your runs lies in `cache\advanced\` in the data folder and is safe to delete; rbench
+never changes a finished run's folder for it.
+
 ## Settings
 
 Changes apply at once; nothing here is sent anywhere.
@@ -402,6 +529,7 @@ this installation (from the install's own record), the note on the hook pack's s
 
 ```
 settings.json                    your settings (rbench-settings-1)
+advanced-page.json               your settings of the Advanced page (rbench-advanced-page-1)
 runs\<time>-<runner>-<preset>\   one folder per run
 jobs\<job>\                      job.json and events.jsonl of each job
 library\                         library.json; runners\<id>\ with builds\, hosts\, cache\, source\, target\, logs\;
@@ -412,6 +540,7 @@ play\<runner>\                   the runner's main save (data\) and its backups 
 vendor\vise\                     only after "Download VISE"
 vendor\virage\                   only after "rbench-cli virage install": VIrage's flight file and its licence texts
 cache\github\                    cached GitHub answers
+cache\advanced\                  what the Advanced page worked out from your runs; safe to delete, at most about 300 MB
 logs\                            app.log, api.log (5 files of 2 MB each, rotated)
 WebView2\                        the window's browser data
 LIVE-RUN.lock, LIVE-RUN.stop     while a run is live, and while a stop is asked
@@ -419,8 +548,9 @@ LIVE-RUN.lock, LIVE-RUN.stop     while a run is live, and while a stop is asked
 
 A run folder holds `run.json` (what was run, with every condition), `report.md`, `results.json` (the figures),
 `checks.json`, `harness.log` (rbench's own lines with seconds since the start), `runner.log`,
-`presentmon-frames.csv`, `scenario.jsonl` (the plugin's events), the camera files of each pass, the hook's log in
-`shvi\`, `screenshots\` when the run took any, and `data\`: the game's data folder of that run (made from your snapshots).
+`presentmon-frames.csv`, `scenario.jsonl` (the plugin's events), `memory.jsonl` (new runs: the game's memory at every
+reading of the measured lap), the camera files of each pass, the hook's log in `shvi\`, `screenshots\` when the run
+took any, and `data\`: the game's data folder of that run (made from your snapshots).
 
 A run that started a new game ([Flying without a save](#flying-without-a-save)) has no `shvi\` folder. It holds
 `virage\virage.dll` (the run's own copy of VIrage's flight file), `virage-loaded.txt` (written by the flight file:

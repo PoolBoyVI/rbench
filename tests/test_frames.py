@@ -30,6 +30,18 @@ def steady(first_qpc, count, step=333_333, hz=HZ, **keywords):
     return [line(first_qpc + index * step, step * 1000.0 / hz, **keywords) for index in range(count)]
 
 
+def same_or_given_up(test, lean, data):
+    """The lean reader against the full one: the same stamps and never-shown flags of a file the full reader can
+    use (True), or None (False)."""
+    if lean is None:
+        return False
+    test.assertEqual(list(lean[0]), data["qpc"])
+    test.assertEqual(list(lean[1]), [1 if value else 0 for value in data["dropped"]])
+    test.assertTrue(data["health"]["usable"], "the lean reader read a file the full reader cannot use")
+    test.assertEqual((lean[0].typecode, type(lean[1])), ("q", bytes))
+    return True
+
+
 class Fixtures(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="rbench-frames-")
@@ -44,7 +56,10 @@ class Fixtures(unittest.TestCase):
             handle.write((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
 
     def read(self, process_id=4242, hz=HZ):
-        return frames.read_presentmon_csv(self.path, process_id, hz)
+        # Every capture this file constructs is also read by the lean reader of the Advanced tab.
+        data = frames.read_presentmon_csv(self.path, process_id, hz)
+        same_or_given_up(self, frames.read_stamps(self.path, process_id), data)
+        return data
 
     def test_good_file(self):
         rows = steady(1_000_000, 5)
@@ -183,6 +198,7 @@ class Fixtures(unittest.TestCase):
         self.write(rows)
         stamp = lambda index: 1_000_000 + index * 333_333
         data = frames.read_presentmon_csv(self.path, 4242, HZ, needed_from=stamp(6))
+        self.assertTrue(same_or_given_up(self, frames.read_stamps(self.path, 4242, stamp(6)), data))
         health = data["health"]
         self.assertTrue(health["usable"], health["problems"])
         self.assertTrue(health["ms_between_presents_consistent"])
@@ -191,6 +207,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual({len(data[key]) for key in frames._ROW_LISTS}, {7})
         for start in (stamp(5), stamp(4), stamp(2)):    # a flight has begun by then: nothing is taken from the file
             self.assertFalse(frames.read_presentmon_csv(self.path, 4242, HZ, needed_from=start)["health"]["usable"])
+            self.assertIsNone(frames.read_stamps(self.path, 4242, start))
 
     def test_missing_present_shows_in_the_cross_check(self):
         rows = steady(1_000_000, 8)
@@ -234,6 +251,161 @@ class Fixtures(unittest.TestCase):
         with open(self.path, "wb") as handle:
             handle.write(("\n".join([HEADER] + steady(1_000_000, 3)) + "\n").encode("utf-8"))
         self.assertEqual(len(self.read()["qpc"]), 3)
+
+
+class LeanReader(unittest.TestCase):
+    """frames.read_stamps, the reader of the Advanced tab: it gives exactly the stamps and never-shown flags of
+    read_presentmon_csv, or None, and then the full reader reads the file and names the defect."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="rbench-frames-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "presentmon-frames.csv")
+
+    def data(self, lines, header=HEADER, end="\r\n", bom=True, sep="\r\n"):
+        return (b"\xef\xbb\xbf" if bom else b"") + (sep.join([header] + lines) + end).encode("utf-8")
+
+    def changed(self, row, field, value):
+        """The six good rows with one field of one row written another way."""
+        rows = steady(1_000_000, 6)
+        parts = rows[row].split(",")
+        parts[frames.V1_HEADER.index(field)] = value
+        rows[row] = ",".join(parts)
+        return self.data(rows)
+
+    def cases(self):
+        """{what: (the file's bytes, process id, needed_from, rows the full reader keeps (None: not compared),
+        whether the lean reader reads the file)}. Where it does not, it must give None."""
+        good = steady(1_000_000, 6)
+        by_stamp = lambda rows: sorted(rows, key=lambda text: int(text.rsplit(",", 1)[1]))      # noqa: E731
+        two = by_stamp(good + steady(1_050_000, 9, pid=7))
+        chains = by_stamp(good + steady(1_100_000, 3, chain=CHAIN_B)
+                          + [line(900_000, 0.0, chain="0x0000000000000000")])
+        early = [line(500_000, 1.0), line(400_000, 1.0), line(600_000, 1.0)] + good
+        spelled = list(good)
+        spelled[4] = spelled[4].replace(CHAIN_A, CHAIN_A.lower())
+        back = list(good)
+        back[3] = line(1_000_000 + 333_333 - 5, 33.3)
+        named = lambda name: [row.replace("alder.exe", name) if index == 2 else row     # noqa: E731
+                              for index, row in enumerate(good)]
+        return {
+            "good": (self.data(good), 4242, None, 6, True),
+            "no byte order mark, line feeds only": (self.data(good, bom=False, end="\n", sep="\n"), 4242, None, 6,
+                                                    True),
+            "a negative msInPresentAPI": (self.changed(1, "msInPresentAPI", "-0.25"), 4242, None, 6, True),
+            "a whole number where a fraction is usual": (self.changed(1, "msBetweenPresents", "33"), 4242, None, 6,
+                                                         True),
+            "last row without a line break": (self.data(good, end=""), 4242, None, 5, True),
+            "two processes, the runner's id given": (self.data(two), 4242, None, 6, True),
+            "two processes, no id given": (self.data(two), None, None, 9, True),
+            "two swap chains and a row without one": (self.data(chains), 4242, None, 6, True),
+            "out of order before the flights, needed_from given": (self.data(early), 4242, 900_000, 7, True),
+            "a name that is not UTF-8": (self.data(good).replace(b"alder.exe", b"ald\xe9r.exe", 1), 4242, None, 6,
+                                         True),
+            "Dropped 2": (self.changed(2, "Dropped", "2"), 4242, None, 6, True),
+            "a row whose msGPUActive is not a number": (self.changed(2, "msGPUActive", "NA"), 4242, None, 5, False),
+            "a row whose PresentFlags is not a number": (self.changed(3, "PresentFlags", "x"), 4242, None, 5, False),
+            "a number written with an exponent": (self.changed(1, "msInPresentAPI", "2.5e-1"), 4242, None, 6, False),
+            "msGPUActive nan": (self.changed(1, "msGPUActive", "nan"), 4242, None, 6, False),
+            "a number with a blank before it": (self.changed(1, "SyncInterval", " 0"), 4242, None, 6, False),
+            "a stamp too long for the counter": (self.changed(5, "QPCTime", "9" * 19), 4242, None, 6, False),
+            "header only": (self.data([]), 4242, None, 0, False),
+            "header only, no line break": (self.data([], end=""), 4242, None, 0, False),
+            "empty file": (b"", 4242, None, 0, False),
+            "a blank line at the end": (self.data(good) + b"\r\n", 4242, None, 6, False),
+            "a blank line in the middle": (self.data(good[:3] + [""] + good[3:]), 4242, None, 6, False),
+            "a blank line after the header": (self.data(good).replace(b"QPCTime\r\n", b"QPCTime\r\r\n", 1), 4242, None,
+                                              6, False),
+            "a quoted application name": (self.data(named('"alder.exe"')), 4242, None, 6, False),
+            "a quoted name with a comma": (self.data(named('"al,der.exe"')), 4242, None, 6, False),
+            "a carriage return inside a row": (self.changed(2, "Runtime", "DX\rGI"), 4242, None, 5, False),
+            "a carriage return in a last row that was cut off": (self.data(good[:5]) + good[5].encode("ascii") + b"\rx",
+                                                                 4242, None, 6, False),
+            "no row of the process": (self.data(good), 999, None, 0, False),
+            "only rows without a swap chain": (self.data(steady(1_000_000, 4, chain="0x0000000000000000")), 4242, None,
+                                               0, False),
+            "one chain spelled in two ways": (self.data(spelled), 4242, None, 6, False),
+            "a stamp that goes backwards": (self.data(back), 4242, None, 6, False),
+            "out of order before the flights, no needed_from": (self.data(early), 4242, None, 9, False),
+            "process id in other digits": (self.changed(2, "ProcessID", "\u0664\u0662\u0664\u0662"), 4242, None, 6,
+                                           False),
+            "another header": (self.data(good, header=HEADER + ",Extra"), 4242, None, 0, False),
+            # What the full reader makes of a NUL depends on the csv module of the Python that runs it.
+            "a NUL byte": (self.data(good).replace(b"DXGI", b"DX\x00I", 1), 4242, None, None, False),
+        }
+
+    def both(self, data, process_id, needed_from):
+        with open(self.path, "wb") as handle:
+            handle.write(data)
+        full = frames.read_presentmon_csv(self.path, process_id, HZ, needed_from=needed_from)
+        return frames.read_stamps(self.path, process_id, needed_from), full
+
+    def test_equal_to_the_full_reader_or_given_up(self):
+        for what, (data, process_id, needed_from, rows, read_lean) in self.cases().items():
+            with self.subTest(what=what):
+                lean, full = self.both(data, process_id, needed_from)
+                if rows is not None:
+                    self.assertEqual(len(full["qpc"]), rows, "the full reader, for comparison")
+                same_or_given_up(self, lean, full)
+                self.assertEqual(lean is not None, read_lean)
+
+    def test_healthy_files_are_read_lean(self):
+        # A reader that always gave up would pass every comparison and lose the speed it is there for.
+        healthy = {what: case for what, case in self.cases().items() if case[4]}
+        self.assertEqual(len(healthy), 11)
+        for what, (data, process_id, needed_from, rows, _lean) in healthy.items():
+            with self.subTest(what=what):
+                lean, full = self.both(data, process_id, needed_from)
+                self.assertIsNotNone(lean)
+                self.assertEqual((len(lean[0]), len(lean[1])), (rows, rows))
+                self.assertTrue(full["health"]["usable"])
+
+    def test_a_row_whose_other_field_is_no_number_is_left_to_the_full_reader(self):
+        # The full reader drops such a row. A reader that looked at the stamp and the flag only would keep it.
+        for field, value in (("msGPUActive", "NA"), ("PresentFlags", "x"), ("msInPresentAPI", ""),
+                             ("msBetweenPresents", "1,5"), ("AllowsTearing", "yes"), ("SyncInterval", "0.5")):
+            with self.subTest(field=field):
+                lean, full = self.both(self.changed(2, field, value), 4242, None)
+                self.assertIsNone(lean)
+                self.assertEqual(len(full["qpc"]), 5)
+
+    def test_rows_out_of_order_before_the_flights_are_cut_off_alike(self):
+        rows = steady(1_000_000, 12)
+        rows[3], rows[4] = rows[4], rows[3]
+        stamp = lambda index: 1_000_000 + index * 333_333      # noqa: E731
+        lean, full = self.both(self.data(rows), 4242, stamp(6))
+        self.assertEqual(list(lean[0]), [stamp(index) for index in range(5, 12)])
+        self.assertEqual(list(lean[0]), full["qpc"])
+        self.assertEqual(full["health"]["rows_left_out_before_flights"], 5)
+        for start in (stamp(5), stamp(4), stamp(2), None):      # a flight had begun by then, or nobody said when
+            lean, full = self.both(self.data(rows), 4242, start)
+            self.assertIsNone(lean, start)
+            self.assertFalse(full["health"]["usable"])
+
+    def test_the_flags_are_one_byte_each(self):
+        rows = steady(1_000_000, 5)
+        rows[1] = line(1_333_333, 33.3333, dropped=1)
+        rows[3] = line(1_999_999, 33.3333, dropped=7)
+        lean, full = self.both(self.data(rows), 4242, None)
+        self.assertEqual((list(lean[0]), lean[1]), (full["qpc"], b"\x00\x01\x00\x01\x00"))
+
+    def test_a_file_that_is_not_there(self):
+        self.assertIsNone(frames.read_stamps(os.path.join(self.dir, "no such file.csv"), 4242))
+        self.assertIsNone(frames.read_stamps(self.dir, 4242), "a folder is no capture file")
+
+    def test_the_committed_captures(self):
+        fixtures = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+        found = [os.path.join(folder, name) for folder, _dirs, names in os.walk(fixtures) for name in names
+                 if name == "presentmon-frames.csv"]
+        self.assertGreaterEqual(len(found), 2)
+        for path in sorted(found):
+            with self.subTest(capture=os.path.relpath(path, fixtures)):
+                process_id = run_of(path).get("runner", {}).get("process_id")
+                full = frames.read_presentmon_csv(path, process_id, HZ)
+                lean = frames.read_stamps(path, process_id)
+                self.assertIsNotNone(lean, "a healthy capture is read lean")
+                self.assertTrue(same_or_given_up(self, lean, full))
+                self.assertEqual(len(lean[0]), full["health"]["rows"])
 
 
 def real_data_files(accept, depth=6):
@@ -309,6 +481,12 @@ class RealCaptures(unittest.TestCase):
                 if health["usable"]:
                     self.assertTrue(all(b > a for a, b in zip(data["qpc"], data["qpc"][1:])))
                     self.assertEqual((health["first_qpc"], health["last_qpc"]), (data["qpc"][0], data["qpc"][-1]))
+                # The lean reader of the Advanced tab: the same stamps and flags, or it gives up.
+                lean = frames.read_stamps(path, None)
+                if lean is not None:
+                    self.assertEqual(list(lean[0]), data["qpc"])
+                    self.assertEqual(list(lean[1]), [1 if value else 0 for value in data["dropped"]])
+                    self.assertTrue(health["usable"])
 
     def test_run_folder_captures(self):
         found = 0

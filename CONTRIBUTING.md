@@ -66,6 +66,8 @@ A hit of the private list is reported by its line number, never by its text.
 - All of them: `python -I tools/run_tests.py` (each file in its own process, then the totals). Add `--clean-machine`
   to run them as on a PC without rbench or runners. The total number of tests must never go down; a change that
   alters described behaviour rewrites the test that describes it.
+- The page's own script tests (`tests/web/*.test.js`) run through `tests/test_web_scripts.py` when Node.js 18 or
+  newer is installed, and are skipped with a sentence when it is not.
 - Tests start no game, no real runner, no elevated process and use no network. What needs any of those skips with a
   reason. Tests that read real data of your PC run only when you name folders in `RBENCH_REAL_DATA`
   (separated by `;`), find their files by content, and never name them in the source.

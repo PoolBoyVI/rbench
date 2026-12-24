@@ -26,6 +26,7 @@ import os
 import random
 import re
 import subprocess
+import threading
 import time
 from ctypes import wintypes
 
@@ -729,3 +730,100 @@ class FakeCapture:
                 interval = max(1, int(round(mean_ticks * factor)))
                 stamp += interval
         return rows
+
+
+class GrowingFakeCapture(FakeCapture):
+    """FakeCapture whose file grows while the capture runs, as PresentMon's does, so that the live view's reader
+    (advtail.py) can be seen and tested without a game. A thread writes the rows whose moment has come, a few
+    times a second, in whole blocks of BLOCK_BYTES as a C stream hands them over (so the file's end usually stands
+    inside a row); the stop writes the rest. The file is made with its first rows, as PresentMon makes its file,
+    and no row is written before set_process_id has told the runner's process id, which stands in every row. For
+    the same start and stop marks the finished file is byte for byte the file FakeCapture writes. capture.open
+    gives it in fake mode when RBENCH_FAKE_GROW is 1; FakeCapture itself stays as it is."""
+
+    grows = True                # advlive.py: this practice capture's file can be read while it is written
+    step_s = 0.1
+    BLOCK_BYTES = 4096
+
+    def __init__(self, presentmon_exe, expected_sha256, run_dir, process_name):
+        FakeCapture.__init__(self, presentmon_exe, expected_sha256, run_dir, process_name)
+        self._thread = None
+        self._handle = None
+
+    def start(self):
+        FakeCapture.start(self)
+        self._hz = qpc_hz()
+        self._rows = 0
+        # What a C stream would hold: the header first, then the rows; whole blocks go to the file.
+        self._pending = bytearray(b"\xef\xbb\xbf" + CSV_HEADER.encode("ascii") + b"\r\n")
+        self._generator = random.Random(self.seed)
+        self._interval = int(self._hz / self.fps)
+        self._stamp = self.qpc_started + self._interval
+        self._ending = threading.Event()
+        self._thread = threading.Thread(target=self._work, name="rbench-fake-capture", daemon=True)
+        self._thread.start()
+
+    def bytes_so_far(self):
+        """The size of the frame file now (0 before its first rows), or None while nothing is recorded: what
+        Capture.bytes_so_far gives, so that the supervisor's looks at the file work in fake mode too."""
+        if self.qpc_started is None or self._record is not None:
+            return None
+        try:
+            return os.stat(self.csv_path).st_size
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            return None
+
+    def _work(self):
+        while not self._ending.wait(self.step_s):
+            try:
+                self._tick()
+            except OSError:
+                return                      # the stop writes the rest, or says why it cannot
+
+    def _tick(self):
+        """The rows whose moment has come; none before the runner is known: its process id stands in every row."""
+        if self._process_id:
+            self._write_until(qpc(), whole_blocks=True)
+
+    def _write_until(self, last_qpc, whole_blocks):
+        """The rows up to last_qpc, by FakeCapture._write's own arithmetic. whole_blocks: only whole blocks reach
+        the file now, the rest waits."""
+        hz, mean_ticks = self._hz, self._hz / self.fps
+        prefix = "%s,%d,0x0000000123456780,DXGI,0,512,0," % (self.process_name or "fake.exe", self._process_id)
+        while self._stamp <= last_qpc:
+            between_ms = self._interval * 1000.0 / hz
+            in_present_ms = 0.2 + 0.2 * self._generator.random()
+            gpu_ms = between_ms * 0.95
+            self._pending += (
+                "%s%.14f,%.14f,%.14f,1,Hardware: Independent Flip,%.14f,%.14f,%.14f,%.14f,%.14f,%.14f,%.14f,%d\r\n" % (
+                    prefix, (self._stamp - self.qpc_started) / hz, in_present_ms, between_ms,
+                    2.0, 3.0, between_ms, 0.0, -between_ms * 0.9, gpu_ms, 0.0, self._stamp)).encode("ascii")
+            self._rows += 1
+            factor = 1.0 + self.jitter * (2.0 * self._generator.random() - 1.0)
+            if self._rows % self.hitch_every == 0:
+                factor *= self.hitch_factor
+            self._interval = max(1, int(round(mean_ticks * factor)))
+            self._stamp += self._interval
+        count = len(self._pending)
+        if whole_blocks:
+            count -= count % self.BLOCK_BYTES
+            if not count or not self._rows:
+                return
+        if self._handle is None:
+            self._handle = open(self.csv_path, "wb", buffering=0)
+        while count > 0:
+            done = self._handle.write(self._pending[:count])    # a raw write may take less than it is given
+            del self._pending[:done]
+            count -= done
+
+    def _finish(self, aborted):
+        self._ending.set()                  # before the stop mark is read: no row may be later than it
+        self._thread.join(5.0)
+        return FakeCapture._finish(self, aborted)
+
+    def _write(self, first_qpc, last_qpc, hz):
+        self._write_until(last_qpc, whole_blocks=False)
+        self._handle.close()
+        return self._rows

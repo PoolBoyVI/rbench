@@ -215,8 +215,9 @@ runners will not have in common (a setting, NVIDIA's Streamline layer, the weath
 During a run the game runs full-screen: keep your hands off the mouse and keyboard, and keep the game on a screen (on
 a laptop: lid open, or another screen connected, and the display on). rbench brings the runner's window to the
 front, presses the buttons the game needs through its own virtual controller in that runner only, and flies the
-camera along the route. The Run tab shows the stages, the zone timer and the runner's warnings; frame rates appear
-when the run ends, because PresentMon's file stays locked while it records.
+camera along the route. The Run tab shows the stages, the zone timer and the runner's warnings. While a run flies,
+the **Advanced** tab shows what the game itself reports about every 5 seconds: its frame rate, its frame times,
+shaders being built and hitches. rbench's own measured figures come when the run ends.
 
 **Stop** closes the runner's window, stops the capture and marks the run aborted; the remaining runs of the job are
 skipped. "Force stop" appears 60 seconds later and ends the runner at once.
@@ -271,6 +272,14 @@ The **Compare** tab ranks runner builds:
 Exports (Markdown, CSV, JSON) and "Copy diagnostics" leave out folder paths, your user and machine name, the game
 file's hash and the profile id.
 
+### Look closer: the Advanced tab
+
+The **Advanced** tab lists every run and every zone in one table with all their figures; you can sort it, filter it
+and keep your filters under a name. Select a row to see that flight frame by frame: each candle is one second, and
+what the game's own log says (shaders being built, hitches) is marked on the same time line. Up to four runs can be
+laid over each other for one zone, to see in which seconds one is slower. A change in percent is against a base you
+pick; this tab never ranks, Compare does. While a run flies, its Live view shows what the game itself reports.
+
 ## What rbench does to your PC
 
 **Folders.**
@@ -279,7 +288,7 @@ file's hash and the profile id.
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes; movable in Settings), `snapshots\` (copies of your save and profile), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes; movable in Settings), `snapshots\` (copies of your save and profile), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.

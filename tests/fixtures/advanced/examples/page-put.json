@@ -1,14 +1,14 @@
 {
  "request": {
   "method": "PUT", "path": "/api/advanced/page", "query": null,
-  "body": {"watch": ["20261201T102000Z-alder-a"], "base": {"kind": "run", "id": "20261201T100000Z-alder-a"}}},
+  "body": {"watch": ["20261203T101000Z-alder-a"], "base": {"kind": "run", "id": "20261203T100000Z-alder-a"}}},
  "status": 200,
  "answer": {
   "settings": {
    "schema": "rbench-advanced-page-1", "table": {"rows": "runs", "columns": [], "sort": [], "filters": [], "q": ""},
    "screens": [],
    "chart": {"type": "candles", "scale": "usual", "scope": "zone", "step_s": null, "panes": ["stutters"], "marks": []},
-   "watch": ["20261201T102000Z-alder-a"], "base": {"kind": "run", "id": "20261201T100000Z-alder-a"},
+   "watch": ["20261203T101000Z-alder-a"], "base": {"kind": "run", "id": "20261203T100000Z-alder-a"},
    "layout": {"panes": [{"id": "chart", "size": null, "open": true}, {"id": "table", "size": null, "open": true}]},
    "colours": {"change": "blue-orange"}, "live": {"open_on_start": false, "measured": false}},
   "problem": null, "saved": true}}

@@ -286,6 +286,39 @@ set), and how full the graphics card was with all programs together. rbench read
 seconds, outside the game and only during measured flights. A timed run has the game's own two figures, read once a
 second. They are information and never decide a ranking.
 
+The Advanced page adds figures that need every frame of a zone. rbench works them out the first time it reads a
+run's frame file and keeps them outside the run folder; they never decide a ranking.
+
+| Figure | Definition |
+| --- | --- |
+| Stutters | the number of frame times more than 2 times the zone's median frame time and more than 4 ms longer than it. The median here is the middle value of the sorted frame times, for an even count the mean of the middle two. A timed run uses the same rule on its whole recording |
+| Time lost to stutters (ms) | the sum, over those frames, of the frame time minus that median |
+| Unevenness (%) | 100 x (p75 - p25) / p50 of the zone's frame times, the three by nearest rank as above: the width of the middle half over the middle value. Long single frames do not move it; they are the stutters |
+| Reports with shaders being built | of the game's own reports inside the zone (it writes one into its log about every 5 seconds), those that say shaders were being built; with them the largest number being built at once, and the game's own hitch lines and "draw waited for a shader" lines, counted as the check `clean.pipelines` counts them |
+| Frames never shown (%) | the share of presents in the window that PresentMon flagged as not displayed. A pass's seconds can add up to one less: the first present of the window belongs to no frame of the pass |
+
+A run's stutters and its time lost are the sums over its measured zones; its unevenness is the plain average of
+the zones' values. The frame chart of the Results page marks spikes by a rule of its own (at least 50 ms and at
+least 2.5 times the zone's median); the game's hitch lines are the game's own account. The three are not the
+same count.
+
+A candle of the Advanced page's chart is one stretch of a flight (one second unless you zoom). Its thin line
+runs from the shortest to the longest frame time of the stretch, its box holds the middle half (p25 to p75), and
+the mark in the box is the median, all by nearest rank inside the stretch. A candle is drawn solid when the
+stretch holds at least one stutter. A stretch left over at the end of a flight is joined to the one before it
+when it is shorter than half a stretch. The warm lap can be looked at there and is not measured.
+
+When two rows are set against each other, the change shown is 100 x (figure - base) / base. It is called faster or
+slower only by the rule a lead is called with (section 9): the faster of the two must lead by 3 % in the frame
+rate, counted as 100 x (faster - slower) / slower, and its median frame time must be 3 % shorter, counted the same
+way. Short of that it is "within the noise" or "no clear change". Because the word is counted on the slower of the
+two and the figure on the base, the two can differ by a tenth of a per cent at the limit. Rows that Compare would
+not rank together are still set against each other, with the fields that differ named beside the figure.
+
+New runs also keep each reading of the memory (`memory.jsonl` in the run folder: the counter value of the moment,
+the game's video memory, the card's memory in use by all programs, the game's RAM and its private memory, in MB,
+and how long the reading took). Runs made before that hold only the highest values.
+
 ## 7. The presets and the game settings they pin
 
 A preset (a file in `presets\`) states the rendering conditions once and how a runner is put into them: keys for

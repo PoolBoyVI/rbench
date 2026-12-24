@@ -4,10 +4,10 @@
   "body": {
    "rows": "zones",
    "columns": ["runner", "build_label", "zone", "fps", "stutters", "stutter_lost_ms", "unevenness_pct"],
-   "filters": [{"key": "stutters", "op": "ge", "value": 4}], "sort": [{"key": "stutters", "dir": "desc"}], "limit": 2}},
+   "filters": [{"key": "stutters", "op": "ge", "value": 1}], "sort": [{"key": "stutters", "dir": "desc"}], "limit": 2}},
  "status": 200,
  "answer": {
-  "schema": "rbench-advanced-table-1", "rows": "zones", "total": 24, "matched": 5, "offset": 0, "limit": 2,
+  "schema": "rbench-advanced-table-1", "rows": "zones", "total": 4, "matched": 4, "offset": 0, "limit": 2,
   "columns": [
    {"id": "runner", "title": "Runner", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
    {
@@ -28,17 +28,13 @@
     "group": "smoothness", "better": "lower"}],
   "data": [
    {
-    "key": "20261201T111000Z-spruce-a#3", "run": "20261201T111000Z-spruce-a", "zone": 1, "pass": 3,
-    "runner": "spruce", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
-    "problem": null,
-    "cells": [
-     "spruce", "v3.0.0 (release, exe 0c0c0c0c)", 1, 38.801152155314476, 9, 327.56759999999997, 14.345638894530463]},
+    "key": "20261203T101000Z-alder-a#4", "run": "20261203T101000Z-alder-a", "zone": 2, "pass": 4, "runner": "alder",
+    "verdict": "invalid", "status": "complete", "frames_state": "ready", "problem": null,
+    "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", 2, 56.87347537011241, 3, 365.2772, 7.72020920817722]},
    {
-    "key": "20261201T111000Z-spruce-a#4", "run": "20261201T111000Z-spruce-a", "zone": 2, "pass": 4,
-    "runner": "spruce", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
-    "problem": null,
-    "cells": [
-     "spruce", "v3.0.0 (release, exe 0c0c0c0c)", 2, 38.73717773592152, 9, 327.60900000000004, 15.066994804484548]}],
+    "key": "20261203T100000Z-alder-a#3", "run": "20261203T100000Z-alder-a", "zone": 1, "pass": 3, "runner": "alder",
+    "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready", "problem": null,
+    "cells": ["alder", "v1.0.0 (release, exe 0a0a0a0a)", 1, 55.5444050993822, 2, 97.63990000000001, 5.561778682959948]}],
   "base": null,
-  "index": {"runs": 10, "read": 10, "building": false, "frames_read": 10, "frames_to_read": 0, "problem": null},
+  "index": {"runs": 2, "read": 2, "building": false, "frames_read": 2, "frames_to_read": 0, "problem": null},
   "notes": []}}

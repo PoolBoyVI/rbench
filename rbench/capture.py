@@ -18,7 +18,8 @@ Backends:
 - "broker": the elevated rbench-capture.exe of the installed app runs PresentMon (broker.py) and this process
   talks to it over the pipe (pipe.py); PresentMon writes into the broker's staging folder and BrokerCapture
   copies the files into the run folder, so the run folder looks exactly as with "direct";
-- "fake": synthetic frames (presentmon.FakeCapture), for fake mode and tests;
+- "fake": synthetic frames (presentmon.FakeCapture), for fake mode and tests; with RBENCH_FAKE_GROW=1 in the
+  environment presentmon.GrowingFakeCapture, whose file grows while the capture runs as PresentMon's does;
 - "auto" (the setting's default): direct when this process is elevated, broker when the app is installed,
   otherwise no capture: "the capture needs an elevated console or the installed rbench".
 Every record carries "backend"; a broker's also "broker_version".
@@ -337,7 +338,10 @@ def open(cfg, run_dir, process_name, backend=None):
     """A capture object for process_name into run_dir, by the backend of the settings (or the one given)."""
     chosen, why = choose_backend(cfg, backend)
     if chosen == "fake":
-        return presentmon.FakeCapture("", "", run_dir, process_name)
+        # RBENCH_FAKE_GROW=1: the fake capture's file grows during the flight, so that the Advanced tab's live view
+        # has measured frames to read (advtail.py). Fake mode only; without it the capture is the one it always was.
+        growing = os.environ.get("RBENCH_FAKE_GROW") == "1"
+        return (presentmon.GrowingFakeCapture if growing else presentmon.FakeCapture)("", "", run_dir, process_name)
     if chosen == "direct":
         exe = presentmon_exe(cfg)
         if exe is None:

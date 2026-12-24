@@ -921,6 +921,169 @@ class Rank(unittest.TestCase):
         self.assertEqual(report.rank([])["lead"]["text"], "no lead: no build has figures")
         self.assertEqual(report.rank([self.build("alder", None, 25.0)])["ranking"], [])
 
+    def test_the_kind_of_an_answer_stays_inside(self):
+        """_lead_between says which of its answers it gave; no answer of a comparison gains a key by it."""
+        def between(fps, p50, spread=None, p50_spread=None):
+            first = {"fps": fps, "p50_ms": p50, "spread_pct": spread, "p50_spread_pct": p50_spread}
+            second = {"fps": 36.0, "p50_ms": 27.5, "spread_pct": None, "p50_spread_pct": None}
+            return report._lead_between(first, second, "alder", "birch")
+        for found, kind, start in ((between(36.5, 27.0), "noise", "no lead: "),
+                                   (between(40.0, None), "unclear", "no clear lead: "),
+                                   (between(40.0, 27.5), "unclear", "no clear lead: "),
+                                   (between(40.0, 27.0), "unclear", "no clear lead: "),
+                                   (between(40.0, 25.0, 12.0), "noise", "no lead: repeats of alder spread"),
+                                   (between(40.0, 25.0, None, 15.0), "noise", "no lead: repeats of alder spread"),
+                                   (between(40.0, 25.0), "lead", "alder leads birch by ")):
+            self.assertEqual(found["kind"], kind, found["text"])
+            self.assertTrue(found["text"].startswith(start), found["text"])
+            self.assertEqual(found["winner"] is not None, kind == "lead")
+        zone = {"zone": 1, "spread_pct": None, "p50_spread_pct": None}
+        result = report.rank([dict(self.build("birch", 36.0, 27.5), zones=[dict(zone, fps=36.0, p50_ms=27.5)]),
+                              dict(self.build("alder", 40.0, 25.0), zones=[dict(zone, fps=40.0, p50_ms=25.0)])])
+        self.assertEqual(sorted(result["lead"]), ["caveats", "margin_pct", "noise_mean_pct", "noise_median_pct",
+                                                  "p50_longer_pct", "text", "warnings", "winner", "winner_build"])
+        self.assertEqual([sorted(item) for item in result["zone_leads"]], [["text", "winner", "zone"]])
+
+
+class Pairs(Folders):
+    """What the Advanced tab takes from the rule of a comparison, so that the rule stays in one place: whether two
+    runs would be ranked together, and the word for a change against a base."""
+
+    def key(self, **fields):
+        key = dict.fromkeys(report.KEY_FIELDS)
+        key.update({"route": "virage-reference (fingerprint a1b2c3d4e5f6)", "zones": "1, 2", "preset": "a (sha256 pra)",
+                    "save": "5a7e00000001", "graphics card": "Example GPU", "tool version": "0.1.0",
+                    "runner build": "v1.0.0"})
+        key.update({name.replace("_", " "): value for name, value in fields.items()})
+        return key
+
+    def test_pair_words_names_the_blocking_fields(self):
+        base = self.key()
+        self.assertEqual(report.pair_words(base, self.key()), {"together": True, "fields": [], "text": ""})
+        for other, fields, text in (
+                (self.key(preset="b (sha256 prb)"), ["preset"],
+                 "Compare would not rank these two together. They differ in: preset."),
+                (self.key(preset="b (sha256 prb)", zones="1, 2, 3"), ["zones", "preset"],
+                 "Compare would not rank these two together. They differ in: zones and preset."),
+                (self.key(preset="b (sha256 prb)", zones="1", route="other", graphics_card="Other GPU"),
+                 ["route", "zones", "preset", "graphics card"],
+                 "Compare would not rank these two together. They differ in: route, zones, preset and graphics card.")):
+            found = report.pair_words(base, other)
+            self.assertEqual(found, {"together": False, "fields": fields, "text": text})
+            self.assertEqual(report.pair_words(other, base), found, "in either direction")
+            self.assertEqual(found["fields"], report._blocking_differences(base, other))
+        # What changes nothing that is drawn or measured does not block, and neither does a field one of the two
+        # did not record.
+        for other in (self.key(tool_version="0.2.0"), self.key(runner_build="v1.1.0"), self.key(graphics_card=None),
+                      self.key(preset=None, zones=None), dict.fromkeys(report.KEY_FIELDS),
+                      self.key(**{"game settings in force": report.NOT_PROVEN + ": no log"})):
+            self.assertEqual(report.pair_words(base, other), {"together": True, "fields": [], "text": ""})
+        # A new game is never ranked with a flight from a save, also when nobody recorded that save.
+        new_game = self.key(save=report.NO_SAVE_NEW_GAME)
+        for other in (base, self.key(save=None)):
+            self.assertEqual(report.pair_words(other, new_game)["fields"], ["save"])
+        self.assertTrue(report.pair_words(new_game, self.key(save=report.NO_SAVE_NEW_GAME))["together"])
+
+    def test_pair_words_on_two_runs(self):
+        first = self.run_folder()
+        second = self.run_folder(run_id="20261215T063000Z-birch-a", runner="birch", preset="zz-other")
+        keys = [report.comparability_key(item["run"], item["results"], item["checks"], item["dir"])
+                for item in map(report.load_run, (first, second))]
+        self.assertEqual(report.pair_words(*keys)["text"],
+                         "Compare would not rank these two together. They differ in: preset.")
+        self.assertTrue(report.pair_words(keys[0], keys[0])["together"])
+
+    def word_by_the_rule(self, base, other, spread, p50_spread):
+        """The word by _lead_between itself: the faster of the two is asked against the slower."""
+        ahead = other["fps"] >= base["fps"]
+        there = dict(base, spread_pct=spread, p50_spread_pct=p50_spread)
+        here = dict(other, spread_pct=None, p50_spread_pct=None)
+        found = report._lead_between(here if ahead else there, there if ahead else here, "a", "b", zone=True)
+        if found["winner"] is not None:
+            return "faster" if ahead else "slower"
+        return "within the noise" if found["text"].startswith("no lead") else "no clear change"
+
+    def test_pair_reading_follows_the_lead_rule(self):
+        base = {"fps": 100.0, "p50_ms": 10.0}
+        seen = set()
+        for fps in (80.0, 90.0, 96.0, 97.0, 97.05, 97.1, 99.0, 100.0, 101.0, 102.9, 103.0, 104.0, 110.0, 125.0):
+            for p50 in (8.0, 9.0, 9.7, 9.72, 9.8, 10.0, 10.2, 10.31, 10.5, 12.5, None):
+                for spread, p50_spread in ((None, None), (5.0, None), (None, 5.0), (12.0, 12.0)):
+                    other = {"fps": fps, "p50_ms": p50}
+                    found = report.pair_reading(base, other, spread, p50_spread)
+                    self.assertEqual(sorted(found), ["fps_pct", "p50_pct", "word"])
+                    self.assertEqual(found["word"], self.word_by_the_rule(base, other, spread, p50_spread),
+                                     (other, spread, p50_spread))
+                    self.assertEqual(found["fps_pct"], 100.0 * (fps - 100.0) / 100.0)
+                    self.assertEqual(found["p50_pct"], 100.0 * (p50 - 10.0) / 10.0 if p50 else None)
+                    seen.add(found["word"])
+        self.assertEqual(seen, {"faster", "slower", "within the noise", "no clear change"})
+        for other, spreads, word in (
+                ({"fps": 110.0, "p50_ms": 9.0}, (), "faster"), ({"fps": 90.0, "p50_ms": 11.2}, (), "slower"),
+                ({"fps": 102.0, "p50_ms": 9.0}, (), "within the noise"),
+                ({"fps": 98.0, "p50_ms": 12.0}, (), "within the noise"),
+                # The mean moved and the median did not move with it, or is not known: a few long frames decide.
+                ({"fps": 110.0, "p50_ms": 9.9}, (), "no clear change"),
+                ({"fps": 110.0, "p50_ms": 10.4}, (), "no clear change"),
+                ({"fps": 110.0, "p50_ms": None}, (), "no clear change"),
+                # Inside the spread of the base's own repeats nothing is called.
+                ({"fps": 110.0, "p50_ms": 9.0}, (12.0, None), "within the noise"),
+                ({"fps": 110.0, "p50_ms": 9.0}, (None, 12.5), "within the noise"),
+                ({"fps": 110.0, "p50_ms": 9.0}, (2.0, 2.0), "faster")):
+            self.assertEqual(report.pair_reading(base, other, *spreads)["word"], word, (other, spreads))
+
+    def test_the_word_is_counted_on_the_slower_and_the_figure_on_the_base(self):
+        """At the 3 % limit the two can differ by a tenth of a per cent: a row that shows -2.95 % is slower by the
+        rule, which measures the faster of the two against the slower."""
+        base = {"fps": 100.0, "p50_ms": 10.0}
+        found = report.pair_reading(base, {"fps": 97.05, "p50_ms": 10.31})
+        self.assertEqual((round(found["fps_pct"], 2), round(found["p50_pct"], 2), found["word"]),
+                         (-2.95, 3.1, "slower"))
+        found = report.pair_reading(base, {"fps": 103.0, "p50_ms": 9.72})
+        self.assertEqual((round(found["fps_pct"], 2), round(found["p50_pct"], 2), found["word"]),
+                         (3.0, -2.8, "no clear change"))
+        self.assertEqual(report.pair_reading(base, {"fps": 97.1, "p50_ms": 10.31})["word"], "within the noise")
+
+    def test_a_missing_figure_has_no_percentage_and_no_frame_rate_no_word(self):
+        base = {"fps": 100.0, "p50_ms": 10.0}
+        nothing = {"fps_pct": None, "p50_pct": None, "word": None}
+        for other in ({"fps": None, "p50_ms": None}, {"fps": 0, "p50_ms": 0.0}, {"fps": -5.0, "p50_ms": -1.0},
+                      {"fps": "fast", "p50_ms": True}, {}, None):
+            self.assertEqual(report.pair_reading(base, other), nothing, other)
+            self.assertEqual(report.pair_reading(other, base), nothing, other)
+        self.assertEqual(report.pair_reading(base, {"fps": None, "p50_ms": 9.0}),
+                         {"fps_pct": None, "p50_pct": -10.0, "word": None})
+        self.assertEqual(report.pair_reading(base, {"fps": 110.0, "p50_ms": 0}),
+                         {"fps_pct": 10.0, "p50_pct": None, "word": "no clear change"})
+        self.assertEqual(report.pair_reading({"fps": 100.0, "p50_ms": None}, {"fps": 101.0, "p50_ms": 9.0}),
+                         {"fps_pct": 1.0, "p50_pct": None, "word": "within the noise"})
+
+    def test_summary_of_equals_run_summary(self):
+        run_dir = self.run_folder(checks=[PASSING, dict(PASSING, id="clean.hitches", status="warn")])
+        item = report.load_run(run_dir)
+        row, verdict = report.summary_of(item)
+        self.assertEqual(row, report.run_summary(run_dir))
+        self.assertEqual(verdict, report.validity(item["run"], item["results"], item["checks"]))
+        self.assertEqual((row["verdict"], verdict["verdict"]), ("valid_with_warnings", "valid_with_warnings"))
+        # A folder that holds nothing: summary_of answers for what was loaded, run_summary stays the one that
+        # never raises.
+        empty = report.load_run(os.path.join(self.root, "no-such-run"))
+        self.assertEqual(report.summary_of(empty)[0], report.run_summary(os.path.join(self.root, "no-such-run")))
+        with mock.patch.object(report, "summary_of", side_effect=ValueError("odd")):
+            self.assertEqual(report.run_summary(run_dir), {"id": os.path.basename(run_dir), "verdict": "invalid",
+                                                           "fps_mean_of_zones": None, "problem": "ValueError: odd"})
+
+    def test_capped_zones_are_those_a_comparison_names_no_lead_in(self):
+        run_dir = self.run_folder(checks=[PASSING,
+                                          {"id": "cap.frame_interval_share", "scope": "pass:2", "status": "warn"},
+                                          {"id": "cap.frame_interval_share", "scope": "pass:1", "status": "pass"}])
+        item = report.load_run(run_dir)
+        self.assertEqual(report.capped_zones(item), {2})
+        self.assertEqual(report.capped_zones(item), report._capped_zones([item])[0])
+        self.assertEqual(report.capped_zones(report.load_run(self.run_folder(run_id="20261215T063000Z-alder-a"))),
+                         set())
+        self.assertEqual(report.capped_zones(report.load_run(os.path.join(self.root, "no-such-run"))), set())
+
 
 class OldRuns(Folders):
     """Runs written before rbench-run-2 load, with the new fields "not recorded" (WP-R acceptance 4)."""

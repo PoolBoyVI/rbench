@@ -4,7 +4,7 @@
   "body": {"rows": "runs", "limit": 3, "base": {"kind": "build_before"}}},
  "status": 200,
  "answer": {
-  "schema": "rbench-advanced-table-1", "rows": "runs", "total": 10, "matched": 10, "offset": 0, "limit": 3,
+  "schema": "rbench-advanced-table-1", "rows": "runs", "total": 2, "matched": 2, "offset": 0, "limit": 3,
   "columns": [
    {
     "id": "created_utc", "title": "Date (UTC)", "unit": null, "type": "time", "level": "run", "group": "run",
@@ -56,43 +56,28 @@
     "group": "health", "better": "lower"}],
   "data": [
    {
-    "key": "20261202T100000Z-alder-a", "run": "20261202T100000Z-alder-a", "zone": null, "pass": null,
+    "key": "20261203T101000Z-alder-a", "run": "20261203T101000Z-alder-a", "zone": null, "pass": null,
+    "runner": "alder", "verdict": "invalid", "status": "complete", "frames_state": "not_read", "problem": null,
+    "cells": [
+     "2026-12-03T10:10:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", [1, 2], "invalid", 59.7151502962992,
+     6.69, 13.697530112735809, 5.714285714285714, 15.866, 175.0, null, null, null, 7810.0, 2, 5.4091539528432735],
+    "change": {
+     "fps_pct": 6.69, "p50_pct": -9.83, "low_pct": -41.28, "word": "faster", "marked": true,
+     "why": ["This run is invalid: Compare would leave it out."],
+     "against": {
+      "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 1}}},
+   {
+    "key": "20261203T100000Z-alder-a", "run": "20261203T100000Z-alder-a", "zone": null, "pass": null,
     "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
     "problem": null,
     "cells": [
-     "2026-12-02T10:00:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", [1, 2, 3, 4, 5, 6],
-     "valid_with_warnings", 65.18297867810094, 12.75, 54.13507040025715, 28.865849237133332, 15.3109, 84.0, null,
-     null, null, 7810.0, 0, 0.0],
-    "change": {
-     "fps_pct": 12.75, "p50_pct": -11.28, "low_pct": 18.07, "word": "faster", "marked": true,
-     "why": ["Compare would not rank these two together. They differ in: zones."],
-     "against": {
-      "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}}},
-   {
-    "key": "20261202T093000Z-alder-b", "run": "20261202T093000Z-alder-b", "zone": null, "pass": null,
-    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
-    "problem": null,
-    "cells": [
-     "2026-12-02T09:30:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "b", [1, 2], "valid_with_warnings",
-     83.87106958003199, 45.07, 71.10592953050374, 42.838460837468546, 11.9115, 70.0, null, null, null, 7810.0, 0, 0.0],
-    "change": {
-     "fps_pct": 45.07, "p50_pct": -30.98, "low_pct": 55.08, "word": "faster", "marked": true,
-     "why": ["Compare would not rank these two together. They differ in: preset."],
-     "against": {
-      "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}}},
-   {
-    "key": "20261201T111000Z-spruce-a", "run": "20261201T111000Z-spruce-a", "zone": null, "pass": null,
-    "runner": "spruce", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
-    "problem": null,
-    "cells": [
-     "2026-12-01T11:10:00Z", "spruce", "v3.0.0 (release, exe 0c0c0c0c)", "a", [1, 2], "valid_with_warnings",
-     38.769164945618, null, 23.228905892338172, 12.88659793814433, 25.6026, 110.0, null, null, null, 10950.0, 0, 0.0],
+     "2026-12-03T10:00:00Z", "alder", "v1.0.0 (release, exe 0a0a0a0a)", "a", [1, 2], "valid_with_warnings",
+     55.969281801400186, null, 23.32624992877163, 10.869565217391305, 17.5949, 92.0, null, null, null, 7350.0, 0, 0.0],
     "change": {
      "fps_pct": null, "p50_pct": null, "low_pct": null, "word": null, "marked": true,
      "why": ["There is nothing to set this row against."], "against": null}}],
   "base": {"kind": "build_before"},
-  "index": {"runs": 10, "read": 10, "building": false, "frames_read": 0, "frames_to_read": 10, "problem": null},
+  "index": {"runs": 2, "read": 2, "building": false, "frames_read": 0, "frames_to_read": 2, "problem": null},
   "notes": [
    "Stutters, time lost to stutters and unevenness need every frame of a run. rbench has not read the frames of some of these runs yet."]}}

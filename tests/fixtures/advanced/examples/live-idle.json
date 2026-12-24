@@ -3,5 +3,5 @@
  "answer": {
   "schema": "rbench-advanced-live-1", "state": "idle", "job": null, "run": null, "practice": null, "speed": null,
   "capture": null, "estimate_left_s": null, "run_s": null, "pass": null, "passes": [],
-  "game": {"lines": 0, "lag_ms": null}, "memory": {"card_mb": null}, "frames": {"state": "absent", "note": null},
+  "game": {"lines": 0, "lag_ms": null}, "memory": {"card_mb": null}, "frames": {"state": "off", "note": null},
   "first": null, "last": null, "dropped": 0, "more": false, "points": [], "next_s": null, "cost": null}}

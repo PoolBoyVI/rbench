@@ -529,5 +529,103 @@ class Fake(TempDir):
             again.start()
 
 
+class Growing(TempDir):
+    """presentmon.GrowingFakeCapture: the fake capture whose file grows as the capture runs (RBENCH_FAKE_GROW)."""
+
+    def plain(self, record, process_id):
+        """The file FakeCapture writes for the marks of a record."""
+        capture = presentmon.FakeCapture("", "", os.path.join(self.dir, "plain"), "alder.exe")
+        os.makedirs(capture.run_dir)
+        capture.set_process_id(process_id)
+        rows = capture._write(record["qpc_started"], record["qpc_stop_requested"], presentmon.qpc_hz())
+        with open(capture.csv_path, "rb") as handle:
+            return rows, handle.read()
+
+    def test_the_same_marks_give_the_plain_captures_file(self):
+        """Counted, not timed: the counter is the test's own and the test writes the blocks itself."""
+        hz, first = 10_000_000, 1_000_000_000
+        now = [first]
+
+        class Quiet(presentmon.GrowingFakeCapture):
+            def _work(self):
+                pass
+
+        with unittest.mock.patch.object(presentmon, "qpc", lambda: now[0]), \
+                unittest.mock.patch.object(presentmon, "qpc_hz", lambda: hz):
+            capture = Quiet("", "", os.path.join(self.dir, "run"), "alder.exe")
+            self.assertIsNone(capture.bytes_so_far(), "nothing is recorded yet")
+            capture.start()
+            now[0] = first + 2 * hz
+            capture._tick()
+            self.assertEqual((capture.bytes_so_far(), os.path.exists(capture.csv_path)), (0, False),
+                             "no row before the runner is known, and no file before the first row")
+            capture.set_process_id(4321)
+            sizes = []
+            for tenth in range(21, 600):
+                now[0] = first + tenth * hz // 10
+                capture._tick()
+                sizes.append(capture.bytes_so_far())
+            with open(capture.csv_path, "rb") as handle:
+                so_far = handle.read()
+            now[0] = first + 60 * hz
+            record = capture.stop()
+            self.assertIsNone(capture.bytes_so_far())
+            rows, wanted = self.plain(record, 4321)
+        with open(capture.csv_path, "rb") as handle:
+            written = handle.read()
+        self.assertEqual((record["qpc_started"], record["qpc_stop_requested"]), (first, first + 60 * hz))
+        self.assertEqual((written == wanted, record["rows"]), (True, rows), "byte for byte the plain capture's file")
+        self.assertGreater(rows, 60 * 27)
+        self.assertEqual(sizes, sorted(sizes), "the file only grows")
+        self.assertEqual({size % Quiet.BLOCK_BYTES for size in sizes}, {0}, "in whole blocks, as a C stream writes")
+        self.assertGreater(len(set(sizes)), 50)
+        self.assertEqual((len(so_far), written.startswith(so_far)), (sizes[-1], True))
+        self.assertFalse(so_far.endswith(b"\n"), "the file's end stands inside a row")
+        self.assertTrue(record["fake"] and record["ok"] and RECORD_KEYS <= set(record))
+
+    def test_the_file_grows_while_the_capture_runs(self):
+        capture = presentmon.GrowingFakeCapture("", "", os.path.join(self.dir, "run"), "alder.exe")
+        self.addCleanup(capture.abort)
+        capture.set_process_id(4321)
+        capture.start()
+        deadline = time.monotonic() + 60.0
+        while (capture.bytes_so_far() or 0) < 2 * capture.BLOCK_BYTES and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertGreaterEqual(capture.bytes_so_far(), 2 * capture.BLOCK_BYTES, "the file grew while it was recorded")
+        with open(capture.csv_path, "rb") as handle:        # another reader is let in while it is written
+            self.assertTrue(handle.read(400).startswith(b"\xef\xbb\xbf" + presentmon.CSV_HEADER.encode("ascii")))
+        record = capture.stop()
+        self.assertEqual(capture.stop(), record)
+        self.assertIsNone(capture.bytes_so_far())
+        rows, wanted = self.plain(record, 4321)
+        with open(capture.csv_path, "rb") as handle:
+            self.assertEqual((handle.read() == wanted, record["rows"]), (True, rows))
+        data = frames.read_presentmon_csv(capture.csv_path, 4321, presentmon.qpc_hz())
+        self.assertEqual((data["health"]["problems"], data["health"]["rows"]), ([], rows))
+        self.assertLessEqual(data["qpc"][-1], record["qpc_stop_requested"])
+
+    def test_abort_and_misuse(self):
+        capture = presentmon.GrowingFakeCapture("", "", self.dir, "alder.exe")
+        capture.abort()                                  # before a start: nothing happens
+        with self.assertRaises(presentmon.CaptureError):
+            capture.stop()
+        self.assertFalse(os.path.exists(capture.csv_path))
+        capture.start()
+        with self.assertRaises(presentmon.CaptureError):
+            capture.start()
+        capture.abort()
+        capture.abort()
+        self.assertTrue(capture.stop()["aborted"])
+        with open(capture.csv_path, "rb") as handle:
+            self.assertTrue(handle.read().startswith(b"\xef\xbb\xbf" + presentmon.CSV_HEADER.encode("ascii") + b"\r\n"))
+        again = presentmon.GrowingFakeCapture("", "", self.dir, "alder.exe")
+        with self.assertRaisesRegex(presentmon.CaptureError, "already exists"):
+            again.start()
+        self.assertIsNone(again.bytes_so_far())
+        self.assertEqual((presentmon.GrowingFakeCapture.backend, presentmon.GrowingFakeCapture.grows,
+                          hasattr(presentmon.FakeCapture, "grows"), hasattr(presentmon.FakeCapture, "bytes_so_far")),
+                         ("fake", True, False, False), "the plain fake capture is what it was")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,10 @@ Environment:
                         the DLL named by RBENCH_HOOK_DLL)
   RBENCH_FAKE_MAX_S     the process ends itself after this many real seconds
                         (default 600), so that a failed test leaves nothing behind
+  RBENCH_FAKE_LIVELY    1: the periodic lines move as a real runner's do, so that the Advanced tab's live view
+                        has something to show: a frame rate that wanders a little, shaders being built and one
+                        draw that waits for a shader in the first flight, one long frame at each change of the
+                        game's clock. Without it every line is as it always was
   VIRAGE_FLIGHT         1 (the staging of provider virage sets it): VIrage's flight file is in this runner and
                         starts the game anew. No hook's log is written and nothing waits for a button. In the
                         proxy's place the stand-in writes into RBENCH_PROXY_LOG what the proxy says about the file
@@ -71,6 +75,11 @@ MAX_S = float(os.environ.get("RBENCH_FAKE_MAX_S") or 600)
 PLAY = (os.environ.get("RBENCH_FAKE_PLAY") or "") == "1"
 PLAY_S = max(1.0, float(os.environ.get("RBENCH_FAKE_PLAY_S") or 60))
 PLAY_SAVE = (os.environ.get("RBENCH_FAKE_PLAY_SAVE") or "") == "1"
+# RBENCH_FAKE_LIVELY=1: the lines that tell of frames move (the docstring says how). Off: they are constant.
+LIVELY = (os.environ.get("RBENCH_FAKE_LIVELY") or "") == "1"
+LIVELY_BUILDS = (14, 9, 4)      # shaders being built in the first three fps lines of the run's first flight
+LIVELY_STALL_MS = 54            # the one draw that waits for a shader, 6 route seconds into that flight
+LIVELY_HITCH_MS = 83.2          # the long frame at each change of the game's clock
 # A constructed value in the place of the game executable's hash (never a real file's hash).
 GAME_HASH = "0123456789abcdef" * 4
 # Where the window is put: far outside any screen (the coordinates Windows gives a minimized window).
@@ -104,7 +113,10 @@ kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
 
 _START = time.perf_counter()
 _print_lock = threading.Lock()
-state = {"frozen": False, "closing": False, "world": False, "draws": 11.0, "fps": 60.0}
+# building, longest, lines: only RBENCH_FAKE_LIVELY changes them (shaders being built now, the longest frame since
+# the last periodic line, how many periodic lines were printed).
+state = {"frozen": False, "closing": False, "world": False, "draws": 11.0, "fps": 60.0, "building": 0, "longest": 0.0,
+         "lines": 0}
 
 
 def qpc():
@@ -584,6 +596,8 @@ class Plugin:
         state["draws"], state["fps"] = 3600.0, 30.0
         self.emit("phase", "flight", parked, hour=setting["hour"], population=True, weather=setting["weather"])
         flight_start = time.perf_counter()
+        builds = list(LIVELY_BUILDS) if LIVELY and number == 1 else []
+        stall_due = bool(builds)
         seconds = setting["seconds"]
         hour = setting["hour"]
         checkpoints = [(seconds * 0.25, "checkpoint", "quarter"), (seconds * 0.5, "checkpoint", "half"),
@@ -604,6 +618,14 @@ class Plugin:
                 t = (time.perf_counter() - flight_start) * SPEED
                 while changes and t >= changes[0][0]:
                     hour = changes.pop(0)[1]
+                    lively_hitch()
+                if builds:
+                    state["building"] = builds[int(t / FPS_LINE_S)] if t < FPS_LINE_S * len(builds) else 0
+                if stall_due and t >= FPS_LINE_S + 1.0:
+                    stall_due = False
+                    log("INFO", "%s_gpu::pipeline::make" % CRATE, "pipeline: stall on draw/dispatch ms=%d "
+                        "kind=\"graphics_no_depth\" rts=1 made_here=true frame=%d being_made=%d shaders=[vertex "
+                        "0000000000000001, pixel 0000000000000002]" % (LIVELY_STALL_MS, int(t * 30), state["building"]))
                 if number == 1 and t >= seconds * 0.3:
                     if FAIL == "exit":
                         stage("title exited with 3")
@@ -618,6 +640,7 @@ class Plugin:
                     position = row(t)
                     if name == "half" and setting["after_half"] != setting["hour"]:
                         hour = setting["after_half"]
+                        lively_hitch()
                     self.emit(event, name, position, hour=hour, population=True, weather=setting["weather"])
                     next_row = t + 1.0
                 elif t >= next_row:
@@ -625,7 +648,7 @@ class Plugin:
                     next_row = t + 1.0
                 time.sleep(0.002)
         self.flights_done += 1
-        state["draws"] = 3400.0
+        state["draws"], state["building"] = 3400.0, 0
 
     def run(self):
         count = self.number("BENCHMARK_PASS_COUNT", low=1, high=64)
@@ -642,20 +665,35 @@ class Plugin:
 
 # ------------------------------------------------------------------ the runner
 
+def lively_hitch():
+    """One long frame, as a real runner reports it when the game's clock is changed (RBENCH_FAKE_LIVELY only)."""
+    if not LIVELY:
+        return
+    state["longest"] = LIVELY_HITCH_MS
+    log("WARN", "%s_gpu::host" % CRATE, "hitch: frame interval exceeded threshold dt_ms=%.1f present_ms=0.4 "
+        "dlssfg_ms=0.0 prep_ms=72.1 pre_prep_ms=0.3 gpu_wait_ms=0.0 thin_wait_ms=0.0 reflex_ms=0.0 frame_wait_ms=0.0 "
+        "heapfeed_ms=0.4 pso_wait_ms=0.0 copies_ms=0.0 copies_mb=0.00 copyback_ms=0.0 copyback_mb=0.00 draws=16 "
+        "making=0" % LIVELY_HITCH_MS)
+
+
 def fps_lines():
     """The periodic fps line and its interval summary, every five (fake) seconds."""
     module = "%s_gpu::host" % CRATE
     while True:
         time.sleep(FPS_LINE_S / SPEED)
-        fps, draws = state["fps"], state["draws"]
+        fps, draws, building, longest = state["fps"], state["draws"], 0, 0.0
+        if LIVELY:
+            state["lines"] += 1
+            fps = round(fps * (1.0 + 0.05 * math.sin(state["lines"] * 0.9)), 1)
+            building, longest, state["longest"] = state["building"], state["longest"], 0.0
         log("INFO", module, "times between presents over %d frames: shortest %.1f ms, median %.1f, 95th "
             "percentile %.1f, 99th %.1f, longest %.1f; change from one to the next: median 0.4 ms, 95th "
             "percentile 1.9, largest 4.2; total interval %d us" % (
-                int(fps * FPS_LINE_S), 900.0 / fps, 1000.0 / fps, 1100.0 / fps, 1200.0 / fps, 1400.0 / fps,
-                int(FPS_LINE_S * 1e6)))
+                int(fps * FPS_LINE_S), 900.0 / fps, 1000.0 / fps, 1100.0 / fps, 1200.0 / fps,
+                max(1400.0 / fps, longest), int(FPS_LINE_S * 1e6)))
         log("INFO", module, "%.1f fps, %.1f ms/frame (%.1f ms preparing: copies 0.1 ms 0.9 MB; 0.1 ms on the "
             "GPU; 0.1 ms copying back 0.0 MB), %.0f draws/frame; dropped per frame: 0 without a host pipeline "
-            "(0 being made), 0 indirect executions" % (fps, 1000.0 / fps, 400.0 / fps, draws))
+            "(%d being made), 0 indirect executions" % (fps, 1000.0 / fps, 400.0 / fps, draws, building))
 
 
 def settings_lines(data_dir, resolution):

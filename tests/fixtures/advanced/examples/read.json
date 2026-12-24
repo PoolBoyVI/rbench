@@ -1,3 +1,3 @@
 {
  "request": {"method": "POST", "path": "/api/advanced/read", "query": null, "body": {}}, "status": 200,
- "answer": {"task": "T100000a1b2c3", "runs": 5, "bytes": 23402675}}
+ "answer": {"task": "T100000a1b2c3", "runs": 2, "bytes": 958940}}

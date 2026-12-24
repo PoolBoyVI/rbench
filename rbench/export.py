@@ -16,7 +16,7 @@ import platform
 import re
 import sys
 
-from rbench import __version__, report
+from rbench import __version__, memory, report
 
 FORMATS = ("md", "csv", "json")
 EXPORT_RUN_SCHEMA = "rbench-export-run-1"
@@ -189,13 +189,15 @@ def run_export_text(run_dir, fmt="md", sanitizer=None):
     data = {"schema": EXPORT_RUN_SCHEMA, "exported_by": "rbench %s" % __version__, "summary": summary,
             "run": record, "results": {name: results.get(name) for name in ("frame_source", "zones", "overall",
                                                                            "fps_mean_of_zones", "capture_health")},
-            "checks": {"verdict": checks.get("verdict"), "checks": checks.get("checks") or []}}
+            "checks": {"verdict": checks.get("verdict"), "checks": checks.get("checks") or []},
+            # Every reading of the memory in the measured lap (memory.jsonl); null for a run that kept none.
+            "memory_looks": memory.read_looks(run_dir)}
     return json.dumps(sanitizer.data(data), indent=1, sort_keys=True) + "\n"
 
 
 def export_run(run_dir, dest, fmt="md"):
-    """Write a run's sanitized export (md: its report; csv: its zone figures; json: run, figures and checks) to
-    dest (a file, or a folder for <run id>.<fmt>) and return the path written."""
+    """Write a run's sanitized export (md: its report; csv: its zone figures; json: run, figures, checks and the
+    memory readings) to dest (a file, or a folder for <run id>.<fmt>) and return the path written."""
     path = _destination(dest, report.run_summary(run_dir)["id"], fmt)
     return _write(path, run_export_text(run_dir, fmt))
 

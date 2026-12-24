@@ -153,6 +153,20 @@ class FakeContract(CaptureContract, Temp):
         return capture.open({"fake": True}, run_dir, self.process_name if process_name is DEFAULT else process_name)
 
 
+class GrowingFakeContract(CaptureContract, Temp):
+    """The fake capture whose file grows while it runs (RBENCH_FAKE_GROW=1) keeps the same contract."""
+
+    backend = "fake"
+    process_name = "runner.exe"
+
+    def make(self, run_dir, process_name=DEFAULT):
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_GROW": "1"}):
+            made = capture.open({"fake": True}, run_dir, self.process_name if process_name is DEFAULT else process_name)
+        self.assertIsInstance(made, presentmon.GrowingFakeCapture)
+        self.addCleanup(made.abort)
+        return made
+
+
 class BrokerContract(CaptureContract, Temp):
     backend = "broker"
 
@@ -336,6 +350,23 @@ class Backends(Temp):
             made = capture.open({}, run_dir, "runner.exe")
             with self.assertRaisesRegex(presentmon.CaptureError, "is not found"):
                 made.start()
+
+    def test_the_fake_capture_grows_only_by_its_switch(self):
+        run_dir = os.path.join(self.dir, "run")
+        for value, made in ((None, presentmon.FakeCapture), ("0", presentmon.FakeCapture),
+                            ("true", presentmon.FakeCapture), ("1", presentmon.GrowingFakeCapture)):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("RBENCH_FAKE_GROW", None)
+                if value is not None:
+                    os.environ["RBENCH_FAKE_GROW"] = value
+                self.assertIs(type(capture.open({"fake": True}, run_dir, "runner.exe")), made, repr(value))
+        # The switch is fake mode's own: a capture of real frames is the one it always was.
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_GROW": "1"}), \
+                mock.patch.object(winutil, "is_elevated", return_value=True), \
+                mock.patch.object(capture, "install_root", return_value=installed(self.dir, presentmon_file=True)):
+            self.assertIs(type(capture.open({}, run_dir, "runner.exe")), capture.DirectCapture)
+            self.assertIs(type(capture.open({}, run_dir, "runner.exe", backend="broker")), capture.BrokerCapture)
+        self.assertFalse(os.path.exists(run_dir), "opening a capture makes nothing")
 
     def test_install_root_from_the_launcher(self):
         launcher = os.path.join(self.dir, "rbench.exe")

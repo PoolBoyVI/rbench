@@ -15,23 +15,26 @@ The file holds every frame of the capture: loading, the waits between flights, b
 figures of every pass that need every frame (stutters, time lost to stutters, unevenness, the longest frames).
 Everything under cache\advanced is safe to delete and is made again on demand; nothing is added to a run folder.
 
-Built so far: the file's form (read_file, read_header, write_file), what a cache is made from (plan_of, made_from,
-path_of) and the reading of a run's frames with the figures of its passes (frames_from). Not built yet (STUB below
-says so): the cache folder itself, that is load, build, get, state, keep, trim, and pass_times.
-Standard library only.
+    get(cache folder, run folder)    the run's Frames: from its cache file, else by a first reading of its frame
+                                     file (build), which writes the cache file
+    load(...)                        only from the cache: None when the run was not read, or when its frame file,
+                                     its events or its plan in run.json are no longer what the cache was made from
+    keep(cfg, run folder)            for the end of a run's analysis, so that the page can show the run at once
+
+A first reading is the one heavy thing here (about half a second for a long flight). There is one at a time, a run
+that still flies is never read, and the page's routes ask get(..., may_read=False) while a benchmark runs: Busy
+then says in a sentence why there is nothing to show yet. A cache file that is damaged or was made by another
+version of the figures is as good as none and is written anew. Standard library only.
 """
 import array
 import json
 import os
 import struct
 import sys
+import threading
 import zlib
 
-from . import __version__, fileio, frames, scenario, stats
-
-# The cache folder is not built: load() finds nothing and get() answers as for a run without a frame file. The
-# package that builds it takes this line out.
-STUB = True
+from . import __version__, fileio, frames, paths, report, scenario, stats
 
 SCHEMA = "rbench-frame-cache-1"
 MAGIC = b"RBFRAME1"
@@ -45,6 +48,15 @@ FRAMES_NAME = "presentmon-frames.csv"
 EVENTS_NAME = "scenario.jsonl"
 NO_FRAME_FILE = "This run has no frame file, so there are no frames to show."
 NO_CLOCK = "This run's files do not say how fast its clock ran, so its frames cannot be placed in time."
+STILL_FLOWN = "This run is still being flown. Its frames can be shown when it has ended."
+HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They can "
+             "be shown when the benchmark has finished.")
+
+# One first reading at a time: two would fight for the disk and each hold a whole frame file's rows in memory.
+_reading = threading.Lock()
+# (the cache file's path, Frames) of the last reading whose cache file could not be written. One run, until the
+# next reading: without it every request for that run would read its frame file again.
+_unwritten = None
 
 
 class Busy(Exception):
@@ -229,10 +241,9 @@ def _pass_figures(qpc, never, entry, hz):
 
 
 def _stamps(path, process_id, hz, needed_from):
-    """(qpc, never, usable, problems, reader): the lean reader when frames.py has one and it does not give up,
-    else the full reader, whose health record names what is wrong with the file."""
-    lean = getattr(frames, "read_stamps", None)
-    found = lean(path, process_id, needed_from) if lean is not None else None
+    """(qpc, never, usable, problems, reader): by the lean reader; when that gives up, by the full reader, whose
+    health record names what is wrong with the file."""
+    found = frames.read_stamps(path, process_id, needed_from)
     if found is not None:
         return array.array("q", found[0]), bytes(found[1]), True, [], "lean"
     capture = frames.read_presentmon_csv(path, process_id, hz, needed_from=needed_from)
@@ -283,39 +294,163 @@ def frames_from(run_dir, run=None):
     return Frames(header, qpc, never)
 
 
-# ---------------------------------------------------------------- the cache folder (not built yet)
+# ---------------------------------------------------------------- the cache folder
+
+def _run_of(run_dir, run):
+    return run if run is not None else _load_json(os.path.join(run_dir, "run.json"))
+
+
+def _file_of(cache_dir, run_dir):
+    return path_of(cache_dir, os.path.basename(os.path.normpath(run_dir)))
+
+
+def _same_path(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _flies(run):
+    return run.get("status") in report.LIVE_STATUSES
+
 
 def load(cache_dir, run_dir, run=None):
-    """The run's cache when it is there, whole and made from the files as they are now; else None."""
+    """The run's cache when it is there, whole and made from the files as they are now; else None. Never a
+    reading of the frame file. A file that is used is marked as used now: trim() removes the files used longest
+    ago."""
+    run = _run_of(run_dir, run)
+    path = _file_of(cache_dir, run_dir)
+    key = made_from(run_dir, run)
+    found = read_file(path)
+    if found is not None and found.header.get("made_from") == key:
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        return found
+    kept = _unwritten
+    if kept is not None and kept[0] == _same_path(path) and kept[1].header.get("made_from") == key:
+        return kept[1]
     return None
 
 
 def build(cache_dir, run_dir, run=None):
-    """The first reading of a run's frame file: writes the cache file and trims the folder."""
-    raise NotFound(NO_FRAME_FILE)
+    """The first reading of a run's frame file: reads it, writes the cache file and trims the folder. Busy for a
+    run that still flies, NotFound for one without a frame file (or without a clock: frames_from).
+
+    One reading at a time. A request that waited for another one's reading takes what that one wrote. A cache
+    file that cannot be written is not the caller's error: the Frames are returned all the same and kept in
+    memory, so that load() can give them until the next reading."""
+    global _unwritten
+    run = _run_of(run_dir, run)
+    if _flies(run):
+        raise Busy(STILL_FLOWN)
+    if not os.path.isfile(os.path.join(run_dir, FRAMES_NAME)):
+        raise NotFound(NO_FRAME_FILE)
+    path = _file_of(cache_dir, run_dir)
+    with _reading:
+        found = load(cache_dir, run_dir, run)
+        if found is not None:
+            return found
+        _unwritten = None
+        found = frames_from(run_dir, run)
+        try:
+            write_file(path, found.header, found.qpc, found.never)
+        except OSError:
+            _unwritten = (_same_path(path), found)
+            try:
+                os.remove(path + ".tmp")
+            except OSError:
+                pass
+            return found
+        trim(os.path.dirname(path), MAX_BYTES, keep=(path,))
+        return found
 
 
 def get(cache_dir, run_dir, may_read=True, run=None):
-    """The run's frames: from the cache, else by a first reading when may_read, else Busy."""
-    raise NotFound(NO_FRAME_FILE)
+    """The run's frames: from the cache, else by a first reading when may_read, else Busy with the sentence the
+    page shows. Busy also for a run that still flies, NotFound for a run without a frame file."""
+    run = _run_of(run_dir, run)
+    if _flies(run):
+        raise Busy(STILL_FLOWN)
+    found = load(cache_dir, run_dir, run)
+    if found is not None:
+        return found
+    if not os.path.isfile(os.path.join(run_dir, FRAMES_NAME)):
+        raise NotFound(NO_FRAME_FILE)
+    if not may_read:
+        raise Busy(HELD_BACK)
+    return build(cache_dir, run_dir, run)
 
 
 def state(cache_dir, run_dir, run=None):
     """"ready" (no first reading is needed), "not_read", "none" (no frame file) or "live"."""
-    return "none"
+    run = _run_of(run_dir, run)
+    if _flies(run):
+        return "live"
+    if not os.path.isfile(os.path.join(run_dir, FRAMES_NAME)):
+        return "none"
+    return "ready" if load(cache_dir, run_dir, run) is not None else "not_read"
 
 
 def keep(cfg, run_dir):
-    """For the end of a run's analysis: keep its frames in the cache. The number of frames, None without a frame
-    file."""
-    return None
+    """For the end of a run's analysis: keep its frames in the cache, so that the page can show the run while the
+    job's next run flies. The number of frames; None for a run that has no frames to keep (no frame file, or no
+    clock to place them with)."""
+    try:
+        return build(paths.advanced_cache_dir(cfg), run_dir).header["frames"]
+    except NotFound:
+        return None
 
 
 def trim(folder, limit=MAX_BYTES, keep=()):
-    """Keep the folder under limit bytes; the names removed."""
-    return []
+    """Keep the folder under limit bytes: when it holds more, the files used longest ago are removed until it is
+    under TRIM_TO of the limit. The paths in keep stay; a file that cannot be removed now (it is open elsewhere)
+    is passed over. Returns the names removed."""
+    found, total = [], 0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_file():
+                        continue
+                    size = entry.stat().st_size
+                except OSError:
+                    continue
+                found.append((entry.name, size, entry.path))
+                total += size
+    except OSError:
+        return []
+    if total <= limit:
+        return []
+    # Something has to go. The listing was enough to add up the sizes; when a file was last used is asked of the
+    # file itself, because a folder's listing can lag behind on Windows.
+    staying = {_same_path(path) for path in keep}
+    aged = []
+    for name, size, path in found:
+        if _same_path(path) in staying:
+            continue
+        try:
+            aged.append((os.stat(path).st_mtime_ns, name, size, path))
+        except OSError:
+            continue
+    removed = []
+    for _used, name, size, path in sorted(aged):
+        if total <= limit * TRIM_TO:
+            break
+        try:
+            os.remove(path)
+        except OSError:
+            continue
+        total -= size
+        removed.append(name)
+    return removed
 
 
 def pass_times(frames, entry):
-    """[(second since the pass began, frame time in ms, never shown)] of the frames of a pass."""
-    return []
+    """[(second since the pass began, frame time in ms, never shown)] of the frames of a pass, in time order: the
+    presents inside its window without the first, as stats.zone_figures counts them. `frames` is a Frames, entry
+    one of its passes; [] for a pass without a place (a frame file that cannot be used)."""
+    if "lo" not in entry or "hi" not in entry:
+        return []
+    qpc, never, hz, start = frames.qpc, frames.never, frames.hz, entry["start_qpc"]
+    return [((qpc[index] - start) / hz, (qpc[index] - qpc[index - 1]) * 1000.0 / hz, never[index])
+            for index in range(entry["lo"] + 1, entry["hi"])]

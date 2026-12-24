@@ -7,10 +7,16 @@ fields in every row, only the runner's process, the swap chain with the most
 presents, strictly increasing stamps, and msBetweenPresents as a cross-check
 of the stamps. It never raises on a damaged file: what is wrong is said in
 the returned health record.
+
+read_stamps is a second, lean reader for the Advanced tab: only the stamps and
+the never-shown flags, read line by line without keeping the file. It gives
+exactly what read_presentmon_csv gives, or gives up.
 """
+import array
 import csv
 import ctypes
 import os
+import re
 
 V1_HEADER = (
     "Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,"
@@ -229,3 +235,91 @@ def read_presentmon_csv(path, process_id, qpc_hz=None, needed_from=None):
                         % (health["ms_between_presents_bad_rows"], health["ms_between_presents_worst_ms"], qpc_hz))
     health["usable"] = health["qpc_monotonic"]
     return out
+
+
+# ---------------------------------------------------------------- the lean reader
+
+# One row as read_stamps takes it: 20 fields, and in each of the ten that read_presentmon_csv turns into a number
+# only the plainest spelling of one. A quote, a NUL, a line break inside a row, an exponent, "nan", a blank: the
+# row does not match, and the full reader reads the file. The four groups are ProcessID, SwapChainAddress, Dropped
+# and QPCTime.
+_LEAN_TEXT = rb'[^,\r\n"\x00]*'
+_LEAN_WHOLE = rb"-?\d+"
+_LEAN_NUMBER = rb"-?\d+(?:\.\d+)?"
+_LEAN_ROW = re.compile(rb",".join((
+    _LEAN_TEXT, rb"(\d+)", rb"((?:0[xX])?[0-9A-Fa-f]+)", _LEAN_TEXT, _LEAN_WHOLE, _LEAN_WHOLE, rb"(\d+)", _LEAN_TEXT,
+    _LEAN_NUMBER, _LEAN_NUMBER, _LEAN_WHOLE, _LEAN_TEXT, _LEAN_TEXT, _LEAN_TEXT, _LEAN_TEXT, _LEAN_TEXT, _LEAN_TEXT,
+    _LEAN_NUMBER, _LEAN_TEXT, rb"(\d+)")) + rb"\r?\n")
+_LEAN_HEADER = ",".join(V1_HEADER).encode("ascii")
+_LEAN_ODD_END = re.compile(rb'[\r"\x00]')
+
+
+def read_stamps(path, process_id, needed_from=None):
+    """(stamps, never_shown) of the chosen swap chain: an array("q") of QPCTime and bytes of 0 and 1, exactly what
+    read_presentmon_csv gives as "qpc" and "dropped" (as 0/1) for the same arguments, read line by line without
+    keeping the file. None when anything is unusual: then read_presentmon_csv reads the file and names the defect.
+
+    Unusual is: a file that cannot be opened, another header, a row that is not 20 plainly written fields, one
+    swap chain written in two ways, no row of the process, no swap chain, stamps that do not increase. A last row
+    without a line break is left out, as the full reader leaves it out."""
+    try:
+        handle = open(path, "rb")
+    except OSError:
+        return None
+    rows = {}
+    match = _LEAN_ROW.fullmatch
+    try:
+        with handle:
+            first = handle.readline()
+            if first.startswith(b"\xef\xbb\xbf"):
+                first = first[3:]
+            if first not in (_LEAN_HEADER + b"\r\n", _LEAN_HEADER + b"\n"):
+                return None
+            for line in handle:
+                found = match(line)
+                if found is None:
+                    # Only a row that PresentMon was stopped in the middle of may differ: the last one, cut off.
+                    # With a carriage return, a quote or a NUL in it the csv module could see more rows than one.
+                    if line[-1:] == b"\n" or _LEAN_ODD_END.search(line):
+                        return None
+                    break
+                process, chain, dropped, stamp = found.groups()
+                kept = rows.get((process, chain))
+                if kept is None:
+                    kept = rows[(process, chain)] = (array.array("q"), bytearray())
+                kept[0].append(int(stamp))
+                kept[1].append(0 if dropped == b"0" else 1 if int(dropped) else 0)
+    except (OSError, ValueError, OverflowError):
+        return None                 # the file cannot be read to its end, or a number is too long for a stamp
+    # The fields were kept as they are written. As numbers, one process or chain can have two spellings: the
+    # order of its rows in the file is lost then.
+    chains, counts = {}, {}
+    try:
+        for (process, chain), kept in rows.items():
+            key = (int(process), int(chain, 16))
+            if key in chains:
+                return None
+            chains[key] = kept
+            counts[key[0]] = counts.get(key[0], 0) + len(kept[0])
+    except ValueError:
+        return None
+    if not counts:
+        return None
+    # From here on as read_presentmon_csv: the process, its swap chain with the most rows, the rows out of order
+    # wholly before the first flight.
+    if process_id is None:
+        process_id = max(sorted(counts), key=lambda number: counts[number])
+    sizes = {address: len(kept[0]) for (number, address), kept in chains.items() if number == process_id and address}
+    if not sizes:
+        return None
+    stamps, flags = chains[(process_id, max(sorted(sizes), key=lambda address: sizes[address]))]
+    if needed_from is not None:
+        last = max((index for index in range(1, len(stamps)) if stamps[index] <= stamps[index - 1]), default=0)
+        latest = max(stamps[:last + 1], default=0)
+        begin = next((index for index in range(last + 1, len(stamps)) if stamps[index] > latest), None)
+        if last and begin is not None and stamps[begin] < needed_from:
+            del stamps[:begin]
+            del flags[:begin]
+    if any(stamps[index] <= stamps[index - 1] for index in range(1, len(stamps))):
+        return None
+    return stamps, bytes(flags)

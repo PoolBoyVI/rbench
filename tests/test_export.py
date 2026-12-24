@@ -132,6 +132,43 @@ class Exports(unittest.TestCase):
         with open(os.path.join(self.out, name + ".md"), encoding="utf-8") as handle:
             self.assertTrue(handle.read().startswith("#"))
 
+    def test_the_json_export_carries_the_memory_looks(self):
+        run_dir = self.copy("single")[0]
+        name = os.path.basename(run_dir)
+        head = {"schema": "rbench-memory-1", "qpc_hz": 10000000, "every_s": 2.0, "card_mb": 12288.0,
+                "columns": ["qpc", "vram_mb", "card_used_mb", "ram_mb", "private_mb", "took_ms"]}
+        rows = [[502070891000, 7426.1, 8486.1, 9366.5, 12199.0, 2.3],
+                [502050870000, 7412.1, 8472.1, 9358.3, 12189.6, 2.1],
+                [502090912000, None, None, 9370.2, 12204.4, 1.9]]       # one where Windows gave no video memory
+        with open(os.path.join(run_dir, "memory.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in [head] + rows))
+            handle.write("[5021109")                                     # a last line that was cut off
+        with open(export.export_run(run_dir, self.out, "json"), encoding="utf-8") as handle:
+            text = handle.read()
+        data = json.loads(text)
+        self.assertEqual(data["memory_looks"], {"card_mb": 12288.0, "every_s": 2.0, "qpc_hz": 10000000,
+                                                "rows": sorted(rows)})
+        self.assertEqual(leaks(text), [])
+        # Nothing else of the export moved, and the other two formats hold no reading.
+        self.assertEqual(sorted(data), ["checks", "exported_by", "memory_looks", "results", "run", "schema", "summary"])
+        self.assertEqual((data["schema"], data["summary"]["id"]), ("rbench-export-run-1", name))
+        for fmt in ("md", "csv"):
+            with open(export.export_run(run_dir, self.out, fmt), encoding="utf-8") as handle:
+                other = handle.read()
+            self.assertNotIn("memory_looks", other)
+            self.assertNotIn("502070891000", other)
+
+    def test_the_json_export_carries_null_for_an_old_run(self):
+        run_dir = self.copy("single")[0]
+        self.assertFalse(os.path.exists(os.path.join(run_dir, "memory.jsonl")), "the fixture is an old run")
+        data = json.loads(export.run_export_text(run_dir, "json"))
+        self.assertIn("memory_looks", data)
+        self.assertIsNone(data["memory_looks"])
+        # A file of that name with another head is no file of readings.
+        with open(os.path.join(run_dir, "memory.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write('{"schema":"rbench-memory-9","columns":["qpc"]}\n[502050870000]\n')
+        self.assertIsNone(json.loads(export.run_export_text(run_dir, "json"))["memory_looks"])
+
     def test_what_the_sanitizer_puts_in(self):
         run_dir = self.copy("single")[0]
         text = export.run_export_text(run_dir, "json")
