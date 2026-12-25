@@ -1721,7 +1721,9 @@ class Advanced(unittest.TestCase):
         with mock.patch.object(advcache, "get", side_effect=denied):
             started = self.env.call("POST", "/api/advanced/read", {})[1]
             snapshot = self.env.wait_task(started["task"])
-        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 0, "of": 2}), snapshot)
+        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 0, "of": 2, "message":
+                         "0 of 2 runs were read. 2 could not be read: select one of them in the table to see why."}),
+                         snapshot)
         lines = [event["data"].get("line") for event in self.env.emitter.replay(0)
                  if event["type"] == "task_progress" and event["data"]["task"] == started["task"]]
         self.assertEqual(sorted(lines), sorted(["%s: Permission denied" % run_id for run_id in ids]
@@ -1762,7 +1764,10 @@ class Advanced(unittest.TestCase):
             started = self.env.call("POST", "/api/advanced/read", {})[1]
             self.assertEqual(started.get("runs"), 4, started)
             snapshot = self.env.wait_task(started["task"])
-        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 2, "of": 4}), snapshot)
+        # The page's box keeps only the last lines of a task, so the end says that runs were left, and how to see why.
+        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 2, "of": 4, "message":
+                         "2 of 4 runs were read. 2 could not be read: select one of them in the table to see why."}),
+                         snapshot)
         lines = [event["data"].get("line") for event in self.env.emitter.replay(0)
                  if event["type"] == "task_progress" and event["data"]["task"] == started["task"]]
         named = [line for line in lines if not line.endswith("of 4 runs read")]

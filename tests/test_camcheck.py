@@ -315,6 +315,32 @@ class SyntheticTracks(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertTrue(any("no camera sample" in reason for reason in result["reasons"]))
 
+    def test_a_hole_is_time_of_the_pc_and_a_practice_runs_file_counts_route_seconds(self):
+        # A practice run's camera file counts route seconds, RBENCH_FAKE_SPEED of them in one second of the PC. A
+        # practice runner that the PC keeps waiting for a quarter of a second at speed 40 leaves a hole of 9 s in
+        # it. No flight script stopped for five seconds there: judged in the file's seconds, a practice run would
+        # be invalid whenever the PC was busy for a moment.
+        rows = [row for row in cs.camera_rows(self.straight) if not 20.0 < row[0] < 28.0]
+        flown = camcheck.check_track(self.straight, rows)
+        self.assertEqual((flown["status"], len(flown["reasons"])), ("fail", 1), flown)
+        self.assertIn("no camera sample for 9.2 s (limit 5.0 s): the flight script was not running", flown["reasons"])
+        for speed in (2.0, 20.0, 40.0):
+            practice = camcheck.check_track(self.straight, rows, speed=speed)
+            self.assertEqual((practice["status"], practice["reasons"]), ("pass", []), speed)
+            # Nothing else is read differently: the same samples, the same numbers.
+            self.assertEqual({key: value for key, value in practice.items() if key not in ("status", "reasons")},
+                             {key: value for key, value in flown.items() if key not in ("status", "reasons")})
+        # More than five of the PC's seconds fail a practice run too; the sentence counts as the file does.
+        rows = [row for row in cs.camera_rows(self.straight) if not 20.0 < row[0] < 33.0]
+        practice = camcheck.check_track(self.straight, rows, speed=2.0)
+        self.assertEqual(practice["status"], "fail", practice)
+        self.assertIn("no camera sample for 14.3 s (limit 10.0 s): the flight script was not running",
+                      practice["reasons"])
+        self.assertEqual(camcheck.check_track(self.straight, rows, speed=40.0)["status"], "pass")
+        # A flight of the game is judged as before, whether the speed is named or not.
+        self.assertEqual(camcheck.check_track(self.straight, rows, None, None, 1.0),
+                         camcheck.check_track(self.straight, rows))
+
     def test_the_last_sample_may_trail_like_the_others(self):
         # Live: every sample of a flight was 0.057 s old. The last one, read at 60.027 s, showed the camera 0.147 m
         # before the end, and the run did not count although the camera had flown the whole route.

@@ -627,6 +627,37 @@ class RecordedFields(RunFolder):
         self.assertEqual(checks_api.fake_speed({"capture": {"backend": "fake"}, "env": {"RBENCH_FAKE_SPEED": 8}}), 8.0)
         self.assertEqual(checks_api.fake_speed({"flags": ["fake"], "env": {"RBENCH_FAKE_SPEED": "0.5"}}), 1.0)
 
+    def test_a_hole_in_a_fake_runs_camera_file_is_time_of_this_pc(self):
+        # The fake runner's camera file counts route seconds, RBENCH_FAKE_SPEED of them in one second of this PC.
+        # Kept waiting by the PC for a quarter of a second at speed 40, it leaves 9 s without a sample. The limit of
+        # five seconds is the PC's time (a flight script that stopped), so that hole fails a flight of the game only.
+        def track_of(change):
+            self.count = getattr(self, "count", 0) + 1
+            folder = self.folder("hole%d" % self.count)
+            run = cs.make_run(folder, "alder", "a", schema="rbench-run-2")
+            change(run)
+            cs.write_json(os.path.join(folder, "run.json"), run)
+            cs.write_camera_csv(os.path.join(folder, "p1-flight-camera.csv"),
+                                [row for row in cs.camera_rows(self.route["zones"][0]) if not 20.0 < row[0] < 28.0])
+            return cs.by_id(checks_api.run_checks(folder)["checks"], "pass:1")["camera.track"]
+
+        def fake(speed):
+            def change(run):
+                run["flags"].append("fake")
+                run["capture"].update({"backend": "fake"})
+                run.setdefault("env", {})["RBENCH_FAKE_SPEED"] = speed
+            return change
+        hole = "no camera sample for 9.2 s (limit 5.0 s): the flight script was not running"
+        found = track_of(lambda run: None)
+        self.assertEqual((found["status"], found["evidence"]), ("fail", hole))
+        found = track_of(fake("40"))
+        self.assertEqual((found["status"], found["evidence"]), ("pass", "p1-flight-camera.csv"))
+        # A fake run at the route's own speed is held to the route's seconds, and so is a real run whose
+        # environment names a speed: only a fake run is scaled.
+        self.assertEqual(track_of(fake("1"))["evidence"], hole)
+        found = track_of(lambda run: run.setdefault("env", {}).update({"RBENCH_FAKE_SPEED": "40"}))
+        self.assertEqual(found["evidence"], hole)
+
     def test_a_fake_runs_rights_are_explained(self):
         found = self.checked(lambda run: (run["flags"].append("fake"), run["runner"].update({"integrity": "high"})))
         self.assertEqual(found["runner.integrity"]["status"], "warn")

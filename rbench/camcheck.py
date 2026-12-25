@@ -39,8 +39,10 @@ What fails a pass, and why:
   there as in the rest of the flight (one flight's last sample was 0.147 m before the end:
   0.057 s old, that flight's usual delay), and a single late sample, forgiven elsewhere, is
   not forgiven here;
-- no sample for more than MAX_GAP_S: the flight script was not running (the plugin itself
-  gives up after 5 s without a good read-back);
+- no sample for more than MAX_GAP_S of this PC's time: the flight script was not running (the
+  plugin itself gives up after 5 s without a good read-back). A practice run's camera file
+  counts route seconds, RBENCH_FAKE_SPEED of them in each of the PC's, so the hole its file
+  may have is that many times longer (check_track's `speed`);
 - a quarter of the flight that did not last a quarter of the zone's seconds within
   QUARTER_TOLERANCE_S (check_quarters, from the plugin's checkpoint events).
 
@@ -285,11 +287,15 @@ def _median(values):
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
-def check_track(zone, rows, tolerances=None, start=None):
+def check_track(zone, rows, tolerances=None, start=None, speed=1.0):
     """Compare a pass's camera samples with the zone's track.
 
     start: how the run started, "save" (also None) or "new_game": a straight zone is judged against the line
     from that start's point (see Track). The tolerances are the same for both.
+
+    speed: how many of the samples' seconds passed in one second of this PC: 1.0 for a flight of the game, and
+    RBENCH_FAKE_SPEED for a practice run, whose camera file counts route seconds (checks_api.fake_speed, never
+    below 1.0). Only the longest time without a sample is judged by it: that limit is the PC's time.
 
     Returns a dict: status (pass, fail, unknown), reasons (plain sentences for a fail or an
     unknown), start (the start whose line judged the samples), and the numbers: rows, max_error_m and
@@ -378,9 +384,13 @@ def check_track(zone, rows, tolerances=None, start=None):
             reasons.append("the last camera sample is %.3f m from the route's end point (tolerance %.3f m, or a place "
                            "the camera passed in the last %.1f s)"
                            % (result["end_error_m"], limits["end_position_m"], limits["lag_max_s"]))
-    if result["max_gap_s"] > MAX_GAP_S:
+    # MAX_GAP_S is time of this PC. In a practice run's file, one second of the PC is `speed` seconds: without
+    # this, 0.13 s in which the PC did not let the practice runner run at speed 40 read as a script that stopped
+    # for 5 s, and a practice run on a busy PC was invalid by chance. A flight of the game has speed 1.0.
+    gap_limit = MAX_GAP_S * speed
+    if result["max_gap_s"] > gap_limit:
         reasons.append("no camera sample for %.1f s (limit %.1f s): the flight script was not running"
-                       % (result["max_gap_s"], MAX_GAP_S))
+                       % (result["max_gap_s"], gap_limit))
     result["status"] = "fail" if reasons else "pass"
     return result
 

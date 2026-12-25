@@ -1341,6 +1341,11 @@ class Api:
                 if problem:
                     progress(line="%s: %s" % (name, problem))
                 progress(line="%d of %d runs read" % (done, len(names)))
+            if done < len(names):       # the box keeps its last lines only: the end says that some were left
+                left = len(names) - done
+                return {"read": done, "of": len(names), "message":
+                        "%d of %d runs were read. %d could not be read: select %s in the table to see why."
+                        % (done, len(names), left, "it" if left == 1 else "one of them")}
             return {"read": done, "of": len(names)}
         return dict(self._start("frames", read), runs=len(names), bytes=size)
 

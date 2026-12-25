@@ -1453,10 +1453,11 @@ class HarnessTest(unittest.TestCase):
         loaded = report.load_run(run_dir)
         key = report.comparability_key(loaded["run"], loaded["results"], loaded["checks"], run_dir)
         self.assertEqual((key["save"], key["hook"]), ("none (new game)", "virage %s (practice)" % version))
-        # Its checks: nothing failed, and no group of checks broke.
+        # Its checks: nothing failed, and no group of checks broke. A failure prints those checks whole (expected,
+        # observed, evidence): the id alone of a check that fails once in many flights does not say why.
         checks = loaded["checks"]["checks"]
-        self.assertEqual([item["id"] for item in checks if item["status"] == "fail" or item["id"].endswith(".error")],
-                         [], output)
+        failed = [item for item in checks if item["status"] == "fail" or item["id"].endswith(".error")]
+        self.assertEqual([item["id"] for item in failed], [], "%s\n%s" % (failed, output))
         self.assertIn(loaded["checks"]["verdict"], ("valid", "valid_with_warnings"))
         found = cs.statuses(checks, "run")
         # hook.boot passes: the practice runner wrote into proxy.log what the proxy says about the file named in
@@ -1475,7 +1476,8 @@ class HarnessTest(unittest.TestCase):
         for scope in ("pass:1", "pass:2"):
             track = cs.by_id(checks, scope)["camera.track"]
             self.assertEqual(track["status"], "pass", track)
-        self.assertIn("new game", cs.by_id(checks, "pass:1")["camera.track"]["expected"])
+        track = cs.by_id(checks, "pass:1")["camera.track"]
+        self.assertIn("new game", track["expected"], track)
         self.assert_clean()
 
         # A practice run from a save of the same zones, on the same PC: the two are never ranked together.
@@ -1491,6 +1493,8 @@ class HarnessTest(unittest.TestCase):
         self.assertGreaterEqual(old["record"]["input_presses"]["accepts"], 1)
         self.assertEqual([name for name in cs.statuses(before["checks"]["checks"], "run")
                           if name in ("hook.boot", "hook.no_capture", "save.none")], [])
+        # Zone 1 again, now from the save's height against the save's line. The whole check is printed with a
+        # failure: on the CI machine this line once said 'fail' != 'pass' and nothing else, in one flight of many.
         track = cs.by_id(before["checks"]["checks"], "pass:1")["camera.track"]
         self.assertEqual(track["status"], "pass", track)
         # Both flew from the one host folder of the default provider.

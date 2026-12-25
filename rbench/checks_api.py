@@ -17,7 +17,9 @@ The checks, by group (ids in checks.json):
                  line, no exception report inside the pass (logcheck.py).
 - camera.*       per pass: the camera followed the route, and each quarter of the flight
                  took a quarter of the zone's seconds (camcheck.py); a fake run flies
-                 RBENCH_FAKE_SPEED times faster, so its quarters are that much shorter.
+                 RBENCH_FAKE_SPEED times faster, so its quarters are that much shorter, and
+                 the time without a camera sample is counted in this PC's seconds, not in
+                 the route's.
 - capture.*      the frame capture is whole: exit codes, loss counters, coverage.
 - cap.*          per measured pass: the share of frames at the title's frame interval.
 - title.*        the title's own settings (gamesettings.py): the pins the preset names
@@ -350,7 +352,8 @@ def _power_entry(machine):
 
 def _camera_entries(run_dir, windows, route, route_problem, speed=1.0, start=None):
     """camera.track and camera.timing per pass. speed: how many times faster than the route a fake run flew (its
-    quarters are then that many times shorter; a real run has 1.0). start: how the run started
+    quarters are then that many times shorter, and a hole in its camera file, which counts route seconds, may be
+    that many times longer; a real run has 1.0). start: how the run started
     (runners.start_of_run; None is "save"): a straight zone's line begins lower after a new game, so the samples
     are judged against that start's line, with the same limits."""
     out = []
@@ -379,7 +382,7 @@ def _camera_entries(run_dir, windows, route, route_problem, speed=1.0, start=Non
         else:
             rows, problems = camcheck.read_camera_csv(path)
             try:
-                track = camcheck.check_track(zone, rows, limits, start)
+                track = camcheck.check_track(zone, rows, limits, start, speed)
             except camcheck.RouteError as error:
                 out.append(entry("camera.track", "unknown", want_track, "", "the route's zone cannot be used: %s" % error, scope))
             if track is not None:
