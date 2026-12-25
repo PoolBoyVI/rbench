@@ -212,6 +212,14 @@
     }
     return out;
   }
+  /** [place, x0, x1] of the reports that have room in the plot: each from where its span begins to its stamp, cut
+      to the plot and drawn `inset` px shorter at both ends. A report that only touches the window (it tells of
+      the seconds before a flight) has no room: it is not drawn, and so it must not stretch a strip's scale. */
+  function spansOf(data, x, width, inset) {
+    const game = gameOf(data);
+    return reportsOf(data).map(k => [k, Math.max(0, x(game.t_s[k] - lenOf(game, k))) + inset,
+                                     Math.min(width, x(game.t_s[k])) - inset]).filter(([, x0, x1]) => x1 > x0);
+  }
   /** The places of the memory readings inside the window that hold `field`. */
   function looksOf(data, field) {
     const memory = memoryOf(data), out = [];
@@ -229,10 +237,29 @@
     return looksOf(data, pane.field).length > 0;
   };
   D.paneHeight = (key, data) => D.paneHas(key, data) ? PANE + PANE_GAP : PANE_GAP + 2;
-  /** Why a lower chart is empty: the engine's sentence when it has one for the source, else the chart's own. */
+  /** Why a lower chart is empty: the engine's sentence for its source whenever it gives a reason (a log that waits
+      for the benchmark's end, a run that kept no readings, a part of the flight in which memory is not read),
+      else the chart's own. The text of a log that IS known names where the reports come from: no reason. */
   function noneWords(pane, data) {
-    const source = pane.form === "steps" ? gameOf(data) : pane.form === "looks" ? memoryOf(data) : null;
-    return source && source.known === false && source.text ? source.text : pane.none;
+    if (pane.form === "steps") {
+      const game = gameOf(data);
+      return game.known === false && game.text ? game.text : pane.none;
+    }
+    if (pane.form !== "looks") return pane.none;
+    const memory = memoryOf(data);
+    // looks: the readings of the whole time frame. Some, and none in this window: it is shorter than their distance.
+    return memory.text || (memory.looks > 0 ? "No reading in this part of the flight." : pane.none);
+  }
+  /** One line of words that stays inside the drawing of a plot `width` px wide (SVG text does not wrap; a letter
+      of this size takes about 5.6 px, and the room right of the plot is the line's too): whole sentences while
+      they fit, and a first sentence that is too long cut at a word. */
+  function fitted(words, width) {
+    const most = Math.max(24, Math.floor((width + RIGHT - 4) / 5.6));
+    if (words.length <= most) return words;
+    const sentence = words.lastIndexOf(". ", most - 1);
+    if (sentence > 0) return words.slice(0, sentence + 1);
+    const word = words.lastIndexOf(" ", most - 4);
+    return words.slice(0, word > 0 ? word : most - 3) + "...";
   }
   /** One lower chart: a strip of its own on the plot's time axis (x), with its own scale and one unit. top: where
       the strip begins under the plot; color: the run's. */
@@ -240,7 +267,10 @@
     const pane = D.PANES[key];
     const box = s("g", {transform: `translate(0 ${top})`});
     if (!D.paneHas(key, data)) {
-      box.append(text(0, -4, "start", pane.title + ": " + noneWords(pane, data), "small"));
+      const whole = pane.title + ": " + noneWords(pane, data), shown = fitted(whole, width);
+      const line = text(0, -4, "start", shown, "small");
+      if (shown !== whole) line.append(s("title", null, whole));         // the rest is said to who points at it
+      box.append(line);
       g.append(box);
       return;
     }
@@ -264,13 +294,11 @@
       box.append(s("path", {d: bars.join(""), fill: color}));
       ends(0, max, max < 10 ? 1 : 0);
     } else if (pane.form === "steps") {         // the game's own: grey. A stepped line with a light wash
-      const game = gameOf(data), reports = reportsOf(data);
-      const high = Math.max(1, ...reports.map(k => game.being_made[k] || 0));
+      const game = gameOf(data), reports = spansOf(data, x, width, 0);
+      const high = Math.max(1, ...reports.map(([k]) => game.being_made[k] || 0));
       const y = v => PANE - v / high * (PANE - 4);
       let line = "", wash = "", last = null;
-      for (const k of reports) {
-        const x0 = Math.max(0, x(game.t_s[k] - lenOf(game, k))), x1 = Math.min(width, x(game.t_s[k]));
-        if (x1 <= x0) continue;
+      for (const [k, x0, x1] of reports) {
         const level = y(game.being_made[k] || 0).toFixed(1);
         const joined = last !== null && Math.abs(x0 - last) < 1.5;
         line += (joined ? "V" + level : `M${x0.toFixed(1)} ${level}`) + "H" + x1.toFixed(1);
@@ -294,9 +322,9 @@
                             "stroke-linecap": "round"}));
       ends(a, b, 1);
     } else {                                    // rate: what rbench measured, the game's reports beside it
-      const game = gameOf(data), reports = reportsOf(data).filter(k => A.num((game.fps || [])[k]));
+      const game = gameOf(data), reports = spansOf(data, x, width, 3).filter(([k]) => A.num((game.fps || [])[k]));
       const values = data[pane.list];
-      const all = values.filter(known).concat(reports.map(k => game.fps[k]));
+      const all = values.filter(known).concat(reports.map(([k]) => game.fps[k]));
       const lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * 0.08 || 1;
       const a = Math.max(0, Math.floor(lo - pad)), b = Math.ceil(hi + pad);
       const y = v => PANE - (v - a) / (b - a) * (PANE - 4);
@@ -306,8 +334,7 @@
         line += (open ? "M" : "L") + `${x(data.s[i] + data.len_s[i] / 2).toFixed(1)} ${y(v).toFixed(1)}`;
         open = false;
       });
-      const levels = reports.map(k => `M${(Math.max(0, x(game.t_s[k] - lenOf(game, k))) + 3).toFixed(1)} `
-        + `${Math.round(y(game.fps[k]))}H${(Math.min(width, x(game.t_s[k])) - 3).toFixed(1)}`);
+      const levels = reports.map(([k, x0, x1]) => `M${x0.toFixed(1)} ${Math.round(y(game.fps[k]))}H${x1.toFixed(1)}`);
       box.append(s("path", {d: line, stroke: color, "stroke-width": 2, fill: "none", "stroke-linejoin": "round",
                             "stroke-linecap": "round"}));
       box.append(s("path", {d: levels.join(""), stroke: RB.NEUTRAL, "stroke-width": 2, fill: "none",

@@ -271,7 +271,7 @@
             onkeydown: ev => { if (ev.key === "Enter") showAt(row.s + row.len_s / 2); }},
           h("td", null, D.letterBox(label)), h("td", null, A.span(row.from_s, row.to_s)),
           // these words may break: beside the chart the list is narrow, and its table must stay inside the card
-          h("td", {style: {whiteSpace: "normal"}}, O.rowWords(row)), h("td", {class: "num"}, A.fix(row.base_ms)),
+          h("td", {class: "adv-wrap"}, O.rowWords(row)), h("td", {class: "num"}, A.fix(row.base_ms)),
           h("td", {class: "num"}, A.fix(row.ms)))))) : null,
         rows.length ? h("p", {class: "note"}, T.row) : null,
         more ? h("p", {class: "note"}, more + (more === 1 ? " more stands out less and is not listed."
@@ -524,8 +524,6 @@
       } else if (what === "settings" && data.layout() !== layoutWas) {
         layoutWas = data.layout();                       // the plot's height goes by the layout
         if (st.answer && !st.problem) draw();
-      } else if (what === "sel") {
-        data.setMode("one");                             // a run was selected: the chart pane shows that run's frames
       }
     }));
     // Frames that rbench did not read beside a benchmark: asked again when that is over.

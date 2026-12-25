@@ -47,8 +47,21 @@
     return A.fix(v, d);
   };
   /** One grid line of a frame-time scale: its value in ms, its label, and the SAME line read as a frame rate
-      (1000 / ms, rounded): the right-hand side of a plot prints `rate` and has no ticks of its own. */
-  A.tick = (v, step) => ({v, label: A.tickLabel(v, step), rate: v > 0 ? String(Math.round(1000 / v)) : ""});
+      (1000 / ms, rounded to `decimals` places): the right-hand side of a plot prints `rate` and has no ticks of
+      its own. */
+  A.tick = (v, step, decimals = 0) => ({
+    v, label: A.tickLabel(v, step),
+    rate: !(v > 0) ? "" : decimals ? (1000 / v).toFixed(decimals) : String(Math.round(1000 / v))});
+  /** The grid lines of one scale. Their rates are whole numbers, unless two neighbouring lines would then carry
+      the same one (40 and 40.5 ms are both "25"): the whole scale then gets as many decimals, 3 at most, as tell
+      every line from its neighbours ("25.0", "24.7"). */
+  A.tickRow = (values, step) => {
+    let decimals = 0;
+    const rate = v => A.tick(v, step, decimals).rate;
+    const repeats = () => values.some((v, i) => i > 0 && v > 0 && values[i - 1] > 0 && rate(v) === rate(values[i - 1]));
+    while (decimals < 3 && repeats()) decimals++;
+    return values.map(v => A.tick(v, step, decimals));
+  };
   const TIME_STEPS = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
   /** Ticks of a time window: at least `gap` pixels apart. */
   A.timeTicks = (from, to, width, gap = 70) => {
@@ -65,10 +78,10 @@
   };
 
   // ---------- value scales (frame time in ms; longer is up) ----------
-  // A scale: {kind, lo, hi, y(ms) -> pixel, cut(ms) -> whether it is above the top, ticks: [A.tick]}.
+  // A scale: {kind, lo, hi, y(ms) -> pixel, cut(ms) -> whether it is above the top, ticks: A.tickRow}.
   const rankOf = (ordered, p) => ordered[Math.max(0, Math.min(ordered.length - 1, Math.ceil(p * ordered.length) - 1))];
   const column = (data, name) => data[name].filter(v => v !== null && v !== undefined);
-  const inside = (found, lo, hi) => found.ticks.filter(v => v >= lo && v <= hi).map(v => A.tick(v, found.step));
+  const inside = (found, lo, hi) => A.tickRow(found.ticks.filter(v => v >= lo && v <= hi), found.step);
   /** "Usual frames": fitted to the stretches (the lists of a candles answer). The top is the 90th percentile of
       the stretches' longest frames (so at most one stretch in ten is cut), never under the highest box, and never
       so far up that the usual box (the median height of the middle halves) would be under 6 pixels. Longer frames
@@ -96,14 +109,14 @@
     const found = A.ticks(0, top * 1.04, Math.max(3, Math.round(height / 48)));
     const hi = Math.max(top * 1.04, found.ticks[found.ticks.length - 1]);
     return {kind: "all", lo: 0, hi, y: v => height - v / hi * height, cut: () => false,
-            ticks: found.ticks.map(v => A.tick(v, found.step))};
+            ticks: A.tickRow(found.ticks, found.step)};
   };
   /** The live chart: fitted to what is usual so far (`lows` and `highs`: the frame times of the game's reports,
       the boxes of measured stretches); longer frames are cut and marked, as in "Usual frames". */
   A.scaleLive = (lows, highs, height) => {
     if (!lows.length) {
       return {kind: "usual", lo: 0, hi: 40, y: v => height - Math.min(v, 40) / 40 * height, cut: v => v > 40,
-              ticks: [0, 10, 20, 30, 40].map(v => A.tick(v, 10))};
+              ticks: A.tickRow([0, 10, 20, 30, 40], 10)};
     }
     const low = Math.min(...lows), top = Math.max(...highs), pad = Math.max(0.5, (top - low) * 0.18);
     const found = A.ticks(Math.max(0, low - pad), top + pad, Math.max(3, Math.round(height / 48)));
@@ -201,13 +214,15 @@
   // ---------- the read-out of one stretch, as lines of text ----------
   const PART_WORDS = {before: "before the first flight", between: "between two zones", after: "after the last flight",
                       all: "no zone was flown"};
-  /** Where a stretch of the whole flight lies: in a zone (with the seconds of the zone), or outside every zone. */
-  function partWords(part, from, to) {
+  /** Where a part of the whole flight lies (an entry of an answer's `parts`): in a zone, or outside every zone.
+      With the seconds of a stretch (from, to) the words also say which seconds of the zone these are. */
+  A.partWords = (part, from, to) => {
     if (!part) return "between two zones, not measured";
     if (part.kind !== "pass") return (PART_WORDS[part.kind] || PART_WORDS.between) + ", not measured";
-    return "zone " + part.zone + ", " + (part.measured ? "measured lap" : "warm lap, not measured") + ", "
-      + A.span(Math.max(0, from - part.from_s), to - part.from_s) + " of the zone";
-  }
+    const lap = "zone " + part.zone + ", " + (part.measured ? "measured lap" : "warm lap, not measured");
+    return A.num(from) && A.num(to)
+      ? lap + ", " + A.span(Math.max(0, from - part.from_s), to - part.from_s) + " of the zone" : lap;
+  };
   /** data: a candles answer; when the chart has lower charts, the pane lays the `series` of the marks answer of
       the same time frame on it as data.series. i: the stretch; scale: the plot's (may be missing); panes: the ids
       of the lower charts that are ticked. The first line is the head ("24-25 s of zone 2"). */
@@ -216,7 +231,7 @@
     const clock = data.scope === "run";                  // the whole flight: minutes and seconds of the recording
     const from = data.s[i], to = data.s[i] + data.len_s[i];
     const part = (data.parts || [])[data.part ? data.part[i] : 0];
-    const where = clock ? " of the recording: " + partWords(part, from, to)
+    const where = clock ? " of the recording: " + A.partWords(part, from, to)
       : part && part.zone ? " of zone " + part.zone + (part.measured === false ? " (warm lap: not measured)" : "") : "";
     const head = A.span(from, to, clock) + where;
     if (!data.n[i]) return [head, "no frame in these seconds"];
@@ -450,7 +465,9 @@
       bases.run = base;
     }
     if (kind === "build") {
-      options.push(["build", "Build: " + (named ? A.buildWords(named.runner, named.build_label)
+      // While the engine still reads the runs, a build's answer has no label yet (build_label null, 0 runs): the
+      // build's key stands, as before the answer came.
+      options.push(["build", "Build: " + (named && named.build_label ? A.buildWords(named.runner, named.build_label)
         : RB.nameOf(base.runner) + " " + base.build)]);
       bases.build = base;
     }

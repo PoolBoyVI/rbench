@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 
 import importlib.util
 import json
+import re
 import shutil
 import threading
 import unittest
@@ -1005,6 +1006,11 @@ class Table(Runs):
                  "spark_ms cannot be filtered with 'known' (it takes: nothing)"),
                 ({"filters": [{"key": "fps", "op": "gt", "value": "60"}]}, "fps gt needs a number, not '60'"),
                 ({"filters": [{"key": "fps", "op": "gt", "value": True}]}, "fps gt needs a number, not True"),
+                # What a JSON body can also hold: NaN, an infinity, a whole number no float can hold.
+                ({"filters": [{"key": "fps", "op": "gt", "value": float("nan")}]}, "fps gt needs a number, not nan"),
+                ({"filters": [{"key": "fps", "op": "le", "value": float("-inf")}]}, "fps le needs a number, not -inf"),
+                ({"filters": [{"key": "fps", "op": "between", "value": [1, 10 ** 400]}]},
+                 "fps between needs a number, not 1" + "0" * 36 + "..."),
                 ({"filters": [{"key": "fps", "op": "between", "value": [1]}]},
                  "fps between needs a list of two values"),
                 ({"filters": [{"key": "runner", "op": "is", "value": 5}]}, "runner is needs text, not 5"),
@@ -1121,6 +1127,16 @@ class Table(Runs):
         self.assertEqual(example["frames_states"], advindex.FRAMES_STATES)
         self.assertEqual(example["groups"], [list(group) for group in advindex.GROUPS])
         self.assertEqual(example["ops"], {kind: list(words) for kind, words in advindex.OPS.items()})
+
+    def test_the_page_knows_the_figures_that_need_every_frame(self):
+        """The table pane offers "Read the frames of N runs" when one of these columns is shown. It keeps their
+        ids itself (the columns answer does not say it per column): they must be the ones the engine's note is
+        about."""
+        with open(os.path.join(os.path.dirname(TESTS), "rbench", "web", "advtable.js"), encoding="utf-8") as handle:
+            found = re.search(r"const FRAME_FIGURES = \[([^\]]*)\]", handle.read())
+        self.assertIsNotNone(found, "advtable.js names the figures that need every frame")
+        self.assertEqual(sorted(re.findall(r'"(\w+)"', found.group(1))),
+                         sorted(advindex.FRAME_COLUMNS + ("spark_ms",)))
 
 
 class Change(Runs):
@@ -1278,6 +1294,30 @@ class Change(Runs):
         changes, _base = self.changes(third, base={"kind": "build_before"})
         self.assertEqual((changes["20261204T100000Z-alder-a"]["against"]["build"],
                           changes["20261204T100000Z-alder-a"]["against"]["runs"]), ("rel-v1.1.0-1a1a1a1a", 1))
+
+    def test_the_build_before_has_a_valid_flight(self):
+        """Between the first flights of v1.0.0 and v1.1.0 stand a run that recorded no build and a build whose only
+        flight is invalid. Neither can be stood against: the rows of v1.1.0 keep the build with valid flights."""
+        nameless = variant(self.entries[A1], "20261203T100300Z-alder-a", "2026-12-03T10:03:00Z",
+                           build=advindex.NO_BUILD, build_label="build not recorded")
+        failed = variant(self.entries[A1], "20261203T100600Z-alder-a", "2026-12-03T10:06:00Z", build="rel-v1.0.5",
+                         build_label="v1.0.5", verdict="invalid")
+        before = {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+                  "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}
+        for between in ([nameless], [failed], [nameless, failed]):
+            with self.subTest(between=[entry["id"] for entry in between]):
+                changes, _base = self.changes(self.held(list(self.entries.values()) + between),
+                                              base={"kind": "build_before"})
+                self.assertEqual([changes[key]["against"] for key in (B1, B2, B3)], [before] * 3)
+                self.assertEqual([changes[key]["word"] for key in (B1, B2, B3)], ["faster"] * 3)
+                for entry in between:           # they stand against v1.0.0 themselves
+                    self.assertEqual(changes[entry["id"]]["against"], before)
+        # When no earlier build has a valid flight there is nothing to set against, as before.
+        invalid = [variant(self.entries[run_id], run_id, verdict="invalid") for run_id in (A1, A2)]
+        others = [self.entries[run_id] for run_id in (B1, B2, B3, S1)]
+        changes, _base = self.changes(self.held(invalid + others + [nameless]), base={"kind": "build_before"})
+        self.assertEqual({changes[key]["against"] for key in (B1, B2, B3)}, {None})
+        self.assertEqual(changes[B2]["why"], [NOTHING])
 
     def test_an_invalid_run_is_marked(self):
         changes, _base = self.changes(base={"kind": "run", "id": B1})

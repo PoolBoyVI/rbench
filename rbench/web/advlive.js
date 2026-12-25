@@ -149,6 +149,12 @@
     if (RB.num(point.p50_ms)) lines.push(`median ${ms(point.p50_ms)}`);
     else if (RB.num(point.mean_ms)) lines.push(`mean ${ms(point.mean_ms)}`);
     if (RB.num(point.min_ms)) lines.push(`shortest ${ms(point.min_ms)}`);
+    // A measured second that holds a stutter is a filled box in the chart: the words say the same.
+    if (!own && RB.num(point.stutters) && point.stutters > 0) {
+      const lost = RB.num(point.stutter_lost_ms) && point.stutter_lost_ms > 0
+        ? `, ${RB.fmt(point.stutter_lost_ms, 0)} ms lost` : "";
+      lines.push(`${point.stutters} ${point.stutters === 1 ? "stutter" : "stutters"}${lost}`);
+    }
     if (RB.num(point.being_made) && point.being_made > 0) {
       lines.push(`${point.being_made} ${point.being_made === 1 ? "shader" : "shaders"} being built`);
     }
@@ -208,7 +214,8 @@
     const build = run ? RB.buildText(run.runner, run.build_label || run.build || "") : "";
     out.push(!run ? {label: "Run", value: "-", unit: null, note: null}
       : {label: "Run", value: `${run.index} of ${run.of}`, unit: null, runner: run.runner, name: run.display_name,
-         note: (build.includes(" (") ? build.slice(0, build.indexOf(" (")) : build) + `, preset ${run.preset}`});
+         // "preset" and its letter stay together: the letter must not stand alone on the tile's second line.
+         note: (build.includes(" (") ? build.slice(0, build.indexOf(" (")) : build) + `, preset${NB}${run.preset}`});
     const next = state.state === "between" ? nextPass(state) : null;
     out.push({label: ended ? "Flights over" : "Flying now", unit: null, note: live.stateWords(state),
               value: state.state === "starting" ? "Starting" : next ? `Zone ${next.zone} next`
@@ -364,7 +371,12 @@
     } else {
       const inside = {};
       for (const key of Object.keys(measured)) inside[key] = measured[key].filter((_v, i) => measured.s[i] < window_s);
-      D.candles(plot, inside, x, scale, view.color);
+      // The scale is fitted to the boxes, so a shortest frame can lie under it: the thin lines end at the plot's edge.
+      svg.append(s("defs", null,
+                   s("clipPath", {id: "adv-live-clip"}, s("rect", {x: 0, y: -2, width, height: height + 2}))));
+      const clipped = s("g", {"clip-path": "url(#adv-live-clip)"});
+      D.candles(clipped, inside, x, scale, view.color);
+      plot.append(clipped);
     }
     const crisp = {fill: "none", "shape-rendering": "crispEdges"};
     plot.append(s("path", {d: stems.join(""), stroke: RB.NEUTRAL, "stroke-width": 1, ...crisp}),
@@ -436,12 +448,13 @@
       const marksLegend = h("div", {class: "adv-marks"}, h("span", {class: "muted"}, "Marks:"),
         T.marks.map(([letter, name]) => h("span", null,
           h("span", {class: "adv-letter mark", "aria-hidden": "true"}, letter), name)));
-      // The table view: the last column is a sentence of figures and wraps; the two before it stay on one line.
-      // Its box stays (and with it how far it was scrolled); a draw puts a new table into it.
+      // The table view: the dense table of the page's other table views. Its last column is a sentence of figures
+      // and may break; the two before it stay on one line. Its box stays (and with it how far it was scrolled); a
+      // draw puts a new table into it.
       const table = rows => {
-        const el = RB.charts.table(["Seconds", "What", "Figures"], rows.map(([seconds, what, figures]) => (
-          [seconds.replace(/ /g, NB), what.replace(/ /g, NB), figures])));
-        el.classList.add("compact");
+        const el = RB.charts.table(["Seconds", "What", "Figures"], rows);
+        el.classList.add("adv-table");
+        for (const row of el.tBodies[0].rows) row.cells[2].classList.add("adv-wrap");
         return el;
       };
       RB.fill(tableBox, table([]));

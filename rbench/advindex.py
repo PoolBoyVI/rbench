@@ -229,6 +229,7 @@ NOTE_OLD_MEMORY = ("Runs made before this version of rbench kept the highest mem
                    "not of each zone.")
 # The sentences of a change's "why".
 NOTHING_TO_SET_AGAINST = "There is nothing to set this row against."
+NO_BUILD = "unknown"        # report.build_of's key of a run that recorded no build, no exe and no version
 CAPPED = "The game's 60 fps limit shaped part of this flight: Compare would call no lead."
 # What the kept list says of itself when it could not be used as it was (Index.state()["problem"]).
 DAMAGED_LINES = "%d line(s) of the list of runs kept by rbench were damaged. Those runs are read again."
@@ -264,7 +265,20 @@ class NotFound(Exception):
 # ---------------------------------------------------------------- one entry
 
 def _number(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+    """value when it is a number a figure can be worked out with, else None: not true or false, not NaN or an
+    infinity, not a whole number too large for a float (a request's body or a run's file can hold any of them)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
+def _said(value):
+    """A value as a refusal names it, cut when it is long: nobody reads four hundred digits."""
+    text = repr(value)
+    return text if len(text) <= 40 else text[:37] + "..."
 
 
 def _dict(value):
@@ -990,14 +1004,22 @@ class Bases:
         return _run_base(self.by_build[(entry["run"].get("runner"), entry["run"].get("build"))][place - 1])
 
     def build_before(self, entry):
-        """The build before: of the builds of the same runner, the one whose first flight was the latest before
-        this run's build was first flown. None when there is none, or when it has no valid flight."""
+        """The build before: of the builds of the same runner that were first flown before this run's build was
+        and have a valid flight to set rows against, the one first flown the latest. Runs without a recorded build
+        are no build, and a build without a valid flight gives nothing to stand against: both are passed over, or
+        one such run between two builds would leave every row of the newer build without a change. None when no
+        earlier build is left."""
         runner, build = entry["run"].get("runner"), entry["run"].get("build")
         mine = self.first_flown.get((runner, build))
         if mine is None:
             return None
-        earlier = [(first, key) for key, first in self.first_flown.items() if key[0] == runner and first < mine]
-        return self.build(*max(earlier, key=lambda item: item[0])[1]) if earlier else None
+        earlier = [(first, key) for key, first in self.first_flown.items()
+                   if key[0] == runner and key[1] not in (None, NO_BUILD) and first < mine]
+        for _first, key in sorted(earlier, key=lambda item: item[0], reverse=True):
+            found = self.build(*key)
+            if found is not None:
+                return found
+        return None
 
 
 def _verdict_words(verdict):
@@ -1114,13 +1136,13 @@ def _checked_filter(item):
         values = [value]
     for single in values:
         if kind == "number" and _number(single) is None:
-            raise UsageError("%s %s needs a number, not %r" % (key, op, single))
+            raise UsageError("%s %s needs a number, not %s" % (key, op, _said(single)))
         if kind in ("text", "time") and not isinstance(single, str):
-            raise UsageError("%s %s needs text, not %r" % (key, op, single))
+            raise UsageError("%s %s needs text, not %s" % (key, op, _said(single)))
         if kind == "bool" and not isinstance(single, bool):
-            raise UsageError("%s is needs true or false, not %r" % (key, single))
+            raise UsageError("%s is needs true or false, not %s" % (key, _said(single)))
         if kind == "list" and (isinstance(single, bool) or not isinstance(single, (str, int))):
-            raise UsageError("%s %s needs one value, not %r" % (key, op, single))
+            raise UsageError("%s %s needs one value, not %s" % (key, op, _said(single)))
     return key, op, value
 
 

@@ -610,6 +610,39 @@ class Constructed(Made):
             "known": False,
             "text": "The lines of harness.log cannot be placed in time: none of them has a known moment."})
 
+    def test_no_mark_shows_the_users_folders(self):
+        """People share pictures of the page. The line of a runner's start loses its command line; in every other
+        line of rbench's own and of the game's log, a folder of the user and the names of the user and of the PC
+        are replaced as rbench's exports replace them."""
+        flight = self.flight(zones=((1, 60),))
+        data = os.path.join(self.root, "data")             # the data folder: its jobs and its hosts lie in it
+        jobs, host = os.path.join(data, "jobs"), os.path.join(data, "hosts", "alder-shvi")
+        own = "the settings of someone on TEST-PC could not be read: D:\\Games\\alder\\saves\\alder.ini"
+        text = self.maker.harness_text(flight.run, flight.passes, flight.windows, (1, 20.0, own))
+        self.assertIn("] runner started: process %d, C:\\work\\hosts\\" % self.maker.PROCESS_ID, text)
+        # Three lines in the middle of the flight, so that each is inside the capture whatever the rounding.
+        text += ("[   30.0] runner started: process 4242, D:\\Games\\alder\\alder.exe run game.exe --execute\n"
+                 "[   31.0] run folder %s\n[   32.0] this is the first start of the host %s; a first start is slow\n"
+                 % (flight.folder, host))
+        flight.write("harness.log", text)
+        flight.log(flight.line(flight.at(1, 40.0), "WARN", "could not open D:\\Games\\alder\\data\\world.pak"))
+        with mock.patch.dict(os.environ, {"USERNAME": "someone", "COMPUTERNAME": "TEST-PC"}):
+            answer = flight.marks(("run",), jobs_dir=jobs)
+        self.assertEqual(answer["sources"]["rbench"]["known"], True)
+        said = [mark["text"] for mark in answer["marks"] if mark["kind"] in ("note", "warning")]
+        for words in ("runner started: process 4242", "run folder <run>",
+                      "this is the first start of the host <data>%shosts%salder-shvi; a first start is slow"
+                      % (os.sep, os.sep),
+                      "WARNING pass 1 zone 1 zone-1: the settings of <user> on <machine> could not be read: "
+                      "<path>\\alder.ini",
+                      "a warning of the game: alder_gpu::host: could not open <path>\\world.pak"):
+            self.assertIn(words, said)
+        for mark in answer["marks"]:
+            for secret in ("C:\\", "D:\\", "someone", "TEST-PC", self.root, "--execute"):
+                self.assertNotIn(secret, mark["text"])
+        # A line without a path or a name is shown as it was written.
+        self.assertIn("hook ready (shvi)", said)
+
     def test_no_usable_clock_says_so(self):
         flight = self.flight()
         flight.log(flight.report(flight.at(1, 5.0), being_made=4), flight.hitch(flight.at(1, 9.0), 80.0))

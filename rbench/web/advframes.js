@@ -220,15 +220,12 @@
 
   // ------------------------------------------------------------------ the read-out and the table view
 
-  const OUTSIDE = {before: "before the first flight", between: "between two zones", after: "after the last flight",
-                   all: "no zone was flown"};
   /** The read-out of one frame of a frames answer, as lines; the first is the head ("27.26 s of zone 2"). */
   F.frameWords = (frames, i, scale) => {
     const t = frames.t_s[i], ms = frames.ms[i];
     const part = (frames.parts || [])[frames.part ? frames.part[i] : 0];
     const pass = part && part.kind === "pass";
-    const zone = !pass ? (OUTSIDE[part && part.kind] || OUTSIDE.between) + ", not measured"
-      : "zone " + part.zone + (part.measured ? ", measured lap" : ", warm lap, not measured");
+    const zone = A.partWords(part);
     const head = frames.scope === "run" ? A.fix(t, 2) + " s of the recording (" + A.clock(t) + "): " + zone
       : A.fix(t, 2) + " s" + (pass ? " of zone " + part.zone + (part.measured ? "" : " (warm lap: not measured)") : "");
     return [head, "one frame of " + A.ms(ms) + (scale && scale.cut(ms) ? " (above the scale)" : ""),
@@ -312,7 +309,6 @@
     settings.chart = chartOf();
     change(settings.chart);
   });
-  const firstSentence = text => text.includes(". ") ? text.slice(0, text.indexOf(". ") + 1) : text;
   const letterBox = (letter, about) => h("span", {class: "adv-letter mark", "aria-hidden": "true"},
     (about ? "~" : "") + letter);
 
@@ -634,11 +630,9 @@
       const height = F.plotHeight(data.layout(), window.innerHeight, panes.length);
       const shown = F.cut(candles, view.from, view.to);
       const cut = F.inWindow(st.marks, view.from, view.to, kept.marks || []);
-      // The strips say in few words why they are empty; the whole sentence stands under the chips.
-      const memory = cut.series.memory;
-      shown.series = {game: cut.series.game, memory: !memory || !memory.text ? memory
-        : Object.assign({}, memory, {text: firstSentence(memory.text),
-                                     known: (memory.t_s || []).length ? memory.known : false})};
+      // A strip without anything to draw says why in one line (D.lowerPane); the whole sentence of a run that kept
+      // no readings stands under the chips.
+      shown.series = cut.series;
       const kind = frames ? "frames" : kept.type === "line" ? "line" : "candles";
       const lane = kind === "candles" && F.laneNeeded(width, (view.to - view.from) / candles.step_s);
       const lift = lane ? D.STUTTER_LANE : 0, top = D.LANE + lift + 12;

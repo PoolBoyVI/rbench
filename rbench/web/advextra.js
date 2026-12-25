@@ -166,10 +166,7 @@
   const cardHead = (title, sub) => h("div", {class: "card-h"},
     h("div", null, h("h2", null, title), h("div", {class: "sub small"}, sub)));
   /** Show this run in the chart of one run. zone null: the zone the chart showed last, if the run flew it. */
-  const choose = (run, zone) => {
-    data.select(run, zone);
-    data.setMode("one");
-  };
+  const choose = (run, zone) => data.select(run, zone);
   /** Fills a list again and gives the focus back to the part that had it (its data-key). */
   function refill(box, kids) {
     const active = document.activeElement;
@@ -217,7 +214,7 @@
       return h("li", {class: selected ? "sel" : null},
         h("button", {type: "button", class: "adv-watch-row", "data-key": "row " + entry.id,
                      "aria-current": selected ? "true" : null, onclick: () => choose(entry.id, entry.zone)},
-          h("span", {class: "adv-w1"}, RB.rn(row.runner),
+          h("span", {class: "adv-w1", title: RB.nameOf(row.runner)}, RB.rn(row.runner),
             h("span", {class: "small"}, X.version(row.runner, row.cell.build_label)),
             letter >= 0 ? D.letterBox(A.LETTERS[letter]) : null),
           h("span", {class: "adv-w2 muted small", title: when}, when),      // cut where the list is narrow
@@ -288,9 +285,12 @@
                         choose(row.run, null);
                       }},
         h("td", null, RB.stamp(row.cell.created_utc).slice(5)),
-        h("td", null, RB.rn(row.runner), " ", h("span", {class: "muted small adv-clip", style: {maxWidth: VERSION_PX},
-                                                    title: row.cell.build_label || null},
-          X.version(row.runner, row.cell.build_label))),
+        // The runner's cell takes the room the other three leave, and the style cuts a long name there with "...":
+        // so the swatch and the name are plain words of the cell, not one box that cannot be cut.
+        h("td", {class: "adv-who", title: RB.nameOf(row.runner)},
+          RB.swatch(RB.colorOf(row.runner)), h("b", null, RB.nameOf(row.runner)), " ",
+          h("span", {class: "muted small adv-clip", style: {maxWidth: VERSION_PX}, title: row.cell.build_label || null},
+            X.version(row.runner, row.cell.build_label))),
         h("td", {class: "num"}, RB.fpsOf(row.cell.fps, row.verdict)),
         h("td", {class: "num"}, changeOf(row.change)));
     };

@@ -152,7 +152,11 @@ test("the read-out says whose figures they are", () => {
     ["20.0-25.0 s, as the game reports it", "51.1 fps", "mean 19.6 ms", "14 shaders being built"]);
   assert.deepStrictEqual(plain(live.readout(measured(4, 2))),
     ["2.0-3.0 s, measured (preview)", "30 frames, 30.0 fps", "longest 46.7 ms", "middle half 32.1-34.9 ms",
-     "median 33.3 ms", "shortest 30.0 ms", "2 frames never reached the screen"]);
+     "median 33.3 ms", "shortest 30.0 ms", "1 stutter, 13 ms lost", "2 frames never reached the screen"]);
+  // The filled box of the chart, in words; a second without a stutter says nothing of it, as its hollow box.
+  const lines = more => plain(live.readout(measured(8, 3, more)));
+  assert.ok(lines({stutters: 3, stutter_lost_ms: 52.4}).includes("3 stutters, 52 ms lost"));
+  assert.ok(!lines({stutters: 0, stutter_lost_ms: 0}).some(line => line.includes("stutter")));
   assert.deepStrictEqual(plain(live.readout(hitch(5, 3, 155, {shaders: true}))),
     ["3.0 s", "one frame of 155.0 ms, as the game reports it", "it waited for shaders"]);
   assert.deepStrictEqual(plain(live.readout(stall(6, 2, 54))),
@@ -170,7 +174,7 @@ test("the table view has a row for every point of the pass", () => {
     ["0.0-3.0 s", "the game's report", "150 frames, 30.0 fps, longest 46.7 ms, 99th percentile 40.0 ms, "
       + "95th percentile 36.7 ms, median 33.3 ms, shortest 30.0 ms"],
     ["2.0-3.0 s", "measured second (preview)", "30 frames, 30.0 fps, longest 46.7 ms, middle half 32.1-34.9 ms, "
-      + "median 33.3 ms, shortest 30.0 ms, 2 frames never reached the screen"],
+      + "median 33.3 ms, shortest 30.0 ms, 1 stutter, 13 ms lost, 2 frames never reached the screen"],
     ["2.0 s", "memory reading", "video memory 7.1 GB (game), RAM 9.1 GB (game), video memory 8.1 GB (all programs)"],
     ["2.5 s", "a draw waited for a shader", "a draw waited 54.0 ms for a shader, as the game reports it"],
     ["3.0 s", "hitch the game reported", "one frame of 155.0 ms, as the game reports it"]]);
@@ -222,7 +226,7 @@ test("the seven tiles say what the answer and the event stream say", () => {
   const flying = holding([stretch(1, 20, {fps: 51.8, mean_ms: 19.3, being_made: 14, run_s: 120}), look(2, 30)],
                          {pass, passes, run_s: 129.2, estimate_left_s: 1440});
   assert.deepStrictEqual(words(flying, run), [
-    ["Run", "2 of 3", "v1.1.0, preset a"],
+    ["Run", "2 of 3", `v1.1.0, preset${NB}a`],
     ["Flying now", "Zone 2", "downtown, measured lap"],
     ["In this pass", "34 of 60 s", `about 24${NB}min left in the job`],
     ["The game's own frame rate", "51.8 fps", `19.3${NB}ms a frame, reported 4${NB}s ago`],

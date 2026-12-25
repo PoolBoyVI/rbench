@@ -59,6 +59,33 @@ test("every tick is labelled with its own value", () => {
   }
 });
 
+test("two neighbouring grid lines never carry the same rate", () => {
+  // 40 and 40.5 ms are both 25 fps as whole numbers: the whole scale then says one decimal more.
+  const rates = scale => plain(scale.ticks).map(tick => tick.rate);
+  const close = A.scaleLines([40.1, 41.6], 220);
+  assert.deepStrictEqual(plain(close.ticks).map(tick => tick.label), ["40.0", "40.5", "41.0", "41.5"]);
+  assert.deepStrictEqual(rates(close), ["25.0", "24.7", "24.4", "24.1"]);
+  assert.deepStrictEqual(plain(A.tickRow([34, 35], 1)).map(tick => tick.rate), ["29.4", "28.6"]);
+  assert.deepStrictEqual(plain(A.tickRow([40, 40.025, 40.05], 0.025)).map(tick => tick.rate),
+    ["25.00", "24.98", "24.97"]);
+  // Where the whole numbers differ they stay, and a line at 0 has no rate.
+  assert.deepStrictEqual(plain(A.tickRow([0, 10, 20, 30, 40], 10)).map(tick => tick.rate),
+    ["", "100", "50", "33", "25"]);
+  // Every scale of the page: one number of decimals, each rate the line's own, no two neighbours the same.
+  const flat = {min_ms: [39.8, 40.1], p25_ms: [40.2, 40.4], p50_ms: [40.5, 40.7], p75_ms: [40.9, 41.2],
+                max_ms: [41.6, 42.4]};
+  for (const scale of [A.scaleFit(flat, 196), A.scaleAll(flat, 196), A.scaleLive([34.2, 34.6], [35.1, 35.4], 196),
+                       close]) {
+    const ticks = plain(scale.ticks).filter(tick => tick.v > 0);
+    const decimals = new Set(ticks.map(tick => (tick.rate.split(".")[1] || "").length));
+    assert.strictEqual(decimals.size, 1, "one number of decimals on " + scale.kind);
+    ticks.forEach((tick, i) => {
+      assert.strictEqual(tick.rate, (1000 / tick.v).toFixed([...decimals][0]));
+      if (i) assert.notStrictEqual(tick.rate, ticks[i - 1].rate, "the lines at " + ticks[i - 1].v + " and " + tick.v);
+    });
+  }
+});
+
 test("what the lower charts' series say for one stretch", () => {
   const series = {memory: {every_s: 2, t_s: [0.005, 2.007, 4.009], vram_mb: [7582.9, 7583.2, 7585.5],
                            ram_mb: [9545.0, 9549.1, 9553.1]},
@@ -412,6 +439,11 @@ test("the entries of the select Base", () => {
   assert.deepStrictEqual(ofBuild.options.map(entry => entry[1]).slice(2),
     ["Build: alder v1.1.0", "This run: alder v1.1.0, 2026-12-01 10:20"]);
   assert.strictEqual(ofBuild.value, "build");
+  // while the engine still reads the runs it has no label for the build yet: the build's key stands, nothing breaks
+  const unread = plain(A.baseChoices(build, Object.assign({build_label: null, runs: 0}, build), selected));
+  assert.deepStrictEqual(unread.options.map(entry => entry[1]).slice(2),
+    ["Build: alder rel-v1.1.0-1a1a1a1a", "This run: alder v1.1.0, 2026-12-01 10:20"]);
+  assert.strictEqual(unread.value, "build");
 });
 
 test("what the chart shows first: the newest run that has a frame file", () => {

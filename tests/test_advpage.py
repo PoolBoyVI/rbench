@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import copy
+import errno
 import json
 import unittest
 from unittest import mock
@@ -349,6 +350,51 @@ class TheFile(unittest.TestCase):
                 advpage.save(self.cfg, {"watch": [OLD_RUN]})
         self.assertEqual(os.listdir(self.work), ["advanced-page.json"])
         self.assertEqual(self.read(), first)
+
+    def test_a_file_that_cannot_be_written_leaves_nothing_half_written(self):
+        """A full disk in the middle of the writing: the file that was there is whole, no half of a new one is
+        left, and the sentence for the page names the file without its folder."""
+        advpage.save(self.cfg, copy.deepcopy(USED))
+        first = self.read()
+        real = open
+
+        class Full:
+            def __init__(self, handle):
+                self.handle = handle
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_error):
+                self.handle.close()
+
+            def write(self, text):
+                self.handle.write(text[:20])
+                raise OSError(errno.ENOSPC, "No space left on device", self.handle.name)
+
+        def full(path, mode="r", *args, **more):
+            handle = real(path, mode, *args, **more)
+            return Full(handle) if "w" in mode else handle
+        with mock.patch.object(advpage, "open", full, create=True):
+            with self.assertRaises(OSError) as caught:
+                advpage.save(self.cfg, {"watch": [OLD_RUN]})
+        self.assertEqual(os.listdir(self.work), ["advanced-page.json"], "no half of a file is left")
+        self.assertEqual(self.read(), first)
+        self.assertEqual(advpage.load(self.cfg), {"settings": USED, "problem": None, "saved": True})
+        sentence = advpage.not_written(caught.exception)
+        self.assertEqual(sentence, "the file advanced-page.json in rbench's data folder could not be written "
+                                   "(No space left on device)")
+        self.assertNotIn(self.work, sentence)
+        # A damaged file is not moved aside for a save that then cannot be written.
+        damaged = b"not even JSON"
+        self.write(damaged)
+        with mock.patch.object(advpage, "open", full, create=True):
+            with self.assertRaises(OSError):
+                advpage.save(self.cfg, {"watch": [OLD_RUN]})
+        self.assertEqual((os.listdir(self.work), self.read()), (["advanced-page.json"], damaged))
+        # An error without a reason of the system's own is named by its kind.
+        self.assertEqual(advpage.not_written(OSError()), "the file advanced-page.json in rbench's data folder could "
+                                                         "not be written (OSError)")
 
     def test_a_damaged_file(self):
         sentence = ("Your settings for this page could not be read, so the page starts as new. If you save now, the "

@@ -240,6 +240,16 @@ def _pass_figures(qpc, never, entry, hz):
     return out
 
 
+def _without_folder(text, path):
+    """A problem of the reader with the capture file called by its name alone. The reader's own text can hold the
+    file's whole path (a system error names it), and so the user's folders: the page shows this sentence."""
+    folder = os.path.dirname(os.path.abspath(path))
+    for form in (folder.replace("\\", "\\\\"), folder):      # as an error's text writes a path, and as it is
+        for end in ("\\\\", "\\", "/"):
+            text = text.replace(form + end, "")
+    return text
+
+
 def _stamps(path, process_id, hz, needed_from):
     """(qpc, never, usable, problems, reader): by the lean reader; when that gives up, by the full reader, whose
     health record names what is wrong with the file."""
@@ -252,7 +262,7 @@ def _stamps(path, process_id, hz, needed_from):
         raise NotFound(NO_FRAME_FILE)
     qpc = array.array("q", capture["qpc"])
     never = bytes(bytearray(1 if value else 0 for value in capture["dropped"]))
-    problems = [str(item) for item in health.get("problems") or []]
+    problems = [_without_folder(str(item), path) for item in health.get("problems") or []]
     return qpc, never, bool(health.get("usable") and len(qpc)), problems, "full"
 
 

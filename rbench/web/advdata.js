@@ -207,14 +207,16 @@
   });
 
   // ---------- the choice of the moment ----------
-  /** Show this run (and this zone of it) in the chart of one run. The address follows, without a new entry in
-      the history and without drawing the screen again. */
+  /** Show this run (and this zone of it) in the chart of one run: a new selection also brings "One run" back when
+      several runs were shown, whichever part selected it. The address follows, without a new entry in the history
+      and without drawing the screen again. The selection that is already made changes nothing. */
   data.select = (run, zone) => {
     const next = {run, zone: A.num(zone) ? Number(zone) : null};
     if (data.sel && data.sel.run === next.run && data.sel.zone === next.zone) return;
     data.sel = next;
     RB.setHash("advanced", "runs", next.run, next.zone);
     notify("sel");
+    data.setMode("one");
   };
   data.setMode = mode => {
     const next = mode === "several" ? "several" : "one";

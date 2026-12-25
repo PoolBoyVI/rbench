@@ -272,6 +272,22 @@ test("on and its off, and what each change is called", async () => {
   assert.strictEqual(other.length, 10);
 });
 
+test("a new selection brings One run back, whichever part selected it", async () => {
+  const {data} = page({"GET /api/advanced/page": {settings: SETTINGS(), problem: null}});
+  await data.page();
+  data.select(RUN, 2);
+  assert.strictEqual(data.mode, "one");
+  assert.strictEqual(data.addToChart(RUN), true);        // "Add to chart" shows several runs
+  assert.strictEqual(data.mode, "several");
+  const heard = [];
+  data.on(what => heard.push(what));
+  data.select(RUN, 2);                                   // the selection that is made already: nothing changes
+  assert.deepStrictEqual([data.mode, heard], ["several", []]);
+  data.select(RUN, 1);
+  assert.deepStrictEqual([data.mode, heard], ["one", ["sel", "mode"]]);
+  assert.deepStrictEqual(plain(data.onChart), [RUN], "the runs on the chart stay on it");
+});
+
 test("the layout is kept as two panes that are open or not", async () => {
   const {data, time, asked} = page({"GET /api/advanced/page": {settings: SETTINGS(), problem: null}});
   assert.strictEqual(data.layout(), "all", "before the settings are there");

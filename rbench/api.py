@@ -286,6 +286,18 @@ def _flag(value):
     return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _finite(value):
+    """A number of a request's body as a float, or None when it is none a figure can be worked out with: true or
+    false, NaN or an infinity (the JSON reader lets both through), a whole number too large for a float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
 def _run_json(folder):
     """run.json of a run folder as a dict; {} when it cannot be read."""
     try:
@@ -1258,6 +1270,8 @@ class Api:
                     try:
                         index.note_frames(name, advcache.get(cache, folder).header)
                         done += 1
+                    except OSError as error:            # its own text would name the file with the user's folders
+                        problem = error.strerror or type(error).__name__
                     except Exception as error:          # one run that cannot be read does not end the task
                         problem = str(error) or type(error).__name__
                 if problem:
@@ -1323,9 +1337,9 @@ class Api:
             raise ApiError("invalid", "lap must be warm or measured")
         if isinstance(zone, bool) or not isinstance(zone, int):
             raise ApiError("invalid", "zone must be a zone's number")
-        for name in ("step", "from", "to"):
-            if body.get(name) is not None and (isinstance(body[name], bool)
-                                               or not isinstance(body[name], (int, float))):
+        numbers = {name: _finite(body.get(name)) for name in ("step", "from", "to")}
+        for name, number in numbers.items():
+            if body.get(name) is not None and number is None:
                 raise ApiError("invalid", "%s must be a number" % name)
         index = self._advanced_index()
         index.refresh(make=False)
@@ -1344,8 +1358,7 @@ class Api:
                          if cells else None,
                          "verdict": (entry.get("run") or {}).get("verdict"),
                          "status": (entry.get("run") or {}).get("status"), "against_base": said})
-        step = float(body["step"]) if body.get("step") is not None else None
-        return advchart.overlay(runs, zone, lap, step, ids.index(base), body.get("from"), body.get("to"))
+        return advchart.overlay(runs, zone, lap, numbers["step"], ids.index(base), numbers["from"], numbers["to"])
 
     def advanced_page_get(self, params, query, body):
         return _module("advpage").load(self.cfg)
@@ -1354,8 +1367,12 @@ class Api:
         """Save the page's own settings: the whole document. Not refused while a job flies: the page holds its
         saves back during a measured lap."""
         advpage = _module("advpage")
+        document = _need_dict(body, "the page's settings")
         with self.lock:
-            saved = advpage.save(self.cfg, _need_dict(body, "the page's settings"))
+            try:
+                saved = advpage.save(self.cfg, document)
+            except OSError as error:    # no rights, a full disk: a sentence for the page, and no half-written file
+                raise ApiError("refused", advpage.not_written(error))
         return {"settings": saved, "problem": None, "saved": True}
 
     def advanced_live(self, params, query, body):

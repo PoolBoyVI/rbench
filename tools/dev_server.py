@@ -22,6 +22,11 @@ actions are simulated (rbench/api.py). Nothing of this PC's real data is read or
 have something to show, and makes the ten constructed runs of tests\fixtures\advanced\make_runs.py there (runs with
 frame files, logs of the game and memory readings, about 60 MB), so the Advanced screen has too. --setup-done marks
 the setup as done (the main screens instead of the wizard).
+
+To see the Advanced screen's Live view in fake mode, set two environment variables before the start and fly a job
+from the Run screen: RBENCH_FAKE_LIVELY=1 (the fake runner's own figures move as a real runner's do: its frame
+rate, shaders being built, a hitch) and RBENCH_FAKE_GROW=1 (the fake capture's frame file grows while a run flies,
+so that "Measured frames while a run flies" of the page's settings has frames to read).
 """
 import argparse
 import os

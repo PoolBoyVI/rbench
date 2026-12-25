@@ -353,6 +353,8 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-table{font-size:13px}
 .adv-table th{padding:5px 6px;white-space:normal;line-height:1.2;vertical-align:bottom}
 .adv-table td{padding:3px 6px;white-space:nowrap}
+/* a cell of running words (the words of a difference, a sentence of figures): it may break */
+.adv-table td.adv-wrap{white-space:normal}
 .adv-table .badge{padding:0 7px 0 4px;font-size:11.5px;gap:5px}
 .adv-table .rn{gap:6px}
 .adv-table td.mono{font-size:12px}
@@ -364,6 +366,13 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}
 .adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}
 .adv-scroll tr.click:hover td:not(.adv-cell){background:var(--surface-2)}
+/* The focus ring of a row is drawn on its cells: the two sticky first cells lie over an outline of the row itself. */
+.adv-scroll tr:focus-visible{outline:none}
+.adv-scroll tr:focus-visible td{box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)}
+.adv-scroll tr:focus-visible td:first-child{box-shadow:inset 2px 0 0 var(--focus),inset 0 2px 0 var(--focus),
+  inset 0 -2px 0 var(--focus)}
+.adv-scroll tr:focus-visible td:last-child{box-shadow:inset -2px 0 0 var(--focus),inset 0 2px 0 var(--focus),
+  inset 0 -2px 0 var(--focus)}
 .adv-sort{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:inherit;
   display:inline-flex;gap:4px;align-items:flex-end}
 .adv-sort:hover,th[aria-sort] .adv-sort{color:var(--text)}
@@ -408,6 +417,8 @@ table.adv-map{width:auto}
 .adv-cell.none{color:var(--text-3);font-weight:400}
 .adv-cell.differs,.adv-map td.adv-cell.differs{background:none;color:var(--text-2);outline:1px dashed var(--text-3);
   outline-offset:-4px}
+/* The cell that has the keys shows the app's focus ring, inside its own edges, also where the dashed edge is. */
+.adv-map td.adv-cell:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .adv-scale .adv-cell.differs{outline-offset:-1px;margin-left:10px}
 .adv-scale .adv-cell.none{min-width:0;padding:1px 4px;margin-left:10px}
 .adv-scale{display:flex;flex-wrap:wrap;align-items:center;gap:3px;margin:8px 0}
@@ -422,12 +433,22 @@ table.adv-map{width:auto}
   cursor:pointer;color:var(--text);text-align:left;border-radius:6px}
 .adv-watch-row:hover{background:var(--surface-2)}
 .adv-w1{grid-area:a;display:flex;gap:6px;align-items:center;white-space:nowrap;overflow:hidden}
+/* Where the name, the build and the chart's letter do not fit, the build gives way first, then the name is cut
+   with "..."; the letter always stays. */
+.adv-w1 .rn{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.adv-w1 .rn .sw{margin-right:6px}
+.adv-w1 > .small{flex:0 1000 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.adv-w1 > :not(.rn):not(.small){flex:none}
 .adv-w2{grid-area:b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .adv-spark{grid-area:s}
 .adv-w3{grid-area:f;text-align:right;font-variant-numeric:tabular-nums}
 .adv-w4{grid-area:c;text-align:right;font-variant-numeric:tabular-nums;font-size:12.5px}
 .adv-tape td,.adv-tape th{padding-left:3px;padding-right:3px}
 .adv-tape td:first-child{font-variant-numeric:tabular-nums;font-size:12.5px;color:var(--text-2)}
+/* The list is narrow: the runner's cell gets what the other three columns leave, and a long name is cut. */
+.adv-tape td.adv-who{max-width:0;width:100%;overflow:hidden;text-overflow:ellipsis}
+.adv-tape td.adv-who .sw{margin-right:6px}
+.adv-tape td.adv-who b{font-weight:600}
 .adv-tiles{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:12px 0}
 @media (max-width:1100px){.adv-tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .adv-tiles .kpi{padding:10px 12px;border-radius:10px}
@@ -465,6 +486,10 @@ main.adv .chip.adv-markchip[aria-pressed="false"]{opacity:.55;text-decoration:li
 .adv-side > .adv-part:last-child > .card{flex:1 1 0}
 @media (min-width:1800px){.adv-side > .adv-part:first-child > .card{max-height:none;flex:none}}
 @media (max-width:1100px){.adv-side > .adv-part:first-child > .card{max-height:none}}
+/* A wide window shows the side column beside the table: beside a table of few rows it keeps room for both lists. */
+@media (min-width:1800px){
+  .adv-board[data-layout="table"]:not([data-side="none"]){grid-template-rows:minmax(460px,auto)}
+}
 /* No part of the side column is there (neither "Watched runs" nor "Newest runs"): one column. */
 .adv-board[data-side="none"]{grid-template-columns:minmax(0,1fr);grid-template-areas:"chart" "table"}
 .adv-board[data-side="none"] .adv-side{display:none}

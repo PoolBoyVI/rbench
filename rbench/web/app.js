@@ -620,6 +620,7 @@
     updateChrome();
     return RB.data.app;
   };
+  let besideTabs = "";
   function updateChrome() {
     const app = RB.data.app;
     const pill = document.getElementById("statusPill");
@@ -632,11 +633,22 @@
       const index = job.current ? job.current.index : 0;
       text = job.stop ? "Stopping" : `Running ${index || 1} of ${job.planned.length || (job.current && job.current.of) || "?"}`;
     } else if (app && app.busy) { kind = "busy"; text = app.busy.play ? "Play once running" : "Busy"; }
-    else if (busyTasks.length) { kind = "busy"; text = `Working: ${RB.words(busyTasks[0].kind)}`; }
+    else if (busyTasks.length) {
+      // The Advanced tab's reading of frames says what it does; every other task keeps "Working: <its kind>".
+      const task = busyTasks[0].kind;
+      kind = "busy"; text = task === "frames" ? RB.taskWords(task) : `Working: ${RB.words(task)}`;
+    }
     else if (app && !app.setup_done) { kind = "warn"; text = "Setup incomplete"; }
     if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }
     pill.replaceChildren(kind === "busy" ? h("span", {class: "dot busy", "aria-hidden": "true"}) : icon(kind, 12), text);
     document.getElementById("modeTag").hidden = !(app && app.fake);
+    // Other words in the pill change its width and so the room of the tab row: the chosen tab stays in sight.
+    const beside = `${text}|${!!(app && app.fake)}`;
+    if (beside !== besideTabs) {
+      besideTabs = beside;
+      const chosen = document.querySelector('#tabs [aria-selected="true"]');
+      if (chosen) chosen.scrollIntoView({inline: "nearest", block: "nearest"});
+    }
     const banner = document.getElementById("topBanner");
     const update = app && app.update;
     if (update && update.available) {

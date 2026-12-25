@@ -48,6 +48,7 @@ NEWER = ("Your settings for this page were saved by a newer rbench, so the page 
 DAMAGED = ("Your settings for this page could not be read, so the page starts as new. If you save now, the old "
            "file is kept beside the new one as %s.")
 UNREADABLE = "Your settings for this page could not be read (%s), so the page starts as new."
+NOT_WRITTEN = "the file %s in rbench's data folder could not be written (%%s)" % FILE_NAME
 
 
 class ConfigError(ValueError):
@@ -381,24 +382,32 @@ def load(cfg):
 
 def save(cfg, document):
     """Check the document and write the file in one step; what was saved. A file that load() could not use is
-    first put beside it under another name (the last one of its kind is kept). ConfigError when the document is
-    refused: nothing is touched then."""
+    put beside it under another name (the last one of its kind is kept). ConfigError when the document is refused:
+    nothing is touched then. OSError when the file cannot be written (no rights, a full disk): the file that was
+    there is still whole and no half of a new one is left; not_written(error) is the sentence for the page."""
     saved = checked(document)
     path = paths.advanced_page_path(cfg)
     folder = os.path.dirname(os.path.abspath(path))
     kind = _look(path)[2]
-    if kind in ("damaged", "newer"):
-        fileio.replace(path, os.path.join(folder, _aside(kind)))
-    os.makedirs(folder, exist_ok=True)
     temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(_text(saved))
     try:
+        os.makedirs(folder, exist_ok=True)
+        # The new file is whole before anything that is there is moved.
+        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(_text(saved))
+        if kind in ("damaged", "newer"):
+            fileio.replace(path, os.path.join(folder, _aside(kind)))
         fileio.replace(temporary, path)
     except OSError:
         try:
-            os.remove(temporary)        # the file could not be put in place: leave no half of a save behind
+            os.remove(temporary)        # leave no half of a save behind
         except OSError:
             pass
         raise
     return saved
+
+
+def not_written(error):
+    """The plain sentence for a save that failed with an OSError: the file's name and the system's own reason, not
+    the error's text, which would name the folder too."""
+    return NOT_WRITTEN % (getattr(error, "strerror", None) or type(error).__name__)

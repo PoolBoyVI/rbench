@@ -279,18 +279,18 @@ test("a filter in the page's units and in the engine's", () => {
     {key: "stutters", op: "ge", value: 4});
   assert.strictEqual(own.filterWords({key: "stutters", op: "ge", value: 1}, byId("stutters")),
     "Stutters is at least 1");
-  // A day: "from" begins with it, "until" takes in the whole of it (the engine compares the text).
+  // A day is sent as the day, whatever the field handed over: the engine cuts every stamp to the day it is asked
+  // with, so "until" takes in the whole of it and "between" both of its days (no end-of-day stamp is added).
   assert.strictEqual(own.kept({key: "created_utc", op: "ge", value: "2026-12-01"}, date).value, "2026-12-01");
-  const untilDay = own.kept({key: "created_utc", op: "le", value: "2026-12-01"}, date).value;
-  assert.strictEqual(untilDay, "2026-12-01T23:59:59Z");
-  assert.ok("2026-12-01T18:30:00Z" <= untilDay && !("2026-12-02T00:00:00Z" <= untilDay));
+  assert.strictEqual(own.kept({key: "created_utc", op: "le", value: "2026-12-01"}, date).value, "2026-12-01");
+  assert.strictEqual(own.kept({key: "created_utc", op: "le", value: "2026-12-01T10:00:00Z"}, date).value, "2026-12-01");
   const days = {key: "created_utc", op: "between", value: ["2026-12-01", "2026-12-03"]};
-  assert.deepStrictEqual(plain(own.kept(days, date).value), ["2026-12-01", "2026-12-03T23:59:59Z"]);
-  const until = {key: "created_utc", op: "le", value: "2026-12-01T23:59:59Z"};
+  assert.deepStrictEqual(plain(own.kept(days, date).value), ["2026-12-01", "2026-12-03"]);
+  const until = {key: "created_utc", op: "le", value: "2026-12-01"};
   assert.strictEqual(own.shown(until, date).value, "2026-12-01");
   assert.strictEqual(own.filterWords(until, date), "Date (UTC) is until 2026-12-01");
   // What was kept comes back into the editor as it was typed, and out of it as it was kept.
-  const between = {key: "created_utc", op: "between", value: ["2026-12-01", "2026-12-03T23:59:59Z"]};
+  const between = {key: "created_utc", op: "between", value: ["2026-12-01", "2026-12-03"]};
   for (const [filter, of] of [[until, date], [{key: "vram_mb", op: "ge", value: 7782.4}, vram], [between, date]]) {
     assert.deepStrictEqual(plain(own.kept(own.shown(filter, of), of)), filter);
   }

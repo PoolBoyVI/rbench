@@ -464,24 +464,28 @@ differ has no colour and a dashed edge; an empty cell is a zone the run did not 
 set against. The figure stands in every cell, so the map can be read with "No colour" too.
 
 **Live** shows what is known while a run flies; nothing in it needs a click. Its banner says: "Do not click in
-rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second
-screen before you start." Seven tiles show which run of the job is on, the zone that is being flown, how far the
-pass is and about how long the job still takes, the game's own frame rate, how many shaders are being built, the
-hitches in this pass, and the game's video memory (read in the measured lap only). The chart "This pass, live"
-draws the game's own figures, as the game reports them about every 5 seconds: one grey level line for each report
-and a thin line up for a hitch. A hitch has the mark **H** and a draw that waited for a shader the mark **W**, each
-with its length in ms ("H 140"). "Passes of this run" lists every pass with the game's own figures. rbench's
-measured figures and the verdict come when the run ends. When the job is over the last run stays on screen under
-"The job is over: 3 of 3 runs flown.", and "Show its runs" lists them in the table. The view follows only runs
-started in this window. "Open the live view when a job starts" in "Page settings" is off at first: "Then no click
-is needed after Start: rbench shows this tab's live view by itself."
+rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second screen
+before you start." Seven tiles show which run of the job is on, the zone that is being flown, how far the pass is
+and about how long the job still takes, the game's own frame rate, how many shaders are being built, the hitches in
+this pass, and the game's video memory (read in the measured lap only). Before the first flight the second tile
+reads "Starting", between two flights it names the zone that comes next ("Zone 2 next"), and at a run's end it reads
+"Flights over". The chart "This pass, live" draws the game's own figures, as the game reports them about every 5
+seconds: one grey level line for each report and a thin line up for a hitch. A hitch has the mark **H** and a draw
+that waited for a shader the mark **W**, each with its length in ms ("H 140"). "Table" in the chart's head lists
+every report, hitch, shader wait and memory reading of the pass, and a line under the chart says how often this view
+asked rbench. "Passes of this run" lists every pass with the game's own figures. rbench's measured figures and the
+verdict come when the run ends. When the job is over the last run stays on screen under "The job is over: 3 of 3
+runs flown.", and "Show its runs" lists them in the table. The view follows only runs started in this window. "Open
+the live view when a job starts" in "Page settings" is off at first: "Then no click is needed after Start: rbench
+shows this tab's live view by itself."
 
 "Measured frames while a run flies" in "Page settings" is off at first too: "With this on, the Live view also shows
 measured frames: while it is open during a run, rbench reads the newest part of the frame file about once a second.
 This is new and what it costs on your PC is not proven yet: leave it off for runs you want to compare. The table's
 column Frame file read during the run shows which runs were flown with it." The measured frames are a preview, one
-candle a second in the runner's colour under the grey lines; where the frame file cannot be read during a run, one
-sentence under the chart says so and only the game's own figures are shown.
+candle a second in the runner's colour under the grey lines; the last second of a run is not shown live. Where the
+frame file cannot be read during a run, one sentence under the chart says so and only the game's own figures are
+shown.
 
 **What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
 run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2

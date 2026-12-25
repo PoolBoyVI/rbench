@@ -20,7 +20,6 @@
   const CHART_AFTER_MS = 150;           // the chart follows a row chosen by keyboard when it has rested
   const NAME_AFTER_MS = 200;            // ... and so does the name of the selected run
   const GB = 1024;                      // memory comes in MB and is shown, and typed into a filter, in GB
-  const DAY_END = "T23:59:59Z";         // "until 2026-12-01" takes in the whole day: the engine compares text
   const NEWEST = {key: "created_utc", dir: "desc"};
   const LIVE = ["preparing", "prepared", "running"];     // a run that is still being flown
   // The figures rbench has only when it has read every frame of a run (the engine's note names them).
@@ -188,8 +187,9 @@
     return {key: filter.key, op: filter.op, value: Array.isArray(filter.value) ? filter.value.map(one)
       : one(filter.value)};
   };
-  /** The filter the engine gets from what the editor holds: numbers as numbers (GB as MB), a day as the text
-      the engine compares ("until" a day takes in the whole day), yes or no as true or false. */
+  /** The filter the engine gets from what the editor holds: numbers as numbers (GB as MB), a day as the day (the
+      engine cuts every stamp to the length it is asked with, so "until" a day takes in the whole day), yes or no
+      as true or false. */
   own.kept = (edited, column) => {
     const kind = A.kindOf(column), key = edited.key, op = edited.op, value = edited.value;
     if (["unknown", "known"].includes(op)) return {key, op, value: null};
@@ -199,8 +199,7 @@
     }
     if (kind === "time") {
       const day = v => String(v).slice(0, 10);
-      return {key, op, value: op === "between" ? [day(value[0]), day(value[1]) + DAY_END]
-        : op === "le" ? day(value) + DAY_END : day(value)};
+      return {key, op, value: op === "between" ? [day(value[0]), day(value[1])] : day(value)};
     }
     if (kind === "bool") return {key, op, value: value === true || value === "yes"};
     if (kind === "few") return {key, op, value: Array.isArray(value) ? value.slice() : value};

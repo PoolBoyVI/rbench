@@ -27,6 +27,10 @@ What the files of a run say is read once and kept in memory, on counter ticks an
 the KEPT_RUNS runs used last: the page asks for the marks of every time frame, and the game's log can be large.
 The key is the size and the change time of run.json and of the five files read. A large log of the game is never
 read for the first time beside a benchmark (may_read): the answer then says so in a sentence.
+
+People share pictures of the page, so no line of a log reaches a mark as it was written: the names of the user and
+of the PC and their folders are replaced as rbench's exports replace them, and the line of a runner's start loses
+its command line (_shown).
 Standard library only.
 """
 import collections
@@ -35,7 +39,7 @@ import os
 import re
 import threading
 
-from . import advchart, logcheck, memory, report, scenario, shots
+from . import advchart, export, logcheck, memory, report, scenario, shots
 
 SCHEMA = "rbench-advanced-marks-1"
 MAX_MARKS = 400                 # marks of one answer at most; left_out says how many more there were
@@ -83,6 +87,8 @@ ANCHOR_EVENTS = {"flight started": ("phase", "flight"), "quarter": ("checkpoint"
                  "half": ("checkpoint", "half"), "three quarters": ("checkpoint", "three_quarters"),
                  "flight finished": ("finish", "flyover")}
 HARNESS_LINE = re.compile(r"^\[\s*(\d+(?:\.\d+)?)\] (.*)$")
+# rbench's own line of a runner's start goes on with the whole command line: the user's own folders, word by word.
+RUNNER_STARTED = re.compile(r"^(runner started: process \d+)\b")
 MEMORY_LISTS = ("vram_mb", "card_used_mb", "ram_mb", "private_mb")      # memory.LOOKS_COLUMNS 1 to 4
 
 _LOCK = threading.Lock()
@@ -126,6 +132,33 @@ def _paths(run_dir, run, jobs_dir):
     plain = isinstance(job, str) and report.RUN_ID.match(job) and ".." not in job       # a folder's name, no path
     paths["job"] = os.path.join(jobs_dir, job, "events.jsonl") if jobs_dir and plain else None
     return paths
+
+
+def _shown(run_dir, jobs_dir):
+    """The function that makes a line of a log fit for a page people take pictures of: what names the user or the
+    PC is replaced by the rule of rbench's exports (export.Sanitizer: "<data>" for the data folder, "<home>", a
+    foreign path cut to its file's name), which is told the folders this run lies in; the line of a runner's start
+    keeps its process and loses its command line."""
+    cfg = {"runs_dir": os.path.dirname(os.path.abspath(run_dir))}
+    if jobs_dir:
+        cfg["work_dir"] = os.path.dirname(os.path.abspath(jobs_dir))        # the data folder the jobs lie in
+    cleaner = export.Sanitizer(cfg, run_dirs=[run_dir])
+    if jobs_dir:
+        cleaner.roots.append((os.path.normpath(cfg["work_dir"]).rstrip("\\/"), "<data>"))
+        cleaner.roots.sort(key=lambda pair: -len(pair[0]))
+    names = [name.lower() for name in cleaner.names]
+
+    def shown(words):
+        words = str(words)
+        found = RUNNER_STARTED.match(words)
+        if found:
+            return found.group(1)
+        lower = words.lower()
+        # Most lines hold no path, no name and no id of a settings folder: they are shown as they are.
+        if not any(sign in words for sign in "\\/~") and not any(name in lower for name in names):
+            return words
+        return cleaner.text(words)
+    return shown
 
 
 def _game(path, clock, speed):
@@ -263,12 +296,17 @@ def _read(run_dir, run, hz, jobs_dir, may_read):
         large = stats["log"] is not None and stats["log"][0] > logcheck.QUIET_LOG_BYTES
         clock = logcheck.Clock(run)
         events = scenario.read_events(paths["events"])
-        found = {"events": events, "rbench": _rbench(paths, run, events, hz, clock),
-                 "looks": memory.read_looks(run_dir)}
+        shown = _shown(run_dir, jobs_dir)
+        own = _rbench(paths, run, events, hz, clock)
+        if own["known"]:
+            own["lines"] = [(ticks, shown(words)) for ticks, words in own["lines"]]
+        found = {"events": events, "rbench": own, "looks": memory.read_looks(run_dir), "shown": shown}
         if large and not may_read:      # a benchmark runs: the log waits, and so nothing of this run is kept
             found["game"] = {"known": False, "text": LOG_WAITS}
             return found
-        found["game"] = _game(paths["log"], clock, _speed(run))
+        game = found["game"] = _game(paths["log"], clock, _speed(run))
+        for item in (game.get("steps") or []) + (game.get("warnings") or []):
+            item["text"] = shown(item["text"])
         _KEPT[folder] = (key, found)
         while len(_KEPT) > KEPT_RUNS:
             _KEPT.popitem(last=False)
@@ -401,9 +439,9 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
         if kind == "checkpoint" and name in CHECKPOINT_WORDS and number in flown:
             add("checkpoint", "route", ticks, 0.0, CHECKPOINT_WORDS[name], **{"pass": number})
         elif kind == "error":
-            add("route_error", "route", ticks, 0.0, "the flight code reported an error: %s" % name)
+            add("route_error", "route", ticks, 0.0, "the flight code reported an error: %s" % kept["shown"](name))
         elif kind == "wait":
-            add("route_wait", "route", ticks, 0.0, "the flight code waits: %s" % name)
+            add("route_wait", "route", ticks, 0.0, "the flight code waits: %s" % kept["shown"](name))
         elif not wide:
             continue
         elif kind == "anchor":

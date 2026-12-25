@@ -1457,6 +1457,13 @@ class Advanced(unittest.TestCase):
             ("POST", "/api/advanced/overlay", {}, dict(over, zone=True), "zone must be a zone's number"),
             ("POST", "/api/advanced/overlay", {}, dict(over, step="1"), "step must be a number"),
             ("POST", "/api/advanced/overlay", {}, dict(over, to=False), "to must be a number"),
+            # The JSON reader lets NaN and the infinities through, and whole numbers no float can hold.
+            ("POST", "/api/advanced/overlay", {}, dict(over, step=float("nan")), "step must be a number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, to=float("inf")), "to must be a number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, **{"from": float("-inf")}), "from must be a number"),
+            ("POST", "/api/advanced/overlay", {}, dict(over, step=10 ** 400), "step must be a number"),
+            ("PUT", "/api/advanced/page", {}, {"chart": {"step_s": float("inf")}},
+             "the page's settings: chart: step_s must be a number of seconds above 0 and up to 600, or null"),
             ("POST", "/api/advanced/table", {}, ["a", "list"], "a table query must be a JSON object"),
             ("POST", "/api/advanced/read", {}, {"runs": "x"}, "runs must be a list of run ids"),
             ("POST", "/api/advanced/read", {}, {"runs": [1]}, "runs must be a list of run ids"),
@@ -1470,6 +1477,16 @@ class Advanced(unittest.TestCase):
                     code, data, _ = self.env.call(method, path, body, query)
                     self.assertEqual((code, data["error"]["message"]), (400, sentence))
                     error_code(self, data, "invalid")
+        # The table's own numbers: none that is not finite, or too large for a float, becomes a 500.
+        for body, sentence in (
+                ({"filters": [{"key": "fps", "op": "ge", "value": float("nan")}]}, "fps ge needs a number, not nan"),
+                ({"filters": [{"key": "fps", "op": "between", "value": [1, 10 ** 400]}]},
+                 "fps between needs a number, not 1" + "0" * 36 + "..."),
+                ({"limit": float("inf")}, "limit must be a whole number of 0 or more"),
+                ({"offset": float("nan")}, "offset must be a whole number of 0 or more")):
+            with self.subTest(body=body):
+                code, data, _ = self.env.call("POST", "/api/advanced/table", body)
+                self.assertEqual((code, data["error"]["message"]), (400, sentence))
         # A number below 0 is as good as 0 for the live view, and what is not "1" does not ask for measured frames.
         self.assertEqual(self.env.call("GET", "/api/advanced/live", query={"after": ["-3"], "measured": ["0"]})[0], 200)
         # A run that is not there is said after the question itself was understood.
@@ -1479,6 +1496,24 @@ class Advanced(unittest.TestCase):
             self.assertEqual((code, data["error"]["message"]), (404, "no run '20991231T000000Z-none-a'"), path)
         code, data, _ = self.env.call("POST", "/api/advanced/overlay", {"runs": ["20991231T000000Z-none-a"], "zone": 1})
         self.assertEqual((code, data["error"]["code"]), (404, "not_found"))
+
+    def test_settings_that_cannot_be_written_are_told_in_a_sentence(self):
+        """No rights, a full disk: the page's save is answered with a plain sentence that names the file without
+        its folder, never with a 500, and no half of a file is left."""
+        from rbench import advpage
+        path = paths.advanced_page_path(self.env.cfg)
+        denied = PermissionError(13, "Permission denied", path)
+        with mock.patch.object(advpage.fileio, "replace", side_effect=denied):
+            code, data, _ = self.env.call("PUT", "/api/advanced/page", {"watch": []})
+        self.assertEqual(code, 403, data)
+        error_code(self, data, "refused")
+        self.assertEqual(data["error"]["message"],
+                         "the file advanced-page.json in rbench's data folder could not be written (Permission denied)")
+        folder = os.path.dirname(path)
+        self.assertEqual([name for name in os.listdir(folder) if name.startswith("advanced-page")], [])
+        self.assertEqual(self.env.call("GET", "/api/advanced/page")[1]["saved"], False)
+        code, data, _ = self.env.call("PUT", "/api/advanced/page", {"watch": []})
+        self.assertEqual((code, data.get("saved")), (200, True), data)
 
     def test_the_new_errors_carry_the_names_the_api_knows(self):
         """api.translate goes by the name of an error's class: a class of another name would come out as 500."""

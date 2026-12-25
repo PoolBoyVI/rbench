@@ -576,6 +576,25 @@ class Reading(Folder):
         self.assertFalse(advcache.get(self.cache, run_dir).usable)
         self.assertEqual(self.lean.call_count, 1)
 
+    def test_a_problem_names_the_file_without_its_folder(self):
+        """A frame file that cannot be opened: the system's error names it with its whole path, and so with the
+        user's folders. The sentence the page shows keeps the file's name alone."""
+        run_dir, _info = self.run_folder()
+        path = os.path.join(run_dir, "presentmon-frames.csv")
+        denied = "the capture file cannot be read: %s" % PermissionError(13, "Permission denied", path)
+        self.assertIn(os.path.basename(run_dir), denied)
+        self.lean.side_effect = lambda *_args, **_more: None
+        self.full.side_effect = lambda *_args, **_more: {"qpc": [], "dropped": [], "health": {
+            "file_exists": True, "usable": False, "problems": [denied]}}
+        found = advcache.get(self.cache, run_dir)
+        self.assertEqual((found.usable, found.header["reader"]), (False, "full"))
+        self.assertEqual(found.header["problems"], [
+            "the capture file cannot be read: [Errno 13] Permission denied: 'presentmon-frames.csv'"])
+        with self.assertRaises(advchart.NotFound) as raised:
+            advchart.candles(found, ("pass", 1))
+        self.assertEqual(str(raised.exception), "The frame file of this run cannot be used: the capture file cannot "
+                                                "be read: [Errno 13] Permission denied: 'presentmon-frames.csv'")
+
     def test_no_first_reading_when_it_may_not_be(self):
         run_dir, _info = self.run_folder()
         with self.assertRaises(advcache.Busy) as raised:
