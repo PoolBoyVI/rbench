@@ -28,14 +28,12 @@
     openLive: "Open the live view when a job starts",
     openLiveSub: "Then no click is needed after Start: rbench shows this tab's live view by itself.",
     measured: "Measured frames while a run flies",
-    measuredSub: "With this on, the Live view also shows measured frames: while it is open during a run, rbench "
-      + "reads the newest part of the frame file about once a second. This is new and what it costs on your PC "
-      + "is not proven yet: leave it off for runs you want to compare. The table's column Frame file read during "
-      + "the run shows which runs were flown with it.",
-    // Said always, on or off: with the capture helper, which most use, the switch shows nothing during a run.
-    measuredWhen: "Measured frames show during a run only when rbench itself records them (Settings, Frame "
-      + "capture: Direct, rbench started as administrator). With the capture helper, the usual way, they come when "
-      + "the run ends.",
+    measuredSub: "Fake mode only. With this on, the Live view also shows measured frames while a run flies: "
+      + "rbench reads the newest part of the frame file about once a second. The table's column Frame file read "
+      + "during the run shows which runs were flown with it.",
+    // Said always, on or off: the switch is offered in fake mode alone, and this is why.
+    measuredWhen: "A real run cannot show them: the frame file cannot be read while the recorder writes it, so "
+      + "its measured frames come when the run ends.",
     reset: "Your filter sets, watched runs, columns and layout go back to how they were at first.",
     resetAsk: "Your filter sets and your watched runs are deleted.",
     resetHeld: "A measured lap is being flown: rbench writes nothing until it is over.",
@@ -224,7 +222,8 @@
     const measuredRow = !A.panes.live ? null
       : row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"), T.measuredWhen);
     if (measuredRow) {
-      // Offered only where this rbench has a reader of the growing frame file (the live answer says so).
+      // Offered only where a run can show measured frames while it flies: in fake mode with a frame file that
+      // grows (the live answer says so). A real rbench has no such switch.
       measuredRow.classList.add("hidden");
       data.liveOffered().then(offered => measuredRow.classList.toggle("hidden", !offered));
     }
@@ -252,6 +251,72 @@
       row("Start again", T.reset, reset),
       h("div", {class: "row end mt16"}, RB.button("Close", () => close(), "primary"))),
       {narrow: true, label: "Page settings"});
+  }
+
+  // ------------------------------------------------------------------ a clicked row stays under the pointer
+
+  const QUIET_MS = 100;                 // after the board changed its size, a scroll of the page is not the user's
+  /** Selecting a row changes the chart above it, and the two charts differ in height by a hundred pixels and more:
+      without this the table moves away under the pointer and the next click lands on another thing. So what was
+      clicked (or has the keyboard) in the table or a side list is held: when the board changes its size, now or
+      when the chart's answer comes, the page scrolls by as much as the thing moved. It is let go when the user
+      scrolls the page or the list, or presses a button or a key anywhere else. */
+  function holdClicked(ctx, board, slots) {
+    const stay = A.stay();
+    let marks = [], boxes = [], quietUntil = 0, high = 0;
+    const tops = () => marks.map(find => {
+      const el = find();
+      return el ? el.getBoundingClientRect().top : null;
+    });
+    const hold = el => {
+      const slot = slots.find(one => one.contains(el));
+      if (!slot) return stay.drop();
+      // The lists are drawn anew when the selection changes: the row is then found again by its key.
+      const keyed = el.closest("[data-key], [data-run]");
+      const name = keyed && keyed.hasAttribute("data-key") ? "data-key" : "data-run";
+      const key = keyed ? keyed.getAttribute(name) : null;
+      const again = () => [...slot.querySelectorAll(`[${name}]`)].find(one => one.getAttribute(name) === key);
+      marks = [() => (el.isConnected ? el : null), () => (keyed ? again() || null : null), () => slot];
+      // The lists' own boxes that the row moves in: scrolled by the user, they move it too.
+      boxes = [];
+      for (let box = el.parentElement; box && box !== board; box = box.parentElement) boxes.push([box, box.scrollTop]);
+      high = board.offsetHeight;
+      stay.hold(tops(), window.scrollY);
+    };
+    const drop = () => stay.drop();
+    const keep = () => {
+      if (!stay.holding()) return;
+      high = board.offsetHeight;
+      const by = stay.shift(tops());
+      if (by) window.scrollBy(0, by);
+      // The browser's own scroll anchoring may have moved the page in this same change, and tells of it later.
+      quietUntil = performance.now() + QUIET_MS;
+      stay.scrolled(window.scrollY, true);
+    };
+    const scrolled = ev => {
+      if (!stay.holding()) return;
+      if (ev.target !== document) {
+        if (boxes.some(([box, top]) => box === ev.target && Math.abs(box.scrollTop - top) > 1)) stay.drop();
+      } else if (board.offsetHeight !== high) {
+        keep();       // the browser moved the page because the board changed (a shorter page ends earlier)
+      } else {
+        stay.scrolled(window.scrollY, performance.now() < quietUntil);
+      }
+    };
+    const on = (target, type, fn) => {
+      target.addEventListener(type, fn, {capture: true, passive: true});
+      ctx.offs.push(() => target.removeEventListener(type, fn, {capture: true}));
+    };
+    on(document, "pointerdown", drop);
+    on(document, "wheel", drop);
+    on(document, "touchmove", drop);
+    on(document, "keydown", () => hold(document.activeElement));
+    on(document, "scroll", scrolled);
+    // Before the row's own listener changes the chart: where the row stands now is where it is wanted.
+    on(board, "click", ev => hold(ev.target));
+    const sized = new ResizeObserver(keep);
+    sized.observe(board);
+    ctx.offs.push(() => sized.disconnect());
   }
 
   // ------------------------------------------------------------------ the two views
@@ -306,6 +371,7 @@
     if (A.panes.watch) sideSlot.append(watchBox);
     if (A.panes.tape) sideSlot.append(tapeBox);
     ctx.set(head(ctx, "runs", [baseControl(ctx), layoutControl(ctx)]), problemLine(page), baseLine(ctx), board);
+    holdClicked(ctx, board, [tableSlot, sideSlot]);
     lay();
     if (A.panes.watch) parts.show("watch", watchBox, "watch");
     if (A.panes.tape) parts.show("tape", tapeBox, "tape");

@@ -30,10 +30,13 @@ it covers.
 The game's figures are the game's own account from inside, not what rbench measures; the page says so.
 
 Measured frames (source "measured") come from advtail.py when this build has it, only for a request that asks for
-them (measured=True), only while a flight is on its way, and never after end(). Standard library only.
+them (measured=True), only while a flight is on its way, and never after end(). And only of a capture that says
+its file can be read while it is written (`grows`): today that is a fake-mode run whose stand-in frame file grows.
+The frame file of a real run is never looked at while it is recorded (at_rest). Standard library only.
 """
 import collections
 import itertools
+import os
 import threading
 import time
 
@@ -52,14 +55,12 @@ ASK_FLYING_MEASURED_S = 1.0
 ASK_FLYING_S = 2.0
 ASK_WAITING_S = 5.0
 # The state of measured frames in an answer. "absent": this build has no reader of the growing frame file.
-FRAME_STATES = ("absent", "off", "waiting", "on", "helper", "practice", "locked", "unreadable", "slow", "ended")
-# What the page shows under its chart for a state that needs a sentence, as it comes.
+FRAME_STATES = ("absent", "off", "waiting", "on", "practice", "locked", "unreadable", "slow", "ended")
+# What the page shows with its chart for a state that needs a sentence, as it comes.
 FRAME_NOTES = {
-    "helper": "Measured frames come when the run ends: the capture helper keeps the frame file in its own folder "
-              "until then.",
     "practice": "In fake mode the frame file is written when the run ends, so there are no measured frames to show "
                 "before that.",
-    "locked": "The frame file cannot be read while it is recorded on this PC. Measured frames come when the run ends.",
+    "locked": "The frame file cannot be read while the recorder writes it. Measured frames come when the run ends.",
     "unreadable": "rbench could not read the frame file during this run. Measured frames come when the run ends.",
     "slow": "Reading the frame file took too long, so rbench stopped reading it for this run. Measured frames come "
             "when the run ends.",
@@ -86,6 +87,19 @@ def _frame_reader():
     except ImportError:
         return None
     return advtail
+
+
+def at_rest(practice, grows):
+    """The state of measured frames before anything was looked at. practice: a fake-mode run. grows: its capture
+    says that its frame file can be read while it is written."""
+    if _frame_reader() is None:
+        return "absent"
+    if grows:
+        return "off"
+    # A real run is kept from the reader here. The recorder rbench pins shares its file with nobody while it writes
+    # (tried on a real PC with tools/probe_frame_file.py), so its file is not looked at, not even once. advtail.py
+    # stays for fake-mode runs whose frame file grows, and for a later recorder that shares its file.
+    return "practice" if practice else "locked"
 
 
 def _positive(value, default):
@@ -380,15 +394,8 @@ class Feed:
     # ------------------------------------------------------------ measured frames (advtail.py)
 
     def _frames_at_rest(self):
-        if _frame_reader() is None:
-            return "absent"
-        if self.backend == "broker":
-            return "helper"
-        if self.backend == "fake" and not getattr(self._capture, "grows", False):
-            return "practice"
-        if not getattr(self._capture, "csv_path", None):
-            return "unreadable"
-        return "off"
+        state = at_rest(self.backend == "fake", getattr(self._capture, "grows", False) is True)
+        return "unreadable" if state == "off" and not getattr(self._capture, "csv_path", None) else state
 
     def _look(self):
         """One look at the frame file, on the thread of the request that asked. At most one a second."""
@@ -625,26 +632,29 @@ def forget():
         _current = None
 
 
-def idle(estimate_left_s=None):
+def idle(estimate_left_s=None, practice=False):
     """The answer when no run of a job is followed: state "idle" and no point. Also what the route answers while a
     timed run or Play once holds the PC: this view follows a job's flights, and the run that flew last is not what
-    happens then."""
+    happens then. practice: this rbench is in fake mode. The state of measured frames is the one a run started now
+    would begin with: the page offers its switch only where that is "off"."""
+    # capture.open gives a fake-mode run a frame file that grows when this is set.
+    grows = bool(practice) and os.environ.get("RBENCH_FAKE_GROW") == "1"
     return {"schema": SCHEMA, "state": "idle", "job": None, "run": None, "practice": None, "speed": None,
             "capture": None, "estimate_left_s": estimate_left_s, "run_s": None, "pass": None, "passes": [],
             "game": {"lines": 0, "lag_ms": None}, "memory": {"card_mb": None},
-            "frames": {"state": "absent" if _frame_reader() is None else "off", "note": None},
+            "frames": {"state": at_rest(practice, grows), "note": None},
             "first": None, "last": None, "dropped": 0, "more": False, "points": [], "next_s": None, "cost": None}
 
 
-def answer(after=0, measured=False, estimate_left_s=None):
+def answer(after=0, measured=False, estimate_left_s=None, practice=False):
     """The answer of GET /api/advanced/live: the feed of the run that flies in this process, or of the one that flew
-    last, from the point after number `after` on. Without one: state "idle" and no point. estimate_left_s: about how
-    long the job still takes (the route asks the job), handed through as it is for a real run. A practice job's plan
-    is counted at a real job's speed, which says nothing true of a run that flies many times faster: nothing is
-    said of it then."""
+    last, from the point after number `after` on. Without one: state "idle" and no point (practice: this rbench is
+    in fake mode, see idle). estimate_left_s: about how long the job still takes (the route asks the job), handed
+    through as it is for a real run. A practice job's plan is counted at a real job's speed, which says nothing true
+    of a run that flies many times faster: nothing is said of it then."""
     feed = current()
     if feed is None:
-        return idle(estimate_left_s)
+        return idle(estimate_left_s, practice)
     found = feed.answer(after, measured)
     found["estimate_left_s"] = None if found.get("practice") else estimate_left_s
     return found

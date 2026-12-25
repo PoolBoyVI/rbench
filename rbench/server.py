@@ -8,7 +8,8 @@ Only this PC's page may use it:
   * every request must carry exactly "Host: 127.0.0.1:<port>" (a DNS-rebinding page names another host);
   * the launcher opens "/?k=<secret>": the secret works once, the server swaps it for an HttpOnly, SameSite=Strict
     cookie and redirects to "/", so the secret never sits in later URLs or in a log; every other request needs that
-    cookie (403 without it);
+    cookie (403 without it), but for GET /favicon.ico, which a browser asks by itself and which says only "no
+    icon here" (204);
   * POST, PUT and DELETE also need the header "X-Rbench: 1" (a form or an image of another page cannot set it)
     and, when the browser names one, their own origin; anything else is 403;
   * no CORS headers, ever; every answer has the CSP default-src 'self'; img-src 'self' data:;
@@ -151,6 +152,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._forbid("wrong Host header: this server answers only to %s" % self.app.host_header)
             return False
         parts = urllib.parse.urlsplit(self.path)
+        if parts.path == "/favicon.ico" and self.command in ("GET", "HEAD"):
+            # A browser asks for this by itself, often without the session's cookie, although the page names its
+            # icon (index.html). "No icon here" is the whole answer, the same for everyone: no error for the log.
+            self._send(204, content_type=TYPES[".ico"], api=False, headers={"Cache-Control": "max-age=86400"})
+            return False
         if parts.path == "/" and self.command == "GET" and parts.query:
             query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
             if "k" in query:

@@ -94,3 +94,86 @@ test("an answer that cannot be read is an error, never nothing", async () => {
     return true;
   });
 });
+
+test("the tab row: which edge cuts tabs off, how far it moves for a tab, and what the wheel does", () => {
+  const RB = load(["app.js"]);
+  // No edge is marked where every tab fits (a wide window): nothing of the row changes there.
+  assert.deepStrictEqual(plain(RB.tabCuts(0, 923, 923)), [false, false]);
+  assert.deepStrictEqual(plain(RB.tabCuts(0, 543, 798)), [false, true]);
+  assert.deepStrictEqual(plain(RB.tabCuts(130, 543, 798)), [true, true]);
+  assert.deepStrictEqual(plain(RB.tabCuts(255, 543, 798)), [true, false]);
+  assert.deepStrictEqual(plain(RB.tabCuts(254.6, 543, 798)), [true, false], "a row at its end by a part of a pixel");
+  // A tab is brought into sight whole, with 28 px of its neighbour beside it: the fade lies over the neighbour.
+  const row = {left: 137, right: 680};
+  assert.strictEqual(RB.tabShift(row, {left: 300, right: 380}, true, true), 0, "in sight: the row stays");
+  assert.strictEqual(RB.tabShift(row, {left: 687, right: 782}, true, true), 130);
+  assert.strictEqual(RB.tabShift(row, {left: 687, right: 754}, true, false), 74, "the last tab: to the row's end");
+  assert.strictEqual(RB.tabShift(row, {left: 100, right: 160}, true, true), -65);
+  assert.strictEqual(RB.tabShift(row, {left: 100, right: 160}, false, true), -37, "the first tab: to the row's start");
+  assert.strictEqual(RB.tabShift(row, {left: 640, right: 670}, true, true), 18, "clear of the fade, not only in sight");
+  // The wheel moves a row that does not fit, sideways; the page moves as ever when every tab fits.
+  const turn = more => Object.assign({deltaX: 0, deltaY: 100, deltaMode: 0, ctrlKey: false}, more);
+  assert.strictEqual(RB.tabWheel(turn(), 543, 798), 100);
+  assert.strictEqual(RB.tabWheel(turn({deltaY: -100}), 543, 798), -100);
+  assert.strictEqual(RB.tabWheel(turn({deltaY: 3, deltaMode: 1}), 543, 798), 120, "a wheel that counts in lines");
+  assert.strictEqual(RB.tabWheel(turn({deltaY: 1, deltaMode: 2}), 543, 798), 543, "... or in pages");
+  assert.strictEqual(RB.tabWheel(turn(), 923, 923), 0, "every tab fits: the page scrolls");
+  assert.strictEqual(RB.tabWheel(turn({ctrlKey: true}), 543, 798), 0, "Ctrl and the wheel is the zoom");
+  assert.strictEqual(RB.tabWheel(turn({deltaX: 120, deltaY: 4}), 543, 798), 0, "a sideways turn: the row's own");
+});
+
+test("runners that are not in the library are lent colours of their own", async () => {
+  const SET = ["#338ced", "#e76624", "#00a888", "#c46fd6", "#c9a227", "#e05d8b"];
+  const RB = load(["app.js"]);
+  // The library has one runner; two more have runs in the data folder (copied from another PC, or removed here).
+  RB.data.runners = [{id: "alder", color: SET[0]}];
+  const lent = () => ["alder", "birch", "spruce"].map(id => RB.colorOf(id));
+  assert.deepStrictEqual(plain(lent()), [SET[0], SET[1], SET[2]], "each its own, the library's runner its own");
+  // The same on every part of the page, in whatever order the parts ask, for as long as the page is open.
+  assert.deepStrictEqual(plain(["spruce", "birch", "alder", "spruce"].map(id => RB.colorOf(id))),
+    [SET[2], SET[1], SET[0], SET[2]]);
+  // The library is read again and nothing of it changed: nothing changes here.
+  RB.api.get = async () => [{id: "alder", color: SET[0]}];
+  await RB.loadRunners();
+  assert.deepStrictEqual(plain(lent()), [SET[0], SET[1], SET[2]]);
+  // spruce is added to the library, which gives it its own second colour: the one birch was lent. The library's
+  // runner has its colour, and birch is lent another that no runner has.
+  RB.api.get = async () => [{id: "alder", color: SET[0]}, {id: "spruce", color: SET[1]}];
+  await RB.loadRunners();
+  assert.deepStrictEqual(plain(lent()), [SET[0], SET[2], SET[1]]);
+  assert.strictEqual(new Set(lent()).size, 3, "no two runners share a colour");
+  assert.strictEqual(RB.colorOf(""), RB.NEUTRAL, "no runner: the grey");
+});
+
+test("more runners than colours: the colour that the fewest runners have, the earliest of the set first", () => {
+  const SET = ["#338ced", "#e76624", "#00a888", "#c46fd6", "#c9a227", "#e05d8b"];
+  const RB = load(["app.js"]);
+  // Three runners of the library and ten without: the first three of those still get a colour of their own.
+  RB.data.runners = ["alder", "birch", "spruce"].map((id, n) => ({id, color: SET[n]}));
+  const loose = Array.from({length: 10}, (_none, n) => ["alder", "birch", "spruce"][n % 3] + "-copy-" + (n + 1));
+  const lent = loose.map(id => RB.colorOf(id));
+  assert.deepStrictEqual(plain(lent.slice(0, 3)), SET.slice(3));
+  // From the seventh runner on colours are shared, evenly: no colour has three runners while another has one.
+  assert.deepStrictEqual(plain(lent.slice(3, 9)), SET, "the fourth to the ninth: one more runner for each colour");
+  assert.strictEqual(lent[9], SET[0]);
+  // A runner of the library never changes its colour for a runner outside it, and what was lent stays.
+  assert.deepStrictEqual(plain(["alder", "birch", "spruce"].map(id => RB.colorOf(id))), SET.slice(0, 3));
+  assert.deepStrictEqual(plain(loose.map(id => RB.colorOf(id))), plain(lent));
+});
+
+test("a switch is named by its own label for a screen reader, whatever its tip says", () => {
+  const RB = load(["app.js"]);
+  // The Run tab's "Screenshots" has a tip, "Needs the warm lap": the tip must never stand in for the name.
+  const pictures = RB.switchEl("Screenshots", false, () => {}, {disabled: true, title: "Needs the warm lap"});
+  assert.deepStrictEqual([pictures.attrs.role, pictures.attrs["aria-label"], pictures.attrs.title],
+    ["switch", "Screenshots", "Needs the warm lap"]);
+  assert.strictEqual(pictures.kids[pictures.kids.length - 1].text, "Screenshots", "the label stays in sight");
+  // Every switch of the app is made here: each says its own label.
+  for (const label of ["Warm lap before measuring", "Warm lap", "Include invalid runs", "Include pre-releases",
+                       "Check for rbench updates once a day (never during a run)",
+                       "Open the live view when a job starts"]) {
+    assert.strictEqual(RB.switchEl(label, true).attrs["aria-label"], label);
+  }
+  // A switch that stands beside its words gets its name from who made it (the dialog "Page settings").
+  assert.ok(!("aria-label" in RB.switchEl("", true).attrs));
+});

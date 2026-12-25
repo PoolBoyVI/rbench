@@ -555,6 +555,34 @@
     return {run: row.run, zone: zones.length ? Math.min(...zones) : null};
   };
 
+  // ---------- a clicked row stays where it is on the screen ----------
+  /** What the screen keeps of the thing that was clicked in the table or a side list, so that it stays under the
+      pointer while a card above it changes its height (the chart of another kind, an answer that comes later).
+      The screen says where the thing's marks stand (their tops in the window; null for a mark that is not there:
+      the row itself, the row found again by its key after the list was drawn anew, its part of the board) and
+      how far the page is scrolled, and scrolls the page by what shift() answers. Pure: no element is touched. */
+  A.stay = () => {
+    let held = null;                    // {tops: where the thing is wanted, y: where the page was left}
+    return {
+      hold(tops, y) { held = {tops, y}; },
+      drop() { held = null; },
+      holding: () => held !== null,
+      /** The board changed its size: how far the page must scroll (0: not at all). A page at its top or its end
+          cannot follow all the way: the place that is wanted stays, for the next change. */
+      shift(tops) {
+        const i = held ? held.tops.findIndex((top, n) => top !== null && A.num(tops[n])) : -1;
+        return i < 0 ? 0 : Math.round(tops[i] - held.tops[i]);
+      },
+      /** The page stands at y. own: this screen or the browser put it there while the board changed its size.
+          Anywhere else it was the user: the place is theirs now. Returns whether the thing is still held. */
+      scrolled(y, own) {
+        if (held && own) held.y = y;
+        else if (held && Math.abs(y - held.y) > 1) held = null;
+        return held !== null;
+      },
+    };
+  };
+
   // ---------- is a measured pass flying? (the page holds its saves back for that long) ----------
   /** job: RB.live.job. True from the first event of the first measured pass until the game has been stopped. */
   A.measuredFlying = job => {

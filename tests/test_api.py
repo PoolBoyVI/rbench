@@ -1880,9 +1880,9 @@ class Advanced(unittest.TestCase):
         from rbench import advlive
         asked = []
 
-        def answer(after=0, measured=False, estimate_left_s=None):
+        def answer(after=0, measured=False, estimate_left_s=None, practice=False):
             asked.append((after, measured))
-            return advlive.idle(estimate_left_s)
+            return advlive.idle(estimate_left_s, practice)
         with mock.patch.object(advlive, "answer", side_effect=answer):
             for value in (None, "", "0", "false", "no", "off", "2", "measured", " 0 "):
                 query = {"after": ["7"]} if value is None else {"after": ["7"], "measured": [value]}
@@ -1895,6 +1895,54 @@ class Advanced(unittest.TestCase):
             del asked[:]
             self.env.call("GET", "/api/advanced/live", query={"after": ["-3"], "measured": ["1"]})
             self.assertEqual(asked, [(0, True)], "a number below 0 is as good as 0")
+
+    def test_the_table_counts_the_frames_still_to_read_after_a_chart_read_a_run(self):
+        """The button "Read the frames of N runs" takes N from the table's index.frames_to_read. A chart route that
+        reads a run's frames for the first time must be counted there at once: the task would read one run less."""
+        runs = self.maker().write_small(paths.runs_dir(self.env.cfg))
+        self.assertEqual(len(runs), 2)
+        body = {"rows": "runs", "columns": ["stutters"]}
+        first = self.table(body)
+        self.assertEqual((first["index"]["frames_read"], first["index"]["frames_to_read"]), (0, 2), first["index"])
+        self.assertEqual(sorted(row["frames_state"] for row in first["data"]), ["not_read", "not_read"],
+                         first["data"])
+        newest = sorted(runs)[-1]
+        code, candles, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % newest, query={"pass": ["2"]})
+        self.assertEqual(code, 200, candles)
+        # No "fresh", no wait: the very next table answer, as the page asks it after the chart's answer.
+        code, after, _ = self.env.call("POST", "/api/advanced/table", body)
+        self.assertEqual((code, after["index"]["frames_read"], after["index"]["frames_to_read"]), (200, 1, 1),
+                         after["index"])
+        self.assertEqual({row["run"]: row["frames_state"] for row in after["data"]}[newest], "ready", after["data"])
+        # The task then reads the one that is left, and says so.
+        code, task, _ = self.env.call("POST", "/api/advanced/read", {})
+        self.assertEqual(code, 200, task)
+        record = self.env.wait_task(task["task"])
+        self.assertEqual((record["status"], record["result"]["read"], record["result"]["of"]), ("ok", 1, 1), record)
+        self.assertEqual(self.env.call("POST", "/api/advanced/table", body)[1]["index"]["frames_to_read"], 0)
+
+    def test_measured_frames_are_offered_in_fake_mode_with_a_growing_frame_file_only(self):
+        """What the dialog "Page settings" goes by when it offers "Measured frames while a run flies": the state
+        of measured frames in the live answer while nothing flies. Only "off" has a switch. A real rbench is told
+        "locked" whatever the environment says: its recorder keeps the frame file for itself."""
+        seen = []                       # every answer whole: a state that is not the expected one is told with it
+
+        def state(grow, fake=True):
+            environ = {key: value for key, value in os.environ.items() if key != "RBENCH_FAKE_GROW"}
+            if grow is not None:
+                environ["RBENCH_FAKE_GROW"] = grow
+            with mock.patch.dict(os.environ, environ, clear=True), mock.patch.dict(self.env.cfg, {"fake": fake}):
+                code, data, _ = self.env.call("GET", "/api/advanced/live",
+                                              query={"after": ["2147483647"], "measured": ["0"]})
+            self.assertEqual((code, data["state"], data["frames"]["note"]), (200, "idle", None), data)
+            seen.append({"RBENCH_FAKE_GROW": grow, "fake": fake, "answer": data})
+            return data["frames"]["state"]
+        self.assertEqual((state(None), state("0"), state("1")), ("practice", "practice", "off"), seen)
+        self.assertEqual((state(None, fake=False), state("1", fake=False)), ("locked", "locked"), seen)
+        # While a timed run or Play once holds the PC the answer is the idle one, and says the same.
+        with mock.patch.object(self.env.registry, "running", side_effect=lambda kinds=None, runner=None: [
+                {"id": "T1", "kind": "timed", "status": "running"}] if kinds and "timed" in kinds else []):
+            self.assertEqual((state("1"), state(None), state("1", fake=False)), ("off", "practice", "locked"), seen)
 
     def test_settings_that_cannot_be_written_are_told_in_a_sentence(self):
         """No rights, a full disk: the page's save is answered with a plain sentence that names the file without

@@ -1455,9 +1455,10 @@ class Api:
 
     def advanced_live(self, params, query, body):
         """What is known about the run that flies now (advlive.py). The page asks only while its live view is
-        shown; measured=1 also asks for the newest seconds of the frame file. Never refused while a job runs: it
-        is for that. It is no task and reads no run folder. The view follows a job's flights: while a timed run
-        or Play once is on, the answer is the idle one."""
+        shown; measured=1 also asks for the newest seconds of the frame file, which only a fake-mode run whose
+        frame file grows has to give: a real run's file is not looked at while it is recorded. Never refused
+        while a job runs: it is for that. It is no task and reads no run folder. The view follows a job's flights:
+        while a timed run or Play once is on, the answer is the idle one."""
         after = self.query_value(query, "after") or 0
         try:
             after = max(0, int(after))
@@ -1466,10 +1467,10 @@ class Api:
         advlive = _module("advlive")
         if self.registry.running(kinds=("timed", "play")):
             # A timed run or Play once holds the PC and opens no feed: the run that flew last is not what happens.
-            return advlive.idle()
+            return advlive.idle(practice=self.fake)
         current = self._job_running()
         return advlive.answer(after, measured=_flag(self.query_value(query, "measured")),
-                              estimate_left_s=current.get("estimate_left_s") if current else None)
+                              estimate_left_s=current.get("estimate_left_s") if current else None, practice=self.fake)
 
     # ------------------------------------------------------------ settings and data
 

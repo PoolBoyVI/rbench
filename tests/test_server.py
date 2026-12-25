@@ -127,6 +127,33 @@ class Security(Base):
         self.client.cookie = "rbench_session=guessed"
         self.assertEqual(self.client.request("GET", "/api/state")[0], 403)
 
+    def test_the_browsers_own_question_for_an_icon_is_no_error(self):
+        """A browser asks for /favicon.ico by itself, with the session's cookie or without it, although the page
+        names its icon. The answer is "no icon here" (204, nothing in it), not a 403 for every look at the page;
+        everything else without the cookie is refused as before."""
+        for cookie in (None, "rbench_session=guessed"):
+            self.client.cookie = cookie
+            for method in ("GET", "HEAD"):
+                status, headers, body = self.client.request(method, "/favicon.ico")
+                self.assertEqual((status, body, headers.get("Content-Length")), (204, b"", "0"), (cookie, method))
+                self.assertEqual(headers["Content-Security-Policy"], server.CSP)
+                self.assertNotIn("Set-Cookie", headers)
+                self.assertNotIn("Access-Control-Allow-Origin", headers)
+            self.assertEqual(self.client.request("GET", "/favicon.ico?size=32")[0], 204)
+            # Nothing else is let through by it.
+            for path in ("/", "/icons.svg", "/favicon.ico/", "/favicon.icon", "/views/favicon.ico", "/api/state"):
+                self.assertEqual(self.client.request("GET", path)[0], 403, path)
+            self.assertEqual(self.client.request("POST", "/favicon.ico", headers={"X-Rbench": "1"})[0], 403)
+            self.assertEqual(self.client.request("GET", "/favicon.ico", host="rebind.example:%d" % self.server.port)[0],
+                             403, "another host's page gets no answer at all")
+        self.client.login()
+        self.assertEqual(self.client.request("GET", "/favicon.ico")[0], 204, "with the session: the same answer")
+        self.server.stop()
+        with open(os.path.join(self.logs, "api.log"), encoding="utf-8") as handle:
+            lines = [line.split(" ", 1)[1].rsplit(" ", 2)[0] for line in handle.read().splitlines()]
+        self.assertEqual((lines.count("GET /favicon.ico 204"), lines.count("HEAD /favicon.ico 204")), (5, 2), lines)
+        self.assertEqual(lines.count("GET /favicon.ico 403"), 2, "only the two that named another host")
+
     def test_a_wrong_host_is_403(self):
         self.client.login()
         port = self.server.port

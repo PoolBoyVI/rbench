@@ -226,6 +226,12 @@ PresentMon runs at high priority, with Windows' power-saving slowdown switched o
 time Windows drops, and the frames with it. The run record keeps the processor time it used and its priority next
 to the game's (`capture.capture_cpu_s`, `capture_priority`, `runner_priority`).
 
+PresentMon keeps `presentmon-frames.csv` for itself while it records: no other program can open the file until it
+has stopped. That was tried on a real PC during a flight (`tools\probe_frame_file.py` is the probe). So rbench never
+reads the frame file while it is recorded, with either way of starting PresentMon. During a run the Advanced tab's
+Live view shows the game's own figures, which the game writes into its log; the measured frames come when the run
+ends. Only a fake-mode run, whose frames are made up, can show them while it flies.
+
 From the file rbench keeps the rows of the runner's process, and of those the swap chain with the most presents. The
 capture is healthy when PresentMon and its stop command ended with code 0, nothing was lost, the file has the exact
 header, the time stamps rise strictly and agree with `msBetweenPresents`, the rows are from the runner's program, the

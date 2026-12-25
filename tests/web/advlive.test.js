@@ -120,7 +120,7 @@ test("the view draws for an answer that brought something, and for no other", ()
   assert.strictEqual(live.take(state, answer([], {last: 2, pass: next})).changed, false);
   assert.strictEqual(live.take(state, answer([], {last: 2, pass: Object.assign({}, next, {pass: 3})})).changed, true);
   assert.strictEqual(live.take(state, answer([], {last: 2, pass: null, state: "ended"})).changed, true, "the state");
-  const told = {state: "locked", note: "The frame file cannot be read while it is recorded on this PC."};
+  const told = {state: "locked", note: "The frame file cannot be read while the recorder writes it."};
   assert.strictEqual(live.take(state, answer([], {last: 2, pass: null, state: "ended", frames: told})).changed, true);
 });
 
@@ -280,6 +280,47 @@ test("the card's sentence promises the run's figures only until the run's end is
     assert.ok(!/come when/.test(told), told);
     assert.ok(live.cardWords(candles, false).startsWith(told + " "), told);
   }
+});
+
+test("a real run: the frame file's sentence stands once, in the card's own, and no candle is promised", () => {
+  const locked = "The frame file cannot be read while the recorder writes it. Measured frames come when the run ends.";
+  // What the engine answers for a real run, also while the settings still say "on" from a fake-mode session.
+  const state = holding([stretch(7, 0)], {practice: false, capture: "broker", frames: {state: "locked", note: locked}});
+  for (const wanted of [false, true]) {
+    const candles = live.candles(state, wanted);
+    assert.strictEqual(candles, false, "no measured candle, whatever the switch still says");
+    assert.strictEqual(live.cardWords(candles, false, state.frames.note),
+      "These are the game's own figures, as the game reports them about every 5 seconds. " + locked);
+    assert.strictEqual(live.noteUnder(candles, state.frames.note), null, "not a second time under the chart");
+    // Once the run's end is told nothing is to come: the sentence goes with the promise.
+    assert.strictEqual(live.cardWords(candles, true, state.frames.note),
+      "These are the game's own figures, as the game reports them about every 5 seconds.");
+  }
+  assert.strictEqual((live.cardWords(false, false, locked).match(/when the run ends/g) || []).length, 1);
+  // Nothing in it reads like a fault of the run or sends the user to a setting.
+  assert.ok(!/could not|failed|error|this PC|Settings|administrator|helper/i.test(locked), locked);
+  // Fake mode with a frame file that grows: candles while the switch is on, and a reading that stopped is said
+  // under the chart, beside the candles drawn so far.
+  const on = holding([stretch(7, 0), measured(8, 0)], {frames: {state: "on", note: null}});
+  assert.deepStrictEqual([live.candles(on, true), live.candles(on, false)], [true, false]);
+  assert.strictEqual(live.noteUnder(true, null), null);
+  const slow = "Reading the frame file took too long, so rbench stopped reading it for this run. Measured frames "
+    + "come when the run ends.";
+  const stopped = holding([stretch(7, 0), measured(8, 0)], {frames: {state: "slow", note: slow}});
+  assert.strictEqual(live.candles(stopped, true), true, "the candles read so far stay");
+  assert.strictEqual(live.noteUnder(true, slow), slow);
+  assert.ok(!live.cardWords(true, false, slow).includes(slow));
+  // Fake mode without one: the switch is not offered, and the view says why no measured frame shows.
+  const fake = "In fake mode the frame file is written when the run ends, so there are no measured frames to show "
+    + "before that.";
+  const plainRun = holding([stretch(7, 0)], {frames: {state: "practice", note: fake}});
+  assert.strictEqual(live.cardWords(live.candles(plainRun, true), false, fake),
+    "These are the game's own figures, as the game reports them about every 5 seconds. " + fake);
+  // The view draws with these three and nothing else decides where the sentence stands.
+  const source = fs.readFileSync(path.join(WEB, "advlive.js"), "utf8");
+  assert.ok(source.includes("const candles = live.candles(now, wanted());"));
+  assert.ok(source.includes("!!run && !!run.finished, now.frames.note);"));
+  assert.ok(source.includes("say(frameNote, live.noteUnder(candles, now.frames.note));"));
 });
 
 test("Show its runs: the job's runs, and nothing of the table that could hide one", () => {

@@ -134,8 +134,9 @@ class Points(unittest.TestCase):
         self.assertEqual((answer["schema"], answer["state"], answer["run"], answer["points"], answer["next_s"]),
                          ("rbench-advanced-live-1", "idle", None, [], None))
         self.assertEqual(list(answer), ANSWER_KEYS)
-        self.assertEqual(answer["frames"], {"state": "absent" if advlive._frame_reader() is None else "off",
-                                            "note": None})
+        # A real rbench: a run started now would not show measured frames, so the page offers no switch for them.
+        self.assertEqual(answer["frames"], {"state": "absent" if advlive._frame_reader() is None else "locked",
+                                            "note": None}, answer)
         json.dumps(answer)
         # The job's time left is the caller's to say (the route asks the job); the keys are the same with a feed.
         self.assertEqual(advlive.answer(estimate_left_s=1460)["estimate_left_s"], 1460)
@@ -533,28 +534,89 @@ class Measured(unittest.TestCase):
         class Helper:
             backend, csv_path = "broker", "frames.csv"
 
+        class Direct:
+            backend, csv_path = "direct", "frames.csv"
+
         class Plain:
             backend, csv_path = "fake", "frames.csv"
 
         class Nowhere:
-            backend, csv_path = "direct", None
+            backend, grows, csv_path = "fake", True, None
 
-        for capture, state in ((Helper(), "helper"), (Plain(), "practice"), (Nowhere(), "unreadable")):
+        class Odd:
+            backend, grows, csv_path = "direct", "yes", "frames.csv"         # only a plain True counts
+
+        for capture, state in ((Helper(), "locked"), (Direct(), "locked"), (Odd(), "locked"), (None, "locked"),
+                               (Plain(), "practice"), (Nowhere(), "unreadable")):
             feed = self.feed(capture)
             feed.flight(PASS_2, self.clock.at(100.0))
             answer = advlive.answer(measured=True)
             self.assertEqual((answer["frames"]["state"], answer["frames"]["note"], answer["next_s"], Tail.made),
-                             (state, advlive.FRAME_NOTES[state], 2.0, []))
+                             (state, advlive.FRAME_NOTES[state], 2.0, []), answer["frames"])
             self.assertIs(feed.account()["frames"], None)
         with mock.patch.object(advlive, "_frame_reader", lambda: None):
             feed = self.feed(GrowingCapture())
             feed.flight(PASS_2, self.clock.at(100.0))
             self.assertEqual(feed.answer(measured=True)["frames"], {"state": "absent", "note": None})
             self.assertEqual(advlive.answer(measured=True)["next_s"], 2.0)
-        self.assertEqual(sorted(advlive.FRAME_NOTES), ["helper", "locked", "practice", "slow", "unreadable"])
+        self.assertEqual(sorted(advlive.FRAME_NOTES), ["locked", "practice", "slow", "unreadable"])
         self.assertTrue(set(advlive.FRAME_NOTES) < set(advlive.FRAME_STATES))
         for note in advlive.FRAME_NOTES.values():
             self.assertNotIn("is locked", note, "the page never says that the file is locked")
+            # No setting lets a real run show measured frames: no sentence may send the user to look for one.
+            for word in ("this PC", "Settings", "Direct", "administrator", "helper"):
+                self.assertNotIn(word, note)
+
+    def test_a_real_run_never_gets_a_reader(self):
+        """The recorder of a real run shares its frame file with nobody while it writes, so the file is not looked
+        at while it is recorded: not once a second, not once, whatever the page asks and whatever its settings
+        still say from a fake-mode session. One quiet sentence says when measured frames come."""
+        class Direct:
+            backend, csv_path = "direct", "frames.csv"
+
+        class Helper:
+            backend, csv_path = "broker", "frames.csv"
+
+        sentence = "The frame file cannot be read while the recorder writes it. Measured frames come when the run ends."
+        self.assertEqual(advlive.FRAME_NOTES["locked"], sentence)
+        for capture in (Direct(), Helper()):
+            feed = self.feed(capture)
+            self.assertEqual(advlive.answer()["frames"], {"state": "locked", "note": sentence})
+            feed.event("pass", flight_event(PASS_2))
+            feed.flight(PASS_2, self.clock.at(100.0))
+            with mock.patch.object(advlive, "LOOK_EVERY_S", 0.0):
+                for _ in range(5):
+                    answer = advlive.answer(measured=True)
+                    self.assertEqual((answer["state"], answer["frames"], answer["next_s"]),
+                                     ("flying", {"state": "locked", "note": sentence}, 2.0), answer["frames"])
+                feed.event("pass", flight_event(PASS_2, "finished", 60.04))
+                advlive.answer(measured=True)
+            feed.end()
+            self.assertEqual(advlive.answer(measured=True)["frames"], {"state": "locked", "note": sentence})
+            self.assertEqual(Tail.made, [], "no reader was made: nothing looked at the frame file")
+            self.assertIs(feed.account()["frames"], None, "run.json tells of no look")
+            self.assertNotIn("frame file", advlive.words(feed.account()))
+
+    def test_what_a_run_started_now_would_begin_with(self):
+        """The idle answer's state of measured frames is what the page's switch goes by: it is offered only where a
+        run can show measured frames, which is fake mode with a frame file that grows."""
+        advlive.forget()
+        rest = lambda **more: advlive.answer(measured=True, **more)["frames"]       # noqa: E731
+        with mock.patch.dict(os.environ, {"RBENCH_FAKE_GROW": "1"}):
+            self.assertEqual((rest(), rest(practice=True)),
+                             ({"state": "locked", "note": None}, {"state": "off", "note": None}))
+            self.assertEqual((advlive.idle()["frames"], advlive.idle(practice=True)["frames"]),
+                             ({"state": "locked", "note": None}, {"state": "off", "note": None}))
+        for value in (None, "0", "", "yes"):
+            kept = {key: text for key, text in os.environ.items() if key != "RBENCH_FAKE_GROW"}
+            if value is not None:
+                kept["RBENCH_FAKE_GROW"] = value
+            with mock.patch.dict(os.environ, kept, clear=True):
+                self.assertEqual((rest(), rest(practice=True)),
+                                 ({"state": "locked", "note": None}, {"state": "practice", "note": None}), value)
+        with mock.patch.object(advlive, "_frame_reader", lambda: None), \
+                mock.patch.dict(os.environ, {"RBENCH_FAKE_GROW": "1"}):
+            self.assertEqual(rest(practice=True), {"state": "absent", "note": None})
 
     def test_a_reader_that_fails_is_left_alone(self):
         feed = self.feed(GrowingCapture())

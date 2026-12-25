@@ -17,6 +17,11 @@ At the end it prints a short account: how the file grew, and for each way to ope
 Windows' own error number, the whole rows read and the slowest try. The account names the file without its
 folder, so it can be pasted anywhere as it is.
 
+What it found on a real PC, during a flight with direct capture: the file grew all the while, and not one try to
+open it succeeded in any of the three ways (sharing violation: the writer keeps the file for itself). So rbench
+does not read the frame file while it is recorded, and the Advanced tab's Live view shows measured frames
+during a run in fake mode only (rbench\advlive.py). This probe stays for a later recorder that may share its file.
+
 Standard library only; runs on Python 3.12 and later. The exit code is 0 when the file was looked at, 1 when it
 was never there, 2 when the command was not understood.
 """

@@ -60,6 +60,16 @@
   };
 
   let fresh = false, rowsTimer = null;
+  // The runs whose frames the page knows as read: by a row of the table, or by a chart that got their frames.
+  const framesKnown = new Set();
+  /** A chart got the frames of these runs. Of a run that the page did not know as read, the engine may have read
+      the frame file just now: the parts that show rows ask again (notice "rows"), so that the table's "Read the
+      frames of N runs" counts what is still to read without the user doing anything. Once for a run. */
+  function gotFrames(runs) {
+    const news = runs.filter(run => !framesKnown.has(run));
+    for (const run of news) framesKnown.add(run);
+    if (news.length) notify("rows");
+  }
   /** The screen was shown: the next table question tells the engine to look at the runs folder now. A base that
       was refused is tried again (its run folder may be back). */
   data.shown = () => {
@@ -87,6 +97,9 @@
       }
       return data.table(Object.assign({}, request, {base: firstBase()}));
     }
+    for (const row of (answer && answer.data) || []) {
+      if (row.frames_state === "ready") framesKnown.add(row.run); else framesKnown.delete(row.run);
+    }
     const building = !!(answer && answer.index && answer.index.building);
     if (!building) {
       clearTimeout(rowsTimer);
@@ -111,9 +124,11 @@
     return query.toString();
   }
   /** The stretches of a window, at the step the page chose. */
-  data.candles = (id, scope, win) => {
+  data.candles = async (id, scope, win) => {
     const query = queryOf(scope, win, ["from", "to", "step"]);
-    return RB.api.get(`/api/advanced/runs/${enc(id)}/candles?${query}`);
+    const answer = await RB.api.get(`/api/advanced/runs/${enc(id)}/candles?${query}`);
+    gotFrames([id]);
+    return answer;
   };
   /** Every frame of a small window. */
   data.frames = (id, scope, win) => {
@@ -140,7 +155,11 @@
     return RB.api.get(`/api/advanced/runs/${enc(id)}/marks?${query}`);
   };
   /** Up to four runs of one zone on one time axis, and the difference of each to the base run. */
-  data.overlay = request => RB.api.post("/api/advanced/overlay", request);
+  data.overlay = async request => {
+    const answer = await RB.api.post("/api/advanced/overlay", request);
+    gotFrames((request && request.runs) || []);
+    return answer;
+  };
 
   let pageAsked = null;
   /** The screen's settings as rbench keeps them: {settings, problem, saved}. Asked once in an app session;
@@ -157,12 +176,16 @@
   };
 
   let liveAsked = null;
-  /** Whether this rbench can read measured frames while a run flies (the dialog offers its switch only then).
-      Asked once in an app session, with a number no live point has, so that the answer brings no point. */
+  // The engine's states of measured frames in which a run shows none: no reader, a real run (its recorder keeps
+  // the frame file for itself while it writes), a fake-mode run whose frame file is written at its end.
+  const NO_MEASURED = ["absent", "locked", "practice"];
+  /** Whether a run of this rbench can show measured frames while it flies (the dialog offers its switch only
+      then): today that is fake mode with a frame file that grows, never a real run. Asked once in an app session,
+      with a number no live point has, so that the answer brings no point. */
   data.liveOffered = () => {
     if (!liveAsked) {
       liveAsked = RB.api.get("/api/advanced/live?after=2147483647&measured=0")
-        .then(answer => !!(answer && answer.frames && answer.frames.state !== "absent"),
+        .then(answer => !!(answer && answer.frames && !NO_MEASURED.includes(answer.frames.state)),
               () => { liveAsked = null; return false; });
     }
     return liveAsked;

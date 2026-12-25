@@ -4,8 +4,8 @@
 
 GrowingFile: a constructed flight written as its seconds pass; the reader's clock is the test's own, so no result
 depends on how fast this PC is. Sharing: what Windows does with a file two programs have open (Windows). Cost: the
-looks of a flight against the limit, on the real clock. Flown: a practice flight whose frame file grows, beside a
-stand-in for the page (Windows).
+looks of a flight against the limit, on the real clock. RealRun: the frame file of a real run is never opened
+while it is recorded. Flown: a practice flight whose frame file grows, beside a stand-in for the page (Windows).
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -565,6 +565,53 @@ class Cost(Temp):
         print("the reader's looks: %.3f ms for each second of flight (limit %.1f)" % (best, LIMIT_MS_PER_FLIGHT_S),
               file=sys.stderr)
         self.assertLess(best, LIMIT_MS_PER_FLIGHT_S)
+
+
+class RealRun(Temp):
+    """The recorder of a real run keeps its frame file for itself while it writes (found on a real PC with
+    tools/probe_frame_file.py), so the live view's feed leaves that file alone: the opens are counted."""
+
+    def test_the_feed_of_a_real_run_never_opens_the_frame_file(self):
+        stamps = stamps_of(60, 3.0)
+        self.write(HEAD + b"".join(row(stamp, before) for before, stamp in zip(stamps, stamps[1:])))
+        self.addCleanup(advlive.forget)
+        opened, reader, path = [], advtail.FrameTail, self.path
+
+        def counted(name, offset, count):
+            opened.append(name)
+            return advtail.read_shared(name, offset, count)
+
+        class Growing:
+            backend, grows, csv_path = "fake", True, path
+
+        class Direct:
+            backend, csv_path = "direct", path
+
+        class Helper:
+            backend, csv_path = "broker", path
+
+        entry = {"pass": 1, "zone": 1, "name": "island-road", "seconds": 60, "measured": True}
+        answers = {}
+        for capture in (Growing, Direct, Helper):
+            del opened[:]
+            feed = advlive.open("20261224T080000Z-alder-a", None, {"qpc_hz": HZ}, capture=capture(), pid=PID,
+                                now=lambda: T0 + 3 * HZ)
+            feed.flight(entry, T0)
+            # A count, not a wait: with a second of no length every request may look, and on the test's own clock
+            # no look is ever too slow, however busy this PC is.
+            with mock.patch.object(advtail, "FrameTail", lambda name, pid, hz: reader(name, pid, hz, read=counted)), \
+                    mock.patch.object(advlive, "LOOK_EVERY_S", 0.0), mock.patch.object(advtail, "_clock", Clock()):
+                for _ in range(5):
+                    answer = advlive.answer(measured=True)
+            feed.end()
+            answers[capture.__name__] = (len(opened), answer["frames"], feed.account()["frames"] is None)
+        # The reader itself works on this file: a fake-mode run whose frame file grows is read as before.
+        self.assertGreaterEqual(answers["Growing"][0], 1, answers)
+        self.assertEqual(answers["Growing"][1:], ({"state": "on", "note": None}, False), answers)
+        locked = {"state": "locked", "note": advlive.FRAME_NOTES["locked"]}
+        self.assertEqual((answers["Direct"], answers["Helper"]), ((0, locked, True), (0, locked, True)), answers)
+        self.assertEqual(locked["note"], "The frame file cannot be read while the recorder writes it. Measured frames "
+                                         "come when the run ends.")
 
 
 class Flown(unittest.TestCase):

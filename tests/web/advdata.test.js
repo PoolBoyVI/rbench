@@ -125,7 +125,18 @@ test("what is asked once is kept", async () => {
   assert.deepStrictEqual(plain(data.base()), {kind: "build_before"});
 });
 
-test("a rbench without the reader of measured frames is not offered the switch", async () => {
+test("the switch of measured frames is offered only where a run can show them", async () => {
+  const offered = frames => page({"GET /api/advanced/live": {state: "idle", frames}}).data.liveOffered();
+  // A real rbench (its recorder keeps the frame file for itself), fake mode whose frame file is written at the
+  // run's end, a rbench without the reader: no switch.
+  for (const state of ["locked", "practice", "absent"]) {
+    assert.strictEqual(await offered({state, note: null}), false, state);
+  }
+  // Fake mode with a frame file that grows: at rest, and when the dialog is first opened while such a run flies.
+  for (const state of ["off", "waiting", "on", "ended", "slow", "unreadable"]) {
+    assert.strictEqual(await offered({state, note: null}), true, state);
+  }
+  assert.strictEqual(await offered(undefined), false);
   const absent = page({"GET /api/advanced/live": {state: "idle", frames: {state: "absent", note: null}}});
   assert.strictEqual(await absent.data.liveOffered(), false);
   const failing = page({"GET /api/advanced/live": new Error("no such route")});
@@ -497,4 +508,43 @@ test("while the engine reads the runs folder the rows are asked again: each seco
   await settle();
   assert.strictEqual(rows, 7);
   assert.strictEqual(time.waiting(), 0);
+});
+
+test("a chart that got a run's frames lets the rows be asked again: the table counts what is left", async () => {
+  const OTHER = "20261201T103000Z-alder-a", THIRD = "20261201T104000Z-birch-a";
+  const rows = [{run: RUN, frames_state: "not_read"}, {run: OTHER, frames_state: "ready"}];
+  const {data} = page({"POST /api/advanced/table": {data: rows, index: {building: false, frames_to_read: 5}},
+                       ["GET /api/advanced/runs/" + RUN + "/candles"]: {n: [1]},
+                       ["GET /api/advanced/runs/" + RUN + "/marks"]: {left_out: 0, marks: []},
+                       ["GET /api/advanced/runs/" + OTHER + "/candles"]: {n: [1]},
+                       ["GET /api/advanced/runs/" + THIRD + "/candles"]: new Error("no frames to show"),
+                       "POST /api/advanced/overlay": {runs: []}});
+  const heard = [];
+  data.on(what => heard.push(what));
+  await data.table({rows: "runs"});
+  assert.deepStrictEqual(heard, []);
+  // A run the table knows as read: its chart reads nothing new.
+  await data.candles(OTHER, {pass: 2}, {step: 1});
+  assert.deepStrictEqual(heard, []);
+  // A run whose frames were never read: the engine read them for this chart. The notice "rows" comes once, with
+  // the answer, and nothing else of the user's is needed.
+  const answer = await data.candles(RUN, {pass: 2}, {step: 1});
+  assert.deepStrictEqual(plain(answer), {n: [1]}, "the chart gets its answer as before");
+  assert.deepStrictEqual(heard, ["rows"]);
+  await data.candles(RUN, {pass: 2}, {step: 0.5});
+  await data.marks(RUN, {pass: 2});
+  assert.deepStrictEqual(heard, ["rows"], "the same run again, at another step: nothing new was read");
+  // Frames that did not come were not read.
+  await assert.rejects(data.candles(THIRD, {pass: 2}, {step: 1}));
+  assert.deepStrictEqual(heard, ["rows"]);
+  // Runs on one chart: the engine reads the frames of each run that was never read.
+  await data.overlay({runs: [RUN, OTHER], zone: 1});
+  assert.deepStrictEqual(heard, ["rows"]);
+  await data.overlay({runs: [RUN, THIRD], zone: 1});
+  assert.deepStrictEqual(heard, ["rows", "rows"]);
+  // A table that says "never read" again (the kept frames were deleted): the next chart counts again.
+  rows[1].frames_state = "not_read";
+  await data.table({rows: "runs"});
+  await data.candles(OTHER, {pass: 2}, {step: 1});
+  assert.deepStrictEqual(heard, ["rows", "rows", "rows"]);
 });

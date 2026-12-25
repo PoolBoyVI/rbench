@@ -700,22 +700,47 @@ class AdvancedReviewFixes(unittest.TestCase):
         self.assertIn("st.problem = problem ? RB.errorText(problem) : null;", read("advover.js"))
 
     def test_the_switch_of_measured_frames_says_when_it_can_show_any(self):
-        when = ("Measured frames show during a run only when rbench itself records them (Settings, Frame capture: "
-                "Direct, rbench started as administrator). With the capture helper, the usual way, they come when "
-                "the run ends.")
+        """Measured frames show while a run flies in fake mode only: a real run's recorder keeps the frame file
+        for itself while it writes (tried on a real PC). The switch says so and is offered in fake mode alone; no
+        sentence of the page or the guide promises them for a real run, with any setting."""
+        sub = ("Fake mode only. With this on, the Live view also shows measured frames while a run flies: rbench "
+               "reads the newest part of the frame file about once a second. The table's column Frame file read "
+               "during the run shows which runs were flown with it.")
+        when = ("A real run cannot show them: the frame file cannot be read while the recorder writes it, so its "
+                "measured frames come when the run ends.")
         screen = re.sub(r'"\s*\+\s*"', "", read("views/advanced.js"))
+        self.assertIn('measuredSub: "%s"' % sub, screen)
         self.assertIn('measuredWhen: "%s"' % when, screen)
         # Always under the switch's own sentence, whether the switch is on or off.
         self.assertIn('row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"), T.measuredWhen)',
                       screen)
-        self.assertIn("With this on, the Live view also shows measured frames: while it is open during a run, rbench "
-                      "reads the newest part of the frame file about once a second.", screen)
-        # Its names are those of the Settings tab, and the guide quotes it.
-        settings = read("views/settings.js")
-        self.assertIn('card("Frame capture"', settings)
-        self.assertIn('["direct", "Direct (rbench runs as administrator)"]', settings)
+        # The row is hidden until the engine says that a run of this rbench can show measured frames.
+        dialog = block_after(screen, "function settingsDialog() {", "\n  }\n")
+        self.assertIn('measuredRow.classList.add("hidden");', dialog)
+        self.assertIn('data.liveOffered().then(offered => measuredRow.classList.toggle("hidden", !offered));', dialog)
+        self.assertIn('const NO_MEASURED = ["absent", "locked", "practice"];', read("advdata.js"))
+        self.assertIn("!NO_MEASURED.includes(answer.frames.state)", read("advdata.js"))
         with open(os.path.join(ROOT, "docs", "user-guide.md"), encoding="utf-8") as handle:
-            self.assertIn('"%s"' % when, " ".join(handle.read().split()))
+            guide = " ".join(handle.read().split())
+        self.assertIn('"%s"' % sub, guide)
+        self.assertIn('"%s"' % when, guide)
+        with open(os.path.join(ROOT, "rbench", "advlive.py"), encoding="utf-8") as handle:
+            engine = handle.read()
+        self.assertIn('"locked": "The frame file cannot be read while the recorder writes it. Measured frames come '
+                      'when the run ends."', engine)
+        self.assertIn('"The frame file cannot be read while the recorder writes it. Measured frames come when the '
+                      'run ends."', guide)
+        # What was promised before a real PC was tried, and is not so.
+        with open(os.path.join(ROOT, "docs", "method.md"), encoding="utf-8") as handle:
+            method = " ".join(handle.read().split())
+        with open(os.path.join(ROOT, "tools", "dev_server.py"), encoding="utf-8") as handle:
+            notes = " ".join(handle.read().split())
+        for where, text in (("the page", screen), ("the live view", read("advlive.js")), ("the engine", engine),
+                            ("the guide", guide), ("the method", method), ("dev_server.py", notes)):
+            for gone in ("only when rbench itself records them", "Frame capture: Direct, rbench started as",
+                         "what it costs on your PC is not proven", "cannot be read while it is recorded on this PC",
+                         "the helper keeps the frame file in its own folder until the run ends"):
+                self.assertNotIn(gone, text, where)
 
 
 def closing(code, literals, start):
@@ -829,6 +854,128 @@ class SettingsChoices(unittest.TestCase):
         self.assertEqual(dict(options), {"standard": "Standard rights", "inherit": "The app's rights"})
         # The row calls the standard rights the default.
         self.assertEqual(config.default_settings()["advanced"]["runner_rights"], "standard")
+
+
+class FirstRealPc(unittest.TestCase):
+    """What the first try in a real window found in the frame all tabs share and on the Advanced tab: held here in
+    the page's source, beside the tests of the page's own functions (tests/web)."""
+
+    def test_the_tab_row_in_a_narrow_window(self):
+        code = read("app.js")
+        # The open tab comes into sight when a tab is chosen, when the words beside the row change and when the
+        # window's width changes; a tab the keyboard reaches does too. Only the row moves, never the page.
+        self.assertNotIn("scrollIntoView", block_after(code, "function renderTabs(active) {", "\n  }\n"))
+        self.assertIn('showTab(document.getElementById("tab-" + active));', code)
+        self.assertIn('window.addEventListener("resize", () => showTab());', code)
+        self.assertIn('row.addEventListener("focusin", ev => { if (ev.target.matches(":focus-visible")) '
+                      'showTab(ev.target); });', code)
+        show = block_after(code, "function showTab(tab) {", "\n  }\n")
+        self.assertIn("row.scrollLeft += RB.tabShift(", show)
+        self.assertIn("tabEdges();", show)
+        # The wheel: the row's own listener may keep the page from moving, so it must not be a passive one.
+        wheel = block_after(code, 'row.addEventListener("wheel", ev => {', "\n    }, {passive: false});")
+        self.assertLess(wheel.index("if (!by) return;"), wheel.index("ev.preventDefault();"))
+        self.assertIn("row.scrollLeft += by;", wheel)
+        # The fade is the look of two classes that the row has only where it cuts tabs off; the row's own rule is
+        # as it was, so a window in which every tab fits looks as before.
+        css = read("app.css")
+        self.assertIn(".tabs{display:flex;gap:2px;flex:1;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;"
+                      "padding:6px 0}", css)
+        for name in ("cut-left", "cut-right"):
+            self.assertIn('row.classList.toggle("%s", ' % name, code)
+            self.assertIn(".tabs.%s{--fade:linear-gradient(" % name, css)
+        self.assertEqual(len(re.findall(r"\.tabs\.cut-[a-z.-]+[,{]", css)), 5, "the fade's rules and no other")
+        self.assertNotIn("<button", block_after(read("index.html"), '<nav class="tabs"', "</nav>"), "no new button")
+        self.assertIn("const TAB_PEEK = 28;", code)
+        self.assertIn("#000 24px", css, "the fade is narrower than what is left in sight of the next tab")
+
+    def test_a_clicked_row_stays_under_the_pointer(self):
+        """Selecting a row changes the chart above the table, and the charts differ in height: the screen holds
+        what was clicked in the table or a side list and scrolls the page by as much as it moved."""
+        screen = read("views/advanced.js")
+        hold = block_after(screen, "function holdClicked(ctx, board, slots) {", "\n  }\n")
+        # Where the row stands is taken before the row's own listener changes the chart: in the capture phase.
+        self.assertIn('target.addEventListener(type, fn, {capture: true, passive: true});', hold)
+        self.assertIn('on(board, "click", ev => hold(ev.target));', hold)
+        self.assertIn('on(document, "keydown", () => hold(document.activeElement));', hold)
+        # It is let go when the user scrolls or presses a button; a click inside the lists then holds anew.
+        for event in ("pointerdown", "wheel", "touchmove"):
+            self.assertIn('on(document, "%s", drop);' % event, hold)
+        self.assertIn('on(document, "scroll", scrolled);', hold)
+        # The board's size is what moves a row: now, and when the chart's answer comes later.
+        self.assertIn("const sized = new ResizeObserver(keep);", hold)
+        self.assertIn("sized.observe(board);", hold)
+        self.assertIn("if (by) window.scrollBy(0, by);", hold)
+        self.assertIn("ctx.offs.push(() => sized.disconnect());", hold)
+        self.assertIn("ctx.offs.push(() => target.removeEventListener(type, fn, {capture: true}));", hold)
+        # Only the table and the side lists: a click in the chart moves nothing under the pointer.
+        self.assertIn("holdClicked(ctx, board, [tableSlot, sideSlot]);", screen)
+        self.assertIn("if (!slot) return stay.drop();", hold)
+        # The rule itself stays: selecting a row shows that run's frames.
+        self.assertIn('data.setMode("one");', block_after(read("advdata.js"), "data.select = (run, zone) => {",
+                                                          "\n  };\n"))
+        # A side list's words for screen readers end with the list: else the page is longer than it looks, and
+        # a row at the page's end moves when the list changes.
+        self.assertIn(".adv-side .adv-watch,.adv-side .table-wrap{overflow:auto;min-height:0;position:relative}",
+                      read("app.css"))
+
+    def test_every_part_takes_a_runners_colour_from_one_place(self):
+        """A runner outside the library is lent a colour for as long as the page is open (app.js, RB.colorOf): the
+        same on every part of every tab only when no part keeps colours of its own. The set is the library's."""
+        from rbench import library
+        code = read("app.js")
+        colours = list(library.PALETTE + library.EXTRA_COLORS)
+        self.assertIn("const LOOSE_PALETTE = [%s];" % ", ".join('"%s"' % colour for colour in colours), code)
+        for name in ADVANCED + ["charts.js", "shots.js"] + ["views/%s.js" % view for view in VIEWS]:
+            script = read(name).lower()
+            for colour in colours:
+                self.assertNotIn(colour, script, name)
+        # The rule for more runners than colours is written where the colour is lent.
+        self.assertIn("The rule when there are more runners than colours: it shares the colour that the fewest "
+                      "runners", " ".join(line.strip().lstrip("/ ") for line in code.splitlines()))
+
+    def test_the_columns_that_stay_leave_no_gap_between_them(self):
+        """The table's first two columns stay in place when it is moved sideways. Where Windows scales the page
+        (125 %, 175 %) two cells that only touch meet between two pixels, and bits of the columns that move under
+        them show there: the second one stays 1 px over the first one's end. Head and rows share the rule."""
+        css = read("app.css")
+        lead = block_after(css, ".adv-scroll .adv-lead{", "}")
+        second = block_after(css, ".adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){", "}")
+        width = int(re.search(r"[{;]width:(\d+)px", lead).group(1))
+        self.assertIn("position:sticky;left:0;", lead)
+        self.assertEqual(re.search(r"min-width:(\d+)px", lead).group(1), str(width))
+        left = int(re.search(r"position:sticky;left:(\d+)px", second).group(1))
+        self.assertEqual(left, width - 1, "the second column lies 1 px over the end of the first")
+        # Each of them covers what moves under it: its own ground, also in a selected and in a pointed-at row
+        # (whose every cell but the map's gets the row's ground), above the cells that move.
+        for rule in (lead, second):
+            self.assertIn("background:var(--surface)", rule)
+            self.assertIn("z-index:1", rule)
+        self.assertIn(".adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}", css)
+        self.assertIn(".adv-scroll tr.click:hover td:not(.adv-cell){background:var(--surface-2)}", css)
+        self.assertIn(".adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}", css)
+        # The letter's box fits the first column with its padding: nothing of it lies under the second.
+        self.assertIn("padding:3px 0 3px 4px", lead)
+        self.assertIn(".adv-letter{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 3px;",
+                      css)
+        self.assertLessEqual(4 + 16, left)
+
+    def test_every_switch_is_made_where_it_gets_its_name(self):
+        """A switch's name for a screen reader is its visible label (RB.switchEl gives it). No screen builds a
+        switch of its own, and the one switch with a tip keeps the tip as a tip."""
+        made = 0
+        for name in ["app.js", "charts.js", "shots.js"] + ADVANCED + ["views/%s.js" % view for view in VIEWS]:
+            code = read(name)
+            if name != "app.js":
+                self.assertNotIn('role: "switch"', code, name)
+            made += code.count("RB.switchEl(")
+        self.assertGreaterEqual(made, 9)
+        self.assertIn('"aria-label": typeof label === "string" && label ? label : null,', read("app.js"))
+        run = read("views/run.js")
+        self.assertIn('const pictures = RB.switchEl("Screenshots", form.screenshots,', run)
+        self.assertIn('{disabled: !form.warm, title: "Needs the warm lap"});', run)
+        # The dialog "Page settings" names its two switches itself: their words stand beside them.
+        self.assertIn('el.setAttribute("aria-label", label);', read("views/advanced.js"))
 
 
 if __name__ == "__main__":

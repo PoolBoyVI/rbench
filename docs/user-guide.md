@@ -520,16 +520,19 @@ run or Play once: while one of them runs it says so and shows no run. "Open the 
 "Page settings" is off at first: "Then no click is needed after Start: rbench shows this tab's live view by
 itself."
 
-"Measured frames while a run flies" in "Page settings" is off at first too: "With this on, the Live view also shows
-measured frames: while it is open during a run, rbench reads the newest part of the frame file about once a second.
-This is new and what it costs on your PC is not proven yet: leave it off for runs you want to compare. The table's
-column Frame file read during the run shows which runs were flown with it." A second sentence always stands under
-it: "Measured frames show during a run only when rbench itself records them (Settings, Frame capture: Direct,
-rbench started as administrator). With the capture helper, the usual way, they come when the run ends." The
-measured frames are a preview, one candle a second in the runner's colour under the grey lines; the last second of
-a run is not shown live. Where the frame file cannot be read during a run, one sentence under the chart says so
-and only the game's own figures are shown. That is so whenever the capture helper records the frames (the
-administrator prompt of the Run tab): the helper keeps the frame file in its own folder until the run ends.
+A run shows no measured frames while it flies. The chart's own sentence says why: "The frame file cannot be read
+while the recorder writes it. Measured frames come when the run ends." That is so with every kind of frame capture,
+no setting changes it, and it is no fault of the run: PresentMon, which records the frames, shares its file with no
+other program until it stops. rbench does not read the frame file before that.
+
+Only fake mode (see "Fake mode" below) can show measured frames during a run, and only when its made-up frame file
+grows while the run flies (`RBENCH_FAKE_GROW=1`). "Page settings" then has one more switch, "Measured frames while a
+run flies", off at first: "Fake mode only. With this on, the Live view also shows measured frames while a run flies:
+rbench reads the newest part of the frame file about once a second. The table's column Frame file read during the
+run shows which runs were flown with it." Under it stands: "A real run cannot show them: the frame file cannot be
+read while the recorder writes it, so its measured frames come when the run ends." The measured frames are a
+preview, one candle a second in the runner's colour under the grey lines; the last second of a run is not shown
+live. A real rbench has no such switch, and a switch left on in fake mode changes nothing in a real run.
 
 **What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
 run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2

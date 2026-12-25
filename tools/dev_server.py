@@ -25,8 +25,11 @@ the setup as done (the main screens instead of the wizard).
 
 To see the Advanced screen's Live view in fake mode, set two environment variables before the start and fly a job
 from the Run screen: RBENCH_FAKE_LIVELY=1 (the fake runner's own figures move as a real runner's do: its frame
-rate, shaders being built, a hitch) and RBENCH_FAKE_GROW=1 (the fake capture's frame file grows while a run flies,
-so that "Measured frames while a run flies" of the page's settings has frames to read).
+rate, shaders being built, a hitch) and RBENCH_FAKE_GROW=1 (the fake capture's frame file grows while a run flies).
+Only with RBENCH_FAKE_GROW=1 does the dialog "Page settings" offer the switch "Measured frames while a run flies",
+and only such a fake run shows measured frames while it flies. A real run never does: the recorder keeps the frame
+file for itself while it writes (found on a real PC with tools\probe_frame_file.py), so rbench does not read
+that file before the run ends, and a real rbench has no such switch.
 """
 import argparse
 import os

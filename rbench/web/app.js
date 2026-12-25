@@ -162,9 +162,12 @@
   RB.loading = text => h("p", {class: "loading"}, text || "Loading...");
 
   // A switch (role=switch): Enter and Space toggle it; onChange gets the new value.
+  // A switch says its label as its name itself: left to the browser, a screen reader may be told the tip instead
+  // (the title, as "Needs the warm lap" of Screenshots). The tip stays what it is: the switch's description.
   RB.switchEl = (label, checked, onChange, opts = {}) => {
     const el = h("div", {class: "switch", role: "switch", "aria-checked": checked ? "true" : "false",
                          tabindex: opts.disabled ? -1 : 0, "aria-disabled": opts.disabled ? "true" : null,
+                         "aria-label": typeof label === "string" && label ? label : null,
                          title: opts.title || null}, h("span", {class: "knob"}), label);
     const toggle = () => {
       if (el.getAttribute("aria-disabled") === "true") return;
@@ -414,7 +417,13 @@
   // ------------------------------------------------------------------ runners: names and colours
 
   RB.loadRunners = async () => {
+    const had = new Set((RB.data.runners || []).map(r => r.color));
     RB.data.runners = await RB.api.get("/api/runners");
+    // A colour lent to a runner outside the library that the library has now given to one of its own goes back:
+    // the borrower is lent another at its next use.
+    for (const [id, color] of [...looseColors]) {
+      if (!had.has(color) && RB.data.runners.some(r => r.color === color)) looseColors.delete(id);
+    }
     return RB.data.runners;
   };
   RB.runner = id => (RB.data.runners || []).find(r => r.id === id) || null;
@@ -423,17 +432,23 @@
     if (found) return found.display_name || found.id;
     return fallback || String(id || "-");
   };
-  // A runner that is not in the library (runs kept after it was removed, or imported) gets the next palette colour
-  // no library runner uses, the same one for the whole session, so that two such runners never share the grey.
+  // A runner of the library has the colour the library gave it, and keeps it. A runner that has runs but is not
+  // in the library (runs kept after it was removed, or copied from another PC) is lent a colour of the same set
+  // for as long as the page is open: the first one that no runner has, of the library or not, so that every runner
+  // has its own. The rule when there are more runners than colours: it shares the colour that the fewest runners
+  // have by then, the earliest of the set among equals. Every part of every tab asks RB.colorOf.
   const LOOSE_PALETTE = ["#338ced", "#e76624", "#00a888", "#c46fd6", "#c9a227", "#e05d8b"];
   const looseColors = new Map();
   function looseColor(id) {
     const key = String(id || "");
     if (!key) return RB.NEUTRAL;
     if (!looseColors.has(key)) {
-      const used = new Set((RB.data.runners || []).map(r => r.color).filter(Boolean).concat([...looseColors.values()]));
-      const free = LOOSE_PALETTE.find(c => !used.has(c));
-      looseColors.set(key, free || LOOSE_PALETTE[looseColors.size % LOOSE_PALETTE.length]);
+      const library = RB.data.runners || [];
+      // What is taken: the library's colours, and what is lent to runners that are still outside the library.
+      const taken = library.map(r => r.color).filter(Boolean).concat(
+        [...looseColors].filter(([other]) => !library.some(r => String(r.id) === other)).map(([, color]) => color));
+      const users = color => taken.filter(other => other === color).length;
+      looseColors.set(key, LOOSE_PALETTE.reduce((best, color) => (users(color) < users(best) ? color : best)));
     }
     return looseColors.get(key);
   }
@@ -634,6 +649,55 @@
     updateChrome();
     return RB.data.app;
   };
+  // ---- the tab row. Ten tabs do not fit a narrow window: the row then moves sideways under the pointer's wheel,
+  // fades out at an edge that cuts tabs off (app.css, .tabs.cut-left and .cut-right) and keeps the open tab in
+  // sight. Where every tab fits, nothing of this shows.
+  const TAB_PEEK = 28;                  // px of the next tab that stay in sight beside it: the fade lies on them
+  const WHEEL_LINE_PX = 40;             // one notch of a wheel that counts in lines
+  /** Which edges of the row cut tabs off: [left, right]. */
+  RB.tabCuts = (scrollLeft, clientWidth, scrollWidth) =>
+    [scrollLeft > 1, scrollLeft + clientWidth < scrollWidth - 1];
+  /** How far the row must move so that a tab is in sight whole, clear of the fade (0: it is). row and tab:
+      {left, right} on the screen; before, after: the tab has a neighbour on that side. */
+  RB.tabShift = (row, tab, before, after) => {
+    const left = tab.left - (before ? TAB_PEEK : 0), right = tab.right + (after ? TAB_PEEK : 0);
+    return left < row.left ? left - row.left : right > row.right ? right - row.right : 0;
+  };
+  /** How far a turn of the wheel moves the row sideways; 0 when the page should move as ever: every tab fits, the
+      user zooms (Ctrl), or the turn is sideways already, which the row follows by itself. */
+  RB.tabWheel = (ev, clientWidth, scrollWidth) => {
+    if (scrollWidth <= clientWidth || ev.ctrlKey || Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return 0;
+    return ev.deltaY * (ev.deltaMode === 1 ? WHEEL_LINE_PX : ev.deltaMode === 2 ? clientWidth : 1);
+  };
+  function tabEdges() {
+    const row = document.getElementById("tabs");
+    const [left, right] = RB.tabCuts(row.scrollLeft, row.clientWidth, row.scrollWidth);
+    row.classList.toggle("cut-left", left);
+    row.classList.toggle("cut-right", right);
+  }
+  /** Bring a tab of the row into sight (the open one without an argument). Only the row moves, never the page. */
+  function showTab(tab) {
+    const row = document.getElementById("tabs");
+    tab = tab || row.querySelector('[aria-selected="true"]');
+    if (tab && tab.parentNode === row) {
+      row.scrollLeft += RB.tabShift(row.getBoundingClientRect(), tab.getBoundingClientRect(),
+                                    !!tab.previousElementSibling, !!tab.nextElementSibling);
+    }
+    tabEdges();
+  }
+  function watchTabs() {
+    const row = document.getElementById("tabs");
+    window.addEventListener("resize", () => showTab());             // another width: the open tab stays in sight
+    row.addEventListener("scroll", tabEdges, {passive: true});
+    row.addEventListener("wheel", ev => {
+      const by = RB.tabWheel(ev, row.clientWidth, row.scrollWidth);
+      if (!by) return;
+      ev.preventDefault();                                           // the row moves in the page's place
+      row.scrollLeft += by;
+    }, {passive: false});
+    // A tab the keyboard reaches is brought into sight. Not after a click: the row would move under the pointer.
+    row.addEventListener("focusin", ev => { if (ev.target.matches(":focus-visible")) showTab(ev.target); });
+  }
   let besideTabs = "";
   function updateChrome() {
     const app = RB.data.app;
@@ -660,8 +724,7 @@
     const beside = `${text}|${!!(app && app.fake)}`;
     if (beside !== besideTabs) {
       besideTabs = beside;
-      const chosen = document.querySelector('#tabs [aria-selected="true"]');
-      if (chosen) chosen.scrollIntoView({inline: "nearest", block: "nearest"});
+      showTab();
     }
     const banner = document.getElementById("topBanner");
     const update = app && app.update;
@@ -723,8 +786,7 @@
       "aria-selected": id === active ? "true" : "false", "aria-controls": "main", tabindex: id === active ? 0 : -1,
       onclick: () => RB.go(id)}, title)));
     // Ten tabs do not fit a narrow window: the row moves so that the chosen tab is in sight.
-    const chosen = document.getElementById("tab-" + active);
-    if (chosen) chosen.scrollIntoView({inline: "nearest", block: "nearest"});
+    showTab(document.getElementById("tab-" + active));
   }
   function render() {
     const route = parseHash();
@@ -900,6 +962,7 @@
 
   async function boot() {
     layoutUntilLoaded();
+    watchTabs();
     renderTabs(parseHash().tab || "home");
     await RB.refreshState();
     try { await RB.loadRunners(); } catch (_e) { RB.data.runners = []; }

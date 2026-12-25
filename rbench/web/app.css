@@ -29,6 +29,17 @@ a{color:var(--focus)}
 .tab:hover{color:var(--text);background:var(--surface-2)}
 .tab[aria-selected="true"]{color:var(--text);background:var(--surface-3)}
 .tab[aria-selected="true"]::after{content:"";position:absolute;left:14px;right:14px;bottom:-6px;height:2px;background:var(--text);border-radius:2px}
+/* A narrow window cuts tabs off: at that edge, and only there, the row fades into a soft band (app.js sets the two
+   classes and keeps the open tab clear of it). 24 px is less than half of the narrowest tab. The band is what
+   shows where the cut tab has no letter under the fade. */
+.tabs.cut-left,.tabs.cut-right{--dim:rgba(0,0,0,.35);--band:var(--line-strong);background-image:var(--edge);
+  -webkit-mask-image:var(--fade);mask-image:var(--fade)}
+.tabs.cut-left{--fade:linear-gradient(to right,var(--dim),#000 24px);
+  --edge:linear-gradient(to right,var(--band),transparent 24px)}
+.tabs.cut-right{--fade:linear-gradient(to left,var(--dim),#000 24px);
+  --edge:linear-gradient(to left,var(--band),transparent 24px)}
+.tabs.cut-left.cut-right{--fade:linear-gradient(to right,var(--dim),#000 24px,#000 calc(100% - 24px),var(--dim));
+  --edge:linear-gradient(to right,var(--band),transparent 24px,transparent calc(100% - 24px),var(--band))}
 .pill{display:inline-flex;align-items:center;gap:8px;padding:5px 12px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);color:var(--text-2);font-size:12.5px;white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
 .dot.dashed{border:1.5px dashed var(--text-2);background:none}
@@ -281,7 +292,9 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-side > .card{display:flex;flex-direction:column;min-height:0}
 .adv-side > .card:first-child{flex:0 1 auto;max-height:55%}
 .adv-side > .card:last-child{flex:1 1 0}
-.adv-side .adv-watch,.adv-side .table-wrap{overflow:auto;min-height:0}
+/* position: the words for screen readers in a row that is scrolled out of its list are cut off with the row.
+   Without it they stand on the page itself, below its end, and the page can be scrolled past its footer. */
+.adv-side .adv-watch,.adv-side .table-wrap{overflow:auto;min-height:0;position:relative}
 .adv-side thead th{position:sticky;top:0;background:var(--surface);z-index:1}
 .adv-tableslot{grid-area:table;min-width:0}
 .adv-board[data-layout="chart"]{grid-template-areas:"chart side"}
@@ -362,7 +375,9 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-scroll thead th{position:sticky;top:0;background:var(--surface);z-index:2}
 .adv-scroll .adv-lead{position:sticky;left:0;width:22px;min-width:22px;padding:3px 0 3px 4px;background:var(--surface);
   z-index:1}
-.adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:22px;background:var(--surface);z-index:1}
+/* The second column stays 1 px over the first one's end, not at it: where Windows scales the page (125 %, 175 %)
+   the two met between two pixels, and bits of the columns that move under them showed in the gap. */
+.adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:21px;background:var(--surface);z-index:1}
 .adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}
 .adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}
 /* Grey words on the selected ground, and the search field's only label, in a grey that can be read there (4.5 to 1

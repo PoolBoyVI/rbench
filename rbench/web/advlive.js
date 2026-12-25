@@ -89,8 +89,17 @@
   /** Whether the user switched measured frames on (the page's settings; off at first, and off without settings). */
   live.wanted = settings => !!settings && !!settings.live && settings.live.measured === true;
   /** The view's question to the engine, after the "?": the points after this number, and measured=1 only while
-      the user's switch is on. That flag is all that lets rbench open the growing frame file of a flying run. */
+      the user's switch is on. Without that flag rbench opens no growing frame file; with it, only the file of a
+      fake-mode run that can be read while it is written (a real run's is never looked at while it is recorded). */
   live.query = (after, settings) => `after=${after}&measured=${live.wanted(settings) ? 1 : 0}`;
+  /** Whether measured candles belong to the view now: the user's switch is on, and the engine reads the frame file
+      or has read some of this pass. A real run has neither, whatever the switch still says from a fake-mode
+      session. */
+  live.candles = (state, wanted) => {
+    const pass = state.pass ? state.pass.pass : null;
+    return !!wanted && (["waiting", "on"].includes(state.frames.state) || state.points.some(
+      point => point.pass === pass && point.kind === "stretch" && point.source === "measured"));
+  };
   /** Whether the app's own events are ahead of the engine's answer: a job runs, and its run of the moment is not
       the one the answer tells of (before the first run's game is started, and between two runs, while the answer
       still tells of the run that ended). The view then is the new run's, which is starting. */
@@ -243,9 +252,14 @@
   };
   /** The sentence of the chart's card. candles: measured frames are drawn. told: the run's end is told (the
       event stream has its `finished`): nothing is to come any more, so the half that promises the run's figures
-      goes (a run that failed or was stopped gets none, and a complete run has them already). */
-  live.cardWords = (candles, told) => (candles ? T.withMeasured : T.gameOwn)
-    + (told ? "" : " " + (candles ? T.withMeasuredNext : T.gameOwnNext));
+      goes (a run that failed or was stopped gets none, and a complete run has them already). note: the engine's
+      sentence about the frame file, or null. Without candles it stands here, where the candles would be explained,
+      and is itself what says when the measured figures come: said once, and never as a fault of the run. */
+  live.cardWords = (candles, told, note) => (candles ? T.withMeasured : T.gameOwn)
+    + (told ? "" : " " + (candles ? T.withMeasuredNext : note || T.gameOwnNext));
+  /** The engine's sentence about the frame file as a line under the chart: only beside candles, when the reading
+      stopped during the run. Without candles the card's own sentence says it (cardWords). */
+  live.noteUnder = (candles, note) => (candles && note) || null;
   /** The table's settings for "Show its runs": the job's runs and nothing that could hide one of them (the
       user's filters and search text go; the columns and the sorting stay). */
   live.jobTable = (table, job) => Object.assign({}, table,
@@ -606,18 +620,15 @@
         chart();
         // Once the flights are over nothing here is live any more: the card says what it shows.
         chartTitle.textContent = now.state === "ended" ? T.flown : T.title;
-        const pass = now.pass ? now.pass.pass : null;
-        const candles = wanted() && (["waiting", "on"].includes(now.frames.state) || now.points.some(
-          point => point.pass === pass && point.kind === "stretch" && point.source === "measured"));
+        const candles = live.candles(now, wanted());
         const run = runOf();
-        sub.textContent = live.cardWords(candles, now.state === "ended" && !!run && !!run.finished);
+        sub.textContent = live.cardWords(candles, now.state === "ended" && !!run && !!run.finished, now.frames.note);
         const game = {name: T.gameKey, color: RB.NEUTRAL, line: "solid"};
         RB.fill(legend, RB.charts.legend(candles
           ? [{name: T.measuredKey, color: run ? RB.colorOf(run.runner) : RB.NEUTRAL}, game] : [game]));
         RB.fill(tableBox, table(now.pass ? live.rows(now, now.pass.pass) : []));
         RB.fill(passesBody, live.passRows(now, run).map(passRow));
-        // The frame file's sentence only for a user who asked for measured frames.
-        say(frameNote, wanted() ? now.frames.note : null);
+        say(frameNote, live.noteUnder(candles, now.frames.note));
         say(droppedNote, now.dropped > 0 ? T.dropped : null);
         say(costNote, live.costWords(now.cost));
       };

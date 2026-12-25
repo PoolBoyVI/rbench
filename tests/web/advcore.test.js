@@ -639,3 +639,36 @@ test("a measured pass is flying: from its first event until the game was stopped
   assert.strictEqual(A.measuredFlying(job("running", finished)), false);
   assert.strictEqual(A.measuredFlying(job("complete", run(measured))), false);
 });
+
+test("a clicked row is held where it is while the board above it changes its height", () => {
+  const stay = A.stay();
+  assert.strictEqual(stay.holding(), false);
+  assert.strictEqual(stay.shift([900, 900, 400]), 0, "nothing is held: the page is never moved");
+  // The marks of a row: the row itself, the row found again by its key, its part of the board.
+  stay.hold([708, 708, 406], 234);
+  assert.strictEqual(stay.shift([708, 708, 406]), 0);
+  // The chart above became 131 px taller: the page follows by as much.
+  assert.strictEqual(stay.shift([838.9, 838.9, 537]), 131);
+  assert.strictEqual(stay.scrolled(365, true), true, "the page was put there for the row: it is still held");
+  // The chart's answer comes later and the card shrinks: back by as much.
+  assert.strictEqual(stay.shift([646, 646, 344]), -62);
+  // The list was drawn anew: the clicked element is gone, the row with its key stands for it; without that, its part.
+  assert.strictEqual(stay.shift([null, 737.4, 435]), 29);
+  assert.strictEqual(stay.shift([null, null, 506]), 100);
+  assert.strictEqual(stay.shift([null, null, null]), 0);
+  assert.strictEqual(stay.shift([undefined, 708]), 0);
+  // A page at its end could not follow all the way: where it was left is not the user's doing, and the place
+  // that is wanted stays for the next change.
+  assert.strictEqual(stay.scrolled(336, true), true);
+  assert.strictEqual(stay.shift([737, 737, 435]), 29);
+  assert.strictEqual(stay.scrolled(336.4, false), true, "a part of a pixel is no scroll");
+  // The user scrolls the page: the place is theirs now, and a later change of the board moves nothing.
+  assert.strictEqual(stay.scrolled(216, false), false);
+  assert.deepStrictEqual([stay.holding(), stay.shift([900, 900, 600])], [false, 0]);
+  stay.hold([500, null, 300], 0);
+  stay.drop();
+  assert.deepStrictEqual([stay.holding(), stay.shift([600, null, 400]), stay.scrolled(50, true)], [false, 0, false]);
+  // A mark that was not there when the row was clicked is never measured against.
+  stay.hold([null, null, 300], 0);
+  assert.strictEqual(stay.shift([700, 700, 340]), 40);
+});
