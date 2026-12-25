@@ -407,16 +407,21 @@ shows its zones.
   digits, `.`, `_` and `-`, and a copy made in Explorer ("... - Copy") has a blank. Rename such a folder to see it.
 
 **The base, and the change against it.** "Base" is "The build before (same runner)" at first. The other choices
-are "The run before (same build)", the selected run and the selected run's build. A change is 100 x (figure - base)
-/ base, and it always has a sign and a figure: a triangle that points up is faster, a triangle that points down is
-slower, two level bars are about the same ("within the noise", or "no clear change" when the frame rate moved and
-the median frame time did not move with it). Faster and slower are called by Compare's 3 % rule; a change also
+are "The run before (same build)", the selected run and the selected run's build. A build as the base is what
+Compare takes for a build when no run is ticked: the valid runs of the build's last job that has a valid run, and
+the median of their figures ("build alder v1.0.0, median of 3 runs"). An older job of the same build does not
+count, as it does not in Compare. A change is 100 x (figure - base) / base, and it always has a sign and a figure:
+a triangle that points up is faster, a triangle that points down is slower, two level bars are about the same
+("within the noise", or "no clear change" when the frame rate moved and the median frame time did not move with
+it). A change under about 3 % counts as the same: faster and slower are called by Compare's 3 % rule, which
+measures the faster of the two against the slower, so a row that shows -2.9 % can read "slower". A change also
 counts as "within the noise" while it is inside what the base's own runs differ by, and the words then say so
 ("within the noise (+13.2 %): the base's 3 runs differ by 32.6 %"). The tag "differs" with a hollow sign marks a
 pair that Compare would not rank together; point at it to read why. In "Newest runs" the hollow sign stands alone.
-The word, and with it the sign, judges the frame rate. The columns "Median vs base" and "1 % low vs base" show
-their own figure beside that sign, and their words name it: "1 % low 18.0 % lower than the base's; by the frame
-rate: 9.8 % faster than the base". "Page settings" can show the changes with "No colour".
+The word, and with it the sign, judges the frame rate, and the sign stands in the frame rate's own column alone.
+The columns "Median vs base" and "1 % low vs base" show their own figure with its plus or minus and no sign, and
+their words name it: "1 % low 18.0 % lower than the base's; by the frame rate: 9.8 % faster than the base". "Page
+settings" can show the changes with "No colour".
 
 When the run that is the base is no longer there (its folder was deleted), or the build that is the base has no
 valid flight, a line above the charts says so. Every change is then shown against the build before until you
@@ -456,7 +461,9 @@ choose another base, or take the build before with the button in that line.
   together share one box: it shows their letter when they are of one kind, else how many they are ("2", "4"),
   and pointing at the box reads each of them. Dotted lines are the quarters of the zone. `~` before a letter or a
   number means "About here": the moment is known only to about a tenth of a second. The legend names what is in
-  view; click a kind there to switch it off or on.
+  view; click a kind there to switch it off or on. A mark shows none of your folders, and rbench's warning that a
+  window of another program lay over the game does not name that program here: it ends "a window of another
+  program lies over the game; harness.log names it".
 - **Lower charts.** Six can be ticked under the chart, each on the same time line: "Stutters" (the time lost to
   stutters), "Never shown" (frames that never reached the screen), "Shaders being built" (the game's own reports),
   "Video memory", "RAM" and "Frame rate" (the line is what rbench measured, the grey lines are the game's own
@@ -486,10 +493,11 @@ scale: a flatter line is a steadier run.
 timed run is set against none. A hollow sign marks two that Compare would not rank together.
 
 **Rows: Map** shows the table's runs as a map of zones against runs: each cell is the change of the zone's frame
-rate against the base, in percent. The colours change at 3, 6 and 12 %. A cell that compares runs whose conditions
-differ has no colour and a dashed edge; an empty cell is a zone the run did not fly; `-` means there is nothing to
-set against. A timed run has no zones: its row is empty but for its own change under "Mean of zones". The figure
-stands in every cell, so the map can be read with "No colour" too.
+rate against the base, in percent. The colours change at about 3, 6 and 12 %. A cell that compares runs whose
+conditions differ has no colour and a dashed edge; an empty cell is a zone the run did not fly; `-` means there is
+nothing to set against. A timed run has no zones: its row is empty but for its own change under "Mean of zones".
+The figure stands in every cell, so the map can be read with "No colour" too: the cells are shades of grey then,
+and the key says "the shades change at about 3, 6 and 12 %".
 
 **Live** shows what is known while a run flies; nothing in it needs a click. Its banner says: "Do not click in
 rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second screen
@@ -501,8 +509,9 @@ reads "Starting", between two flights it names the zone that comes next ("Zone 2
 seconds: one grey level line for each report and a thin line up for a hitch. A hitch has the mark **H** and a draw
 that waited for a shader the mark **W**, each with its length in ms ("H 140"). "Table" in the chart's head lists
 every report, hitch, shader wait and memory reading of the pass, and a line under the chart says how often this view
-asked rbench. "Passes of this run" lists every pass with the game's own figures. rbench's measured figures and the
-verdict come when the run ends. When the job is over the last run stays on screen under "The job is over: 3 of 3
+asked rbench. "Passes of this run" lists every pass with the game's own figures; the pass that was being flown
+when a run was stopped reads "stopped", not "failed". rbench's measured figures and the verdict come when the run
+ends. When the job is over the last run stays on screen under "The job is over: 3 of 3
 runs flown.", the chart's head reads "The pass that flew last", and "Show its runs" lists the job's runs in the
 table. When not every run flew to its end the line counts as the Run tab does: "The job is over: 0 of 2 runs
 complete; 2 failed." The view follows only the flights of a job started in this window. It does not follow a timed
@@ -513,19 +522,22 @@ itself."
 "Measured frames while a run flies" in "Page settings" is off at first too: "With this on, the Live view also shows
 measured frames: while it is open during a run, rbench reads the newest part of the frame file about once a second.
 This is new and what it costs on your PC is not proven yet: leave it off for runs you want to compare. The table's
-column Frame file read during the run shows which runs were flown with it." The measured frames are a preview, one
-candle a second in the runner's colour under the grey lines; the last second of a run is not shown live. Where the
-frame file cannot be read during a run, one sentence under the chart says so and only the game's own figures are
-shown. That is so whenever the capture helper records the frames, which is the usual way (the administrator prompt
-of the Run tab): the helper keeps the frame file in its own folder until the run ends. Measured frames show during
-a run only when rbench itself records them, that is with the backend Direct and rbench started as administrator
-(Settings, Frame capture).
+column Frame file read during the run shows which runs were flown with it." A second sentence always stands under
+it: "Measured frames show during a run only when rbench itself records them (Settings, Frame capture: Direct,
+rbench started as administrator). With the capture helper, the usual way, they come when the run ends." The
+measured frames are a preview, one candle a second in the runner's colour under the grey lines; the last second of
+a run is not shown live. Where the frame file cannot be read during a run, one sentence under the chart says so
+and only the game's own figures are shown. That is so whenever the capture helper records the frames (the
+administrator prompt of the Run tab): the helper keeps the frame file in its own folder until the run ends.
 
 **What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
 run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2
 seconds of the measured lap." For a run whose frame file was never read the table says "rbench has not read this
 run's frames yet."; selecting the run reads them, but not while a benchmark runs. "This run has no frame file."
-means that there are no frames to show: the run's figures are in the table.
+means that there are no frames to show: the run's figures are in the table. A run folder that came from someone
+else, or was changed by hand, can hold something rbench cannot use. The chart's place then says "A file of this
+run holds something rbench cannot use, so its frames cannot be shown (logs\api.log says what)."; when only the
+marks are lost, the same is said of them under the chart. The other runs are not touched by it.
 
 **Where it is kept.** The page remembers how you left it: columns, sorting, filters and filter sets, the chart's
 choices, the base, the layout and the colours. rbench writes that to `advanced-page.json` in the data folder half a

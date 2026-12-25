@@ -704,6 +704,18 @@ def _keep_frames(cfg, run_dir, log):
     except Exception as error:
         log("the frames were not kept for the Advanced page (%s: %s); the page reads them when it is opened"
             % (type(error).__name__, error))
+    except KeyboardInterrupt:           # Ctrl+C in the run's last second: the run is over and stays as it is
+        log("the frames were not kept for the Advanced page (interrupted); the page reads them when it is opened")
+
+
+def _keep_frames_at_the_end(run, status, log):
+    """The last thing a run does, AFTER its clean-up: its record is saved for the last time, its lock is free and
+    the PC is no longer kept awake, so that nothing of the run waits for the second reading of its frame file.
+    Not after a stop, an abort or a hurry: somebody wants the PC back, and the page reads the frames itself when
+    it is opened. It gets no record and raises nothing: it cannot fail, mark or change the run."""
+    if status == "aborted" or run.abort is not None or run.hurry:
+        return
+    _keep_frames(run.cfg, run.run_dir, log)
 
 
 def check_counts(run_dir):
@@ -2033,6 +2045,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     state.lock_taken = time.time()
     restore = lambda: None              # noqa: E731
     status, failure = "failed", None
+    analysed = False
     try:
         if install_handlers:
             restore = _install_handlers(state)
@@ -2093,8 +2106,7 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         # ---- 8. analyse, also a failed run, for the passes that finished
         if not state.hurry:
             state.flags += summarize(state.run_dir, log)
-            if not state.hurry:         # the console began to close during the analysis: the clean-up comes first
-                _keep_frames(state.cfg, state.run_dir, log)
+            analysed = True
     except KeyboardInterrupt:
         log("interrupted during the analysis")
         state.flags.append("analysis_interrupted")
@@ -2105,6 +2117,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         return _finished_event(log, status, EXIT_CODES.get(status, 1))
     status = state.record.get("status", status)
     failure = state.record.get("failure", failure)
+    if analysed:                        # ---- 10. for the Advanced page, when the run itself is over
+        _keep_frames_at_the_end(state, status, log)
     figures = result_line(state.run_dir)
     log("run %s: %s%s%s" % (state.record["id"], status,
                            (" (%s: %s)" % (failure["code"], failure["detail"])) if failure else "",

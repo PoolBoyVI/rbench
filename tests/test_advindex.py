@@ -21,7 +21,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import advcache, advindex, analyse, logcheck, report
+from rbench import advcache, advindex, analyse, logcheck, report, runners
 from test_analyse import build_run
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -1523,6 +1523,131 @@ class Change(Runs):
         lone = [change for change in zones.values() if change["why"] == ["The base did not fly zone 5."]]
         self.assertEqual([(change["against"]["spread_fps_pct"], change["against"]["runs"]) for change in lone],
                          [(None, 2)])
+
+    def flights(self, *made):
+        """Flights of the build rel-x made in memory, each (id, day of December, job, frame rate, other cells),
+        and one flight of the newer build rel-y at 112 fps ("row"): an index that holds them."""
+        entries = [variant(self.entries[A1], run_id, "2026-12-%02dT00:00:00Z" % day, fps=fps, p50_ms=1000.0 / fps,
+                           build="rel-x", job=job, zone_cells={"fps": fps, "p50_ms": 1000.0 / fps}, **dict(more))
+                   for run_id, day, job, fps, more in made]
+        entries.append(variant(self.entries[A1], "row", "2026-12-28T00:00:00Z", fps=112.0, p50_ms=1000.0 / 112.0,
+                               build="rel-y", job="J-row", zone_cells={"fps": 112.0, "p50_ms": 1000.0 / 112.0}))
+        return self.held(entries)
+
+    def against_x(self, index, rows="runs"):
+        changes, base = self.changes(index, rows=rows, base={"kind": "build", "runner": "alder", "build": "rel-x"},
+                                     runs=["row"])
+        return changes, base
+
+    def test_a_build_is_the_repeats_of_its_newest_job_as_compare_takes_them(self):
+        """Not every valid flight of the build ever flown: an old job at another frame rate moved the median and
+        widened the noise until a gain of 11 % read "within the noise". The Compare tab takes a build's last job
+        with all its repeats when no run is chosen, and this page takes the same runs by the same function."""
+        made = [("old1", 1, "J-old", 60.0, {}), ("old2", 2, "J-old", 63.0, {}),
+                ("new1", 20, "J-new", 100.0, {}), ("new2", 21, "J-new", 102.0, {})]
+        index = self.flights(*made)
+        changes, base = self.against_x(index)
+        self.assertEqual((base["runs"], base["spread_fps_pct"]), (2, round(100.0 * 2.0 / 101.0, 1)))
+        slow, quick = 1000.0 / 100.0, 1000.0 / 102.0                # the two median frame times
+        self.assertEqual(base["spread_p50_pct"], round(100.0 * (slow - quick) / ((slow + quick) / 2), 1))
+        self.assertEqual((changes["row"]["fps_pct"], changes["row"]["word"]), (percent(112.0, 101.0), "faster"))
+        self.assertEqual(changes["row"]["against"], base)
+        # ... of each zone too
+        zones, _base = self.against_x(index, rows="zones")
+        for change in zones.values():
+            self.assertEqual((change["fps_pct"], change["word"], change["against"]["runs"],
+                              change["against"]["spread_fps_pct"]), (percent(112.0, 101.0), "faster", 2, 2.0))
+        # Without the old job nothing changes: it does not count.
+        alone, base_alone = self.against_x(self.flights(*made[2:]))
+        self.assertEqual((alone["row"], base_alone), (changes["row"], base))
+        # The runs are those of Compare's own function, asked for this build's flights, newest first.
+        rows = [{"id": run_id, "runner": "alder", "verdict": "valid_with_warnings", "mode": "route", "start": "save",
+                 "status": "complete", "job": job} for run_id, _day, job, _fps, _more in reversed(made)]
+        self.assertEqual(report.latest_repeats(rows), ["new2", "new1"])
+        # A flight of the old job is set against the newest job like any other row.
+        changes, _base = self.changes(index, base={"kind": "build", "runner": "alder", "build": "rel-x"})
+        self.assertEqual((changes["old1"]["fps_pct"], changes["old1"]["word"]), (percent(60.0, 101.0), "slower"))
+        # "The build before" is the same build, taken the same way.
+        changes, _base = self.changes(index, base={"kind": "build_before"}, runs=["row"])
+        self.assertEqual(changes["row"]["against"], base)
+
+    def test_a_build_whose_newest_job_has_no_valid_flight(self):
+        """Compare goes by the newest VALID flight and takes that flight's job: so does a base build."""
+        bad = {"verdict": "invalid"}
+        cases = (
+            # the newest job failed altogether: the job before it, which has valid flights
+            ([("a1", 1, "J-a", 100.0, {}), ("a2", 2, "J-a", 102.0, {}), ("b1", 20, "J-b", 50.0, bad),
+              ("b2", 21, "J-b", 51.0, bad)], 2, 101.0),
+            # one valid repeat in the newest job: that one, and the invalid repeat is left out
+            ([("a1", 1, "J-a", 100.0, {}), ("a2", 2, "J-a", 102.0, {}), ("b1", 20, "J-b", 50.0, bad),
+              ("b2", 21, "J-b", 80.0, {})], 1, 80.0),
+            # a run that no job flew is alone, also beside another such run
+            ([("a1", 1, None, 100.0, {}), ("a2", 2, "J-a", 102.0, {}), ("b1", 20, None, 90.0, {})], 1, 90.0),
+            # a repeat that is still being flown is not taken, nor one whose rbench was ended in the middle
+            ([("a1", 1, "J-a", 100.0, {}), ("a2", 2, "J-a", 104.0, {}), ("a3", 3, "J-a", 300.0, {"status": "running"}),
+              ("a4", 4, "J-a", 300.0, {"status": advindex.DID_NOT_END})], 2, 102.0),
+            # a flight that started a new game counts only when the build has no valid flight from a save
+            ([("a1", 1, "J-a", 100.0, {}), ("a2", 2, "J-a", 102.0, {}),
+              ("b1", 20, "J-b", 70.0, {"start": runners.START_NEW_GAME})], 2, 101.0),
+            ([("b1", 20, "J-b", 70.0, {"start": runners.START_NEW_GAME})], 1, 70.0),
+        )
+        for made, runs, median in cases:
+            with self.subTest(flights=[item[0] for item in made]):
+                changes, base = self.against_x(self.flights(*made))
+                self.assertEqual((base["runs"], changes["row"]["fps_pct"]), (runs, percent(112.0, median)))
+                if runs == 1:
+                    self.assertEqual((base["spread_fps_pct"], base["spread_p50_pct"]), (None, None))
+        # No valid flight at all: there is no such base, and the build before passes the build over.
+        none = self.flights(("b1", 20, "J-b", 50.0, bad), ("b2", 21, "J-b", 51.0, bad))
+        with self.assertRaises(advindex.NotFound):
+            self.against_x(none)
+        changes, _base = self.changes(none, base={"kind": "build_before"}, runs=["row"])
+        self.assertEqual((changes["row"]["against"], changes["row"]["why"]), (None, [NOTHING]))
+
+    def test_a_build_base_is_what_compare_shows_for_the_build(self):
+        """On run folders, through both tabs' own code: the runs Compare picks when none is chosen, its median and
+        its repeat spread of a build are the base build's on this page. An older job of the build, 30 % slower,
+        is in neither."""
+        runs = self.copy(A1, A2, B2)
+        for number, source in enumerate((A1, A2)):
+            old = "20261105T1%d0000Z-alder-a" % number
+            shutil.copytree(os.path.join(self.made, source), os.path.join(runs, old))
+
+            def earlier(run, old=old, number=number):
+                run.update(id=old, created_utc="2026-11-05T1%d:00:00Z" % number,
+                           job=dict(run["job"], id="J20261105T100000Z"))
+
+            def slower(results):
+                results["fps_mean_of_zones"] *= 0.7
+                for part in [results["overall"]] + results["zones"]:
+                    part.update(fps_mean=part["fps_mean"] * 0.7, frametime_p50_ms=part["frametime_p50_ms"] / 0.7)
+            edit_json(os.path.join(runs, old, "run.json"), earlier)
+            edit_json(os.path.join(runs, old, "results.json"), slower)
+        index = self.index()
+        index.refresh()
+        self.assertEqual(len(index.entries), 5)
+        picked = report.latest_repeats(report.list_runs(runs))
+        self.assertEqual(sorted(picked), [A1, A2, B2])
+        shown = report.compare_data([os.path.join(runs, run_id) for run_id in picked])
+        build = next(item for item in shown["builds"] if item["build"] == "rel-v1.0.0-0a0a0a0a")
+        self.assertEqual((build["n_used"], sorted(build["runs"])), (2, [A1, A2]))
+        changes, base = self.changes(index, base={"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a"})
+        self.assertEqual(base["runs"], build["n_used"])
+        self.assertAlmostEqual(base["spread_fps_pct"], build["spread_pct"], delta=0.06)
+        self.assertAlmostEqual(base["spread_p50_pct"], build["p50_spread_pct"], delta=0.06)
+        cells = index.entries[B2]["run"]
+        self.assertEqual(changes[B2]["fps_pct"], percent(cells["fps"], build["fps"]))
+        self.assertEqual(changes[B2]["p50_pct"], percent(cells["p50_ms"], build["p50_ms"]))
+        self.assertEqual(changes[B2]["low_pct"], percent(cells["low_1pct_fps"], build["low_1pct_fps"]))
+        zones, _base = self.changes(index, rows="zones", runs=[B2],
+                                    base={"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a"})
+        for zone in index.entries[B2]["zones"]:
+            theirs = next(item for item in build["zones"] if item["zone"] == zone["zone"])
+            change = zones["%s#%d" % (B2, zone["pass"])]
+            self.assertEqual(change["fps_pct"], percent(zone["fps"], theirs["fps"]))
+            self.assertAlmostEqual(change["against"]["spread_fps_pct"], theirs["spread_pct"], delta=0.06)
+        # The older job's flights are rows like any other: about 30 % slower than the build they belong to.
+        self.assertEqual({changes[key]["word"] for key in changes if key.startswith("20261105")}, {"slower"})
 
     def test_a_timed_run_stands_against_a_run_that_is_chosen(self):
         """A timed run records a scene somebody played. It is in no build's flights and has no run before it (the

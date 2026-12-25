@@ -177,6 +177,65 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(runone.EXIT_CODES, {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5})
 
 
+class KeepingFramesTest(unittest.TestCase):
+    """A run keeps its frames for the Advanced page as the last thing it does (runone._keep_frames_at_the_end, called
+    behind the clean-up; tests/test_timed.py and tests/test_advtail.py hold where it stands in a run)."""
+
+    def run_state(self, **more):
+        return types.SimpleNamespace(cfg={"work_dir": "unused"}, run_dir="the run's folder", abort=None, hurry=False,
+                                     **more)
+
+    def test_not_after_a_stop_an_abort_or_a_hurry(self):
+        log = mock.Mock()
+        with mock.patch.object(runone, "_keep_frames") as keep:
+            for status in ("complete", "incomplete", "failed"):     # a failed run's frames are looked at too
+                run = self.run_state()
+                runone._keep_frames_at_the_end(run, status, log)
+                keep.assert_called_once_with(run.cfg, run.run_dir, log)
+                keep.reset_mock()
+            stopped = self.run_state()
+            stopped.abort = ("stop_requested", "a stop was requested by the user")
+            hurried = self.run_state()
+            hurried.hurry = True
+            for run, status in ((self.run_state(), "aborted"), (stopped, "complete"), (stopped, "aborted"),
+                                (hurried, "complete"), (hurried, "failed")):
+                runone._keep_frames_at_the_end(run, status, log)
+            self.assertEqual(keep.call_count, 0, "somebody wants the PC back: the page reads the frames itself")
+        self.assertEqual(log.call_count, 0)
+
+    def test_an_error_in_it_is_one_line_of_the_log(self):
+        advcache = runone.module("advcache")        # the module a run asks, also after a test with stand-in modules
+        run = self.run_state()
+        for error, said in ((RuntimeError("boom"), "RuntimeError: boom"), (ValueError("an odd file"),
+                                                                           "ValueError: an odd file"),
+                            (KeyboardInterrupt(), "interrupted")):
+            lines = []
+            with mock.patch.object(advcache, "keep", side_effect=error):
+                try:
+                    self.assertIsNone(runone._keep_frames_at_the_end(run, "complete", lines.append))
+                except KeyboardInterrupt:           # (caught here: it would end the whole test run)
+                    self.fail("a Ctrl+C in the run's last second went through the run")
+            self.assertEqual(lines, ["the frames were not kept for the Advanced page (%s); the page reads them when "
+                                     "it is opened" % said])
+        lines = []
+        with mock.patch.object(advcache, "keep", return_value=None):       # a run without frames says nothing
+            runone._keep_frames_at_the_end(run, "complete", lines.append)
+        with mock.patch.object(advcache, "keep", return_value=1425):
+            runone._keep_frames_at_the_end(run, "complete", lines.append)
+        self.assertEqual(lines, ["frames kept for the Advanced page (1425 frames)"])
+
+    def test_it_stands_behind_the_clean_up_in_both_kinds_of_run(self):
+        """In the source, as a net under the flown tests: the call follows the clean-up, and nothing between the
+        analysis and the clean-up keeps frames any more."""
+        import inspect
+        from rbench import timed
+        for module, clean_up in ((runone, "_cleanup(state, restore)"), (timed, "_cleanup(state)")):
+            text = inspect.getsource(module._run)
+            self.assertEqual(text.count("_keep_frames"), 1, module.__name__)
+            self.assertLess(text.index(clean_up), text.index("_keep_frames_at_the_end(state, status, log)"),
+                            module.__name__)
+
+
 class ForceAfterStopTest(unittest.TestCase):
     """A Force stop that follows a normal Stop reaches the run (design 2.3: Force stop ends the runner at once):
     while a stop is under way the stop file is read again, at most once a second, and force: true sets hurry."""

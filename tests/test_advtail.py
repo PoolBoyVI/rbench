@@ -680,10 +680,29 @@ class Flown(unittest.TestCase):
     def test_a_run_keeps_its_frames_for_the_page_at_its_end(self):
         """What lets the page show the run that has just flown while the job's next run flies, when no frame file
         may be read for the first time: at its end a run keeps its frames in the cache folder, and says so."""
-        result = self.fly(measured=False)
+        # ... as the last thing it does: behind its clean-up, when its record is saved for the last time, its lock
+        # is free and the PC is no longer kept awake. Nothing of the run waits for this second reading.
+        from rbench import runone, winutil
+        asked = runone.module("advcache")           # the module a run asks
+        seen, awake, keep = {}, [], asked.keep
+
+        def looking(cfg, run_dir):
+            with open(os.path.join(run_dir, "run.json"), "rb") as handle:
+                seen.update(lock=core_support.lock_exists(self.work), record=handle.read(), awake=list(awake))
+            return keep(cfg, run_dir)
+
+        with mock.patch.object(asked, "keep", looking), mock.patch.object(winutil, "keep_awake", awake.append):
+            result = self.fly(measured=False)
         self.assertEqual(result["code"], 0, result["output"])
+        self.assertEqual((seen["lock"], seen["awake"][-1:]), (False, [False]), "the lock free, the PC not kept awake")
+        with open(os.path.join(result["run_dir"], "run.json"), "rb") as handle:
+            self.assertEqual(handle.read(), seen["record"], "the record had been saved for the last time")
         self.assertIn("frames kept for the Advanced page (", result["output"])
         self.assertNotIn("the frames were not kept", result["output"])
+        with open(os.path.join(result["run_dir"], "harness.log"), encoding="utf-8") as handle:
+            lines = [line.split("] ", 1)[1] for line in handle.read().splitlines() if "] " in line]
+        self.assertTrue(lines[-3].startswith("frames kept for the Advanced page ("), lines[-3:])
+        self.assertTrue(lines[-2].startswith("run %s: complete" % result["record"]["id"]), lines[-3:])
         cache = paths.advanced_cache_dir({"work_dir": self.work})
         self.assertEqual(advcache.state(cache, result["run_dir"]), "ready")
         kept = advcache.load(cache, result["run_dir"])

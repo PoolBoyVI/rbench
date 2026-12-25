@@ -353,6 +353,10 @@ test("a change reads as the engine's word says, never as the page judges the fig
   assert.strictEqual(A.changeWords(CHANGES.unclear),
     "no clear change (+3.4 % in frame rate, but the median frame time does not move with it)");
   assert.strictEqual(A.changeWords(CHANGES.base), "this is the base");
+  // A list that stands against something else than the page's base names it.
+  assert.strictEqual(A.changeWords(CHANGES.slower, undefined, undefined, "the run before"),
+    "4.1 % slower than the run before");
+  assert.strictEqual(A.changeWords(CHANGES.noise, undefined, undefined, "the run before"), "within the noise (+0.6 %)");
   assert.strictEqual(A.changeWords(CHANGES.none), "There is nothing to set this row against.");
   assert.strictEqual(A.changeWords(null), "There is nothing to set this against.");
   // a row that shows -2.95 % can be called slower: the engine counts on the slower of the two

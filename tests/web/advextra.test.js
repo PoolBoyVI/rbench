@@ -219,6 +219,25 @@ test("how a cell of the map reads: the step by the size, no colour where the con
   assert.deepStrictEqual(cell(0, "the base"), {cls: "none", text: "base", title: "this is the base"});
 });
 
+test("the map's key: with No colour it does not speak of colours, and the first step is about 3 %", () => {
+  assert.strictEqual(X.keyWords("blue-orange"),
+    "faster (% against the base; the colours change at about 3, 6 and 12 %)");
+  assert.strictEqual(X.keyWords("none"), "faster (% against the base; the shades change at about 3, 6 and 12 %)");
+  assert.doesNotMatch(X.keyWords("none"), /colour/i);
+  // The first step follows the engine's word: a cell that shows -2.95 % can have the colour of "slower".
+  assert.strictEqual(X.mapCell(change(-2.95, "slower")).cls, "slower-1");
+});
+
+test("Newest runs stands against the run before, and its words say so", () => {
+  const D = RB.adv.draw;
+  const slower = change(-22.3, "slower", DIFFER);
+  assert.strictEqual(X.TAPE_AGAINST, "the run before");
+  assert.strictEqual(D.changeCell(slower, true, X.TAPE_AGAINST).attrs.title,
+    "22.3 % slower than the run before. " + DIFFER);
+  // "Watched runs" stands against the page's base, as the table does.
+  assert.strictEqual(D.changeCell(slower, true).attrs.title, "22.3 % slower than the base. " + DIFFER);
+});
+
 test("where the arrow keys lead in the map", () => {
   const rows = twoRuns();
   const move = (run, zone, key) => plain(X.mapMove(rows, {run, zone}, key));

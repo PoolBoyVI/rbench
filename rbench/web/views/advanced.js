@@ -32,6 +32,10 @@
       + "reads the newest part of the frame file about once a second. This is new and what it costs on your PC "
       + "is not proven yet: leave it off for runs you want to compare. The table's column Frame file read during "
       + "the run shows which runs were flown with it.",
+    // Said always, on or off: with the capture helper, which most use, the switch shows nothing during a run.
+    measuredWhen: "Measured frames show during a run only when rbench itself records them (Settings, Frame "
+      + "capture: Direct, rbench started as administrator). With the capture helper, the usual way, they come when "
+      + "the run ends.",
     reset: "Your filter sets, watched runs, columns and layout go back to how they were at first.",
     resetAsk: "Your filter sets and your watched runs are deleted.",
     resetHeld: "A measured lap is being flown: rbench writes nothing until it is over.",
@@ -195,8 +199,10 @@
 
   // ------------------------------------------------------------------ the dialog "Page settings"
 
-  const row = (title, sub, control) => h("div", {class: "check"},
-    h("div", {class: "t"}, h("div", null, title), h("div", {class: "muted small"}, sub)), control);
+  /** One setting: its name, its sentence (and a second one of its own line, when there is one), its control. */
+  const row = (title, sub, control, more) => h("div", {class: "check"},
+    h("div", {class: "t"}, h("div", null, title), h("div", {class: "muted small"}, sub),
+      more ? h("div", {class: "muted small mt4"}, more) : null), control);
 
   function settingsDialog() {
     const settings = data.settings;
@@ -216,7 +222,7 @@
     const openRow = !A.panes.live ? null
       : row(T.openLive, T.openLiveSub, flip(T.openLive, live.open_on_start, "open_on_start"));
     const measuredRow = !A.panes.live ? null
-      : row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"));
+      : row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"), T.measuredWhen);
     if (measuredRow) {
       // Offered only where this rbench has a reader of the growing frame file (the live answer says so).
       measuredRow.classList.add("hidden");

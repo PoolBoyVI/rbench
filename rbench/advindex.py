@@ -1017,9 +1017,20 @@ def _against(base, spreads=None):
             "spread_p50_pct": _rounded(spreads.get("spread_p50"), 1)}
 
 
+def _compare_row(entry):
+    """An entry as a row of report.list_runs, as far as report.latest_repeats reads one."""
+    cells = entry["run"]
+    status = cells.get("status")
+    return {"id": entry["id"], "runner": cells.get("runner"), "verdict": cells.get("verdict"),
+            "mode": cells.get("mode"), "start": cells.get("start"), "job": cells.get("job"),
+            # A run whose rbench was ended hard still says "running" in its record, which is what Compare reads.
+            "status": "running" if status == DID_NOT_END else status}
+
+
 class Bases:
-    """What rows are set against: a run, a build (the medians of its valid flights whose conditions agree), the run
-    before of the same build, or the build before of the same runner. Made once for a query, from the entries."""
+    """What rows are set against: a run, a build (the medians of the runs Compare takes for it when no run is
+    chosen), the run before of the same build, or the build before of the same runner. Made once for a query, from
+    the entries."""
 
     def __init__(self, entries):
         self.entries = entries
@@ -1041,22 +1052,28 @@ class Bases:
         return _run_base(entry) if entry is not None else None
 
     def build(self, runner, build):
-        """The build as a base, or None when it has no valid flight with a frame rate. Of its valid flights the
-        largest set flown under exactly the same conditions is taken (of several sets of one size the one flown
-        first), and with it every flight Compare would rank together with that set; each figure is the median of
-        those flights, and the spread of their frame rates and median frame times is the noise a change must clear."""
+        """The build as a base, or None when Compare would have no figure for it. The two tabs must never disagree
+        about what a build is, so its runs are chosen by Compare's own function and rule: of the build's flights,
+        what report.latest_repeats takes when no run is chosen (the newest valid flight and the other finished
+        runs of that flight's job: the repeats of the build's newest job that has a valid flight), and of those,
+        as report.compare_data does, the valid ones with a frame rate, without a repeat whose blocking conditions
+        differ from the others'. Not every flight of the build ever flown: an old job at another frame rate would
+        move the median and widen the noise. Each figure is the median of those runs, and the spread of their
+        frame rates and median frame times is the noise a change must clear."""
         key = (runner, build)
         if key in self._builds:
             return self._builds[key]
-        runs = [entry for entry in self.by_build.get(key, []) if entry["run"].get("verdict") in VALID
+        flights = self.by_build.get(key, [])
+        taken = set(report.latest_repeats([_compare_row(entry) for entry in reversed(flights)]))   # newest first
+        used = [entry for entry in flights if entry["id"] in taken and entry["run"].get("verdict") in VALID
                 and _number(entry["run"].get("fps")) is not None]
         found = None
-        if runs:
-            sets = {}
-            for entry in runs:
-                sets.setdefault(tuple(entry["cond"]), []).append(entry)
-            first = max(sets.values(), key=len)[0]
-            used = [entry for entry in runs if _pair(first["cond"], entry["cond"])["together"]]
+        if used:
+            # Compare's rule for repeats that were not flown alike: the one that agrees with the most of them
+            # (of several, the one flown first), and those Compare would rank together with it.
+            first = max(used, key=lambda entry: sum(1 for other in used
+                                                    if _pair(entry["cond"], other["cond"])["together"]))
+            used = [entry for entry in used if _pair(first["cond"], entry["cond"])["together"]]
             by_zone = {}
             for entry in used:
                 for zone in entry["zones"]:

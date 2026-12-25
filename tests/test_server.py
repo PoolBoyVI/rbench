@@ -225,6 +225,22 @@ class Files(Base):
                                                     "Content-Length": str(api.MAX_BODY_BYTES + 1)})
         self.assertEqual(status, 413)
 
+    def test_a_body_nested_too_deep_is_refused_like_any_body_that_cannot_be_read(self):
+        headers = {"X-Rbench": "1", "Content-Type": "application/json"}
+        # The reader's own answer, whatever depth this Python gives up at: its RecursionError is no ValueError.
+        with mock.patch.object(server.json, "loads", side_effect=RecursionError("maximum recursion depth exceeded")):
+            status, _, body = self.client.request("PUT", "/api/advanced/page", raw_body=b"[[]]", headers=headers)
+        self.assertEqual(status, 400, body)
+        self.assertEqual(json.loads(body)["error"], {
+            "code": "invalid", "message": "the request body is not JSON: it is nested too deep to read"})
+        # A real one, 100,000 lists deep: refused (by the reader, or by the route if this Python reads it), never
+        # answered as a crash, and the next request is served.
+        deep = b"[" * 100000 + b"]" * 100000
+        for method, path in (("PUT", "/api/advanced/page"), ("POST", "/api/advanced/table")):
+            status, _, body = self.client.request(method, path, raw_body=deep, headers=headers)
+            self.assertEqual((status, json.loads(body)["error"]["code"]), (400, "invalid"), path)
+        self.assertEqual(self.client.json("GET", "/api/tasks")[0], 200)
+
     def test_routes_and_methods_over_http(self):
         self.assertEqual(self.client.json("GET", "/api/nothing")[0], 404)
         status, _, headers = self.client.json("DELETE", "/api/state")

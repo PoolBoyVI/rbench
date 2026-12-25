@@ -637,11 +637,12 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             _read_game_log(log, state.record, play, began)
         runone._finish_record(state, status, failure)
         state.flags += runone.summarize(state.run_dir, log)
-        runone._keep_frames(state.cfg, state.run_dir, log)
         state.save()
     finally:
         watch.close()
         _cleanup(state)
+    # For the Advanced page, behind the last save and the clean-up (the lock is free, the PC no longer kept awake).
+    runone._keep_frames_at_the_end(state, status, log)
     figures = runone.result_line(state.run_dir)
     log("timed run %s: %s%s%s" % (state.record["id"], status,
                                  (" (%s: %s)" % (failure["code"], failure["detail"])) if failure else "",

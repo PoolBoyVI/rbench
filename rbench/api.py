@@ -20,6 +20,7 @@ update check) are simulated: they report progress, can be cancelled and change n
 flight file loads nothing and says so. Everything local (the library, runs, compare, the Advanced page's routes,
 exports, settings, snapshots, data moves, Play once with the fake runner) is real.
 """
+import contextlib
 import datetime
 import json
 import os
@@ -185,6 +186,37 @@ class ApiError(Exception):
         error = {"code": self.code, "message": self.message}
         error.update({key: value for key, value in self.extra.items() if key != "allow"})
         return {"error": error}
+
+
+# The errors a run's own files raise when one of them holds a thing of the wrong kind: a list where a number
+# belongs, a whole number of 400 digits, an infinity. These kinds and no others (and none of their subclasses: a
+# UsageError is the request's fault and says so itself), so that a fault of rbench's own code (a missing name, a
+# missing key) is still answered as one and seen in tests.
+ODD_DATA_ERRORS = (TypeError, ValueError, OverflowError)
+ODD_RUN = "A file of %s holds something rbench cannot use, so %s (logs\\api.log says what)."
+NO_FRAMES_SHOWN = "its frames cannot be shown"
+
+
+class OddRun(ApiError):
+    """A route of one run met such a file: one plain sentence for the page, which shows it in the chart's place.
+    `unusable` tells the page that the run is there (404 alone would be a run that is gone). cause, the error
+    itself, names files and values: it goes to logs\\api.log only."""
+
+    def __init__(self, whose, what, cause):
+        ApiError.__init__(self, "not_found", ODD_RUN % (whose, what), unusable=True)
+        self.cause = cause
+
+
+@contextlib.contextmanager
+def _own_files(what, whose="this run"):
+    """Around the work on one run's own files. Run folders can come from other people. what: the half sentence
+    that says what cannot be shown; whose: the run in words, where the request names several."""
+    try:
+        yield
+    except ODD_DATA_ERRORS as error:
+        if type(error) not in ODD_DATA_ERRORS:
+            raise
+        raise OddRun(whose, what, error)
 
 
 class Response:
@@ -459,9 +491,10 @@ class Api:
         except Exception as error:                  # every failure is an answer
             failure = translate(error)
             headers = {"Allow": ", ".join(failure.extra["allow"])} if "allow" in failure.extra else None
-            if failure.code == "internal" and self.on_internal is not None:
+            cause = getattr(failure, "cause", None)     # of an answer whose sentence must not hold the error's text
+            if (failure.code == "internal" or cause is not None) and self.on_internal is not None:
                 try:
-                    self.on_internal(method, path, error)
+                    self.on_internal(method, path, cause or error)
                 except Exception:
                     pass
             return Response(failure.body(), failure.status, headers=headers)
@@ -1307,35 +1340,39 @@ class Api:
         folder = self._run_dir(params["id"])
         index = self._advanced_index()
         index.refresh(make=False)
-        frames = advcache.load(paths.advanced_cache_dir(self.cfg), folder)
-        return advindex.run_view(index, params["id"], folder, frames.header if frames else None,
-                                 read_log=self._advanced_quiet())
+        with _own_files("the run cannot be shown here"):
+            frames = advcache.load(paths.advanced_cache_dir(self.cfg), folder)
+            return advindex.run_view(index, params["id"], folder, frames.header if frames else None,
+                                     read_log=self._advanced_quiet())
 
     def advanced_candles(self, params, query, body):
         advchart = _module("advchart")
         scope = self._advanced_scope(query)
         step, want = self._advanced_number(query, "step"), self._advanced_number(query, "want")
         from_s, to_s = self._advanced_number(query, "from"), self._advanced_number(query, "to")
-        folder, found = self._advanced_frames(params["id"])
-        started = _capture_started(folder) if scope == ("run",) else None
-        return advchart.candles(found, scope, step, from_s, to_s, int(want) if want else advchart.DEFAULT_CANDLES,
-                                capture_started=started)
+        with _own_files(NO_FRAMES_SHOWN):
+            folder, found = self._advanced_frames(params["id"])
+            started = _capture_started(folder) if scope == ("run",) else None
+            return advchart.candles(found, scope, step, from_s, to_s,
+                                    int(want) if want else advchart.DEFAULT_CANDLES, capture_started=started)
 
     def advanced_frames(self, params, query, body):
         advchart = _module("advchart")
         scope = self._advanced_scope(query)
         from_s, to_s = self._advanced_number(query, "from", True), self._advanced_number(query, "to", True)
-        folder, found = self._advanced_frames(params["id"])
-        started = _capture_started(folder) if scope == ("run",) else None
-        return advchart.frame_line(found, scope, from_s, to_s, capture_started=started)
+        with _own_files(NO_FRAMES_SHOWN):
+            folder, found = self._advanced_frames(params["id"])
+            started = _capture_started(folder) if scope == ("run",) else None
+            return advchart.frame_line(found, scope, from_s, to_s, capture_started=started)
 
     def advanced_marks(self, params, query, body):
         """The marks and the lower charts' series. A large log of the game is not read beside a benchmark."""
         scope = self._advanced_scope(query)
         from_s, to_s = self._advanced_number(query, "from"), self._advanced_number(query, "to")
-        folder, found = self._advanced_frames(params["id"])
-        return _module("advmarks").marks(folder, _run_json(folder), found, scope, from_s, to_s,
-                                         jobs_dir=paths.jobs_dir(self.cfg), may_read=self._advanced_quiet())
+        with _own_files("the marks of its chart cannot be shown"):
+            folder, found = self._advanced_frames(params["id"])
+            return _module("advmarks").marks(folder, _run_json(folder), found, scope, from_s, to_s,
+                                             jobs_dir=paths.jobs_dir(self.cfg), may_read=self._advanced_quiet())
 
     def advanced_overlay(self, params, query, body):
         """Up to four runs on one zone's time axis. What is said of each run against the base run (its verdict,
@@ -1368,19 +1405,23 @@ class Api:
         base_entry = index.peek(base, self._run_dir(base), read_log=quiet)
         runs = []
         for run_id in ids:
-            folder, found = self._advanced_frames(run_id)
-            entry = base_entry if run_id == base else index.peek(run_id, folder, read_log=quiet)
-            flown = advchart.pass_of_zone(found, zone, lap)
-            cells = next((item for item in entry.get("zones") or []
-                          if flown is not None and item.get("pass") == flown["pass"]), None)
-            said = {"marked": False, "why": []} if run_id == base else advindex.against_base(base_entry, entry, zone)
-            runs.append({"id": run_id, "frames": found,
-                         "camera": {"track": cells.get("camera_track"), "timing": cells.get("camera_timing")}
-                         if cells else None,
-                         "verdict": (entry.get("run") or {}).get("verdict"),
-                         "status": (entry.get("run") or {}).get("status"), "against_base": said,
-                         "mode": (entry.get("run") or {}).get("mode")})
-        return advchart.overlay(runs, zone, lap, numbers["step"], ids.index(base), numbers["from"], numbers["to"])
+            with _own_files("it cannot be put on a chart with other runs", "the run %s" % run_id):
+                folder, found = self._advanced_frames(run_id)
+                entry = base_entry if run_id == base else index.peek(run_id, folder, read_log=quiet)
+                flown = advchart.pass_of_zone(found, zone, lap)
+                cells = next((item for item in entry.get("zones") or []
+                              if flown is not None and item.get("pass") == flown["pass"]), None)
+                said = {"marked": False, "why": []} if run_id == base \
+                    else advindex.against_base(base_entry, entry, zone)
+                runs.append({"id": run_id, "frames": found,
+                             "camera": {"track": cells.get("camera_track"), "timing": cells.get("camera_timing")}
+                             if cells else None,
+                             "verdict": (entry.get("run") or {}).get("verdict"),
+                             "status": (entry.get("run") or {}).get("status"), "against_base": said,
+                             "mode": (entry.get("run") or {}).get("mode")})
+        with _own_files("they cannot be put on one chart", "one of these runs"):
+            return advchart.overlay(runs, zone, lap, numbers["step"], ids.index(base), numbers["from"],
+                                    numbers["to"])
 
     def advanced_page_get(self, params, query, body):
         return _module("advpage").load(self.cfg)

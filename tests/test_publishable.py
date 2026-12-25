@@ -17,7 +17,8 @@ Rules (each one test):
   hardware    no graphics card model (GeForce/RTX/GTX/Radeon RX/Arc with a model number)
   run ids     no run id of another tool's form (date-time-32 hex digits) unless listed in the allow file, in a file or
               in a file's path
-  spdx        every source file names SPDX-License-Identifier: GPL-3.0-or-later in its first lines
+  spdx        every source file names SPDX-License-Identifier: GPL-3.0-or-later in its first lines (also the
+              Python tools under tests/fixtures; the constructed data there is no source)
   png         no PNG text or Exif chunk (tEXt, iTXt, zTXt, eXIf): a screenshot tool may write the PC, the user or
               the time into them
   license     LICENSE is the verbatim GPL-3.0 text (always enforced)
@@ -62,6 +63,8 @@ SOURCE_SUFFIXES = (".py", ".pyw", ".c", ".h", ".cpp", ".hpp", ".rc", ".def", ".c
                    ".css", ".html", ".htm", ".iss", ".yml", ".yaml", ".toml", ".spec", ".manifest", ".svg")
 # Never source: licence texts of others, constructed data, the files that only list or mark.
 NOT_SOURCE = ("LICENSE", "LICENSES/*", "tests/fixtures/*", "tests/publishable-*.txt")
+# ... but the Python tools that make the constructed data are source like any other.
+FIXTURE_TOOLS = ("tests/fixtures/*.py",)
 # Microsoft's licence terms of the WebView2 Runtime, verbatim: their own clause forbids to "decompile or disassemble"
 # the software, which is a licence's wording and no trace of an analysis.
 THIRD_PARTY_TERMS = "installer/licenses/WebView2-distribution.txt"
@@ -299,10 +302,17 @@ def hits_run_ids(allowed, files=None):
     return [hit for hit in found if FOREIGN_RUN_ID.search(hit[2]).group(0).lower() not in allowed["run-id"]]
 
 
-def hits_spdx():
+def carries_spdx(name):
+    """Whether a file is source code, which names the licence in its first lines."""
+    if not name.lower().endswith(SOURCE_SUFFIXES):
+        return False
+    return matches(name, FIXTURE_TOOLS) or not matches(name, NOT_SOURCE)
+
+
+def hits_spdx(files=None):
     found = []
-    for name, text in texts():
-        if not name.lower().endswith(SOURCE_SUFFIXES) or matches(name, NOT_SOURCE):
+    for name, text in (texts() if files is None else files):
+        if not carries_spdx(name):
             continue
         head = text.lstrip("\ufeff").split("\n", SPDX_WITHIN_LINES)[:SPDX_WITHIN_LINES]
         if not any(SPDX_LINE in line for line in head):
@@ -482,6 +492,25 @@ class Rules(unittest.TestCase):
     def test_run_ids(self):
         self.assertTrue(FOREIGN_RUN_ID.search("runs\\20260101-000000-" + "0" * 32))
         self.assertFalse(FOREIGN_RUN_ID.search("20261215T061500Z-alder-a"))
+
+    def test_spdx_also_reads_the_tools_that_make_the_fixtures(self):
+        tools = ["tests/fixtures/advanced/make_runs.py", "tests/fixtures/advanced/make_examples.py",
+                 "tests/fixtures/compare/make_fixtures.py"]
+        data = ["tests/fixtures/virage/tracks/virage-reference.toml", "tests/fixtures/advanced/examples/run.json",
+                "LICENSES/a-licence.py", "tests/publishable-allow.txt"]
+        for name in tools + ["rbench/api.py", "rbench/web/app.js"]:
+            self.assertTrue(carries_spdx(name), name)
+        for name in data:
+            self.assertFalse(carries_spdx(name), name)
+        # A tool without the line is a hit; constructed data never is; a tool that has it is none.
+        bare = "import json\n"
+        found = hits_spdx([(name, bare) for name in tools + data] + [("tests/fixtures/pe/pe_builder.py",
+                                                                      "# %s\n%s" % (SPDX_LINE, bare))])
+        self.assertEqual([hit[0] for hit in found], tools)
+        # Every Python file the repository holds under tests/fixtures is read by the rule.
+        held = [name for name in repository_files() if name.startswith("tests/fixtures/") and name.endswith(".py")]
+        self.assertIn("tests/fixtures/advanced/make_runs.py", held)
+        self.assertTrue(all(carries_spdx(name) for name in held))
 
     def test_binary_files_are_read_as_their_strings(self):
         # Review KF-3: a binary file is no hiding place; its ASCII and UTF-16LE strings of 4 or more characters are

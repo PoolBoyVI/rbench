@@ -50,6 +50,7 @@ SSE_RETRY_MS = 2000
 REQUEST_TIMEOUT_S = 60
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 MUTATING = ("POST", "PUT", "DELETE")
+NESTED_TOO_DEEP = "it is nested too deep to read"
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json",
@@ -237,6 +238,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as error:
             raise api_module.ApiError("invalid", "the request body is not JSON: %s" % error)
+        except RecursionError:
+            # Lists inside lists, thousands deep: the reader gives up. A body that cannot be read, like the others.
+            raise api_module.ApiError("invalid", "the request body is not JSON: %s" % NESTED_TOO_DEEP)
 
     def _api(self, path):
         if self.command == "HEAD":

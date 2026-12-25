@@ -31,9 +31,9 @@
 
   const W = {
     title: "All runs and zones",
-    sub: "One row per run, or per zone. Click a column head to sort. A change is against the base; under 3 %, or "
-      + "inside what the base's own repeats differ by, it counts as the same. \u201cdiffers\u201d and a hollow sign "
-      + "mark two that Compare would not rank together: point at the figure to read why.",
+    sub: "One row per run, or per zone. Click a column head to sort. A change is against the base; under about "
+      + "3 %, or inside what the base's own repeats differ by, it counts as the same. \u201cdiffers\u201d and a "
+      + "hollow sign mark two that Compare would not rank together: point at the figure to read why.",
     mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
       + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
     search: "Search label, build or runner",
@@ -916,11 +916,10 @@
       const num = numeric(column);
       const td = (kid, cls) => h("td", {class: cls || (num ? "num" : null)}, kid);
       if (CHANGES[column.id]) {
-        // The two other change columns show their own figure, and their words name it: the engine's word, and
-        // with it the sign, judges the frame rate.
-        const which = CHANGES[column.id];
+        // The engine's word, and with it the sign, judges the frame rate: that cell alone wears the sign. The
+        // two other change columns show their own figure with its plus or minus, and their words name it.
         return td(column.id === "change_fps_pct" ? D.changeCell(row.change || null, false)
-          : D.changeCell(row.change || null, false, row.change ? row.change[which] : null, which), "num");
+          : D.figureCell(row.change || null, CHANGES[column.id]), "num");
       }
       if (unknown(value) || (column.type === "series" && !(Array.isArray(value) && value.some(A.num)))) {
         // A figure that is not there says why, where the reason is the run's frames.

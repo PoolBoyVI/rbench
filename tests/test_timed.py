@@ -265,7 +265,9 @@ class FakeRun(Base):
             if type == "pass" and data.get("phase") == "flight":
                 cancel.set()
 
-        result, text = self.fly(cancel=cancel, emit=emit)
+        advcache = runone.module("advcache")        # the module a run asks
+        with mock.patch.object(advcache, "keep", wraps=advcache.keep) as keep:
+            result, text = self.fly(cancel=cancel, emit=emit)
         self.assertEqual((result["status"], result["failure"]["code"], result["exit_code"]),
                          ("aborted", "user_abort", runone.EXIT_CODES["aborted"]), text)
         self.assertEqual(result["verdict"], "invalid")
@@ -273,6 +275,56 @@ class FakeRun(Base):
         self.assertEqual(run["status"], "aborted")
         self.assertTrue(run["capture"], "the capture was stopped and its record kept")
         self.assertFalse(core_support.lock_exists(self.work))
+        # Somebody wants the PC back: the frames are not read a second time for the Advanced page.
+        self.assertEqual(keep.call_count, 0)
+        self.assertNotIn("the Advanced page", text)
+
+    def test_the_frames_are_kept_when_the_run_is_over(self):
+        """The second reading of the frame file, for the Advanced page, is the last thing a run does: behind the
+        last save of its record and its clean-up, so that nothing of the run waits for it. The lock is free and
+        the PC is no longer kept awake by then, and the run is as it stays."""
+        advcache = runone.module("advcache")        # the module a run asks
+        seen, awake, keep = {}, [], advcache.keep
+
+        def looking(cfg, run_dir):
+            with open(os.path.join(run_dir, "run.json"), "rb") as handle:
+                seen.update(lock=core_support.lock_exists(self.work), record=handle.read(), awake=list(awake))
+            return keep(cfg, run_dir)
+
+        with mock.patch.object(advcache, "keep", looking), mock.patch.object(winutil, "keep_awake", awake.append):
+            result, text = self.fly()
+        self.assertEqual((result["status"], result["exit_code"]), ("complete", 0), text)
+        self.assertEqual(seen["lock"], False, "the lock was free")
+        self.assertEqual((seen["awake"][:1], seen["awake"][-1:]), ([True], [False]), "no longer kept awake")
+        with open(os.path.join(result["run_dir"], "run.json"), "rb") as handle:
+            self.assertEqual(handle.read(), seen["record"], "the record had been saved for the last time")
+        self.assertEqual(json.loads(seen["record"].decode("utf-8"))["status"], "complete")
+        # Its line is in harness.log all the same, before the run's own last two lines.
+        with open(os.path.join(result["run_dir"], "harness.log"), encoding="utf-8") as handle:
+            lines = [line.split("] ", 1)[1] for line in handle.read().splitlines() if "] " in line]
+        self.assertTrue(lines[-3].startswith("frames kept for the Advanced page ("), lines[-3:])
+        self.assertTrue(lines[-2].startswith("timed run %s: complete" % result["run"]), lines[-3:])
+        self.assertEqual(lines[-1], "folder: %s" % result["run_dir"])
+
+    def test_keeping_the_frames_cannot_fail_mark_or_change_a_run(self):
+        advcache = runone.module("advcache")        # the module a run asks
+        usual, _text = self.fly()
+        flags = read_json(usual["run_dir"], "run.json")["flags"]
+        for error, said in ((RuntimeError("boom"), "RuntimeError: boom"), (KeyboardInterrupt(), "interrupted")):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(advcache, "keep", side_effect=error):
+                    try:
+                        result, text = self.fly()
+                    except KeyboardInterrupt:       # (caught here: it would end the whole test run)
+                        self.fail("a Ctrl+C in the run's last second went through the run")
+                self.assertEqual((result["status"], result["exit_code"], result["failure"], result["verdict"]),
+                                 (usual["status"], 0, None, usual["verdict"]), text)
+                self.assertEqual(read_json(result["run_dir"], "run.json")["flags"], flags)
+                self.assertEqual([line.split("] ", 1)[1] for line in text.splitlines() if "Advanced page" in line],
+                                 ["the frames were not kept for the Advanced page (%s); the page reads them when it "
+                                  "is opened" % said])
+                self.assertIn("timed run %s: complete" % result["run"], text, "the run's own last lines follow")
+                self.assertFalse(core_support.lock_exists(self.work))
 
     def test_a_recording_during_our_own_play_leaves_the_plays_lock(self):
         os.makedirs(self.work, exist_ok=True)

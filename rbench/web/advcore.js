@@ -439,7 +439,9 @@
   // change: the engine's {fps_pct, p50_pct, low_pct, word, marked, why[], against}, or null. The engine decides
   // the word ("faster", "slower", "within the noise", "no clear change", "the base", null); the page never does.
   const NOTHING = "There is nothing to set this against.";
-  const NOISE_PCT = 3;                  // the engine's rule: under 3 %, or inside what the base's runs differ by
+  // The engine's rule: under about 3 % (Compare's margin measures the faster of the two against the slower, so a
+  // row that shows -2.9 % can be called slower), or inside what the base's runs differ by.
+  const NOISE_PCT = 3;
   // The two change columns that are not the frame rate's: the figure's own name, and its own words for up and down.
   const OWN_FIGURES = {p50_pct: {name: "median frame time", up: "longer", down: "shorter"},
                        low_pct: {name: "1 % low", up: "higher", down: "lower"}};
@@ -464,8 +466,9 @@
       another figure (which: "p50_pct" for the median frame time's change, "low_pct" for the 1 % low's; pct: that
       figure) names its figure with words of its own, and then says what the word is said of: a 1 % low that fell
       by 18 % in a run that is 9.8 % faster reads "1 % low 18.0 % lower than the base's; by the frame rate: 9.8 %
-      faster than the base". */
-  A.changeWords = (change, pct, which) => {
+      faster than the base". than: what the row stands against, where that is not the page's base ("the run
+      before" in the list of the newest runs). */
+  A.changeWords = (change, pct, which, than) => {
     if (!change || !change.word) return (change && change.why && change.why[0]) || NOTHING;
     if (change.word === "the base") return "this is the base";
     const spread = A.spreadWords(change);
@@ -473,7 +476,8 @@
     const rate = change.word === "within the noise" ? "within the noise (" + moved + ")" + (spread ? ": " + spread : "")
       : change.word === "no clear change"
         ? "no clear change (" + moved + " in frame rate, but the median frame time does not move with it)"
-        : (A.num(change.fps_pct) ? Math.abs(change.fps_pct).toFixed(1) + " % " : "") + change.word + " than the base";
+        : (A.num(change.fps_pct) ? Math.abs(change.fps_pct).toFixed(1) + " % " : "") + change.word + " than "
+          + (than || "the base");
     const own = OWN_FIGURES[which];
     if (!own) return rate;
     const size = A.num(pct) ? Math.abs(Number(pct)).toFixed(1) : null;

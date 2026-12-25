@@ -260,6 +260,22 @@ test("the card's sentence says the step in words", () => {
   assert.match(F.sentence("candles", 1, "zone"), /A filled box holds a stutter\. Shorter is better\.$/);
 });
 
+test("a run with a file rbench cannot use: it is there, and its marks say why they are missing", () => {
+  const error = (status, extra) => Object.assign(new RB.ApiError(status, {error: Object.assign(
+    {code: "not_found", message: "the engine's sentence"}, extra)}, "GET", "/api/advanced/runs/x"), {});
+  const odd = error(404, {unusable: true});
+  // 404 alone is a run whose folder is gone: the selection is dropped. This run is there.
+  assert.deepStrictEqual([F.gone(error(404)), F.gone(odd), F.gone(error(409)), F.gone(null)],
+                         [true, false, false, false]);
+  // Marks that did not come: no word for a hiccup, the engine's sentence for a run whose files are odd.
+  assert.deepStrictEqual(plain(F.withoutMarks(odd)), {problem: "the engine's sentence"});
+  assert.strictEqual(F.withoutMarks(error(404)), null);
+  assert.strictEqual(F.withoutMarks(new Error("offline")), null);
+  // What stands in the marks' place is read like an answer without marks.
+  const cut = F.inWindow(F.withoutMarks(odd), 0, 60, []);
+  assert.deepStrictEqual(plain([cut.marks, cut.letters, cut.quarters]), [[], [], false]);
+});
+
 test("the change against the base, as the line above the chart says it", () => {
   const build = {kind: "build", runner: "alder", build: "rel-v1.0.0-0a0a0a0a",
                  build_label: "v1.0.0 (release, exe 0a0a0a0a)", runs: 4};
@@ -292,9 +308,13 @@ test("the change against the base, as the line above the chart says it", () => {
   assert.strictEqual(F.changeLine(Object.assign({}, faster, {against: wide})),
     "9.8 % faster than the base (build alder v1.0.0, median of 3 runs).");
   assert.strictEqual(F.changeLine({word: "the base", marked: false, why: []}), "This is the base.");
+  // A card is no row: the engine's sentence for a row without a base reads as the page's own above the chart.
   assert.strictEqual(F.changeLine({word: null, marked: false, why: ["There is nothing to set this row against."]}),
-    "There is nothing to set this row against.");
+    "There is nothing to set this against.");
   assert.strictEqual(F.changeLine(null), "There is nothing to set this against.");
+  // Another sentence of the engine stands as it came.
+  assert.strictEqual(F.changeLine({word: null, marked: true, why: ["The base did not fly zone 3."]}),
+    "The base did not fly zone 3.");
   // The run's line takes the preset and the change from the run's row of a table answer.
   const answer = {columns: [{id: "created_utc"}, {id: "preset"}], data: [
     {run: "other", cells: ["2026-12-01T10:00:00Z", "b"], change: null},

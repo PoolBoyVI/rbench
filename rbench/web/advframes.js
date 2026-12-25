@@ -78,13 +78,23 @@
     const whole = /[.!?]$/.test(text) ? text : text + ".";
     return mark.about ? "About here: " + whole : whole.charAt(0).toUpperCase() + whole.slice(1);
   };
+  /** What stands in the place of a marks answer that did not come. A chart without marks is still a chart, and
+      most reasons need no word (the next answer says what the engine could not place). One does: a file of the
+      run holds something rbench cannot use (the engine's answer says `unusable`). Its sentence is kept as
+      {problem} and shown under the chart; null for every other error. */
+  F.withoutMarks = error => error && error.extra && error.extra.unusable ? {problem: RB.errorText(error)} : null;
+  /** Whether a run's answer of status 404 is of a run that is gone (its folder was deleted). A run that is there
+      and has a file rbench cannot use is answered 404 too, with `unusable`: its sentence is shown instead. */
+  F.gone = error => !!error && error.status === 404 && !(error.extra && error.extra.unusable);
   /** The change of the run against the base as the line above the chart says it: "9.8 % faster than the base
       (build alder v1.0.0, median of 4 runs)." and, for a pair Compare would not rank together, the engine's
       reasons. change: the row's {word, fps_pct, marked, why, against}, or null. */
   F.changeLine = change => {
     // What the base's own runs differ by is a sentence of its own here, after the base is named.
     const spread = A.spreadWords(change);
-    const words = spread ? A.changeWords(change).replace(": " + spread, "") : A.changeWords(change);
+    // A card is no row: where the engine's sentence speaks of "this row", the line says "this".
+    const said = A.changeWords(change).replace(" this row ", " this ");
+    const words = spread ? said.replace(": " + spread, "") : said;
     const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
     if (!change || !change.word || change.word === "the base") {
       return capital(words) + (/[.!?]$/.test(words) ? "" : ".");
@@ -527,6 +537,7 @@
     /** What the engine says it could not place or did not keep, each sentence once. */
     function fillNotes() {
       const out = [], answer = st.marks || {};
+      if (answer.problem) out.push(answer.problem);        // the marks could not be made: the engine's sentence
       for (const name of ["route", "game", "rbench"]) {
         const source = (answer.sources || {})[name];
         if (source && source.known === false && source.text && !out.includes(source.text)) out.push(source.text);
@@ -749,7 +760,7 @@
       for (const word of words) plot.append(word);
       // A window without a frame (a zone whose frames the capture lost) says so: an empty grid says nothing.
       if (!frames && D.noFrames(shown)) {
-        plot.append(D.text(width / 2, height / 2, "middle", D.PANES.rate.none));
+        plot.append(D.text(width / 2, height / 2, "middle", D.noFrameWords(shown)));
       }
       D.timeAxis(plot, view.from, view.to, width, height, flight);
       let paneTop = height + D.AXIS + D.PANE_GAP;
@@ -842,7 +853,8 @@
       const stale = () => !ctx.alive || mine !== st.asked;
       let candles, marks, frames = null;
       // A chart without marks is still a chart: what the engine could not place, its next answer says in words.
-      const marksOf = () => data.marks(id, chosen.query, all ? null : {from: win.from, to: win.to}).catch(() => null);
+      const marksOf = () => data.marks(id, chosen.query, all ? null : {from: win.from, to: win.to})
+        .catch(F.withoutMarks);
       try {
         if (st.run.frames_state === "ready") {
           [candles, marks] = await Promise.all([data.candles(id, chosen.query, win), marksOf()]);
@@ -878,7 +890,7 @@
           .catch(() => null);                            // the candles stay when the frames do not come
         if (stale()) return;
       }
-      candles.series = marks ? marks.series : null;      // the read-out and the table view read the series here
+      candles.series = (marks && marks.series) || null;  // the read-out and the table view read the series here
       candles.mode = st.run.mode;                        // ... and whether these are a timed run's frames
       if (frames) frames.mode = st.run.mode;
       pending = false;
@@ -968,7 +980,7 @@
         shownCard = false;
         // A run whose folder is gone (it was deleted while the page kept it selected, or an old address names it):
         // the selection is dropped, so that no part offers to do something with it, and the card says so.
-        if (problem.status === 404 && data.sel && data.sel.run === sel.run) {
+        if (F.gone(problem) && data.sel && data.sel.run === sel.run) {
           st.gone = true;
           return data.unselect();
         }

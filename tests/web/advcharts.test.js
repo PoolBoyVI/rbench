@@ -118,16 +118,80 @@ test("a window without a frame says so in every strip of the frames' own figures
   assert.strictEqual(words(g), "Time lost to stutters (ms): " + NO_FRAME);
 });
 
-test("a change cell: the sign is the frame rate's word, the words name the cell's own figure", () => {
+test("the frame rate's cell wears the sign; the cells of the median and the 1 % low wear none", () => {
+  // A faster run with hitches: its 1 % low runs against its frame rate.
   const change = {fps_pct: 9.79, p50_pct: -10.05, low_pct: -18.03, word: "faster", marked: false, why: []};
-  const rate = D.changeCell(change, false), low = D.changeCell(change, false, change.low_pct, "low_pct");
+  const rate = D.changeCell(change, false);
+  const low = D.figureCell(change, "low_pct"), median = D.figureCell(change, "p50_pct");
   assert.strictEqual(rate.attrs.title, "9.8 % faster than the base");
+  assert.deepStrictEqual(all(rate, "svg").map(svg => svg.attrs.class), ["adv-chg adv-chg-up"]);
+  assert.match(words(rate), /^\+9\.8 %9\.8 % faster than the base$/);
+  // "-18.0 %" beside the sign of faster read as "the 1 % low got better": no sign of faster, slower or level.
+  assert.deepStrictEqual([all(low, "svg").length, all(median, "svg").length], [0, 0]);
   assert.strictEqual(low.attrs.title,
     "1 % low 18.0 % lower than the base's; by the frame rate: 9.8 % faster than the base");
+  assert.strictEqual(median.attrs.title,
+    "median frame time 10.1 % shorter than the base's; by the frame rate: 9.8 % faster than the base");
   assert.match(words(low), /^-18\.0 %1 % low 18\.0 % lower than the base's; /, "the figure, then the words read aloud");
-  assert.deepStrictEqual([all(rate, "svg")[0].attrs.class, all(low, "svg")[0].attrs.class],
-    ["adv-chg adv-chg-up", "adv-chg adv-chg-up"]);
-  // nothing to set against: a dash with the engine's sentence
-  const none = D.changeCell({word: null, why: ["The base did not fly zone 3."]}, false, null, "low_pct");
+  assert.match(words(median), /^-10\.1 %median frame time 10\.1 % shorter than the base's; /);
+  // ... also when the frame rate is within the noise, or slower, and the other figure moved the other way
+  const noise = {fps_pct: 2.47, p50_pct: -2.1, low_pct: 44.3, word: "within the noise", marked: false, why: []};
+  const slower = {fps_pct: -4.1, p50_pct: 4.3, low_pct: 6.2, word: "slower", marked: false, why: []};
+  for (const one of [noise, slower]) {
+    assert.strictEqual(all(D.changeCell(one, false), "svg").length, 1);
+    for (const which of ["low_pct", "p50_pct"]) assert.strictEqual(all(D.figureCell(one, which), "svg").length, 0);
+  }
+  assert.match(words(D.figureCell(noise, "low_pct")), /^\+44\.3 %1 % low 44\.3 % higher than the base's; by the /);
+  assert.match(words(D.figureCell(slower, "low_pct")), /^\+6\.2 %1 % low 6\.2 % higher than the base's; by the /);
+  // A pair Compare would not rank together keeps its tag and its reasons; there is no sign to be hollow.
+  const differs = Object.assign({}, change, {marked: true, why: ["This run is invalid: Compare would leave it out."]});
+  const tagged = D.figureCell(differs, "low_pct");
+  assert.strictEqual(tagged.attrs.class, "adv-change differs");
+  assert.match(words(tagged), /^differs-18\.0 %1 % low 18\.0 % lower .* than the base\. This run is invalid: /);
+  assert.strictEqual(all(tagged, "svg").length, 0);
+  assert.strictEqual(all(D.changeCell(differs, false), "svg").length, 1);
+  // the base itself, a figure that is not known, and nothing to set against
+  assert.strictEqual(words(D.figureCell({fps_pct: 0, p50_pct: 0, low_pct: 0, word: "the base"}, "low_pct")), "base");
+  const unknown = D.figureCell(Object.assign({}, change, {low_pct: null}), "low_pct");
+  assert.match(words(unknown), /^-1 % low not known; by the frame rate: 9\.8 % faster than the base$/);
+  const none = D.figureCell({word: null, why: ["The base did not fly zone 3."]}, "low_pct");
   assert.deepStrictEqual([words(none), none.attrs.title], ["-", "The base did not fly zone 3."]);
+  assert.deepStrictEqual([words(D.figureCell(null, "p50_pct")), D.figureCell(null, "p50_pct").attrs.title],
+    ["-", "There is nothing to set this against."]);
+});
+
+test("a change against the run before says so, not 'than the base'", () => {
+  const change = {fps_pct: -22.3, p50_pct: 28.7, low_pct: -30.1, word: "slower", marked: true,
+                  why: ["Compare would not rank these two together. They differ in: zones and preset."]};
+  const before = D.changeCell(change, true, "the run before");
+  assert.strictEqual(before.attrs.title, "22.3 % slower than the run before. Compare would not rank these two "
+    + "together. They differ in: zones and preset.");
+  assert.match(words(before), /22\.3 % slower than the run before\. Compare/, "read aloud the same way");
+  assert.match(D.changeCell(change, true).attrs.title, /^22\.3 % slower than the base\. /);
+  const noise = {fps_pct: 0.6, word: "within the noise", marked: false, why: []};
+  assert.strictEqual(D.changeCell(noise, true, "the run before").attrs.title, "within the noise (+0.6 %)");
+});
+
+test("a timed run is a recording: a part without a frame is not a part 'of the flight'", () => {
+  const none = {from_s: 0, to_s: 30, s: [0, 10, 20], len_s: [10, 10, 10], n: [0, 0, 0],
+                stutter_lost_ms: [0, 0, 0], never_shown: [0, 0, 0], fps: [null, null, null]};
+  const timed = Object.assign({}, none, {mode: "timed"}), route = Object.assign({}, none, {mode: "route"});
+  const RECORDING = "No frame in this part of the recording.";
+  assert.strictEqual(D.noFrameWords(timed), RECORDING);
+  assert.strictEqual(D.noFrameWords(route), "No frame in this part of the flight.");
+  assert.strictEqual(D.noFrameWords(none), "No frame in this part of the flight.");
+  assert.strictEqual(D.emptyWords("stutters", timed), "Time lost to stutters (ms): " + RECORDING);
+  assert.strictEqual(D.emptyWords("never_shown", timed), "Frames never shown: " + RECORDING);
+  assert.strictEqual(D.emptyWords("rate", timed), "Frame rate (fps): " + RECORDING);
+  assert.strictEqual(D.emptyWords("rate", route), "Frame rate (fps): No frame in this part of the flight.");
+  // With frames and no stutter the strip speaks of the recording too; a flight's strip says what it said.
+  const calm = {n: [60, 61, 59], fps: [60, 61, 59]};
+  assert.strictEqual(D.emptyWords("stutters", Object.assign({}, timed, calm)),
+    "Time lost to stutters (ms): No stutter in this part of the recording.");
+  assert.strictEqual(D.emptyWords("stutters", Object.assign({}, route, calm)),
+    "Time lost to stutters (ms): No stutter in this part of the flight.");
+  // What is drawn in the strip is that sentence.
+  const g = RB.s("g");
+  D.lowerPane(g, "rate", timed, v => v * 20, 600, 0, "#338ced");
+  assert.strictEqual(words(g), "Frame rate (fps): " + RECORDING);
 });

@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import advcache, advchart, advmarks, logcheck, runners
+from rbench import advcache, advchart, advmarks, logcheck, report, runners
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CREATED = "2026-12-01T10:00:00Z"
@@ -592,8 +592,23 @@ class Constructed(Made):
         self.assertEqual(by_harness["sources"]["rbench"], {"known": True, "text": "",
                                                            "from": "harness.log, placed by 12 of its lines"})
         first, second = of_kind(by_job, "warning"), of_kind(by_harness, "warning")
-        self.assertEqual([(mark["source"], mark["text"]) for mark in first], [("rbench", warning)])
-        self.assertEqual([(mark["source"], mark["text"]) for mark in second], [("rbench", warning)])
+        # The other program's name stays in harness.log: people pass pictures of this page on. The older tabs
+        # keep it out the same way, with these words.
+        said = "WARNING pass 1 zone 1 zone-1: a window of another program lies over the game; harness.log names it"
+        self.assertIn("; harness.log names it", report.FLAG_WORDS["window_over_game"])
+        self.assertEqual([(mark["source"], mark["text"]) for mark in first], [("rbench", said)])
+        self.assertEqual([(mark["source"], mark["text"]) for mark in second], [("rbench", said)])
+        self.assertNotIn("Notepad", json.dumps([by_job, by_harness]))
+        # The mark's rule knows the line by the words rbench writes it with.
+        with open(os.path.join(os.path.dirname(TESTS), "rbench", "supervise.py"), encoding="utf-8") as handle:
+            self.assertIn('"WARNING %s: a window of another program lies over the game: %s"', handle.read())
+        for several in ("Notepad, Another Program", "a name: with a colon"):
+            line = "WARNING pass 3 zone 1 island-road: a window of another program lies over the game: " + several
+            self.assertEqual(advmarks._shown(flight.folder, None)(line), "WARNING pass 3 zone 1 island-road: a "
+                             "window of another program lies over the game; harness.log names it")
+        # Another warning of rbench is shown as it is.
+        other = "WARNING pass 1 zone 1 zone-1: the runner's window is not the foreground window"
+        self.assertEqual(advmarks._shown(flight.folder, None)(other), other)
         self.assertLess(abs(first[0]["at_s"] - 40.2), 0.05)
         self.assertLess(abs(second[0]["at_s"] - 40.2), 0.1)
         self.assertLess(abs(first[0]["at_s"] - second[0]["at_s"]), 0.15)
@@ -606,7 +621,7 @@ class Constructed(Made):
             notes = [mark["text"] for mark in of_kind(answer, "note") if mark["at_s"] > 1.0]
             self.assertEqual(notes, ["hook ready (shvi)", "plugin anchored: the game is in the world (6 accept(s) "
                                      "sent)", "session finished"])
-            self.assertEqual([mark["text"] for mark in of_kind(answer, "warning")], [warning])
+            self.assertEqual([mark["text"] for mark in of_kind(answer, "warning")], [said])
         # A run that no job flew, or a job whose events are gone, is placed by harness.log.
         self.assertEqual(flight.marks(("pass", 1), jobs_dir=os.path.join(self.root, "no-jobs"))["sources"]["rbench"],
                          by_harness["sources"]["rbench"])

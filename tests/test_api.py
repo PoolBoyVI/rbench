@@ -1499,6 +1499,94 @@ class Advanced(unittest.TestCase):
         code, data, _ = self.env.call("POST", "/api/advanced/overlay", {"runs": ["20991231T000000Z-none-a"], "zone": 1})
         self.assertEqual((code, data["error"]["code"]), (404, "not_found"))
 
+    def test_a_run_whose_own_files_hold_a_thing_of_the_wrong_kind(self):
+        """Run folders can come from other people. A run.json with a pass number that is a list or an object, a
+        clock_sync that is a number, a counter frequency or a clock pair's counter of 400 digits, or a flight hour
+        that is an infinity crashed the routes of that one run (500, the error's own text on the page). Each route
+        now answers such a run with one plain sentence where it cannot do its work, and as ever where the odd
+        value is none of its business; the error itself goes to the log. A fault of rbench's own code is still
+        answered as one."""
+        runs = paths.runs_dir(self.env.cfg)
+        good = self.maker().write_small(runs)
+        frames = "A file of this run holds something rbench cannot use, so its frames cannot be shown " \
+                 "(logs\\api.log says what)."
+        marks = "A file of this run holds something rbench cannot use, so the marks of its chart cannot be shown " \
+                "(logs\\api.log says what)."
+        laid = "A file of the run %s holds something rbench cannot use, so it cannot be put on a chart with other " \
+               "runs (logs\\api.log says what)."
+        # (what is odd, the change of run.json, whether the frames can still be read, the kind of error it raises)
+        cases = (("a pass number that is a list", lambda run: run["passes"][0].update({"pass": ["a", "list"]}),
+                  False, "TypeError"),
+                 ("a pass number that is an object", lambda run: run["passes"][0].update({"pass": {"an": "object"}}),
+                  False, "TypeError"),
+                 ("clock_sync that is a number", lambda run: run.update(clock_sync=7), True, "TypeError"),
+                 ("a counter frequency of 400 digits", lambda run: run.update(qpc_hz=10 ** 400), False,
+                  "OverflowError"),
+                 ("a clock pair's counter of 400 digits", lambda run: run["clock_sync"][0].update(qpc=10 ** 400), True,
+                  "OverflowError"),
+                 ("a flight hour that is an infinity",
+                  lambda run: run["env"].update(BENCHMARK_P1_FLIGHT_HOUR=float("inf")), True, "OverflowError"))
+        logged = []
+        self.env.api.on_internal = lambda method, path, error: logged.append(type(error).__name__)
+        for number, (what, change, readable, kind) in enumerate(cases):
+            odd = "20261203T12%d000Z-alder-a" % number
+            shutil.copytree(os.path.join(runs, good[1]), os.path.join(runs, odd))
+            path = os.path.join(runs, odd, "run.json")
+            with open(path, encoding="utf-8-sig") as handle:
+                run = json.load(handle)
+            run["id"] = odd
+            change(run)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(run, handle)
+            of_run = "/api/advanced/runs/%s" % odd
+            for name, method, route, body, query, sentence in (
+                    ("run", "GET", of_run, None, None, None),
+                    ("candles", "GET", of_run + "/candles", None, {"pass": ["3"]}, None if readable else frames),
+                    ("candles", "GET", of_run + "/candles", None, {"whole": ["1"]}, None if readable else frames),
+                    ("frames", "GET", of_run + "/frames", None, {"pass": ["3"], "from": ["0"], "to": ["1"]},
+                     None if readable else frames),
+                    ("marks", "GET", of_run + "/marks", None, {"whole": ["1"]}, marks),
+                    ("marks", "GET", of_run + "/marks", None, {"pass": ["1"]}, marks),
+                    ("overlay", "POST", "/api/advanced/overlay", {"runs": [good[0], odd], "zone": 1}, None,
+                     None if readable else laid % odd),
+                    ("overlay", "POST", "/api/advanced/overlay", {"runs": [odd, good[0]], "zone": 1}, None,
+                     None if readable else laid % odd)):
+                with self.subTest(odd=what, route=name, query=query, body=body):
+                    del logged[:]
+                    code, data, response = self.env.call(method, route, body, query)
+                    self.strict(response)
+                    if sentence is None:
+                        self.assertEqual((code, logged), (200, []), data)
+                        continue
+                    self.assertEqual(code, 404, data)
+                    self.assertEqual(data, {"error": {"code": "not_found", "message": sentence, "unusable": True}})
+                    self.assertEqual(logged, [kind], "the error's own text is for the log")
+        # The run is a row of the table like the others, and the good runs answer as they did.
+        table = self.table({"rows": "runs"})
+        self.assertEqual(len(table["data"]), 2 + len(cases))
+        self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s/marks" % good[1], query={"whole": ["1"]})[0], 200)
+        # Only the kinds of error that odd data raises are answered so. A fault of rbench's own code is a crash
+        # that says so (and is logged as one); what the request did wrong is still the request's fault.
+        advcache, advchart, advmarks = (api._module(name) for name in ("advcache", "advchart", "advmarks"))
+        candles = "/api/advanced/runs/%s/candles" % good[1]
+        for target, name, route, query in ((advchart, "candles", candles, {"pass": ["3"]}),
+                                           (advcache, "load", "/api/advanced/runs/%s" % good[1], None),
+                                           (advmarks, "marks", "/api/advanced/runs/%s/marks" % good[1],
+                                            {"pass": ["3"]})):
+            for fault in (AttributeError("a fault of the code"), ZeroDivisionError("a fault of the code"),
+                          NameError("a fault of the code")):
+                with self.subTest(fault=type(fault).__name__, where=name):
+                    del logged[:]
+                    with mock.patch.object(target, name, side_effect=fault):
+                        code, data, _ = self.env.call("GET", route, query=query)
+                    self.assertEqual(code, 500, data)
+                    error_code(self, data, "internal")
+                    self.assertEqual(logged, [type(fault).__name__])
+        del logged[:]
+        code, data, _ = self.env.call("GET", candles, query={"pass": ["3"], "step": ["7"]})
+        self.assertEqual((code, data["error"]["code"], logged), (400, "invalid", []), data)
+        self.assertIn("step_s must be one of", data["error"]["message"])
+
     def strict(self, response):
         """An answer's bytes read the way a browser reads them: NaN and the infinities are no JSON."""
         def refused(name):

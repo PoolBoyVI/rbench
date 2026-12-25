@@ -306,12 +306,19 @@
     return out;
   };
   const FLYING = ["flight", "quarter", "half", "three_quarters"];
+  /** Whether the run was stopped. Once its end is told, that says it ("aborted" is the record's word for a
+      stopped run); until then, that a stop was asked for (by the user, or by rbench's own deadline or shutdown).
+      run: the run of the event stream, or null. */
+  live.stopped = run => !!run && (run.finished ? run.finished.status === "aborted" : !!run.stop);
   /** The rows of "Passes of this run": {pass, zone, lap, state, fps, shaders, hitches, longest, flying}. state is
-      "to come", "flying", "flown" or "failed"; a pass that never flew before the run's flights were over is "not
-      flown". A pass that has not flown has "-" in its four figures. */
-  live.passRows = state => state.passes.map(pass => {
+      "to come", "flying", "flown", "failed" or "stopped" (the pass that was being flown when the run was
+      stopped: it did not fail, and the tile beside it says "the run was stopped"); a pass that never flew before
+      the run's flights were over is "not flown". A pass that has not flown has "-" in its four figures. run: the
+      run of the event stream (it knows of a stop), or null. */
+  live.passRows = (state, run) => state.passes.map(pass => {
     const over = state.state === "ended";
-    const kind = pass.phase === "finished" ? "flown" : pass.phase === "failed" ? "failed"
+    const ended = live.stopped(run) ? "stopped" : "failed";
+    const kind = pass.phase === "finished" ? "flown" : pass.phase === "failed" ? ended
       : over ? "not flown" : FLYING.includes(pass.phase) ? "flying" : "to come";
     const none = kind === "to come" || kind === "not flown";
     return {pass: pass.pass, zone: `${pass.zone} ${pass.name}`, lap: pass.measured ? "measured" : "warm lap",
@@ -469,7 +476,7 @@
 
   // ------------------------------------------------------------------ the view
 
-  const BADGES = {flown: "good", flying: "busy", failed: "crit"};
+  const BADGES = {flown: "good", flying: "busy", failed: "crit", stopped: "crit"};   // as a stopped run's badge
   const tileEl = tile => h("div", {class: "kpi"}, h("div", {class: "l"}, tile.label),
     h("div", {class: "v"}, tile.value, tile.unit ? h("span", {class: "u"}, tile.unit) : null),
     !tile.note ? null : h("div", {class: "muted small"},
@@ -608,7 +615,7 @@
         RB.fill(legend, RB.charts.legend(candles
           ? [{name: T.measuredKey, color: run ? RB.colorOf(run.runner) : RB.NEUTRAL}, game] : [game]));
         RB.fill(tableBox, table(now.pass ? live.rows(now, now.pass.pass) : []));
-        RB.fill(passesBody, live.passRows(now).map(passRow));
+        RB.fill(passesBody, live.passRows(now, run).map(passRow));
         // The frame file's sentence only for a user who asked for measured frames.
         say(frameNote, wanted() ? now.frames.note : null);
         say(droppedNote, now.dropped > 0 ? T.dropped : null);

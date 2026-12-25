@@ -564,7 +564,8 @@ class AdvancedReviewFixes(unittest.TestCase):
     def test_a_run_that_is_gone_and_a_zone_that_was_not_flown(self):
         frames = read("advframes.js")
         load = block_after(frames, "async function loadRun() {", "\n    }\n")
-        self.assertIn("problem.status === 404", load)
+        self.assertIn("F.gone(problem)", load)
+        self.assertIn("error.status === 404", block_after(frames, "F.gone = error =>", ";\n"))
         self.assertIn("return data.unselect();", load, "no part offers to do something with a run that is gone")
         frame = block_after(frames, "function frame() {", "\n    }\n")
         self.assertIn("data.select(st.id, st.chosen.zone);", frame, "the address follows the zone that is shown")
@@ -599,6 +600,63 @@ class AdvancedReviewFixes(unittest.TestCase):
         self.assertIn("main.adv tr.sel .muted,.adv-watch li.sel .muted{color:var(--text-2)}", css)
         self.assertIn("main.adv input::placeholder{color:var(--text-3)", css)
         self.assertIn("white-space:nowrap", block_after(css, ".adv-scale .adv-pair{", "}"))
+
+
+    def test_where_the_sign_of_a_change_stands_and_what_the_page_promises(self):
+        said = lambda name: re.sub(r'"\s*\+\s*"', "", read(name))         # noqa: E731 - sentences in one piece
+        table = said("advtable.js")
+        cell = block_after(table, "function cellOf(column, value, row, span) {", "\n    }\n")
+        # The sign of faster, slower or level stands in the frame rate's cell alone: the two other change columns
+        # show their own figure, and a cell made for them draws no sign.
+        self.assertIn('column.id === "change_fps_pct" ? D.changeCell(row.change || null, false)', cell)
+        self.assertIn("D.figureCell(row.change || null, CHANGES[column.id])", cell)
+        figure = block_after(read("advcharts.js"), "D.figureCell = (change, which) => {", "\n  };\n")
+        self.assertNotIn("D.changeMark(", figure)
+        # The word follows Compare's margin (a row that shows -2.9 % can read "slower"): "about 3 %", never more.
+        self.assertIn("under about 3 %, or inside what the base's own repeats differ by, it counts as the same",
+                      table)
+        for name in ADVANCED + ["views/advanced.js"]:
+            self.assertNotIn("under 3 %", said(name), name)
+        extra = read("advextra.js")
+        self.assertIn("D.changeCell(change, true, X.TAPE_AGAINST)", block_after(extra, "async function mountTape(",
+                                                                               "\n  }\n"))
+        # The map's key follows "No colour" while the map is shown.
+        self.assertIn('what === "settings") keyWords.textContent = X.keyWords(coloursOf());', extra)
+        # The Live view's passes know of a stop.
+        self.assertIn("live.passRows(now, run).map(passRow)", read("advlive.js"))
+
+    def test_a_run_with_a_file_rbench_cannot_use_says_so_in_the_charts_place(self):
+        """The engine answers such a run 404 with one sentence and `unusable`. The run is there: its row stays
+        selected, the sentence stands where the chart would, and marks that cannot be made are a note under the
+        chart, not a silent chart without marks."""
+        frames = read("advframes.js")
+        ask = block_after(frames, "async function ask() {", "\n    }\n")
+        self.assertIn(".catch(F.withoutMarks);", ask)
+        self.assertIn("if (!stale()) fail(error);", ask, "candles that do not come: the engine's sentence")
+        self.assertIn("st.problem = RB.errorText(error);", block_after(frames, "function fail(error) {", "\n    }\n"))
+        notes = block_after(frames, "function fillNotes() {", "\n    }\n")
+        self.assertIn("if (answer.problem) out.push(answer.problem);", notes)
+        load = block_after(frames, "async function loadRun() {", "\n    }\n")
+        self.assertIn("return ctx.set(plainCard(RB.errorText(problem)));", load)
+        self.assertIn("st.problem = problem ? RB.errorText(problem) : null;", read("advover.js"))
+
+    def test_the_switch_of_measured_frames_says_when_it_can_show_any(self):
+        when = ("Measured frames show during a run only when rbench itself records them (Settings, Frame capture: "
+                "Direct, rbench started as administrator). With the capture helper, the usual way, they come when "
+                "the run ends.")
+        screen = re.sub(r'"\s*\+\s*"', "", read("views/advanced.js"))
+        self.assertIn('measuredWhen: "%s"' % when, screen)
+        # Always under the switch's own sentence, whether the switch is on or off.
+        self.assertIn('row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"), T.measuredWhen)',
+                      screen)
+        self.assertIn("With this on, the Live view also shows measured frames: while it is open during a run, rbench "
+                      "reads the newest part of the frame file about once a second.", screen)
+        # Its names are those of the Settings tab, and the guide quotes it.
+        settings = read("views/settings.js")
+        self.assertIn('card("Frame capture"', settings)
+        self.assertIn('["direct", "Direct (rbench runs as administrator)"]', settings)
+        with open(os.path.join(ROOT, "docs", "user-guide.md"), encoding="utf-8") as handle:
+            self.assertIn('"%s"' % when, " ".join(handle.read().split()))
 
 
 def closing(code, literals, start):

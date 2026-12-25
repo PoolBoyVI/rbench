@@ -43,8 +43,14 @@
     rate: {chip: "Frame rate", title: "Frame rate (fps)", form: "rate", list: "fps",
            none: "No frame in this part of the flight."},
   };
+  /** A sentence of the chart for this data: a timed run is a recording, not a flight (data.mode is the run's). */
+  const partOf = (words, data) => data && data.mode === "timed"
+    ? words.replace(" of the flight.", " of the recording.") : words;
   /** The words of a lower chart that has nothing to draw: its name, and why (D.paneHas says whether it is so). */
-  D.emptyWords = (key, data) => D.PANES[key].title + ": " + noneWords(D.PANES[key], data);
+  D.emptyWords = (key, data) => D.PANES[key].title + ": " + partOf(noneWords(D.PANES[key], data), data);
+  /** The plot's own words when the stretches hold no frame at all: "No frame in this part of the flight.", and
+      "... of the recording." for a timed run. */
+  D.noFrameWords = data => partOf(D.PANES.rate.none, data);
 
   /** The grid of a frame-time plot. ONE scale, read two ways: the left label is the tick's value in ms, the
       right label the same grid line as a frame rate (tick.rate = 1000 / ms, rounded). The right side has no
@@ -418,22 +424,37 @@
       : "M1 2h7v1.6h-7ZM1 5.4h7v1.6h-7Z"}));
   /** A change against the base in a table cell: the sign (a shape), the signed figure, and before both the tag
       "differs" when Compare would not rank the two together (so every figure ends at one edge; the sign is
-      hollow then). compact: the tag is a sign of its own, for a narrow list. pct: the figure of the cell, when
-      it is not the frame rate's change, and which: its key in the change ("p50_pct", "low_pct"), so that the
-      words name the figure. The sign is the engine's word for the frame rate in every change cell. The words are
-      the engine's; the page never judges a figure. */
-  D.changeCell = (change, compact, pct, which) => {
+      hollow then). compact: the tag is a sign of its own, for a narrow list. than: what the row stands against,
+      where that is not the page's base (A.changeWords). The sign and the words are the engine's judgement of the
+      frame rate; the page never judges a figure. */
+  D.changeCell = (change, compact, than) => {
     const mark = A.changeMark(change);
     if (change && change.word === "the base") {
       return h("span", {class: "adv-change", title: A.changeWords(change)}, h("span", {class: "tag"}, "base"));
     }
-    if (!mark) return h("span", {class: "muted", title: A.changeWords(change, pct, which)}, "-");
+    if (!mark) return h("span", {class: "muted", title: A.changeWords(change)}, "-");
+    const marked = !!change.marked;
+    const words = A.changeWords(change, undefined, undefined, than)
+      + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");
+    return h("span", {class: "adv-change" + (marked ? " differs" : ""), title: words},
+      marked ? h("span", {class: "tag"}, compact ? "\u2260" : "differs") : null,
+      D.changeMark(mark), h("span", {class: "adv-fig"}, RB.pct(change.fps_pct)),
+      h("span", {class: "sr-only"}, words));
+  };
+  /** The cell of a change column that is not the frame rate's ("Median vs base", "1 % low vs base"): its own
+      figure with its plus or minus, and no sign of faster, slower or level. The engine's word judges the frame
+      rate; a triangle beside another figure reads as a judgement of that figure (a 1 % low that fell by 18 % in
+      a faster run stood beside the sign of faster). which: the figure's key in the change ("p50_pct",
+      "low_pct"); the words name it. The tag "differs" is said of the pair and stays. */
+  D.figureCell = (change, which) => {
+    if (change && change.word === "the base") return D.changeCell(change, false);
+    const pct = change ? change[which] : null;
+    if (!change || !change.word) return h("span", {class: "muted", title: A.changeWords(change, pct, which)}, "-");
     const marked = !!change.marked;
     const words = A.changeWords(change, pct, which)
       + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");
     return h("span", {class: "adv-change" + (marked ? " differs" : ""), title: words},
-      marked ? h("span", {class: "tag"}, compact ? "\u2260" : "differs") : null,
-      D.changeMark(mark), h("span", {class: "adv-fig"}, RB.pct(pct === undefined ? change.fps_pct : pct)),
+      marked ? h("span", {class: "tag"}, "differs") : null, h("span", {class: "adv-fig"}, RB.pct(pct)),
       h("span", {class: "sr-only"}, words));
   };
   /** The table view of a chart: the same figures, in a box of its own height (a long flight has hundreds of rows). */

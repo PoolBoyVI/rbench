@@ -410,6 +410,20 @@ test("the passes of the run: to come, flying, flown, failed", () => {
   live.take(state, answer([], {state: "ended", passes, last: null}));
   assert.deepStrictEqual(plain(live.passRows(state).map(entry => entry.state)),
                          ["flown", "not flown", "failed", "not flown", "not flown"]);
+  // A run that was stopped: the pass that was being flown did not fail. The stop is known from the moment it
+  // was asked for, and from the run's end ("aborted" is the record's word for a stopped run).
+  const states = run => plain(live.passRows(state, run).map(entry => entry.state));
+  const stopped = ["flown", "not flown", "stopped", "not flown", "not flown"];
+  assert.deepStrictEqual(states({stop: {by: "user"}, finished: null}), stopped);
+  assert.deepStrictEqual(states({stop: null, finished: {status: "aborted"}}), stopped);
+  // A pass that failed by itself stays failed, also when a stop came after it: the run's end says which it was.
+  const failed = {status: "failed"};
+  for (const run of [null, {stop: null, finished: null}, {stop: null, finished: failed},
+                     {stop: {by: "user"}, finished: failed}, {stop: null, finished: {status: "complete"}}]) {
+    assert.strictEqual(states(run)[2], "failed");
+  }
+  assert.deepStrictEqual([{stop: {by: "deadline"}}, {finished: {status: "aborted"}}, {finished: {status: "failed"}},
+                          null].map(live.stopped), [true, true, false, false]);
 });
 
 // A page that keeps what is drawn, for the one test that looks at the shared lane of marks.

@@ -36,7 +36,11 @@
     mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
       + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
     mapLabel: "Zones against runs",
-    faster: "faster (% against the base; the colours change at 3, 6 and 12 %)",
+    // "about": the first step is the engine's word, which follows Compare's margin (a cell that shows -2.9 % can
+    // be called slower). With "No colour" the steps are shades of grey: the key does not speak of colours then.
+    faster: colours => "faster (% against the base; the " + (colours === "none" ? "shades" : "colours")
+      + " change at about 3, 6 and 12 %)",
+    before: "the run before",
     notFlown: zone => "This run did not fly zone " + zone,
     timed: row => "A timed run has no zones: it recorded " + (row.scene ? "the scene " + row.scene
       : "a scene that was not named") + ".",
@@ -141,6 +145,12 @@
               cells: zones.map(zone => ({zone, flown: own.has(zone), change: own.has(zone) ? own.get(zone) : null}))};
     });
   };
+  /** The words at the key's end: what the figures are, and where the colours (or, with "No colour", the shades)
+      change. colours: the page's setting, "blue-orange" or "none". */
+  X.keyWords = colours => T.faster(colours);
+  /** What a row of "Newest runs" stands against: the run before it, whatever the page's base is. Its words say so
+      ("22.3 % slower than the run before"). */
+  X.TAPE_AGAINST = T.before;
   /** How a cell of the map reads: {cls, text, title}. The step of the colour follows the engine's word first and
       then the figure's size; a pair that Compare would not rank together loses the colour ("differs"). */
   X.mapCell = change => {
@@ -282,7 +292,7 @@
     // would cost every row its build): the hollow sign says it here, the card's sentence says what a hollow sign
     // is, and the cell's own words say why.
     const changeOf = change => {
-      const cell = D.changeCell(change, true), tag = cell.querySelector(".tag");
+      const cell = D.changeCell(change, true, X.TAPE_AGAINST), tag = cell.querySelector(".tag");
       if (tag && cell.classList.contains("differs")) tag.remove();
       return cell;
     };
@@ -338,9 +348,10 @@
     // The key reads without colour too: every sample holds its figure, as every cell does.
     const pair = (cls, text, words) => h("span", {class: "adv-pair"}, h("span", {class: "adv-cell " + cls}, text),
       h("span", {class: "muted small"}, words));
+    const coloursOf = () => data.settings.colours && data.settings.colours.change === "none" ? "none" : "blue-orange";
+    const keyWords = h("span", {class: "muted small"}, X.keyWords(coloursOf()));
     const key = h("div", {class: "adv-scale"}, h("span", {class: "muted small"}, "slower"),
-      KEY.map(([cls, text]) => h("span", {class: "adv-cell " + cls}, text)),
-      h("span", {class: "muted small"}, T.faster),
+      KEY.map(([cls, text]) => h("span", {class: "adv-cell " + cls}, text)), keyWords,
       pair("differs", "+3", "conditions differ"), pair("none", "-", "nothing to set against"));
     const scroll = h("div", {class: "table-wrap adv-scroll"}, table);
     const none = h("p", {class: "sub adv-note"}, T.noMatch);
@@ -450,6 +461,7 @@
     ctx.offs.push(data.on(what => {
       if (!ctx.alive) return;
       if (what === "rows") later(ask());
+      else if (what === "settings") keyWords.textContent = X.keyWords(coloursOf());     // "No colour" was chosen
       else if (what === "sel" && key.isConnected) {
         mark();
         // A run chosen elsewhere: the keys stand on it the next time the map is entered.

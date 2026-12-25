@@ -313,8 +313,16 @@ When two rows are set against each other, the change shown is 100 x (figure - ba
 slower only by the rule a lead is called with (section 9): the faster of the two must lead by 3 % in the frame
 rate, counted as 100 x (faster - slower) / slower, and its median frame time must be 3 % shorter, counted the same
 way. Short of that it is "within the noise" or "no clear change". Because the word is counted on the slower of the
-two and the figure on the base, the two can differ by a tenth of a per cent at the limit. Rows that Compare would
-not rank together are still set against each other, with the fields that differ named beside the figure.
+two and the figure on the base, the two can differ by a tenth of a per cent at the limit (a row that shows -2.9 %
+can read "slower"): the page says that a change "under about 3 %" counts as the same. Rows that Compare would not
+rank together are still set against each other, with the fields that differ named beside the figure.
+
+A build as the base is what Compare takes for a build when no run is chosen, found by the same rule (section 9):
+of the build's flights the newest valid one and the other finished runs of its job, that is the repeats of the
+build's last job that has a valid flight; of those the valid ones, without a repeat whose blocking conditions
+differ from the others'. Each of its figures is the median of these runs, and their repeat spread is the noise
+besides the 3 %. Flights of an older job of the build are not part of it. "The build before" is the latest
+earlier build of the same runner that has such a flight.
 
 New runs also keep each reading of the memory (`memory.jsonl` in the run folder: the counter value of the moment,
 the game's video memory, the card's memory in use by all programs, the game's RAM and its private memory, in MB,
