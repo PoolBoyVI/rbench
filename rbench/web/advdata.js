@@ -16,11 +16,23 @@
   const ROWS_EVERY_BUSY_MS = 5000;      // ... and beside a job, where the engine reads a little at a time
   const MARKS_KEPT = 12;                // time frames whose marks are kept (a run of six zones with a warm lap)
   const ROWS_EVENTS = ["run_finished", "job_finished", "task_finished"];
+  const TOAST_MS = 10000;               // how long the words of a refused save stay on screen
+  const firstBase = () => ({kind: "build_before"});
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // What the screen says while the base of the settings cannot be used.
+  const BASE_GONE = {
+    run: "The run that is the base is no longer there. Every change is shown against the build before until you "
+      + "choose another base.",
+    build: "The build that is the base has no valid flight. Every change is shown against the build before until "
+      + "you choose another base.",
+  };
 
   // settings: the document in use (null until page() has answered). sel: {run, zone} or null; a zone of null
   // means the chart shows the zone it showed last if the run flew it, else the run's first. mode: "one" or
-  // "several". onChart: up to four run ids; chartBase: one of them. None of the four is kept in the settings.
-  const data = A.data = {settings: null, sel: null, mode: "one", onChart: [], chartBase: null};
+  // "several". onChart: up to four run ids; chartBase: one of them. baseOff: the base of the settings that the
+  // engine refused (its run is gone, its build has no valid flight), or null. None of the five is kept in the
+  // settings.
+  const data = A.data = {settings: null, sel: null, mode: "one", onChart: [], chartBase: null, baseOff: null};
 
   // ---------- the notice of a change ----------
   const listeners = new Set();
@@ -48,10 +60,16 @@
   };
 
   let fresh = false, rowsTimer = null;
-  /** The screen was shown: the next table question tells the engine to look at the runs folder now. */
-  data.shown = () => { fresh = true; };
+  /** The screen was shown: the next table question tells the engine to look at the runs folder now. A base that
+      was refused is tried again (its run folder may be back). */
+  data.shown = () => {
+    fresh = true;
+    data.baseOff = null;
+  };
   /** The rows of the table. While the answer says that the engine still reads the runs folder, the notice "rows"
-      comes after a second (after five beside a job): every part that shows rows then asks again. */
+      comes after a second (after five beside a job): every part that shows rows then asks again. A question
+      whose base the engine refuses as not there (its run folder was deleted, its build has no valid flight) is
+      asked again against the first base: the rows are listed, and data.baseProblem() says why (notice "base"). */
   data.table = async request => {
     const body = Object.assign({}, request);
     const first = fresh;
@@ -61,7 +79,13 @@
       answer = await RB.api.post("/api/advanced/table", body);
     } catch (error) {
       if (first) fresh = true;
-      throw error;
+      const base = body.base;
+      if (!error || error.status !== 404 || !base || !["run", "build"].includes(base.kind)) throw error;
+      if (data.settings && same(base, data.settings.base) && !(data.baseOff && same(data.baseOff, base))) {
+        data.baseOff = JSON.parse(JSON.stringify(base));
+        notify("base");
+      }
+      return data.table(Object.assign({}, request, {base: firstBase()}));
     }
     const building = !!(answer && answer.index && answer.index.building);
     if (!building) {
@@ -146,6 +170,7 @@
 
   // ---------- the settings: changed here, saved half a second after the last change ----------
   let saveTimer = null, unsaved = false, saving = false, held = false, refused = null;
+  let told = null, toldTimer = null;    // the words of a refused save that are on screen
   /** Nothing is written while a measured pass flies: the change stays in the page (held) and goes out when the
       game has been stopped (hear() below sees that). */
   function save() {
@@ -156,12 +181,19 @@
     unsaved = false;
     saving = true;
     RB.api.put("/api/advanced/page", data.settings).then(() => {
-      refused = null;
+      refused = told = null;
       if (pageAsked) pageAsked.then(kept => { kept.problem = null; kept.saved = true; });
     }, error => {
       unsaved = true;                                  // the next change tries again; nothing else does
       const words = RB.errorText(error);
-      if (words !== refused) RB.toast("crit", "The settings of this page were not saved: " + words, 10000);
+      // Said once while its words are on screen, and again for a later change that is refused too: who goes on
+      // changing the page must not take it for kept.
+      if (words !== told) {
+        RB.toast("crit", "The settings of this page were not saved: " + words, TOAST_MS);
+        told = words;
+        clearTimeout(toldTimer);
+        toldTimer = setTimeout(() => { told = null; }, TOAST_MS);
+      }
       refused = words;
     }).then(() => {
       saving = false;
@@ -178,7 +210,10 @@
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, SAVE_AFTER_MS);
     notify("settings");
-    if (JSON.stringify(data.settings.base) !== before[0]) notify("base");
+    if (JSON.stringify(data.settings.base) !== before[0]) {
+      data.baseOff = null;                             // another base: the refusal of the one before is past
+      notify("base");
+    }
     if (JSON.stringify(data.settings.watch) !== before[1]) notify("watch");
   };
   /** The settings as they were at first. The engine holds them: a document of the schema alone gets every default. */
@@ -188,13 +223,24 @@
     unsaved = held = false;
     const answer = await RB.api.put("/api/advanced/page", {schema: SCHEMA});
     data.settings = answer.settings;
-    refused = null;
+    refused = told = null;
+    data.baseOff = null;
     if (pageAsked) pageAsked.then(kept => Object.assign(kept, answer));
     for (const what of ["settings", "base", "watch"]) notify(what);
     return answer;
   };
-  /** What every change on the screen is worked out against: the settings' base, at first the build before. */
-  data.base = () => (data.settings && data.settings.base) || {kind: "build_before"};
+  /** What every change on the screen is worked out against: the settings' base, at first the build before; the
+      build before also while the settings' base cannot be used. */
+  data.base = () => {
+    const kept = (data.settings && data.settings.base) || firstBase();
+    return data.baseOff && same(data.baseOff, kept) ? firstBase() : kept;
+  };
+  /** The sentence while the settings' base cannot be used (the settings keep it: a run folder may come back, and
+      the user chooses what takes its place); null when it can. */
+  data.baseProblem = () => {
+    const off = data.baseOff;
+    return off && data.settings && same(off, data.settings.base) ? BASE_GONE[off.kind] : null;
+  };
   /** The layout that is kept as two panes that are open or not: "all", "chart" (the table is closed) or "table". */
   data.layout = () => {
     const panes = (data.settings && data.settings.layout && data.settings.layout.panes) || [];
@@ -217,6 +263,13 @@
     RB.setHash("advanced", "runs", next.run, next.zone);
     notify("sel");
     data.setMode("one");
+  };
+  /** No run is selected any more (the selected one is gone): the address is the screen's own again. */
+  data.unselect = () => {
+    if (!data.sel) return;
+    data.sel = null;
+    RB.setHash("advanced");
+    notify("sel");
   };
   data.setMode = mode => {
     const next = mode === "several" ? "several" : "one";

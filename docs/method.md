@@ -302,7 +302,8 @@ the zones' values. The frame chart of the Results page marks spikes by a rule of
 least 2.5 times the zone's median); the game's hitch lines are the game's own account. The three are not the
 same count.
 
-A candle of the Advanced page's chart is one stretch of a flight (one second unless you zoom). Its thin line
+A candle of the Advanced page's chart is one stretch of a flight: one second in a zone, shorter when you zoom
+in, longer in the whole run (the chart says how long). Its thin line
 runs from the shortest to the longest frame time of the stretch, its box holds the middle half (p25 to p75), and
 the mark in the box is the median, all by nearest rank inside the stretch. A candle is drawn solid when the
 stretch holds at least one stutter. A stretch left over at the end of a flight is joined to the one before it

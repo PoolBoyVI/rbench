@@ -49,9 +49,48 @@ test("figures are written as the screens write them", () => {
   const RB = load(["app.js", "charts.js"]);
   assert.strictEqual(RB.pct(1.2), "+1.2 %");
   assert.strictEqual(RB.pct(-9.04), "-9.0 %");
+  // A change that rounds to zero is written one way: the sign is the shown figure's, not the unrounded one's.
+  assert.deepStrictEqual([0.04, -0.04, 0, -0.0004].map(RB.pct), ["0.0 %", "0.0 %", "0.0 %", "0.0 %"]);
+  assert.deepStrictEqual([0.06, -0.06].map(RB.pct), ["+0.1 %", "-0.1 %"]);
+  assert.strictEqual(RB.pct(null), "-");
   assert.strictEqual(RB.fmt(29.4505, 2), "29.45");
   assert.strictEqual(RB.fmt(null), "-");
   assert.strictEqual(RB.gb(7616), "7.4 GB");
   assert.strictEqual(RB.zoneText([1, 2, 3, 4, 5, 6]), "1-6");
   assert.deepStrictEqual(plain(RB.charts.axis(100, 5)), {max: 100, step: 20, ticks: [0, 20, 40, 60, 80, 100]});
+});
+
+/** The page with a stand-in for the browser's fetch: one answer of this status, type and body. */
+function asking(status, type, body) {
+  return load(["app.js"], {fetch: async () => ({
+    ok: status >= 200 && status < 300, status, headers: {get: () => type},
+    json: async () => JSON.parse(body), text: async () => body})});
+}
+
+test("an answer that cannot be read is an error, never nothing", async () => {
+  // A number no browser reads (the engine writes null there today), or an answer that was cut off: a part that
+  // took it for "nothing" would wait for ever or fail on a null.
+  for (const body of ['{"data": [{"cells": [Infinity]}]}', '{"rows": [1, 2', ""]) {
+    const RB = asking(200, "application/json; charset=utf-8", body);
+    await assert.rejects(RB.api.post("/api/advanced/table", {}), error => {
+      assert.ok(error instanceof RB.ApiError, "an ApiError, so that the part shows its error box");
+      assert.deepStrictEqual([error.status, error.code, error.method, error.path],
+        [200, "internal", "POST", "/api/advanced/table"]);
+      assert.strictEqual(RB.errorText(error), "rbench's engine gave an answer that cannot be read");
+      return true;
+    });
+  }
+  // What can be read is given as it is, null too; an answer that is not OK keeps its status and its sentence.
+  assert.deepStrictEqual(plain(await asking(200, "application/json", '{"total": 3}').api.get("/api/runs")), {total: 3});
+  assert.strictEqual(await asking(200, "application/json", "null").api.get("/api/jobs/current"), null);
+  assert.strictEqual(await asking(200, "text/markdown", "# Report").api.text("/api/runs/x/report.md"), "# Report");
+  const refused = asking(409, "application/json", '{"error": {"code": "busy", "message": "A benchmark runs."}}');
+  await assert.rejects(refused.api.get("/api/advanced/runs/x/candles"), error => {
+    assert.deepStrictEqual([error.status, error.code, error.message], [409, "busy", "A benchmark runs."]);
+    return true;
+  });
+  await assert.rejects(asking(500, "application/json", "<html>").api.get("/api/runs"), error => {
+    assert.deepStrictEqual([error.status, error.code], [500, "internal"]);
+    return true;
+  });
 });

@@ -1483,7 +1483,9 @@ class Advanced(unittest.TestCase):
                 ({"filters": [{"key": "fps", "op": "between", "value": [1, 10 ** 400]}]},
                  "fps between needs a number, not 1" + "0" * 36 + "..."),
                 ({"limit": float("inf")}, "limit must be a whole number of 0 or more"),
-                ({"offset": float("nan")}, "offset must be a whole number of 0 or more")):
+                ({"offset": float("nan")}, "offset must be a whole number of 0 or more"),
+                ({"base": {"kind": "build", "runner": ["alder"], "build": "rel-v1.0.0-0a0a0a0a"}},
+                 "base: runner and build must be a runner id and a build key")):
             with self.subTest(body=body):
                 code, data, _ = self.env.call("POST", "/api/advanced/table", body)
                 self.assertEqual((code, data["error"]["message"]), (400, sentence))
@@ -1496,6 +1498,264 @@ class Advanced(unittest.TestCase):
             self.assertEqual((code, data["error"]["message"]), (404, "no run '20991231T000000Z-none-a'"), path)
         code, data, _ = self.env.call("POST", "/api/advanced/overlay", {"runs": ["20991231T000000Z-none-a"], "zone": 1})
         self.assertEqual((code, data["error"]["code"]), (404, "not_found"))
+
+    def strict(self, response):
+        """An answer's bytes read the way a browser reads them: NaN and the infinities are no JSON."""
+        def refused(name):
+            raise AssertionError("the answer holds %s: no browser can read it" % name)
+        return json.loads(response.payload().decode("utf-8"), parse_constant=refused)
+
+    def test_one_odd_run_folder_leaves_every_answer_readable(self):
+        """A run folder from elsewhere, or a damaged file: a list or an object where rbench writes a text, and
+        numbers that are none (Python's reader takes Infinity, NaN and 1e999). The folder is one row among the
+        others, and no answer of any route holds a number a browser cannot read: the page would wait for ever."""
+        runs = paths.runs_dir(self.env.cfg)
+        good = self.maker().write_small(runs)
+        odd = "20261203T120000Z-alder-a"
+        shutil.copytree(os.path.join(runs, good[0]), os.path.join(runs, odd))
+
+        def edit(name, change):
+            path = os.path.join(runs, odd, name)
+            with open(path, encoding="utf-8-sig") as handle:
+                data = json.load(handle)
+            change(data)
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+        edit("run.json", lambda run: (run.update(id=odd, tool_version=["2"], label=float("nan")),
+                                      run["machine"].update(display=["3840x2160@60"], driver={"version": 1}),
+                                      run["memory"].update(vram_peak_mb=float("inf"), card_mb=float("inf"))))
+        edit("results.json", lambda results: results.update(fps_mean_of_zones=float("inf"),
+                                                            frame_source={"name": "PresentMon"}))
+        with open(os.path.join(runs, odd, "run.json"), encoding="utf-8") as handle:
+            self.assertIn("Infinity", handle.read(), "the file really holds what no browser reads")
+        table = self.table({"rows": "runs", "columns": ["fps", "vram_mb", "card_share_pct", "cond_display"],
+                            "base": {"kind": "build_before"}})
+        self.assertEqual(sorted(row["run"] for row in table["data"]), sorted(good + [odd]))
+        row = next(row for row in table["data"] if row["run"] == odd)
+        self.assertEqual(row["cells"], [None, None, None, '["3840x2160@60"]'])
+        asked = [("POST", "/api/advanced/table", {"rows": "runs"}, None),
+                 ("POST", "/api/advanced/table", {"rows": "zones", "runs": good, "base": {"kind": "run", "id": odd}},
+                  None),
+                 ("GET", "/api/advanced/runs/%s" % odd, None, None),
+                 ("GET", "/api/advanced/runs/%s" % good[1], None, None),
+                 ("GET", "/api/advanced/runs/%s/candles" % odd, None, {"pass": ["3"]}),
+                 ("GET", "/api/advanced/runs/%s/marks" % odd, None, {"whole": ["1"]}),
+                 ("POST", "/api/advanced/overlay", {"runs": [good[1], odd], "zone": 1}, None),
+                 ("POST", "/api/advanced/read", {}, None),
+                 ("GET", "/api/runs", None, None), ("GET", "/api/runs/%s" % odd, None, None),
+                 ("POST", "/api/compare", {"runs": good + [odd]}, None)]
+        for method, path, body, query in asked:
+            with self.subTest(route="%s %s" % (method, path), body=body):
+                code, _data, response = self.env.call(method, path, body, query)
+                self.assertEqual(code, 200, response.data)
+                self.strict(response)
+        self.env.registry.cancel_all(30)
+        # The writer itself, on what a handler may hand it: null where a number is none, everything else as it was.
+        answer = api.Response({"a": [1.5, float("nan"), {"b": float("-inf"), "c": "Infinity", "d": (2, float("inf"))}],
+                               "e": None, "f": True})
+        self.assertEqual(self.strict(answer), {"a": [1.5, None, {"b": None, "c": "Infinity", "d": [2, None]}],
+                                               "e": None, "f": True})
+
+    def test_a_run_that_did_not_end_can_be_shown(self):
+        """rbench was ended hard while a run flew: its record says "running" for ever, and nothing flies. The page
+        shows what was recorded, where a run that really flies is refused with its sentence."""
+        from rbench import advcache
+        runs = paths.runs_dir(self.env.cfg)
+        ended, flying = self.maker().write_small(runs)
+        for run_id in (ended, flying):
+            path = os.path.join(runs, run_id, "run.json")
+            with open(path, encoding="utf-8-sig") as handle:
+                record = json.load(handle)
+            record["status"] = "running"
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(record, handle)
+        lock_path = advcache.lock_of(paths.advanced_cache_dir(self.env.cfg))
+        self.assertEqual(lock_path, os.path.join(self.env.work, "LIVE-RUN.lock"))
+        with open(lock_path, "w", encoding="utf-8") as handle:        # the live run of this data folder
+            json.dump({"pid": os.getpid(), "run_id": flying}, handle)
+        table = self.table({"rows": "runs"})
+        self.assertEqual({row["run"]: (row["status"], row["frames_state"]) for row in table["data"]},
+                         {ended: ("did_not_end", "not_read"), flying: ("running", "live")})
+        self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s" % ended)[1]["status"], "did_not_end")
+        code, answer, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % flying, query={"pass": ["3"]})
+        self.assertEqual((code, answer["error"]["message"]),
+                         (409, "This run is still being flown. Its frames can be shown when it has ended."))
+        # While the other run flies, no frame file is read for the first time: the page says that, and not that
+        # the run that ended is being flown.
+        code, answer, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % ended, query={"pass": ["3"]})
+        self.assertEqual((code, answer["error"]["message"]), (409, self.HELD_BACK))
+        os.remove(lock_path)
+        # Nothing flies any more: neither run ended as it should, and both can be read.
+        code, answer, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % ended, query={"pass": ["3"]})
+        self.assertEqual((code, answer.get("run")), (200, ended), answer)
+        table = self.table({"rows": "runs"})
+        self.assertEqual({row["run"]: (row["status"], row["frames_state"]) for row in table["data"]},
+                         {ended: ("did_not_end", "ready"), flying: ("did_not_end", "not_read")})
+        code, started, _ = self.env.call("POST", "/api/advanced/read", {})
+        self.assertEqual((code, started.get("runs")), (200, 1), started)
+        self.assertEqual(self.env.wait_task(started["task"])["result"], {"read": 1, "of": 1})
+
+    def test_the_frames_task_stops_when_a_benchmark_starts(self):
+        """A job may start beside the task (it is no heavy task): the task then reads no further frame file. The
+        job starts when the first run has been read: counted, never timed."""
+        from rbench import advcache
+        ids = self.maker().write_small(paths.runs_dir(self.env.cfg))
+        self.table({"rows": "runs"})
+        busy = mock.Mock(return_value=None)
+        real = advcache.get
+
+        def read_and_start_a_job(*args, **more):
+            found = real(*args, **more)
+            busy.return_value = dict(self.JOB)
+            return found
+        with mock.patch.object(self.env.api, "busy", busy), \
+                mock.patch.object(advcache, "get", side_effect=read_and_start_a_job) as get:
+            code, started, _ = self.env.call("POST", "/api/advanced/read", {})
+            self.assertEqual((code, started.get("runs")), (200, 2), started)
+            snapshot = self.env.wait_task(started["task"])
+        self.assertEqual((snapshot["status"], get.call_count), ("ok", 1), snapshot)
+        self.assertEqual(snapshot["result"], {"read": 1, "of": 2,
+                                              "message": "Stopped: a benchmark started. 1 of 2 runs were read."})
+        cache = os.path.join(paths.advanced_cache_dir(self.env.cfg), "frames")
+        self.assertEqual(len(os.listdir(cache)), 1)
+        self.assertEqual(len(ids), 2)
+
+    def test_a_run_the_frames_task_cannot_read_is_named_without_its_folder(self):
+        """The task's lines are shown on the page. A system error names the frame file with its whole path, and so
+        with the user's folders: the line keeps the run and the system's reason."""
+        from rbench import advcache
+        runs = paths.runs_dir(self.env.cfg)
+        ids = self.maker().write_small(runs)
+        self.table({"rows": "runs"})
+
+        def denied(_cache, folder, **_more):
+            raise PermissionError(13, "Permission denied", os.path.join(folder, "presentmon-frames.csv"))
+        with mock.patch.object(advcache, "get", side_effect=denied):
+            started = self.env.call("POST", "/api/advanced/read", {})[1]
+            snapshot = self.env.wait_task(started["task"])
+        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 0, "of": 2}), snapshot)
+        lines = [event["data"].get("line") for event in self.env.emitter.replay(0)
+                 if event["type"] == "task_progress" and event["data"]["task"] == started["task"]]
+        self.assertEqual(sorted(lines), sorted(["%s: Permission denied" % run_id for run_id in ids]
+                                               + ["0 of 2 runs read"] * 2))
+        for line in lines:
+            self.assertNotIn(os.path.basename(self.env.root), line)
+            self.assertNotIn("presentmon-frames.csv", line)
+
+    def test_beside_a_job_the_list_gets_a_tenth_of_its_time_and_no_large_log(self):
+        """What the table's handler hands the list of runs: half a second for making entries and leave to read
+        every log while nothing is measured; beside a job a twentieth of a second, no large log, and entries only
+        for a request for all runs."""
+        self.maker().write_small(paths.runs_dir(self.env.cfg))
+        index = self.env.api._advanced_index()
+        some = {"rows": "runs", "runs": ["20991231T000000Z-none-a"]}
+        timed = [{"id": "T1", "kind": "timed", "status": "running"}]
+        with mock.patch.object(index, "refresh", wraps=index.refresh) as refresh:
+            self.assertEqual(self.env.call("POST", "/api/advanced/table", {"rows": "runs", "fresh": True})[0], 200)
+            self.assertEqual(self.env.call("POST", "/api/advanced/table", some)[0], 200)
+            with self.beside_a_job():
+                self.assertEqual(self.env.call("POST", "/api/advanced/table", {"rows": "runs"})[0], 200)
+                self.assertEqual(self.env.call("POST", "/api/advanced/table", some)[0], 200)
+            # A timed run or Play once measures too, though no job runs and no lock of another program is held.
+            with mock.patch.object(self.env.registry, "running",
+                                   side_effect=lambda kinds=None, runner=None: timed if kinds else []):
+                self.assertEqual(self.env.call("POST", "/api/advanced/table", some)[0], 200)
+        self.assertEqual([call.kwargs for call in refresh.call_args_list], [
+            {"force": True, "budget_s": 0.5, "make": True, "read_logs": True},
+            {"force": False, "budget_s": 0.5, "make": True, "read_logs": True},
+            {"force": False, "budget_s": 0.05, "make": True, "read_logs": False},
+            {"force": False, "budget_s": 0.05, "make": False, "read_logs": False},
+            {"force": False, "budget_s": 0.05, "make": False, "read_logs": False}])
+
+    def test_a_large_log_of_the_game_is_not_read_beside_a_job(self):
+        """The run's own route, the marks and the table each read the game's log; a large one costs a tenth of a
+        second and more. Beside a benchmark none of the three reads it, and each does once nothing is measured.
+        Counted on the reader's calls, with every log made "large"."""
+        from rbench import logcheck
+        waits = "rbench reads the game's log of this run when the benchmark has finished."
+        runs = paths.runs_dir(self.env.cfg)
+        ids = self.maker().write_small(runs)
+        run = "/api/advanced/runs/%s" % ids[1]
+        with mock.patch.object(logcheck, "QUIET_LOG_BYTES", 10), \
+                mock.patch.object(logcheck, "read_log", wraps=logcheck.read_log) as read_log:
+            self.assertEqual(self.env.call("GET", run + "/candles", query={"pass": ["3"]})[0], 200)
+            self.assertEqual(read_log.call_count, 0, "the frames are kept: the marks need no first reading from here")
+            with self.beside_a_job():
+                self.assertEqual(self.env.call("GET", run)[0], 200)
+                code, marks, _ = self.env.call("GET", run + "/marks", query={"pass": ["3"]})
+                self.assertEqual((code, marks["sources"]["game"], marks["series"]["game"]),
+                                 (200, {"known": False, "text": waits}, {"known": False, "text": waits}))
+                code, table, _ = self.env.call("POST", "/api/advanced/table", {
+                    "rows": "runs", "columns": ["shader_reports"], "fresh": True})
+                self.assertEqual((code, table["index"]["read"], [row["cells"] for row in table["data"]]),
+                                 (200, 2, [[None], [None]]))
+                self.assertEqual(table["notes"], ["rbench reads the game's log of some of these runs when the "
+                                                  "benchmark has finished."])
+                self.assertEqual(read_log.call_count, 0, "beside a benchmark no large log was read")
+            # Nothing is measured any more: the marks read it once and keep it, the table reads each run's once.
+            code, marks, _ = self.env.call("GET", run + "/marks", query={"pass": ["3"]})
+            self.assertEqual((code, marks["sources"]["game"]["known"], read_log.call_count), (200, True, 1))
+            self.assertEqual(self.env.call("GET", run + "/marks", query={"whole": ["1"]})[0], 200)
+            self.assertEqual(read_log.call_count, 1)
+            table = self.table({"rows": "runs", "columns": ["shader_reports"]})
+            self.assertEqual((read_log.call_count, table["notes"]), (3, []))
+            self.assertNotIn(None, [row["cells"][0] for row in table["data"]])
+            # The run's own route makes an entry for itself when the list has none of the run: with the log now.
+            api._module("advindex").forget()
+            os.remove(os.path.join(paths.advanced_cache_dir(self.env.cfg), "index.jsonl"))
+            self.assertEqual(self.env.call("GET", run)[0], 200)
+            self.assertEqual(read_log.call_count, 4)
+            with self.beside_a_job():
+                self.assertEqual(self.env.call("GET", run)[0], 200)
+            self.assertEqual(read_log.call_count, 4)
+
+    def test_a_timed_run_and_play_once_count_as_measuring(self):
+        """No job runs and no other program holds the data folder, yet a timed run or Play once is on: a first
+        reading of a frame file is held back, and the Live view, which follows a job's flights only, answers that
+        nothing of it flies instead of showing the run that flew last."""
+        from rbench import advlive
+        self.env.copy_runs()
+        feed = advlive.open("20261224T080000Z-alder-a", "J20261224T075900Z", {"id": "20261224T080000Z-alder-a",
+                                                                              "qpc_hz": 10_000_000})
+        feed.end()
+        self.assertEqual(self.env.call("GET", "/api/advanced/live")[1]["state"], "ended")
+        for kind in ("timed", "play"):
+            tasks_ = [{"id": "T1", "kind": kind, "status": "running"}]
+            with self.subTest(kind=kind), mock.patch.object(
+                    self.env.registry, "running",
+                    side_effect=lambda kinds=None, runner=None: tasks_ if kinds and kind in kinds else []):
+                self.assertIsNone(self.env.api.busy())
+                code, data, _ = self.env.call("GET", "/api/advanced/runs/%s/candles" % SERIES_RUN,
+                                              query={"pass": ["1"]})
+                self.assertEqual((code, data["error"]["message"]), (409, self.HELD_BACK))
+                code, live, _ = self.env.call("GET", "/api/advanced/live", query={"measured": ["1"]})
+                self.assertEqual((code, live["state"], live["run"], live["points"], len(live)),
+                                 (200, "idle", None, [], 21))
+        self.assertEqual(self.env.call("GET", "/api/advanced/live")[1]["state"], "ended")
+        self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s/candles" % SERIES_RUN, query={"pass": ["1"]})[0],
+                         200)
+
+    def test_measured_frames_are_asked_for_only_when_the_page_says_so(self):
+        """The frame file of a flying run may be opened only for a request that says measured=1 (the page says it
+        only while the user's switch is on). What the route hands the feed: counted on the feed's own answer."""
+        from rbench import advlive
+        asked = []
+
+        def answer(after=0, measured=False, estimate_left_s=None):
+            asked.append((after, measured))
+            return advlive.idle(estimate_left_s)
+        with mock.patch.object(advlive, "answer", side_effect=answer):
+            for value in (None, "", "0", "false", "no", "off", "2", "measured", " 0 "):
+                query = {"after": ["7"]} if value is None else {"after": ["7"], "measured": [value]}
+                self.assertEqual(self.env.call("GET", "/api/advanced/live", query=query)[0], 200, value)
+            self.assertEqual(asked, [(7, False)] * 9, "nothing but a yes opens the frame file")
+            del asked[:]
+            for value in ("1", "true", "yes", "on", "TRUE"):
+                self.assertEqual(self.env.call("GET", "/api/advanced/live", query={"measured": [value]})[0], 200)
+            self.assertEqual(asked, [(0, True)] * 5)
+            del asked[:]
+            self.env.call("GET", "/api/advanced/live", query={"after": ["-3"], "measured": ["1"]})
+            self.assertEqual(asked, [(0, True)], "a number below 0 is as good as 0")
 
     def test_settings_that_cannot_be_written_are_told_in_a_sentence(self):
         """No rights, a full disk: the page's save is answered with a plain sentence that names the file without

@@ -64,6 +64,9 @@ test("the read-out's words: one line a run, the difference in the engine's own f
   assert.ok(!O.readout(answer, 0).some(line => line.startsWith("D:")));
   assert.deepStrictEqual(plain(O.readout(answer, -1)), []);
   assert.deepStrictEqual(plain(O.readout(answer, 3)), []);
+  // Timed runs on the chart: the engine numbers their one part 1, which is no zone of the route.
+  assert.strictEqual(O.readout(answer, 0, true)[0], "23-24 s of the recording");
+  assert.strictEqual(O.readout(answer, 0, false)[0], "23-24 s of zone 2");
   assert.deepStrictEqual(plain(O.readout(null, 0)), []);
   // The base is the run the engine marks; without a mark the first that has a line.
   assert.strictEqual(O.baseOf(answer).label, "A");

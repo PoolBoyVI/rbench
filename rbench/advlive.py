@@ -625,17 +625,26 @@ def forget():
         _current = None
 
 
+def idle(estimate_left_s=None):
+    """The answer when no run of a job is followed: state "idle" and no point. Also what the route answers while a
+    timed run or Play once holds the PC: this view follows a job's flights, and the run that flew last is not what
+    happens then."""
+    return {"schema": SCHEMA, "state": "idle", "job": None, "run": None, "practice": None, "speed": None,
+            "capture": None, "estimate_left_s": estimate_left_s, "run_s": None, "pass": None, "passes": [],
+            "game": {"lines": 0, "lag_ms": None}, "memory": {"card_mb": None},
+            "frames": {"state": "absent" if _frame_reader() is None else "off", "note": None},
+            "first": None, "last": None, "dropped": 0, "more": False, "points": [], "next_s": None, "cost": None}
+
+
 def answer(after=0, measured=False, estimate_left_s=None):
     """The answer of GET /api/advanced/live: the feed of the run that flies in this process, or of the one that flew
     last, from the point after number `after` on. Without one: state "idle" and no point. estimate_left_s: about how
-    long the job still takes (the route asks the job), handed through as it is."""
+    long the job still takes (the route asks the job), handed through as it is for a real run. A practice job's plan
+    is counted at a real job's speed, which says nothing true of a run that flies many times faster: nothing is
+    said of it then."""
     feed = current()
     if feed is None:
-        return {"schema": SCHEMA, "state": "idle", "job": None, "run": None, "practice": None, "speed": None,
-                "capture": None, "estimate_left_s": estimate_left_s, "run_s": None, "pass": None, "passes": [],
-                "game": {"lines": 0, "lag_ms": None}, "memory": {"card_mb": None},
-                "frames": {"state": "absent" if _frame_reader() is None else "off", "note": None},
-                "first": None, "last": None, "dropped": 0, "more": False, "points": [], "next_s": None, "cost": None}
+        return idle(estimate_left_s)
     found = feed.answer(after, measured)
-    found["estimate_left_s"] = estimate_left_s
+    found["estimate_left_s"] = None if found.get("practice") else estimate_left_s
     return found

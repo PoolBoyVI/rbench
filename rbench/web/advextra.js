@@ -30,13 +30,16 @@
     reading: index => "Reading runs: " + A.count(index.read) + " of " + A.count(index.runs),
     stop: "Stop watching",
     newest: "Newest runs",
-    newestSub: "Each against the run before it of the same build.",
+    newestSub: "Each against the run before it of the same build; a timed run against none. A hollow sign: "
+      + "Compare would not rank the two together.",
     map: "Map",
     mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
       + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
     mapLabel: "Zones against runs",
     faster: "faster (% against the base; the colours change at 3, 6 and 12 %)",
     notFlown: zone => "This run did not fly zone " + zone,
+    timed: row => "A timed run has no zones: it recorded " + (row.scene ? "the scene " + row.scene
+      : "a scene that was not named") + ".",
     more: (shown, matched) => A.count(shown) + " of " + A.count(matched)
       + " runs are shown. Narrow the filters to see the others.",
     noMatch: "No row matches these filters.",
@@ -52,7 +55,7 @@
       ids.forEach((id, at) => { cell[id] = (row.cells || [])[at]; });
       return {run: row.run, zone: A.num(row.zone) ? Number(row.zone) : null, runner: row.runner,
               verdict: row.verdict, status: row.status, frames_state: row.frames_state, change: row.change || null,
-              cell};
+              mode: row.mode || null, scene: row.scene || null, cell};
     });
   };
   /** A build's label in few words: "v1.1.0" for "v1.1.0 (release, exe 1a1a1a1a)". */
@@ -89,6 +92,10 @@
     }
     return span;
   };
+  /** The second line of a watched run: its day and time, and the zone its tiny line is of; of a timed run the
+      scene it recorded. */
+  X.whenWords = (row, zone) => RB.stamp(row.cell.created_utc).slice(5)
+    + (A.timed(row) ? " \u00b7 " + (row.scene || "timed run") : zone === null ? "" : " \u00b7 zone " + zone);
   /** The rows of "Watched runs", the run watched last first. watch: the ids as the settings keep them, in the
       order they were added. runs: X.rowsOf of the run rows; picked: X.sparkRows. reading: the engine has not read
       every run folder yet, so a run it did not give may still come; else such a run is gone. */
@@ -117,25 +124,28 @@
   /** ... and for its cells: the zone rows of those runs, each with its change against the base. */
   X.mapZonesRequest = (runs, base) => ({rows: "zones", runs, columns: ["zone"], base, limit: MOST_ROWS});
   /** The map: one entry per run row, with one cell per zone of `zones`. A zone the run did not fly has `flown`
-      false; `change` is the engine's change of that zone's row (null: nothing to set against). */
+      false; `change` is the engine's change of that zone's row (null: nothing to set against). A timed run flew
+      no zone of the route (it recorded a scene the player named): none of its zone cells is flown, and the entry
+      says so (`timed`, `scene`). */
   X.mapRows = (runs, zoneRows, zones) => {
     const flown = new Map();
     for (const row of zoneRows) {
-      if (!A.num(row.zone)) continue;
+      if (!A.num(row.zone) || A.timed(row)) continue;
       if (!flown.has(row.run)) flown.set(row.run, new Map());
       flown.get(row.run).set(row.zone, row.change);
     }
     return runs.map(row => {
       const own = flown.get(row.run) || new Map();
       return {run: row.run, runner: row.runner, created_utc: row.cell.created_utc,
-              build_label: row.cell.build_label, change: row.change,
+              build_label: row.cell.build_label, change: row.change, timed: A.timed(row), scene: row.scene || null,
               cells: zones.map(zone => ({zone, flown: own.has(zone), change: own.has(zone) ? own.get(zone) : null}))};
     });
   };
   /** How a cell of the map reads: {cls, text, title}. The step of the colour follows the engine's word first and
       then the figure's size; a pair that Compare would not rank together loses the colour ("differs"). */
   X.mapCell = change => {
-    const mark = A.changeMark(change), words = A.changeWords(change);
+    // A cell is not a row: where the engine's sentence speaks of "this row", the cell says "this".
+    const mark = A.changeMark(change), words = A.changeWords(change).replace(" this row ", " this ");
     if (!mark) return {cls: "none", text: change && change.word === "the base" ? "base" : "-", title: words};
     const step = A.changeStep(change), marked = !!change.marked;
     return {cls: (step ? (mark === "up" ? "faster-" : "slower-") + step : "level") + (marked ? " differs" : ""),
@@ -210,7 +220,7 @@
             entry.state === "gone" ? T.gone : T.reading(index))), stop);
       }
       const selected = !!data.sel && data.sel.run === entry.id, letter = data.onChart.indexOf(entry.id);
-      const when = RB.stamp(row.cell.created_utc).slice(5) + (entry.zone === null ? "" : " \u00b7 zone " + entry.zone);
+      const when = X.whenWords(row, entry.zone);
       return h("li", {class: selected ? "sel" : null},
         h("button", {type: "button", class: "adv-watch-row", "data-key": "row " + entry.id,
                      "aria-current": selected ? "true" : null, onclick: () => choose(entry.id, entry.zone)},
@@ -268,8 +278,9 @@
           h("th", {class: "num"}, "vs run", h("span", {class: "adv-unit"}, "before (%)")))), body)));
     let rows = [], seq = 0;
 
-    // Four columns in a narrow list leave no room for the tag of a pair that Compare would not rank together:
-    // the hollow sign says it here, and the cell's own words say why.
+    // Four columns in a narrow list leave no room for the tag of a pair that Compare would not rank together (it
+    // would cost every row its build): the hollow sign says it here, the card's sentence says what a hollow sign
+    // is, and the cell's own words say why.
     const changeOf = change => {
       const cell = D.changeCell(change, true), tag = cell.querySelector(".tag");
       if (tag && cell.classList.contains("differs")) tag.remove();
@@ -325,11 +336,12 @@
           entry.zone + " " + entry.name)),
         h("th", {class: "num"}, "Mean of", h("span", {class: "adv-unit"}, "zones")))), body);
     // The key reads without colour too: every sample holds its figure, as every cell does.
+    const pair = (cls, text, words) => h("span", {class: "adv-pair"}, h("span", {class: "adv-cell " + cls}, text),
+      h("span", {class: "muted small"}, words));
     const key = h("div", {class: "adv-scale"}, h("span", {class: "muted small"}, "slower"),
       KEY.map(([cls, text]) => h("span", {class: "adv-cell " + cls}, text)),
       h("span", {class: "muted small"}, T.faster),
-      h("span", {class: "adv-cell differs"}, "+3"), h("span", {class: "muted small"}, "conditions differ"),
-      h("span", {class: "adv-cell none"}, "-"), h("span", {class: "muted small"}, "nothing to set against"));
+      pair("differs", "+3", "conditions differ"), pair("none", "-", "nothing to set against"));
     const scroll = h("div", {class: "table-wrap adv-scroll"}, table);
     const none = h("p", {class: "sub adv-note"}, T.noMatch);
     let rows = [], drawn = null, seq = 0, timer = null;
@@ -370,7 +382,8 @@
     }
     const cellOf = (entry, zone, change, flown) => {
       if (!flown) {
-        return h("td", {class: "adv-cell none", title: T.notFlown(zone)}, h("span", {class: "sr-only"}, "not flown"));
+        return h("td", {class: "adv-cell none", title: entry.timed ? T.timed(entry) : T.notFlown(zone)},
+          h("span", {class: "sr-only"}, entry.timed ? "no zone" : "not flown"));
       }
       const look = X.mapCell(change), where = {run: entry.run, zone};
       const td = h("td", {class: "adv-cell " + look.cls, title: look.title, tabindex: -1, "data-key": name(where),

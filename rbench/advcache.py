@@ -34,7 +34,7 @@ import sys
 import threading
 import zlib
 
-from . import __version__, fileio, frames, paths, report, scenario, stats
+from . import __version__, fileio, frames, lock, paths, report, scenario, stats
 
 SCHEMA = "rbench-frame-cache-1"
 MAGIC = b"RBFRAME1"
@@ -49,6 +49,8 @@ EVENTS_NAME = "scenario.jsonl"
 NO_FRAME_FILE = "This run has no frame file, so there are no frames to show."
 NO_CLOCK = "This run's files do not say how fast its clock ran, so its frames cannot be placed in time."
 STILL_FLOWN = "This run is still being flown. Its frames can be shown when it has ended."
+STAMP_TOO_LARGE = "a time stamp of the capture file is too large"
+READING_ANOTHER = "rbench is reading the frames of another run"
 HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They can "
              "be shown when the benchmark has finished.")
 
@@ -260,9 +262,14 @@ def _stamps(path, process_id, hz, needed_from):
     health = capture["health"]
     if not health.get("file_exists", True):
         raise NotFound(NO_FRAME_FILE)
-    qpc = array.array("q", capture["qpc"])
-    never = bytes(bytearray(1 if value else 0 for value in capture["dropped"]))
     problems = [_without_folder(str(item), path) for item in health.get("problems") or []]
+    try:
+        qpc = array.array("q", capture["qpc"])
+    except OverflowError:
+        # A damaged row can hold a stamp that no 64 bits hold. The file is one that cannot be used, said in a
+        # sentence and kept as that: no request reads it again, and none ends as an error of rbench.
+        return array.array("q"), b"", False, [STAMP_TOO_LARGE] + problems, "full"
+    never = bytes(bytearray(1 if value else 0 for value in capture["dropped"]))
     return qpc, never, bool(health.get("usable") and len(qpc)), problems, "full"
 
 
@@ -318,8 +325,32 @@ def _same_path(path):
     return os.path.normcase(os.path.abspath(path))
 
 
-def _flies(run):
-    return run.get("status") in report.LIVE_STATUSES
+def lock_of(cache_dir):
+    """LIVE-RUN.lock of the data folder a cache folder lies in (<data root>\\cache\\advanced): the file that names
+    the run that is live there."""
+    return lock.lock_path(os.path.dirname(os.path.dirname(os.path.abspath(cache_dir))))
+
+
+def flies(cache_dir, run_dir, run):
+    """Whether a run is being flown now: its record says so, and the live run of its data folder is this run. A
+    record that still says "running" with no live run behind it is of a run whose rbench was ended hard (killed, a
+    crash of the PC): that run has ended, and what it recorded can be read. The data folder is the one this cache
+    lies in (<data root>\\cache\\advanced); a run's lock names the run before its record is first written."""
+    if _dict_of(run).get("status") not in report.LIVE_STATUSES:
+        return False
+    try:
+        state, info = lock.lock_state(lock_of(cache_dir))
+    except Exception:                   # the lock cannot be judged: the record's word stands
+        return True
+    if state != "live":
+        return False
+    named = (info or {}).get("run_id")
+    # A lock that is being written, or whose run has no name yet, hides nothing: the record's word stands.
+    return named is None or named == os.path.basename(os.path.normpath(run_dir))
+
+
+def _dict_of(value):
+    return value if isinstance(value, dict) else {}
 
 
 def load(cache_dir, run_dir, run=None):
@@ -342,21 +373,24 @@ def load(cache_dir, run_dir, run=None):
     return None
 
 
-def build(cache_dir, run_dir, run=None):
+def build(cache_dir, run_dir, run=None, wait=True):
     """The first reading of a run's frame file: reads it, writes the cache file and trims the folder. Busy for a
     run that still flies, NotFound for one without a frame file (or without a clock: frames_from).
 
-    One reading at a time. A request that waited for another one's reading takes what that one wrote. A cache
-    file that cannot be written is not the caller's error: the Frames are returned all the same and kept in
-    memory, so that load() can give them until the next reading."""
+    One reading at a time. A request that waited for another one's reading takes what that one wrote; with wait
+    False nothing is waited for, and None says that another reading is on. A cache file that cannot be written is
+    not the caller's error: the Frames are returned all the same and kept in memory, so that load() can give them
+    until the next reading."""
     global _unwritten
     run = _run_of(run_dir, run)
-    if _flies(run):
+    if flies(cache_dir, run_dir, run):
         raise Busy(STILL_FLOWN)
     if not os.path.isfile(os.path.join(run_dir, FRAMES_NAME)):
         raise NotFound(NO_FRAME_FILE)
     path = _file_of(cache_dir, run_dir)
-    with _reading:
+    if not _reading.acquire(blocking=wait):
+        return None
+    try:
         found = load(cache_dir, run_dir, run)
         if found is not None:
             return found
@@ -373,13 +407,15 @@ def build(cache_dir, run_dir, run=None):
             return found
         trim(os.path.dirname(path), MAX_BYTES, keep=(path,))
         return found
+    finally:
+        _reading.release()
 
 
 def get(cache_dir, run_dir, may_read=True, run=None):
     """The run's frames: from the cache, else by a first reading when may_read, else Busy with the sentence the
     page shows. Busy also for a run that still flies, NotFound for a run without a frame file."""
     run = _run_of(run_dir, run)
-    if _flies(run):
+    if flies(cache_dir, run_dir, run):
         raise Busy(STILL_FLOWN)
     found = load(cache_dir, run_dir, run)
     if found is not None:
@@ -394,7 +430,7 @@ def get(cache_dir, run_dir, may_read=True, run=None):
 def state(cache_dir, run_dir, run=None):
     """"ready" (no first reading is needed), "not_read", "none" (no frame file) or "live"."""
     run = _run_of(run_dir, run)
-    if _flies(run):
+    if flies(cache_dir, run_dir, run):
         return "live"
     if not os.path.isfile(os.path.join(run_dir, FRAMES_NAME)):
         return "none"
@@ -404,11 +440,15 @@ def state(cache_dir, run_dir, run=None):
 def keep(cfg, run_dir):
     """For the end of a run's analysis: keep its frames in the cache, so that the page can show the run while the
     job's next run flies. The number of frames; None for a run that has no frames to keep (no frame file, or no
-    clock to place them with)."""
+    clock to place them with). A run's end never waits behind a reading the page began: Busy then, and the page
+    reads this run when it is opened."""
     try:
-        return build(paths.advanced_cache_dir(cfg), run_dir).header["frames"]
+        found = build(paths.advanced_cache_dir(cfg), run_dir, wait=False)
     except NotFound:
         return None
+    if found is None:
+        raise Busy(READING_ANOTHER)
+    return found.header["frames"]
 
 
 def trim(folder, limit=MAX_BYTES, keep=()):

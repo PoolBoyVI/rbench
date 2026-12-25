@@ -21,19 +21,24 @@
       + "itself after Start. To stop a job, use the Run tab.",
     noJob: "No run is flying. Start a job on the Run tab: this view then follows it.",
     otherProgram: "A run is flying in another rbench program. This view follows only runs started in this window.",
+    timedRun: "A timed run is being recorded. This view follows only the flights of a job.",
+    playOnce: "Play once is running. This view follows only the flights of a job.",
     liveWill: "While a run flies you see here which zone is being flown, the game's own frame rate about every 5 "
       + "seconds, shaders being built, hitches and the video memory.",
     openLive: "Open the live view when a job starts",
-    gameOwn: "These are the game's own figures, as the game reports them about every 5 seconds. rbench's measured "
-      + "figures come when the run ends.",
+    gameOwn: "These are the game's own figures, as the game reports them about every 5 seconds.",
+    gameOwnNext: "rbench's measured figures come when the run ends.",
     withMeasured: "The coloured candles are the frames rbench has measured so far, one candle a second. The grey "
-      + "lines are the game's own figures. The run's figures and its verdict come when the run ends.",
+      + "lines are the game's own figures.",
+    withMeasuredNext: "The run's figures and its verdict come when the run ends.",
     gameKey: "the game's own frame time: one level line for each of its reports (about every 5 seconds); a thin "
       + "line up is a hitch the game reported",
     measuredKey: "measured frames (preview): one candle a second, read as in Frames of one run; a filled box holds "
       + "a stutter, judged by the median so far",
     marks: [["H", "hitch the game reported, with its length in ms"], ["W", "waited for a shader"],
             ["2", "marks that lie close together: their number and the longest in ms"]],
+    cut: "longer than the scale",
+    title: "This pass, live",
     waiting: "Waiting for the first flight...",
     warmMemory: "Memory is read in the measured lap only.",
     noReading: "No reading yet.",
@@ -80,6 +85,19 @@
                           dropped: answer.dropped || 0, run_s: A.num(answer.run_s) ? answer.run_s : null,
                           estimate_left_s: A.num(answer.estimate_left_s) ? answer.estimate_left_s : null});
     return {reset, added, changed};
+  };
+  /** Whether the user switched measured frames on (the page's settings; off at first, and off without settings). */
+  live.wanted = settings => !!settings && !!settings.live && settings.live.measured === true;
+  /** The view's question to the engine, after the "?": the points after this number, and measured=1 only while
+      the user's switch is on. That flag is all that lets rbench open the growing frame file of a flying run. */
+  live.query = (after, settings) => `after=${after}&measured=${live.wanted(settings) ? 1 : 0}`;
+  /** Whether the app's own events are ahead of the engine's answer: a job runs, and its run of the moment is not
+      the one the answer tells of (before the first run's game is started, and between two runs, while the answer
+      still tells of the run that ended). The view then is the new run's, which is starting. */
+  live.ahead = (state, job) => {
+    if (!job || job.status !== "running") return false;
+    if (state.state === "idle") return true;
+    return state.state === "ended" && !!job.current && !!state.run && job.current.id !== state.run;
   };
   /** In how many milliseconds the view asks again; null: it does not. shown: the view is on screen and the window
       is not hidden. jobRunning: the event stream says a job runs. */
@@ -179,9 +197,13 @@
   const nextPass = state => state.passes.find(pass => pass.phase !== "finished" && pass.phase !== "failed") || null;
   const NEXT_WORDS = {started: "the camera is being put at the zone's start",
                       teleport: "the camera is being put at the zone's start", "warm-up": "the wait before the flight"};
+  const ENDED = {complete: "its measured figures are in Runs", failed: "the run failed",
+                 aborted: "the run was stopped"};
   /** Where the run is, in a few words: the small line of the tile "Flying now", and the sentence of the card
-      that stands in the view's place while no run of this window flies. busy: `busy` of GET /api/state. */
-  live.stateWords = (state, busy) => {
+      that stands in the view's place while no run of this window flies. busy: `busy` of GET /api/state. tasks:
+      the kinds of the tasks that run in this window (a timed run and Play once hold the PC too, and this view
+      does not follow them). run: the run of the event stream, whose `finished` says how it ended. */
+  live.stateWords = (state, busy, tasks, run) => {
     const pass = state.pass;
     if (state.state === "flying" && pass) {
       return `${pass.name}, ${pass.measured ? "measured lap" : "warm lap: not measured"}`;
@@ -197,9 +219,37 @@
       return `The game reports ${RB.fmt(report.fps, 1)} fps` + (made > 0
         ? `; ${made} ${made === 1 ? "shader is" : "shaders are"} being built.` : ".");
     }
-    if (state.state === "ended") return "its measured figures come with the analysis";
+    if (state.state === "ended") {
+      // Until the run's end is told, its analysis is on its way. Then: where its figures are, or that none come.
+      const status = run && run.finished ? run.finished.status : null;
+      return !status ? "its measured figures come with the analysis" : ENDED[status] || "the run did not end";
+    }
+    if ((tasks || []).includes("timed")) return T.timedRun;
+    if ((tasks || []).includes("play") || (busy && busy.play)) return T.playOnce;
     return busy && busy.pid ? T.otherProgram : T.noJob;
   };
+  /** The line at a job's end: "The job is over: 3 of 3 runs flown."; when not every run flew to its end, how many
+      are complete and what became of the others, as the Run tab counts them. job: RB.live.job. */
+  live.overWords = job => {
+    const done = job.done || [], of = (job.planned || []).length || done.length;
+    const count = status => done.filter(run => run.status === status).length;
+    const complete = count("complete"), failed = count("failed"), stopped = count("aborted");
+    const runs = of === 1 ? "run" : "runs";
+    if (complete === of) return `The job is over: ${of} of ${of} ${runs} flown.`;
+    const other = done.length - complete - failed - stopped, left = Math.max(0, of - done.length);
+    const rest = [failed ? `${failed} failed` : "", stopped ? `${stopped} stopped` : "",
+                  other ? `${other} did not end` : "", left ? `${left} not flown` : ""].filter(Boolean);
+    return `The job is over: ${complete} of ${of} ${runs} complete` + (rest.length ? `; ${rest.join(", ")}` : "") + ".";
+  };
+  /** The sentence of the chart's card. candles: measured frames are drawn. told: the run's end is told (the
+      event stream has its `finished`): nothing is to come any more, so the half that promises the run's figures
+      goes (a run that failed or was stopped gets none, and a complete run has them already). */
+  live.cardWords = (candles, told) => (candles ? T.withMeasured : T.gameOwn)
+    + (told ? "" : " " + (candles ? T.withMeasuredNext : T.gameOwnNext));
+  /** The table's settings for "Show its runs": the job's runs and nothing that could hide one of them (the
+      user's filters and search text go; the columns and the sorting stay). */
+  live.jobTable = (table, job) => Object.assign({}, table,
+    {rows: "runs", filters: [{key: "job", op: "is", value: job.id}], q: ""});
   /** The seven tiles: [{label, value, unit, note}]. run: the run of the event stream that the answer names
       ({index, of, runner, build_label, preset}), or null; its tile also carries `runner` and `name`, so that the
       runner stands there with its colour. The engine's figures as they came; nothing is worked out. */
@@ -207,8 +257,9 @@
     const pass = state.pass, flying = state.state === "flying", ended = state.state === "ended";
     const row = pass ? state.passes.find(entry => entry.pass === pass.pass) : null;
     const report = live.newest(state);
-    const ago = report && A.num(state.run_s) ? Math.max(0, Math.round(state.run_s - report.run_s - report.len_s))
-      : null;
+    // Not when the flights are over: the game reports no more, and "reported 1301 s ago" would count on for ever.
+    const ago = report && !ended && A.num(state.run_s)
+      ? Math.max(0, Math.round(state.run_s - report.run_s - report.len_s)) : null;
     const agoWords = ago === null ? "" : `${unit(ago, "s")} ago`;
     const out = [];
     const build = run ? RB.buildText(run.runner, run.build_label || run.build || "") : "";
@@ -217,7 +268,7 @@
          // "preset" and its letter stay together: the letter must not stand alone on the tile's second line.
          note: (build.includes(" (") ? build.slice(0, build.indexOf(" (")) : build) + `, preset${NB}${run.preset}`});
     const next = state.state === "between" ? nextPass(state) : null;
-    out.push({label: ended ? "Flights over" : "Flying now", unit: null, note: live.stateWords(state),
+    out.push({label: ended ? "Flights over" : "Flying now", unit: null, note: live.stateWords(state, null, null, run),
               value: state.state === "starting" ? "Starting" : next ? `Zone ${next.zone} next`
                 : pass && state.state !== "between" ? `Zone ${pass.zone}` : "-"});
     const left = !ended && A.num(state.estimate_left_s)
@@ -307,7 +358,8 @@
       flight (the chart's place then says `words`). now: seconds into the pass while it flies, else null. A report
       of the game is ONE frame time for the seconds since its last report: a grey level line; the newest carries
       its value. A hitch the game reported is a thin grey line up from the level to its length, cut and marked at
-      the scale's top. Measured stretches are candles in the runner's colour, under the grey lines. */
+      the scale's top. Measured stretches are candles in the runner's colour, under the grey lines. Returns
+      the colour of the sign "longer than the scale" when one was drawn (the legend then explains it), else null. */
   function drawChart(host, view) {
     const D = A.draw;
     const {LEFT, RIGHT, LANE, AXIS, PANE_GAP} = D;
@@ -331,7 +383,7 @@
       const svg = frame(view.words, 2 * (PANE_GAP + 2));
       svg.append(D.text(LEFT + width / 2, LANE + 12 + height / 2, "middle", view.words));
       RB.fill(host, svg);
-      return;
+      return null;
     }
     const ends = parts.game.concat(parts.measured, parts.marks).map(point => point.s + point.len_s);
     const window_s = A.num(pass.window_s) && pass.window_s > 0 ? pass.window_s
@@ -341,8 +393,10 @@
     const svg = frame(view.now === null ? T.flown : T.flying,
                       D.paneHeight("shaders", strips) + D.paneHeight("memory", strips));
     const levels = parts.game.map(levelOf).filter(A.num);
+    // With measured candles the scale is "Usual frames"' (an ordinary second's longest frame is inside it), widened
+    // to hold the game's level lines.
     const scale = A.scaleLive(levels.concat(measured ? measured.p25_ms.filter(A.num) : []),
-                              levels.concat(measured ? measured.p75_ms.filter(A.num) : []), height);
+                              levels.concat(measured ? measured.p75_ms.filter(A.num) : []), height, measured);
     const plot = s("g", {transform: `translate(${LEFT} ${LANE + 12})`});
     const now = view.now === null ? null : Math.max(0, Math.min(window_s, view.now));
     if (now !== null) {
@@ -377,6 +431,7 @@
       const clipped = s("g", {"clip-path": "url(#adv-live-clip)"});
       D.candles(clipped, inside, x, scale, view.color);
       plot.append(clipped);
+      if (inside.max_ms.some(v => A.num(v) && scale.cut(v))) cut.push("");
     }
     const crisp = {fill: "none", "shape-rendering": "crispEdges"};
     plot.append(s("path", {d: stems.join(""), stroke: RB.NEUTRAL, "stroke-width": 1, ...crisp}),
@@ -385,10 +440,17 @@
     // The newest report carries its value: under its line where hitch lines go up from it, above it where
     // measured candles lie under it.
     if (newest) {
-      const y = Math.round(scale.y(levelOf(newest)));
-      plot.append(D.text(x(Math.min(window_s, newest.s + newest.len_s)) - 3,
-                         y + (measured || y > height - 18 ? -6 : 14), "end", A.ms(levelOf(newest)),
-                         "small adv-inplot"));
+      const y = Math.round(scale.y(levelOf(newest))), words = A.ms(levelOf(newest));
+      const right = x(Math.min(window_s, newest.s + newest.len_s)) - 3;
+      if (measured) {
+        // Over candles the value stands in a box of its own ground, as the chart's value at the pointer does: a
+        // candle's thin line behind bare figures would make them hard to read.
+        const wide = Math.round(words.length * 6.2) + 10, top = y - 21 < 0 ? y + 5 : y - 21;
+        plot.append(s("g", {class: "adv-level", transform: `translate(${Math.round(right - wide)} ${top})`},
+          s("rect", {x: 0.5, y: 0.5, width: wide, height: 16, rx: 4}), D.text(wide / 2, 12, "middle", words)));
+      } else {
+        plot.append(D.text(right, y + (y > height - 18 ? -6 : 14), "end", words, "small adv-inplot"));
+      }
     }
     if (now !== null) {
       const at = D.px(x(now)), right = x(now) > width - 70;
@@ -402,6 +464,7 @@
     D.lowerPane(plot, "memory", strips, x, width, top + D.paneHeight("shaders", strips), view.color);
     svg.append(plot);
     RB.fill(host, svg);
+    return !cut.length ? null : measured ? view.color : RB.NEUTRAL;
   }
 
   // ------------------------------------------------------------------ the view
@@ -426,7 +489,7 @@
     mount(ctx, box) {
       const data = A.data;
       const state = live.fresh();
-      const wanted = () => !!(data.settings && data.settings.live && data.settings.live.measured);
+      const wanted = () => live.wanted(data.settings);
       let asking = false, queued = false, forced = false, timer = null, mode = null, drawn = false;
       let chartWidth = 0, chartStale = false;
 
@@ -442,12 +505,15 @@
         h("div", {class: "empty"}, idleWords, RB.button("Go to Run", () => RB.go("run"), "primary")),
         h("p", {class: "sub small adv-centre-text"}, T.liveWill), h("div", {class: "row adv-centre"}, openSwitch));
       const over = RB.slot(), tiles = h("div", {class: "adv-tiles"});
-      const host = h("div", {class: "adv-plot"}), sub = h("span", null, T.gameOwn);
+      const host = h("div", {class: "adv-plot"}), sub = h("span", null, live.cardWords(false, false));
       const legend = RB.slot(), tableBox = h("div", {class: "table-wrap tall"});
       const frameNote = note(), droppedNote = note(), costNote = note();
+      // The sign at the plot's top for a frame longer than the scale: explained only while one is drawn.
+      const cutKey = h("span", {class: "hidden"},
+        h("span", {class: "adv-uparrow", "aria-hidden": "true"}, "\u25b2"), T.cut);
       const marksLegend = h("div", {class: "adv-marks"}, h("span", {class: "muted"}, "Marks:"),
         T.marks.map(([letter, name]) => h("span", null,
-          h("span", {class: "adv-letter mark", "aria-hidden": "true"}, letter), name)));
+          h("span", {class: "adv-letter mark", "aria-hidden": "true"}, letter), name)), cutKey);
       // The table view: the dense table of the page's other table views. Its last column is a sentence of figures
       // and may break; the two before it stay on one line. Its box stays (and with it how far it was scrolled); a
       // draw puts a new table into it.
@@ -458,8 +524,9 @@
         return el;
       };
       RB.fill(tableBox, table([]));
-      const chartCard = RB.charts.card("This pass, live", sub,
+      const chartCard = RB.charts.card(T.title, sub,
         h("div", null, host, marksLegend, frameNote, droppedNote, costNote), tableBox, legend);
+      const chartTitle = chartCard.querySelector("h2");
       const passesBody = h("tbody");
       const head = (words, cls) => h("th", cls ? {class: cls} : null, words);
       const passesCard = h("section", {class: "card"},
@@ -472,14 +539,16 @@
       const flight = h("div", {class: "adv-live"}, chartCard, passesCard);
 
       // While a job runs the view is the run's, also in the moments before the engine has anything to say of it
-      // (rbench is still getting the run ready): the game is starting then, and the view says so.
-      const early = () => state.state === "idle" && RB.jobRunning();
-      const shown = () => early() ? Object.assign({}, state, {state: "starting"}) : state;
+      // (rbench is still getting the run ready, the first one or the next one after a run that ended): the game
+      // is starting then, and the view says so, as the app's own pill does.
+      const early = () => live.ahead(state, RB.live.job);
+      const shown = () => early() ? Object.assign(live.fresh(), {state: "starting", frames: state.frames}) : state;
       // The run of the event stream that the answer names: its place in the job, its runner, its build.
       const runOf = () => {
         const job = RB.live.job;
         if (!job) return null;
-        if (!state.run) return early() ? job.current || null : null;
+        if (early()) return job.current || null;
+        if (!state.run) return null;
         return (job.runs && job.runs.get(state.run)) || (job.current && job.current.id === state.run ? job.current
           : null);
       };
@@ -489,10 +558,13 @@
         chartStale = !host.clientWidth;
         if (chartStale) return;
         chartWidth = host.clientWidth;
-        const pass = state.pass, run = runOf();
-        drawChart(host, {pass, parts: pass ? live.ofPass(state, pass.pass) : null, height: plotHeight(),
-                         words: T.waiting, color: run ? RB.colorOf(run.runner) : RB.NEUTRAL, measured: wanted(),
-                         now: pass && state.state === "flying" && A.num(pass.elapsed_s) ? pass.elapsed_s : null});
+        const now = shown(), pass = now.pass, run = runOf();
+        const cut = drawChart(host, {pass, parts: pass ? live.ofPass(now, pass.pass) : null, height: plotHeight(),
+                                     words: T.waiting, color: run ? RB.colorOf(run.runner) : RB.NEUTRAL,
+                                     measured: wanted(), now: pass && now.state === "flying"
+                                       && A.num(pass.elapsed_s) ? pass.elapsed_s : null});
+        cutKey.classList.toggle("hidden", !cut);
+        if (cut) cutKey.firstChild.style.color = cut;
       };
       /** The end of a job: its last run stays on screen, under one line and one button. */
       const overLine = () => {
@@ -500,20 +572,18 @@
         if (state.state !== "ended" || !job || job.status === "running" || (state.job && job.id !== state.job)) {
           return null;
         }
-        const of = job.planned.length || job.done.length;
-        return h("div", {class: "banner adv-over-line"},
-          h("div", {class: "t"}, `The job is over: ${job.done.length} of ${of} ${of === 1 ? "run" : "runs"} flown.`),
+        return h("div", {class: "banner adv-over-line"}, h("div", {class: "t"}, live.overWords(job)),
           RB.button("Show its runs", () => {
-            data.set(settings => {
-              settings.table = Object.assign({}, settings.table,
-                                             {rows: "runs", filters: [{key: "job", op: "is", value: job.id}]});
-            });
+            data.set(settings => { settings.table = live.jobTable(settings.table, job); });
             RB.go("advanced");
           }, "small"));
       };
-      // Another rbench program may begin or end a run while this card is shown: its sentence follows the app's
-      // own look at the state (no request of this view's).
-      const idle = () => { idleWords.textContent = live.stateWords(state, RB.data.app && RB.data.app.busy); };
+      // Another rbench program, a timed run or Play once may begin or end while this card is shown: its sentence
+      // follows the app's own look at the state and at its tasks (no request of this view's).
+      const idle = () => {
+        idleWords.textContent = live.stateWords(state, RB.data.app && RB.data.app.busy,
+                                                RB.tasksRunning().map(task => task.kind));
+      };
       ctx.every(5000, () => { if (mode === "idle") idle(); });
       const draw = () => {
         if (!ctx.alive) return;
@@ -527,20 +597,22 @@
         RB.fill(over, overLine());
         RB.fill(tiles, live.tiles(now, runOf()).map(tileEl));
         chart();
-        const pass = state.pass ? state.pass.pass : null;
-        const candles = wanted() && (["waiting", "on"].includes(state.frames.state) || state.points.some(
+        // Once the flights are over nothing here is live any more: the card says what it shows.
+        chartTitle.textContent = now.state === "ended" ? T.flown : T.title;
+        const pass = now.pass ? now.pass.pass : null;
+        const candles = wanted() && (["waiting", "on"].includes(now.frames.state) || now.points.some(
           point => point.pass === pass && point.kind === "stretch" && point.source === "measured"));
-        sub.textContent = candles ? T.withMeasured : T.gameOwn;
-        const game = {name: T.gameKey, color: RB.NEUTRAL, line: "solid"};
         const run = runOf();
+        sub.textContent = live.cardWords(candles, now.state === "ended" && !!run && !!run.finished);
+        const game = {name: T.gameKey, color: RB.NEUTRAL, line: "solid"};
         RB.fill(legend, RB.charts.legend(candles
           ? [{name: T.measuredKey, color: run ? RB.colorOf(run.runner) : RB.NEUTRAL}, game] : [game]));
-        RB.fill(tableBox, table(state.pass ? live.rows(state, state.pass.pass) : []));
+        RB.fill(tableBox, table(now.pass ? live.rows(now, now.pass.pass) : []));
         RB.fill(passesBody, live.passRows(now).map(passRow));
         // The frame file's sentence only for a user who asked for measured frames.
-        say(frameNote, wanted() ? state.frames.note : null);
-        say(droppedNote, state.dropped > 0 ? T.dropped : null);
-        say(costNote, live.costWords(state.cost));
+        say(frameNote, wanted() ? now.frames.note : null);
+        say(droppedNote, now.dropped > 0 ? T.dropped : null);
+        say(costNote, live.costWords(now.cost));
       };
 
       const failed = error => {
@@ -559,7 +631,7 @@
         asking = true;
         let answer = null;
         try {
-          answer = await RB.api.get(`/api/advanced/live?after=${state.after}&measured=${wanted() ? 1 : 0}`);
+          answer = await RB.api.get(`/api/advanced/live?${live.query(state.after, data.settings)}`);
         } catch (error) {
           failed(error);
         }
@@ -581,8 +653,15 @@
         if (wait !== null) timer = setTimeout(() => { if (ctx.alive) ask(); }, wait);
       };
       ctx.offs.push(() => clearTimeout(timer));
-      const TELLS = ["job_started", "run_created", "run_finished", "job_finished"];
-      ctx.on(batch => { if (batch.some(ev => TELLS.includes(ev.type))) ask(true); });
+      // The app's own events tell when the job moves on: the view asks at once then, and draws what the events say
+      // also when the answer brought nothing. runner_started: the game of a run was started, from then on the
+      // engine has that run to tell of. A timed run and Play once are tasks: the idle card's sentence follows.
+      const TELLS = ["job_started", "run_created", "runner_started", "run_finished", "job_finished"];
+      const TASKS = ["task_started", "task_finished"];
+      ctx.on(batch => {
+        if (batch.some(ev => TELLS.includes(ev.type))) ask(true);
+        else if (mode === "idle" && batch.some(ev => TASKS.includes(ev.type))) idle();
+      });
       const seen = () => { if (document.visibilityState === "visible") ask(); };
       document.addEventListener("visibilitychange", seen);
       ctx.offs.push(() => document.removeEventListener("visibilitychange", seen));

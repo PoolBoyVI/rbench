@@ -66,9 +66,16 @@ MEMORY_PEAKS = ("This run kept only the highest values of its memory. Runs made 
                 "reading every %g seconds of the measured lap." % memory.EVERY_S)
 MEMORY_TIMED = "A timed run keeps only the highest values of its memory."
 MEMORY_NOT_HERE = "Memory is read in the measured lap only: there is no reading in this part."
+# A timed run records a game somebody started and played: it keeps no log of the game, and no line of rbench's own
+# log has a moment that is known. Said in its own words, so that nobody looks for what is missing.
+TIMED_NO_LOG = "A timed run keeps no log of the game: the game's own reports and hitches are not marked."
+TIMED_NO_NOTES = "rbench's own notes of a timed run cannot be placed in time: they are not marked."
 
 CHECKPOINT_WORDS = {"quarter": "a quarter of the flight", "half": "half of the flight",
                     "three_quarters": "three quarters of the flight"}
+# ... of a timed run, which has no flight: the recording's own marks.
+TIMED_CHECKPOINT_WORDS = {"quarter": "a quarter of the recording", "half": "half of the recording",
+                          "three_quarters": "three quarters of the recording"}
 # run.json timeline_qpc: (key, the mark's kind, how well it is known, its words). first_event is the route's own
 # "the game is in the world" and gets no second mark.
 TIMELINE = (("capture_started", "start_step", 0.0, "the frame capture started"),
@@ -390,9 +397,14 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
     if from_s is not None and to_s is not None and to_s <= from_s:
         raise advchart.UsageError("to_s must be later than from_s")
     hz, origin = frames.hz, span["origin_qpc"]
-    first = span["start_qpc"] if from_s is None else max(span["start_qpc"], origin + int(round(from_s * hz)))
-    last = span["end_qpc"] if to_s is None else min(span["end_qpc"], origin + int(round(to_s * hz)))
+
+    def ticks_of(asked_s):
+        # No flight is a year long: a number beyond that is held there, where it cannot overflow.
+        return origin + int(round(max(-advchart.SECONDS_MAX, min(advchart.SECONDS_MAX, asked_s)) * hz))
+    first = span["start_qpc"] if from_s is None else max(span["start_qpc"], ticks_of(from_s))
+    last = span["end_qpc"] if to_s is None else min(span["end_qpc"], ticks_of(to_s))
     last = max(first, last)
+    timed = report.is_timed_run(run)    # a recording of a game somebody played: no route, no flight, no zone
     kept = _read(run_dir, run, hz, jobs_dir, may_read)
     speed = _speed(run)
     wide = span["scope"] != "pass"      # the things between flights are shown in a lap and in the whole flight
@@ -437,13 +449,20 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
             add("weather", "route", ticks, 0.0, "the weather is not the one the flight began with",
                 **{"pass": number})
         if kind == "checkpoint" and name in CHECKPOINT_WORDS and number in flown:
-            add("checkpoint", "route", ticks, 0.0, CHECKPOINT_WORDS[name], **{"pass": number})
+            add("checkpoint", "route", ticks, 0.0, (TIMED_CHECKPOINT_WORDS if timed else CHECKPOINT_WORDS)[name],
+                **{"pass": number})
         elif kind == "error":
             add("route_error", "route", ticks, 0.0, "the flight code reported an error: %s" % kept["shown"](name))
         elif kind == "wait":
             add("route_wait", "route", ticks, 0.0, "the flight code waits: %s" % kept["shown"](name))
         elif not wide:
             continue
+        elif timed:
+            # Its events are those of a recording: rbench put no camera anywhere and nothing was flown.
+            if kind == "anchor":
+                add("start_step", "route", ticks, 0.0, "the countdown began")
+            elif kind == "finish" and name == "session":
+                add("end_step", "route", ticks, 0.0, "the recording ended")
         elif kind == "anchor":
             add("in_world", "route", ticks, 0.0, "the game is in the world")
         elif kind == "setup":
@@ -469,8 +488,9 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
 
     # 3. The game's own log, through the run's clock pairs.
     game = kept["game"]
-    series = {"known": False, "text": game["text"]}
-    sources["game"] = {"known": False, "text": game["text"]}
+    no_log = TIMED_NO_LOG if timed and game["text"] == NO_LOG else game["text"]
+    series = {"known": False, "text": no_log}
+    sources["game"] = {"known": False, "text": no_log}
     if game["known"]:
         within = game["within"]
         sources["game"] = {"known": True, "text": "", "clock": game["clock"], "lines": game["lines"],
@@ -527,7 +547,8 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
 
     # 4. rbench's own lines: warnings everywhere, the other lines where the time between flights is shown.
     own = kept["rbench"]
-    sources["rbench"] = {"known": False, "text": own["text"]}
+    sources["rbench"] = {"known": False,
+                         "text": TIMED_NO_NOTES if timed and own["text"] == HARNESS_UNPLACED else own["text"]}
     if own["known"]:
         sources["rbench"] = {"known": True, "text": "", "from": own["from"]}
         for ticks, words in own["lines"]:
@@ -538,6 +559,8 @@ def marks(run_dir, run, frames, scope, from_s=None, to_s=None, jobs_dir=None, ma
     # 5. The run's own record: the steps of its start and end (whole flight only), the screenshots.
     if span["scope"] == "run":
         for name, kind, known_to, words in TIMELINE:
+            if timed and name != "capture_started":
+                continue                # rbench started no game; the recording's own events say when it ended
             ticks = timeline.get(name)
             if _whole(ticks) and ticks > 0 and at_once(ticks):
                 add(kind, "rbench", ticks, known_to, words)

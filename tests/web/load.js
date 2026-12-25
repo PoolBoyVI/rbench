@@ -3,7 +3,8 @@
 // Loads the page's own scripts (rbench/web) in plain Node, exactly as they are, so that their pure functions can be
 // tested: load(["app.js", "charts.js", "advcore.js"]) gives the page's RB. The scripts are classic scripts that
 // hang everything on window.RB; here they run in a vm context with stand-ins for the few things of a browser they
-// touch while loading. Nothing is drawn: a function that needs the page (a view, a chart) is not for these tests.
+// touch while loading. Nothing is drawn on a screen, but an element that a drawing function makes keeps what it was
+// given (its tag, its attributes, its children: `tag`, `attrs`, `kids`), so that a test can read what was drawn.
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -16,9 +17,18 @@ const EXAMPLES = process.env.RBENCH_EXAMPLES || path.join(__dirname, "..", "fixt
 // listen (addEventListener); it may not look for an element or make one before a screen is shown.
 let touches = [];
 
-function element() {
-  return {classList: {add() {}, remove() {}, toggle() {}}, style: {}, append() {}, setAttribute() {},
-          addEventListener() {}, replaceChildren() {}, querySelector: () => null, querySelectorAll: () => []};
+// The page tells an element from a text by `instanceof Node`: every stand-in element is one.
+function Node() {}
+function element(tag) {
+  const el = Object.assign(Object.create(Node.prototype), {
+    tag: typeof tag === "string" ? tag : "", attrs: {}, kids: [], style: {}, dataset: {},
+    classList: {add() {}, remove() {}, toggle() {}},
+    append(...kids) { el.kids.push(...kids); },
+    replaceChildren(...kids) { el.kids = kids; },
+    setAttribute(name, value) { el.attrs[name] = String(value); },
+    getAttribute: name => (name in el.attrs ? el.attrs[name] : null),
+    addEventListener() {}, querySelector: () => null, querySelectorAll: () => []});
+  return el;
 }
 
 // extra: stand-ins of the test's own, laid over the ones below before the first script runs (a clock a test can
@@ -28,7 +38,7 @@ function load(files, extra) {
   const touch = (name, value) => (...args) => { seen.push(name); return value(...args); };
   const document = {addEventListener() {}, getElementById: touch("getElementById", element),
                     createElement: touch("createElement", element),
-                    createElementNS: touch("createElementNS", element),
+                    createElementNS: touch("createElementNS", (_space, tag) => element(tag)),
                     createTextNode: touch("createTextNode", text => ({text})),
                     querySelector: touch("querySelector", () => null),
                     querySelectorAll: touch("querySelectorAll", () => []),
@@ -36,7 +46,7 @@ function load(files, extra) {
   const window = {document, addEventListener() {}, location: {hash: "", origin: "http://127.0.0.1:1"},
                   sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}}, history: {replaceState() {}},
                   navigator: {}, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
-                  console, URLSearchParams, Map, Set, Node: function Node() {}, EventSource: function EventSource() {},
+                  console, URLSearchParams, Map, Set, Node, EventSource: function EventSource() {},
                   fetch: async () => { throw new Error("no network in a test"); }};
   Object.assign(window, extra || {});
   window.window = window;

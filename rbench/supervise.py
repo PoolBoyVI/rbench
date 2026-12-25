@@ -47,6 +47,9 @@ PASS_EVENTS = (
 _FLIGHT_STEP = 3
 _FINISH_STEP = 7
 _BEING_MADE = re.compile(r"\((\d+) being made\)")
+# A practice runner's first line: a new Python process needs this long on a busy PC, whatever the practice speed.
+# A real run's wait is not touched (its minute is far above it).
+FIRST_LINE_FLOOR_S = 5.0
 # The pass event phase of each step of PASS_EVENTS (design 7.3.4).
 PASS_PHASES = ("started", "teleport", "warm-up", "flight", "quarter", "half", "three_quarters", "finished")
 
@@ -201,6 +204,7 @@ class Supervisor:
         self.outcome = Outcome(timeline={"hook_ready": 0, "first_event": 0, "finished": 0})
         self.started = time.perf_counter()
         self.last_log_bytes = self.started
+        self.runner_spoke = False           # whether runner.log has got its first bytes
         self.phase = "hook"                 # hook -> world -> passes -> session -> done
         self.pass_index = 0
         self.step = 0
@@ -269,6 +273,7 @@ class Supervisor:
         if not data:
             return None
         self.last_log_bytes = now
+        self.runner_spoke = True
         parts = (self.log_partial + data).split(b"\n")
         self.log_partial = parts.pop()
         heard = False
@@ -305,9 +310,13 @@ class Supervisor:
             self.log(text)
 
     def _check_stall(self, now):
-        if now - self.last_log_bytes > self.timing.stall_s:
-            return self._end("runner_stalled", "no new line in runner.log for %.0f s" % (
-                self.timing.stall_s * self.timing.speed))
+        limit, said = self.timing.stall_s, self.timing.stall_s * self.timing.speed
+        if not self.runner_spoke and self.timing.speed != 1.0 and limit < FIRST_LINE_FLOOR_S:
+            # A practice runner's waits are divided by its speed, but until its first line it is a process that
+            # starts, and how long that takes is this PC's affair and not the flight's (Timing.scaled).
+            limit = said = FIRST_LINE_FLOOR_S
+        if now - self.last_log_bytes > limit:
+            return self._end("runner_stalled", "no new line in runner.log for %.0f s" % said)
         return None
 
     # ------------------------------------------------------------ processes

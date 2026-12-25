@@ -536,6 +536,71 @@ class ReviewFixes(unittest.TestCase):
         self.assertLess(boot.index("layoutUntilLoaded();"), boot.index("render();"))
 
 
+class AdvancedReviewFixes(unittest.TestCase):
+    """Regressions of the Advanced tab's review that live in a listener or in the layout, where no script test
+    (tests/web) reaches: checked in the page's source."""
+
+    def test_the_columns_dialog_keeps_its_buttons_in_sight(self):
+        # A hundred columns made a dialog of 3,400 px with its buttons at its end.
+        dialog = block_after(read("advtable.js"), "function columnsDialog() {", "\n    }\n")
+        modal = dialog[dialog.index("RB.modal("):]
+        for button in ('RB.button("Close"', 'RB.button("Use the usual columns"'):
+            self.assertLess(modal.index(button), modal.index('"adv-cols"'), "the buttons stand in its head")
+        self.assertEqual(modal.count('"adv-colbox"'), 2, "each of the two lists moves in a box of its own")
+        rule = block_after(read("app.css"), ".adv-colbox{", "}")
+        self.assertIn("max-height:calc(100vh - ", rule)
+        self.assertIn("overflow:auto", rule)
+
+    def test_the_frame_chart_waits_for_its_window_and_its_newest_answer(self):
+        frames = read("advframes.js")
+        # While another run's frames are on their way there is no window: a press on the dimmed drawing read null.
+        where = block_after(frames, "function where(ev) {", "\n    }\n")
+        self.assertIn("!st.view", where[:where.index("const k = ")])
+        # The base changed twice quickly: the older answer must not write the run's line.
+        row = block_after(frames, "async function askRow() {", "\n    }\n")
+        self.assertIn("mine = ++st.rows", row)
+        self.assertIn("mine !== st.rows", row[row.index("await data.table("):])
+
+    def test_a_run_that_is_gone_and_a_zone_that_was_not_flown(self):
+        frames = read("advframes.js")
+        load = block_after(frames, "async function loadRun() {", "\n    }\n")
+        self.assertIn("problem.status === 404", load)
+        self.assertIn("return data.unselect();", load, "no part offers to do something with a run that is gone")
+        frame = block_after(frames, "function frame() {", "\n    }\n")
+        self.assertIn("data.select(st.id, st.chosen.zone);", frame, "the address follows the zone that is shown")
+
+    def test_the_time_frame_stays_in_sight_when_there_are_no_frames(self):
+        # With the sentence "This run has no pass 2." the time frames were hidden with the plot: a dead end.
+        frames = read("advframes.js")
+        controls = block_after(frames, "function buildControls() {", "\n    }\n")
+        rest = block_after(controls, "st.rest = [", "];")
+        self.assertNotIn("scopeSeg", rest, "what a run without a chart hides does not hold the time frames")
+        self.assertIn('named("Time frame", scopeSeg), st.rest', controls)
+
+    def test_the_table_has_a_name_and_keeps_the_keyboard(self):
+        table = read("advtable.js")
+        self.assertIn("setSelect.focus();", block_after(table, "async function deleteSet() {", "\n    }\n"))
+        rows = block_after(table, "function drawRows(focusRow) {", "\n    }\n")
+        self.assertIn('"aria-label": W.title', rows)
+        # Tab through the column heads moved the box sideways for good; a row that takes the keys puts it back.
+        self.assertIn("scroll.scrollLeft = rested;", rows[rows.index('body.addEventListener("focusin"'):])
+
+    def test_the_live_view_follows_the_apps_events(self):
+        live = read("advlive.js")
+        self.assertIn('"runner_started"', block_after(live, "const TELLS = [", "];"))
+        self.assertIn("const early = () => live.ahead(state, RB.live.job);", live)
+        self.assertIn('chartTitle.textContent = now.state === "ended" ? T.flown : T.title;', live)
+
+    def test_the_base_line_and_the_greys(self):
+        screen = read("views/advanced.js")
+        self.assertIn("baseLine(ctx), board);", screen, "a base that cannot be used is said above the board")
+        self.assertIn("A.baseChoices(data.baseProblem() ? null : data.settings.base", screen)
+        css = read("app.css")
+        self.assertIn("main.adv tr.sel .muted,.adv-watch li.sel .muted{color:var(--text-2)}", css)
+        self.assertIn("main.adv input::placeholder{color:var(--text-3)", css)
+        self.assertIn("white-space:nowrap", block_after(css, ".adv-scale .adv-pair{", "}"))
+
+
 def closing(code, literals, start):
     """The index of the bracket that closes the one at start; brackets inside string literals do not count."""
     ends = {}

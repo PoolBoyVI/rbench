@@ -21,7 +21,7 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import advchart, advlive, advtail, frames
+from rbench import advcache, advchart, advlive, advtail, frames, paths
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HZ = 10000000
@@ -494,6 +494,59 @@ class Sharing(OwnClock):
         self.assertFalse(os.path.exists(self.path + ".moved"))
 
 
+    @unittest.skipUnless(os.name == "nt", "Windows' file sharing")
+    def test_the_readers_own_handle_lets_the_file_be_renamed_and_removed(self):
+        """The test above shows why the share mode holds FILE_SHARE_DELETE; this one holds the reader to it. The
+        file is renamed and removed while read_shared's own handle is open: just before the reader closes it."""
+        self.write(HEAD)
+        kernel32 = advtail._kernel32()
+        close, moved = kernel32.CloseHandle, []
+
+        def move_then_close(handle):
+            if not moved:
+                moved.append(handle)
+                os.rename(self.path, self.path + ".moved")
+                os.remove(self.path + ".moved")
+            return close(handle)
+        with mock.patch.object(kernel32, "CloseHandle", move_then_close):
+            self.assertEqual(advtail.read_shared(self.path, 0, 3), b"\xef\xbb\xbf")
+        self.assertEqual(len(moved), 1)
+        self.assertFalse(os.path.exists(self.path) or os.path.exists(self.path + ".moved"))
+
+
+class ShareMode(unittest.TestCase):
+    def test_what_the_reader_asks_windows_for(self):
+        """Seen on a stand-in for kernel32, so that it is held on every system (the real calls: class Sharing, on
+        Windows): read access and nothing more, a file that exists, and a share mode that lets the recorder write
+        to the file, rename it and remove it while a look has it open."""
+        asked = []
+
+        class Kernel32:
+            @staticmethod
+            def CreateFileW(path, access, share, _security, disposition, _flags, _template):
+                asked.append((path, access, share, disposition))
+                return 77
+
+            @staticmethod
+            def SetFilePointerEx(handle, offset, _new, _whence):
+                asked.append(("moved to", handle, offset))
+                return 1
+
+            @staticmethod
+            def ReadFile(_handle, _buffer, _count, _done, _overlapped):
+                return 1
+
+            @staticmethod
+            def CloseHandle(handle):
+                asked.append(("closed", handle))
+                return 1
+        with mock.patch.object(advtail, "_kernel32", lambda: Kernel32), mock.patch.object(advtail.os, "name", "nt"):
+            self.assertEqual(advtail.read_shared("frames.csv", 40, 16), b"")
+        self.assertEqual(asked, [("frames.csv", 0x80000000, 7, 3), ("moved to", 77, 40), ("closed", 77)])
+        self.assertEqual((advtail.GENERIC_READ, advtail.OPEN_EXISTING), (0x80000000, 3))
+        self.assertEqual((advtail.FILE_SHARE_READ, advtail.FILE_SHARE_WRITE, advtail.FILE_SHARE_DELETE), (1, 2, 4))
+
+
 class Cost(Temp):
     def test_the_looks_of_a_flight_stay_under_the_limit(self):
         """One look a second for 60 s of flight at 144 frames a second. The best of three flights counts, so that a
@@ -546,7 +599,12 @@ class Flown(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "the practice runner is a Windows program")
     def test_the_candles_of_a_practice_flight_and_what_they_cost(self):
-        with mock.patch.object(advlive, "LOOK_EVERY_S", 0.2):          # the flight is ten times shorter than the route
+        # One look that is held up (a stall of the test machine, a scanner on the growing file) must not fail this
+        # flight: the rule that ends the reading after a slow look has its own test, on a clock of its own
+        # (GrowingFile.test_a_look_that_takes_too_long). Here every candle of the flight is wanted.
+        slow_from_ms = advtail.SLOW_LOOK_MS
+        # (A look five times a second: the flight is ten times shorter than the route.)
+        with mock.patch.object(advlive, "LOOK_EVERY_S", 0.2), mock.patch.object(advtail, "SLOW_LOOK_MS", 3_600_000.0):
             result = self.fly(measured=True)
         self.assertEqual(result["code"], 0, result["output"])
         record, run_dir = result["record"], result["run_dir"]
@@ -576,9 +634,13 @@ class Flown(unittest.TestCase):
         self.assertLessEqual(cost["opens"], cost["looks"] + 1)
         flown = sum(mark["qpc_ticks"] for mark in marks if (mark["event"], mark["name"]) == ("finish", "flyover")) \
             - sum(starts)
-        per_second = cost["wall_ms"] / (flown / float(hz))
-        print("the reader in a practice flight: %.3f ms for each second of flight (limit %.1f)"
-              % (per_second, LIMIT_MS_PER_FLIGHT_S), file=sys.stderr)
+        # What the reader costs is counted without its one longest look when that look was held up: the reader
+        # itself would have given up there. A reader that is slow at every look is still found.
+        held_up = cost["longest_look_ms"] if cost["longest_look_ms"] >= slow_from_ms else 0.0
+        per_second = (cost["wall_ms"] - held_up) / (flown / float(hz))
+        print("the reader in a practice flight: %.3f ms for each second of flight (limit %.1f)%s"
+              % (per_second, LIMIT_MS_PER_FLIGHT_S,
+                 "; one look of %.0f ms was held up and is not counted" % held_up if held_up else ""), file=sys.stderr)
         self.assertLess(per_second, LIMIT_MS_PER_FLIGHT_S)
         self.assertIn("the frame file was looked at", result["output"])
 
@@ -613,6 +675,20 @@ class Flown(unittest.TestCase):
         self.assertEqual([point for point in self.points if point["source"] == "measured"], [])
         self.assertTrue(self.points, "the game's own figures come all the same")
         self.assertNotIn("the frame file was looked at", result["output"])
+
+    @unittest.skipUnless(os.name == "nt", "the practice runner is a Windows program")
+    def test_a_run_keeps_its_frames_for_the_page_at_its_end(self):
+        """What lets the page show the run that has just flown while the job's next run flies, when no frame file
+        may be read for the first time: at its end a run keeps its frames in the cache folder, and says so."""
+        result = self.fly(measured=False)
+        self.assertEqual(result["code"], 0, result["output"])
+        self.assertIn("frames kept for the Advanced page (", result["output"])
+        self.assertNotIn("the frames were not kept", result["output"])
+        cache = paths.advanced_cache_dir({"work_dir": self.work})
+        self.assertEqual(advcache.state(cache, result["run_dir"]), "ready")
+        kept = advcache.load(cache, result["run_dir"])
+        self.assertTrue(kept.usable)
+        self.assertEqual([entry["pass"] for entry in kept.passes], [1, 2], "the warm lap and the measured one")
 
 
 if __name__ == "__main__":

@@ -81,7 +81,13 @@
   RB.num = num;
   RB.fmt = (v, d = 1) => num(v) ? Number(v).toFixed(d) : "-";
   RB.gb = mb => num(mb) ? `${RB.fmt(mb / 1024, 1)} GB` : "not measured";
-  RB.pct = v => num(v) ? (v > 0 ? "+" : "") + Number(v).toFixed(1) + " %" : "-";
+  // The sign is that of the figure as it is shown: a change that rounds to zero reads "0.0 %", never "+0.0 %" or
+  // "-0.0 %" beside each other.
+  RB.pct = v => {
+    if (!num(v)) return "-";
+    const shown = Number(Number(v).toFixed(1));
+    return (shown > 0 ? "+" : "") + (shown === 0 ? "0.0" : shown.toFixed(1)) + " %";
+  };
   RB.stamp = text => {
     const m = /^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})/.exec(String(text || ""));
     return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : String(text || "-");
@@ -247,6 +253,7 @@
   }
   RB.ApiError = ApiError;
 
+  const UNREAD = "rbench's engine gave an answer that cannot be read";
   async function call(method, path, body) {
     const init = {method, headers: {}, credentials: "same-origin", cache: "no-store"};
     if (method !== "GET") init.headers["X-Rbench"] = "1";
@@ -261,8 +268,15 @@
       throw new ApiError(0, {error: {code: "offline", message: "rbench's engine does not answer (" + error.message + ")"}}, method, path.split("?")[0]);
     }
     const type = response.headers.get("Content-Type") || "";
-    const data = type.startsWith("application/json") ? await response.json().catch(() => null) : await response.text();
+    let unread = false;
+    const data = !type.startsWith("application/json") ? await response.text()
+      : await response.json().catch(() => { unread = true; return null; });
     if (!response.ok) throw new ApiError(response.status, data, method, path.split("?")[0]);
+    // An answer that says it is JSON and cannot be read is an error: taken for "nothing", the part that asked
+    // would wait for ever or fail on a null.
+    if (unread) {
+      throw new ApiError(response.status, {error: {code: "internal", message: UNREAD}}, method, path.split("?")[0]);
+    }
     return data;
   }
   // Every call of the page goes through these, with the path written out (tests/test_web_static.py checks each

@@ -41,6 +41,12 @@ SECONDS_MAX = 366 * 86400.0     # the seconds of a window that is asked for are 
 PLACE_KNOWN = "The same second is about the same place on the route in every run: to within half a second."
 PLACE_NOT_PROVEN = ("The camera checks of this flight did not pass or could not be decided, so it is not proven that "
                     "the same second is the same place.")
+# What the chart says when no run on it has a proven place: the sentence above would be true of nothing there.
+PLACE_NONE_PROVEN = ("It is not proven that the same second is the same place in these runs: their camera checks did "
+                     "not pass or could not be decided.")
+# A timed run records a game somebody played by hand: it has no route and no camera checks.
+PLACE_TIMED = "A timed run is played by hand, so the same second is not the same place as in another run."
+PLACE_ALL_TIMED = "These are timed runs, played by hand: the same second is not the same place in them."
 # The figures candle_of gives for a stretch, and the lists a candles answer holds side by side.
 CANDLE_FIGURES = ("n", "min_ms", "p25_ms", "p50_ms", "p75_ms", "max_ms", "mean_ms", "never_shown", "stutters",
                   "stutter_lost_ms")
@@ -466,18 +472,31 @@ def _only_one_stuttered(label, base_label, ground, other):
     return found
 
 
+def _place_words(runs, records, drawn):
+    """The chart's own sentence on "the same second is the same place". While a run on the chart has a proven
+    place it is the route's sentence, and a run without one carries its own; when none has, the chart says that."""
+    if not drawn or any(records[index]["place"]["known"] for index in drawn):
+        return PLACE_KNOWN
+    if len(drawn) == 1:                 # one run alone: its own sentence says it
+        return records[drawn[0]]["place"]["text"]
+    return PLACE_ALL_TIMED if all(runs[index].get("mode") == "timed" for index in drawn) else PLACE_NONE_PROVEN
+
+
 def overlay(runs, zone, lap="measured", step_s=None, base=0, from_s=None, to_s=None, want=DEFAULT_CANDLES):
     """Up to four runs on one zone's time axis, "seconds since this pass began" (rbench-advanced-overlay-1).
 
     runs: [{"id", "frames" (an advcache.Frames), "camera" ({"track", "timing"}: the two camera checks of the
     pass, or None), "verdict", "status", "against_base" ({"marked", "why"}: what is said of the run set against
-    the base run)}]; the last three are handed through as they come. base: the place in runs of the run the
-    others are set against. The runs are labelled A to D in the order given.
+    the base run), "mode" ("timed" for a timed run; may be left out)}]; verdict, status and against_base are
+    handed through as they come. base: the place in runs of the run the others are set against. The runs are
+    labelled A to D in the order given.
 
     Every run's candles are those of its own pass of the zone, with one step for all. A run that did not fly
     the zone in that lap, or whose flight was more than LENGTH_TOLERANCE_S longer or shorter than the base
     run's, is left out with a sentence. "place" says whether the same second is the same place: proven only when
-    both camera checks of the pass passed. The difference of each run to the base run is never finer than
+    both camera checks of the pass passed, and never for a timed run, which has no route. The answer's own
+    place.text is the sentence for the whole chart: that of the route while a run on it has a proven place, else
+    one that says that none has. The difference of each run to the base run is never finer than
     OVERLAY_MIN_STEP_S (see _difference)."""
     if not runs:
         raise UsageError("runs must be a list of run ids")
@@ -510,9 +529,10 @@ def overlay(runs, zone, lap="measured", step_s=None, base=0, from_s=None, to_s=N
                                   % (zone, length, ground_length))
             continue
         camera = item.get("camera") or {}
-        known = camera.get("track") == "pass" and camera.get("timing") == "pass"
+        timed = item.get("mode") == "timed"
+        known = not timed and camera.get("track") == "pass" and camera.get("timing") == "pass"
         record["place"] = {"known": known, "track": camera.get("track"), "timing": camera.get("timing"),
-                           "text": "" if known else PLACE_NOT_PROVEN}
+                           "text": "" if known else PLACE_TIMED if timed else PLACE_NOT_PROVEN}
         drawn.append(index)
     if step_s is None:
         span = span_of(ground_frames, ("pass", ground_entry["pass"]))
@@ -544,5 +564,5 @@ def overlay(runs, zone, lap="measured", step_s=None, base=0, from_s=None, to_s=N
             "base": LABELS[base], "runs": records, "differences": differences,
             "only_one_stuttered": [{"s": s, "len_s": len_s, "label": label, "stutters": count}
                                    for s, len_s, label, count in sorted(only_one)[:ONLY_ONE_KEPT]],
-            "place": {"tolerance_s": PLACE_TOLERANCE_S, "text": PLACE_KNOWN},
+            "place": {"tolerance_s": PLACE_TOLERANCE_S, "text": _place_words(runs, records, drawn)},
             "notes": [WARM_NOTE] if lap != "measured" else []}

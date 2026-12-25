@@ -15,28 +15,39 @@
   // The sentences of this card.
   const T = {
     title: "Frames of one run",
-    candles: step => "Each candle is " + step + " of the flight: the thin line runs from the shortest to the longest "
-      + "frame, the box holds the middle half, the tick is the median (half of the frames were shorter). A filled box "
-      + "holds a stutter. Shorter is better.",
+    candles: (step, of) => "Each candle is " + step + " of " + of + ": the thin line runs from the shortest to the "
+      + "longest frame, the box holds the middle half, the tick is the median (half of the frames were shorter). A "
+      + "filled box holds a stutter. Shorter is better.",
     line: step => "The line is the median frame time, " + step + " (half of the frames were shorter); the band is "
       + "the middle half of the frames, the thin line the longest frame. Shorter is better.",
     dots: "Every dot is one frame. A larger dot is a stutter, a hollow dot a frame that never reached the screen. "
       + "Shorter is better.",
     flight: "Every frame of the recording, from the start of the game to the last zone. Shaded parts are not "
       + "measured: loading, the warm lap and the waits between zones.",
+    flightTimed: "Every frame from the start of the frame capture to its end. Shaded parts are not measured: the "
+      + "countdown and what came after the recording.",
     warm: "The warm lap is flown before measuring. Its frames help to find a fault and never enter a figure.",
     hint: "Point at the chart, or click it and use the arrow keys, to read a second. With + and - you zoom.",
     select: "Select a row of the table below to see its frames.",
     inTable: "Its figures are in the table below.",
     noWarm: "This run has no warm lap.",
     noZone: "This run flew no zone.",
+    noMeasured: "The measured lap of this zone was not flown.",
+    warmNotFlown: "The warm lap of this zone was not flown.",
+    noRecording: "The recording of this run did not end.",
+    gone: "This run is no longer there.",
+    startRoute: "Since the game was started (s)",
+    startTimed: "Since the frame capture started (s)",
     usual: "The scale fits the usual frame times. Longer frames are cut off at the top and marked.",
     all: "The scale reaches from 0 to the longest frame.",
     showAll: "Show the whole time frame again (key 0)",
     toSecond: "Move the read-out line to this second",
     oneLook: "This window is shown frame by frame.",
   };
-  const SCOPES = [["zone", "One zone"], ["warm", "Warm lap"], ["flight", "Whole flight"]];
+  // "Whole run", not "whole flight": a flight is one pass through one zone, here and in the steps of the start.
+  const SCOPES = [["zone", "One zone"], ["warm", "Warm lap"], ["flight", "Whole run"]];
+  // A timed run has one recording, played by hand: no zone and no warm lap.
+  const TIMED_SCOPES = [["zone", "Recording"], ["flight", "Whole run"]];
   const TYPES = [["candles", "Candles"], ["line", "Line"]];
   const SCALES = [["usual", "Usual frames"], ["all", "Everything"]];
   const ASK_AFTER_MS = 150;             // the engine is asked when the window has rested this long
@@ -49,13 +60,17 @@
                       0.5: "half a second", 1: "one second", 60: "one minute"};
   /** A stretch's length in words: "one second", "a quarter of a second", "5 seconds". */
   F.stepWords = step => STEP_WORDS[step] || step + " seconds";
-  /** The card's sentence. kind: "candles", "line" or "frames" (single frames); scope: "zone", "warm", "flight". */
-  F.sentence = (kind, step, scope) => {
+  /** The card's sentence. kind: "candles", "line" or "frames" (single frames); scope: "zone", "warm", "flight";
+      timed: the run is a timed run (a recording, no flight). */
+  F.sentence = (kind, step, scope, timed) => {
     const first = kind === "frames" ? T.dots
       : kind === "line" ? T.line(step === 1 ? "second by second" : "in steps of " + F.stepWords(step))
-        : T.candles(F.stepWords(step));
-    return first + (scope === "flight" ? " " + T.flight : scope === "warm" ? " " + T.warm : "");
+        : T.candles(F.stepWords(step), scope === "flight" ? "the run" : timed ? "the recording" : "the flight");
+    const more = scope === "flight" ? (timed ? T.flightTimed : T.flight) : scope === "warm" ? T.warm : "";
+    return first + (more ? " " + more : "");
   };
+  /** The time frames a run offers: [[id, words]]. */
+  F.scopesOf = run => A.timed(run) ? TIMED_SCOPES : SCOPES;
   /** A mark's sentence for the read-out and the table view: the engine's text with a capital and a full stop;
       "About here: " before one that is placed only roughly. */
   F.markSentence = mark => {
@@ -67,7 +82,9 @@
       (build alder v1.0.0, median of 4 runs)." and, for a pair Compare would not rank together, the engine's
       reasons. change: the row's {word, fps_pct, marked, why, against}, or null. */
   F.changeLine = change => {
-    const words = A.changeWords(change);
+    // What the base's own runs differ by is a sentence of its own here, after the base is named.
+    const spread = A.spreadWords(change);
+    const words = spread ? A.changeWords(change).replace(": " + spread, "") : A.changeWords(change);
     const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
     if (!change || !change.word || change.word === "the base") {
       return capital(words) + (/[.!?]$/.test(words) ? "" : ".");
@@ -79,7 +96,8 @@
       : against.kind === "run" ? "run " + name + ", " + RB.stamp(against.created_utc) : "";
     const clear = change.word === "faster" || change.word === "slower";
     const line = words + (!base ? "" : clear ? " (" + base + ")" : ", against the base (" + base + ")") + ".";
-    return capital(line) + (change.marked && (change.why || []).length ? " " + change.why.join(" ") : "");
+    return capital(line) + (spread ? " " + capital(spread) + "." : "")
+      + (change.marked && (change.why || []).length ? " " + change.why.join(" ") : "");
   };
 
   // ------------------------------------------------------------------ what is shown of a run
@@ -87,23 +105,39 @@
   /** The zones a run flew (the run answer's passes), in order. */
   F.zonesOf = run => [...new Set(((run && run.passes) || []).map(pass => pass.zone).filter(A.num))]
     .sort((a, b) => a - b);
+  /** Whether a pass of the run answer was flown to its end. The answer lists every pass of the run's plan; one
+      that never flew, or did not end (the game closed, the run was stopped), has no frames of its own to show.
+      Told by `complete`, not by `frames`: a run whose frames were never read has no frame count yet. */
+  F.flown = pass => !!pass && (pass.complete === true || (pass.complete !== false && A.num(pass.duration_s)));
   /** What the chart shows of a run: {scope, zone, pass, query, seconds}. wanted: the setting chart.scope; zone: the
       selected zone (null: none); last: the zone shown last. A run's row that names no zone shows the zone shown
-      last if the run flew it, else its first. A zone that was only flown in the warm lap is shown as that. query
-      is the scope the engine is asked with; seconds is how long the time frame is, as far as the run answer says. */
+      last if the run flew it, else its first. A zone that was only flown in the warm lap is shown as that; a
+      zone of which no pass was flown to its end is shown in the whole run, which still has its frames. query is
+      the scope the engine is asked with; seconds is how long the time frame is, as far as the run answer says. */
   F.choice = (run, wanted, zone, last) => {
     const passes = (run && run.passes) || [], zones = F.zonesOf(run);
     const z = zones.includes(zone) ? zone : zones.includes(last) ? last : zones.length ? zones[0] : null;
     const of = measured => passes.find(pass => pass.zone === z && !!pass.measured === measured) || null;
     const warm = of(false), measured = of(true);
-    if (z === null || wanted === "flight") {
+    const pass = [wanted === "warm" && warm ? warm : measured || warm, measured, warm].find(F.flown) || null;
+    if (z === null || wanted === "flight" || !pass) {
       const stamps = ((run && run.start) || []).map(step => step.at_s).filter(A.num);
       return {scope: "flight", zone: z, pass: null, query: {whole: true},
               seconds: stamps.length > 1 ? Math.max(...stamps) - Math.min(...stamps) : null};
     }
-    const pass = wanted === "warm" && warm ? warm : measured || warm;
     return {scope: pass.measured ? "zone" : "warm", zone: z, pass, query: {pass: pass.pass},
             seconds: A.num(pass.duration_s) ? pass.duration_s : A.num(pass.planned_s) ? pass.planned_s : null};
+  };
+  /** Why a time frame cannot be chosen for the zone in view (the title of its held button); null when it can.
+      id: "zone" or "warm". */
+  F.scopeOff = (run, id, zone) => {
+    const passes = (run && run.passes) || [];
+    const flew = measured => passes.some(pass => pass.zone === zone && !!pass.measured === measured && F.flown(pass));
+    if (id === "zone") {
+      return !F.zonesOf(run).length ? T.noZone : flew(true) ? null : A.timed(run) ? T.noRecording : T.noMeasured;
+    }
+    if (id !== "warm") return null;
+    return !passes.some(pass => pass.measured === false) ? T.noWarm : flew(false) ? null : T.warmNotFlown;
   };
   /** The step the page asks for. how: "pass" (a whole pass: one second a candle, longer only when such candles
       would be under 3.5 px apart), "flight" (the whole flight: 3.5 px), "window" (a zoomed window: 8 px). */
@@ -133,6 +167,15 @@
     const next = A.pan({from: view.from - lo, to: view.to - lo}, seconds, span[1] - lo);
     return {from: next.from + lo, to: next.to + lo};
   };
+  /** How far a wheel event turned, in notches of a mouse wheel (one notch is 100 px), at most one a event. mode:
+      the event's deltaMode (0 px, 1 lines, 2 pages). A precision touchpad sends dozens of events of a few px for
+      one short move: each then counts for that little, not for a whole notch. */
+  F.wheelNotches = (delta, mode) => {
+    const px = !A.num(delta) ? 0 : mode === 1 ? delta * 100 / 3 : mode === 2 ? delta * 100 : Number(delta);
+    return Math.max(-1, Math.min(1, px / 100));
+  };
+  /** The factor a wheel event zooms the window by: a fifth for a whole notch (1.25 out, 0.8 in). */
+  F.wheelZoom = (delta, mode) => Math.pow(1.25, F.wheelNotches(delta, mode));
 
   // ------------------------------------------------------------------ a window of the answers
 
@@ -218,16 +261,27 @@
     return boxes;
   };
 
+  /** What the legend must explain of the lane's boxes (F.joinMarks) besides the letters: number, a box that
+      holds a number because marks of several kinds lie close together; rough, a box with "~". */
+  F.boxKinds = boxes => ({number: (boxes || []).some(box => /\d/.test(box.words)),
+                          rough: (boxes || []).some(box => box.words.startsWith("~"))});
+  /** The notes of a chart answer that the run's line shows as tags. In the whole run none: "warm lap: not
+      measured" would stand there as if the whole view were the warm lap, and the plot labels each lap itself. */
+  F.notesOf = answer => !answer || answer.scope === "run" ? [] : answer.notes || [];
+
   // ------------------------------------------------------------------ the read-out and the table view
 
   /** The read-out of one frame of a frames answer, as lines; the first is the head ("27.26 s of zone 2"). */
   F.frameWords = (frames, i, scale) => {
     const t = frames.t_s[i], ms = frames.ms[i];
     const part = (frames.parts || [])[frames.part ? frames.part[i] : 0];
-    const pass = part && part.kind === "pass";
-    const zone = A.partWords(part);
-    const head = frames.scope === "run" ? A.fix(t, 2) + " s of the recording (" + A.clock(t) + "): " + zone
-      : A.fix(t, 2) + " s" + (pass ? " of zone " + part.zone + (part.measured ? "" : " (warm lap: not measured)") : "");
+    const pass = part && part.kind === "pass", timed = A.timed(frames);
+    const zone = A.partWords(part, null, null, timed);
+    const of = !pass ? "" : timed ? " of the recording"
+      : " of zone " + part.zone + (part.measured ? "" : " (warm lap: not measured)");
+    const head = frames.scope === "run"
+      ? A.fix(t, 2) + " s of the " + (timed ? "run" : "recording") + " (" + A.clock(t) + "): " + zone
+      : A.fix(t, 2) + " s" + of;
     return [head, "one frame of " + A.ms(ms) + (scale && scale.cut(ms) ? " (above the scale)" : ""),
             // outside a zone there is no stutter rule, so nothing is said
             !pass ? null : (frames.stutters || []).includes(i) ? "a stutter" : "no stutter",
@@ -248,7 +302,7 @@
       Gives {head, rows} for RB.charts.table. */
   F.tableOf = (candles, marks) => {
     const flight = candles.scope === "run";
-    const head = [flight ? "Time of the recording" : "Seconds", flight ? "Part of the flight" : null, num("Frames"),
+    const head = [flight ? "Time of the recording" : "Seconds", flight ? "Part of the run" : null, num("Frames"),
                   num("Shortest (ms)"), num("Middle half from (ms)"), num("Median (ms)"), num("Middle half to (ms)"),
                   num("Longest (ms)"), num("Stutters"), num("Lost to stutters (ms)"), num("Never shown"),
                   num("Frame rate (fps)"), num("Video memory (GB)"), num("RAM (GB)"),
@@ -281,6 +335,9 @@
         marksWords((marks || []).filter(mark => F.touches(mark, t - frames.ms[i] / 1000, t + 1e-6)))]),
     };
   };
+  /** The head of the start table's second column: a route flight counts from the game's start, a timed run (whose
+      game was running already) from the start of the frame capture. */
+  F.startHead = run => A.timed(run) ? T.startTimed : T.startRoute;
   /** The steps of the start as the rows of their table: [step, seconds since the game was started, how long it
       took], one decimal, "-" where the engine has no figure. */
   F.startRows = start => (start || []).map(step => {
@@ -326,7 +383,7 @@
     // measures.
     const st = {id: null, run: null, row: null, chosen: null, steps: [], limit: 6000, span: null, view: null,
                 candles: null, frames: null, marks: null, problem: null, waits: false, at: null, y: null, geo: null,
-                asked: 0, loads: 0, first: true, drag: null, controlsFor: null, segs: {}};
+                asked: 0, loads: 0, rows: 0, first: true, drag: null, controlsFor: null, segs: {}, gone: false};
     let timer = null, pending = false, shownCard = false;
     ctx.offs.push(() => clearTimeout(timer));
 
@@ -373,7 +430,7 @@
         h("span", {class: "muted small"}, (row && row.preset ? "preset " + row.preset + " \u00b7 " : "")
           + RB.stamp(run.created_utc) + " UTC"),
         RB.verdictBadge(run.verdict, run.status),
-        ((answer && answer.notes) || []).map(note => h("span", {class: "tag warn"}, note)), letter,
+        F.notesOf(answer).map(note => h("span", {class: "tag warn"}, note)), letter,
         // the sign of a change that Compare would not rank is hollow here too, as in every table of the page
         row ? h("span", {class: "adv-selwords"}, !mark ? null
           : h("span", {class: "adv-change" + (change.marked ? " differs" : "")}, D.changeMark(mark)),
@@ -381,22 +438,15 @@
     }
 
     function buildControls() {
-      const run = st.run, zones = F.zonesOf(run), chosen = st.chosen, kept = chartOf();
+      const run = st.run, zones = F.zonesOf(run), chosen = st.chosen, kept = chartOf(), timed = A.timed(run);
       const zoneSeg = RB.seg("Zone", zones.map(zone => [zone, String(zone)]), chosen.zone,
                              value => data.select(st.id, value));
       [...zoneSeg.children].forEach((button, n) => {
         const pass = run.passes.find(entry => entry.zone === zones[n]);
         button.title = "Zone " + zones[n] + (pass && pass.name ? " " + pass.name : "");
       });
-      const scopeSeg = RB.seg("Time frame", SCOPES, chosen.scope, value => setChart(now => { now.scope = value; }));
-      if (!run.passes.some(pass => pass.measured === false)) {
-        scopeSeg.children[1].disabled = true;
-        scopeSeg.children[1].title = T.noWarm;
-      }
-      if (!zones.length) {
-        scopeSeg.children[0].disabled = true;
-        scopeSeg.children[0].title = T.noZone;
-      }
+      const scopes = F.scopesOf(run);
+      const scopeSeg = RB.seg("Time frame", scopes, chosen.scope, value => setChart(now => { now.scope = value; }));
       const typeSeg = RB.seg("Chart type", TYPES, kept.type === "line" ? "line" : "candles",
                              value => setChart(now => { now.type = value; }));
       const scaleSeg = RB.seg("Scale", SCALES, kept.scale === "all" ? "all" : "usual",
@@ -407,12 +457,16 @@
         RB.button("\u2212", () => zoomBy(2), "small", {"aria-label": "Zoom out", title: "Zoom out"}),
         RB.button("+", () => zoomBy(0.5), "small", {"aria-label": "Zoom in", title: "Zoom in"}),
         RB.button("Show all", () => showAll(), "small", {title: T.showAll}));
-      st.segs = {zone: zoneSeg, zones, scope: scopeSeg, type: typeSeg, scale: scaleSeg};
+      st.segs = {zone: zoneSeg, zones, scope: scopeSeg, scopes, type: typeSeg, scale: scaleSeg};
       // A label stays with its control when the row breaks in a narrow window.
       const named = (label, control) => h("span", {class: "adv-field"}, h("span", {class: "adv-lab"}, label), control);
-      // rest: what a run without a chart does not show (it keeps "Zone")
-      st.rest = [named("Time frame", scopeSeg), typeSeg, named("Scale", scaleSeg), zoom];
-      RB.fill(controls, zones.length ? named("Zone", zoneSeg) : null, st.rest);
+      // rest: what a run without a chart does not show. It keeps "Zone" and "Time frame": another zone or another
+      // time frame may have the frames that the one in view lacks.
+      st.rest = [typeSeg, named("Scale", scaleSeg), zoom];
+      // A timed run recorded a scene the player named, no zone of the route: there is nothing to choose.
+      const place = timed ? named("Scene", h("span", null, A.sceneWords(run))) : zones.length ? named("Zone", zoneSeg)
+        : null;
+      RB.fill(controls, place, named("Time frame", scopeSeg), st.rest);
       st.controlsFor = st.id;
     }
     /** The controls say what is shown, also after a change that was not made here ("Reset this page"). */
@@ -420,7 +474,13 @@
       const kept = chartOf(), segs = st.segs;
       if (!segs.scope) return;
       press(segs.zone, segs.zones.map(zone => [zone]), st.chosen.zone);
-      press(segs.scope, SCOPES, st.chosen.scope);
+      press(segs.scope, segs.scopes, st.chosen.scope);
+      // A time frame that has no frames for the zone in view is held, and says why.
+      segs.scopes.forEach(([id], n) => {
+        const why = F.scopeOff(st.run, id, st.chosen.zone);
+        segs.scope.children[n].disabled = !!why;
+        segs.scope.children[n].title = why || "";
+      });
       press(segs.type, TYPES, kept.type === "line" ? "line" : "candles");
       press(segs.scale, SCALES, kept.scale === "all" ? "all" : "usual");
       for (const button of segs.type.children) {         // single frames have one look
@@ -451,13 +511,13 @@
         return RB.fill(small, rows.length ? h("div", {class: "adv-start"}, h("h3", null, "Start of this run"),
           h("div", {class: "table-wrap"}, h("table", {class: "adv-table"},
             h("thead", null, h("tr", null, h("th", null, "Step"),
-              h("th", {class: "num"}, "Since the game was started (s)"), h("th", {class: "num"}, "Took (s)"))),
+              h("th", {class: "num"}, F.startHead(run)), h("th", {class: "num"}, "Took (s)"))),
             h("tbody", null, rows.map(row => h("tr", null, h("td", null, row[0]), h("td", {class: "num"}, row[1]),
               h("td", {class: "num"}, row[2]))))))) : null);
       }
       const worst = (chosen.pass && chosen.pass.worst) || [];
       RB.fill(small, worst.length ? h("div", {class: "adv-worst"},
-        h("span", {class: "adv-lab"}, "Longest frames of this zone"
+        h("span", {class: "adv-lab"}, "Longest frames of this " + (A.timed(run) ? "recording" : "zone")
           + (chosen.pass.measured ? "" : " (warm lap: not measured)")),
         worst.map(([second, ms]) => h("button", {type: "button", class: "chip", title: T.toSecond,
                                                  onclick: () => showAt(second)},
@@ -512,10 +572,13 @@
           h("span", null, lineKey(true), "longest frame (thin line)"),
           sign("adv-band", {background: color}, "middle half")],
         geo.letters.length ? h("span", {class: "muted"}, "Marks:") : null, geo.letters.map(markChip),
+        // A box can hold a number or a "~" in place of a letter: no chip (they switch nothing), but a key.
+        geo.boxKinds.number ? h("span", null, letterBox("2"), "marks close together: their number") : null,
+        geo.boxKinds.rough ? h("span", null, letterBox("~"), "placed only roughly") : null,
         geo.cut ? h("span", null, h("span", {class: "adv-uparrow", "aria-hidden": "true", style: {color}}, "\u25b2"),
           "longer than the scale") : null,
         geo.lane ? sign("adv-stut", {background: color}, "holds a stutter") : null,
-        geo.quarters ? sign("adv-dots", null, "quarters of the zone") : null,
+        geo.quarters ? sign("adv-dots", null, "quarters of the " + (A.timed(st.run) ? "recording" : "zone")) : null,
         h("span", {class: "muted"}, T.hint)];
     }
     // The strip of the legend and the read-out only grows while one time frame is shown: when the read-out goes
@@ -655,19 +718,19 @@
       const flight = candles.scope === "run", parts = candles.parts || [];
       const warm = !flight && parts.length > 0 && parts.every(part => part.measured === false);
       if (flight || warm) plot.append(s("rect", {x: 0, y: 0, width, height, class: "adv-band-off"}));
-      const words = [];
+      const words = [], timed = A.timed(run);
       let lap = null;
       for (const part of flight ? parts : []) {
         const b0 = Math.max(0, x(part.from_s)), b1 = Math.min(width, x(part.to_s));
         if (part.kind !== "pass" || b1 <= b0) continue;
         if (part.measured) plot.append(s("rect", {x: b0, y: 0, width: b1 - b0, height, fill: RB.SURFACE}));
-        if (b1 - b0 > 16) {
+        if (b1 - b0 > 16 && !timed) {                     // a timed run has no zone to name
           words.push(D.text((b0 + b1) / 2, height - 5, "middle", String(part.zone), "small adv-inplot"));
         }
         if (part.measured !== lap) {                     // said once, where each lap comes into view
           lap = part.measured;
-          words.push(D.text(b0 + 4, 12, "start", part.measured ? "measured lap" : "warm lap: not measured",
-                            "small adv-inplot"));
+          words.push(D.text(b0 + 4, 12, "start", timed ? "the recording" : part.measured ? "measured lap"
+            : "warm lap: not measured", "small adv-inplot"));
         }
       }
       if (warm) words.push(D.text(4, 12, "start", "warm lap: not measured", "small adv-inplot"));
@@ -684,6 +747,10 @@
       else D.candles(inner, candles, x, scale, color);
       plot.append(inner);
       for (const word of words) plot.append(word);
+      // A window without a frame (a zone whose frames the capture lost) says so: an empty grid says nothing.
+      if (!frames && D.noFrames(shown)) {
+        plot.append(D.text(width / 2, height / 2, "middle", D.PANES.rate.none));
+      }
       D.timeAxis(plot, view.from, view.to, width, height, flight);
       let paneTop = height + D.AXIS + D.PANE_GAP;
       for (const pane of panes) {
@@ -699,14 +766,15 @@
       svg.append(plot);
       RB.fill(host, svg);
       // Where the lane's boxes stand (as D.marksLane lays them out): the pointer on one reads each of its marks.
-      const boxes = F.joinMarks(cut.marks, x).map(item => {
+      const joined = F.joinMarks(cut.marks, x);
+      const boxes = joined.map(item => {
         const across = Math.max(14, Math.round(item.words.length * 6.4) + 7);
         return {left: Math.max(0, Math.min(width - across, item.at - 7)), wide: across, marks: item.marks};
       });
       const tops = frames ? frames.ms : shown.max_ms;
       st.geo = {width, height, top, bottom, lift, full, x, scale, color, kind, lane, panes, marks: cut.marks, boxes,
-                letters: cut.letters, quarters: cut.quarters, cut: tops.some(v => A.num(v) && scale.cut(v)),
-                cross, level, levelText};
+                boxKinds: F.boxKinds(joined), letters: cut.letters, quarters: cut.quarters,
+                cut: tops.some(v => A.num(v) && scale.cut(v)), cross, level, levelText};
       host.setAttribute("aria-valuemin", String(st.span[0]));
       host.setAttribute("aria-valuemax", String(st.span[1]));
       // The line stays where it was; while the stretches of a new window are on their way it only hides.
@@ -735,7 +803,7 @@
       }
       if (!st.candles) return;
       const kind = st.frames ? "frames" : kept.type === "line" ? "line" : "candles";
-      RB.fill(subEl, F.sentence(kind, st.candles.step_s, st.chosen.scope));
+      RB.fill(subEl, F.sentence(kind, st.candles.step_s, st.chosen.scope, A.timed(st.run)));
       chips.classList.toggle("hidden", !!st.frames);          // with single frames no lower chart is drawn
       syncControls();
       fillSmall();
@@ -811,6 +879,8 @@
         if (stale()) return;
       }
       candles.series = marks ? marks.series : null;      // the read-out and the table view read the series here
+      candles.mode = st.run.mode;                        // ... and whether these are a timed run's frames
+      if (frames) frames.mode = st.run.mode;
       pending = false;
       Object.assign(st, {candles, frames, marks, problem: null, waits: false});
       render();
@@ -835,6 +905,11 @@
       const sel = data.sel;
       st.chosen = F.choice(st.run, chartOf().scope, sel && sel.run === st.id ? sel.zone : null, lastZone);
       if (st.chosen.zone !== null) lastZone = st.chosen.zone;
+      // An address that names a zone the run did not fly follows what is shown (the zone in view is st.chosen's
+      // from here on, so the notice of this selection asks nothing).
+      if (sel && sel.run === st.id && A.num(sel.zone) && sel.zone !== st.chosen.zone) {
+        data.select(st.id, st.chosen.zone);
+      }
       Object.assign(st, {span: null, view: null, at: null, candles: null, frames: null, marks: null, problem: null,
                          waits: false, first: true, scale: null});
       clearTimeout(timer);
@@ -857,13 +932,14 @@
     }
 
     async function askRow() {
-      const id = st.id;
+      const id = st.id, mine = ++st.rows;
       let answer = null;
       try {
         answer = await data.table({rows: "runs", runs: [id], columns: ["preset", "change_fps_pct"], limit: 1,
                                    base: data.base()});
       } catch (_error) { /* a base that is no longer there: the line stands without the change */ }
-      if (!ctx.alive || id !== st.id) return;
+      // An older answer (the base was changed again meanwhile) must not write the line of the base before.
+      if (!ctx.alive || id !== st.id || mine !== st.rows) return;
       st.row = F.rowOf(answer, id);
       fillStrip();
     }
@@ -874,7 +950,9 @@
       if (!sel) {
         st.id = null;
         shownCard = false;
-        return ctx.set(plainCard(T.select));
+        const words = st.gone ? T.gone + " " + T.select : T.select;
+        st.gone = false;
+        return ctx.set(plainCard(words));
       }
       st.asked++;                                        // an answer that is still on its way belongs to the run before
       if (shownCard) host.style.opacity = "0.55";        // the last drawing stays, dimmed, until the new one is there
@@ -888,6 +966,12 @@
       if (problem) {
         st.id = null;
         shownCard = false;
+        // A run whose folder is gone (it was deleted while the page kept it selected, or an old address names it):
+        // the selection is dropped, so that no part offers to do something with it, and the card says so.
+        if (problem.status === 404 && data.sel && data.sel.run === sel.run) {
+          st.gone = true;
+          return data.unselect();
+        }
         return ctx.set(plainCard(RB.errorText(problem)));
       }
       const limits = (columns && columns.limits) || {};
@@ -958,7 +1042,9 @@
     /** Where the pointer is: {x, y} in the plot's own pixels and the second under it; null outside the plot. */
     function where(ev) {
       const geo = st.geo, rect = host.getBoundingClientRect();
-      if (!geo || !rect.width) return null;
+      // No window while the frames of another run, zone or time frame are on their way: the last drawing stays on
+      // screen, dimmed, and a press on it reads nothing and starts no drag.
+      if (!geo || !st.view || !rect.width) return null;
       const k = geo.full / rect.width;                   // a box narrower than the drawing shows it smaller
       const x = (ev.clientX - rect.left) * k - D.LEFT, y = (ev.clientY - rect.top) * k - geo.top;
       if (x < 0 || x > geo.width || y < -geo.top || y > geo.bottom) return null;
@@ -1004,12 +1090,14 @@
     host.addEventListener("wheel", ev => {
       if (document.activeElement !== host || !st.candles || !st.span) return;
       ev.preventDefault();
-      const turn = ev.deltaY || ev.deltaX;
-      if (!turn) return;
+      // By the distance turned, not by the event: a touchpad sends many small ones for one short move. Up and down
+      // zoom; sideways (a touchpad, or Shift with a wheel) moves the window, a fifth of it for a whole notch.
+      const zoom = F.wheelNotches(ev.deltaY, ev.deltaMode), across = F.wheelNotches(ev.deltaX, ev.deltaMode);
+      if (!zoom && !across) return;
       const length = st.view.to - st.view.from;
-      if (ev.shiftKey) return move(F.panned(st.view, (turn > 0 ? 1 : -1) * length / 5, st.span));
+      if (ev.shiftKey || !zoom) return move(F.panned(st.view, (zoom || across) * length / 5, st.span));
       const at = where(ev);
-      zoomBy(turn > 0 ? 1.25 : 0.8, at ? at.t : undefined);
+      zoomBy(F.wheelZoom(ev.deltaY, ev.deltaMode), at ? at.t : undefined);
     }, {passive: false});
     host.addEventListener("keydown", ev => {
       if (ev.ctrlKey || ev.metaKey || ev.altKey || !st.candles || !st.span || st.problem) return;
@@ -1038,8 +1126,10 @@
         if (!sel || sel.run !== st.id) loadRun();
         else if (A.num(sel.zone) && st.chosen && sel.zone !== st.chosen.zone) {
           if (st.chosen.scope !== "flight") return void frame();
-          // the whole flight is the same for every zone: nothing is asked, the zone is the one shown next
-          st.chosen.zone = lastZone = F.zonesOf(st.run).includes(sel.zone) ? sel.zone : st.chosen.zone;
+          // a zone the run did not fly: the address follows what is shown
+          if (!F.zonesOf(st.run).includes(sel.zone)) return void data.select(st.id, st.chosen.zone);
+          // the whole run is the same for every zone: nothing is asked, the zone is the one shown next
+          st.chosen.zone = lastZone = sel.zone;
           syncControls();
         }
       } else if (what === "settings") {

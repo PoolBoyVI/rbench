@@ -418,9 +418,11 @@ class PieceTest(unittest.TestCase):
         self.assertEqual(fast.startup_timeout_s, 60.0)
         self.assertEqual(fast.flight_limit_s(60), 3.75)
         self.assertEqual((fast.close_wait_s, fast.stall_s, fast.hook_timeout_s), (3.0, 3.0, 9.0))
-        # Floors: starting Python and closing a window do not get faster.
+        # Floors: starting Python and closing a window do not get faster. (The wait for a silent runner has its
+        # floor only until the runner's first line: StallTest.)
         faster = supervise.Timing.for_runner(600, speed=100)
         self.assertEqual((faster.close_wait_s, faster.hook_timeout_s, faster.stall_s), (3.0, 3.0, 0.6))
+        self.assertEqual(supervise.FIRST_LINE_FLOOR_S, 5.0)
         # From the runner's line that the game is mapped to the flight file's word that it changed the game.
         self.assertEqual((real.changed_timeout_s, fast.changed_timeout_s, faster.changed_timeout_s), (120.0, 6.0, 2.0))
 
@@ -707,6 +709,61 @@ class LinesTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("runner: swap chain up", self.said)
         self.assertEqual(self.supervisor(None).on_line, None, "without a listener nothing is called")
+
+
+class StallTest(unittest.TestCase):
+    """How long a runner may write nothing. A practice runner's waits are divided by its speed, but its first line
+    is the start of a process, which no practice speed makes faster: until then the wait has a floor. On a clock
+    the test sets, to just before and just after each limit."""
+
+    def setUp(self):
+        self.folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.folder)
+
+    def silent_for(self, timing, seconds, spoke_at=None):
+        """The outcome of the stall check `seconds` after a supervisor began (None: the run goes on). spoke_at:
+        the runner wrote its first line so long after the start."""
+        folder = os.path.join(self.folder, "run-%d" % len(os.listdir(self.folder)))
+        os.makedirs(folder)
+        made = supervise.Supervisor(types.SimpleNamespace(pid=1, poll=lambda: None), folder, FrontTest.PASSES,
+                                    "shvi", "", None, timing, lambda _text: None)
+        if spoke_at is not None:
+            with open(os.path.join(folder, "runner.log"), "ab") as handle:
+                handle.write(b"the runner's first line\n")
+            made._follow_runner_log(made.started + spoke_at)
+        found = made._check_stall(made.started + seconds)
+        return None if found is None else (found.code, found.detail)
+
+    def test_a_practice_runner_has_five_seconds_for_its_first_line(self):
+        stalled = ("runner_stalled", "no new line in runner.log for 5 s")
+        for speed, scaled in ((20, 3.0), (40, 1.5), (60, 1.0), (100, 0.6)):
+            with self.subTest(speed=speed):
+                timing = supervise.Timing.for_runner(600, speed=speed)
+                self.assertEqual(timing.stall_s, scaled)
+                self.assertIsNone(self.silent_for(timing, scaled + 0.1), "the scaled wait alone would end it here")
+                self.assertIsNone(self.silent_for(timing, 4.9))
+                self.assertEqual(self.silent_for(timing, 5.1), stalled)
+
+    def test_after_its_first_line_the_scaled_wait_stands(self):
+        timing = supervise.Timing.for_runner(600, speed=40)
+        self.assertIsNone(self.silent_for(timing, 2.0 + 1.4, spoke_at=2.0))
+        self.assertEqual(self.silent_for(timing, 2.0 + 1.6, spoke_at=2.0),
+                         ("runner_stalled", "no new line in runner.log for 60 s"))
+
+    def test_a_real_run_and_a_slow_practice_run_are_not_touched(self):
+        minute = ("runner_stalled", "no new line in runner.log for 60 s")
+        real = supervise.Timing.for_runner(600)
+        self.assertEqual((real.stall_s, real.speed), (60.0, 1.0))
+        self.assertIsNone(self.silent_for(real, 59.9))
+        self.assertEqual(self.silent_for(real, 60.1), minute)
+        self.assertEqual(self.silent_for(real, 30.0 + 60.1, spoke_at=30.0), minute)
+        # A practice run slow enough that its scaled wait is above the floor keeps that wait from the start.
+        slow = supervise.Timing.for_runner(600, speed=4)
+        self.assertIsNone(self.silent_for(slow, 14.9))
+        self.assertEqual(self.silent_for(slow, 15.1), minute)
+        # An unscaled Timing with a short wait of its own (a test's) is a real run's: no floor.
+        short = supervise.Timing(stall_s=2.0)
+        self.assertEqual(self.silent_for(short, 2.1), ("runner_stalled", "no new line in runner.log for 2 s"))
 
 
 class Counting:

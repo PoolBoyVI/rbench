@@ -275,8 +275,9 @@ file's hash and the profile id.
 ### Look closer: the Advanced tab
 
 The **Advanced** tab lists every run and every zone in one table with all their figures; you can sort it, filter it
-and keep your filters under a name. Select a row to see that flight frame by frame: each candle is one second, and
-what the game's own log says (shaders being built, hitches) is marked on the same time line. Up to four runs can be
+and keep your filters under a name. Select a row to see that flight frame by frame: each candle is one second of a
+zone (the whole run is drawn in longer stretches, and the chart says how long), and what the game's own log says
+(shaders being built, hitches) is marked on the same time line. Up to four runs can be
 laid over each other for one zone, to see in which seconds one is slower. A change in percent is against a base you
 pick; this tab never ranks, Compare does. While a run flies, its Live view shows what the game itself reports.
 

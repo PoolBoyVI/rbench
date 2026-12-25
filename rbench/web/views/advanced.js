@@ -19,10 +19,12 @@
     noRuns: "No runs yet. This page lists every run with all its figures, draws each flight frame by frame and "
       + "lays runs over each other.",
     base: "The base is what every change on this page is worked out against.",
+    baseFirst: "Use the build before",
     settings: "These settings belong to the Advanced tab alone. rbench keeps them in its data folder, in the file "
       + "advanced-page.json.",
     colours: "A change always has its sign and its figure too: a triangle that points up is faster, one that "
-      + "points down is slower, two level bars are about the same.",
+      + "points down is slower, two level bars are about the same. A hollow sign marks two that Compare would not "
+      + "rank together.",
     openLive: "Open the live view when a job starts",
     openLiveSub: "Then no click is needed after Start: rbench shows this tab's live view by itself.",
     measured: "Measured frames while a run flies",
@@ -113,7 +115,8 @@
     const select = h("select", {"aria-label": "Base"});
     let choices = null, asked = 0;
     const fill = (understood, selected) => {
-      choices = A.baseChoices(data.settings.base, understood, selected);
+      // While the settings' base cannot be used, the select shows what the rows are set against instead.
+      choices = A.baseChoices(data.baseProblem() ? null : data.settings.base, understood, selected);
       RB.fill(select, choices.options.map(([value, words]) => h("option", {value}, words)));
       select.value = choices.value;
     };
@@ -174,6 +177,20 @@
   function problemLine(page) {
     return page.problem ? h("div", {class: "banner warn mb12", role: "status"}, RB.icon("warn", 18),
       h("div", {class: "t"}, page.problem)) : null;
+  }
+  /** The line above the board while the base cannot be used: why, and what the rows are set against meanwhile.
+      It goes when another base is chosen in the select above, or the build before is taken with the button. */
+  function baseLine(ctx) {
+    const box = RB.slot();
+    const fill = () => {
+      const words = data.baseProblem();
+      RB.fill(box, words ? h("div", {class: "banner warn mb12", role: "status"}, RB.icon("warn", 18),
+        h("div", {class: "t"}, words),
+        RB.button(T.baseFirst, () => data.set(settings => { settings.base = null; }), "small")) : null);
+    };
+    fill();
+    ctx.offs.push(data.on(what => { if (what === "base") fill(); }));
+    return box;
   }
 
   // ------------------------------------------------------------------ the dialog "Page settings"
@@ -273,7 +290,7 @@
     };
     if (A.panes.watch) sideSlot.append(watchBox);
     if (A.panes.tape) sideSlot.append(tapeBox);
-    ctx.set(head(ctx, "runs", [baseControl(ctx), layoutControl(ctx)]), problemLine(page), board);
+    ctx.set(head(ctx, "runs", [baseControl(ctx), layoutControl(ctx)]), problemLine(page), baseLine(ctx), board);
     lay();
     if (A.panes.watch) parts.show("watch", watchBox, "watch");
     if (A.panes.tape) parts.show("tape", tapeBox, "tape");

@@ -32,7 +32,8 @@
   const W = {
     title: "All runs and zones",
     sub: "One row per run, or per zone. Click a column head to sort. A change is against the base; under 3 %, or "
-      + "inside what the base's own repeats differ by, it counts as the same.",
+      + "inside what the base's own repeats differ by, it counts as the same. \u201cdiffers\u201d and a hollow sign "
+      + "mark two that Compare would not rank together: point at the figure to read why.",
     mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
       + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
     search: "Search label, build or runner",
@@ -84,16 +85,35 @@
   };
   /** What the table is sorted by: the kept keys, at first the newest run first. */
   own.sortOf = table => table.sort && table.sort.length ? table.sort : [NEWEST];
+  /** A text a user typed or pasted, as the settings' file takes it: a tab or a line break (two cells copied from
+      a table hold one) is a blank. */
+  own.plain = text => String(text === null || text === undefined ? "" : text).replace(/[\u0000-\u001f\u007f]+/g, " ");
+  /** A kept filter as the engine is asked. "is exactly" on a number is asked as the span of figures that are
+      SHOWN as that number: the table shows rounded figures (65.18 fps, 7.6 GB) and the engine compares the
+      unrounded ones, so the figure a user reads and types would never be found. The span is half of the last
+      decimal that is shown or typed, to both sides. */
+  own.asked = (filter, column) => {
+    if (filter.op !== "eq" || A.kindOf(column) !== "number" || !A.num(filter.value)) return copy(filter);
+    const shown = own.shown(filter, column).value, typed = String(shown);
+    if (typed.includes("e")) return copy(filter);
+    const d = Math.max(A.headOf(column).d, typed.includes(".") ? typed.length - typed.indexOf(".") - 1 : 0);
+    const half = 0.5 * Math.pow(10, -d), unit = isMb(column) ? GB : 1;
+    const end = v => Number((v * unit).toFixed(d + 3));
+    return {key: filter.key, op: "between", value: [end(shown - half), end(shown + half)]};
+  };
   /** The question for the engine. table: the settings' table; base: what every change is worked out against.
       The first question after the tab is shown gets its `fresh` from RB.adv.data.table, not here. */
   own.request = (table, info, base, offset, limit) => {
     const rows = kindOfRows(table);
     const request = {rows, columns: own.columnsFor(rows, table.columns, info), offset: offset || 0, limit, base};
-    if (table.filters && table.filters.length) request.filters = copy(table.filters);
+    if (table.filters && table.filters.length) {
+      const columns = new Map(info.columns.map(column => [column.id, column]));
+      request.filters = table.filters.map(filter => own.asked(filter, columns.get(filter.key)));
+    }
     if (table.sort && table.sort.length) {
       request.sort = table.sort.map(entry => ({key: zoneKey(entry.key, rows), dir: entry.dir}));
     }
-    if (table.q && table.q.trim()) request.q = table.q.trim();
+    if (table.q && own.plain(table.q).trim()) request.q = own.plain(table.q).trim();
     return request;
   };
   /** The sorting after a click on a column's head. A plain click sorts by this column alone: numbers and dates
@@ -204,7 +224,7 @@
     if (kind === "bool") return {key, op, value: value === true || value === "yes"};
     if (kind === "few") return {key, op, value: Array.isArray(value) ? value.slice() : value};
     if (kind === "list" && key === "zones") return {key, op, value: Number(value)};
-    return {key, op, value: String(value).trim()};
+    return {key, op, value: own.plain(value).trim()};
   };
   /** A filter as its chip says it: "Stutters is at least 1", "Video memory (GB) is at least 8". */
   own.filterWords = (filter, column) => {
@@ -389,6 +409,7 @@
       if (!sure || !ctx.alive) return;
       moment.set = null;
       data.set(settings => { settings.screens = (settings.screens || []).filter(set => set.name !== now.name); });
+      setSelect.focus();                // "Delete" is hidden now: the keyboard stays with the sets
     }
 
     function saveDialog() {
@@ -481,12 +502,15 @@
             about ? h("span", {class: "muted small"}, " " + about) : null));
         })) : null;
       });
-      const close = RB.modal(h("div", null, h("h1", null, "Columns"), h("p", {class: "sub"}, W.columns),
-        h("div", {class: "adv-cols"}, h("div", null, groups),
-          h("div", null, h("h3", null, "Shown, in this order"), order)),
-        h("div", {class: "row between mt16"},
-          RB.button("Use the usual columns", () => { put([]); draw(); }, "ghost"),
-          RB.button("Close", () => close(), "primary"))), {label: "Columns"});
+      // A hundred columns are a long list: the two lists move inside the dialog, each in a box of its own, and the
+      // buttons stand in the dialog's head, as in the app's other long dialogs, so that they are always in sight.
+      const close = RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, "Columns"),
+          h("div", {class: "row"}, RB.button("Use the usual columns", () => { put([]); draw(); }, "ghost"),
+            RB.button("Close", () => close(), "primary"))),
+        h("p", {class: "sub"}, W.columns),
+        h("div", {class: "adv-cols"}, h("div", {class: "adv-colbox"}, groups),
+          h("div", null, h("h3", null, "Shown, in this order"), h("div", {class: "adv-colbox"}, order)))),
+        {label: "Columns"});
       draw();
     }
 
@@ -514,7 +538,8 @@
     }
     const sendSearch = () => {
       clearTimeout(searchTimer);
-      if (ctx.alive && search.value !== (table().q || "")) change(next => { next.q = search.value; });
+      const typed = own.plain(search.value);
+      if (ctx.alive && typed !== (table().q || "")) change(next => { next.q = typed; });
     };
     search.addEventListener("input", () => {
       clearTimeout(searchTimer);
@@ -891,8 +916,11 @@
       const num = numeric(column);
       const td = (kid, cls) => h("td", {class: cls || (num ? "num" : null)}, kid);
       if (CHANGES[column.id]) {
+        // The two other change columns show their own figure, and their words name it: the engine's word, and
+        // with it the sign, judges the frame rate.
+        const which = CHANGES[column.id];
         return td(column.id === "change_fps_pct" ? D.changeCell(row.change || null, false)
-          : D.changeCell(row.change || null, false, row.change ? row.change[CHANGES[column.id]] : null), "num");
+          : D.changeCell(row.change || null, false, row.change ? row.change[which] : null, which), "num");
       }
       if (unknown(value) || (column.type === "series" && !(Array.isArray(value) && value.some(A.num)))) {
         // A figure that is not there says why, where the reason is the run's frames.
@@ -903,11 +931,19 @@
       if (column.type === "series") {
         return td(D.spark(value.map(v => A.num(v) ? Number(v) : null), RB.colorOf(row.runner), 84, 22, span));
       }
+      // A timed run recorded a scene the player named: its row has no zone of the route to show. A long name is
+      // cut, as a long build is.
+      const scene = () => td(h("span", {class: "adv-clip", title: "The scene of a timed run: " + A.sceneWords(row)},
+        A.sceneWords(row)));
       switch (column.id) {
-        case "runner": return td(RB.rn(value));
+        // A long name or label is cut (its title holds all of it): it must not push the figures out of sight.
+        case "runner": return td(RB.rn(value), "adv-runner");
+        case "label": return td(h("span", {class: "adv-clip wide", title: value}, String(value)));
         case "build_label":
           return td(h("span", {class: "adv-clip", title: value}, RB.buildText(row.runner, value)));
+        case "zones": return A.timed(row) ? scene() : td(own.cellWords(column, value));
         case "zone": {
+          if (A.timed(row)) return scene();
           const zone = RB.ZONES.find(found => found.zone === Number(value));
           return td(value + (zone ? " " + zone.name : ""));
         }
@@ -998,10 +1034,11 @@
       });
       const body = h("tbody", null, rowEls.map(entry => entry.tr));
       body.addEventListener("keydown", onRowKey);
+      const heads = h("thead", null, h("tr", null,
+        h("th", {class: "adv-lead"}, h("span", {class: "sr-only"}, "On the chart")),
+        columns.map(column => headOf(column, sort, kind))));
       const scroll = h("div", {class: "table-wrap adv-scroll"},
-        h("table", {class: "adv-table"},
-          h("thead", null, h("tr", null, h("th", {class: "adv-lead"}, h("span", {class: "sr-only"}, "On the chart")),
-            columns.map(column => headOf(column, sort, kind)))), body),
+        h("table", {class: "adv-table", "aria-label": W.title}, heads, body),
         more ? h("div", {class: "adv-more"}, h("span", {class: "muted small"}, more.text),
           more.more ? RB.action("Show " + A.count(more.more) + " more", showMore, "small", {"data-key": "more"})
             : null) : null);
@@ -1011,6 +1048,15 @@
       fit();
       scroll.scrollTop = place[0];
       scroll.scrollLeft = place[1];
+      // Tab through the column heads moves the box sideways to show each head. When a row takes the keys after
+      // them, the box goes back to where it stood: else the row's first cells lie under the sticky ones.
+      let rested = place[1];
+      scroll.addEventListener("scroll", () => {
+        if (!heads.contains(document.activeElement)) rested = scroll.scrollLeft;
+      });
+      body.addEventListener("focusin", ev => {
+        if (ev.relatedTarget && heads.contains(ev.relatedTarget)) scroll.scrollLeft = rested;
+      });
       const again = keyed(bodySlot, focus);
       if (again) {
         again.focus();
@@ -1105,6 +1151,7 @@
           drawFilters();
         }
         if (document.activeElement !== search && search.value !== (table().q || "")) search.value = table().q || "";
+        else if (own.plain(search.value) !== search.value) search.value = own.plain(search.value);
         ask();
       } else if (what === "base") {
         ask();

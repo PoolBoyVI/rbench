@@ -174,6 +174,14 @@ class Runs(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return made
 
+    def live_lock(self, run_id):
+        """LIVE-RUN.lock of the data folder this test's cache lies in, held by this process and naming a run: that
+        run is being flown. Without it a record that says "running" is of a run that did not end."""
+        path = advcache.lock_of(self.cache)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"pid": os.getpid(), "run_id": run_id}, handle)
+        self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
+
     def held(self, entries):
         """An index that holds entries made in memory."""
         index = self.index(os.path.join(self.work, "no-runs"))
@@ -323,6 +331,20 @@ class Entry(Runs):
         self.assertEqual([(said[run_id]["live_frames_read"], said[run_id]["live_asked"], said[run_id]["practice"])
                           for run_id in (A1, A2, B2)], [(None, None, False), (False, 31, False), (True, 40, True)])
 
+    def test_a_runs_frames_never_shown_count_every_present_once(self):
+        """A run's share of frames that never reached the screen is that of all its presents together: a zone of
+        300 presents weighs three times as much as one of 100. The plain mean of the zones' shares would be 30 %."""
+        self.copy(A2)
+
+        def two_zones(results):
+            for zone, presents, share in zip(results["zones"], (100, 300), (0.5, 0.1)):
+                zone["presents"] = presents
+                zone["diagnostics"]["dropped_share"] = share
+        edit_json(os.path.join(self.runs, A2, "results.json"), two_zones)
+        entry = advindex.entry_of(os.path.join(self.runs, A2))
+        self.assertEqual([zone["never_shown_pct"] for zone in entry["zones"]], [50.0, 10.0])
+        self.assertAlmostEqual(entry["run"]["never_shown_pct"], 20.0, places=9)
+
     def test_a_folder_that_cannot_be_read_is_a_row_with_a_problem(self):
         self.copy(A1, B1)
         with open(os.path.join(self.runs, A1, "run.json"), "w", encoding="utf-8") as handle:
@@ -349,6 +371,77 @@ class Entry(Runs):
                          [(B1, "ValueError: a record of a shape nobody expected", "invalid"), (A1, None, "invalid")])
         self.assertEqual(advindex.query(index, {"rows": "zones", "runs": [B1]})["data"], [])
         json.dumps(self.file())
+
+    def test_a_problem_names_no_folder_of_the_user(self):
+        """An error's own text can hold the run's whole path (a system error names the file), and people share
+        pictures of the page: the row's sentence is written by the rule of the marks."""
+        self.copy(A1, B1)
+        errors = {A1: PermissionError(13, "Permission denied", os.path.join(self.runs, A1, "results.json")),
+                  B1: ValueError("no figures in %s, nor in D:\\Games\\elsewhere\\results.json"
+                                 % os.path.join(self.runs, B1))}
+
+        def load_run(run_dir):
+            raise errors[os.path.basename(run_dir)]
+        with mock.patch.object(report, "load_run", load_run):
+            index = self.index()
+            index.refresh()
+        # (Told by a folder's own name: an error's text writes a Windows path with doubled back-slashes.)
+        self.assertIn(os.path.basename(self.root), str(errors[A1]), "the error itself names the folder")
+        self.assertEqual(index.entries[A1]["problem"], "PermissionError: Permission denied")
+        self.assertEqual(index.entries[B1]["problem"],
+                         "ValueError: no figures in <run>, nor in <path>\\results.json")
+        rows = advindex.query(index, {"rows": "runs"})["data"]
+        self.assertEqual([row["problem"] for row in rows], [index.entries[B1]["problem"], index.entries[A1]["problem"]])
+        self.assertNotIn(os.path.basename(self.root), json.dumps(rows))
+
+    def test_one_odd_folder_does_not_take_the_table_down(self):
+        """A run folder from elsewhere, or a damaged file, can hold a list or an object where rbench writes a text,
+        or a number that is none (Python's reader takes 1e999 and NaN). The run stays a row, the other runs stay
+        rows, and its conditions differ from those of a run with the plain value."""
+        self.copy(A1, B1, A2)
+        edit_json(os.path.join(self.runs, B1, "run.json"), lambda record: (
+            record["machine"].update(display=["3840x2160@60"], driver={"version": 1}),
+            record.update(tool_version=["2"]), record["memory"].update(vram_peak_mb=float("inf"))))
+        edit_json(os.path.join(self.runs, A2, "results.json"), lambda results: (
+            results.update(fps_mean_of_zones=float("inf"), frame_source=["PresentMon"])))
+        index = self.index()
+        state = index.refresh()
+        self.assertEqual((state["runs"], state["read"], state["problem"]), (3, 3, None))
+        self.assertEqual([entry["problem"] for entry in index.entries.values()], [None] * 3)
+        for entry in index.entries.values():
+            hash(entry["cond"])             # the table's query keeps what two sets of conditions say of each other
+            for value in entry["cond"]:
+                self.assertTrue(value is None or isinstance(value, (str, bool, int, float)), value)
+        odd = dict(zip(report.KEY_FIELDS, index.entries[B1]["cond"]))
+        plain = dict(zip(report.KEY_FIELDS, index.entries[A1]["cond"]))
+        self.assertEqual((odd["display"], plain["display"]), ('["3840x2160@60"]', "3840x2160@60"))
+        self.assertEqual(odd["graphics driver"], '{"version": 1}')
+        # No figure is an infinity: the cell is empty.
+        self.assertEqual((index.entries[B1]["run"]["vram_mb"], index.entries[A2]["run"]["fps"]), (None, None))
+        for request in ({"rows": "runs"}, {"rows": "zones", "base": {"kind": "build_before"}},
+                        {"rows": "runs", "base": {"kind": "run", "id": A1}}, {"rows": "runs", "runs": [A1]}):
+            answer = advindex.query(index, request)
+            json.dumps(answer, allow_nan=False)
+        rows = {row["run"]: row["change"] for row in advindex.query(index, {"base": {"kind": "run", "id": A1}})["data"]}
+        self.assertEqual(rows[B1]["why"][0], "Compare would not rank these two together. They differ in: graphics "
+                                             "driver and display.")
+        json.dumps(advindex.run_view(index, B1, os.path.join(self.runs, B1), None), allow_nan=False)
+        # A kept line that holds such a value (written by an earlier version) is a damaged line: that run is read
+        # again, and the list says so once.
+        path = os.path.join(self.cache, "index.jsonl")
+        with open(path, "rb") as handle:
+            lines = handle.read().split(b"\n")
+        kept = json.loads(lines[1])
+        kept["cond"][0] = ["a", "list"]
+        with open(path, "wb") as handle:
+            handle.write(b"\n".join([lines[0], json.dumps(kept).encode("ascii")] + lines[2:]))
+        made = self.counted()
+        again = self.index()
+        state = again.refresh()
+        self.assertEqual((made.call_count, state["read"]), (1, 3))
+        self.assertEqual(state["problem"], "1 line(s) of the list of runs kept by rbench were damaged. Those runs are "
+                                           "read again.")
+        self.assertEqual(advindex.query(again, {"rows": "runs"})["total"], 3)
 
 
 class Frames(Runs):
@@ -521,9 +614,65 @@ class Staleness(Runs):
         os.makedirs(os.path.join(self.runs, "not-a-run"))
         self.assertEqual(index.refresh(force=True)["runs"], 2)
 
+    def test_a_folder_whose_name_is_no_runs_is_not_listed(self):
+        """A copy made in Explorer ("<id> - Copy") has a name no route of the page could open: it is no row with
+        figures that cannot be opened and no run whose frames wait to be read; one sentence says why it is missing."""
+        index = self.whole(A1)
+        self.assertEqual((index.unlisted, advindex.query(index, {"columns": ["fps"]})["notes"]), (0, []))
+        for name in (A1 + " - Copy", "20261203T100000Z alder"):
+            shutil.copytree(os.path.join(self.made, A1), os.path.join(self.runs, name))
+        made = self.counted()
+        state = index.refresh(force=True)
+        self.assertEqual((state["runs"], state["frames_to_read"], made.call_count, index.unlisted), (1, 1, 0, 2))
+        answer = advindex.query(index, {"rows": "runs", "columns": ["fps"]})
+        self.assertEqual([row["run"] for row in answer["data"]], [A1])
+        self.assertEqual(answer["notes"], [
+            "2 folder(s) of the runs folder are not listed: a run folder's name has only letters, digits, '.', '_' "
+            "and '-' (a copy made in Explorer gets a blank). Rename such a folder to see it here."])
+        for request in ({"rows": "zones", "columns": ["fps"]}, {"runs": []}):
+            self.assertEqual(advindex.query(index, request)["notes"], answer["notes"])
+        # Renamed, it is a run like every other.
+        os.rename(os.path.join(self.runs, A1 + " - Copy"), os.path.join(self.runs, A2))
+        shutil.rmtree(os.path.join(self.runs, "20261203T100000Z alder"))
+        self.assertEqual((index.refresh(force=True)["runs"], index.unlisted), (2, 0))
+        self.assertEqual(advindex.query(index, {"columns": ["fps"]})["notes"], [])
+
+    def test_a_runs_folder_that_cannot_be_listed_changes_nothing(self):
+        """A drive that is away for a moment, a folder without rights: a listing that failed is no proof that the
+        runs are gone. No entry is dropped, no kept frame file is removed, and the list says what happened."""
+        index = self.whole(A1, B1)
+        for run_id in (A1, B1):
+            index.note_frames(run_id, self.keep_frames(run_id))
+        before = (sorted(index.entries), index.order, sorted(os.listdir(os.path.join(self.cache, "frames"))),
+                  len(self.file()))
+        self.assertEqual(index.state()["frames_read"], 2)
+        real = os.scandir
+
+        def scandir(path):
+            if os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self.runs)):
+                raise PermissionError(13, "Access is denied", path)
+            return real(path)
+        made = self.counted()
+        with mock.patch.object(advindex.os, "scandir", scandir):
+            state = index.refresh(force=True)
+            self.assertEqual(state, {"runs": 2, "read": 2, "building": False, "frames_read": 2, "frames_to_read": 0,
+                                     "problem": "The runs folder could not be read just now (Access is denied). The "
+                                                "runs listed are those rbench knew before."})
+            self.assertEqual(advindex.query(index, {})["total"], 2)
+        self.assertEqual((sorted(index.entries), index.order, sorted(os.listdir(os.path.join(self.cache, "frames"))),
+                          len(self.file())), before)
+        self.assertNotIn(self.root, state["problem"])
+        # When the folder can be listed again nothing has to be read again, and the sentence goes.
+        state = index.refresh(force=True)
+        self.assertEqual((state["problem"], state["frames_read"], made.call_count), (None, 2, 0))
+        # A data folder that never had a run says nothing: there is no runs folder yet.
+        empty = advindex.Index(os.path.join(self.work, "no-runs-yet"), os.path.join(self.work, "cache-of-none"))
+        self.assertEqual(empty.refresh()["problem"], None)
+
     def test_a_flying_run_is_read_at_every_look(self):
         self.copy(A1, B1)
         edit_json(os.path.join(self.runs, B1, "run.json"), lambda record: record.update(status="running"))
+        self.live_lock(B1)
         made = self.counted()
         index = self.index()
         index.refresh()
@@ -536,6 +685,7 @@ class Staleness(Runs):
     def test_a_flying_run_is_not_written_to_the_file(self):
         self.copy(A1, B1)
         edit_json(os.path.join(self.runs, B1, "run.json"), lambda record: record.update(status="running"))
+        self.live_lock(B1)
         index = self.index()
         index.refresh()
         index.refresh(force=True)
@@ -547,6 +697,35 @@ class Staleness(Runs):
         edit_json(os.path.join(self.runs, B1, "run.json"), lambda record: record.update(status="complete"))
         index.refresh(force=True)
         self.assertEqual([row["id"] for row in self.file()], [A1, B1])
+
+    def test_a_run_whose_rbench_was_ended_hard_has_ended(self):
+        """Its record still says "running" (rbench was killed, the PC went down) and nothing flies it: no live run
+        of the data folder names it. It is a run that did not end: kept like every other, read once, and its
+        frames wait to be read, where a run that flies is read at every look and never offered."""
+        self.copy(A1, B1)
+        edit_json(os.path.join(self.runs, B1, "run.json"), lambda record: record.update(status="running"))
+        made = self.counted()
+        index = self.index()
+        index.refresh()
+        entry = index.entries[B1]
+        self.assertEqual((entry["run"]["status"], advindex.frames_state(entry)), ("did_not_end", "not_read"))
+        self.assertEqual(index.state()["frames_to_read"], 2)
+        for _look in (1, 2):
+            index.refresh(force=True)
+        self.assertEqual(made.call_count, 2, "it is not read again at every look")
+        self.assertEqual(sorted(row["id"] for row in self.file()), [A1, B1])
+        row = advindex.query(index, {"runs": [B1]})["data"][0]
+        self.assertEqual((row["status"], row["frames_state"]), ("did_not_end", "not_read"))
+        view = advindex.run_view(index, B1, os.path.join(self.runs, B1), None)
+        self.assertEqual((view["status"], view["frames_state"]), ("did_not_end", "not_read"))
+        # A live run that names another run does not make it fly; one that names it does (peek asks at once).
+        self.live_lock(A1)
+        self.assertEqual(advindex.frames_state(self.index().peek(B1, os.path.join(self.runs, B1))), "not_read")
+        self.live_lock(B1)
+        peeked = self.index().peek(B1, os.path.join(self.runs, B1))
+        self.assertEqual((peeked["run"]["status"], advindex.frames_state(peeked)), ("running", "live"))
+        # entry_of alone takes the record's word: who asks without a data folder cannot know.
+        self.assertEqual(advindex.entry_of(os.path.join(self.runs, B1))["run"]["status"], "running")
 
     def test_the_look_is_not_repeated_inside_three_seconds(self):
         index = self.whole(A1)
@@ -598,10 +777,10 @@ class Staleness(Runs):
         reading, go_on = threading.Event(), threading.Event()
         real = advindex.entry_of
 
-        def held(run_dir, read_log=True):
+        def held(run_dir, read_log=True, **more):
             reading.set()
             go_on.wait(60)
-            return real(run_dir, read_log=read_log)
+            return real(run_dir, read_log=read_log, **more)
         answers = {}
 
         def ask():
@@ -732,7 +911,45 @@ class TheFile(Runs):
                 self.assertEqual((made.call_count, state["runs"], state["read"]), (1, 3, 3))
                 self.assertEqual(state["problem"], "1 line(s) of the list of runs kept by rbench were damaged. Those "
                                                    "runs are read again.")
-                index.compact()
+                # It is said once: the file was written anew without the line, so the next start finds nothing
+                # damaged and reads no run again.
+                self.assertEqual(sorted(row["id"] for row in self.file()), sorted([A1, A2, B1]))
+                with mock.patch.object(advindex, "entry_of", made):
+                    later = self.index()
+                    state = later.refresh()
+                self.assertEqual((made.call_count, state["read"], state["problem"]), (1, 3, None))
+
+    def test_a_line_cut_at_the_files_end_is_not_counted_for_ever(self):
+        """rbench was ended in the middle of a line: the file ends without a line break. The next line written must
+        not be glued to the cut one (the two would be one damaged line at every later start)."""
+        self.whole(A1, B1)
+        path = os.path.join(self.cache, "index.jsonl")
+        with open(path, "rb") as handle:
+            whole = handle.read()
+        with open(path, "wb") as handle:
+            handle.write(whole[:-200])
+        problems = []
+        for start in (1, 2, 3):
+            index = self.index()
+            problems.append(index.refresh()["problem"])
+            if start == 1:
+                self.copy(A2)               # a new run after the cut: its line is appended
+                self.at[0] += 10
+                index.refresh()
+            with open(path, "rb") as handle:
+                rows = handle.read().split(b"\n")
+            self.assertEqual(rows[-1], b"", "the file ends with a whole line")
+            for row in rows[:-1]:
+                json.loads(row)
+        self.assertEqual(problems, ["1 line(s) of the list of runs kept by rbench were damaged. Those runs are read "
+                                    "again.", None, None])
+        self.assertEqual(sorted(row["id"] for row in self.file()), sorted([A1, A2, B1]))
+        # Even when the one line of the one run is cut: the file is written anew, with its head alone.
+        with open(path, "wb") as handle:
+            handle.write(whole.split(b"\n")[0] + b"\n" + whole.split(b"\n")[1][:50])
+        index = self.index(os.path.join(self.work, "no-runs"))
+        self.assertIn("1 line(s)", index.refresh()["problem"])
+        self.assertEqual(self.file(), [])
 
     def test_another_file_or_another_version_is_made_again(self):
         self.whole(A1, B1)
@@ -826,11 +1043,12 @@ class Table(Runs):
                                                 "level": "both", "group": "speed", "better": "higher"})
         self.assertEqual([row["key"] for row in answer["data"]], list(NEWEST_FIRST))
         newest = answer["data"][0]
-        self.assertEqual(sorted(newest), ["cells", "frames_state", "key", "pass", "problem", "run", "runner",
-                                          "status", "verdict", "zone"])
+        self.assertEqual(sorted(newest), ["cells", "frames_state", "key", "mode", "pass", "problem", "run", "runner",
+                                          "scene", "status", "verdict", "zone"])
         self.assertEqual((newest["run"], newest["zone"], newest["pass"], newest["runner"], newest["status"],
                           newest["frames_state"], newest["problem"]), (S1, None, None, "spruce", "complete", "ready",
                                                                        None))
+        self.assertEqual({(row["mode"], row["scene"]) for row in answer["data"]}, {("route", None)})
         cells = dict(zip(advindex.DEFAULT_COLUMNS["runs"], newest["cells"]))
         entry = self.index_.entries[S1]
         self.assertEqual((cells["created_utc"], cells["zones"], cells["fps"], cells["stutters"]),
@@ -891,6 +1109,16 @@ class Table(Runs):
         self.assertEqual(self.keys(filters=[{"key": "weather", "op": "known"}]), [])
         self.assertEqual(self.keys(filters=[{"key": "weather", "op": "is_not", "value": "rain"}]), [])
         self.assertEqual(self.keys(filters=[{"key": "label", "op": "known"}]), list(NEWEST_FIRST))
+        # "in" takes whole texts: a part of a runner's id is no runner, and a longer text is none either.
+        self.assertEqual(self.keys(filters=[{"key": "runner", "op": "in", "value": ["spru", "alde"]}]), [])
+        self.assertEqual(self.keys(filters=[{"key": "runner", "op": "in", "value": ["spruce-2", "an alder"]}]), [])
+        # A cell that is "" is unknown: it passes "unknown" and no other word, "is not" included.
+        blank = self.held([variant(self.index_.entries[A1], "r1", "2026-12-01T00:00:00Z", label=""),
+                           variant(self.index_.entries[A1], "r2", "2026-12-02T00:00:00Z", label="kept")])
+        for op, value, found in (("is_not", "kept", []), ("is_not", "other", ["r2"]), ("contains", "", ["r2"]),
+                                 ("unknown", None, ["r1"]), ("known", None, ["r2"])):
+            rows = advindex.query(blank, {"filters": [{"key": "label", "op": op, "value": value}]})["data"]
+            self.assertEqual([row["key"] for row in rows], found, op)
 
     def test_time_filters(self):
         early = self.held([variant(self.index_.entries[A1], "20261202T235959Z-alder-a", "2026-12-02T23:59:59Z"),
@@ -919,6 +1147,10 @@ class Table(Runs):
         self.assertEqual(self.keys(filters=[{"key": "fails", "op": "has_not", "value": "clean.pipelines"}]),
                          [S1, B3, B2, A2, A1])
         self.assertEqual(self.keys(filters=[{"key": "fails", "op": "known"}]), [B1])
+        # "has" asks for a whole value of the list: a part of a check's name is no check.
+        self.assertEqual(self.keys(filters=[{"key": "fails", "op": "has", "value": "clean"}]), [])
+        self.assertEqual(self.keys(filters=[{"key": "fails", "op": "has_not", "value": "clean"}]), list(NEWEST_FIRST))
+        self.assertEqual(self.keys(filters=[{"key": "zones", "op": "has", "value": 12}]), [])
         self.assertEqual(self.keys(filters=[{"key": "fails", "op": "unknown"}]), [S1, B3, B2, A2, A1])
         self.assertEqual(self.keys(rows="zones", runs=[B1],
                                    filters=[{"key": "present_modes", "op": "has",
@@ -985,6 +1217,12 @@ class Table(Runs):
         answer = self.ask(rows="zones", q="spruce")
         self.assertEqual((answer["matched"], answer["total"]), (2, 12))
         self.assertEqual(self.keys(q="no such thing"), [])
+        # The runner's name and its id are looked in too, where the run's id names neither.
+        named = self.held([variant(self.index_.entries[A1], "r1", "2026-12-01T00:00:00Z", runner="oak",
+                                   runner_name="Evergreen Port"),
+                           variant(self.index_.entries[A1], "r2", "2026-12-02T00:00:00Z")])
+        for needle, found in (("evergreen", ["r1"]), ("OAK", ["r1"]), ("alder", ["r2"])):
+            self.assertEqual([row["key"] for row in advindex.query(named, {"q": needle})["data"]], found, needle)
 
     def test_only_these_runs(self):
         answer = self.ask(runs=[A1, "20991231T000000Z-none-a", S1])
@@ -1037,6 +1275,12 @@ class Table(Runs):
                 ({"runs": [1]}, "runs must be a list of at most 5000 run ids"),
                 ({"base": "previous"}, "base must be a run, a build, previous or build_before"),
                 ({"base": {"kind": "best"}}, "base must be a run, a build, previous or build_before"),
+                ({"base": {"kind": "build", "runner": ["alder"], "build": "rel-v1.0.0-0a0a0a0a"}},
+                 "base: runner and build must be a runner id and a build key"),
+                ({"base": {"kind": "build", "runner": "alder", "build": {"key": 1}}},
+                 "base: runner and build must be a runner id and a build key"),
+                ({"base": {"kind": "build", "runner": "alder"}},
+                 "base: runner and build must be a runner id and a build key"),
                 ({"colour": "red", "fresh": True}, "unknown key(s) in the query: colour, fresh"),
                 ({"filters": [{"key": "change_fps_pct", "op": "le", "value": -3}]},
                  "a change against the base can only be filtered or sorted by when a base is chosen"),
@@ -1155,6 +1399,16 @@ class Change(Runs):
         entry = self.entries[run_id]
         return (entry["run"] if zone is None else entry["zones"][zone - 1])[name]
 
+    def v100(self, zone=None):
+        """What a change says it was set against when that is the build v1.0.0: its two flights, and how far they
+        lie apart in per cent of their median (of one zone for a zone row)."""
+        def spread(name):
+            low, high = sorted(self.figure(run_id, name, zone) for run_id in (A1, A2))
+            return round(100.0 * (high - low) / ((low + high) / 2.0), 1)
+        return {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
+                "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2, "spread_fps_pct": spread("fps"),
+                "spread_p50_pct": spread("p50_ms")}
+
     def test_against_a_run(self):
         changes, base = self.changes(base={"kind": "run", "id": A1})
         against = {"kind": "run", "id": A1, "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
@@ -1229,14 +1483,73 @@ class Change(Runs):
 
     def test_a_build_base_says_how_many_runs(self):
         changes, base = self.changes(base={"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a"})
-        against = {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-                   "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}
+        against = self.v100()
         self.assertEqual(base, against)
         self.assertEqual({key: change["against"] for key, change in changes.items()}, dict.fromkeys(ALL, against))
         # The newer build has one valid flight under its usual conditions: the invalid one does not count, and the
-        # flight of another preset would not be ranked with it.
+        # flight of another preset would not be ranked with it. One flight has no spread.
         _changes, base = self.changes(base={"kind": "build", "runner": "alder", "build": "rel-v1.1.0-1a1a1a1a"})
-        self.assertEqual(base["runs"], 1)
+        self.assertEqual((base["runs"], base["spread_fps_pct"], base["spread_p50_pct"]), (1, None, None))
+
+    def test_a_build_base_says_how_far_its_flights_lie_apart(self):
+        """The noise a change must clear is what the base build's own flights differ by, where that is more than
+        Compare's 3 %: one flight of another day can make a real change read "within the noise". The change says
+        the figure, so that the page can say why: of the whole flight for a run row, of the zone for a zone row."""
+        entries = [variant(self.entries[A1], "r1", "2026-12-01T00:00:00Z", fps=100.0, p50_ms=10.0, build="rel-x",
+                           zone_cells={"fps": 100.0, "p50_ms": 10.0}),
+                   variant(self.entries[A1], "r2", "2026-12-02T00:00:00Z", fps=110.0, p50_ms=9.0, build="rel-x",
+                           zone_cells={"fps": 120.0, "p50_ms": 8.0}),
+                   variant(self.entries[A1], "r3", "2026-12-03T00:00:00Z", fps=112.0, p50_ms=8.8, build="rel-y",
+                           zone_cells={"fps": 112.0, "p50_ms": 8.8})]
+        index = self.held(entries)
+        base = {"kind": "build", "runner": "alder", "build": "rel-x"}
+        changes, said = self.changes(index, base=base)
+        against = changes["r3"]["against"]
+        self.assertEqual((changes["r3"]["word"], against["runs"], against["spread_fps_pct"], against["spread_p50_pct"]),
+                         ("within the noise", 2, round(100.0 * 10.0 / 105.0, 1), round(100.0 * 1.0 / 9.5, 1)))
+        self.assertEqual((said["spread_fps_pct"], said["spread_p50_pct"]), (9.5, 10.5))
+        zones, _said = self.changes(index, rows="zones", base=base, runs=["r3"])
+        for change in zones.values():
+            self.assertEqual((change["word"], change["against"]["spread_fps_pct"], change["against"]["spread_p50_pct"]),
+                             ("within the noise", round(100.0 * 20.0 / 110.0, 1), round(100.0 * 2.0 / 9.0, 1)))
+        # A run as the base has no flights to differ: it says nothing of a spread.
+        changes, said = self.changes(index, base={"kind": "run", "id": "r1"})
+        self.assertNotIn("spread_fps_pct", changes["r3"]["against"])
+        self.assertNotIn("spread_fps_pct", said)
+        # A zone the base build did not fly has no spread to tell of.
+        other = variant(self.entries[A1], "r4", "2026-12-04T00:00:00Z", build="rel-y")
+        other["zones"][1]["zone"] = 5
+        zones, _said = self.changes(self.held(entries + [other]), rows="zones", base=base, runs=["r4"])
+        lone = [change for change in zones.values() if change["why"] == ["The base did not fly zone 5."]]
+        self.assertEqual([(change["against"]["spread_fps_pct"], change["against"]["runs"]) for change in lone],
+                         [(None, 2)])
+
+    def test_a_timed_run_stands_against_a_run_that_is_chosen(self):
+        """A timed run records a scene somebody played. It is in no build's flights and has no run before it (the
+        design's rule); its row says so, where a flight's row says that there is nothing to set it against."""
+        timed = "A timed run is not set against the run or the build before it: choose a run as the base."
+        scene = [variant(self.entries[A1], "t%d" % day, "2026-12-0%dT09:00:00Z" % day, mode="timed", scene="Beach",
+                         build="attached")
+                 for day in (1, 2)]
+        index = self.held(list(self.entries.values()) + scene)
+        for kind in ("previous", "build_before"):
+            changes, _base = self.changes(index, base={"kind": kind})
+            for key in ("t1", "t2"):
+                self.assertEqual(changes[key], {"fps_pct": None, "p50_pct": None, "low_pct": None, "word": None,
+                                                "marked": True, "why": [timed], "against": None})
+            self.assertEqual(changes[A1]["why"], [NOTHING])
+        # Timed runs count in no build: the flights of v1.0.0 are its two flights, whatever timed runs say.
+        mixed = self.held(list(self.entries.values()) + [
+            variant(self.entries[A1], "t3", "2026-12-01T08:00:00Z", mode="timed", scene="Beach", fps=10.0)])
+        changes, base = self.changes(mixed, base={"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a"})
+        self.assertEqual(base, self.v100())
+        changes, _base = self.changes(mixed, base={"kind": "previous"})
+        self.assertEqual((changes[A1]["against"], changes[A2]["against"]["id"]), (None, A1),
+                         "a timed run is no run before a flight")
+        # Against a run that is chosen a timed run has its change like any row.
+        changes, _base = self.changes(index, base={"kind": "run", "id": "t1"})
+        self.assertEqual((changes["t2"]["fps_pct"], changes["t2"]["word"], changes["t2"]["against"]["id"]),
+                         (0.0, "within the noise", "t1"))
 
     def test_the_largest_set_of_equal_conditions_is_the_build(self):
         """Of sets of one size the one flown first; a flight Compare would not rank with that set is left out."""
@@ -1280,8 +1593,7 @@ class Change(Runs):
         self.assertEqual(changes[B3]["why"], [PRESET_DIFFERS])
         changes, base = self.changes(base={"kind": "build_before"})
         self.assertEqual(base, {"kind": "build_before"})
-        before = {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-                  "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}
+        before = self.v100()
         self.assertEqual({key: change["against"] for key, change in changes.items()},
                          {A1: None, A2: None, S1: None, B1: before, B2: before, B3: before})
         self.assertEqual([changes[run_id] for run_id in (A1, A2, S1)], [nothing] * 3)
@@ -1302,8 +1614,7 @@ class Change(Runs):
                            build=advindex.NO_BUILD, build_label="build not recorded")
         failed = variant(self.entries[A1], "20261203T100600Z-alder-a", "2026-12-03T10:06:00Z", build="rel-v1.0.5",
                          build_label="v1.0.5", verdict="invalid")
-        before = {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-                  "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 2}
+        before = self.v100()
         for between in ([nameless], [failed], [nameless, failed]):
             with self.subTest(between=[entry["id"] for entry in between]):
                 changes, _base = self.changes(self.held(list(self.entries.values()) + between),
@@ -1381,7 +1692,8 @@ class Change(Runs):
                           for row in answer["data"]], [(B2, "faster", A1)])
         build = {"kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a"}
         answer = advindex.query(index, {"base": build})
-        self.assertEqual(answer["base"], dict(build, build_label=None, runs=0))
+        self.assertEqual(answer["base"], dict(build, build_label=None, runs=0, spread_fps_pct=None,
+                                              spread_p50_pct=None), "nothing is known of it yet")
         self.assertEqual([row["change"] for row in answer["data"]], [
             {"fps_pct": None, "p50_pct": None, "low_pct": None, "word": None, "marked": True, "why": [NOTHING],
              "against": None}])
@@ -1452,17 +1764,17 @@ class Cost(Runs):
             self.assertEqual(build.call_count, 1)
             before = advindex.query(index, {"base": {"kind": "build_before"}, "limit": 1000,
                                             "sort": [{"key": "change_fps_pct", "dir": "desc"}]})
-            self.assertEqual(before["data"][0]["change"]["against"],
-                             {"kind": "build", "runner": "alder", "build": "rel-one",
-                              "build_label": before["data"][0]["change"]["against"]["build_label"], "runs": 2000})
+            against = before["data"][0]["change"]["against"]
+            self.assertEqual({name: against[name] for name in ("kind", "runner", "build", "runs")},
+                             {"kind": "build", "runner": "alder", "build": "rel-one", "runs": 2000})
             self.assertLessEqual(pair_words.call_count, 4)
 
 
 class RunView(Runs):
     """One run for the chart."""
 
-    KEYS = ["build_label", "created_utc", "frames_problem", "frames_state", "label", "memory", "passes",
-            "practice_speed", "run", "runner", "runner_name", "schema", "start", "status", "verdict"]
+    KEYS = ["build_label", "created_utc", "frames_problem", "frames_state", "label", "memory", "mode", "passes",
+            "practice_speed", "run", "runner", "runner_name", "scene", "schema", "start", "status", "verdict"]
 
     def view(self, index, run_id, header=None, runs=None):
         return advindex.run_view(index, run_id, os.path.join(runs or self.made, run_id), header)
@@ -1475,7 +1787,8 @@ class RunView(Runs):
         self.assertEqual(sorted(plain), self.KEYS)
         self.assertEqual({name: plain[name] for name in self.KEYS if name not in ("passes", "start", "memory")},
                          {"schema": "rbench-advanced-run-1", "run": B1, "status": "complete", "verdict": "invalid",
-                          "runner": "alder", "runner_name": "alder", "build_label": "v1.1.0 (release, exe 1a1a1a1a)",
+                          "mode": "route", "scene": None, "runner": "alder", "runner_name": "alder",
+                          "build_label": "v1.1.0 (release, exe 1a1a1a1a)",
                           "label": "constructed", "created_utc": "2026-12-03T10:10:00Z", "frames_state": "not_read",
                           "frames_problem": None, "practice_speed": None})
         results = load_json(os.path.join(self.made, B1, "results.json"))
@@ -1526,6 +1839,7 @@ class RunView(Runs):
         header = self.keep_frames(B1)
         os.remove(os.path.join(self.runs, A2, "presentmon-frames.csv"))
         edit_json(os.path.join(self.runs, B2, "run.json"), lambda record: record.update(status="running"))
+        self.live_lock(B2)
         index = self.index()
         index.refresh()
         self.assertEqual([self.view(index, run_id, runs=self.runs)["frames_state"] for run_id in (A1, A2, B2)],
@@ -1556,6 +1870,48 @@ class RunView(Runs):
         self.assertEqual([(step["step"], step["at_s"], step["took_s"]) for step in view["start"]],
                          [(name, None, None) for name, _text in advindex.START_STEPS])
         self.assertEqual(len(view["start"]), 7)
+
+    def test_a_timed_run_is_a_recording_and_no_flight(self):
+        """A timed run records a game somebody started and played: rbench started no game, there is no flight code,
+        no world to reach and no flight. Its answer says what kind of run it is and which scene was played, and its
+        start holds the steps a recording has, counted from the start of the frame capture."""
+        self.copy(A1, B1)
+
+        def timed(record):
+            record.update(mode="timed", timed={"scene": "Beach", "seconds": 6, "countdown": 5,
+                                               "started_by": "rbench did not start the program: it was already "
+                                                             "running"})
+            stamps = record["timeline_qpc"]
+            stamps["runner_started"] = stamps["capture_started"]        # as a timed run writes it
+        edit_json(os.path.join(self.runs, A1, "run.json"), timed)
+        index = self.index()
+        index.refresh()
+        view = self.view(index, A1, runs=self.runs)
+        self.assertEqual(sorted(view), self.KEYS)
+        self.assertEqual((view["mode"], view["scene"]), ("timed", "Beach"))
+        self.assertEqual([(step["step"], step["text"]) for step in view["start"]],
+                         [("capture_started", "the frame capture started"), ("first_event", "the countdown began"),
+                          ("first_flight", "the recording began"), ("finished", "the recording ended")])
+        self.assertEqual([step["at_s"] for step in view["start"]][:2], [0.0, 4.0])
+        self.assertEqual([step["took_s"] for step in view["start"]][:2], [None, 4.0])
+        said = " ".join(step["text"] for step in view["start"])
+        for word in ("game was started", "flight", "world", "closed"):
+            self.assertNotIn(word, said)
+        # The table's rows say it too: a timed run's one part is the scene, no zone of the route.
+        rows = advindex.query(index, {"rows": "zones", "columns": ["zone", "zone_name"]})["data"]
+        self.assertEqual({(row["run"], row["mode"], row["scene"]) for row in rows},
+                         {(A1, "timed", "Beach"), (B1, "route", None)})
+        runs = advindex.query(index, {"rows": "runs", "columns": ["mode"]})["data"]
+        self.assertEqual([(row["run"], row["mode"], row["scene"], row["cells"]) for row in runs],
+                         [(B1, "route", None, ["route"]), (A1, "timed", "Beach", ["timed"])])
+        # A flight of the route is told as before, word for word.
+        route = self.view(index, B1, runs=self.runs)
+        self.assertEqual((route["mode"], route["scene"]), ("route", None))
+        self.assertEqual([(step["step"], step["text"]) for step in route["start"]], list(advindex.START_STEPS))
+        # An entry kept from before the scene was told still names it, from the one part a timed run has.
+        old = variant(index.entries[A1], "t1", zone_cells={"zone_name": "Harbour"})
+        del old["run"]["scene"]
+        self.assertEqual(advindex.query(self.held([old]), {})["data"][0]["scene"], "Harbour")
 
     def test_a_step_that_was_not_reached(self):
         self.copy(B1)

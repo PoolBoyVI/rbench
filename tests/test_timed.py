@@ -169,6 +169,10 @@ class FakeRun(Base):
         self.assertEqual((run["schema"], run["mode"], run["status"], run["label"]),
                          (runone.RUN_SCHEMA, "timed", "complete", "first"))
         self.assertEqual(run["passes"], [{"pass": 1, "zone": 1, "name": SCENE, "seconds": 60, "measured": True}])
+        # Its frames are kept for the Advanced page when its analysis ends, like a flight's.
+        from rbench import advcache, paths
+        self.assertIn("frames kept for the Advanced page (", text)
+        self.assertEqual(advcache.state(paths.advanced_cache_dir(self.cfg), run_dir), "ready")
         self.assertEqual((run["route"]["name"], run["route"]["fingerprint"]),
                          ("timed", timed.fingerprint(SCENE, 60)))
         self.assertEqual(run["runner"]["exe_name"], timed.FAKE_EXE)

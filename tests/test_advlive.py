@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
 
 import json
+import threading
 import time
 import unittest
 from unittest import mock
@@ -143,6 +144,10 @@ class Points(unittest.TestCase):
         self.assertEqual((advlive.answer(estimate_left_s=7)["estimate_left_s"], advlive.answer()["estimate_left_s"]),
                          (7, None))
         self.assertIs(advlive.current().answer()["estimate_left_s"], None)
+        # What the route answers while a timed run or Play once is on: the idle answer, whatever flew last.
+        self.assertEqual((advlive.idle()["state"], advlive.idle()["run"], advlive.idle()["points"],
+                          list(advlive.idle())), ("idle", None, [], ANSWER_KEYS))
+        self.assertEqual(advlive.answer()["run"], RUN)
 
     def test_the_two_periodic_lines_are_one_stretch_of_the_pass(self):
         feed = self.feed
@@ -252,6 +257,9 @@ class Points(unittest.TestCase):
         feed.line(FPS % (stamp(10.5), 30.0, 33.3, 0))
         answer = advlive.answer()
         self.assertEqual((answer["practice"], answer["speed"], answer["pass"]["window_s"]), (True, 10.0, 6.0))
+        # A practice job's plan is counted at a real job's speed (13 minutes for a job of two): the view says
+        # nothing of the time left then. A real run is told what the job says: test_nothing_flies.
+        self.assertIsNone(advlive.answer(estimate_left_s=780)["estimate_left_s"])
         self.assertEqual(answer["memory"], {"card_mb": 12288.0})
         look, bare, stretch = answer["points"]
         self.assertEqual({key: look[key] for key in look if key not in ("seq", "run_s")},
@@ -289,6 +297,22 @@ class Points(unittest.TestCase):
         self.assertEqual((answer["run"], answer["state"], len(answer["points"])),
                          ("20261224T082000Z-birch-a", "starting", 1))
         self.assertGreater(answer["points"][0]["seq"], first)
+
+    def test_the_end_does_not_wait_for_a_look_that_hangs(self):
+        """A look at the frame file that does not come back (a disk that hangs) must not hold a run's end: end()
+        gives it half a second, then the run goes on to its analysis."""
+        self.fly(PASS_1, 10.0)
+        looking = self.feed._looking
+        self.assertTrue(looking.acquire(timeout=5), "a look is under way and stays so")
+        over = threading.Event()
+        ending = threading.Thread(target=lambda: (self.feed.end(), over.set()), daemon=True)
+        ending.start()
+        try:
+            self.assertTrue(over.wait(30), "end() waited for the look for ever")
+        finally:
+            looking.release()
+            ending.join(30)
+        self.assertEqual(advlive.answer()["state"], "ended")
 
     def test_what_is_kept_is_bounded(self):
         self.fly(PASS_1, 100.0)

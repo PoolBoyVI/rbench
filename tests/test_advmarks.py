@@ -502,6 +502,11 @@ class Constructed(Made):
         wide = flight.marks(("pass", 1), -5.0, 500.0)
         self.assertEqual((wide["from_s"], wide["to_s"], wide["marks"]), (0.0, 60.04, whole["marks"]))
         self.assertEqual(flight.marks(("pass", 1), 50.0)["from_s"], 50.0)
+        # ... however far outside it is asked for: a number that no counter holds is held at the part's end.
+        for window in ((-1e308, 1e308), (0.0, 1e308), (-1e308, 30.0)):
+            far = flight.marks(("pass", 1), *window)
+            self.assertEqual((far["from_s"], far["to_s"]), (0.0, 30.0 if window[1] == 30.0 else 60.04), window)
+        self.assertEqual(flight.marks(("pass", 1), 1e300, 1e308)["marks"], [], "a window after the flight is empty")
         self.assertEqual(flight.marks(("pass", 1), None, 10.0)["to_s"], 10.0)
         for window in ((30.0, 30.0), (30.0, 12.0)):
             with self.assertRaises(advchart.UsageError) as refused:
@@ -643,6 +648,60 @@ class Constructed(Made):
         # A line without a path or a name is shown as it was written.
         self.assertIn("hook ready (shvi)", said)
 
+    def test_a_name_alone_is_replaced_too(self):
+        """A line that names the user or the PC and holds no path at all: it takes the same way as a line with one."""
+        flight = self.flight(zones=((1, 60),))
+        own = "the settings were last saved by Someone on test-pc"
+        flight.write("harness.log", self.maker.harness_text(flight.run, flight.passes, flight.windows, (1, 20.0, own)))
+        flight.log(flight.line(flight.at(1, 40.0), "WARN", "profile of SOMEONE is in use"))
+        for sign in "\\/~":
+            self.assertNotIn(sign, own)
+        with mock.patch.dict(os.environ, {"USERNAME": "someone", "COMPUTERNAME": "TEST-PC"}):
+            answer = flight.marks(("run",))
+        said = [mark["text"] for mark in of_kind(answer, "warning")]
+        self.assertEqual(said, ["WARNING pass 1 zone 1 zone-1: the settings were last saved by <user> on <machine>",
+                                "a warning of the game: alder_gpu::host: profile of <user> is in use"])
+
+    def test_a_job_id_that_is_no_folders_name_reads_no_file(self):
+        """The job's id of run.json becomes a folder's name below the jobs folder. An id that is none (it would lead
+        out of that folder) is no job: nothing outside is opened, and the run's own log is used."""
+        flight = self.flight(zones=((1, 60),))
+        data = os.path.join(self.root, "data")
+        jobs = os.path.join(data, "jobs")
+        outside = os.path.join(self.root, "elsewhere")
+        stage = {"type": "stage", "run": flight.run["id"], "utc": flight.utc(flight.at(1, 20.0)),
+                 "data": {"text": "WARNING a line of a file outside the jobs folder"}}
+        for folder in (os.path.join(jobs, "J20261201T095900Z"), outside):
+            os.makedirs(folder)
+            write_text(os.path.join(folder, "events.jsonl"), json.dumps(stage) + "\n")
+        flight.write("harness.log", self.maker.harness_text(flight.run, flight.passes, flight.windows,
+                                                            (1, 20.0, "the runner's window is not in front")))
+        opened = []
+        real = open
+
+        def counted(path, *args, **more):
+            opened.append(os.path.normcase(os.path.abspath(str(path))))
+            return real(path, *args, **more)
+        for job in (os.path.join("..", "..", "elsewhere"), "..\\..\\elsewhere", "..", "J2026/../../elsewhere",
+                    "J20261201T095900Z/..", ["J20261201T095900Z"], 7):
+            flight.run["job"] = {"id": job}
+            flight.save()
+            advmarks.forget()
+            with self.subTest(job=job), mock.patch("builtins.open", counted):
+                answer = flight.marks(("run",), jobs_dir=jobs)
+                self.assertTrue(answer["sources"]["rbench"]["from"].startswith("harness.log, placed by"))
+                self.assertEqual([mark["text"] for mark in of_kind(answer, "warning")],
+                                 ["WARNING pass 1 zone 1 zone-1: the runner's window is not in front"])
+        self.assertEqual([path for path in opened if not path.startswith(os.path.normcase(flight.folder))], [],
+                         "no file outside the run folder was opened")
+        # The job the run names by a plain id is read.
+        flight.run["job"] = {"id": "J20261201T095900Z"}
+        flight.save()
+        advmarks.forget()
+        answer = flight.marks(("run",), jobs_dir=jobs)
+        self.assertEqual((answer["sources"]["rbench"]["from"], [mark["text"] for mark in of_kind(answer, "warning")]),
+                         ("the job's events", ["WARNING a line of a file outside the jobs folder"]))
+
     def test_no_usable_clock_says_so(self):
         flight = self.flight()
         flight.log(flight.report(flight.at(1, 5.0), being_made=4), flight.hitch(flight.at(1, 9.0), 80.0))
@@ -744,6 +803,45 @@ class Constructed(Made):
         flight.save()
         self.assertEqual(flight.marks()["series"]["memory"],
                          {"known": False, "peaks": None, "text": "This run has no memory figures."})
+
+    def test_a_timed_run_is_told_as_a_recording(self):
+        """A timed run records a game somebody started and played. rbench started no game, put no camera anywhere
+        and flew nothing: its marks are those of a recording, and what it has no marks of is said in its own words."""
+        flight = self.flight()
+        flight.run.update(mode="timed", timed={"scene": "Beach"})
+        stamps = flight.run["timeline_qpc"]
+        stamps["runner_started"] = stamps["capture_started"]        # as a timed run writes it
+        flight.save()
+        flight.write("harness.log", "[    0.0] countdown: 5 s to go back to the game; a tone marks the start\n"
+                                    "[    5.0] recording: play 'Beach' for 60 s; a second tone marks the end\n")
+        whole = flight.marks(("run",))
+        self.assertEqual([(mark["kind"], mark["source"], mark["text"]) for mark in whole["marks"]], [
+            ("start_step", "rbench", "the frame capture started"), ("start_step", "route", "the countdown began"),
+            ("checkpoint", "route", "a quarter of the recording"), ("checkpoint", "route", "half of the recording"),
+            ("checkpoint", "route", "three quarters of the recording"), ("end_step", "route", "the recording ended")])
+        self.assertEqual([mark["text"] for mark in flight.marks(("pass", 1))["marks"]],
+                         ["a quarter of the recording", "half of the recording", "three quarters of the recording"])
+        for answer in (whole, flight.marks(("pass", 1))):
+            said = " ".join(mark["text"] for mark in answer["marks"])
+            for word in ("flight", "game was started", "world", "camera", "zone"):
+                self.assertNotIn(word, said)
+            no_log = {"known": False, "text": "A timed run keeps no log of the game: the game's own reports and "
+                                              "hitches are not marked."}
+            self.assertEqual((answer["sources"]["game"], answer["series"]["game"]), (no_log, no_log))
+            self.assertEqual(answer["sources"]["rbench"], {
+                "known": False, "text": "rbench's own notes of a timed run cannot be placed in time: they are not "
+                                        "marked."})
+        # The same files as a flight of the route are told as before, word for word.
+        del flight.run["mode"], flight.run["timed"]
+        flight.save()
+        route = flight.marks(("run",))
+        self.assertEqual([mark["text"] for mark in route["marks"]][:5], [
+            "the frame capture started", "the game was started", "the flight code was ready",
+            "the game is in the world", "pass 1: the camera is put at the zone's start"])
+        self.assertEqual(route["sources"]["game"]["text"], "This run has no log of the game that could be placed in "
+                                                           "time.")
+        self.assertEqual(route["sources"]["rbench"]["text"], "The lines of harness.log cannot be placed in time: none "
+                                                             "of them has a known moment.")
 
     def test_at_most_four_hundred_marks(self):
         flight = self.flight()

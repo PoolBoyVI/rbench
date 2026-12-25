@@ -377,7 +377,9 @@ by frame, and runs laid over each other. Select a row of the table below to see 
 head are "Base" (what every change on this page is worked out against), "Layout" (**All**, **Chart** or **Table**)
 and "Page settings". This tab shows a change against a base and never ranks: Compare does.
 
-**All runs and zones** is the table. "Rows" gives one row per run (**Runs**) or one per zone (**Zones**).
+**All runs and zones** is the table. "Rows" gives one row per run (**Runs**) or one per zone (**Zones**). A timed
+run recorded a scene you named and no zone of the route: its row shows the scene ("Beach") where a flight's row
+shows its zones.
 
 - **Columns.** 18 columns are shown at first. "Choose columns" lists all there are, in seven groups (The run,
   Speed, Smoothness, Memory, Shaders, Run health, Settings): tick what the table shows, and move a column with
@@ -386,8 +388,9 @@ and "Page settings". This tab shows a change against a base and never ranks: Com
 - **Sorting.** Click a column head to sort by it, and again for the other way round; Shift and a click adds a
   second or a third column. rbench sorts all rows that match, not only the rows shown.
 - **Filters.** "+ Add filter" asks for a column, a condition and a value, for example "Stutters is at least 1".
-  Every filter stands as a chip that can be changed or removed. The search field finds a label, a build or a
-  runner.
+  Every filter stands as a chip that can be changed or removed. "is exactly" finds the figure as the table shows
+  it: "Frame rate (fps) is exactly 65.18" finds the row that reads 65.18. The search field finds a label, a build
+  or a runner.
 - **Filter sets.** "Filter set" holds five sets of rbench ("All runs", "All zones", "Stutters first", "Shaders
   being built in the measured lap", "Slower than the base") and up to 30 of your own: "Save set" keeps the filters,
   the kind of row, the sorting and the columns under a name. The name reads " (changed)" when the table no longer
@@ -398,46 +401,68 @@ and "Page settings". This tab shows a change against a base and never ranks: Com
   runs).
 - **The selected row.** Click a row, or use Up and Down, to select it; the chart follows. "Add to chart", "Use as
   base" and "Open in Results" work on the selected row.
+- **What a row can say besides its figures.** The verdict of a run whose rbench was ended in the middle of it (the
+  PC crashed, the program was closed hard) reads "did not end"; its frames can still be looked at. A note under
+  the filters says so when folders of the runs folder are not listed: a run folder's name has only letters,
+  digits, `.`, `_` and `-`, and a copy made in Explorer ("... - Copy") has a blank. Rename such a folder to see it.
 
 **The base, and the change against it.** "Base" is "The build before (same runner)" at first. The other choices
 are "The run before (same build)", the selected run and the selected run's build. A change is 100 x (figure - base)
 / base, and it always has a sign and a figure: a triangle that points up is faster, a triangle that points down is
 slower, two level bars are about the same ("within the noise", or "no clear change" when the frame rate moved and
-the median frame time did not move with it). Faster and slower are called by Compare's 3 % rule. The tag "differs"
-with a hollow sign marks a pair that Compare would not rank together; point at it to read why. "Page settings" can
-show the changes with "No colour".
+the median frame time did not move with it). Faster and slower are called by Compare's 3 % rule; a change also
+counts as "within the noise" while it is inside what the base's own runs differ by, and the words then say so
+("within the noise (+13.2 %): the base's 3 runs differ by 32.6 %"). The tag "differs" with a hollow sign marks a
+pair that Compare would not rank together; point at it to read why. In "Newest runs" the hollow sign stands alone.
+The word, and with it the sign, judges the frame rate. The columns "Median vs base" and "1 % low vs base" show
+their own figure beside that sign, and their words name it: "1 % low 18.0 % lower than the base's; by the frame
+rate: 9.8 % faster than the base". "Page settings" can show the changes with "No colour".
+
+When the run that is the base is no longer there (its folder was deleted), or the build that is the base has no
+valid flight, a line above the charts says so. Every change is then shown against the build before until you
+choose another base, or take the build before with the button in that line.
 
 **Frames of one run** draws the flight of the selected row.
 
 - **Candles or Line.** "Each candle is one second of the flight: the thin line runs from the shortest to the longest
   frame, the box holds the middle half, the tick is the median (half of the frames were shorter). A filled box
-  holds a stutter. Shorter is better." "Line" draws the median with the middle half as a band and the longest frame
-  as a thin line. Zoomed in far enough, the chart shows single frames: every dot is one frame, a larger dot is a
-  stutter, a hollow dot a frame that never reached the screen.
+  holds a stutter. Shorter is better." A candle is one second in a zone. The whole run is drawn in longer
+  stretches (5 seconds for a run of all six zones in a wide window), a zoomed window in shorter ones, and the
+  card's sentence always says how long a candle is. "Line" draws the median with the middle half as a band and
+  the longest frame as a thin line. Zoomed in far enough, the chart shows single frames: every dot is one frame,
+  a larger dot is a stutter, a hollow dot a frame that never reached the screen.
 - **Scale.** "Usual frames" fits the usual frame times; longer frames are cut off at the top and marked. "Everything"
   reaches from 0 to the longest frame. The numbers on the left are ms; the numbers on the right are the same grid
   lines "as fps" (1000 / ms: 20 ms is 50 fps).
 - **Reading and zooming.** Point at the chart, or click it and use the arrow keys, to read a second: the read-out
   above the chart then says in words how many frames it had, the longest and the shortest, the middle half, the
   median, the stutters and the time they took. `+` and `-` zoom (the keys or the buttons), and so does the mouse
-  wheel after a click on the chart; drag the chart to move sideways. "Show all" (key `0`) shows the whole time
-  frame again.
+  wheel after a click on the chart: one notch of a wheel is a fifth, a touchpad zooms as far as the fingers move.
+  Drag the chart to move sideways; a sideways move on a touchpad, or Shift and the wheel, does the same. "Show
+  all" (key `0`) shows the whole time frame again.
 - **Time frame.** "One zone" is the measured pass of the zone, in seconds since the pass began. "Warm lap" is the
   same zone in the warm lap, marked "warm lap: not measured": its frames help to find a fault and never enter a
-  figure. "Whole flight" is every frame of the recording in minutes and seconds since it began; its shaded parts
-  are not measured (loading, the warm lap and the waits between zones).
+  figure. "Whole run" is every frame of the recording in minutes and seconds since it began; its shaded parts
+  are not measured (loading, the warm lap and the waits between zones). A time frame that has no frames for the
+  zone in view cannot be chosen, and its button says why ("The measured lap of this zone was not flown."). A run
+  that failed or was stopped before a pass was over is shown in the whole run, which still has its frames.
+- **A timed run** has no zone and no warm lap. Its card names the scene, its time frames are "Recording" and
+  "Whole run", and "Start of this run" counts from the start of the frame capture: the countdown, then the
+  recording. A timed run keeps no log of the game, so the game's own reports and hitches are not marked.
 - **Marks.** A letter above the chart marks what happened at that second: **S** shaders being built, **H** a hitch
   the game reported, **W** a draw that waited for a shader, **D** parts of the picture left out, **E** an error
   report in the game's log, **!** a warning, **C** the route changes the game's clock, **P** a picture taken, **N**
-  rbench's own note, and a dot for the steps of the start and the end (whole flight only). Dotted lines are the
-  quarters of the zone. `~` before a letter means "About here": the moment is known only to about a tenth of a
-  second. The legend names the kinds in view; click one there to switch it off or on.
+  rbench's own note, and a dot for the steps of the start and the end (whole run only). Marks that lie close
+  together share one box: it shows their letter when they are of one kind, else how many they are ("2", "4"),
+  and pointing at the box reads each of them. Dotted lines are the quarters of the zone. `~` before a letter or a
+  number means "About here": the moment is known only to about a tenth of a second. The legend names what is in
+  view; click a kind there to switch it off or on.
 - **Lower charts.** Six can be ticked under the chart, each on the same time line: "Stutters" (the time lost to
   stutters), "Never shown" (frames that never reached the screen), "Shaders being built" (the game's own reports),
   "Video memory", "RAM" and "Frame rate" (the line is what rbench measured, the grey lines are the game's own
   reports).
 - **Longest frames, and the start.** "Longest frames of this zone" lists the ten longest frames of the zone as
-  buttons such as "175.0 ms at 27.26 s"; one moves the read-out line to its second. In "Whole flight", "Start of
+  buttons such as "175.0 ms at 27.26 s"; one moves the read-out line to its second. In "Whole run", "Start of
   this run" lists the steps of the start and how long each took.
 - **Table.** "Table" in the card's head shows every value of the chart, and of the lower charts, as rows.
 
@@ -445,7 +470,8 @@ show the changes with "No colour".
 and the chart goes from "One run" to "Several runs". Every run has its runner's colour, a letter from A to D, a
 marker of its own shape and an entry in the legend. The chart draws the median frame time of each second, one line
 per run; the same second is "about the same place" on the route in every run. A run whose camera checks did not
-pass or are not known has the tag "place not proven"; a run that is not valid shows its verdict, and one that
+pass or are not known has the tag "place not proven", and so has a timed run, which is played by hand: the same
+second is not the same place in it, and the card says so. A run that is not valid shows its verdict, and one that
 Compare would not rank with the base run has the tag "differs", with the reason. Under the lines, one chart per run
 shows its difference to the "Base run of the chart", second by second ("Above the line B is slower"). "Seconds that
 stand out" first says the usual difference ("B against A: usually faster by 1.8 ms.") and then lists the seconds
@@ -456,12 +482,14 @@ most), "Stop watching" takes it off, and rbench keeps the list. Each row shows t
 against the base and a tiny line: the median frame time along one zone of the measured lap. All lines share one
 scale: a flatter line is a steadier run.
 
-**Newest runs**, beside the chart, lists the 30 newest runs, each against the run before it of the same build.
+**Newest runs**, beside the chart, lists the 30 newest runs, each against the run before it of the same build; a
+timed run is set against none. A hollow sign marks two that Compare would not rank together.
 
 **Rows: Map** shows the table's runs as a map of zones against runs: each cell is the change of the zone's frame
 rate against the base, in percent. The colours change at 3, 6 and 12 %. A cell that compares runs whose conditions
 differ has no colour and a dashed edge; an empty cell is a zone the run did not fly; `-` means there is nothing to
-set against. The figure stands in every cell, so the map can be read with "No colour" too.
+set against. A timed run has no zones: its row is empty but for its own change under "Mean of zones". The figure
+stands in every cell, so the map can be read with "No colour" too.
 
 **Live** shows what is known while a run flies; nothing in it needs a click. Its banner says: "Do not click in
 rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second screen
@@ -475,9 +503,12 @@ that waited for a shader the mark **W**, each with its length in ms ("H 140"). "
 every report, hitch, shader wait and memory reading of the pass, and a line under the chart says how often this view
 asked rbench. "Passes of this run" lists every pass with the game's own figures. rbench's measured figures and the
 verdict come when the run ends. When the job is over the last run stays on screen under "The job is over: 3 of 3
-runs flown.", and "Show its runs" lists them in the table. The view follows only runs started in this window. "Open
-the live view when a job starts" in "Page settings" is off at first: "Then no click is needed after Start: rbench
-shows this tab's live view by itself."
+runs flown.", the chart's head reads "The pass that flew last", and "Show its runs" lists the job's runs in the
+table. When not every run flew to its end the line counts as the Run tab does: "The job is over: 0 of 2 runs
+complete; 2 failed." The view follows only the flights of a job started in this window. It does not follow a timed
+run or Play once: while one of them runs it says so and shows no run. "Open the live view when a job starts" in
+"Page settings" is off at first: "Then no click is needed after Start: rbench shows this tab's live view by
+itself."
 
 "Measured frames while a run flies" in "Page settings" is off at first too: "With this on, the Live view also shows
 measured frames: while it is open during a run, rbench reads the newest part of the frame file about once a second.
@@ -485,7 +516,10 @@ This is new and what it costs on your PC is not proven yet: leave it off for run
 column Frame file read during the run shows which runs were flown with it." The measured frames are a preview, one
 candle a second in the runner's colour under the grey lines; the last second of a run is not shown live. Where the
 frame file cannot be read during a run, one sentence under the chart says so and only the game's own figures are
-shown.
+shown. That is so whenever the capture helper records the frames, which is the usual way (the administrator prompt
+of the Run tab): the helper keeps the frame file in its own folder until the run ends. Measured frames show during
+a run only when rbench itself records them, that is with the backend Direct and rbench started as administrator
+(Settings, Frame capture).
 
 **What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
 run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2

@@ -5,7 +5,9 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const {load, plain, example} = require("./load.js");
+const fs = require("node:fs");
+const path = require("node:path");
+const {load, plain, example, WEB} = require("./load.js");
 
 const RB = load(["app.js", "charts.js", "advcore.js", "advlive.js"]);
 const live = RB.adv.live;
@@ -213,6 +215,117 @@ test("where the run is, in a few words", () => {
   assert.strictEqual(live.stateWords(state), "its measured figures come with the analysis");
 });
 
+test("the flights are over: what the tile says follows how the run ended", () => {
+  const state = holding([], {state: "ended", next_s: null});
+  const run = status => ({id: RUN, finished: status ? {status} : null});
+  // Until the run's end is told its analysis is on its way; then its figures are there, or none will come.
+  assert.strictEqual(live.stateWords(state, null, null, run(null)), "its measured figures come with the analysis");
+  assert.strictEqual(live.stateWords(state, null, null, null), "its measured figures come with the analysis");
+  assert.strictEqual(live.stateWords(state, null, null, run("complete")), "its measured figures are in Runs");
+  assert.strictEqual(live.stateWords(state, null, null, run("failed")), "the run failed");
+  assert.strictEqual(live.stateWords(state, null, null, run("aborted")), "the run was stopped");
+  assert.strictEqual(live.stateWords(state, null, null, run("running")), "the run did not end");
+  for (const status of ["failed", "aborted"]) {
+    const whole = Object.assign(run(status), {index: 1, of: 2, runner: "alder", preset: "a"});
+    const tile = plain(live.tiles(state, whole))[1];
+    assert.deepStrictEqual([tile.label, /figures/.test(tile.note)], ["Flights over", false], "no promise of figures");
+  }
+});
+
+test("no job of this window flies: a timed run and Play once are not another rbench program", () => {
+  const state = live.fresh();
+  // A timed run started in this window holds the run lock with this process's own id.
+  const own = {job: null, run: "20261225T012605Z-rbench-fake-game-timed", pid: 12219, what: "run"};
+  assert.strictEqual(live.stateWords(state, own, ["timed"]),
+    "A timed run is being recorded. This view follows only the flights of a job.");
+  assert.strictEqual(live.stateWords(state, {job: null, run: null, play: "alder", what: "play"}, ["play"]),
+    "Play once is running. This view follows only the flights of a job.");
+  assert.strictEqual(live.stateWords(state, {job: null, run: null, play: "alder", what: "play"}, []),
+    "Play once is running. This view follows only the flights of a job.");
+  // Another task of this window says nothing here; a run of another program is still told as that.
+  assert.strictEqual(live.stateWords(state, null, ["frames", "download"]),
+    "No run is flying. Start a job on the Run tab: this view then follows it.");
+  assert.strictEqual(live.stateWords(state, own, ["frames"]),
+    "A run is flying in another rbench program. This view follows only runs started in this window.");
+});
+
+test("the line at a job's end counts the runs as the Run tab does", () => {
+  const job = (planned, ...statuses) => ({id: "J1", planned: Array(planned).fill({}),
+                                         done: statuses.map(status => ({status}))});
+  assert.strictEqual(live.overWords(job(3, "complete", "complete", "complete")), "The job is over: 3 of 3 runs flown.");
+  assert.strictEqual(live.overWords(job(1, "complete")), "The job is over: 1 of 1 run flown.");
+  // Both runs failed in the warm lap: they were not "flown", and the Run tab says "0 of 2 runs complete".
+  assert.strictEqual(live.overWords(job(2, "failed", "failed")), "The job is over: 0 of 2 runs complete; 2 failed.");
+  // Stopped in the first run: one stopped, one never begun.
+  assert.strictEqual(live.overWords(job(2, "aborted")),
+    "The job is over: 0 of 2 runs complete; 1 stopped, 1 not flown.");
+  assert.strictEqual(live.overWords(job(4, "complete", "failed", "aborted")),
+    "The job is over: 1 of 4 runs complete; 1 failed, 1 stopped, 1 not flown.");
+  assert.strictEqual(live.overWords(job(1, "running")), "The job is over: 0 of 1 run complete; 1 did not end.");
+  // A job whose plan the stream did not bring: the runs that are done are all there is to count.
+  assert.strictEqual(live.overWords({id: "J1", planned: [], done: [{status: "complete"}, {status: "complete"}]}),
+    "The job is over: 2 of 2 runs flown.");
+});
+
+test("the card's sentence promises the run's figures only until the run's end is told", () => {
+  // While a run flies, and while its analysis is on its way: what is to come is said.
+  assert.strictEqual(live.cardWords(false, false), "These are the game's own figures, as the game reports them "
+    + "about every 5 seconds. rbench's measured figures come when the run ends.");
+  assert.strictEqual(live.cardWords(true, false), "The coloured candles are the frames rbench has measured so far, "
+    + "one candle a second. The grey lines are the game's own figures. The run's figures and its verdict come when "
+    + "the run ends.");
+  // The run's end is told (it is complete, it failed or it was stopped): nothing is to come any more.
+  for (const candles of [false, true]) {
+    const told = live.cardWords(candles, true);
+    assert.ok(!/come when/.test(told), told);
+    assert.ok(live.cardWords(candles, false).startsWith(told + " "), told);
+  }
+});
+
+test("Show its runs: the job's runs, and nothing of the table that could hide one", () => {
+  const table = {rows: "zones", columns: ["created_utc", "fps"], sort: [{key: "fps", dir: "desc"}],
+                 filters: [{key: "fps", op: "ge", value: 20}], q: "v1.1.0"};
+  assert.deepStrictEqual(plain(live.jobTable(table, {id: "J20261225T013321Z"})), {
+    rows: "runs", columns: ["created_utc", "fps"], sort: [{key: "fps", dir: "desc"}],
+    filters: [{key: "job", op: "is", value: "J20261225T013321Z"}], q: ""});
+  assert.strictEqual(table.q, "v1.1.0", "the settings' own table is not changed here");
+  assert.deepStrictEqual(plain(live.jobTable(undefined, {id: "J1"})),
+    {rows: "runs", filters: [{key: "job", op: "is", value: "J1"}], q: ""});
+});
+
+test("measured frames are asked for only while the user's switch is on", () => {
+  // This flag is all that lets rbench open the growing frame file of a flying run.
+  const settings = measured => ({live: {open_on_start: false, measured}});
+  assert.strictEqual(live.query(0, null), "after=0&measured=0");
+  assert.strictEqual(live.query(0, undefined), "after=0&measured=0");
+  assert.strictEqual(live.query(7, {}), "after=7&measured=0");
+  assert.strictEqual(live.query(7, {live: {open_on_start: true}}), "after=7&measured=0");
+  assert.strictEqual(live.query(7, settings(false)), "after=7&measured=0");
+  assert.strictEqual(live.query(31, settings(true)), "after=31&measured=1");
+  for (const odd of ["1", "true", 1, "yes", {}]) assert.strictEqual(live.query(0, settings(odd)), "after=0&measured=0");
+  assert.deepStrictEqual([null, {}, settings(false), settings(true)].map(live.wanted), [false, false, false, true]);
+  // The view asks through this function and through nothing else: the route's path stands once in its file.
+  const source = fs.readFileSync(path.join(WEB, "advlive.js"), "utf8");
+  const asks = source.split("/api/advanced/live?").slice(1);
+  assert.strictEqual(asks.length, 1, "the live route is asked in one place of advlive.js");
+  assert.ok(asks[0].startsWith("${live.query(state.after, data.settings)}`"), asks[0].slice(0, 60));
+});
+
+test("the app's events are ahead of the engine's answer: the view is the new run's", () => {
+  const job = (status, current) => ({id: "J1", status, current: current ? {id: current} : null});
+  const ended = holding([], {state: "ended", next_s: null});
+  // Between two runs: the answer still tells of the run that ended, the app's pill says "Running 2 of 2".
+  assert.strictEqual(live.ahead(ended, job("running", "20261224T081000Z-birch-a")), true);
+  assert.strictEqual(live.ahead(ended, job("running", RUN)), false, "the run that ended is still the job's run");
+  assert.strictEqual(live.ahead(ended, job("complete", "20261224T081000Z-birch-a")), false, "the job is over");
+  // Before the engine has anything to say of the first run.
+  assert.strictEqual(live.ahead(live.fresh(), job("running", null)), true);
+  assert.strictEqual(live.ahead(live.fresh(), job("complete", RUN)), false);
+  assert.strictEqual(live.ahead(live.fresh(), null), false);
+  // While the answer tells of a run that flies, it is the view.
+  assert.strictEqual(live.ahead(holding([]), job("running", "20261224T081000Z-birch-a")), false);
+});
+
 test("the seven tiles say what the answer and the event stream say", () => {
   const words = (state, run) => plain(live.tiles(state, run)).map(tile =>
     [tile.label, tile.value + (tile.unit ? " " + tile.unit : ""), tile.note]);
@@ -261,6 +374,12 @@ test("the seven tiles say what the answer and the event stream say", () => {
   assert.deepStrictEqual(words(flying, run).slice(1, 3), [
     ["Flights over", "Zone 2", "its measured figures come with the analysis"], ["In this pass", "-", null]]);
   assert.deepStrictEqual(words(flying, run)[6][1], "7.1 GB", "the last reading stays");
+  // ... and the game's last report is no longer "N s ago": the game reports no more, the count would run on.
+  assert.deepStrictEqual(words(flying, run).slice(3, 5), [
+    ["The game's own frame rate", "51.8 fps", `19.3${NB}ms a frame`],
+    ["Shaders being built", "14", "in the game's last report"]]);
+  live.take(flying, answer([], {state: "ended", last: 2, pass, passes, run_s: 1421, next_s: null}));
+  assert.ok(!words(flying, run).some(tile => /ago/.test(tile[2] || "")), "also long after the job");
 });
 
 test("the passes of the run: to come, flying, flown, failed", () => {

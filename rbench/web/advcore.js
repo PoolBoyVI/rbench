@@ -112,15 +112,23 @@
             ticks: A.tickRow(found.ticks, found.step)};
   };
   /** The live chart: fitted to what is usual so far (`lows` and `highs`: the frame times of the game's reports,
-      the boxes of measured stretches); longer frames are cut and marked, as in "Usual frames". */
-  A.scaleLive = (lows, highs, height) => {
+      the boxes of measured stretches); longer frames are cut and marked, as in "Usual frames". measured: the
+      measured stretches as the lists of a candles answer, when they are drawn: the scale then also holds what
+      "Usual frames" would show of them (A.scaleFit), so that an ordinary second's longest frame is inside it and
+      the sign "longer than the scale" marks the few that stand out. */
+  A.scaleLive = (lows, highs, height, measured) => {
     if (!lows.length) {
       return {kind: "usual", lo: 0, hi: 40, y: v => height - Math.min(v, 40) / 40 * height, cut: v => v > 40,
               ticks: A.tickRow([0, 10, 20, 30, 40], 10)};
     }
     const low = Math.min(...lows), top = Math.max(...highs), pad = Math.max(0.5, (top - low) * 0.18);
-    const found = A.ticks(Math.max(0, low - pad), top + pad, Math.max(3, Math.round(height / 48)));
-    const lo = Math.max(0, low - pad), hi = top + pad;
+    let lo = Math.max(0, low - pad), hi = top + pad;
+    if (measured && column(measured, "max_ms").length && column(measured, "p75_ms").length) {
+      const fit = A.scaleFit(measured, height);
+      lo = Math.min(lo, fit.lo);
+      hi = Math.max(hi, fit.hi);
+    }
+    const found = A.ticks(lo, hi, Math.max(3, Math.round(height / 48)));
     return {kind: "usual", lo, hi, y: v => height - (Math.min(v, hi) - lo) / (hi - lo) * height, cut: v => v > hi,
             ticks: inside(found, lo, hi)};
   };
@@ -211,12 +219,26 @@
     return out;
   };
 
+  // ---------- a timed run: a scene the player named and played by hand, no zone of the route ----------
+  /** Whether a run answer, a table row or an answer the pane laid the run's kind on is of a timed run. */
+  A.timed = thing => !!thing && thing.mode === "timed";
+  /** The scene of a timed run, in the words of the Results tab. */
+  A.sceneWords = thing => (thing && thing.scene) || "scene not named";
+
   // ---------- the read-out of one stretch, as lines of text ----------
   const PART_WORDS = {before: "before the first flight", between: "between two zones", after: "after the last flight",
                       all: "no zone was flown"};
-  /** Where a part of the whole flight lies (an entry of an answer's `parts`): in a zone, or outside every zone.
-      With the seconds of a stretch (from, to) the words also say which seconds of the zone these are. */
-  A.partWords = (part, from, to) => {
+  /** Where a part of the whole run lies (an entry of an answer's `parts`): in a zone, or outside every zone.
+      With the seconds of a stretch (from, to) the words also say which seconds of the zone these are. timed: the
+      run is a timed run, which has one recording and no zone, no lap and no flight. */
+  A.partWords = (part, from, to, timed) => {
+    if (timed) {
+      if (!part || part.kind !== "pass") {
+        return (part && part.kind === "after" ? "after the recording" : "before the recording") + ", not measured";
+      }
+      return A.num(from) && A.num(to) ? A.span(Math.max(0, from - part.from_s), to - part.from_s) + " of the recording"
+        : "the recording";
+    }
     if (!part) return "between two zones, not measured";
     if (part.kind !== "pass") return (PART_WORDS[part.kind] || PART_WORDS.between) + ", not measured";
     const lap = "zone " + part.zone + ", " + (part.measured ? "measured lap" : "warm lap, not measured");
@@ -224,15 +246,18 @@
       ? lap + ", " + A.span(Math.max(0, from - part.from_s), to - part.from_s) + " of the zone" : lap;
   };
   /** data: a candles answer; when the chart has lower charts, the pane lays the `series` of the marks answer of
-      the same time frame on it as data.series. i: the stretch; scale: the plot's (may be missing); panes: the ids
-      of the lower charts that are ticked. The first line is the head ("24-25 s of zone 2"). */
+      the same time frame on it as data.series, and the run's kind as data.mode. i: the stretch; scale: the plot's
+      (may be missing); panes: the ids of the lower charts that are ticked. The first line is the head ("24-25 s
+      of zone 2"; of a timed run "24-25 s of the recording"). */
   A.readout = (data, i, scale, panes) => {
     if (i < 0) return [];
-    const clock = data.scope === "run";                  // the whole flight: minutes and seconds of the recording
-    const from = data.s[i], to = data.s[i] + data.len_s[i];
+    const clock = data.scope === "run";                  // the whole run: minutes and seconds of the recording
+    const from = data.s[i], to = data.s[i] + data.len_s[i], timed = A.timed(data);
     const part = (data.parts || [])[data.part ? data.part[i] : 0];
-    const where = clock ? " of the recording: " + A.partWords(part, from, to)
-      : part && part.zone ? " of zone " + part.zone + (part.measured === false ? " (warm lap: not measured)" : "") : "";
+    const zone = () => !part || !part.zone ? ""
+      : " of zone " + part.zone + (part.measured === false ? " (warm lap: not measured)" : "");
+    const where = clock ? (timed ? " of the run: " : " of the recording: ") + A.partWords(part, from, to, timed)
+      : timed ? " of the recording" : zone();
     const head = A.span(from, to, clock) + where;
     if (!data.n[i]) return [head, "no frame in these seconds"];
     const stutters = data.stutters[i], lost = (data.stutter_lost_ms || [])[i];
@@ -414,18 +439,47 @@
   // change: the engine's {fps_pct, p50_pct, low_pct, word, marked, why[], against}, or null. The engine decides
   // the word ("faster", "slower", "within the noise", "no clear change", "the base", null); the page never does.
   const NOTHING = "There is nothing to set this against.";
-  /** A change in words, for a title and a screen reader. pct: the figure the cell shows, when it is not the
-      frame rate's (the median frame time's change, the 1 % low's). */
-  A.changeWords = (change, pct) => {
+  const NOISE_PCT = 3;                  // the engine's rule: under 3 %, or inside what the base's runs differ by
+  // The two change columns that are not the frame rate's: the figure's own name, and its own words for up and down.
+  const OWN_FIGURES = {p50_pct: {name: "median frame time", up: "longer", down: "shorter"},
+                       low_pct: {name: "1 % low", up: "higher", down: "lower"}};
+  /** Why a change counts as noise, when the reason is how far the base's own runs lie apart (the engine's
+      against.spread_fps_pct and against.spread_p50_pct, of a build as base): "the base's 3 runs differ by 32.6 %".
+      A change that does not lie inside the frame rate's spread is noise by the median frame time's, which is
+      then said too: "... differ by 32.6 %, and by 47.2 % in the median frame time" (without it a change of 45 %
+      would read as inside 32.6 %). Empty where the 3 % rule alone decided. */
+  A.spreadWords = change => {
+    const against = change && change.against;
+    if (!change || change.word !== "within the noise" || !against || against.kind !== "build") return "";
+    const over = value => A.num(value) && value > NOISE_PCT;
+    const rate = over(against.spread_fps_pct), median = over(against.spread_p50_pct);
+    if (!rate && !median) return "";
+    const runs = "the base's " + (A.num(against.runs) ? against.runs + " " : "") + "runs differ by ";
+    const inside = rate && Math.abs(Number(change.fps_pct) || 0) < against.spread_fps_pct;
+    if (inside || !median) return runs + A.fix(against.spread_fps_pct) + " %";
+    return runs + (rate ? A.fix(against.spread_fps_pct) + " %, and by " : "") + A.fix(against.spread_p50_pct)
+      + " % in the median frame time";
+  };
+  /** A change in words, for a title and a screen reader. The engine's word judges the FRAME RATE. A cell of
+      another figure (which: "p50_pct" for the median frame time's change, "low_pct" for the 1 % low's; pct: that
+      figure) names its figure with words of its own, and then says what the word is said of: a 1 % low that fell
+      by 18 % in a run that is 9.8 % faster reads "1 % low 18.0 % lower than the base's; by the frame rate: 9.8 %
+      faster than the base". */
+  A.changeWords = (change, pct, which) => {
     if (!change || !change.word) return (change && change.why && change.why[0]) || NOTHING;
     if (change.word === "the base") return "this is the base";
-    const figure = pct === undefined ? change.fps_pct : pct;
-    if (change.word === "within the noise") return "within the noise (" + RB.pct(figure) + ")";
-    if (change.word === "no clear change") {
-      return "no clear change (" + RB.pct(change.fps_pct)
-        + " in frame rate, but the median frame time does not move with it)";
-    }
-    return (A.num(figure) ? Math.abs(figure).toFixed(1) + " % " : "") + change.word + " than the base";
+    const spread = A.spreadWords(change);
+    const moved = RB.pct(change.fps_pct);
+    const rate = change.word === "within the noise" ? "within the noise (" + moved + ")" + (spread ? ": " + spread : "")
+      : change.word === "no clear change"
+        ? "no clear change (" + moved + " in frame rate, but the median frame time does not move with it)"
+        : (A.num(change.fps_pct) ? Math.abs(change.fps_pct).toFixed(1) + " % " : "") + change.word + " than the base";
+    const own = OWN_FIGURES[which];
+    if (!own) return rate;
+    const size = A.num(pct) ? Math.abs(Number(pct)).toFixed(1) : null;
+    const words = size === null ? " not known" : Number(size) === 0 ? " the same as the base's"
+      : " " + size + " % " + (pct > 0 ? own.up : own.down) + " than the base's";
+    return own.name + words + "; by the frame rate: " + rate;
   };
   /** "up" (faster), "down" (slower), "level" (within the noise, or no clear change); null for the base itself and
       where there is nothing to set against. */

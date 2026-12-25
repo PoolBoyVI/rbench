@@ -57,7 +57,8 @@
   "data": [
    {
     "key": "20261203T101000Z-alder-a", "run": "20261203T101000Z-alder-a", "zone": null, "pass": null,
-    "runner": "alder", "verdict": "invalid", "status": "complete", "frames_state": "not_read", "problem": null,
+    "runner": "alder", "verdict": "invalid", "status": "complete", "mode": "route", "scene": null,
+    "frames_state": "not_read", "problem": null,
     "cells": [
      "2026-12-03T10:10:00Z", "alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", [1, 2], "invalid", 59.7151502962992,
      6.69, 13.697530112735809, 5.714285714285714, 15.866, 175.0, null, null, null, 7810.0, 2, 5.4091539528432735],
@@ -66,11 +67,11 @@
      "why": ["This run is invalid: Compare would leave it out."],
      "against": {
       "kind": "build", "runner": "alder", "build": "rel-v1.0.0-0a0a0a0a",
-      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 1}}},
+      "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "runs": 1, "spread_fps_pct": null, "spread_p50_pct": null}}},
    {
     "key": "20261203T100000Z-alder-a", "run": "20261203T100000Z-alder-a", "zone": null, "pass": null,
-    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "not_read",
-    "problem": null,
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "mode": "route", "scene": null,
+    "frames_state": "not_read", "problem": null,
     "cells": [
      "2026-12-03T10:00:00Z", "alder", "v1.0.0 (release, exe 0a0a0a0a)", "a", [1, 2], "valid_with_warnings",
      55.969281801400186, null, 23.32624992877163, 10.869565217391305, 17.5949, 92.0, null, null, null, 7350.0, 0, 0.0],

@@ -101,6 +101,12 @@ test("what the lower charts' series say for one stretch", () => {
   assert.strictEqual(A.seriesAt(series, 5, 6).game.being_made, 14);
   assert.deepStrictEqual([A.seriesAt(series, 5, 6).game.from_s, A.seriesAt(series, 5, 6).game.to_s], [4.923, 9.923]);
   assert.strictEqual(A.seriesAt(series, 10, 11).game, null);
+  // the edges of a report's own span (t_s - len_s, t_s]: a middle on its stamp is its own, one on its beginning
+  // is the report's before it, and nobody's when there is none before (whole numbers: no rounding decides it)
+  const whole = {game: {t_s: [5, 10], len_s: [5, 5], fps: [63.0, 64.6], frame_ms: [15.9, 15.5], being_made: [0, 14]}};
+  assert.strictEqual(A.seriesAt(whole, 4.5, 5.5).game.fps, 63.0);               // middle 5: the first's stamp
+  assert.strictEqual(A.seriesAt(whole, 9.5, 10.5).game.fps, 64.6);              // middle 10: the second's stamp
+  assert.strictEqual(A.seriesAt(whole, -0.5, 0.5).game, null);                  // middle 0: where the first begins
   assert.deepStrictEqual(plain(A.seriesAt({}, 0, 1)), {memory: null, game: null});
   assert.deepStrictEqual(plain(A.seriesAt(null, 0, 1)), {memory: null, game: null});
   // the read-out names a value only while its lower chart is ticked
@@ -119,6 +125,9 @@ test("the stretch length follows the width", () => {
   // the ladder is the engine's: a window too long for every step gets the longest, and without a ladder none
   assert.strictEqual(A.stepFor(86400, 900, 5, STEPS), 60);
   assert.strictEqual(A.stepFor(60, 900, 5), null);
+  // candles exactly as far apart as asked are far enough: 60 s on 300 px are 5 px a second
+  assert.strictEqual(A.stepFor(60, 300, 5, STEPS), 1);
+  assert.strictEqual(A.stepFor(60, 299, 5, STEPS), 2);
 });
 
 test("the three ways the page asks for a step", () => {
@@ -152,9 +161,57 @@ test("the fitted scale cuts what is longer than its top and keeps the boxes in s
   assert.ok(Number.isFinite(A.scaleFit(holes, 200).hi) && Number.isFinite(A.scaleAll(holes, 200).hi));
 });
 
+test("the top of Usual frames: at most one stretch in ten is cut, and a frame on the top itself is not", () => {
+  // Twenty stretches whose longest frames rise from 20 to 39 ms: the 90th percentile is 37, the median 29. (The
+  // boxes are high enough for the room rule not to bind.)
+  const data = {min_ms: [], p25_ms: [], p50_ms: [], p75_ms: [], max_ms: []};
+  for (let i = 0; i < 20; i++) {
+    data.min_ms.push(10); data.p25_ms.push(12); data.p50_ms.push(14); data.p75_ms.push(16); data.max_ms.push(20 + i);
+  }
+  const scale = A.scaleFit(data, 200);
+  assert.ok(Math.abs(scale.hi - 38.62) < 0.001, "the top is the 90th percentile and a little room: " + scale.hi);
+  assert.deepStrictEqual(data.max_ms.filter(v => scale.cut(v)), [39]);
+  // exactly on the top is still inside: only what is longer is cut and marked
+  assert.strictEqual(scale.cut(scale.hi), false);
+  assert.strictEqual(scale.cut(scale.hi + 0.001), true);
+});
+
+test("the live chart with measured candles: an ordinary second's longest frame is inside the scale", () => {
+  // Ten measured seconds: boxes from 15 to 17 ms, longest frames of 21 to 23 ms, one of 150 ms. The game's own
+  // level lines lie at 16 and 31 ms.
+  const measured = {min_ms: [], p25_ms: [], p50_ms: [], p75_ms: [], max_ms: []};
+  for (let i = 0; i < 10; i++) {
+    measured.min_ms.push(13); measured.p25_ms.push(15); measured.p50_ms.push(16); measured.p75_ms.push(17);
+    measured.max_ms.push(i === 4 ? 150 : 21 + (i % 3));
+  }
+  const levels = [16, 31];
+  const boxes = A.scaleLive(levels.concat(measured.p25_ms), levels.concat(measured.p75_ms), 220);
+  assert.ok(boxes.cut(31.2 + 3), "fitted to the boxes and the level lines alone");
+  const scale = A.scaleLive(levels.concat(measured.p25_ms), levels.concat(measured.p75_ms), 220, measured);
+  assert.deepStrictEqual(measured.max_ms.filter(v => scale.cut(v)), [150], "only the frame that stands out is cut");
+  assert.ok(!scale.cut(31) && scale.lo <= 13 && scale.hi < 60);
+  for (const tick of plain(scale.ticks)) assert.strictEqual(Number(tick.label), tick.v);
+  // Fast seconds whose longest frames all lie far above their boxes: without the candles' own fit every one of
+  // them would wear the sign, which then says nothing.
+  const fast = {min_ms: [], p25_ms: [], p50_ms: [], p75_ms: [], max_ms: []};
+  for (let i = 0; i < 8; i++) {
+    fast.min_ms.push(28); fast.p25_ms.push(30); fast.p50_ms.push(31); fast.p75_ms.push(32); fast.max_ms.push(44 + i);
+  }
+  const before = A.scaleLive([31].concat(fast.p25_ms), [31].concat(fast.p75_ms), 220);
+  assert.strictEqual(fast.max_ms.filter(v => before.cut(v)).length, 8);
+  const after = A.scaleLive([31].concat(fast.p25_ms), [31].concat(fast.p75_ms), 220, fast);
+  assert.ok(fast.max_ms.filter(v => after.cut(v)).length <= 1);
+  // no measured second yet, or none with a frame: the scale is the game's own
+  const none = {min_ms: [null], p25_ms: [null], p50_ms: [null], p75_ms: [null], max_ms: [null]};
+  assert.strictEqual(A.scaleLive(levels, levels, 220, none).hi, A.scaleLive(levels, levels, 220).hi);
+});
+
 test("a pixel finds its stretch, also when the last one is longer", () => {
   const data = {s: [0, 1, 2], len_s: [1, 1, 1.04]};
   assert.strictEqual(A.hit(data, 0.5), 0);
+  // a time exactly on a stretch's start belongs to that stretch, not to the one before
+  assert.deepStrictEqual([0, 1, 2].map(t => A.hit(data, t)), [0, 1, 2]);
+  assert.strictEqual(A.hit(data, -0.001), -1);
   assert.strictEqual(A.hit(data, 2.99), 2);
   assert.strictEqual(A.hit(data, 3.03), 2);
   assert.strictEqual(A.hit(data, 3.2), -1);
@@ -245,6 +302,41 @@ test("the read-out of the whole flight says where a stretch lies", () => {
   assert.ok(A.readout(flight, 1, null, []).includes("no stutter"));
 });
 
+test("a timed run is a recording of a scene: no zone, no lap, no flight in its read-out", () => {
+  assert.strictEqual(A.timed({mode: "timed"}), true);
+  assert.deepStrictEqual([{mode: "route"}, {}, null].map(A.timed), [false, false, false]);
+  assert.strictEqual(A.sceneWords({mode: "timed", scene: "Beach"}), "Beach");
+  assert.strictEqual(A.sceneWords({mode: "timed", scene: null}), "scene not named");      // as Results says it
+  // one recording: the engine's part is a pass of "zone 1", which is no zone of the route
+  const data = zone();
+  data.mode = "timed";
+  data.parts[0].name = "Beach";
+  assert.strictEqual(A.readout(data, 0, null, [])[0], "20-21 s of the recording");
+  assert.deepStrictEqual(plain(A.readout(data, 2, null, [])),
+    ["22-23 s of the recording", "no frame in these seconds"]);
+  // the whole run: the countdown before the recording, the recording, and what came after
+  const whole = {
+    scope: "run", mode: "timed", from_s: 0, to_s: 80,
+    parts: [{kind: "before", pass: null, zone: null, measured: false, from_s: 0.03, to_s: 10.0},
+            {kind: "pass", pass: 1, zone: 1, name: "Beach", measured: true, from_s: 10.0, to_s: 70.0},
+            {kind: "after", pass: null, zone: null, measured: false, from_s: 70.0, to_s: 80.0}],
+    part: [0, 1, 2], s: [5, 30, 75], len_s: [5, 5, 5], n: [150, 150, 150], min_ms: [30, 30, 30], p25_ms: [31, 31, 31],
+    p50_ms: [32, 32, 32], p75_ms: [33, 33, 33], max_ms: [36, 36, 36], never_shown: [0, 0, 0],
+    stutters: [null, 0, null], stutter_lost_ms: [null, 0.0, null]};
+  assert.deepStrictEqual([0, 1, 2].map(i => A.readout(whole, i, null, [])[0]), [
+    "0:05-0:10 of the run: before the recording, not measured",
+    "0:30-0:35 of the run: 20-25 s of the recording",
+    "1:15-1:20 of the run: after the recording, not measured"]);
+  assert.strictEqual(A.partWords(whole.parts[1], null, null, true), "the recording");
+  assert.strictEqual(A.partWords(null, null, null, true), "before the recording, not measured");
+  for (const line of [0, 1, 2].map(i => A.readout(whole, i, null, []).join(" "))) {
+    assert.ok(!/zone|lap|flight/.test(line), line);
+  }
+  // a flight of the route reads as before
+  delete data.mode;
+  assert.strictEqual(A.readout(data, 0, null, [])[0], "20-21 s of zone 2");
+});
+
 const CHANGES = {
   faster: {fps_pct: 13.2, p50_pct: -11.7, low_pct: 9.0, word: "faster", marked: false, why: []},
   slower: {fps_pct: -4.1, p50_pct: 4.3, low_pct: -7.2, word: "slower", marked: false, why: []},
@@ -263,11 +355,72 @@ test("a change reads as the engine's word says, never as the page judges the fig
   assert.strictEqual(A.changeWords(CHANGES.base), "this is the base");
   assert.strictEqual(A.changeWords(CHANGES.none), "There is nothing to set this row against.");
   assert.strictEqual(A.changeWords(null), "There is nothing to set this against.");
-  // another column's figure (the median frame time's change): the word stays the engine's
-  assert.strictEqual(A.changeWords(CHANGES.faster, CHANGES.faster.p50_pct), "11.7 % faster than the base");
   // a row that shows -2.95 % can be called slower: the engine counts on the slower of the two
   assert.strictEqual(A.changeWords({fps_pct: -2.95, word: "slower"}), "3.0 % slower than the base");
   assert.strictEqual(A.changeMark({fps_pct: -2.95, word: "slower"}), "down");
+});
+
+test("a change cell of another figure names its figure: the engine's word judges the frame rate", () => {
+  // The word is the frame rate's. Glued to the median's or the 1 % low's figure it said "18.0 % faster" of a 1 %
+  // low that fell by 18 %.
+  const hitchy = {fps_pct: 9.79, p50_pct: -10.05, low_pct: -18.03, word: "faster", marked: true,
+                  why: ["This run is invalid: Compare would leave it out."]};
+  assert.strictEqual(A.changeWords(hitchy), "9.8 % faster than the base");
+  assert.strictEqual(A.changeWords(hitchy, hitchy.p50_pct, "p50_pct"),
+    "median frame time 10.1 % shorter than the base's; by the frame rate: 9.8 % faster than the base");
+  assert.strictEqual(A.changeWords(hitchy, hitchy.low_pct, "low_pct"),
+    "1 % low 18.0 % lower than the base's; by the frame rate: 9.8 % faster than the base");
+  // within the noise, with a 1 % low that moved far: the noise is said of the frame rate, with its own figure
+  const calm = {fps_pct: 2.47, p50_pct: -2.4, low_pct: 44.3, word: "within the noise", marked: false, why: []};
+  assert.strictEqual(A.changeWords(calm, calm.low_pct, "low_pct"),
+    "1 % low 44.3 % higher than the base's; by the frame rate: within the noise (+2.5 %)");
+  assert.strictEqual(A.changeWords(calm, calm.p50_pct, "p50_pct"),
+    "median frame time 2.4 % shorter than the base's; by the frame rate: within the noise (+2.5 %)");
+  assert.strictEqual(A.changeWords(CHANGES.slower, CHANGES.slower.p50_pct, "p50_pct"),
+    "median frame time 4.3 % longer than the base's; by the frame rate: 4.1 % slower than the base");
+  assert.strictEqual(A.changeWords(CHANGES.unclear, 0.04, "low_pct"), "1 % low the same as the base's; by the "
+    + "frame rate: no clear change (+3.4 % in frame rate, but the median frame time does not move with it)");
+  assert.strictEqual(A.changeWords(CHANGES.faster, null, "low_pct"),
+    "1 % low not known; by the frame rate: 13.2 % faster than the base");
+  // the base itself, and nothing to set against, read as in every change cell
+  assert.strictEqual(A.changeWords(CHANGES.base, 0, "low_pct"), "this is the base");
+  assert.strictEqual(A.changeWords(CHANGES.none, null, "p50_pct"), "There is nothing to set this row against.");
+  // the sign stays the word's in every change cell (the design's rule for the median's column)
+  assert.strictEqual(A.changeMark(hitchy), "up");
+});
+
+test("a change inside the noise says how far the base's own runs lie apart, when that is the reason", () => {
+  const against = (runs, spread) => ({kind: "build", runner: "alder", build: "rel-v1.0.0-0a0a0a0a",
+                                      build_label: "v1.0.0 (release, exe 0a0a0a0a)", runs, spread_fps_pct: spread,
+                                      spread_p50_pct: spread});
+  const noise = (pct, base) => ({fps_pct: pct, p50_pct: -pct, low_pct: pct, word: "within the noise", marked: false,
+                                 why: [], against: base});
+  // one old flight of the base build: a gain of 13 % counts as nothing, and the words say why
+  assert.strictEqual(A.spreadWords(noise(13.23, against(3, 32.6))), "the base's 3 runs differ by 32.6 %");
+  assert.strictEqual(A.changeWords(noise(13.23, against(3, 32.6))),
+    "within the noise (+13.2 %): the base's 3 runs differ by 32.6 %");
+  // under the 3 % of the rule itself, with one run, against a run, and for another word: nothing is added
+  assert.strictEqual(A.changeWords(noise(0.6, against(4, 2.9))), "within the noise (+0.6 %)");
+  assert.strictEqual(A.changeWords(noise(0.6, against(1, null))), "within the noise (+0.6 %)");
+  assert.strictEqual(A.changeWords(noise(0.6, {kind: "run", id: "20261201T100000Z-alder-a"})),
+    "within the noise (+0.6 %)");
+  assert.strictEqual(A.changeWords(noise(0.6, null)), "within the noise (+0.6 %)");
+  const faster = Object.assign(noise(61.9, against(8, 47.1)), {word: "faster"});
+  assert.strictEqual(A.spreadWords(faster), "");
+  assert.strictEqual(A.changeWords(faster), "61.9 % faster than the base");
+  assert.strictEqual(A.spreadWords(null), "");
+  // A change that is not inside the frame rate's spread is noise by the median frame time's: said without it, a
+  // gain of 45 % would read as inside 32.6 %.
+  const both = Object.assign(against(3, 32.6), {spread_p50_pct: 47.2});
+  assert.strictEqual(A.changeWords(noise(45.54, both)),
+    "within the noise (+45.5 %): the base's 3 runs differ by 32.6 %, and by 47.2 % in the median frame time");
+  assert.strictEqual(A.changeWords(noise(13.23, both)),
+    "within the noise (+13.2 %): the base's 3 runs differ by 32.6 %");
+  assert.strictEqual(A.spreadWords(noise(4.0, Object.assign(against(2, 2.0), {spread_p50_pct: 6.5}))),
+    "the base's 2 runs differ by 6.5 % in the median frame time");
+  // in a cell of another figure the reason stands with the frame rate's words
+  assert.strictEqual(A.changeWords(noise(13.23, against(3, 32.6)), 44.3, "low_pct"), "1 % low 44.3 % higher than "
+    + "the base's; by the frame rate: within the noise (+13.2 %): the base's 3 runs differ by 32.6 %");
 });
 
 test("the sign and the map's step of a change", () => {

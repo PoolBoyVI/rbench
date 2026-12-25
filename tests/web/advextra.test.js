@@ -41,7 +41,7 @@ test("the rows of a table answer, each cell under its column's id", () => {
   const rows = plain(X.rowsOf(answer(["runner", "zone", "fps"], [[A1, 2, ["alder", 2, 57.5], change(1.5, "faster")],
                                                                 [B1, null, ["birch", null, 46.25]]])));
   assert.deepStrictEqual(rows[0], {run: A1, zone: 2, runner: "alder", verdict: "valid", status: "complete",
-                                   frames_state: "ready", change: change(1.5, "faster"),
+                                   frames_state: "ready", change: change(1.5, "faster"), mode: null, scene: null,
                                    cell: {runner: "alder", zone: 2, fps: 57.5}});
   assert.strictEqual(rows[1].zone, null);
   assert.strictEqual(rows[1].change, null, "a question without a base brings no change");
@@ -164,6 +164,38 @@ test("the map's cells from rows by run and zone, and a zone that was not flown",
                                           {zone: 2, flown: false, change: null}]);
 });
 
+/** A table answer whose rows say what kind of run they are of, as the engine's do. */
+const kinds = (ids, rows) => {
+  const out = answer(ids, rows.map(row => row.slice(0, 4)));
+  out.data.forEach((row, n) => Object.assign(row, {mode: rows[n][4], scene: rows[n][5] || null}));
+  return out;
+};
+const T1 = "20261225T001423Z-rbench-fake-game-timed";
+
+test("a timed run in the map and in Watched runs: a scene the player named, no zone of the route", () => {
+  // The engine gives a timed run one part, numbered 1. Under the head "1 island-road" it would be told as a
+  // flight of that zone.
+  const why = "A timed run is not set against the run or the build before it: choose a run as the base.";
+  const runs = X.rowsOf(kinds(["created_utc", "runner", "build_label"], [
+    [T1, null, ["2026-12-25T00:14:23Z", "rbench-fake-game", "attached"], change(null, null, why), "timed", "Beach"],
+    [A2, null, ["2026-12-01T10:20:00Z", "alder", "v1.1.0"], change(9.8, "faster"), "route"]]));
+  const zones = X.rowsOf(kinds(["zone"], [[T1, 1, [1], change(null, null, why), "timed", "Beach"],
+                                          [A2, 1, [1], change(12.1, "faster"), "route"]]));
+  const rows = plain(X.mapRows(runs, zones, [1, 2]));
+  assert.deepStrictEqual([rows[0].timed, rows[0].scene, rows[1].timed], [true, "Beach", false]);
+  assert.deepStrictEqual(rows[0].cells, [{zone: 1, flown: false, change: null}, {zone: 2, flown: false, change: null}]);
+  assert.strictEqual(rows[0].change.why[0], why, "its own change still stands under Mean of zones");
+  assert.deepStrictEqual(rows[1].cells.map(cell => cell.flown), [true, false]);
+  // The arrow keys find no zone cell in its row: only "Mean of zones".
+  assert.deepStrictEqual(plain(X.mapMove(X.mapRows(runs, zones, [1, 2]), {run: A2, zone: 1}, "ArrowUp")),
+                         {run: T1, zone: null});
+  // Watched runs: the second line names the scene where a flight's names its zone.
+  assert.strictEqual(X.whenWords(runs[0], 1), "12-25 00:14 \u00b7 Beach");
+  assert.strictEqual(X.whenWords(Object.assign({}, runs[0], {scene: null}), 1), "12-25 00:14 \u00b7 timed run");
+  assert.strictEqual(X.whenWords(runs[1], 2), "12-01 10:20 \u00b7 zone 2");
+  assert.strictEqual(X.whenWords(runs[1], null), "12-01 10:20");
+});
+
 test("how a cell of the map reads: the step by the size, no colour where the conditions differ", () => {
   const cell = (...args) => plain(X.mapCell(change(...args)));
   assert.deepStrictEqual(cell(3.4, "faster"), {cls: "faster-1", text: "+3.4", title: "3.4 % faster than the base"});
@@ -181,6 +213,9 @@ test("how a cell of the map reads: the step by the size, no colour where the con
     cls: "none", text: "-", title: "The base did not fly zone 3."});
   assert.deepStrictEqual(plain(X.mapCell(null)), {
     cls: "none", text: "-", title: "There is nothing to set this against."});
+  // A cell is not a row: the engine's sentence for a row without a base reads as the page's own here.
+  assert.strictEqual(cell(null, null, "There is nothing to set this row against.").title,
+                     "There is nothing to set this against.");
   assert.deepStrictEqual(cell(0, "the base"), {cls: "none", text: "base", title: "this is the base"});
 });
 

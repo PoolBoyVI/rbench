@@ -747,6 +747,9 @@ class Overlay(Made):
         self.assertEqual((more["diff_ms"][2], more["stands_out_over_ms"]), (1.0, 0.75))
         self.assertEqual([(row["from_s"], row["to_s"], row["diff_ms"], row["diff_pct"]) for row in more["unusual"]],
                          [(2.0, 3.0, 1.0, 4.0)])
+        # A second that is slower by the limit itself does not stand out: it has to be above it.
+        edge = self.of(self.flat(), self.paced([(25, 2.0), (25.75, 1.03), (25, 5.0)]), step_s=1.0)["differences"][0]
+        self.assertEqual((edge["diff_ms"][2], edge["stands_out_over_ms"], edge["unusual"]), (0.75, 0.75, []))
 
     def test_neighbours_that_point_the_other_way_are_two_rows(self):
         # Second 2 is slower by 15 ms, second 3 faster by 12.5 ms: side by side, and two rows.
@@ -803,6 +806,11 @@ class Overlay(Made):
         longer = got["runs"][2]
         self.assertEqual((longer["duration_s"], len(longer["candles"]["s"]), len(got["differences"][0]["s"])),
                          (6.54, 7, 6))
+        # A whole second longer is still the same flight (the limit itself is allowed), a little more is not.
+        got = self.of(base, self.paced([(25, 7.0)]), self.paced([(25, 7.1)]), step_s=1.0)
+        self.assertEqual([(run["duration_s"], run["left_out"] is None) for run in got["runs"]],
+                         [(6.04, True), (7.04, True), (7.14, False)])
+        self.assertEqual(advchart.LENGTH_TOLERANCE_S, 1.0)
 
     def test_a_run_that_did_not_fly_the_zone_is_left_out(self):
         both, only_one = self.flown(), self.flown(zones=test_analyse.DEFAULT_ZONES[:1])
@@ -860,6 +868,36 @@ class Overlay(Made):
             {"known": False, "track": "pass", "timing": "warn", "text": sentence},
             {"known": False, "track": "unknown", "timing": "pass", "text": sentence}])
         self.assertEqual(len(got["differences"]), 3, "a run whose place is not proven is drawn all the same")
+        # While one run on the chart has a proven place the chart's own sentence is the route's, and each of the
+        # other runs carries its own. When none has, that sentence would be true of nothing there: the chart says so.
+        route = "The same second is about the same place on the route in every run: to within half a second."
+        self.assertEqual(got["place"], {"tolerance_s": 0.5, "text": route})
+        got = advchart.overlay(runs[1:], 1, step_s=1.0)
+        self.assertEqual(got["place"]["text"], "It is not proven that the same second is the same place in these "
+                                               "runs: their camera checks did not pass or could not be decided.")
+        self.assertEqual({run["place"]["text"] for run in got["runs"]}, {sentence})
+        # A timed run is played by hand: it has no route and no camera checks, and says so in its own words.
+        played = "A timed run is played by hand, so the same second is not the same place as in another run."
+        timed = [{"id": "timed-%d" % index, "frames": self.flat(3.0), "camera": None, "mode": "timed"}
+                 for index in range(2)]
+        got = advchart.overlay(timed, 1, step_s=1.0)
+        self.assertEqual([run["place"] for run in got["runs"]],
+                         [{"known": False, "track": None, "timing": None, "text": played}] * 2)
+        self.assertEqual(got["place"]["text"], "These are timed runs, played by hand: the same second is not the same "
+                                               "place in them.")
+        # Even with checks that say "pass" a timed run has no place on a route; beside a flight whose place is
+        # proven the route's sentence stands, beside one whose place is not the chart says that none is.
+        mixed = advchart.overlay([dict(timed[0], camera=self.PASSED), runs[0]], 1, step_s=1.0)
+        self.assertEqual(([run["place"]["text"] for run in mixed["runs"]], mixed["place"]["text"]),
+                         ([played, ""], route))
+        mixed = advchart.overlay([timed[0], runs[1]], 1, step_s=1.0)
+        self.assertTrue(mixed["place"]["text"].startswith("It is not proven that the same second"))
+        # One run alone on the chart: its own sentence is the chart's.
+        self.assertEqual(advchart.overlay(timed[:1], 1, step_s=1.0)["place"]["text"], played)
+        self.assertEqual(advchart.overlay(runs[1:2], 1, step_s=1.0)["place"]["text"], sentence)
+        # A run that is left out says nothing of the chart: one flight alone, its place proven.
+        alone = advchart.overlay([runs[0], dict(timed[0], frames=self.flat(6.0))], 1, step_s=1.0)
+        self.assertEqual((alone["runs"][1]["place"], alone["place"]["text"]), (None, route))
 
     def test_five_runs_are_refused(self):
         made = self.flat(3.0)

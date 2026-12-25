@@ -43,6 +43,8 @@
     rate: {chip: "Frame rate", title: "Frame rate (fps)", form: "rate", list: "fps",
            none: "No frame in this part of the flight."},
   };
+  /** The words of a lower chart that has nothing to draw: its name, and why (D.paneHas says whether it is so). */
+  D.emptyWords = (key, data) => D.PANES[key].title + ": " + noneWords(D.PANES[key], data);
 
   /** The grid of a frame-time plot. ONE scale, read two ways: the left label is the tick's value in ms, the
       right label the same grid line as a frame rate (tick.rate = 1000 / ms, rounded). The right side has no
@@ -237,10 +239,16 @@
     return looksOf(data, pane.field).length > 0;
   };
   D.paneHeight = (key, data) => D.paneHas(key, data) ? PANE + PANE_GAP : PANE_GAP + 2;
+  /** Whether the stretches of this data hold no frame at all (a zone whose frames the capture lost, a window in a
+      gap of the capture): nothing can be said of stutters or of frames that were never shown then. */
+  D.noFrames = data => Array.isArray(data.n) && !data.n.some(Boolean);
   /** Why a lower chart is empty: the engine's sentence for its source whenever it gives a reason (a log that waits
       for the benchmark's end, a run that kept no readings, a part of the flight in which memory is not read),
-      else the chart's own. The text of a log that IS known names where the reports come from: no reason. */
+      else the chart's own. The text of a log that IS known names where the reports come from: no reason. A strip
+      of the frames' own figures says that there is no frame when there is none: "No stutter" would comfort
+      where nothing was recorded. */
   function noneWords(pane, data) {
+    if (pane.form === "bars" && D.noFrames(data)) return D.PANES.rate.none;
     if (pane.form === "steps") {
       const game = gameOf(data);
       return game.known === false && game.text ? game.text : pane.none;
@@ -261,13 +269,34 @@
     const word = words.lastIndexOf(" ", most - 4);
     return words.slice(0, word > 0 ? word : most - 3) + "...";
   }
+  /** A line through points [x, y, joined: whether it goes on from the point before], as a path, and the points
+      that stand alone ([x, y]: one memory reading in a pass, one second between two gaps): each of those is drawn
+      as a dot, because a line of one point draws nothing. */
+  D.linePath = points => {
+    let d = "";
+    const alone = [];
+    points.forEach(([x, y, joined], n) => {
+      const next = points[n + 1];
+      if (!(n && joined) && !(next && next[2])) alone.push([x, y]);
+      d += (n && joined ? "L" : "M") + `${x.toFixed(1)} ${y.toFixed(1)}`;
+    });
+    return {d, alone};
+  };
+  const lineAndDots = (box, points, color) => {
+    const found = D.linePath(points);
+    box.append(s("path", {d: found.d, stroke: color, "stroke-width": 2, fill: "none", "stroke-linejoin": "round",
+                          "stroke-linecap": "round"}));
+    for (const [x, y] of found.alone) {
+      box.append(s("circle", {cx: x.toFixed(1), cy: y.toFixed(1), r: 2.5, fill: color}));
+    }
+  };
   /** One lower chart: a strip of its own on the plot's time axis (x), with its own scale and one unit. top: where
       the strip begins under the plot; color: the run's. */
   D.lowerPane = (g, key, data, x, width, top, color) => {
     const pane = D.PANES[key];
     const box = s("g", {transform: `translate(0 ${top})`});
     if (!D.paneHas(key, data)) {
-      const whole = pane.title + ": " + noneWords(pane, data), shown = fitted(whole, width);
+      const whole = D.emptyWords(key, data), shown = fitted(whole, width);
       const line = text(0, -4, "start", shown, "small");
       if (shown !== whole) line.append(s("title", null, whole));         // the rest is said to who points at it
       box.append(line);
@@ -316,10 +345,8 @@
       const a = Math.floor(lo * 10 - 1) / 10, b = Math.ceil(hi * 10 + 1) / 10;
       const y = v => PANE - (v - a) / (b - a) * (PANE - 4);
       const every = A.num(memory.every_s) ? memory.every_s : 2;
-      const line = looks.map((k, n) => (n && memory.t_s[k] - memory.t_s[looks[n - 1]] <= every * 2.5 ? "L" : "M")
-        + `${x(memory.t_s[k]).toFixed(1)} ${y(gb(k)).toFixed(1)}`).join("");
-      box.append(s("path", {d: line, stroke: color, "stroke-width": 2, fill: "none", "stroke-linejoin": "round",
-                            "stroke-linecap": "round"}));
+      lineAndDots(box, looks.map((k, n) => [x(memory.t_s[k]), y(gb(k)),
+        n > 0 && memory.t_s[k] - memory.t_s[looks[n - 1]] <= every * 2.5]), color);
       ends(a, b, 1);
     } else {                                    // rate: what rbench measured, the game's reports beside it
       const game = gameOf(data), reports = spansOf(data, x, width, 3).filter(([k]) => A.num((game.fps || [])[k]));
@@ -328,15 +355,15 @@
       const lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * 0.08 || 1;
       const a = Math.max(0, Math.floor(lo - pad)), b = Math.ceil(hi + pad);
       const y = v => PANE - (v - a) / (b - a) * (PANE - 4);
-      let line = "", open = true;
+      const points = [];
+      let open = true;
       values.forEach((v, i) => {
         if (!known(v)) { open = true; return; }
-        line += (open ? "M" : "L") + `${x(data.s[i] + data.len_s[i] / 2).toFixed(1)} ${y(v).toFixed(1)}`;
+        points.push([x(data.s[i] + data.len_s[i] / 2), y(v), !open]);
         open = false;
       });
       const levels = reports.map(([k, x0, x1]) => `M${x0.toFixed(1)} ${Math.round(y(game.fps[k]))}H${x1.toFixed(1)}`);
-      box.append(s("path", {d: line, stroke: color, "stroke-width": 2, fill: "none", "stroke-linejoin": "round",
-                            "stroke-linecap": "round"}));
+      lineAndDots(box, points, color);
       box.append(s("path", {d: levels.join(""), stroke: RB.NEUTRAL, "stroke-width": 2, fill: "none",
                             "shape-rendering": "crispEdges"}));
       ends(a, b, 0);
@@ -392,15 +419,18 @@
   /** A change against the base in a table cell: the sign (a shape), the signed figure, and before both the tag
       "differs" when Compare would not rank the two together (so every figure ends at one edge; the sign is
       hollow then). compact: the tag is a sign of its own, for a narrow list. pct: the figure of the cell, when
-      it is not the frame rate's change. The words are the engine's; the page never judges a figure. */
-  D.changeCell = (change, compact, pct) => {
+      it is not the frame rate's change, and which: its key in the change ("p50_pct", "low_pct"), so that the
+      words name the figure. The sign is the engine's word for the frame rate in every change cell. The words are
+      the engine's; the page never judges a figure. */
+  D.changeCell = (change, compact, pct, which) => {
     const mark = A.changeMark(change);
     if (change && change.word === "the base") {
       return h("span", {class: "adv-change", title: A.changeWords(change)}, h("span", {class: "tag"}, "base"));
     }
-    if (!mark) return h("span", {class: "muted", title: A.changeWords(change, pct)}, "-");
+    if (!mark) return h("span", {class: "muted", title: A.changeWords(change, pct, which)}, "-");
     const marked = !!change.marked;
-    const words = A.changeWords(change, pct) + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");
+    const words = A.changeWords(change, pct, which)
+      + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");
     return h("span", {class: "adv-change" + (marked ? " differs" : ""), title: words},
       marked ? h("span", {class: "tag"}, compact ? "\u2260" : "differs") : null,
       D.changeMark(mark), h("span", {class: "adv-fig"}, RB.pct(pct === undefined ? change.fps_pct : pct)),

@@ -300,7 +300,9 @@ def of_run(run):
 
     def number(name):
         value = block.get(name)
-        return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+        # (A damaged record can hold an infinity: Python's reader takes 1e999. It is no figure.)
+        usable = isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < float("inf")
+        return value if usable else None
     found = {"vram_mb": number("vram_peak_mb"), "ram_mb": number("working_set_peak_mb"), "card_mb": number("card_mb"),
              "card_used_mb": number("card_used_peak_mb")}
     return found if found["vram_mb"] or found["ram_mb"] else None

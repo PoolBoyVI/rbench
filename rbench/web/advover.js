@@ -53,12 +53,13 @@
       + ", one line per run. " + (answer && answer.place && answer.place.text ? answer.place.text + " " : "")
       + "Shorter is better.";
   };
-  /** The read-out of stretch i of the base run, as lines: "24-25 s of zone 2", then one line a run. */
-  O.readout = (answer, i) => {
+  /** The read-out of stretch i of the base run, as lines: "24-25 s of zone 2", then one line a run. timed: the
+      base run is a timed run, which recorded a scene and flew no zone: "24-25 s of the recording". */
+  O.readout = (answer, i, timed) => {
     const base = O.baseOf(answer);
     if (!base || i < 0 || i >= base.candles.s.length) return [];
     const from = base.candles.s[i], to = from + base.candles.len_s[i], middle = (from + to) / 2;
-    const lines = [A.span(from, to) + " of zone " + answer.zone];
+    const lines = [A.span(from, to) + (timed ? " of the recording" : " of zone " + answer.zone)];
     for (const run of O.drawn(answer)) {
       const j = run === base ? i : A.hit(run.candles, middle);
       const median = j >= 0 ? run.candles.p50_ms[j] : null;
@@ -224,8 +225,8 @@
     /** "Zone" (the zones the base run flew) and "Base run of the chart": one flight, which a difference second by
         second needs to stand against. It is not the page's Base, which may be a build. */
     function fillControls(zones) {
-      const ids = data.onChart;
-      const key = JSON.stringify([zones, ids, ids.map(nameOf)]);
+      const ids = data.onChart, timed = A.timed(infoOf(data.chartBase));
+      const key = JSON.stringify([zones, ids, ids.map(nameOf), timed]);
       if (key !== st.controlsFor) {
         st.controlsFor = key;
         st.zoneSeg = RB.seg("Zone", zones.map(zone => [zone, String(zone)]), st.zone, value => {
@@ -241,9 +242,11 @@
           const info = infoOf(id);
           return [id, A.LETTERS[n] + ": " + (info.runner ? A.buildWords(info.runner, info.build_label) : id)];
         }), data.chartBase, value => data.setChartBase(value));
-        // a label stays with its control when the row breaks in a narrow window
-        RB.fill(controls, zones.length ? h("span", {class: "adv-field"}, h("span", {class: "adv-lab"}, "Zone"),
-                                           st.zoneSeg) : null,
+        // a label stays with its control when the row breaks in a narrow window; a timed run recorded a scene the
+        // player named, no zone: there is nothing to choose
+        const place = timed ? [h("span", {class: "adv-lab"}, "Scene"), h("span", null, A.sceneWords(base))]
+          : zones.length ? [h("span", {class: "adv-lab"}, "Zone"), st.zoneSeg] : null;
+        RB.fill(controls, place ? h("span", {class: "adv-field"}, place) : null,
           h("label", {class: "adv-field"}, h("span", null, "Base run of the chart"), st.baseSelect));
       }
       [...st.zoneSeg.children].forEach((button, n) =>
@@ -308,7 +311,7 @@
       geo.cross.setAttribute("x1", cx);
       geo.cross.setAttribute("x2", cx);
       geo.cross.setAttribute("visibility", "visible");
-      const lines = O.readout(st.answer, i);
+      const lines = O.readout(st.answer, i, A.timed(infoOf(data.chartBase || data.onChart[0])));
       host.setAttribute("aria-valuenow", String(i));
       host.setAttribute("aria-valuetext", lines.join(", "));
       RB.fill(read, h("b", null, lines[0]), lines.slice(1).map(line => h("span", null, line)));

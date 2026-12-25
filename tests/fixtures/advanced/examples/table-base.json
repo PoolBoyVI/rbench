@@ -26,7 +26,8 @@
   "data": [
    {
     "key": "20261203T101000Z-alder-a", "run": "20261203T101000Z-alder-a", "zone": null, "pass": null,
-    "runner": "alder", "verdict": "invalid", "status": "complete", "frames_state": "ready", "problem": null,
+    "runner": "alder", "verdict": "invalid", "status": "complete", "mode": "route", "scene": null,
+    "frames_state": "ready", "problem": null,
     "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", "a", 59.7151502962992, 6.69, "faster"],
     "change": {
      "fps_pct": 6.69, "p50_pct": -9.83, "low_pct": -41.28, "word": "faster", "marked": true,
@@ -36,8 +37,9 @@
       "build_label": "v1.0.0 (release, exe 0a0a0a0a)", "created_utc": "2026-12-03T10:00:00Z"}}},
    {
     "key": "20261203T100000Z-alder-a", "run": "20261203T100000Z-alder-a", "zone": null, "pass": null,
-    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready",
-    "problem": null, "cells": ["alder", "v1.0.0 (release, exe 0a0a0a0a)", "a", 55.969281801400186, 0.0, "the base"],
+    "runner": "alder", "verdict": "valid_with_warnings", "status": "complete", "mode": "route", "scene": null,
+    "frames_state": "ready", "problem": null,
+    "cells": ["alder", "v1.0.0 (release, exe 0a0a0a0a)", "a", 55.969281801400186, 0.0, "the base"],
     "change": {
      "fps_pct": 0.0, "p50_pct": 0.0, "low_pct": 0.0, "word": "the base", "marked": false, "why": [],
      "against": {

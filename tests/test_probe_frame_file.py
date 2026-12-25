@@ -160,6 +160,18 @@ class OnePc(TempDir):
         self.assertEqual((code, lines), (2, ["the seconds must be a number, not 'soon'"]))
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_asked_for_help_it_prints_its_text_and_looks_at_nothing(self):
+        """--help is no file: before, it was looked at for 30 seconds and then called "never there"."""
+        for word in ("--help", "-h", "/?", "-?", "/h", "help"):
+            with self.subTest(word=word), mock.patch.object(probe.time, "sleep",
+                                                            side_effect=AssertionError("it waits")):
+                code, lines = run([word])
+                self.assertEqual(code, 0)
+                self.assertEqual("\n".join(lines).strip(), probe.__doc__.strip())
+                self.assertEqual(run([word, "30"])[0], 0)
+        self.assertIn("python tools\\probe_frame_file.py <path of presentmon-frames.csv> [seconds, default 30]",
+                      probe.__doc__)
+
     @unittest.skipUnless(os.name == "nt", "Windows' file sharing")
     def test_a_file_its_writer_keeps_for_itself(self):
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)

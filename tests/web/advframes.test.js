@@ -119,6 +119,98 @@ test("what the chart shows of a run: the zone, the lap, the whole flight", () =>
   assert.deepStrictEqual([none.scope, none.zone, none.seconds], ["flight", null, null]);
 });
 
+/** The run answers of a run that was stopped after its warm lap, and of one whose game closed in the warm lap: the
+    engine lists every pass of the plan, also those that never flew. */
+const STOPPED = () => ({run: "20261225T023415Z-alder-a", status: "aborted", passes: [
+  {pass: 1, zone: 1, name: "island-road", measured: false, planned_s: 60, duration_s: 15.002, complete: true,
+   frames: 444},
+  {pass: 2, zone: 1, name: "island-road", measured: true, planned_s: 60, duration_s: null, complete: false,
+   frames: null}],
+  start: [{step: "runner_started", at_s: 0}, {step: "runner_exited", at_s: 29.693}]});
+const FAILED = () => ({run: "20261225T023709Z-birch-a", status: "failed", passes: [
+  {pass: 1, zone: 1, name: "island-road", measured: false, planned_s: 60, duration_s: null, complete: false,
+   frames: null},
+  {pass: 2, zone: 1, name: "island-road", measured: true, planned_s: 60, duration_s: null, complete: false,
+   frames: null}],
+  start: [{step: "runner_started", at_s: 0}, {step: "runner_exited", at_s: 7.441}]});
+
+test("a pass that is planned and never flew is not what the chart shows", () => {
+  // Stopped after the warm lap: the measured pass has no frames ("This run has no pass 2."), the warm lap has.
+  const stopped = F.choice(STOPPED(), "zone", 1, null);
+  assert.deepStrictEqual([stopped.scope, stopped.pass.pass, plain(stopped.query)], ["warm", 1, {pass: 1}]);
+  assert.strictEqual(F.choice(STOPPED(), "warm", 1, null).pass.pass, 1);
+  // The game closed in the warm lap: no pass was flown to its end, the whole run still has its frames.
+  for (const wanted of ["zone", "warm", "flight"]) {
+    const failed = F.choice(FAILED(), wanted, 1, null);
+    assert.deepStrictEqual([failed.scope, failed.zone, failed.pass, plain(failed.query)],
+      ["flight", 1, null, {whole: true}], wanted);
+    assert.ok(Math.abs(failed.seconds - 7.441) < 0.001);
+  }
+  // Told by `complete`, never by `frames`: a complete run whose frames were never read has no frame count yet.
+  const unread = RUN();
+  for (const pass of unread.passes) Object.assign(pass, {complete: true, frames: null});
+  assert.deepStrictEqual([F.choice(unread, "zone", 2, null).scope, F.choice(unread, "zone", 2, null).pass.pass],
+    ["zone", 4]);
+  assert.deepStrictEqual([F.choice(unread, "warm", 2, null).scope, F.choice(unread, "warm", 2, null).pass.pass],
+    ["warm", 2]);
+  assert.deepStrictEqual([true, false, undefined].map(complete => F.flown({complete, duration_s: 60})),
+    [true, false, true]);
+  assert.deepStrictEqual([F.flown({complete: true, duration_s: null}), F.flown({duration_s: null}), F.flown(null)],
+    [true, false, false]);
+  // A time frame that has no frames for the zone in view is held, with its reason; the whole run never is.
+  assert.strictEqual(F.scopeOff(STOPPED(), "zone", 1), "The measured lap of this zone was not flown.");
+  assert.strictEqual(F.scopeOff(STOPPED(), "warm", 1), null);
+  assert.strictEqual(F.scopeOff(FAILED(), "zone", 1), "The measured lap of this zone was not flown.");
+  assert.strictEqual(F.scopeOff(FAILED(), "warm", 1), "The warm lap of this zone was not flown.");
+  assert.strictEqual(F.scopeOff(FAILED(), "flight", 1), null);
+  assert.deepStrictEqual(["zone", "warm"].map(id => F.scopeOff(RUN(), id, 2)), [null, null]);
+  const cold = {passes: RUN().passes.filter(pass => pass.measured)};
+  assert.strictEqual(F.scopeOff(cold, "warm", 1), "This run has no warm lap.");
+  assert.strictEqual(F.scopeOff({passes: []}, "zone", null), "This run flew no zone.");
+});
+
+/** The run answer of a timed run: one recording of a scene the player named. */
+const TIMED = () => ({run: "20261225T001423Z-rbench-fake-game-timed", mode: "timed", scene: "Beach", passes: [
+  {pass: 1, zone: 1, name: "Beach", measured: true, planned_s: 60, duration_s: 60.0, complete: true}],
+  start: [{step: "capture_started", text: "the frame capture started", at_s: 0, took_s: null},
+          {step: "first_event", text: "the countdown began", at_s: 0.0, took_s: 0.0},
+          {step: "first_flight", text: "the recording began", at_s: 10.0, took_s: 10.0},
+          {step: "finished", text: "the recording ended", at_s: 70.0, took_s: 60.0}]});
+
+test("a timed run: its recording and its whole run, in a recording's words", () => {
+  const run = TIMED();
+  assert.deepStrictEqual(plain(F.scopesOf(run)), [["zone", "Recording"], ["flight", "Whole run"]]);
+  assert.deepStrictEqual(plain(F.scopesOf(RUN())),
+    [["zone", "One zone"], ["warm", "Warm lap"], ["flight", "Whole run"]]);
+  assert.deepStrictEqual([F.choice(run, "zone", 1, null).scope, F.choice(run, "warm", 1, null).scope,
+                          F.choice(run, "flight", 1, null).scope], ["zone", "zone", "flight"]);
+  assert.strictEqual(F.scopeOff(run, "zone", 1), null);
+  run.passes[0].complete = false;
+  assert.strictEqual(F.scopeOff(run, "zone", 1), "The recording of this run did not end.");
+  // The card's sentence: a recording, and a whole run that began with the frame capture and a countdown.
+  assert.match(F.sentence("candles", 1, "zone", true), /^Each candle is one second of the recording: /);
+  const whole = F.sentence("candles", 5, "flight", true);
+  assert.match(whole, /^Each candle is 5 seconds of the run: .* from the start of the frame capture to its end\. /);
+  assert.match(whole, /Shaded parts are not measured: the countdown and what came after the recording\.$/);
+  assert.ok(!/game|zone|warm lap|flight/.test(whole.slice(whole.indexOf("Every frame"))), whole);
+  // The steps of the start count from the frame capture's start: the game was running before.
+  assert.strictEqual(F.startHead(run), "Since the frame capture started (s)");
+  assert.strictEqual(F.startHead(RUN()), "Since the game was started (s)");
+  assert.deepStrictEqual(plain(F.startRows(run.start)).map(row => row[0]),
+    ["The frame capture started", "The countdown began", "The recording began", "The recording ended"]);
+  // Single frames and the table view of the whole run.
+  const frames = {scope: "pass", mode: "timed", t_s: [0.28], ms: [35.8], part: [0], stutters: [], never_shown: [],
+                  parts: [{kind: "pass", pass: 1, zone: 1, name: "Beach", measured: true}]};
+  assert.deepStrictEqual(plain(F.frameWords(frames, 0, null)),
+    ["0.28 s of the recording", "one frame of 35.8 ms", "no stutter"]);
+  const all = {scope: "run", mode: "timed", t_s: [4.0, 12.5], ms: [33.0, 32.0], part: [0, 1], stutters: [],
+               never_shown: [],
+               parts: [{kind: "before", zone: null, measured: false, from_s: 0.03, to_s: 10.0},
+                       {kind: "pass", zone: 1, name: "Beach", measured: true, from_s: 10.0, to_s: 70.0}]};
+  assert.strictEqual(F.frameWords(all, 0, null)[0], "4.00 s of the run (0:04): before the recording, not measured");
+  assert.strictEqual(F.frameWords(all, 1, null)[0], "12.50 s of the run (0:13): the recording");
+});
+
 test("the step the page asks for: a pass, the whole flight, a zoomed window", () => {
   assert.strictEqual(F.stepOf(60.04, 830, "pass", STEPS), 1);            // a second a candle at every width
   assert.strictEqual(F.stepOf(60.04, 300, "pass", STEPS), 1);
@@ -158,7 +250,9 @@ test("zooming and moving a window stay inside the time frame, wherever it begins
 test("the card's sentence says the step in words", () => {
   assert.match(F.sentence("candles", 1, "zone"), /^Each candle is one second of the flight: /);
   assert.match(F.sentence("candles", 0.25, "zone"), /^Each candle is a quarter of a second of the flight: /);
-  assert.match(F.sentence("candles", 5, "flight"), /^Each candle is 5 seconds of the flight: .* Shaded parts are not /);
+  // The whole run is not "the flight": a flight is one pass through one zone, as the steps of the start say it.
+  assert.match(F.sentence("candles", 5, "flight"), /^Each candle is 5 seconds of the run: .* Shaded parts are not /);
+  assert.match(F.sentence("candles", 5, "flight"), /Every frame of the recording, from the start of the game to /);
   assert.match(F.sentence("line", 1, "zone"), /^The line is the median frame time, second by second \(half /);
   assert.match(F.sentence("line", 0.5, "warm"),
     /in steps of half a second .* The warm lap is flown before measuring\./);
@@ -182,6 +276,21 @@ test("the change against the base, as the line above the chart says it", () => {
   // The word is the engine's; a word that is no direction names the base after it.
   assert.strictEqual(F.changeLine({fps_pct: 0.6, word: "within the noise", marked: false, why: [], against: build}),
     "Within the noise (+0.6 %), against the base (build alder v1.0.0, median of 4 runs).");
+  // Inside the noise because the base's own runs lie far apart: a sentence of its own says how far.
+  const wide = Object.assign({}, build, {runs: 3, spread_fps_pct: 32.6, spread_p50_pct: 30.1});
+  assert.strictEqual(F.changeLine({fps_pct: 13.23, word: "within the noise", marked: false, why: [], against: wide}),
+    "Within the noise (+13.2 %), against the base (build alder v1.0.0, median of 3 runs). "
+    + "The base's 3 runs differ by 32.6 %.");
+  // ... and by the median frame time's spread, where the change is not inside the frame rate's.
+  const median = Object.assign({}, wide, {spread_p50_pct: 47.2});
+  assert.strictEqual(F.changeLine({fps_pct: 45.54, word: "within the noise", marked: false, why: [], against: median}),
+    "Within the noise (+45.5 %), against the base (build alder v1.0.0, median of 3 runs). "
+    + "The base's 3 runs differ by 32.6 %, and by 47.2 % in the median frame time.");
+  const tight = Object.assign({}, build, {spread_fps_pct: 1.4, spread_p50_pct: 1.2});
+  assert.strictEqual(F.changeLine({fps_pct: 0.6, word: "within the noise", marked: false, why: [], against: tight}),
+    "Within the noise (+0.6 %), against the base (build alder v1.0.0, median of 4 runs).");
+  assert.strictEqual(F.changeLine(Object.assign({}, faster, {against: wide})),
+    "9.8 % faster than the base (build alder v1.0.0, median of 3 runs).");
   assert.strictEqual(F.changeLine({word: "the base", marked: false, why: []}), "This is the base.");
   assert.strictEqual(F.changeLine({word: null, marked: false, why: ["There is nothing to set this row against."]}),
     "There is nothing to set this row against.");
@@ -257,6 +366,10 @@ test("a window of the candles keeps the stretches whose middle lies in it", () =
   assert.deepStrictEqual(plain(all.s), [23.0, 24.0, 25.0], "the answer itself is not changed");
   assert.deepStrictEqual(plain(F.cut(all, 0, 60).s), [23.0, 24.0, 25.0]);
   assert.deepStrictEqual(plain(F.cut(all, 40, 50).s), []);
+  // By the middle, at both ends: a stretch whose middle is the window's edge is in, one that only reaches in is out.
+  assert.deepStrictEqual(plain(F.cut(all, 23.5, 25.5).s), [23.0, 24.0, 25.0]);
+  assert.deepStrictEqual(plain(F.cut(all, 23.51, 25.49).s), [24.0]);
+  assert.deepStrictEqual(plain(F.cut(all, 23.2, 24.7).s), [23.0, 24.0]);
 });
 
 test("the read-out of a stretch, and of a whole-flight stretch", () => {
@@ -287,6 +400,46 @@ test("the read-out of a stretch, and of a whole-flight stretch", () => {
   assert.strictEqual(F.markSentence({text: "It ends already.", about: false}), "It ends already.");
 });
 
+test("the wheel zooms by the distance it turned, not by the number of its events", () => {
+  // One notch of a mouse wheel (100 px) is a fifth, as before.
+  assert.strictEqual(F.wheelZoom(100, 0), 1.25);
+  assert.ok(Math.abs(F.wheelZoom(-100, 0) - 0.8) < 1e-12);
+  // A precision touchpad: twenty events of 3 px for one short move are 60 px, less than one notch. One full step
+  // an event took a zone of 60 s down to 0.7 s (0.8 twenty times over).
+  let length = 60;
+  for (let n = 0; n < 20; n++) length *= F.wheelZoom(-3, 0);
+  assert.ok(Math.abs(length / 60 - Math.pow(1.25, -0.6)) < 1e-9 && length > 52, "60 s became " + length + " s");
+  // One event never counts for more than a notch (a wheel that spins free), whatever its unit.
+  assert.deepStrictEqual([F.wheelNotches(480, 0), F.wheelNotches(-480, 0)], [1, -1]);
+  // lines (three are a notch), pages
+  assert.deepStrictEqual([F.wheelNotches(3, 1), F.wheelNotches(1, 2), F.wheelNotches(-1, 2)], [1, 1, -1]);
+  assert.ok(Math.abs(F.wheelNotches(1, 1) - 1 / 3) < 1e-12);
+  assert.deepStrictEqual([F.wheelNotches(0, 0), F.wheelNotches(undefined, 0), F.wheelZoom(0, 0)], [0, 0, 1]);
+});
+
+test("what the legend explains of the lane's boxes besides the letters, and which notes the run's line shows", () => {
+  const x = t => t * 10;                                  // 10 px a second
+  const at = (kind, at_s, about) => ({kind, at_s, about: !!about, text: kind});
+  // one kind in a box: its letter; several kinds close together: their number; a rough mark: "~"
+  assert.deepStrictEqual(plain(F.boxKinds(F.joinMarks([at("hitch", 1), at("hitch", 1.5), at("stall", 9)], x))),
+    {number: false, rough: false});
+  assert.deepStrictEqual(plain(F.boxKinds(F.joinMarks([at("hitch", 1), at("stall", 1.5)], x))),
+    {number: true, rough: false});
+  assert.deepStrictEqual(plain(F.boxKinds(F.joinMarks([at("note", 1, true), at("stall", 9)], x))),
+    {number: false, rough: true});
+  assert.deepStrictEqual(plain(F.boxKinds(F.joinMarks([at("note", 1, true), at("start_step", 1.2)], x))),
+    {number: true, rough: true});
+  assert.deepStrictEqual(plain(F.boxKinds([])), {number: false, rough: false});
+  assert.deepStrictEqual(plain(F.boxKinds(null)), {number: false, rough: false});
+  // "warm lap: not measured" is a tag of the run's line in the warm lap. In the whole run, where the engine sends
+  // the note for every run with a warm lap, it would mark the whole view; the plot labels each lap there.
+  const note = "warm lap: not measured";
+  assert.deepStrictEqual(plain(F.notesOf({scope: "pass", notes: [note]})), [note]);
+  assert.deepStrictEqual(plain(F.notesOf({scope: "run", notes: [note]})), []);
+  assert.deepStrictEqual(plain(F.notesOf({scope: "pass", notes: []})), []);
+  assert.deepStrictEqual([plain(F.notesOf(null)), plain(F.notesOf({scope: "pass"}))], [[], []]);
+});
+
 test("the rows of the table view, with the lower charts' series and the marks' sentences", () => {
   const marks = F.inWindow(MARKS(), 0, 60, ["stall"]).marks;
   const table = F.tableOf(Object.assign(CANDLES(), {series: MARKS().series}), marks);
@@ -308,7 +461,7 @@ test("the rows of the table view, with the lower charts' series and the marks' s
   assert.deepStrictEqual(plain(bare.slice(11)), ["-", "-", "-", "-", ""]);
   // The whole flight: the time of the recording, and where the stretch lies.
   const flight = F.tableOf(FLIGHT(), []);
-  assert.deepStrictEqual(plain(flight.head.slice(0, 2)), ["Time of the recording", "Part of the flight"]);
+  assert.deepStrictEqual(plain(flight.head.slice(0, 2)), ["Time of the recording", "Part of the run"]);
   assert.deepStrictEqual(plain(flight.rows.map(row => row.slice(0, 2))),
     [["11:30-11:35", "zone 2, measured lap, 21-26 s of the zone"], ["12:10-12:15", "between two zones, not measured"]]);
   assert.strictEqual(flight.rows[1][8].text, "-", "no stutter count between two flights");

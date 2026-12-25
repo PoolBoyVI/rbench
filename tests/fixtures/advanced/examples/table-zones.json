@@ -29,11 +29,13 @@
   "data": [
    {
     "key": "20261203T101000Z-alder-a#4", "run": "20261203T101000Z-alder-a", "zone": 2, "pass": 4, "runner": "alder",
-    "verdict": "invalid", "status": "complete", "frames_state": "ready", "problem": null,
+    "verdict": "invalid", "status": "complete", "mode": "route", "scene": null, "frames_state": "ready",
+    "problem": null,
     "cells": ["alder", "v1.1.0 (release, exe 1a1a1a1a)", 2, 56.87347537011241, 3, 365.2772, 7.72020920817722]},
    {
     "key": "20261203T100000Z-alder-a#3", "run": "20261203T100000Z-alder-a", "zone": 1, "pass": 3, "runner": "alder",
-    "verdict": "valid_with_warnings", "status": "complete", "frames_state": "ready", "problem": null,
+    "verdict": "valid_with_warnings", "status": "complete", "mode": "route", "scene": null, "frames_state": "ready",
+    "problem": null,
     "cells": ["alder", "v1.0.0 (release, exe 0a0a0a0a)", 1, 55.5444050993822, 2, 97.63990000000001, 5.561778682959948]}],
   "base": null,
   "index": {"runs": 2, "read": 2, "building": false, "frames_read": 2, "frames_to_read": 0, "problem": null},

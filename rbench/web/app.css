@@ -365,6 +365,10 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:22px;background:var(--surface);z-index:1}
 .adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}
 .adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}
+/* Grey words on the selected ground, and the search field's only label, in a grey that can be read there (4.5 to 1
+   and more). */
+main.adv tr.sel .muted,.adv-watch li.sel .muted{color:var(--text-2)}
+main.adv input::placeholder{color:var(--text-3);opacity:1}
 .adv-scroll tr.click:hover td:not(.adv-cell){background:var(--surface-2)}
 /* The focus ring of a row is drawn on its cells: the two sticky first cells lie over an outline of the row itself. */
 .adv-scroll tr:focus-visible{outline:none}
@@ -378,6 +382,11 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-sort:hover,th[aria-sort] .adv-sort{color:var(--text)}
 .adv-sortmark{font-size:8px;line-height:14px}
 .adv-clip{display:inline-block;max-width:100px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+/* A label of up to 200 characters and a long runner name are cut in the table: the figures stay in sight. */
+.adv-clip.wide{max-width:260px}
+.adv-table td.adv-runner .rn{display:inline-block;max-width:200px;overflow:hidden;text-overflow:ellipsis;
+  vertical-align:bottom}
+.adv-table td.adv-runner .rn .sw{margin-right:6px}
 .adv-filters{margin:0 0 8px}
 .adv-fchip{display:inline-flex;border:1px solid var(--line-strong);border-radius:7px;background:var(--surface-2);
   font-size:12.5px;overflow:hidden}
@@ -422,6 +431,8 @@ table.adv-map{width:auto}
 .adv-scale .adv-cell.differs{outline-offset:-1px;margin-left:10px}
 .adv-scale .adv-cell.none{min-width:0;padding:1px 4px;margin-left:10px}
 .adv-scale{display:flex;flex-wrap:wrap;align-items:center;gap:3px;margin:8px 0}
+/* a sample of the key and its words stay on one line */
+.adv-scale .adv-pair{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
 .adv-scale .adv-cell{padding:1px 8px;border-radius:3px;min-width:40px;text-align:center}
 .adv-scale .muted{margin:0 6px}
 .adv-watch{list-style:none;margin:0;padding:0}
@@ -472,6 +483,9 @@ main.adv .chip.adv-markchip[aria-pressed="false"]{opacity:.55;text-decoration:li
 .adv-runkey{display:inline-flex;align-items:center;gap:6px;padding-right:8px}
 .adv-key{flex:none}
 .adv-cols{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+/* The dialog "Columns" lists a hundred columns: each of its two lists moves in a box of its own, so that the dialog
+   is no taller than the window and its buttons (in its head) stay in sight. */
+.adv-colbox{max-height:calc(100vh - 290px);min-height:160px;overflow:auto;padding-right:6px}
 .adv-cols fieldset{margin:0 0 8px}
 .adv-colpick{display:flex;gap:8px;align-items:flex-start;padding:3px 0;cursor:pointer;font-size:13px}
 .adv-colpick input{margin-top:2px;flex:none}

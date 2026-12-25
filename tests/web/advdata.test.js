@@ -101,6 +101,16 @@ test("a run's id is written into the path as one part of it", async () => {
   assert.deepStrictEqual(asked, [["GET", "/api/advanced/runs/a%20run%2Fwith%3Fsigns"]]);
 });
 
+test("... in every question that names a run: the stretches, single frames, the marks and their window", async () => {
+  const id = "a run/with?signs", part = "/api/advanced/runs/a%20run%2Fwith%3Fsigns";
+  const {data, asked} = page({["GET " + part + "/marks"]: {left_out: 2, marks: []}});
+  await data.candles(id, {pass: 4}, {step: 1});
+  await data.frames(id, {whole: true}, {from: 1, to: 2});
+  await data.marks(id, {pass: 4}, {from: 1, to: 2});
+  assert.deepStrictEqual(asked.map(entry => entry[1]), [part + "/candles?pass=4&step=1",
+    part + "/frames?whole=1&from=1&to=2", part + "/marks?pass=4", part + "/marks?pass=4&from=1&to=2"]);
+});
+
 test("what is asked once is kept", async () => {
   const {data, asked} = page({"GET /api/advanced/live": {frames: {state: "off", note: null}},
                               "GET /api/advanced/page": {settings: SETTINGS(), problem: null, saved: false}});
@@ -203,7 +213,7 @@ test("a save asked for while a measured pass flies is held, and sent once when i
   assert.strictEqual(puts(asked).length, 1, "it is sent once");
 });
 
-test("a save the engine refuses is said once and tried again with the next change only", async () => {
+test("a save the engine refuses is tried again with the next change only", async () => {
   const refusal = new Error("the page's settings cannot be saved by this build of rbench");
   const {data, time, asked, toasts, events} = page({
     "GET /api/advanced/page": {settings: SETTINGS(), problem: null}, "PUT /api/advanced/page": refusal});
@@ -219,7 +229,109 @@ test("a save the engine refuses is said once and tried again with the next chang
   time.tick(500);
   await settle();
   assert.strictEqual(puts(asked).length, 2);
-  assert.deepStrictEqual(toasts, ["The settings of this page were not saved: " + refusal.message]);
+  assert.strictEqual(toasts[0], "The settings of this page were not saved: " + refusal.message);
+});
+
+test("a refused save is said once while its words are on screen, and again for a later change", async () => {
+  // Said once only, a user went on changing the page (a layout, a watched run) and found none of it kept.
+  const refusal = new Error("the page's settings: table: the search text holds a control character");
+  const words = "The settings of this page were not saved: " + refusal.message;
+  let refuse = true;
+  const {data, time, asked, toasts} = page({
+    "GET /api/advanced/page": {settings: SETTINGS(), problem: null},
+    "PUT /api/advanced/page": () => { if (refuse) throw refusal; return {settings: SETTINGS(), problem: null}; }});
+  await data.page();
+  const change = async text => {
+    data.set(settings => { settings.table.q = text; });
+    time.tick(500);
+    await settle();
+  };
+  await change("a");
+  assert.deepStrictEqual(toasts, [words]);
+  await change("ab");                                   // two seconds later the first words still stand: not twice
+  time.tick(1500);
+  await change("abc");
+  assert.deepStrictEqual([puts(asked).length, toasts.length], [3, 1]);
+  time.tick(20000);                                     // long after they went: the next refusal is said again
+  await change("abcd");
+  assert.deepStrictEqual([puts(asked).length, toasts.length], [4, 2]);
+  // a save that went through ends it: a later refusal is new, also right away
+  refuse = false;
+  await change("abcde");
+  refuse = true;
+  await change("abcdef");
+  assert.deepStrictEqual([puts(asked).length, toasts.length], [6, 3]);
+});
+
+test("a base that is no longer there: the rows are asked against the build before, and the page says why", async () => {
+  const kept = SETTINGS();
+  kept.base = {kind: "run", id: RUN};
+  const gone = base => Object.assign(new Error(base.kind === "run" ? "no run '" + base.id + "'"
+    : "The build unknown of alder has no valid flight to set rows against."), {status: 404});
+  let broken = null;
+  const {data, time, asked, toasts} = page({
+    "GET /api/advanced/page": {settings: kept, problem: null},
+    "PUT /api/advanced/page": body => ({settings: body, problem: null}),
+    "POST /api/advanced/table": body => {
+      if (broken) throw broken;
+      if (body.base && ["run", "build"].includes(body.base.kind) && !body.base.fine) throw gone(body.base);
+      return {data: [{run: "r1"}], base: body.base || null, index: {building: false}};
+    }});
+  await data.page();
+  const heard = [];
+  data.on(what => heard.push(what));
+  assert.strictEqual(data.baseProblem(), null);
+  // The table's question, with the settings' base: refused, asked again against the first base, answered.
+  const answer = await data.table({rows: "runs", columns: ["fps"], base: data.base()});
+  assert.deepStrictEqual(plain(answer.data), [{run: "r1"}]);
+  const posts = asked.filter(entry => entry[0] === "POST").map(entry => entry[2].base);
+  assert.deepStrictEqual(posts, [{kind: "run", id: RUN}, {kind: "build_before"}]);
+  assert.deepStrictEqual(heard, ["base"], "every part that shows a change asks again");
+  assert.deepStrictEqual(plain(data.base()), {kind: "build_before"});
+  assert.match(data.baseProblem(), /^The run that is the base is no longer there\. .* against the build before /);
+  assert.ok(!data.baseProblem().includes(RUN), "no raw run id in the sentence");
+  // The settings keep the user's base (the folder may come back), and nothing is written or shown as an error.
+  assert.deepStrictEqual(plain(data.settings.base), {kind: "run", id: RUN});
+  time.tick(5000);
+  await settle();
+  assert.deepStrictEqual([puts(asked).length, toasts.length], [0, 0]);
+  // A second part that asked with the old base at the same moment is answered too, without a second notice.
+  await data.table({rows: "runs", runs: [RUN], base: {kind: "run", id: RUN}});
+  assert.deepStrictEqual(heard, ["base"]);
+  // The tab is shown again: the kept base is tried once more (and refused again here).
+  data.shown();
+  assert.deepStrictEqual(plain(data.base()), {kind: "run", id: RUN});
+  await data.table({rows: "runs", base: data.base()});
+  assert.deepStrictEqual(plain(data.base()), {kind: "build_before"});
+  // A build without a valid flight has its own sentence; choosing another base ends the note.
+  data.set(settings => { settings.base = {kind: "build", runner: "alder", build: "unknown"}; });
+  assert.strictEqual(data.baseProblem(), null);
+  await data.table({rows: "runs", base: data.base()});
+  assert.match(data.baseProblem(), /^The build that is the base has no valid flight\. /);
+  data.set(settings => { settings.base = null; });
+  assert.strictEqual(data.baseProblem(), null);
+  assert.deepStrictEqual(plain(data.base()), {kind: "build_before"});
+  // Every other failure is the asker's to show: a fault of the engine, and a 404 that is not about the base.
+  broken = Object.assign(new Error("TypeError: unhashable type: 'list'"), {status: 500});
+  data.set(settings => { settings.base = {kind: "run", id: RUN, fine: true}; });
+  await assert.rejects(data.table({rows: "runs", base: data.base()}), /unhashable/);
+  broken = Object.assign(new Error("no such thing"), {status: 404});
+  await assert.rejects(data.table({rows: "runs", base: {kind: "previous"}}), /no such thing/);
+  await assert.rejects(data.table({rows: "runs"}), /no such thing/);
+  assert.strictEqual(data.baseProblem(), null);
+});
+
+test("a selection that is dropped: no run is selected, the address is the screen's own", () => {
+  const {data, hashes} = page();
+  const heard = [];
+  data.on(what => heard.push(what));
+  data.unselect();
+  assert.deepStrictEqual([heard.length, hashes.length], [0, 0], "nothing was selected: nothing changes");
+  data.select(RUN, 9);
+  data.unselect();
+  assert.strictEqual(data.sel, null);
+  assert.deepStrictEqual(plain(hashes), [["advanced", "runs", RUN, 9], ["advanced"]]);
+  assert.deepStrictEqual(heard, ["sel", "sel"]);
 });
 
 test("the settings as they were at first", async () => {

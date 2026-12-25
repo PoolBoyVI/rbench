@@ -224,17 +224,43 @@ class ForceAfterStopTest(unittest.TestCase):
         self.assertTrue(self.run.hurry)
 
     def test_the_file_is_read_at_most_once_a_second(self):
-        lock.write_stop(self.work, by="user", force=False)
-        self.run.should_abort()
-        lock.write_stop(self.work, by="user", force=True)
+        """On a clock of the test's own: nothing here hangs on how long a write of the stop file takes. (On Windows
+        a scanner can hold the file for a moment, and a practice run's second look is due a twentieth of a second
+        after its first.)"""
+        at = [5000.0]
+        clock = mock.Mock(wraps=time)
+        clock.perf_counter = lambda: at[0]
         reads = []
         real = lock.read_stop
-        with mock.patch.object(lock, "read_stop", side_effect=lambda work: reads.append(work) or real(work)):
+
+        def ask():
             for _ in range(20):
                 self.run.hurried()
                 self.run.should_abort()
-        self.assertEqual(reads, [], "read within the second after the first look")
-        self.assertFalse(self.run.hurry)
+        with mock.patch.object(runone, "time", clock), \
+                mock.patch.object(lock, "read_stop", side_effect=lambda work: reads.append(work) or real(work)):
+            lock.write_stop(self.work, by="user", force=False)
+            self.run.should_abort()
+            self.assertEqual(len(reads), 1, "the first look finds the stop")
+            first = self.run.stop_look_s        # a practice run looks again sooner than a real one, the first time
+            ask()
+            at[0] = 5000.0 + 0.8 * first
+            ask()
+            self.assertEqual(len(reads), 1, "not read again before the next look is due")
+            at[0] = 5000.0 + 1.2 * first
+            ask()
+            self.assertEqual((len(reads), self.run.hurry), (2, False), "read once when the look is due")
+            # From here on once a second: a forced stop written now is seen by the look after that second.
+            lock.write_stop(self.work, by="user", force=True)
+            at[0] += 0.9
+            ask()
+            self.assertEqual((len(reads), self.run.hurry), (2, False), "read within the second after a look")
+            at[0] += 0.2
+            ask()
+            self.assertEqual((len(reads), self.run.hurry), (3, True))
+            at[0] += 5.0
+            ask()
+            self.assertEqual(len(reads), 3, "nothing is looked for once the stop is a forced one")
 
     def test_no_stop_requested_no_file_read_by_hurried(self):
         with mock.patch.object(lock, "read_stop", side_effect=AssertionError("no stop under way")):
@@ -1549,9 +1575,15 @@ class HarnessTest(unittest.TestCase):
         def stop_soon(work):
             if core_support.wait_for(lambda: core_support.lock_exists(work) and
                                      (lock.read_lock(lock.lock_path(work)) or {}).get("runner_pid"), 60):
-                # A fake run looks for a stop many times a second: the stand-in gets the time to open its window
-                # first, so that it is closed in order (exit code 0) and not ended while it starts.
-                time.sleep(1.0)
+                # A fake run looks for a stop many times a second: the stand-in must be up first (its first lines
+                # written, its window made), so that it is closed in order (exit code 0) and not ended while it
+                # starts. Waited for, not slept for: how long a new process takes for that is the PC's business.
+                def up():
+                    pid = (lock.read_lock(lock.lock_path(work)) or {}).get("runner_pid")
+                    log = os.path.join(core_support.latest_run_dir(work) or work, "runner.log")
+                    return (bool(pid) and os.path.isfile(log) and os.path.getsize(log) > 0
+                            and bool(runone.winutil.find_main_window(pid)))
+                core_support.wait_for(up, 30)
                 with open(lock.stop_path(work), "w", encoding="utf-8") as handle:
                     handle.write("now\n")
 

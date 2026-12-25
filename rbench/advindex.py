@@ -19,6 +19,12 @@ What keeps the index cheap beside a benchmark: the runs folder is looked at ever
 made only by refresh(make=True) and only for as long as its budget lasts, a large log of the game is left for a
 quiet moment (read_logs=False), and peek() answers for one run without waiting for the rest.
 
+What one odd folder must never do is take the table down for every run: a record of a shape nobody expected is a
+row with a "problem" (told without any folder of the user), a condition that is no text and a figure that is no
+number are made harmless where the entry is made, a folder whose name is no run's is not listed, and a runs
+folder that cannot be listed for a moment changes nothing. A run whose record still says that it is being flown
+while no live run of the data folder names it has the status DID_NOT_END: its rbench was ended hard.
+
 Whether two rows would be ranked together, and the word for a change, come from report.py's own rule
 (report.pair_words, report.pair_reading): this page shows a change and never ranks. Standard library only.
 """
@@ -28,7 +34,7 @@ import os
 import threading
 import time
 
-from . import advcache, fileio, logcheck, memory, presets, report, scenario
+from . import advcache, export, fileio, logcheck, memory, presets, report, scenario
 
 INDEX_SCHEMA = "rbench-advanced-index-1"
 INDEX_NAME = "index.jsonl"
@@ -229,6 +235,7 @@ NOTE_OLD_MEMORY = ("Runs made before this version of rbench kept the highest mem
                    "not of each zone.")
 # The sentences of a change's "why".
 NOTHING_TO_SET_AGAINST = "There is nothing to set this row against."
+TIMED_ALONE = "A timed run is not set against the run or the build before it: choose a run as the base."
 NO_BUILD = "unknown"        # report.build_of's key of a run that recorded no build, no exe and no version
 CAPPED = "The game's 60 fps limit shaped part of this flight: Compare would call no lead."
 # What the kept list says of itself when it could not be used as it was (Index.state()["problem"]).
@@ -237,6 +244,13 @@ DAMAGED_FILE = ("The list of runs kept by rbench was damaged or made by another 
                 "runs.")
 NOT_READABLE = "The list of runs kept by rbench could not be read (%s). It is made again from the runs."
 NOT_KEPT = "The list of runs could not be kept on disk (%s). The table still works."
+NOT_LISTED = "The runs folder could not be read just now (%s). The runs listed are those rbench knew before."
+# A note of the table: folders the page's own routes could not open are not listed at all.
+NOTE_ODD_NAMES = ("%d folder(s) of the runs folder are not listed: a run folder's name has only letters, digits, "
+                  "'.', '_' and '-' (a copy made in Explorer gets a blank). Rename such a folder to see it here.")
+# The status of a run whose record still says that it is being flown while nothing flies it: its rbench was ended
+# hard. The record is left as it is; the page reads this word like any status of a run that ended badly.
+DID_NOT_END = "did_not_end"
 
 VALID = ("valid", "valid_with_warnings")
 _STATUS_ORDER = {"pass": 0, "warn": 1, "unknown": 2, "fail": 3}
@@ -246,6 +260,9 @@ START_STEPS = (("capture_started", "the frame capture started"), ("runner_starte
                ("hook_ready", "the flight code was ready"), ("first_event", "the game was in the world"),
                ("first_flight", "the first flight began"), ("finished", "the last flight was over"),
                ("runner_exited", "the game had closed"))
+# ... and of a timed run: rbench starts no game there and flies nothing. The capture's start is its zero.
+TIMED_STEPS = (("capture_started", "the frame capture started"), ("first_event", "the countdown began"),
+               ("first_flight", "the recording began"), ("finished", "the recording ended"))
 
 _lock = threading.Lock()
 _indexes = {}
@@ -281,6 +298,24 @@ def _said(value):
     return text if len(text) <= 40 else text[:37] + "..."
 
 
+def _plain(value):
+    """A condition as something that can be kept, compared and shown: None, a text, true or false and a finite number
+    stay as they are. Whatever else a run's file holds in such a place (a list, an object, an infinity) becomes its
+    text, so that the run stays a row and differs from a run that has the plain value."""
+    if value is None or isinstance(value, (str, bool)) or _number(value) is not None:
+        return value
+    try:
+        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _plain_conditions(values):
+    """Whether a kept line's conditions are what _plain leaves: one value for each field, none a list or an object."""
+    return isinstance(values, list) and len(values) == len(report.KEY_FIELDS) \
+        and all(value is None or isinstance(value, (str, bool)) or _number(value) is not None for value in values)
+
+
 def _dict(value):
     return value if isinstance(value, dict) else {}
 
@@ -290,7 +325,8 @@ def _dicts(value):
 
 
 def _ticks(value):
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+    """A counter stamp of a run's record, or None for what is none (also a whole number no counter can reach)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2 ** 63 else None
 
 
 def source_stats(run_dir):
@@ -419,11 +455,27 @@ def _live_cells(run):
     return (_number(_dict(live.get("frames")).get("bytes")) or 0) > 0, _number(live.get("asked"))
 
 
-def entry_of(run_dir, read_log=True):
+def _problem(error, run_dir):
+    """What went wrong with a run folder, fit for a page people take pictures of (the marks' rule): a system error
+    by its own reason, without the file's path; any other text as rbench's exports would write it, with no folder
+    and no name of the user or of the PC."""
+    name = type(error).__name__
+    if isinstance(error, OSError):
+        return "%s: %s" % (name, error.strerror or "the folder could not be read")
+    try:
+        cleaner = export.Sanitizer({"runs_dir": os.path.dirname(os.path.abspath(str(run_dir)))}, run_dirs=[run_dir])
+        return "%s: %s" % (name, cleaner.text(error))
+    except Exception:                   # the sentence is an extra: the row must still be made
+        return name
+
+
+def entry_of(run_dir, read_log=True, flies=None):
     """The index entry of one run folder, from run.json, results.json, checks.json, the game's log and the memory
     readings: no frame file is read. With read_log False a game's log larger than logcheck.QUIET_LOG_BYTES is not
-    read (a benchmark runs): the entry then says "log_read": false and has no figures of the log. Never raises: a
-    folder that cannot be read gives an entry with "problem" and the verdict "invalid", as report.run_summary does."""
+    read (a benchmark runs): the entry then says "log_read": false and has no figures of the log. flies(run_dir,
+    record) says whether a run whose record has a live status is really being flown; one that is not has the status
+    DID_NOT_END (None: the record's word stands). Never raises: a folder that cannot be read gives an entry with
+    "problem" and the verdict "invalid", as report.run_summary does."""
     name = os.path.basename(os.path.normpath(str(run_dir)))
     made = source_stats(run_dir)
     try:
@@ -452,16 +504,20 @@ def entry_of(run_dir, read_log=True):
                             if window), default=None)
         frames_read, asked = _live_cells(run)
         flags = report.run_flags(run)
+        status = summary.get("status")
+        if status in report.LIVE_STATUSES and flies is not None and not flies(run_dir, run):
+            status = DID_NOT_END
         cells = {
             "created_utc": summary.get("created_utc"), "runner": summary.get("runner"),
             "runner_name": summary.get("runner_name"), "build": summary.get("build"),
             "build_label": summary.get("build_label"), "preset": summary.get("preset"),
-            "label": summary.get("label") or "", "verdict": summary.get("verdict"), "status": summary.get("status"),
-            "mode": summary.get("mode"), "start": summary.get("start"), "job": summary.get("job"),
+            "label": summary.get("label") or "", "verdict": summary.get("verdict"), "status": status,
+            "mode": summary.get("mode"), "scene": summary.get("scene"), "start": summary.get("start"),
+            "job": summary.get("job"),
             "repeat": job.get("repeat") if _number(job.get("repeat")) is not None else None,
             "zones": summary.get("zones") or [], "warm_lap": summary.get("warm_lap"),
             "weather": summary.get("weather"), "practice": "fake" in flags or isinstance(run.get("fake"), dict),
-            "fps": summary.get("fps_mean_of_zones"), "fps_pooled": _number(overall.get("fps_mean")),
+            "fps": _number(summary.get("fps_mean_of_zones")), "fps_pooled": _number(overall.get("fps_mean")),
             "p50_ms": _number(overall.get("frametime_p50_ms")), "seconds": _number(overall.get("window_s")) or None,
             "frames": _number(overall.get("samples")) or None,
             "low_1pct_fps": _number(overall.get("low_1pct_fps")),
@@ -470,8 +526,8 @@ def entry_of(run_dir, read_log=True):
             "p99_9_ms": _number(overall.get("frametime_p99_9_ms")), "worst_ms": _number(overall.get("worst_frame_ms")),
             "frames_over_100ms": _number(overall.get("frames_over_100ms")) if zones_in else None,
             "stutters": None, "stutter_lost_ms": None, "stutter_longest_ms": None, "unevenness_pct": None,
-            "vram_mb": found.get("vram_mb"), "ram_mb": found.get("ram_mb"),
-            "card_used_mb": found.get("card_used_mb"), "card_mb": found.get("card_mb"),
+            "vram_mb": _number(found.get("vram_mb")), "ram_mb": _number(found.get("ram_mb")),
+            "card_used_mb": _number(found.get("card_used_mb")), "card_mb": _number(found.get("card_mb")),
             "card_share_pct": round(100.0 * share, 1) if share is not None else None,
             "memory_looks": len(looks["rows"]) if looks else None,
             # Each zone's share counts by its presents, so the run's figure is that of all its presents together.
@@ -493,14 +549,14 @@ def entry_of(run_dir, read_log=True):
             values = [zone[figure] for zone in zones if zone.get(figure) is not None]
             cells[figure] = how(values) if values else None
         return {"id": name, "from": made, "frame_from": {"frames": key["frames"], "events": key["events"]},
-                "run": cells, "zones": zones, "cond": [conditions.get(field) for field in report.KEY_FIELDS],
+                "run": cells, "zones": zones, "cond": [_plain(conditions.get(field)) for field in report.KEY_FIELDS],
                 "plan": key["plan"], "frames": None, "has_frames": key["frames"] is not None, "log_read": log_read,
                 "reasons": verdict["reasons"][:1], "problem": None}
     except Exception as error:          # one damaged folder must not take the table down
         return {"id": name, "from": made, "frame_from": {"frames": None, "events": None},
                 "run": {"verdict": "invalid", "status": None}, "zones": [],
                 "cond": [None] * len(report.KEY_FIELDS), "plan": None, "frames": None, "has_frames": False,
-                "log_read": True, "reasons": [], "problem": "%s: %s" % (type(error).__name__, error)}
+                "log_read": True, "reasons": [], "problem": _problem(error, run_dir)}
 
 
 def frames_part(header):
@@ -596,14 +652,17 @@ class Index:
         self._lines = 0
         self._checked_at = None
         self._frames_read = self._frames_to_read = 0
-        self._load_problem = self._write_problem = None
+        self._load_problem = self._write_problem = self._look_problem = None
+        self._bad_lines = 0
+        self.unlisted = 0                   # folders of the runs folder whose name is no run's (see _look)
         self._log_waits = set()             # the runs whose large log was not read beside a benchmark
         self._cache_seen = {}               # run id to its frame cache file as a look last found it
 
     # ---- the file: opened for each load, append and rewriting, and closed before the call returns
 
     def _load(self):
-        """(entries, lines, problem) of the file as it is."""
+        """(entries, lines, problem) of the file as it is. self._bad_lines: how many of its lines were damaged."""
+        self._bad_lines = 0
         try:
             with open(self.path, "rb") as handle:
                 rows = handle.read().split(b"\n")
@@ -634,11 +693,11 @@ class Index:
                 entries.pop(entry["id"], None)
             elif isinstance(entry.get("run"), dict) and isinstance(entry.get("zones"), list) \
                     and all(isinstance(zone, dict) for zone in entry["zones"]) \
-                    and isinstance(entry.get("frame_from"), dict) and isinstance(entry.get("cond"), list) \
-                    and len(entry["cond"]) == len(report.KEY_FIELDS):
+                    and isinstance(entry.get("frame_from"), dict) and _plain_conditions(entry.get("cond")):
                 entries[entry["id"]] = _share_conditions(entry)
             else:
                 bad += 1
+        self._bad_lines = bad
         return entries, lines, DAMAGED_LINES % bad if bad else None
 
     def _ensure_loaded(self):
@@ -649,6 +708,10 @@ class Index:
                 self._log_waits = {name for name, entry in self.entries.items() if not entry.get("log_read", True)}
                 self._count()
                 self._loaded = True
+                if self._bad_lines:
+                    # A line that was cut (the app was ended while it wrote) would be counted at every start, and
+                    # the next line written would be glued to it: the file is written anew without it, once.
+                    self.compact()
 
     @staticmethod
     def _remove(path):
@@ -721,17 +784,30 @@ class Index:
             self._work.release()
         return self.state()
 
+    def _flies(self, run_dir, run):
+        return advcache.flies(self.cache_dir, run_dir, run)
+
     def _look(self):
         try:
             with os.scandir(self.runs_dir) as found:
                 names = sorted((item.name for item in found if item.is_dir()), reverse=True)
-        except OSError:
-            names = []
+        except OSError as error:
+            # A folder that cannot be listed now (a drive that is away for a moment, no rights) is no proof that
+            # its runs are gone: no entry is dropped and no kept frame file is removed.
+            with self.lock:
+                self._look_problem = NOT_LISTED % (error.strerror or type(error).__name__) if self.entries else None
+            return
+        self._look_problem = None
         cached = self._cache_listing()
-        stale, present = [], set()
+        stale, present, odd = [], set(), 0
         for name in names:
             made = source_stats(os.path.join(self.runs_dir, name))
             if made["run.json"] is None:
+                continue
+            if not report.RUN_ID.match(name) or ".." in name:
+                # report.find_run's rule for a run's name: no route of the page could open this folder (a copy
+                # made in Explorer, "... - Copy"). It is not listed, and the table says so in a sentence.
+                odd += 1
                 continue
             present.add(name)
             entry = self.entries.get(name)
@@ -751,6 +827,7 @@ class Index:
                 # What was worked out from a run goes with the run.
                 self._remove(advcache.path_of(self.cache_dir, name))
             self.pending = stale
+            self.unlisted = odd
             self._append([{"id": name, "gone": True} for name in gone])
             if gone:
                 self._count()
@@ -783,7 +860,7 @@ class Index:
                     break
                 name = self.pending[0]
             # By its global name: a test counts the calls. Outside the lock: nobody waits for a file to be read.
-            entry = entry_of(os.path.join(self.runs_dir, name), read_log=read_logs)
+            entry = entry_of(os.path.join(self.runs_dir, name), read_log=read_logs, flies=self._flies)
             with self.lock:
                 old = self.entries.get(name)
                 if old is not None and old.get("frames") and _frames_fresh(old["frames"], entry):
@@ -841,7 +918,7 @@ class Index:
             entry = self.entries.get(run_id)
             if entry is not None and run_id not in self.pending:
                 return entry
-        entry = entry_of(run_dir, read_log=read_log)
+        entry = entry_of(run_dir, read_log=read_log, flies=self._flies)
         entry["frames"] = self._frames_of_cache(entry)
         return _share_conditions(lay_frames(entry))
 
@@ -859,7 +936,7 @@ class Index:
             runs = len(set(self.entries).union(self.pending))
             return {"runs": runs, "read": runs - len(self.pending), "building": bool(self.pending),
                     "frames_read": self._frames_read, "frames_to_read": self._frames_to_read,
-                    "problem": self._write_problem or self._load_problem}
+                    "problem": self._write_problem or self._look_problem or self._load_problem}
 
 
 def of(runs_dir, cache_dir):
@@ -926,13 +1003,18 @@ def _run_base(entry):
             "spread_fps": None, "spread_p50": None}
 
 
-def _against(base):
-    """What a change was worked out against, for the answer."""
+def _against(base, spreads=None):
+    """What a change was worked out against, for the answer. A build also says how far its flights lie apart, in
+    per cent of their median (spread_fps_pct for the frame rate, spread_p50_pct for the median frame time; None
+    with one flight): that is the noise a change must clear, where it is more than Compare's 3 %. spreads: the
+    figures to take the two from (a zone's, for a zone row); the whole flight's when it is not given."""
     if base["kind"] == "run":
         return {"kind": "run", "id": base["id"], "runner": base["runner"], "build": base["build"],
                 "build_label": base["build_label"], "created_utc": base["created_utc"]}
+    spreads = base if spreads is None else spreads
     return {"kind": "build", "runner": base["runner"], "build": base["build"], "build_label": base["build_label"],
-            "runs": base["runs"]}
+            "runs": base["runs"], "spread_fps_pct": _rounded(spreads.get("spread_fps"), 1),
+            "spread_p50_pct": _rounded(spreads.get("spread_p50"), 1)}
 
 
 class Bases:
@@ -1066,16 +1148,19 @@ def change_of(cells, entry, zone, base):
     cells: the row's own figures (the run's, or one zone's); zone: the row's zone, None for a run row; base: what
     Bases gives, or None when there is nothing to set the row against. The three figures are 100 x (row - base) /
     base with 2 decimals, None where one is missing. The word is report.pair_reading's. marked says that why holds
-    a sentence."""
+    a sentence. against is _against's: for a build with the noise of its flights in this row's zone (a zone row) or
+    in the whole flight (a run row)."""
     if base is None:
-        return {"fps_pct": None, "p50_pct": None, "low_pct": None, "word": None, "marked": True,
-                "why": [NOTHING_TO_SET_AGAINST], "against": None}
-    against = _against(base)
+        # A timed run records a scene somebody played: it is in no build's flights and has no run before it.
+        why = TIMED_ALONE if entry["run"].get("mode") == "timed" else NOTHING_TO_SET_AGAINST
+        return {"fps_pct": None, "p50_pct": None, "low_pct": None, "word": None, "marked": True, "why": [why],
+                "against": None}
+    figures = base["run"] if zone is None else base["zones"].get(zone)
+    against = _against(base, (figures or {}) if base["kind"] == "build" else None)
     if base["kind"] == "run" and base["id"] == entry["id"]:
         return {"fps_pct": 0.0, "p50_pct": 0.0, "low_pct": 0.0, "word": "the base", "marked": False, "why": [],
                 "against": against}
     why = _why(base, entry, zone)
-    figures = base["run"] if zone is None else base["zones"].get(zone)
     if figures is None:
         return {"fps_pct": None, "p50_pct": None, "low_pct": None, "word": None, "marked": True, "why": why,
                 "against": against}
@@ -1235,6 +1320,9 @@ def _checked_query(request):
     if base is not None and (not isinstance(base, dict)
                              or base.get("kind") not in ("run", "build", "previous", "build_before")):
         raise UsageError("base must be a run, a build, previous or build_before")
+    if base is not None and base["kind"] == "build" and not (
+            isinstance(base.get("runner"), str) and isinstance(base.get("build"), str)):
+        raise UsageError("base: runner and build must be a runner id and a build key")
     runs = request.get("runs")
     if runs is not None and (not isinstance(runs, list) or len(runs) > MAX_RUNS_ASKED
                              or not all(isinstance(item, str) for item in runs)):
@@ -1246,10 +1334,21 @@ def _checked_query(request):
     return rows, columns, filters, (needle or "").strip().lower(), sort, offset, limit, base, runs
 
 
-def _notes(columns, shown):
-    """The sentences the rows of an answer need, each once. shown: (entry, zone) of each row."""
+def _scene(entry):
+    """The scene a timed run recorded, as the player named it; None for a flight of the route. (An entry kept from
+    before this was told has it in the one part a timed run has.)"""
+    cells = entry["run"]
+    if cells.get("mode") != "timed":
+        return None
+    return cells.get("scene") or next((zone.get("zone_name") for zone in entry["zones"] if zone.get("zone_name")),
+                                      None)
+
+
+def _notes(columns, shown, unlisted=0):
+    """The sentences the rows of an answer need, each once. shown: (entry, zone) of each row. unlisted: how many
+    folders of the runs folder have a name that is no run's."""
     asked = set(columns)
-    notes = []
+    notes = [NOTE_ODD_NAMES % unlisted] if unlisted else []
     if asked & set(FRAME_COLUMNS + ("spark_ms",)) and any(frames_state(entry) == "not_read" for entry, _ in shown):
         notes.append(NOTE_FRAMES)
     if asked & set(LOG_COLUMNS):
@@ -1276,7 +1375,9 @@ def query(index, request):
     {"kind": "build_before"} | None, "runs": [ids] | None (only these runs)}. Every part may be left out.
 
     A cell that is None, "" or an empty list is unknown: it sorts last in both directions. Rows that are equal in
-    what is sorted by stay newest run first, then by pass. With a base every row carries "change" (change_of), and
+    what is sorted by stay newest run first, then by pass. Every row says what kind of run it is of ("mode":
+    "route" or "timed") and, for a timed run, the scene that was played ("scene"): a timed run has one part, and
+    that is no zone of the route. With a base every row carries "change" (change_of), and
     "base" says what the request's base was understood as. UsageError for a query that cannot be answered as asked,
     NotFound for a base that is not there: a run without a folder, or a build without a valid flight once every
     run is read (while runs are still to be read, rows have nothing to be set against yet)."""
@@ -1302,7 +1403,7 @@ def query(index, request):
         elif state["building"]:
             # Its flights may be among the runs that are still to be read: nothing is said of it yet.
             said = {"kind": "build", "runner": asked.get("runner"), "build": asked.get("build"), "build_label": None,
-                    "runs": 0}
+                    "runs": 0, "spread_fps_pct": None, "spread_p50_pct": None}
         else:
             raise NotFound("The build %s of %s has no valid flight to set rows against."
                            % (asked.get("build"), asked.get("runner")))
@@ -1356,6 +1457,7 @@ def query(index, request):
                   "run": entry["id"], "zone": None if zone is None else zone.get("zone"),
                   "pass": None if zone is None else zone.get("pass"), "runner": cells.get("runner"),
                   "verdict": cells.get("verdict"), "status": cells.get("status"),
+                  "mode": cells.get("mode"), "scene": _scene(entry),
                   "frames_state": frames_state(entry), "problem": entry.get("problem"),
                   "cells": [cell(row, ident) for ident in columns]}
         if asked is not None:
@@ -1364,7 +1466,7 @@ def query(index, request):
         shown.append((entry, zone))
     return {"schema": "rbench-advanced-table-1", "rows": rows_kind, "total": total, "matched": len(matched),
             "offset": offset, "limit": limit, "columns": [dict(COLUMN[ident]) for ident in columns], "data": data,
-            "base": said, "index": state, "notes": _notes(columns, shown)}
+            "base": said, "index": state, "notes": _notes(columns, shown, getattr(index, "unlisted", 0))}
 
 
 # ---------------------------------------------------------------- one run for the chart
@@ -1391,7 +1493,11 @@ def run_view(index, run_id, run_dir, header, read_log=True):
     A pass's median_ms, stutters, stutter_over_ms and worst (its longest frames as [second, ms]) come from the
     cache's head and are None without it; frames is the head's count, else the count of the analysis. start: the
     steps of the start with the seconds since the game was started (at_s) and since the step before that was
-    reached (took_s), None for a step that was not reached."""
+    reached (took_s), None for a step that was not reached.
+
+    mode says what kind of run it is: "route" (a flight of the route) or "timed" (a recording of a game somebody
+    played; scene is the name the player gave it). A timed run has one pass, which is no zone of the route, and
+    rbench started no game for it: its start holds the steps a recording has, counted from the capture's start."""
     entry = index.peek(run_id, run_dir, read_log)
     cells = _dict(entry.get("run"))
     run = _read_json(os.path.join(run_dir, "run.json"))
@@ -1400,7 +1506,8 @@ def run_view(index, run_id, run_dir, header, read_log=True):
     except Exception:                   # a damaged event file: the run is shown without passes
         rows = []
     timeline, hz = _dict(run.get("timeline_qpc")), _number(run.get("qpc_hz"))
-    zero = _ticks(timeline.get("runner_started"))
+    timed = report.is_timed_run(run)
+    zero = _ticks(timeline.get("capture_started" if timed else "runner_started"))
     by_pass = {zone.get("pass"): zone for zone in entry.get("zones") or []}
     cached = {one.get("pass"): one for one in _dicts(_dict(header).get("passes"))}
     passes = []
@@ -1420,7 +1527,7 @@ def run_view(index, run_id, run_dir, header, read_log=True):
     stamps = dict(timeline, first_flight=min((row["start_qpc"] for row in rows if _ticks(row["start_qpc"])),
                                              default=None))
     steps, before = [], None
-    for name, text in START_STEPS:
+    for name, text in (TIMED_STEPS if timed else START_STEPS):
         ticks = _ticks(stamps.get(name))
         at_s = _rounded((ticks - zero) / float(hz)) if ticks and zero and hz else None
         steps.append({"step": name, "text": text, "at_s": at_s,
@@ -1433,6 +1540,7 @@ def run_view(index, run_id, run_dir, header, read_log=True):
         state = "not_read"              # the figures are known, the frames themselves would have to be read again
     problems = _dict(header).get("problems")
     return {"schema": "rbench-advanced-run-1", "run": run_id, "status": cells.get("status"),
+            "mode": "timed" if timed else "route", "scene": _scene(entry) if timed else None,
             "verdict": cells.get("verdict"), "runner": cells.get("runner"), "runner_name": cells.get("runner_name"),
             "build_label": cells.get("build_label"), "label": cells.get("label"),
             "created_utc": cells.get("created_utc"), "frames_state": state,

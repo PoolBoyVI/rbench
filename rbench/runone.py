@@ -695,7 +695,8 @@ def summarize(run_dir, log):
 def _keep_frames(cfg, run_dir, log):
     """Keep the run's frames in the form the Advanced page reads, now that nothing is measured: the page can then
     show this run while the job's next run flies, when it may not read a frame file. Raises no flag and never
-    raises: the page reads the frames itself when this did not work."""
+    raises: the page reads the frames itself when this did not work. It never waits either: when the page is
+    reading another run's frames at this moment, this run's are left for the page."""
     try:
         count = module("advcache").keep(cfg, run_dir)
         if count is not None:
@@ -2092,7 +2093,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         # ---- 8. analyse, also a failed run, for the passes that finished
         if not state.hurry:
             state.flags += summarize(state.run_dir, log)
-            _keep_frames(state.cfg, state.run_dir, log)
+            if not state.hurry:         # the console began to close during the analysis: the clean-up comes first
+                _keep_frames(state.cfg, state.run_dir, log)
     except KeyboardInterrupt:
         log("interrupted during the analysis")
         state.flags.append("analysis_interrupted")

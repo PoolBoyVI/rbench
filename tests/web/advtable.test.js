@@ -306,6 +306,50 @@ test("a filter in the page's units and in the engine's", () => {
     {key: "fps", op: "unknown", value: null});
 });
 
+test("is exactly finds the figure the table shows", () => {
+  const {own} = page();
+  const asked = (key, value) => plain(own.asked({key, op: "eq", value}, byId(key)));
+  // The table shows 65.18 fps for 65.18297...: asked as "eq 65.18" the engine found no row.
+  assert.deepStrictEqual(asked("fps", 65.18), {key: "fps", op: "between", value: [65.175, 65.185]});
+  const fps = asked("fps", 65.18).value;
+  assert.ok(fps[0] <= 65.18297867810094 && 65.18297867810094 <= fps[1]);
+  // Memory is typed in GB with one decimal and compared in MB.
+  assert.deepStrictEqual(asked("vram_mb", own.kept({key: "vram_mb", op: "eq", value: "7.6"}, byId("vram_mb")).value),
+    {key: "vram_mb", op: "between", value: [7731.2, 7833.6]});
+  // A whole number shown as a whole number: half to both sides holds that number alone.
+  assert.deepStrictEqual(asked("stutters", 8), {key: "stutters", op: "between", value: [7.5, 8.5]});
+  // More decimals typed than shown: the span is as fine as what was typed.
+  assert.deepStrictEqual(asked("fps", 65.183), {key: "fps", op: "between", value: [65.1825, 65.1835]});
+  assert.deepStrictEqual(asked("stutters", 8.5), {key: "stutters", op: "between", value: [8.45, 8.55]});
+  // Every other condition, and "is" on text, goes to the engine as it is kept.
+  for (const filter of [{key: "fps", op: "ge", value: 65.18}, {key: "fps", op: "between", value: [60, 70]},
+                        {key: "fps", op: "unknown", value: null}, {key: "label", op: "is", value: "65.18"},
+                        {key: "price", op: "eq", value: 3}]) {
+    assert.deepStrictEqual(plain(own.asked(filter, byId(filter.key))), filter);
+  }
+  // The settings keep what the user chose: the chip still reads "is exactly 65.18", only the question differs.
+  const table = Object.assign(TABLE(), {filters: [{key: "fps", op: "eq", value: 65.18}]});
+  assert.deepStrictEqual(plain(own.request(table, INFO, BEFORE, 0, 200)).filters,
+    [{key: "fps", op: "between", value: [65.175, 65.185]}]);
+  assert.deepStrictEqual(table.filters, [{key: "fps", op: "eq", value: 65.18}]);
+  assert.strictEqual(own.filterWords(table.filters[0], byId("fps")), "Frame rate (fps) is exactly 65.18");
+});
+
+test("a pasted text with tabs or line breaks is plain text before it is searched for and kept", () => {
+  const {own} = page();
+  // Two cells copied from the page's own table: the settings' file refuses a control character, and with it
+  // every later change of the page.
+  assert.strictEqual(own.plain("birch\tfake build\t"), "birch fake build ");
+  assert.strictEqual(own.plain("a\r\nb\u0000c\u007fd"), "a b c d");
+  assert.strictEqual(own.plain("night flight"), "night flight");
+  assert.deepStrictEqual([own.plain(null), own.plain(undefined), own.plain(7)], ["", "", "7"]);
+  const table = Object.assign(TABLE(), {q: "birch\tfake build\t"});
+  assert.strictEqual(own.request(table, INFO, BEFORE, 0, 200).q, "birch fake build");
+  assert.strictEqual(own.request(Object.assign(TABLE(), {q: "\t \n"}), INFO, BEFORE, 0, 200).q, undefined);
+  assert.strictEqual(own.kept({key: "label", op: "contains", value: "night\tflight\n"}, byId("label")).value,
+    "night flight");
+});
+
 test("a cell's words", () => {
   const {own} = page();
   assert.strictEqual(own.cellWords(byId("fps"), 65.63442), "65.63");

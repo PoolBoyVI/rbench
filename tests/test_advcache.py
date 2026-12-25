@@ -328,6 +328,11 @@ class Folder(unittest.TestCase):
     def cached(self):
         return sorted(os.listdir(self.files)) if os.path.isdir(self.files) else []
 
+    def live_lock(self, **info):
+        """LIVE-RUN.lock of this test's data folder, held by this process: the run it names is being flown."""
+        with open(advcache.lock_of(self.cache), "w", encoding="utf-8") as handle:
+            json.dump(dict({"pid": os.getpid()}, **info), handle)
+
     def change_run(self, run_dir, change):
         """Rewrite run.json with a change; returns the bytes it had."""
         path = os.path.join(run_dir, "run.json")
@@ -404,6 +409,26 @@ class Reading(Folder):
         # the twelfth holds the frames of 120 and 20 ms, whose nearest-rank median is 20.
         self.assertEqual(entry["spark_ms"], [10.0] * 10 + [None, 20.0])
         self.assertEqual(len(entry["spark_ms"]), advcache.SPARK_POINTS)
+
+    def test_a_pass_counts_the_presents_that_never_reached_the_screen(self):
+        """never_shown counts presents, as results.json does: also the first present inside a pass's window, which
+        ends no frame of the pass. never_shown / presents is the analysis's own share of the zone."""
+        run_dir, info = self.run_folder(zones=((1, "island-road", 1.2),))
+        start, end = info["windows"][1]
+        inside = [start + 50_000 + 100_000 * index for index in range(100)]
+        self.assertLess(inside[-1], end)
+        stamps = (list(range(900_000_000, start, 100_000)) + inside
+                  + list(range(end + 100_000, end + 20_000_000, 100_000)))
+        unseen = {stamps[5], inside[0], inside[40]}             # one before the flight, the window's first, one more
+        test_analyse.write_capture(os.path.join(run_dir, "presentmon-frames.csv"), stamps,
+                                   dropped=lambda stamp: stamp in unseen)
+        found = advcache.get(self.cache, run_dir)
+        entry = found.pass_entry(1)
+        self.assertEqual((entry["frames"], entry["presents"], entry["never_shown"]), (99, 100, 2))
+        self.assertEqual(sum(found.never), 3)
+        zone = analyse.analyse_run(run_dir)["zones"][0]
+        self.assertEqual((zone["presents"], round(zone["diagnostics"]["dropped_share"] * zone["presents"], 6)),
+                         (entry["presents"], float(entry["never_shown"])))
 
     def test_pass_times(self):
         run_dir, _info = self.run_folder(hitches={1: (40, 1_200_000)})
@@ -576,6 +601,27 @@ class Reading(Folder):
         self.assertFalse(advcache.get(self.cache, run_dir).usable)
         self.assertEqual(self.lean.call_count, 1)
 
+    def test_a_stamp_no_64_bits_hold_is_a_file_that_cannot_be_used(self):
+        """A damaged last row with a time stamp of 21 digits: the full reader takes the row, the cache cannot hold
+        its stamp. The file is one that cannot be used, said in a sentence and kept as that: it is not read again,
+        and no request ends as an error of rbench."""
+        huge = test_analyse.other_chain_row(10 ** 20, chain=test_analyse.CHAIN)
+        run_dir, _info = self.run_folder(capture_options={"extra_rows": [huge]})
+        found = advcache.get(self.cache, run_dir)
+        self.assertEqual(self.readings(), (1, 1), "the lean reader gave up and the full reader read the file")
+        self.assertEqual((found.usable, found.header["reader"], found.header["frames"]), (False, "full", 0))
+        self.assertEqual(found.header["problems"][0], "a time stamp of the capture file is too large")
+        for call in (lambda: advchart.candles(found, ("pass", 1)), lambda: advchart.candles(found, ("run",)),
+                     lambda: advchart.frame_line(found, ("pass", 1), 0.0, 1.0)):
+            with self.assertRaises(advchart.NotFound) as raised:
+                call()
+            self.assertEqual(str(raised.exception), "The frame file of this run cannot be used: a time stamp of the "
+                                                    "capture file is too large")
+        self.assertFalse(advcache.get(self.cache, run_dir).usable)
+        self.assertEqual((self.readings(), advcache.state(self.cache, run_dir)), ((1, 1), "ready"))
+        # A run's end keeps it the same way, and says nothing went wrong with the run.
+        self.assertEqual(advcache.keep({"work_dir": self.root}, run_dir), 0)
+
     def test_a_problem_names_the_file_without_its_folder(self):
         """A frame file that cannot be opened: the system's error names it with its whole path, and so with the
         user's folders. The sentence the page shows keeps the file's name alone."""
@@ -612,6 +658,7 @@ class Reading(Folder):
         for number, status in enumerate(report.LIVE_STATUSES):
             with self.subTest(status=status):
                 run_dir, _info = self.run_folder(run_id="20261215T06%02d00Z-alder-a" % number, status=status)
+                self.live_lock(run_id=os.path.basename(run_dir))
                 for call in (lambda: advcache.get(self.cache, run_dir), lambda: advcache.build(self.cache, run_dir),
                              lambda: advcache.get(self.cache, run_dir, may_read=False),
                              lambda: advcache.keep({"work_dir": self.root}, run_dir)):
@@ -621,6 +668,30 @@ class Reading(Folder):
                 self.assertEqual(advcache.state(self.cache, run_dir), "live")
         self.assertEqual((self.readings(), self.cached()), ((0, 0), []))
         self.assertEqual(report.LIVE_STATUSES, ("preparing", "prepared", "running"))
+
+    def test_a_run_whose_rbench_was_ended_hard_is_read(self):
+        """A record that says "running" with no live run behind it: rbench was killed, or the PC went down. That
+        run has ended, and what it recorded is read like any run's."""
+        run_dir, info = self.run_folder(status="running")
+        name = os.path.basename(run_dir)
+        self.assertEqual(advcache.lock_of(self.cache), os.path.join(self.root, "LIVE-RUN.lock"))
+        # No lock at all; a lock whose process is gone; a live lock that names another run.
+        self.assertEqual(advcache.state(self.cache, run_dir), "not_read")
+        self.live_lock(run_id=name)
+        with mock.patch.object(advcache.lock, "owner_alive", return_value=False):
+            self.assertEqual(advcache.state(self.cache, run_dir), "not_read")
+        self.live_lock(run_id="20261215T070000Z-alder-a")
+        self.assertEqual(advcache.state(self.cache, run_dir), "not_read")
+        with self.assertRaises(advcache.Busy):
+            advcache.get(self.cache, run_dir, may_read=False)       # held back beside a benchmark, like any run
+        found = advcache.get(self.cache, run_dir)
+        self.assertEqual((found.header["frames"], self.readings()), (len(info["stamps"]), (1, 0)))
+        self.assertEqual(advcache.state(self.cache, run_dir), "ready")
+        # A live lock that names no run yet (it is written before the run has its name) hides nothing: the
+        # record's word stands. And the lock of this very run: it flies.
+        for lock_names in ({}, {"run_id": name}):
+            self.live_lock(**lock_names)
+            self.assertEqual(advcache.state(self.cache, run_dir), "live")
 
     def test_no_frame_file(self):
         run_dir, _info = self.run_folder(capture=False)
@@ -746,6 +817,30 @@ class Reading(Folder):
         self.assertEqual(advcache.keep(cfg, no_record), len(info["stamps"]), "the events say how fast the clock ran")
         self.assertEqual(sorted(os.listdir(os.path.dirname(path))),
                          ["20261215T061500Z-alder-a.rbfc", "20261215T100000Z-alder-a.rbfc"])
+
+    def test_keep_gives_way_to_a_reading_that_is_on(self):
+        """A run's end never waits behind a first reading the page began (an hour's flight takes seconds): keep
+        says Busy at once, the run goes on to its clean-up, and the page reads the run when it is opened."""
+        cfg = {"work_dir": self.root}
+        run_dir, info = self.run_folder()
+        said = []
+
+        def keep():
+            try:
+                said.append(advcache.keep(cfg, run_dir))
+            except Exception as error:      # shown by the assertion below
+                said.append(error)
+
+        with advcache._reading:             # a reading of another run is on
+            thread = threading.Thread(target=keep, daemon=True)
+            thread.start()
+            thread.join(30)
+            self.assertFalse(thread.is_alive(), "keep waited for the reading that is on")
+        self.assertEqual([(type(item), str(item)) for item in said],
+                         [(advcache.Busy, "rbench is reading the frames of another run")])
+        self.assertEqual((self.readings(), self.cached()), ((0, 0), []))
+        self.assertEqual(advcache.keep(cfg, run_dir), len(info["stamps"]))
+        self.assertEqual(self.readings(), (1, 0))
 
     def test_little_endian_on_disk(self):
         run_dir, info = self.run_folder(capture_options={"dropped": lambda stamp: stamp % 700_000 == 0})

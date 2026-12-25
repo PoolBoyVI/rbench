@@ -200,8 +200,29 @@ class Response:
         if isinstance(self.data, (bytes, bytearray)):
             return bytes(self.data)
         if self.content_type.startswith("application/json"):
-            return (json.dumps(self.data, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+            try:
+                text = json.dumps(self.data, ensure_ascii=False, default=str, allow_nan=False)
+            except ValueError:
+                # A run's file can hold NaN or an infinity (Python's reader takes 1e999) and hand it on to an
+                # answer. No browser reads an answer with such a number: the page would wait for ever.
+                text = json.dumps(_without_nan(self.data), ensure_ascii=False, default=str, allow_nan=False)
+            return (text + "\n").encode("utf-8")
         return str(self.data).encode("utf-8")
+
+
+def _without_nan(value, depth=0):
+    """An answer with null in the place of every number that is NaN or an infinity. Walked only when the plain
+    writing was refused, so an ordinary answer pays nothing for it."""
+    if isinstance(value, float):
+        return value if value == value and value not in (float("inf"), float("-inf")) else None
+    if depth > 200:
+        return value
+    if isinstance(value, dict):
+        return {(str(key) if isinstance(key, float) else key): _without_nan(item, depth + 1)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_nan(item, depth + 1) for item in value]
+    return value
 
 
 def _module(name):
@@ -1357,7 +1378,8 @@ class Api:
                          "camera": {"track": cells.get("camera_track"), "timing": cells.get("camera_timing")}
                          if cells else None,
                          "verdict": (entry.get("run") or {}).get("verdict"),
-                         "status": (entry.get("run") or {}).get("status"), "against_base": said})
+                         "status": (entry.get("run") or {}).get("status"), "against_base": said,
+                         "mode": (entry.get("run") or {}).get("mode")})
         return advchart.overlay(runs, zone, lap, numbers["step"], ids.index(base), numbers["from"], numbers["to"])
 
     def advanced_page_get(self, params, query, body):
@@ -1378,15 +1400,20 @@ class Api:
     def advanced_live(self, params, query, body):
         """What is known about the run that flies now (advlive.py). The page asks only while its live view is
         shown; measured=1 also asks for the newest seconds of the frame file. Never refused while a job runs: it
-        is for that. It is no task and reads no run folder."""
+        is for that. It is no task and reads no run folder. The view follows a job's flights: while a timed run
+        or Play once is on, the answer is the idle one."""
         after = self.query_value(query, "after") or 0
         try:
             after = max(0, int(after))
         except (TypeError, ValueError):
             raise ApiError("invalid", "after must be a whole number")
+        advlive = _module("advlive")
+        if self.registry.running(kinds=("timed", "play")):
+            # A timed run or Play once holds the PC and opens no feed: the run that flew last is not what happens.
+            return advlive.idle()
         current = self._job_running()
-        return _module("advlive").answer(after, measured=_flag(self.query_value(query, "measured")),
-                                         estimate_left_s=current.get("estimate_left_s") if current else None)
+        return advlive.answer(after, measured=_flag(self.query_value(query, "measured")),
+                              estimate_left_s=current.get("estimate_left_s") if current else None)
 
     # ------------------------------------------------------------ settings and data
 

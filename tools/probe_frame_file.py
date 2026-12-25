@@ -167,6 +167,10 @@ def main(argv, pause=0.25):
     if not argv:
         print(__doc__)
         return 2
+    if argv[0] in ("--help", "-h", "-?", "/?", "/h", "help"):
+        # Asked for by name, the text is the answer: no file of that name is looked at for half a minute.
+        print(__doc__)
+        return 0
     path = argv[0]
     try:
         seconds = float(argv[1]) if len(argv) > 1 else DEFAULT_SECONDS
