@@ -1730,6 +1730,52 @@ class Advanced(unittest.TestCase):
             self.assertNotIn(os.path.basename(self.env.root), line)
             self.assertNotIn("presentmon-frames.csv", line)
 
+    def test_the_frames_task_says_a_plain_sentence_for_a_run_with_a_thing_of_the_wrong_kind(self):
+        """The task's lines are shown on the page. A run whose run.json holds a pass number that is a list gave the
+        line the error's own text ("unhashable type: 'list'") and the log nothing. The line now says what the five
+        routes of one run say, the error goes to the log with the run's name, and the other runs are still read. A
+        run whose frame file is gone keeps the sentence it always had, and nothing of it goes to the log."""
+        from rbench import advcache
+        runs = paths.runs_dir(self.env.cfg)
+        good = self.maker().write_small(runs)
+        odd, bare = "20261203T120000Z-alder-a", "20261203T130000Z-alder-a"
+        for run_id in (odd, bare):
+            shutil.copytree(os.path.join(runs, good[1]), os.path.join(runs, run_id))
+            path = os.path.join(runs, run_id, "run.json")
+            with open(path, encoding="utf-8-sig") as handle:
+                run = json.load(handle)
+            run["id"] = run_id
+            if run_id == odd:
+                run["passes"][0]["pass"] = ["a", "list"]
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(run, handle)
+        self.assertEqual(self.table({"rows": "runs"})["index"]["frames_to_read"], 4)
+        logged = []
+        self.env.api.on_internal = lambda method, path, error: logged.append((method, path, type(error).__name__))
+        real = advcache.get
+
+        def get(cache, folder, **more):         # the reader's own answer for a frame file that is gone by now
+            if os.path.basename(folder) == bare:
+                raise advcache.NotFound(advcache.NO_FRAME_FILE)
+            return real(cache, folder, **more)
+        with mock.patch.object(advcache, "get", side_effect=get):
+            started = self.env.call("POST", "/api/advanced/read", {})[1]
+            self.assertEqual(started.get("runs"), 4, started)
+            snapshot = self.env.wait_task(started["task"])
+        self.assertEqual((snapshot["status"], snapshot["result"]), ("ok", {"read": 2, "of": 4}), snapshot)
+        lines = [event["data"].get("line") for event in self.env.emitter.replay(0)
+                 if event["type"] == "task_progress" and event["data"]["task"] == started["task"]]
+        named = [line for line in lines if not line.endswith("of 4 runs read")]
+        self.assertEqual(sorted(named), [
+            "%s: A file of this run holds something rbench cannot use, so its frames cannot be read "
+            "(logs\\api.log says what)." % odd,
+            "%s: %s" % (bare, advcache.NO_FRAME_FILE)])
+        self.assertEqual(logged, [("POST", "/api/advanced/read (run %s)" % odd, "TypeError")],
+                         "the error's own text is for the log, and only for a file of the wrong kind")
+        self.assertEqual(lines[-1], "2 of 4 runs read")
+        for run_id in good:
+            self.assertEqual(self.env.call("GET", "/api/advanced/runs/%s" % run_id)[1]["frames_state"], "ready")
+
     def test_beside_a_job_the_list_gets_a_tenth_of_its_time_and_no_large_log(self):
         """What the table's handler hands the list of runs: half a second for making entries and leave to read
         every log while nothing is measured; beside a job a twentieth of a second, no large log, and entries only

@@ -1491,7 +1491,8 @@ class HarnessTest(unittest.TestCase):
         self.assertGreaterEqual(old["record"]["input_presses"]["accepts"], 1)
         self.assertEqual([name for name in cs.statuses(before["checks"]["checks"], "run")
                           if name in ("hook.boot", "hook.no_capture", "save.none")], [])
-        self.assertEqual(cs.by_id(before["checks"]["checks"], "pass:1")["camera.track"]["status"], "pass")
+        track = cs.by_id(before["checks"]["checks"], "pass:1")["camera.track"]
+        self.assertEqual(track["status"], "pass", track)
         # Both flew from the one host folder of the default provider.
         self.assertEqual(old["record"]["runner"]["host_dir"], record["runner"]["host_dir"])
         self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])

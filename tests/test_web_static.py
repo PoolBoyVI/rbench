@@ -602,6 +602,34 @@ class AdvancedReviewFixes(unittest.TestCase):
         self.assertIn("white-space:nowrap", block_after(css, ".adv-scale .adv-pair{", "}"))
 
 
+    def test_the_page_settings_dialog_keeps_its_head_and_its_buttons_in_sight(self):
+        """In a short window (900x600, or 1280x800 at 150 %) the dialog was taller than the window: "Reset this
+        page" and "Close" lay below the edge. Its settings now move in a box of their own, as the lists of
+        "Columns" do; the head, "Start again" and "Close" stand outside the box."""
+        dialog = block_after(read("views/advanced.js"), "function settingsDialog() {", "\n  }\n")
+        box = block_after(dialog, 'const box = h("div", {class: "adv-setbox"},', ";")
+        for inside in ('row("Colours of faster and slower", T.colours, colours)', "openRow", "measuredRow"):
+            self.assertIn(inside, box)
+        modal = dialog[dialog.index("RB.modal("):]
+        self.assertLess(modal.index('h("h1", null, "Page settings")'), modal.index(" box,"))
+        self.assertLess(modal.index(" box,"), modal.index('row("Start again", T.reset, reset)'))
+        self.assertLess(modal.index('row("Start again", T.reset, reset)'), modal.index('RB.button("Close"'))
+        # The keyboard: a control that takes the focus brings its row into sight; a click moves nothing.
+        self.assertIn('const line = ev.target.matches(":focus-visible") ? ev.target.closest(".check") : null;', dialog)
+        self.assertIn('if (line) line.scrollIntoView({block: "nearest"});', dialog)
+        css = read("app.css")
+        rule = block_after(css, ".adv-setbox{", "}")
+        self.assertIn("overflow:auto", rule)
+        # 377 px stand around the box; 162 of them are the room around every dialog and a dialog's own edges.
+        self.assertIn("max-height:calc(100vh - 377px)", rule)
+        self.assertIn("padding:60px 16px", block_after(css, ".modal-back{", "}"))
+        self.assertIn("border:1px solid var(--line-strong);border-radius:14px;padding:20px 22px",
+                      block_after(css, ".modal{", "}"))
+        # The line above "Start again" is that row's own: it stays while the settings move. A hidden last setting
+        # (measured frames, where this rbench cannot read them) leaves no second line behind.
+        self.assertIn(".adv-setbox > .check{border-bottom:0}", css)
+        self.assertIn(".adv-setbox > .check + .check,.adv-setbox + .check{border-top:1px solid var(--line)}", css)
+
     def test_where_the_sign_of_a_change_stands_and_what_the_page_promises(self):
         said = lambda name: re.sub(r'"\s*\+\s*"', "", read(name))         # noqa: E731 - sentences in one piece
         table = said("advtable.js")
@@ -618,12 +646,43 @@ class AdvancedReviewFixes(unittest.TestCase):
         for name in ADVANCED + ["views/advanced.js"]:
             self.assertNotIn("under 3 %", said(name), name)
         extra = read("advextra.js")
-        self.assertIn("D.changeCell(change, true, X.TAPE_AGAINST)", block_after(extra, "async function mountTape(",
-                                                                               "\n  }\n"))
+        self.assertIn("D.changeCell(X.tapeChange(change), true, X.TAPE_AGAINST)",
+                      block_after(extra, "async function mountTape(", "\n  }\n"))
         # The map's key follows "No colour" while the map is shown.
         self.assertIn('what === "settings") keyWords.textContent = X.keyWords(coloursOf());', extra)
+        # So does the map card's own sentence, which the table's card shows: the map's pane gives the sentence of
+        # the moment, and the card asks for it again at every change of a setting, before it looks whether the
+        # table's own part changed. The table's file keeps no copy of the sentence.
+        self.assertIn("A.panes.map = {title: T.map, sub: () => X.mapWords(coloursOf()), mount: mountMap};", extra)
+        self.assertIn("subEl.textContent = mapShown() ? A.panes.map.sub() : W.sub;", table)
+        heard = block_after(table, 'if (what === "settings") {', "\n      } else if")
+        self.assertLess(heard.index("if (mapShown()) subEl.textContent = A.panes.map.sub();"),
+                        heard.index("if (now === keptTable) return;"))
+        self.assertNotIn("dashed edge", table)
+        # The guide quotes both forms of the sentence's end.
+        with open(os.path.join(ROOT, "docs", "user-guide.md"), encoding="utf-8") as handle:
+            guide = " ".join(handle.read().split())
+        self.assertIn("A cell that compares runs whose conditions differ has no colour and a dashed edge;", guide)
+        self.assertIn('"A cell that compares runs whose conditions differ has a dashed edge."', guide)
+        self.assertIn('"percent. A cell that compares runs whose conditions differ has "', extra)
+        self.assertIn('(colours === "none" ? "" : "no colour and ") + "a dashed edge."', extra)
         # The Live view's passes know of a stop.
         self.assertIn("live.passRows(now, run).map(passRow)", read("advlive.js"))
+
+    def test_newest_runs_looks_for_the_engines_own_sentences(self):
+        """"Newest runs" stands against the run before, so it says two of the engine's sentences its own way. What
+        it looks for must be the engine's words to the letter: were one of them changed there alone, a row of the
+        list would speak of a base again and no other test would fail."""
+        with open(os.path.join(ROOT, "rbench", "advindex.py"), encoding="utf-8") as handle:
+            engine = handle.read()
+        extra = read("advextra.js")
+        timed = "A timed run is not set against the run or the build before it: choose a run as the base."
+        self.assertIn('TIMED_ALONE = "%s"' % timed, engine)
+        self.assertIn('const TAPE_TIMED = ["%s",' % timed, extra)
+        self.assertIn('why.append("The base run is %s: Compare would leave it out." % _verdict_words(', engine)
+        self.assertIn("const TAPE_BEFORE = [/^The base run is (.+): Compare would leave it out\\.$/,", extra)
+        self.assertIn('"A timed run is not set against the run before it."', extra)
+        self.assertIn('"The run before is $1: Compare would leave it out."', extra)
 
     def test_a_run_with_a_file_rbench_cannot_use_says_so_in_the_charts_place(self):
         """The engine answers such a run 404 with one sentence and `unusable`. The run is there: its row stays

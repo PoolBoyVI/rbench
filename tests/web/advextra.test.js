@@ -34,7 +34,7 @@ test("the three parts are registered, each with its title", () => {
   assert.deepStrictEqual([panes.watch.title, panes.tape.title, panes.map.title],
                          ["Watched runs", "Newest runs", "Map"]);
   for (const id of ["watch", "tape", "map"]) assert.strictEqual(typeof panes[id].mount, "function", id);
-  assert.match(panes.map.sub, /^Zones against runs: each cell is the change of the zone's frame rate /);
+  assert.match(panes.map.sub(), /^Zones against runs: each cell is the change of the zone's frame rate /);
 });
 
 test("the rows of a table answer, each cell under its column's id", () => {
@@ -228,6 +228,26 @@ test("the map's key: with No colour it does not speak of colours, and the first 
   assert.strictEqual(X.mapCell(change(-2.95, "slower")).cls, "slower-1");
 });
 
+test("the map card's own sentence: with No colour it speaks of the dashed edge alone", () => {
+  const cells = "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
+    + "A cell that compares runs whose conditions differ has ";
+  assert.strictEqual(X.mapWords("blue-orange"), cells + "no colour and a dashed edge.");
+  assert.strictEqual(X.mapWords("none"), cells + "a dashed edge.");
+  assert.doesNotMatch(X.mapWords("none"), /colour/i);
+  // The pane gives the sentence of the moment: the table's card, which shows it, asks again when a setting changes.
+  const data = RB.adv.data, kept = data.settings;
+  try {
+    data.settings = {colours: {change: "none"}};
+    assert.strictEqual(RB.adv.panes.map.sub(), X.mapWords("none"));
+    data.settings = {colours: {change: "blue-orange"}};
+    assert.strictEqual(RB.adv.panes.map.sub(), X.mapWords("blue-orange"));
+    data.settings = {};
+    assert.strictEqual(RB.adv.panes.map.sub(), X.mapWords("blue-orange"), "a file without the setting: the colours");
+  } finally {
+    data.settings = kept;
+  }
+});
+
 test("Newest runs stands against the run before, and its words say so", () => {
   const D = RB.adv.draw;
   const slower = change(-22.3, "slower", DIFFER);
@@ -236,6 +256,40 @@ test("Newest runs stands against the run before, and its words say so", () => {
     "22.3 % slower than the run before. " + DIFFER);
   // "Watched runs" stands against the page's base, as the table does.
   assert.strictEqual(D.changeCell(slower, true).attrs.title, "22.3 % slower than the base. " + DIFFER);
+});
+
+test("Newest runs has no base: the engine's two sentences that name one say what is true in the list", () => {
+  const D = RB.adv.draw;
+  const tip = found => D.changeCell(X.tapeChange(found), true, X.TAPE_AGAINST).attrs.title;
+  const INVALID = "The base run is invalid: Compare would leave it out.";
+  const OWN = "This run is invalid: Compare would leave it out.";
+  const TIMED = "A timed run is not set against the run or the build before it: choose a run as the base.";
+  assert.strictEqual(tip(change(39.5, "faster", INVALID)),
+    "39.5 % faster than the run before. The run before is invalid: Compare would leave it out.");
+  // Beside the other sentences, which stay as the engine says them.
+  const both = Object.assign(change(0.3, "within the noise", OWN), {why: [DIFFER, OWN, INVALID]});
+  assert.strictEqual(tip(both), "within the noise (+0.3 %). " + DIFFER + " " + OWN
+    + " The run before is invalid: Compare would leave it out.");
+  // Without a frame rate on one side there is no figure: the first sentence is the cell's whole word.
+  assert.strictEqual(tip(change(null, null, INVALID)), "The run before is invalid: Compare would leave it out.");
+  // A timed run: no advice to choose a base, which this list does not have.
+  assert.strictEqual(tip(change(null, null, TIMED)), "A timed run is not set against the run before it.");
+  assert.strictEqual(tip(change(null, null, "There is nothing to set this row against.")),
+    "There is nothing to set this row against.");
+  for (const found of [change(39.5, "faster", INVALID), both, change(null, null, TIMED)]) {
+    assert.doesNotMatch(tip(found), /\bbase\b/);
+  }
+  // The change itself is left as the engine gave it, and what is no change stays what it is.
+  const given = change(39.5, "faster", INVALID);
+  X.tapeChange(given);
+  assert.deepStrictEqual(given.why, [INVALID]);
+  assert.strictEqual(X.tapeChange(null), null);
+  assert.strictEqual(tip(null), "There is nothing to set this against.");
+  // The table, the map and "Watched runs" stand against the page's base: there the engine's words are right.
+  assert.strictEqual(D.changeCell(change(39.5, "faster", INVALID), true).attrs.title,
+    "39.5 % faster than the base. " + INVALID);
+  assert.strictEqual(D.changeCell(change(null, null, TIMED), false).attrs.title, TIMED);
+  assert.strictEqual(X.mapCell(change(39.5, "faster", INVALID)).title, "39.5 % faster than the base. " + INVALID);
 });
 
 test("where the arrow keys lead in the map", () => {

@@ -497,7 +497,8 @@ rate against the base, in percent. The colours change at about 3, 6 and 12 %. A 
 conditions differ has no colour and a dashed edge; an empty cell is a zone the run did not fly; `-` means there is
 nothing to set against. A timed run has no zones: its row is empty but for its own change under "Mean of zones".
 The figure stands in every cell, so the map can be read with "No colour" too: the cells are shades of grey then,
-and the key says "the shades change at about 3, 6 and 12 %".
+the key says "the shades change at about 3, 6 and 12 %", and the sentence above the map says "A cell that compares
+runs whose conditions differ has a dashed edge."
 
 **Live** shows what is known while a run flies; nothing in it needs a click. Its banner says: "Do not click in
 rbench while a run flies: the game must stay in front, or the run gets a warning. Put this window on a second screen

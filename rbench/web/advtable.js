@@ -34,8 +34,6 @@
     sub: "One row per run, or per zone. Click a column head to sort. A change is against the base; under about "
       + "3 %, or inside what the base's own repeats differ by, it counts as the same. \u201cdiffers\u201d and a "
       + "hollow sign mark two that Compare would not rank together: point at the figure to read why.",
-    mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
-      + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
     search: "Search label, build or runner",
     noMatch: "No row matches these filters.",
     noRuns: "No runs yet. This page lists every run with all its figures, draws each flight frame by frame and "
@@ -383,7 +381,7 @@
       [...rowsSeg.children].forEach((button, i) => {
         button.setAttribute("aria-pressed", String(rowsOptions[i][0] === rowsNow));
       });
-      subEl.textContent = mapShown() ? A.panes.map.sub || W.mapSub : W.sub;
+      subEl.textContent = mapShown() ? A.panes.map.sub() : W.sub;
     }
     setSelect.addEventListener("change", () => {
       const entry = own.setsOf(data.settings.screens).find(found => found.id === setSelect.value);
@@ -1141,6 +1139,7 @@
     ctx.offs.push(data.on(what => {
       if (!ctx.alive) return;
       if (what === "settings") {
+        if (mapShown()) subEl.textContent = A.panes.map.sub();          // "No colour" changes the map's sentence
         const now = JSON.stringify([data.settings.table, data.settings.screens]);
         if (now === keptTable) return;              // a change of another part: the chart's options, the layout
         keptTable = now;

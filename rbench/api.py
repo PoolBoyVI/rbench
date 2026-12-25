@@ -195,6 +195,7 @@ class ApiError(Exception):
 ODD_DATA_ERRORS = (TypeError, ValueError, OverflowError)
 ODD_RUN = "A file of %s holds something rbench cannot use, so %s (logs\\api.log says what)."
 NO_FRAMES_SHOWN = "its frames cannot be shown"
+NO_FRAMES_READ = "its frames cannot be read"
 
 
 class OddRun(ApiError):
@@ -492,12 +493,17 @@ class Api:
             failure = translate(error)
             headers = {"Allow": ", ".join(failure.extra["allow"])} if "allow" in failure.extra else None
             cause = getattr(failure, "cause", None)     # of an answer whose sentence must not hold the error's text
-            if (failure.code == "internal" or cause is not None) and self.on_internal is not None:
-                try:
-                    self.on_internal(method, path, cause or error)
-                except Exception:
-                    pass
+            if failure.code == "internal" or cause is not None:
+                self._log_error(method, path, cause or error)
             return Response(failure.body(), failure.status, headers=headers)
+
+    def _log_error(self, method, path, error):
+        """The error with its traceback for logs\\api.log, when a server listens. Never raises."""
+        if self.on_internal is not None:
+            try:
+                self.on_internal(method, path, error)
+            except Exception:
+                pass
 
     @staticmethod
     def query_value(query, name, default=None):
@@ -1327,7 +1333,11 @@ class Api:
                     except OSError as error:            # its own text would name the file with the user's folders
                         problem = error.strerror or type(error).__name__
                     except Exception as error:          # one run that cannot be read does not end the task
-                        problem = str(error) or type(error).__name__
+                        if type(error) in ODD_DATA_ERRORS:      # as the routes of one run say it; the text to the log
+                            problem = ODD_RUN % ("this run", NO_FRAMES_READ)
+                            self._log_error("POST", "/api/advanced/read (run %s)" % name, error)
+                        else:
+                            problem = str(error) or type(error).__name__
                 if problem:
                     progress(line="%s: %s" % (name, problem))
                 progress(line="%d of %d runs read" % (done, len(names)))

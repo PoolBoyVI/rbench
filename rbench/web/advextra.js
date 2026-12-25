@@ -33,8 +33,10 @@
     newestSub: "Each against the run before it of the same build; a timed run against none. A hollow sign: "
       + "Compare would not rank the two together.",
     map: "Map",
-    mapSub: "Zones against runs: each cell is the change of the zone's frame rate against the base, in percent. "
-      + "A cell that compares runs whose conditions differ has no colour and a dashed edge.",
+    // With "No colour" no cell has a colour: the sentence speaks of the dashed edge alone then.
+    mapSub: colours => "Zones against runs: each cell is the change of the zone's frame rate against the base, in "
+      + "percent. A cell that compares runs whose conditions differ has "
+      + (colours === "none" ? "" : "no colour and ") + "a dashed edge.",
     mapLabel: "Zones against runs",
     // "about": the first step is the engine's word, which follows Compare's margin (a cell that shows -2.9 % can
     // be called slower). With "No colour" the steps are shades of grey: the key does not speak of colours then.
@@ -148,9 +150,22 @@
   /** The words at the key's end: what the figures are, and where the colours (or, with "No colour", the shades)
       change. colours: the page's setting, "blue-orange" or "none". */
   X.keyWords = colours => T.faster(colours);
+  /** The map card's own sentence, by the same setting. */
+  X.mapWords = colours => T.mapSub(colours);
+  /** The page's setting of the moment for the colours of faster and slower: "blue-orange" or "none". */
+  const coloursOf = () => ((data.settings || {}).colours || {}).change === "none" ? "none" : "blue-orange";
   /** What a row of "Newest runs" stands against: the run before it, whatever the page's base is. Its words say so
       ("22.3 % slower than the run before"). */
   X.TAPE_AGAINST = T.before;
+  // The engine's sentences beside a change speak of the base. This list has none, so two of them say here what is
+  // true here. What is looked for are the engine's own words (rbench/advindex.py); a test holds them against it.
+  const TAPE_TIMED = ["A timed run is not set against the run or the build before it: choose a run as the base.",
+                      "A timed run is not set against the run before it."];
+  const TAPE_BEFORE = [/^The base run is (.+): Compare would leave it out\.$/,
+                       "The run before is $1: Compare would leave it out."];
+  /** A change as "Newest runs" says it: the engine's, with those two sentences in the list's own words. */
+  X.tapeChange = change => !change || !Array.isArray(change.why) ? change : Object.assign({}, change, {
+    why: change.why.map(said => said === TAPE_TIMED[0] ? TAPE_TIMED[1] : String(said).replace(...TAPE_BEFORE))});
   /** How a cell of the map reads: {cls, text, title}. The step of the colour follows the engine's word first and
       then the figure's size; a pair that Compare would not rank together loses the colour ("differs"). */
   X.mapCell = change => {
@@ -292,7 +307,7 @@
     // would cost every row its build): the hollow sign says it here, the card's sentence says what a hollow sign
     // is, and the cell's own words say why.
     const changeOf = change => {
-      const cell = D.changeCell(change, true, X.TAPE_AGAINST), tag = cell.querySelector(".tag");
+      const cell = D.changeCell(X.tapeChange(change), true, X.TAPE_AGAINST), tag = cell.querySelector(".tag");
       if (tag && cell.classList.contains("differs")) tag.remove();
       return cell;
     };
@@ -348,7 +363,6 @@
     // The key reads without colour too: every sample holds its figure, as every cell does.
     const pair = (cls, text, words) => h("span", {class: "adv-pair"}, h("span", {class: "adv-cell " + cls}, text),
       h("span", {class: "muted small"}, words));
-    const coloursOf = () => data.settings.colours && data.settings.colours.change === "none" ? "none" : "blue-orange";
     const keyWords = h("span", {class: "muted small"}, X.keyWords(coloursOf()));
     const key = h("div", {class: "adv-scale"}, h("span", {class: "muted small"}, "slower"),
       KEY.map(([cls, text]) => h("span", {class: "adv-cell " + cls}, text)), keyWords,
@@ -478,5 +492,7 @@
 
   A.panes.watch = {title: T.watched, mount: mountWatch};
   A.panes.tape = {title: T.newest, mount: mountTape};
-  A.panes.map = {title: T.map, sub: T.mapSub, mount: mountMap};
+  // sub: the card's sentence as the page's settings of the moment have it; the table's card, which shows the map,
+  // asks for it again when the settings change.
+  A.panes.map = {title: T.map, sub: () => X.mapWords(coloursOf()), mount: mountMap};
 })();

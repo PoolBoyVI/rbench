@@ -1052,14 +1052,21 @@ class Bases:
         return _run_base(entry) if entry is not None else None
 
     def build(self, runner, build):
-        """The build as a base, or None when Compare would have no figure for it. The two tabs must never disagree
-        about what a build is, so its runs are chosen by Compare's own function and rule: of the build's flights,
-        what report.latest_repeats takes when no run is chosen (the newest valid flight and the other finished
-        runs of that flight's job: the repeats of the build's newest job that has a valid flight), and of those,
-        as report.compare_data does, the valid ones with a frame rate, without a repeat whose blocking conditions
-        differ from the others'. Not every flight of the build ever flown: an old job at another frame rate would
-        move the median and widen the noise. Each figure is the median of those runs, and the spread of their
-        frame rates and median frame times is the noise a change must clear."""
+        """The build as a base: the valid runs, with a frame rate, of the build's last job that has a valid flight;
+        None when there is no such run. The runs are chosen by Compare's own function and rule, applied to the
+        build's own flights: what report.latest_repeats takes of them when no run is chosen (the newest valid
+        flight, one from a save before one that started a new game, and the other finished runs of that flight's
+        job), and of those, as report.compare_data does, the valid ones with a frame rate, without a repeat whose
+        blocking conditions differ from the others'. Not every flight of the build ever flown: an old job at
+        another frame rate would move the median and widen the noise. Each figure is the median of those runs,
+        and the spread of their frame rates and median frame times is the noise a change must clear.
+
+        The Compare tab applies the rule to all flights of a runner at once, so with no run ticked it can show
+        something else for the same build in two corners (docs/method.md, section 6, tells both): the runner's
+        newest job holds only runs of this build that cannot be used, beside good runs of another build (Compare:
+        not ranked; here: the build's last job that has a valid flight), or the build started a new game in the
+        newest job, beside another build that flew from a save there, after it flew from a save in an older job
+        (Compare: its new-game runs; here: its runs from a save)."""
         key = (runner, build)
         if key in self._builds:
             return self._builds[key]

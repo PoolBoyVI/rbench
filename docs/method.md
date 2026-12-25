@@ -322,7 +322,12 @@ of the build's flights the newest valid one and the other finished runs of its j
 build's last job that has a valid flight; of those the valid ones, without a repeat whose blocking conditions
 differ from the others'. Each of its figures is the median of these runs, and their repeat spread is the noise
 besides the 3 %. Flights of an older job of the build are not part of it. "The build before" is the latest
-earlier build of the same runner that has such a flight.
+earlier build of the same runner that has such a flight. The Compare tab applies the rule to all flights of a
+runner at once, so with no run ticked it can show something else for the same build: when the runner's newest job
+holds only runs of this build that cannot be used, while another build flew well in it, Compare shows this build
+as not ranked and the Advanced tab takes the build's last job that has a valid flight. And when a build flew from
+a save in an older job and started a new game in the newest job, beside another build that flew from a save
+there, Compare takes its new-game runs and the Advanced tab its runs from a save.
 
 New runs also keep each reading of the memory (`memory.jsonl` in the run folder: the counter value of the moment,
 the game's video memory, the card's memory in use by all programs, the game's RAM and its private memory, in MB,

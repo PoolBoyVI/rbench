@@ -1649,6 +1649,90 @@ class Change(Runs):
         # The older job's flights are rows like any other: about 30 % slower than the build they belong to.
         self.assertEqual({changes[key]["word"] for key in changes if key.startswith("20261105")}, {"slower"})
 
+    def older_flight(self, runs, source, slower=0.7, **more):
+        """A copy of a run as a flight of five weeks before, in a job of its own and 30 % slower: the id."""
+        old = "20261105T100000Z-alder-a"
+        shutil.copytree(os.path.join(self.made, source), os.path.join(runs, old))
+
+        def scaled(results):
+            results["fps_mean_of_zones"] *= slower
+            for part in [results["overall"]] + results["zones"]:
+                part.update(fps_mean=part["fps_mean"] * slower, frametime_p50_ms=part["frametime_p50_ms"] / slower)
+        edit_json(os.path.join(runs, old, "run.json"),
+                  lambda run: run.update(id=old, created_utc="2026-11-05T10:00:00Z",
+                                         job=dict(run["job"], id="J20261105T100000Z"), **more))
+        edit_json(os.path.join(runs, old, "results.json"), scaled)
+        return old
+
+    def method_says(self, *sentences):
+        """docs/method.md holds these sentences (its lines are broken where they are)."""
+        with open(os.path.join(os.path.dirname(TESTS), "docs", "method.md"), encoding="utf-8") as handle:
+            text = " ".join(handle.read().split())
+        for sentence in sentences:
+            self.assertIn(sentence, text)
+
+    V110 = {"kind": "build", "runner": "alder", "build": "rel-v1.1.0-1a1a1a1a"}
+
+    def test_a_build_whose_runs_in_the_newest_job_cannot_be_used_stands_on_its_last_valid_job(self):
+        """The first corner in which the Compare tab with no run ticked shows something else for a build than this
+        page takes as the base build, on run folders and through both tabs' own code. The runner's newest job
+        holds one run of v1.1.0, which is invalid, beside two good runs of v1.0.0; v1.1.0 flew well five weeks
+        before. Compare takes the newest job as a whole and has no figure for v1.1.0; the base build is the
+        build's last job that has a valid flight. The method page says so."""
+        runs = self.copy(A1, A2, B1)
+        old = self.older_flight(runs, B2)
+        index = self.index()
+        index.refresh()
+        picked = report.latest_repeats(report.list_runs(runs))
+        self.assertEqual(sorted(picked), [A1, B1, A2])
+        shown = report.compare_data([os.path.join(runs, run_id) for run_id in picked])
+        build = next(item for item in shown["builds"] if item["build"] == self.V110["build"])
+        self.assertEqual((build["n_used"], build["fps"]), (0, None))
+        self.assertEqual([(item["build"], item["reason"]) for item in shown["not_ranked"]],
+                         [(self.V110["build"], "not ranked: none of its runs is usable (see excluded)")])
+        changes, base = self.changes(index, base=self.V110)
+        self.assertEqual((base["kind"], base["runs"]), ("build", 1))
+        self.assertEqual((changes[old]["fps_pct"], changes[old]["word"]), (0.0, "within the noise"))
+        self.assertEqual(changes[B1]["fps_pct"], percent(index.entries[B1]["run"]["fps"],
+                                                         index.entries[old]["run"]["fps"]))
+        self.method_says(
+            "The Compare tab applies the rule to all flights of a runner at once, so with no run ticked it can show "
+            "something else for the same build: when the runner's newest job holds only runs of this build that "
+            "cannot be used, while another build flew well in it, Compare shows this build as not ranked and the "
+            "Advanced tab takes the build's last job that has a valid flight.")
+        with open(os.path.join(os.path.dirname(TESTS), "rbench", "advindex.py"), encoding="utf-8") as handle:
+            self.assertNotIn("None when Compare would have no figure for it", handle.read(),
+                             "what Bases.build says of itself is what it does")
+
+    def test_a_build_that_started_a_new_game_in_the_newest_job_stands_on_its_runs_from_a_save(self):
+        """The second corner. v1.1.0 flew from a save five weeks before and started a new game in the newest job,
+        beside v1.0.0, which flew from a save there. Compare takes the newest job as a whole, and so the build's
+        new-game run; the base build is the build's flight from a save, which comes before one that started a new
+        game. The method page says so."""
+        runs = self.copy(A1, A2, B2)
+        edit_json(os.path.join(runs, B2, "run.json"), lambda run: run.update(save={"start": "new_game"}))
+        old = self.older_flight(runs, B2)
+        index = self.index()
+        index.refresh()
+        self.assertEqual({run_id: index.entries[run_id]["run"]["start"] for run_id in (old, B2)},
+                         {old: runners.START_SAVE, B2: runners.START_NEW_GAME})
+        self.assertIn(index.entries[B2]["run"]["verdict"], advindex.VALID)
+        picked = report.latest_repeats(report.list_runs(runs))
+        self.assertEqual(sorted(picked), [A1, A2, B2])
+        shown = report.compare_data([os.path.join(runs, run_id) for run_id in picked])
+        build = next(item for item in shown["builds"] if item["build"] == self.V110["build"])
+        self.assertEqual((build["n_used"], build["runs"]), (1, [B2]))
+        changes, base = self.changes(index, base=self.V110)
+        self.assertEqual((base["kind"], base["runs"]), ("build", 1))
+        self.assertEqual((changes[old]["fps_pct"], changes[old]["word"]), (0.0, "within the noise"))
+        self.assertEqual(changes[B2]["fps_pct"], percent(index.entries[B2]["run"]["fps"],
+                                                         index.entries[old]["run"]["fps"]))
+        self.assertEqual(changes[B2]["word"], "faster")
+        self.method_says(
+            "And when a build flew from a save in an older job and started a new game in the newest job, beside "
+            "another build that flew from a save there, Compare takes its new-game runs and the Advanced tab its "
+            "runs from a save.")
+
     def test_a_timed_run_stands_against_a_run_that_is_chosen(self):
         """A timed run records a scene somebody played. It is in no build's flights and has no run before it (the
         design's rule); its row says so, where a flight's row says that there is nothing to set it against."""

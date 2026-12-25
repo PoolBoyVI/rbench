@@ -238,8 +238,17 @@
       RB.hold(reset, true);
       reset.title = T.resetHeld;
     }
-    const close = RB.modal(h("div", null, h("h1", null, "Page settings"), h("p", {class: "sub"}, T.settings),
-      row("Colours of faster and slower", T.colours, colours), openRow, measuredRow,
+    // In a short window the settings move in a box of their own, as the lists of the dialog "Columns" do: the
+    // head, "Start again" and "Close" stay in sight.
+    const box = h("div", {class: "adv-setbox"}, row("Colours of faster and slower", T.colours, colours), openRow,
+      measuredRow);
+    // A control that the keyboard reaches brings its whole row into sight, not only itself (of a row taller than
+    // the box, its start). Not after a click: the row would move away under the pointer.
+    box.addEventListener("focusin", ev => {
+      const line = ev.target.matches(":focus-visible") ? ev.target.closest(".check") : null;
+      if (line) line.scrollIntoView({block: "nearest"});
+    });
+    const close = RB.modal(h("div", null, h("h1", null, "Page settings"), h("p", {class: "sub"}, T.settings), box,
       row("Start again", T.reset, reset),
       h("div", {class: "row end mt16"}, RB.button("Close", () => close(), "primary"))),
       {narrow: true, label: "Page settings"});

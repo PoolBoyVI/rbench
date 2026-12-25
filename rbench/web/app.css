@@ -486,6 +486,14 @@ main.adv .chip.adv-markchip[aria-pressed="false"]{opacity:.55;text-decoration:li
 /* The dialog "Columns" lists a hundred columns: each of its two lists moves in a box of its own, so that the dialog
    is no taller than the window and its buttons (in its head) stay in sight. */
 .adv-colbox{max-height:calc(100vh - 290px);min-height:160px;overflow:auto;padding-right:6px}
+/* The dialog "Page settings" in a short window, in the same way: its settings move in a box of their own, and its
+   head, "Start again" and "Close" stay in sight. 377px is all that stands around the box: the room above and below
+   the dialog and its own edges (162px), its head and those two rows (215px). The room at the sides keeps a focus
+   ring whole. The lines between the rows are drawn above a row here, not under it, so that the line above "Start
+   again" is that row's own and stays where it is while the settings move. */
+.adv-setbox{max-height:calc(100vh - 377px);min-height:120px;overflow:auto;margin:0 -6px;padding:0 6px}
+.adv-setbox > .check{border-bottom:0}
+.adv-setbox > .check + .check,.adv-setbox + .check{border-top:1px solid var(--line)}
 .adv-cols fieldset{margin:0 0 8px}
 .adv-colpick{display:flex;gap:8px;align-items:flex-start;padding:3px 0;cursor:pointer;font-size:13px}
 .adv-colpick input{margin-top:2px;flex:none}
