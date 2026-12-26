@@ -59,7 +59,7 @@
     return columnsAsked;
   };
 
-  let fresh = false, rowsTimer = null;
+  let fresh = false, rowsTimer = null, rowsHeld = false;
   // The runs whose frames the page knows as read: by a row of the table, or by a chart that got their frames.
   const framesKnown = new Set();
   /** A chart got the frames of these runs. Of a run that the page did not know as read, the engine may have read
@@ -105,8 +105,12 @@
       clearTimeout(rowsTimer);
       rowsTimer = null;
     } else if (rowsTimer === null) {                     // one timer, however many parts asked
-      rowsTimer = setTimeout(() => { rowsTimer = null; notify("rows"); },
-                             RB.jobRunning() ? ROWS_EVERY_BUSY_MS : ROWS_EVERY_MS);
+      rowsTimer = setTimeout(() => {
+        rowsTimer = null;
+        // A page that cannot reach rbench asks nothing on its own: the rows are asked again when it can (hear()).
+        rowsHeld = RB.reconnecting();
+        if (!rowsHeld) notify("rows");
+      }, RB.jobRunning() ? ROWS_EVERY_BUSY_MS : ROWS_EVERY_MS);
     }
     return answer;
   };
@@ -338,6 +342,10 @@
       if (held && !A.measuredFlying(RB.live.job)) save();
       if (batch.some(ev => ROWS_EVENTS.includes(ev.type))) {
         marksKept.clear();                             // a run that flew, or a log read after the job: ask anew
+        rowsHeld = false;
+        notify("rows");
+      } else if (rowsHeld && batch.some(ev => ev.type === "reconnected")) {
+        rowsHeld = false;                              // rbench answers again: the rows that were held back
         notify("rows");
       }
     });

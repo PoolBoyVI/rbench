@@ -202,14 +202,15 @@
     h("div", null, h("h2", null, title), h("div", {class: "sub small"}, sub)));
   /** Show this run in the chart of one run. zone null: the zone the chart showed last, if the run flew it. */
   const choose = (run, zone) => data.select(run, zone);
-  /** Fills a list again and gives the focus back to the part that had it (its data-key). */
+  /** Fills a list again and gives the focus back to the part that had it (its data-key). The list's own box
+      stays where it is: the row that was clicked must not move away under the pointer. */
   function refill(box, kids) {
     const active = document.activeElement;
     const key = active && box.contains(active) ? active.getAttribute("data-key") : null;
     RB.fill(box, kids);
     if (!key) return;
     const again = [...box.querySelectorAll("[data-key]")].find(el => el.getAttribute("data-key") === key);
-    if (again) again.focus();
+    if (again) again.focus({preventScroll: true});
   }
   /** Asks again after a notice. A question that fails then leaves on screen what was there. */
   const later = promise => promise.catch(error => console.error(error));

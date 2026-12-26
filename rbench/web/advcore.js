@@ -567,6 +567,8 @@
       hold(tops, y) { held = {tops, y}; },
       drop() { held = null; },
       holding: () => held !== null,
+      /** The top at which mark n is wanted (null: nothing is held, or that mark was not there). */
+      wanted: n => (held && A.num(held.tops[n]) ? held.tops[n] : null),
       /** The board changed its size: how far the page must scroll (0: not at all). A page at its top or its end
           cannot follow all the way: the place that is wanted stays, for the next change. */
       shift(tops) {
@@ -581,6 +583,18 @@
         return held !== null;
       },
     };
+  };
+
+  /** A row of a side list moves in the list's own box, and that box is as tall as the chart beside it: when the
+      chart gets shorter the box may end above the row that was clicked. How far the box must scroll (down is
+      plus) so that the row stands at the top it is wanted at, as far as the row is then whole in sight in the box
+      (of a row taller than the box, its beginning). row: {top, bottom} of the row; box: {top, bottom} of what the
+      box shows of its rows, under a head that stays; wanted: the top the row is wanted at (null: where it is).
+      What the box cannot do the page does (A.stay). */
+  A.listShift = (row, box, wanted) => {
+    // Whole pixels, rounded to the side that shows the row whole: a box moves by whole pixels.
+    const most = Math.floor(row.top - box.top), least = Math.min(most, Math.ceil(row.bottom - box.bottom));
+    return Math.max(least, Math.min(most, A.num(wanted) ? Math.round(row.top - wanted) : 0)) || 0;
   };
 
   // ---------- is a measured pass flying? (the page holds its saves back for that long) ----------

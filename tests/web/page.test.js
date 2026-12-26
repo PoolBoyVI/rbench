@@ -103,6 +103,9 @@ test("the tab row: which edge cuts tabs off, how far it moves for a tab, and wha
   assert.deepStrictEqual(plain(RB.tabCuts(130, 543, 798)), [true, true]);
   assert.deepStrictEqual(plain(RB.tabCuts(255, 543, 798)), [true, false]);
   assert.deepStrictEqual(plain(RB.tabCuts(254.6, 543, 798)), [true, false], "a row at its end by a part of a pixel");
+  // A window 900 px wide at Windows' 125 %: the row is at its very end, and its rounded figures leave 1.2 px.
+  assert.deepStrictEqual(plain(RB.tabCuts(268.8, 528, 798)), [true, false], "no tab is cut off: nothing is dimmed");
+  assert.deepStrictEqual(plain(RB.tabCuts(266, 528, 798)), [true, true], "four pixels are more than a rounding");
   // A tab is brought into sight whole, with 28 px of its neighbour beside it: the fade lies over the neighbour.
   const row = {left: 137, right: 680};
   assert.strictEqual(RB.tabShift(row, {left: 300, right: 380}, true, true), 0, "in sight: the row stays");
@@ -176,4 +179,424 @@ test("a switch is named by its own label for a screen reader, whatever its tip s
   }
   // A switch that stands beside its words gets its name from who made it (the dialog "Page settings").
   assert.ok(!("aria-label" in RB.switchEl("", true).attrs));
+});
+
+test("the Run tab's plan: the count of first starts and its verb agree", () => {
+  const RB = load(scripts());
+  assert.strictEqual(RB.firstStartWords(1), "the first start of a build adds a few minutes");
+  assert.strictEqual(RB.firstStartWords(2), "2 first starts of a build add a few minutes");
+  assert.strictEqual(RB.firstStartWords(3), "3 first starts of a build add a few minutes");
+});
+
+// ---------------------------------------------------------------- the page, started as a browser starts it
+
+/** Lets what the page awaits arrive. */
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+/** A clock that is counted, not waited for: tick(ms) runs every timer and every interval that falls due, in order,
+    and lets the page's own waiting (its answers) arrive after each. */
+function clock() {
+  let now = 0, seq = 0;
+  const timers = new Map();
+  const set = (fn, ms, every) => { timers.set(++seq, {fn, at: now + (ms || 0), every}); return seq; };
+  return {
+    now: () => now,
+    setTimeout: (fn, ms) => set(fn, ms, 0), clearTimeout: id => { timers.delete(id); },
+    setInterval: (fn, ms) => set(fn, ms, ms), clearInterval: id => { timers.delete(id); },
+    async tick(ms) {
+      const end = now + ms;
+      for (;;) {
+        const due = [...timers].filter(entry => entry[1].at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+        if (!due) break;
+        now = due[1].at;
+        if (due[1].every) due[1].at += due[1].every; else timers.delete(due[0]);
+        due[1].fn();
+        await settle();
+      }
+      now = end;
+    }};
+}
+
+const TAB_PX = 80, TAB_GAP = 2, ROW_LEFT = 137;       // the stand-in tab row: ten tabs of one width
+
+/** The page (app.js alone) on stand-ins that a test can read and move: a counted clock; an engine that writes down
+    what it is asked and answers while `world.up`, with `world.status`; event streams that open while it is up and
+    fail at once while it is not (`world.streams`: each with its address and the clock's time; `world.refused`: the
+    stream alone is refused; `world.takes`: ms until it opens or fails; `world.holds`: ms until an open one breaks);
+    a tab row with a width (`world.row`), whose tabs know where they stand; the browser's watchers of a size
+    (`world.watchers`); and how many icons were drawn (`world.icons`: a request each while rbench does not answer).
+    views(world): the screens of the test's own, by tab, and the place to set up what is there when the page starts;
+    files: the page's scripts, when a test needs more. */
+async function started(hash, views, files) {
+  const time = clock();
+  const world = {time, up: true, status: 200, refused: false, takes: 0, holds: null, icons: 0,
+                 asked: [], streams: [], watchers: [], heard: [], tabPx: TAB_PX,
+                 answers: {"/api/state": {setup_done: true, fake: false}, "/api/runners": [], "/api/tasks": [],
+                           "/api/jobs/current": null}};
+  function Node() {}
+  const byId = new Map();
+  const none = {left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0};
+  const beside = (el, step) => {
+    const all = el.parentNode ? el.parentNode.children : [];
+    return all[all.indexOf(el) + step] || null;
+  };
+  const element = tag => {
+    const names = new Set();
+    const el = Object.assign(Object.create(Node.prototype), {
+      tag, attrs: {}, kids: [], style: {}, dataset: {}, heard: {}, parentNode: null, drawn: 0, hidden: false,
+      classList: {add: name => names.add(name), remove: name => names.delete(name), contains: name => names.has(name),
+                  toggle: (name, on) => { if (on) names.add(name); else names.delete(name); }},
+      classes: () => [...names].sort().join(" "),
+      append(...kids) { for (const kid of kids) { el.kids.push(kid); if (kid instanceof Node) kid.parentNode = el; } },
+      replaceChildren(...kids) { el.kids = []; el.drawn += 1; el.append(...kids); },
+      setAttribute(name, value) { el.attrs[name] = String(value); if (name === "id") byId.set(String(value), el); },
+      getAttribute: name => (name in el.attrs ? el.attrs[name] : null),
+      removeAttribute(name) { delete el.attrs[name]; },
+      addEventListener(type, fn) { (el.heard[type] = el.heard[type] || []).push(fn); },
+      querySelector: () => el.children.find(kid => kid.attrs["aria-selected"] === "true") || null,
+      querySelectorAll: () => [], matches: () => false, closest: () => null, contains: () => false,
+      focus() {}, remove() {},
+      getBoundingClientRect() {
+        const row = el.parentNode, at = row && row.attrs.id === "tabs" ? row.children.indexOf(el) : -1;
+        if (el.attrs.id === "tabs") return Object.assign({}, none, {left: ROW_LEFT, right: ROW_LEFT + el.clientWidth});
+        if (at < 0) return none;
+        const left = ROW_LEFT + at * (world.tabPx + TAB_GAP) - row.scrollLeft;
+        return Object.assign({}, none, {left, right: left + world.tabPx});
+      }});
+    Object.defineProperties(el, {
+      children: {get: () => el.kids.filter(kid => kid instanceof Node)},
+      previousElementSibling: {get: () => beside(el, -1)}, nextElementSibling: {get: () => beside(el, 1)}});
+    return el;
+  };
+  const row = world.row = element("nav");
+  row.setAttribute("id", "tabs");
+  let left = 0;
+  Object.assign(row, {clientWidth: 543});
+  Object.defineProperties(row, {
+    scrollWidth: {get: () => row.children.length * (world.tabPx + TAB_GAP) - TAB_GAP},
+    // as a browser: a row cannot be moved past its ends
+    scrollLeft: {get: () => left,
+                 set: value => { left = Math.max(0, Math.min(row.scrollWidth - row.clientWidth, value)); }}});
+  const document = {
+    heard: {}, readyState: "complete", visibilityState: "visible", hidden: false, activeElement: null,
+    body: element("body"),
+    addEventListener(type, fn) { (document.heard[type] = document.heard[type] || []).push(fn); },
+    getElementById(id) { if (!byId.has(id)) element("div").setAttribute("id", id); return byId.get(id); },
+    createElement: element, createTextNode: text => ({text}),
+    createElementNS(_space, tag) { if (tag === "use") world.icons += 1; return element(tag); },
+    querySelector: () => null, querySelectorAll: () => []};
+  function EventSource(url) {
+    Object.assign(this, {url, at: time.now(), closed: false, heard: {}});
+    world.streams.push(this);
+    time.setTimeout(() => {
+      if (this.closed) return;
+      if (!world.up || world.refused) { this.onerror(); return; }
+      this.onopen();
+      if (world.holds !== null) time.setTimeout(() => { if (!this.closed) this.onerror(); }, world.holds);
+    }, world.takes);
+  }
+  EventSource.prototype.addEventListener = function (type, fn) { this.heard[type] = fn; };
+  EventSource.prototype.close = function () { this.closed = true; };
+  EventSource.prototype.send = function (ev) { this.heard[ev.type]({data: JSON.stringify(ev)}); };
+  function ResizeObserver(fn) { Object.assign(this, {fn, seen: new Set()}); world.watchers.push(this); }
+  ResizeObserver.prototype.observe = function (el) { this.seen.add(el); };
+  ResizeObserver.prototype.unobserve = function (el) { this.seen.delete(el); };
+  ResizeObserver.prototype.disconnect = function () { this.seen.clear(); };
+  const fetch = async (path, init) => {
+    const name = path.split("?")[0];
+    world.asked.push(`${init.method} ${name}`);
+    if (!world.up) throw new TypeError("Failed to fetch");
+    return {ok: world.status === 200, status: world.status, headers: {get: () => "application/json"},
+            json: async () => (name in world.answers ? world.answers[name] : {})};
+  };
+  const RB = world.RB = load(files || ["app.js"], {
+    document, Node, EventSource, ResizeObserver, fetch, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
+    setInterval: time.setInterval, clearInterval: time.clearInterval,
+    Date: class extends Date { static now() { return time.now(); } },
+    location: {hash, origin: "http://127.0.0.1:1", replace(next) { this.hash = next; }},
+    sessionStorage: {getItem: name => (name === "rb.job" && world.stored ? JSON.stringify(world.stored) : null),
+                     setItem() {}, removeItem() {}}});
+  Object.assign(RB.views, views ? views(world) : {});
+  RB.subscribe(batch => world.heard.push(...batch.map(ev => ev.type)));
+  world.pill = () => { const kids = document.getElementById("statusPill").kids; return kids[kids.length - 1]; };
+  world.main = () => document.getElementById("main");
+  world.pillDrawn = () => document.getElementById("statusPill").drawn;
+  for (const fn of document.heard.DOMContentLoaded) fn();
+  await settle();
+  await time.tick(0);
+  return world;
+}
+/** What the row is now: how far it is moved, of how far it can be, and which edges are marked as cutting tabs. */
+const rowNow = row => [row.scrollLeft, row.scrollWidth - row.clientWidth, row.classes()];
+
+test("the tab row follows its own width, not only the window's: the page's scroll bar comes and goes", async () => {
+  // A window 900 px wide: the row has 543 px for ten tabs that need 818. "About", the last tab, is open: the row
+  // stands at its end, and only its left edge cuts tabs.
+  const world = await started("#/about");
+  const row = world.row;
+  assert.deepStrictEqual(rowNow(row), [275, 275, "cut-left"]);
+  // The browser tells the page when the row itself, or one of its tabs, changes its width.
+  assert.strictEqual(world.watchers.length, 1, "one watcher of sizes: the tab row's");
+  const watcher = world.watchers[0];
+  assert.ok(watcher.seen.has(row), "the row's own width is watched");
+  assert.deepStrictEqual(row.children.filter(tab => !watcher.seen.has(tab)).map(tab => tab.attrs.id), [],
+    "and the width of each tab in it");
+  // The page that was drawn is longer than the window: its scroll bar takes 15 px from the row. Nothing moves the
+  // row by itself; the window's width did not change, so no "resize" comes.
+  row.clientWidth = 528;
+  assert.deepStrictEqual(rowNow(row), [275, 290, "cut-left"], "as the browser leaves it: About is cut by 15 px");
+  watcher.fn([]);
+  assert.deepStrictEqual(rowNow(row), [290, 290, "cut-left"], "the open tab is whole in sight again");
+  // The scroll bar goes again (a short page): the row is wider, and stands at its end.
+  row.clientWidth = 543;
+  watcher.fn([]);
+  assert.deepStrictEqual(rowNow(row), [275, 275, "cut-left"]);
+  // A window that is not drawn gives the row no width for a moment: the row is left where it stands.
+  row.clientWidth = 0;
+  watcher.fn([]);
+  row.clientWidth = 543;
+  watcher.fn([]);
+  assert.deepStrictEqual(rowNow(row), [275, 275, "cut-left"]);
+  // The tabs themselves get wider (another font arrives): what is in the row changed, not the row.
+  world.tabPx = 90;
+  watcher.fn([]);
+  assert.deepStrictEqual(rowNow(row), [375, 375, "cut-left"]);
+  // Another tab is opened: its tabs are new elements, and they are the ones that are watched now.
+  world.RB.go("advanced");
+  world.RB.render();
+  await settle();
+  assert.deepStrictEqual([...watcher.seen].filter(el => el !== row && el.parentNode !== row), [],
+    "no tab that is gone");
+  assert.strictEqual(watcher.seen.size, 11, "the row and its ten tabs");
+});
+
+test("the open tab is brought into sight again after its page has been drawn", async () => {
+  // The page of About brings the window's scroll bar while it is drawn: 15 px less for the row. No watcher is
+  // asked here: the page itself looks at the row once the tab's page is there.
+  const world = await started("#/about", made => ({about: async () => { made.row.clientWidth = 528; }}));
+  await settle();
+  assert.deepStrictEqual(rowNow(world.row), [290, 290, "cut-left"]);
+  // A tab further left is opened: the row moves back for it, and now both of its edges cut tabs and are marked.
+  world.RB.views.lab = async () => {};
+  world.RB.go("lab");
+  world.RB.render();
+  await settle();
+  assert.deepStrictEqual(rowNow(world.row), [218, 290, "cut-left cut-right"]);
+});
+
+test("a page left open after rbench ended asks less and less often, and is itself at the first answer", async () => {
+  const world = await started("#/home");
+  const {time, streams, RB} = world;
+  const since = from => streams.slice(from).map(stream => stream.at);
+  assert.deepStrictEqual(streams.map(stream => [stream.url, stream.closed]), [["/api/events", false]]);
+  assert.deepStrictEqual([RB.live.connected, RB.reconnecting(), world.pill()], [true, false, "Ready"]);
+  streams[0].send({seq: 7, type: "stage", data: {text: "a line"}});
+  // While the connection is good the page asks for its state every 30 seconds, as ever.
+  world.asked.length = 0;
+  await time.tick(60000);
+  assert.deepStrictEqual(world.asked, ["GET /api/state", "GET /api/state"]);
+
+  // rbench ends: the stream breaks, and every request is refused from now on.
+  world.up = false;
+  world.asked.length = 0;
+  const broke = time.now(), drawn = world.pillDrawn();
+  streams[0].onerror();
+  assert.strictEqual(streams[0].closed, true, "the page ends the stream itself: the browser's own asking is off");
+  assert.strictEqual(RB.reconnecting(), true);
+  // A short break heals within a second or two: the first try comes after one second, the second two later.
+  await time.tick(999);
+  assert.strictEqual(streams.length, 1, "nothing before a second is over");
+  await time.tick(1);
+  assert.deepStrictEqual(streams.map(stream => stream.url), ["/api/events", "/api/events?last=7"],
+    "the stream is asked for again from the newest event the page has");
+  assert.strictEqual(world.pill(), "Ready", "a break of under three seconds is not said");
+  await time.tick(2000);
+  assert.strictEqual(world.pill(), "Reconnecting");
+  // Then less and less often, up to once in 30 seconds, and never more often again.
+  await time.tick(180000 - 3000);
+  assert.deepStrictEqual(since(1).map(at => at - broke),
+    [1000, 3000, 7000, 15000, 31000, 61000, 91000, 121000, 151000]);
+  // A whole day: one try every 30 seconds and nothing else. No state is asked, and the pill is drawn once (the
+  // word "Reconnecting"): every drawing of an icon is one more request while rbench does not answer.
+  await time.tick(24 * 3600 * 1000 - 180000);
+  const tries = streams.length - 1;
+  assert.ok(tries >= 2870 && tries <= 2890, `${tries} tries in a day (once in 30 seconds is 2,880)`);
+  assert.deepStrictEqual(world.asked, [], "nothing but the event stream asks while the page reconnects");
+  assert.deepStrictEqual([world.pill(), world.pillDrawn() - drawn], ["Reconnecting", 1]);
+  assert.ok(streams.slice(0, -1).every(stream => stream.closed), "no stream of before is left open");
+
+  // rbench is there again: the next try is answered, and everything is as before the break.
+  world.up = true;
+  world.heard.length = 0;
+  await time.tick(streams[streams.length - 1].at + 30000 - time.now());
+  assert.deepStrictEqual([RB.live.connected, RB.reconnecting(), world.pill()], [true, false, "Ready"]);
+  await time.tick(100);
+  assert.deepStrictEqual(world.heard, ["reconnected"], "every part that listens hears that rbench is back");
+  assert.deepStrictEqual(world.asked, ["GET /api/state"], "the state is asked at once");
+  await time.tick(60000);
+  assert.strictEqual(world.asked.filter(name => name === "GET /api/state").length, 3, "and every 30 seconds again");
+  const open = streams.length;
+  await time.tick(600000);
+  assert.strictEqual(streams.length, open, "an open stream is not asked for again");
+
+  // The next break begins with the quick tries again.
+  world.up = false;
+  const again = time.now();
+  streams[open - 1].onerror();
+  await time.tick(7000);
+  assert.deepStrictEqual(since(open).map(at => at - again), [1000, 3000, 7000]);
+  // The first good answer of ANY request puts everything back: the user clicks something 20 seconds later, rbench
+  // answers, and the stream is asked for at once, not at its next try 4 seconds on.
+  await time.tick(20000);
+  const before = streams.length;
+  world.up = true;
+  await RB.api.get("/api/runs");
+  assert.deepStrictEqual([streams.length - before, streams[before].at - again], [1, 27000]);
+  await time.tick(0);
+  assert.deepStrictEqual([RB.live.connected, RB.reconnecting()], [true, false]);
+  await time.tick(600000);
+  assert.strictEqual(streams.length, before + 1, "the try that was waiting is not made as well");
+});
+
+test("a stream that opens and breaks at once, time after time, is asked for less and less often too", async () => {
+  // An error in the stream itself, or a program that cuts long answers: rbench answers every request, and the
+  // stream opens and breaks again after 20 ms, or after 200 ms, when the page has asked for the state by then.
+  for (const holds of [20, 200]) {
+    const world = await started("#/home");
+    const {time, streams, RB} = world;
+    await time.tick(60000);
+    world.holds = holds;
+    world.asked.length = 0;
+    const broke = time.now();
+    streams[0].onerror();
+    await time.tick(600000);
+    const at = streams.slice(1).map((stream, n) => stream.at - broke - n * holds);
+    assert.deepStrictEqual(at.slice(0, 7), [1000, 3000, 7000, 15000, 31000, 61000, 91000], `open for ${holds} ms`);
+    assert.strictEqual(at.length, 23, `${at.length} tries in ten minutes`);
+    // Each time it opens the page asks for the state, once, and nothing more: its good answer brings no try forward.
+    assert.deepStrictEqual(world.asked, at.map(() => "GET /api/state"));
+    assert.deepStrictEqual([RB.reconnecting(), world.pill()], [true, "Reconnecting"]);
+    // Nor does the answer to a click: what is missing is not rbench.
+    await RB.api.get("/api/runs");
+    assert.strictEqual(streams.length, 24);
+
+    // A stream that holds puts everything back: after five seconds the next break begins with the quick tries.
+    world.holds = null;
+    await time.tick(30000);
+    assert.deepStrictEqual([streams.length, RB.reconnecting(), world.pill()], [25, false, "Ready"]);
+    await time.tick(5000);
+    world.up = false;
+    const again = time.now();
+    streams[24].onerror();
+    await time.tick(7000);
+    assert.deepStrictEqual(streams.slice(25).map(stream => stream.at - again), [1000, 3000, 7000]);
+    // This time rbench was missing, so its first good answer brings the next try forward.
+    world.up = true;
+    await RB.api.get("/api/runs");
+    assert.deepStrictEqual([streams.length, streams[28].at - again], [29, 7000]);
+  }
+});
+
+test("a refused stream: a good answer brings one try forward, a bad one none, and none beside a try under way",
+  async () => {
+    const world = await started("#/home");
+    const {time, streams, RB} = world;
+    world.refused = true;
+    streams[0].onerror();
+    await time.tick(31000);
+    assert.strictEqual(streams.length, 6, "the tries of the first 31 seconds");
+    // An answer that says no (another rbench is there now, and this page is not its own) is no good answer.
+    world.status = 403;
+    await assert.rejects(RB.api.get("/api/runs"));
+    assert.strictEqual(streams.length, 6);
+    world.status = 200;
+    world.takes = 500;
+    await RB.api.get("/api/runs");
+    assert.strictEqual(streams.length, 7, "a good one brings the try forward");
+    // While that try is under way more answers come: the page waits for it and does not begin another.
+    await RB.api.get("/api/runs");
+    await RB.api.get("/api/runs");
+    assert.deepStrictEqual([streams.length, streams[6].closed], [7, false]);
+    world.refused = false;
+    await time.tick(500);
+    assert.deepStrictEqual([streams.length, RB.reconnecting()], [7, false]);
+  });
+
+test("after a break the events come again, each once, from the newest that the page has", async () => {
+  // A page that was loaded again during a job asks from that job's start on. It keeps that place over a break that
+  // comes before its first event.
+  const during = await started("#/home", made => {
+    made.stored = {id: "J1", seq: 41};
+    made.answers["/api/jobs/current"] = {job: "J1", status: "running"};
+    return {};
+  });
+  during.streams[0].onerror();
+  await during.time.tick(1000);
+  assert.deepStrictEqual(during.streams.map(stream => stream.url), ["/api/events?last=40", "/api/events?last=40"]);
+
+  const world = await started("#/home");
+  const {time, streams, RB} = world;
+  const stage = seq => ({seq, type: "stage", data: {text: "a line"}});
+  streams[0].send(stage(1));
+  streams[0].send(stage(2));
+  await time.tick(100);
+  world.heard.length = 0;
+  streams[0].onerror();
+  await time.tick(1000);
+  assert.strictEqual(streams[1].url, "/api/events?last=2");
+  // What was sent again and what is new: the page takes the new ones, and tells of each once.
+  for (const seq of [2, 3, 3, 4]) streams[1].send(stage(seq));
+  await time.tick(100);
+  assert.deepStrictEqual(world.heard, ["reconnected", "stage", "stage"]);
+  assert.strictEqual(RB.live.seq, 4);
+});
+
+test("the Run tab with a job that is being stopped asks nothing and draws no icon while rbench is away", async () => {
+  const world = await started("#/home", null, ["app.js", "views/run.js"]);
+  const {time, streams, RB} = world;
+  await time.tick(1000);
+  const event = (seq, type, data, run) => streams[streams.length - 1].send({seq, type, job: "J1", run, t: seq, data});
+  event(1, "job_started", {runs: [{runner: "alder", index: 1, repeat: 1}]});
+  event(2, "run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
+  event(3, "stop_requested", {force: false}, "R1");
+  await time.tick(100);
+  RB.go("run");
+  RB.render();
+  await settle();
+  const find = (el, words) => (el.kids || []).map(kid => (kid.text === words ? el : find(kid, words))).find(Boolean);
+  const force = () => find(world.main(), "Force stop").getAttribute("aria-disabled");
+  const now = async ms => { world.asked.length = 0; world.icons = 0; await time.tick(ms); };
+  await now(10000);
+  assert.deepStrictEqual(world.asked, ["GET /api/jobs/current", "GET /api/jobs/current"], "every 5 seconds");
+  assert.ok(world.icons > 0, "the stop is counted: the run's steps are drawn each second");
+  assert.strictEqual(force(), "true", "Force stop is for a minute after Stop at the earliest");
+  // rbench ends before the job's end has reached the page, and the page is left open. The seconds since the stop go
+  // on being counted: "Force stop" can be used after a minute.
+  world.up = false;
+  streams[0].onerror();
+  await now(5000);                                      // the word "Reconnecting" is drawn with its sign
+  await now(600000);
+  assert.deepStrictEqual([world.asked, world.icons, force()], [[], 0, null]);
+  // It is there again: the step list is drawn, and the job is asked for as before.
+  world.up = true;
+  await time.tick(30000);
+  await now(5000);
+  assert.deepStrictEqual([world.asked, world.icons > 0], [["GET /api/jobs/current"], true]);
+});
+
+test("the Lab testing card looks for the game every 4 seconds, and not while rbench is away", async () => {
+  const world = await started("#/lab", made => {
+    made.answers["/api/timed"] = {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60},
+                                  countdown: {default: 10}};
+    return {lab: async ctx => { ctx.set(made.RB.timedCard(ctx, {lab: "alder"})); }};
+  }, ["app.js", "views/run.js"]);
+  const {time, streams} = world;
+  const asked = async ms => { world.asked.length = 0; await time.tick(ms); return world.asked.slice(); };
+  assert.deepStrictEqual(await asked(8000), ["GET /api/timed", "GET /api/timed"]);
+  world.up = false;
+  streams[0].onerror();
+  assert.deepStrictEqual(await asked(600000), []);
+  world.up = true;
+  await time.tick(30000);
+  assert.ok((await asked(8000)).includes("GET /api/timed"), "rbench is there again: the card looks again");
 });

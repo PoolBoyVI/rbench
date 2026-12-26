@@ -543,3 +543,80 @@ test("the example answers are read as they come", () => {
     assert.strictEqual(typeof live.costWords(state.cost), "string", name);
   }
 });
+
+test("a page that cannot reach rbench: the view asks once to open, then waits for the event stream", async () => {
+  // A clock that is counted: tick(ms) runs what fell due, in order, and lets the engine's answers arrive.
+  let now = 0, seq = 0;
+  const timers = new Map();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const tick = async ms => {
+    const end = now + ms;
+    for (;;) {
+      const due = [...timers].filter(entry => entry[1].at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+      if (!due) break;
+      timers.delete(due[0]);
+      now = due[1].at;
+      due[1].fn();
+      await settle();
+    }
+    now = end;
+  };
+  // The view builds its cards when it is mounted: elements that take what they are given and find what is asked.
+  function Node() {}
+  const element = tag => Object.assign(Object.create(Node.prototype), {
+    tag, attrs: {}, kids: [], style: {}, dataset: {}, tBodies: [{rows: []}],
+    classList: {add() {}, remove() {}, toggle() {}},
+    append() {}, replaceChildren() {}, addEventListener() {}, setAttribute() {}, getAttribute: () => null,
+    querySelector: () => element("found"), querySelectorAll: () => []});
+  const document = {addEventListener() {}, removeEventListener() {}, getElementById: () => element("div"),
+                    createElement: element, createElementNS: (_space, tag) => element(tag),
+                    createTextNode: text => ({text}), visibilityState: "visible", hidden: false};
+  const page = load(["app.js", "charts.js", "advcore.js", "advdata.js", "advcharts.js", "advlive.js"], {
+    document, Node,
+    setTimeout: (fn, ms) => { timers.set(++seq, {fn, at: now + (ms || 0)}); return seq; },
+    clearTimeout: id => { timers.delete(id); },
+    ResizeObserver: function ResizeObserver() { this.observe = () => {}; this.disconnect = () => {}; },
+    cancelAnimationFrame() {}});
+  // The engine: it answers "no run is flying", or not at all. A job runs by the event stream's last word, as on
+  // a page whose rbench ended during a flight: the view would ask every 5 seconds for ever.
+  let up = false, away = true;
+  const asked = [], heard = [], shown = [];
+  page.api = {get: async address => {
+    asked.push(address.split("?")[0]);
+    if (!up) throw new Error("rbench's engine does not answer");
+    return {schema: "rbench-advanced-live-1", state: "idle", job: null, run: null, pass: null, passes: [], points: [],
+            frames: {state: "practice", note: null}, last: null, more: false, next_s: null};
+  }};
+  page.reconnecting = () => away;
+  page.jobRunning = () => true;
+  const ctx = {alive: true, offs: [], on: fn => heard.push(fn), every() {}, later() {},
+               set: (...kids) => { shown.push(kids.length); }};
+  // The user opens the view while rbench is away: one question, so that the view can say what is wrong.
+  await page.adv.panes.live.mount(ctx, {});
+  assert.deepStrictEqual([asked, shown], [["/api/advanced/live"], [1]], "one question, and the error in its place");
+  await tick(60000);
+  assert.strictEqual(asked.length, 1, "no question in a minute: only the event stream asks while rbench is away");
+  // rbench answers again: the page's own event brings the view back, and it asks at its pace as before.
+  up = true;
+  away = false;
+  for (const fn of heard) fn([{type: "reconnected", data: {}}]);
+  await settle();
+  assert.deepStrictEqual([asked.length, shown], [2, [1, 2]], "asked at once, and the view is drawn");
+  await tick(15000);
+  assert.strictEqual(asked.length, 5, "every 5 seconds while a job runs, as ever");
+  // rbench ends while the view is open: the question that was waiting is not asked, and none after it.
+  up = false;
+  away = true;
+  await tick(600000);
+  assert.strictEqual(asked.length, 5);
+  assert.strictEqual(timers.size, 0, "no timer is left that would ask");
+  // An event of the engine that the page still holds does not make it ask either; its return does.
+  for (const fn of heard) fn([{type: "task_finished", data: {}}]);
+  await settle();
+  assert.strictEqual(asked.length, 5);
+  up = true;
+  away = false;
+  for (const fn of heard) fn([{type: "reconnected", data: {}}]);
+  await settle();
+  assert.strictEqual(asked.length, 6);
+});

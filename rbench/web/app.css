@@ -315,6 +315,13 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
   .adv-side > .card:first-child{max-height:none}
 }
 @media (max-width:700px){.adv-side{grid-template-columns:1fr}}
+/* A browser pane narrower than rbench's own window (which is never under 900 px): the controls of a card's head
+   go onto a second line, and so do the words of a run on the chart, where they stood out of the card and made
+   the page wider than the window. */
+@media (max-width:899px){
+  main.adv .card-h > .row{flex:0 1 auto;min-width:0}
+  .adv-runkey{flex-wrap:wrap}
+}
 .adv-controls,.adv-panes,.adv-filters,.adv-fedit,.adv-strip,.adv-marks,.adv-zoom{display:flex;flex-wrap:wrap;
   align-items:center;gap:8px}
 .adv-zoom{gap:4px}
@@ -379,6 +386,36 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
    the two met between two pixels, and bits of the columns that move under them showed in the gap. */
 .adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:21px;background:var(--surface);z-index:1}
 .adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}
+/* The map has no column of letters: its runner column stays at the box's own left edge, not 21 px inside it,
+   where the end of the dates showed beside it. */
+table.adv-map th:nth-child(2),table.adv-map td:nth-child(2){left:0}
+/* Where the page is not drawn at 100 % or 200 % (Windows at 125 % or 175 %), a table's box and the cells that stay in
+   it begin between two pixels of the screen, and a strip of what moves under them showed, one pixel wide: at the left
+   of the first column that stays, between two heads, and above the head. So such a cell lays its own ground two
+   pixels further to the left, a head also further up, and a strip of the card's ground lies over the box's upper
+   edge, with the table's own line on it. That strip is placed by the card, not by the box, which would cut it off
+   with the rows. */
+@media not ((resolution:1dppx) or (resolution:2dppx)){
+  main.adv .card,.adv-scroll > *,.adv-side .table-wrap > *{position:relative}
+  .adv-scroll,.adv-side .table-wrap{position:static}
+  .adv-scroll thead th::before,.adv-side thead th::before,main.adv .table-wrap.tall thead th::before{
+    content:"";position:absolute;z-index:-1;inset:-2px 0 0 -2px;background:inherit}
+  .adv-scroll td.adv-lead::before,table.adv-map td:nth-child(2)::before{
+    content:"";position:absolute;inset:0 auto 0 -2px;width:3px;background:inherit}
+  /* The focus ring of a row is two pixels of its first cell: this strip lies over one of them. */
+  .adv-scroll tr:focus-visible .adv-lead::before{background:var(--focus)}
+  /* The browser leaves such a cell out of the pixel that the box covers by half, but not always what moves under it
+     (the lines between the rows; letters and colours when the table stands at an odd place). A quarter of a pixel
+     further left the cell is drawn there too. */
+  .adv-scroll .adv-lead,table.adv-map thead th:nth-child(2){transform:translateX(-.25px)}
+  /* The quarter that opens between a row's first two cells is covered from the second one, the focus ring with it. */
+  .adv-scroll td.adv-lead + td::before{content:"";position:absolute;inset:0 auto 0 -1px;width:2px;background:inherit}
+  .adv-scroll tr:focus-visible .adv-lead + td::before{
+    box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)}
+  .adv-scroll::before,.adv-side .table-wrap::before,main.adv .table-wrap.tall::before{
+    content:"";position:absolute;z-index:4;left:13px;right:13px;margin-top:-1px;height:2px;background:var(--surface)}
+  .adv-scroll::before{background:linear-gradient(var(--line) 0 0) 1px 0/calc(100% - 2px) 1px no-repeat var(--surface)}
+}
 .adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}
 /* Grey words on the selected ground, and the search field's only label, in a grey that can be read there (4.5 to 1
    and more). */

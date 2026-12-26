@@ -270,6 +270,7 @@
     } catch (error) {
       throw new ApiError(0, {error: {code: "offline", message: "rbench's engine does not answer (" + error.message + ")"}}, method, path.split("?")[0]);
     }
+    if (response.ok) reached();
     const type = response.headers.get("Content-Type") || "";
     let unread = false;
     const data = !type.startsWith("application/json") ? await response.text()
@@ -479,6 +480,8 @@
   // live: the job of this app session (rebuilt from the stream), the tasks, the connection.
   const live = RB.live = {job: null, tasks: new Map(), seq: 0, connected: false, everConnected: false};
   const listeners = new Set();
+  // fn(batch) gets the engine's events, and one of the page's own: {type: "reconnected"} when the stream is open
+  // again after a break.
   RB.subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   let notifyTimer = null;
   const pending = [];
@@ -596,7 +599,20 @@
   RB.jobRunning = () => !!(live.job && live.job.status === "running");
   RB.tasksRunning = () => [...live.tasks.values()].filter(task => task.status === "running");
 
-  let source = null;
+  // ---- the event stream breaks when rbench ends (a page left open in a browser) or the PC sleeps. Left to
+  // itself the browser asks for it again every two seconds for ever, so the page does the asking: quickly at first,
+  // so that a short break heals within a second or two, then less and less often, up to once in 30 seconds. For
+  // that long nothing else of the page asks on its own (RB.reconnecting). The first good answer, the stream's or
+  // that of any other request, puts everything back: the stream is asked for at once, and every part that listens
+  // (RB.subscribe) hears the page's own event "reconnected".
+  // A stream can also open and break at once, time after time (an error in it, a program that cuts long answers).
+  // Only one that has held for STEADY_MS starts the count of tries again, and after one that has not, a good answer
+  // of another request brings no try forward: the page's own questions at each return would make it ask on and on.
+  RB.RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+  const STEADY_MS = 5000;
+  let source = null, streamFrom = 0, away = false, tries = 0, retryTimer = null, steadyTimer = null, brief = false;
+  /** True from the stream's break until it is open again: the page cannot reach rbench. */
+  RB.reconnecting = () => away;
   function connect(after) {
     if (source) source.close();
     source = new EventSource(after > 0 ? `/api/events?last=${after}` : "/api/events");
@@ -608,8 +624,39 @@
       notify(ev);
     };
     for (const type of RB.EVENT_TYPES) source.addEventListener(type, handle);
-    source.onopen = () => { live.connected = true; live.everConnected = true; updateChrome(); };
-    source.onerror = () => { live.connected = false; setTimeout(updateChrome, 3000); };
+    source.onopen = () => {
+      const back = away;
+      away = false;
+      steadyTimer = setTimeout(() => { steadyTimer = null; tries = 0; }, STEADY_MS);
+      live.connected = true;
+      live.everConnected = true;
+      updateChrome();
+      if (back) notify({type: "reconnected", data: {}});
+    };
+    source.onerror = () => {
+      source.close();                                 // the browser's own asking again ends here
+      source = null;
+      // "Reconnecting" is said when the break has lasted three seconds: once, not after every try.
+      if (live.connected) setTimeout(updateChrome, 3000);
+      live.connected = false;
+      away = true;
+      brief = steadyTimer !== null;                   // it was open, and not for long
+      clearTimeout(steadyTimer);
+      steadyTimer = null;
+      retryTimer = setTimeout(retry, RB.RETRY_MS[Math.min(tries, RB.RETRY_MS.length - 1)]);
+      tries += 1;
+    };
+  }
+  /** Ask for the stream again, from the newest event this page has. */
+  function retry() {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+    connect(Math.max(streamFrom, live.seq));
+  }
+  /** rbench answered a request while the stream waits for its next try: that try is made now, unless the stream was
+      open a moment ago and broke again: then it is not rbench that was missing. */
+  function reached() {
+    if (retryTimer !== null && !brief) retry();
   }
   async function startEvents() {
     // After a full reload, replay from the start of the job this tab followed (?last=<seq>) when that job is
@@ -629,6 +676,7 @@
                                  message: task.message, build: task.result && task.result.build, result: task.result});
       }
     } catch (_e) { /* the stream brings them */ }
+    streamFrom = after;
     connect(after);
   }
 
@@ -654,9 +702,10 @@
   // sight. Where every tab fits, nothing of this shows.
   const TAB_PEEK = 28;                  // px of the next tab that stay in sight beside it: the fade lies on them
   const WHEEL_LINE_PX = 40;             // one notch of a wheel that counts in lines
-  /** Which edges of the row cut tabs off: [left, right]. */
+  /** Which edges of the row cut tabs off: [left, right]. The browser rounds each of the three figures by itself, so
+      a row at its very end can seem to lack almost two pixels (Windows at 125 %); no tab is as narrow as that. */
   RB.tabCuts = (scrollLeft, clientWidth, scrollWidth) =>
-    [scrollLeft > 1, scrollLeft + clientWidth < scrollWidth - 1];
+    [scrollLeft > 1, scrollLeft + clientWidth < scrollWidth - 2];
   /** How far the row must move so that a tab is in sight whole, clear of the fade (0: it is). row and tab:
       {left, right} on the screen; before, after: the tab has a neighbour on that side. */
   RB.tabShift = (row, tab, before, after) => {
@@ -685,9 +734,14 @@
     }
     tabEdges();
   }
+  // The row's own width changes without the window's: the page's scroll bar comes and goes with what a tab shows
+  // and takes its 15 or 17 px from the row, and the words beside the row change. So does the width of what is in
+  // it (a tab's own). Either way the open tab is brought into sight and the cut edges are worked out again.
+  let tabSizes = null;                  // made once (watchTabs), told of the row and its tabs by every renderTabs
   function watchTabs() {
     const row = document.getElementById("tabs");
     window.addEventListener("resize", () => showTab());             // another width: the open tab stays in sight
+    tabSizes = new ResizeObserver(() => showTab());
     row.addEventListener("scroll", tabEdges, {passive: true});
     row.addEventListener("wheel", ev => {
       const by = RB.tabWheel(ev, row.clientWidth, row.scrollWidth);
@@ -785,6 +839,8 @@
     tabs.replaceChildren(...RB.TABS.map(([id, title]) => h("button", {class: "tab", role: "tab", id: "tab-" + id,
       "aria-selected": id === active ? "true" : "false", "aria-controls": "main", tabindex: id === active ? 0 : -1,
       onclick: () => RB.go(id)}, title)));
+    tabSizes.disconnect();                                           // the tabs of the screen before are gone
+    for (const el of [tabs, ...tabs.children]) tabSizes.observe(el);
     // Ten tabs do not fit a narrow window: the row moves so that the chosen tab is in sight.
     showTab(document.getElementById("tab-" + active));
   }
@@ -810,6 +866,9 @@
     Promise.resolve().then(() => view(ctx)).catch(error => {
       console.error(error);
       ctx.set(RB.errorBox(error, "This screen could not be shown"));
+    }).then(() => {
+      // The page that was drawn may have brought the window's scroll bar, or taken it away.
+      if (mounted === ctx) showTab();
     });
   }
   RB.render = render;
@@ -970,14 +1029,15 @@
     render();
     startEvents();
     RB.subscribe(batch => {
-      if (batch.some(ev => ["job_started", "job_finished", "task_started", "task_finished", "run_created"].includes(ev.type))) {
+      if (batch.some(ev => ["job_started", "job_finished", "task_started", "task_finished", "run_created",
+                            "reconnected"].includes(ev.type))) {
         RB.refreshState();
       } else {
         updateChrome();
       }
       if (batch.some(ev => ev.type === "task_finished")) RB.loadRunners().catch(() => {});
     });
-    setInterval(RB.refreshState, 30000);
+    setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);
   }
   document.addEventListener("DOMContentLoaded", () => { boot().catch(error => {
     fill(document.getElementById("main"), RB.errorBox(error, "rbench could not start its window"));

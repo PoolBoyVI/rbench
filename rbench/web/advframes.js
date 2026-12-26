@@ -1172,7 +1172,8 @@
     });
     // A chart is drawn for the width it has: a new width is a new drawing, and a new step when it asks for one.
     const resized = () => {
-      if (!ctx.alive || !st.candles) return;
+      const now = host.clientWidth;
+      if (!now || !(late || Math.abs(now - wide) > 1) || !ctx.alive || !st.candles) return;
       freeTall();                                        // another width breaks the lines elsewhere
       draw();
       const width = plotWidth(), step = windowOf(width).step;
@@ -1181,13 +1182,16 @@
         askSoon();
       }
     };
+    // Not inside the observer's own call: the drawing changes the box's height, and a size changed there is reported
+    // by the browser as an error of the page.
     if (window.ResizeObserver) {
+      let sizing = 0;
       const watch = new ResizeObserver(() => {
-        const now = host.clientWidth;
-        if (now && (late || Math.abs(now - wide) > 1)) resized();
+        cancelAnimationFrame(sizing);
+        sizing = requestAnimationFrame(resized);
       });
       watch.observe(host);
-      ctx.offs.push(() => watch.disconnect());
+      ctx.offs.push(() => { cancelAnimationFrame(sizing); watch.disconnect(); });
     }
     const tall = () => { if (ctx.alive && st.candles) draw(); };
     window.addEventListener("resize", tall);

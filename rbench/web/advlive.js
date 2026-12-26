@@ -511,7 +511,7 @@
       const data = A.data;
       const state = live.fresh();
       const wanted = () => live.wanted(data.settings);
-      let asking = false, queued = false, forced = false, timer = null, mode = null, drawn = false;
+      let asking = false, queued = false, forced = false, timer = null, mode = null, drawn = false, tried = false;
       let chartWidth = 0, chartStale = false;
 
       // Built once; a draw fills what changes. Nothing is built again while a pass flies.
@@ -645,6 +645,10 @@
         // A window nobody sees asks nothing (but for the first answer, which fills the view); it asks when it is
         // seen again.
         if (mode !== null && document.visibilityState !== "visible") return;
+        // Nor does a page that cannot reach rbench ask again and again (but for the question that opens the
+        // view): the event stream's own tries are all that asks then, and its return brings the view back.
+        if (tried && RB.reconnecting()) return;
+        tried = true;
         clearTimeout(timer);
         asking = true;
         let answer = null;
@@ -674,10 +678,12 @@
       // The app's own events tell when the job moves on: the view asks at once then, and draws what the events say
       // also when the answer brought nothing. runner_started: the game of a run was started, from then on the
       // engine has that run to tell of. A timed run and Play once are tasks: the idle card's sentence follows.
+      // "reconnected" is the page's own: rbench answers again after a break, and the view asks as before it.
       const TELLS = ["job_started", "run_created", "runner_started", "run_finished", "job_finished"];
       const TASKS = ["task_started", "task_finished"];
       ctx.on(batch => {
         if (batch.some(ev => TELLS.includes(ev.type))) ask(true);
+        else if (batch.some(ev => ev.type === "reconnected")) ask();
         else if (mode === "idle" && batch.some(ev => TASKS.includes(ev.type))) idle();
       });
       const seen = () => { if (document.visibilityState === "visible") ask(); };

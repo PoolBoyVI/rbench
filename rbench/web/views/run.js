@@ -107,6 +107,10 @@
       h("p", {class: "note mt8"}, "Everything you left at default is the same as in rbench's own preset. Settings from the game's own graphics menu are not included."));
   }
 
+  /** What the plan says of its runs that are the first start of a build: the count and the verb agree. */
+  RB.firstStartWords = count => count === 1 ? "the first start of a build adds a few minutes"
+    : `${count} first starts of a build add a few minutes`;
+
   function planCard(plan, startButton) {
     const runs = plan.runs || [];
     const runners = new Set(runs.map(r => r.runner)).size;
@@ -120,7 +124,10 @@
     const cold = [...new Set(runs.filter(r => r.cold_cache).map(r => r.display_name || RB.nameOf(r.runner)))];
     return h("div", null,
       RB.statusLine(plan.ok ? "good" : "crit", `${runs.length} run${runs.length === 1 ? "" : "s"}, about ${RB.hm(plan.estimate_s)}`,
-        `${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}${runs[0] && runs[0].weather ? ", weather " + runs[0].weather : ""}; ${eachWords}${firsts && !cold.length ? `; ${firsts} first start${firsts === 1 ? "" : "s"} of a build add a few minutes` : ""}`),
+        [`${runners} runner${runners === 1 ? "" : "s"} x ${repeats} repeat${repeats === 1 ? "" : "s"}`,
+         `, preset ${plan.preset}${plan.preset_title ? " (" + plan.preset_title + ")" : ""}`,
+         runs[0] && runs[0].weather ? ", weather " + runs[0].weather : "", "; ", eachWords,
+         firsts && !cold.length ? "; " + RB.firstStartWords(firsts) : ""].join("")),
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
         `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
@@ -377,7 +384,8 @@
     draw();
     // On the Lab testing screen the game is about to be started: the card finds it by itself.
     if (opts.lab) ctx.every(4000, async () => {
-      if (!waiting || document.hidden || body.contains(document.activeElement)) return;
+      // ... but not while the page cannot reach rbench: only the event stream asks then.
+      if (!waiting || document.hidden || body.contains(document.activeElement) || RB.reconnecting()) return;
       waiting = false;
       const info = await RB.api.get("/api/timed").catch(() => null);
       waiting = true;
@@ -531,7 +539,8 @@
       jobBar.set(doneShare);
       if (!run) {
         if (shown.timeline !== "none") { fill(timelineSlot, RB.loading("Waiting for the first run...")); shown.timeline = "none"; }
-      } else {
+      } else if (shown.timeline !== run.id || !RB.reconnecting()) {
+        // No event comes while the page cannot reach rbench, and each icon drawn anew would ask for its file again.
         fill(timelineSlot, timeline(run));
         shown.timeline = run.id;
       }
@@ -558,7 +567,8 @@
       RB.badge("busy", "Running")), card);
     const poll = () => RB.api.get("/api/jobs/current").then(cur => { if (cur && cur.status === "running") left.s = cur.estimate_left_s; }).catch(() => {});
     poll();
-    ctx.every(5000, poll);
+    // Not while the page cannot reach rbench (a page left open after rbench ended): only the event stream asks then.
+    ctx.every(5000, () => { if (!RB.reconnecting()) poll(); });
     ctx.every(1000, () => { if (RB.live.job && RB.live.job.stop) draw(); });
     ctx.on(draw);
     draw();

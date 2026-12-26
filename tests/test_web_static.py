@@ -704,12 +704,13 @@ class AdvancedReviewFixes(unittest.TestCase):
         for itself while it writes (tried on a real PC). The switch says so and is offered in fake mode alone; no
         sentence of the page or the guide promises them for a real run, with any setting."""
         sub = ("Fake mode only. With this on, the Live view also shows measured frames while a run flies: rbench "
-               "reads the newest part of the frame file about once a second. The table's column Frame file read "
-               "during the run shows which runs were flown with it.")
+               "reads the newest part of the frame file about once a second. The table's column "
+               "\u201cFrame file read during the run\u201d shows which runs were flown with it.")
         when = ("A real run cannot show them: the frame file cannot be read while the recorder writes it, so its "
                 "measured frames come when the run ends.")
         screen = re.sub(r'"\s*\+\s*"', "", read("views/advanced.js"))
-        self.assertIn('measuredSub: "%s"' % sub, screen)
+        # The page's scripts write the two quotation marks as escapes; the guide quotes the sentence as it reads.
+        self.assertIn('measuredSub: "%s"' % sub.replace("\u201c", "\\u201c").replace("\u201d", "\\u201d"), screen)
         self.assertIn('measuredWhen: "%s"' % when, screen)
         # Always under the switch's own sentence, whether the switch is on or off.
         self.assertIn('row(T.measured, T.measuredSub, flip(T.measured, live.measured, "measured"), T.measuredWhen)',
@@ -893,7 +894,7 @@ class FirstRealPc(unittest.TestCase):
         """Selecting a row changes the chart above the table, and the charts differ in height: the screen holds
         what was clicked in the table or a side list and scrolls the page by as much as it moved."""
         screen = read("views/advanced.js")
-        hold = block_after(screen, "function holdClicked(ctx, board, slots) {", "\n  }\n")
+        hold = block_after(screen, "function holdClicked(ctx, board, slots, side) {", "\n  }\n")
         # Where the row stands is taken before the row's own listener changes the chart: in the capture phase.
         self.assertIn('target.addEventListener(type, fn, {capture: true, passive: true});', hold)
         self.assertIn('on(board, "click", ev => hold(ev.target));', hold)
@@ -909,7 +910,7 @@ class FirstRealPc(unittest.TestCase):
         self.assertIn("ctx.offs.push(() => sized.disconnect());", hold)
         self.assertIn("ctx.offs.push(() => target.removeEventListener(type, fn, {capture: true}));", hold)
         # Only the table and the side lists: a click in the chart moves nothing under the pointer.
-        self.assertIn("holdClicked(ctx, board, [tableSlot, sideSlot]);", screen)
+        self.assertIn("holdClicked(ctx, board, [tableSlot, sideSlot], sideSlot);", screen)
         self.assertIn("if (!slot) return stay.drop();", hold)
         # The rule itself stays: selecting a row shows that run's frames.
         self.assertIn('data.setMode("one");', block_after(read("advdata.js"), "data.select = (run, zone) => {",
@@ -976,6 +977,205 @@ class FirstRealPc(unittest.TestCase):
         self.assertIn('{disabled: !form.warm, title: "Needs the warm lap"});', run)
         # The dialog "Page settings" names its two switches itself: their words stand beside them.
         self.assertIn('el.setAttribute("aria-label", label);', read("views/advanced.js"))
+
+
+class SecondRealPc(unittest.TestCase):
+    """What the second look on a real PC found, held in the page's source beside the tests of its functions
+    (tests/web): the tab row beside a scroll bar that comes and goes, a row of a side list under the pointer,
+    the table's own edges on a scaled screen, a page left open after rbench ended, two sentences, and a browser
+    pane narrower than rbench's window."""
+
+    def test_the_tab_row_follows_its_own_width(self):
+        """The page's scroll bar takes 15 or 17 px from the tab row when a tab's page is longer than the window,
+        and gives them back: the window's width does not change, so no "resize" comes. The row itself and each
+        of its tabs are watched, and the row is looked at again once a tab's page has been drawn."""
+        code = read("app.js")
+        watch = block_after(code, "function watchTabs() {", "\n  }\n")
+        self.assertIn("tabSizes = new ResizeObserver(() => showTab());", watch)
+        self.assertIn('window.addEventListener("resize", () => showTab());', watch)
+        tabs = block_after(code, "function renderTabs(active) {", "\n  }\n")
+        # The tabs are made anew for every screen: the watcher lets the old ones go and takes the new ones.
+        self.assertLess(tabs.index("tabs.replaceChildren("), tabs.index("tabSizes.disconnect();"))
+        self.assertLess(tabs.index("tabSizes.disconnect();"),
+                        tabs.index("for (const el of [tabs, ...tabs.children]) tabSizes.observe(el);"))
+        render = block_after(code, "function render() {", "\n  }\n")
+        self.assertIn("if (mounted === ctx) showTab();", render)
+        self.assertLess(render.index("view(ctx)"), render.index("if (mounted === ctx) showTab();"))
+
+    def test_a_row_of_a_side_list_stays_in_sight(self):
+        """A side list is as tall as the chart beside it. When a click on one of its rows makes the chart shorter
+        the list ends above that row: its own box is moved first, the page follows, and a list that is drawn
+        anew keeps its place."""
+        screen = read("views/advanced.js")
+        hold = block_after(screen, "function holdClicked(ctx, board, slots, side) {", "\n  }\n")
+        self.assertIn("list = slot === side ?", hold)
+        keep = block_after(hold, "const keep = () => {", "\n    };\n")
+        self.assertLess(keep.index("showInList();"), keep.index("const by = stay.shift(tops());"))
+        show = block_after(hold, "const showInList = () => {", "\n    };\n")
+        self.assertIn("const by = A.listShift(row.getBoundingClientRect(),", show)
+        self.assertIn("stay.wanted(1)", show)
+        # In sight is what the box shows of its rows: not what lies under its head, nor under a scroll bar across.
+        self.assertIn("(head ? head.getBoundingClientRect().height : 0)", show)
+        self.assertIn("shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop)", show)
+        self.assertIn('["auto", "scroll"].includes(getComputedStyle(box).overflowY)', hold)
+        self.assertIn("list.scrollTop += by;", show)
+        # The box that this screen moved is not taken for a scroll of the user's, which would let the row go.
+        self.assertIn("for (const entry of boxes) if (entry[0] === list) entry[1] = list.scrollTop;", show)
+        # The table's own box is left as it is: only the side lists move theirs.
+        self.assertEqual(hold.count("scrollTop +="), 1)
+        self.assertIn("if (again) again.focus({preventScroll: true});",
+                      block_after(read("advextra.js"), "function refill(box, kids) {", "\n  }\n"))
+
+    def test_nothing_shows_at_the_tables_own_edges(self):
+        """Not drawn at 100 % or 200 % a table's box and its cells that stay begin between two pixels, and a strip
+        of what moves under them showed at the left, between two heads and above the head. Such a cell lays its
+        own ground over the edge, and a strip on the card lies over the box's upper edge. At 100 % none of these
+        rules applies. The map has no column of letters: its column that stays stands at the box's edge."""
+        css = read("app.css")
+        scaled = block_after(css, "@media not ((resolution:1dppx) or (resolution:2dppx)){", "\n}\n")
+        self.assertEqual(css.count("resolution:"), 2)
+        heads = block_after(scaled, ".adv-scroll thead th::before,.adv-side thead th::before,"
+                                    "main.adv .table-wrap.tall thead th::before{", "}")
+        first = block_after(scaled, ".adv-scroll td.adv-lead::before,table.adv-map td:nth-child(2)::before{", "}")
+        for rule in (heads, first):
+            # The cell's own ground, whatever it is (plain, selected, pointed at), two pixels outside the cell.
+            self.assertIn('content:"";position:absolute;', rule)
+            self.assertIn("background:inherit", rule)
+        # A head's lies under its words. A row's does not reach the line under the row, and is one pixel inside
+        # its cell, so that there is no seam: where the row's focus ring is, it has the ring's colour.
+        self.assertIn("z-index:-1;inset:-2px 0 0 -2px;", heads)
+        self.assertIn("inset:0 auto 0 -2px;width:3px;", first)
+        self.assertIn(".adv-scroll tr:focus-visible .adv-lead::before{background:var(--focus)}", scaled)
+        # The first column that stays, head and rows, covers the pixel that the box covers by half: without this
+        # letters and colours of the rows showed there at every second place of the table (150 %, 250 %).
+        self.assertIn(".adv-scroll .adv-lead,table.adv-map thead th:nth-child(2)"
+                      "{transform:translateX(-.25px)}", scaled)
+        # ... and what that opens between a row's first two cells is covered: a dark line stood there in a selected
+        # row, and the focus ring had a gap. The strip does not reach the letter in the first cell.
+        self.assertIn('.adv-scroll td.adv-lead + td::before{content:"";position:absolute;inset:0 auto 0 -1px;'
+                      "width:2px;background:inherit}", scaled)
+        self.assertIn("box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)",
+                      block_after(scaled, ".adv-scroll tr:focus-visible .adv-lead + td::before{", "}"))
+        # The strip over the box's upper edge: above every head, one pixel outside the box and one inside, or the
+        # table's own line and one pixel under it. The box would cut it off with the rows, so the card places it:
+        # the box has no position there, and what is in the box has one of its own.
+        top = block_after(scaled, ".adv-scroll::before,.adv-side .table-wrap::before,"
+                                  "main.adv .table-wrap.tall::before{", "}")
+        self.assertIn("z-index:4;left:13px;right:13px;margin-top:-1px;height:2px;background:var(--surface)", top)
+        self.assertIn(".adv-scroll::before{background:linear-gradient(var(--line) 0 0) 1px 0/calc(100% - 2px) 1px "
+                      "no-repeat var(--surface)}", scaled)
+        self.assertIn(".adv-scroll{overflow:auto;border-top:1px solid var(--line);position:relative}", css)
+        self.assertIn("main.adv .card,.adv-scroll > *,.adv-side .table-wrap > *{position:relative}", scaled)
+        self.assertIn(".adv-scroll,.adv-side .table-wrap{position:static}", scaled)
+        self.assertNotRegex(css[css.index(scaled):], r"\n\.(adv-scroll|table-wrap)\{", "a later rule would undo it")
+        self.assertNotIn("position", block_after(css, ".table-wrap.tall{", "}"))
+        self.assertIn("main.adv .card{padding:12px 14px;", css)
+        # Every head that stays lies above the rows, and is the place its strip is measured from; so is every
+        # first column that stays.
+        for rule in (".adv-scroll thead th{position:sticky;top:0;", ".adv-side thead th{position:sticky;top:0;",
+                     ".table-wrap.tall thead th{position:sticky;top:0;",
+                     ".adv-scroll .adv-lead{position:sticky;left:0;"):
+            self.assertRegex(css, re.escape(rule) + r"[^}]*z-index:[12]\}")
+        self.assertIn("table.adv-map th:nth-child(2),table.adv-map td:nth-child(2){left:0}", css)
+
+    def test_a_page_left_open_asks_less_and_less(self):
+        """After rbench has ended a page left open in a browser asked about once a second for ever. The page asks
+        for the event stream itself, up to once in 30 seconds, and every timer that asks rests for that long."""
+        code = read("app.js")
+        self.assertIn("RB.RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];", code)
+        connect = block_after(code, "function connect(after) {", "\n  }\n")
+        error = block_after(connect, "source.onerror = () => {", "\n    };")
+        self.assertIn("source.close();", error)
+        self.assertIn("retryTimer = setTimeout(retry, RB.RETRY_MS[Math.min(tries, RB.RETRY_MS.length - 1)]);", error)
+        self.assertIn('if (back) notify({type: "reconnected", data: {}});', connect)
+        self.assertIn("if (response.ok) reached();", code)
+        self.assertIn('if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }', code)
+        self.assertIn("setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);", code)
+        # "reconnected" is the page's own event: the engine has none of that name.
+        self.assertNotIn('"reconnected"', block_after(code, "RB.EVENT_TYPES = [", "];"))
+        run = read("views/run.js")
+        self.assertIn("ctx.every(5000, () => { if (!RB.reconnecting()) poll(); });", run)
+        self.assertIn("body.contains(document.activeElement) || RB.reconnecting()) return;", run)
+        # Nothing of the Advanced tab asks on its own for that long: the Live view and the rows that are asked
+        # again while the engine reads the runs folder. Both come back with the page's own event.
+        view = read("advlive.js")
+        self.assertIn("if (tried && RB.reconnecting()) return;", view)
+        self.assertIn('else if (batch.some(ev => ev.type === "reconnected")) ask();', view)
+        rows = read("advdata.js")
+        self.assertIn("rowsHeld = RB.reconnecting();", rows)
+        self.assertIn('} else if (rowsHeld && batch.some(ev => ev.type === "reconnected")) {', rows)
+        # No other timer of a screen asks by itself (the two others draw what the page has, and no new icon while it
+        # reconnects): one that is added must rest too. Every timer that repeats goes through a screen's "every",
+        # but for the state's own. (An array's "every" is given a function first, not a time.)
+        def lines(pattern):
+            return ["%s: %s" % (name, found) for name in js_files() for found in re.findall(pattern, read(name))]
+
+        timers, repeats = lines(r"\.every\((?!\(?[\w, ]*\)? =>)[^\n]*"), lines(r"setInterval\([^\n]*")
+        self.assertEqual(len(timers), 4, timers)
+        self.assertEqual(sorted(line for line in repeats if ".alive) fn(); }, ms);" not in line),
+                         ["app.js: setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);"], repeats)
+        self.assertIn("ctx.every(1000, () => { if (RB.live.job && RB.live.job.stop) draw(); });", run)
+        self.assertIn('ctx.every(5000, () => { if (mode === "idle") idle(); });', view)
+
+    def test_a_watcher_of_a_size_changes_no_size_in_its_own_call(self):
+        """A box that gets another height while the browser tells of sizes is reported by the browser as an error,
+        and the page then said "The page hit an error" after an ordinary click (several runs on the chart, then
+        Layout "Chart"). What draws anew for another width waits for the next frame. The two others only scroll:
+        the tab row, and the page under a clicked row."""
+        starts = {}
+        for name in js_files():
+            starts[name] = re.findall(r"new ResizeObserver\((?:\(\) => )?([^;]*);", read(name))
+        frame = re.compile(r"\{\n +cancelAnimationFrame\((\w+)\)$")
+        drawn = [name for name in starts if any(frame.match(found) for found in starts[name])]
+        self.assertEqual(sorted(drawn), ["advframes.js", "advlive.js", "advover.js", "advtable.js"], starts)
+        self.assertEqual({name: found for name, found in starts.items() if found and name not in drawn},
+                         {"app.js": ["showTab())"], "views/advanced.js": ["keep)"]})
+        for name in drawn:
+            self.assertEqual(len(starts[name]), 1, starts[name])
+            timer = frame.match(starts[name][0]).group(1)
+            self.assertRegex(read(name), r"cancelAnimationFrame\(%s\);\n +%s = requestAnimationFrame\("
+                             % (timer, timer))
+        for name in ("advframes.js", "advover.js"):
+            self.assertIn("sizing = requestAnimationFrame(resized);", read(name))
+            # A part that was closed in between draws nothing.
+            self.assertIn("ctx.offs.push(() => { cancelAnimationFrame(sizing); watch.disconnect(); });", read(name))
+
+    def test_the_plan_counts_first_starts_in_good_english(self):
+        run = read("views/run.js")
+        self.assertIn('count === 1 ? "the first start of a build adds a few minutes"', run)
+        self.assertIn(': `${count} first starts of a build add a few minutes`;', run)
+        self.assertIn('firsts && !cold.length ? "; " + RB.firstStartWords(firsts) : ""', run)
+        self.assertNotIn("of a build add a few minutes` : \"\"", run)
+
+    def test_the_column_named_in_page_settings_stands_in_quotation_marks(self):
+        # The name is the engine's own title of that column (read as text: the module is of Windows alone).
+        title = "Frame file read during the run"
+        with open(os.path.join(ROOT, "rbench", "advindex.py"), encoding="utf-8") as handle:
+            self.assertIn('("live_frames_read", "%s",' % title, handle.read())
+        screen = re.sub(r'"\s*\+\s*"', "", read("views/advanced.js"))
+        self.assertIn("The table's column \\u201c%s\\u201d shows which runs were flown with it." % title, screen)
+        with open(os.path.join(ROOT, "docs", "user-guide.md"), encoding="utf-8") as handle:
+            guide = " ".join(handle.read().split())
+        self.assertIn("The table's column \u201c%s\u201d shows which runs were flown with it." % title, guide)
+        for where, text in (("the page", screen), ("the guide", guide)):
+            self.assertNotIn("column %s shows" % title, text, where)
+        # The marks are the ones this tab's other sentences put around a name.
+        self.assertIn("With \\u201cOpen the live view when a job starts\\u201d in Page settings", read("advlive.js"))
+
+    def test_a_pane_narrower_than_the_window_wraps_its_controls(self):
+        """rbench's own window is never under 900 px wide; a browser pane can be. From there down the controls
+        of a card's head and the words of a run on the chart may go onto a second line; at 900 px and wider no
+        rule of these applies."""
+        css = read("app.css")
+        narrow = block_after(css, "@media (max-width:899px){", "\n}\n")
+        self.assertIn("main.adv .card-h > .row{flex:0 1 auto;min-width:0}", narrow)
+        self.assertIn(".adv-runkey{flex-wrap:wrap}", narrow)
+        self.assertEqual(css.count("@media (max-width:899px)"), 1)
+        with open(os.path.join(ROOT, "rbench", "webview2.py"), encoding="utf-8") as handle:
+            self.assertIn("MIN_SIZE_DIP = (900, 600)", handle.read(), "the smallest window is where these rules end")
+        # What they change is as it was outside them.
+        self.assertIn("main.adv .card-h > .row{flex:none;justify-content:flex-end}", css)
+        self.assertIn(".adv-runkey{display:inline-flex;align-items:center;gap:6px;padding-right:8px}", css)
 
 
 if __name__ == "__main__":

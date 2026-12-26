@@ -528,8 +528,8 @@ other program until it stops. rbench does not read the frame file before that.
 Only fake mode (see "Fake mode" below) can show measured frames during a run, and only when its made-up frame file
 grows while the run flies (`RBENCH_FAKE_GROW=1`). "Page settings" then has one more switch, "Measured frames while a
 run flies", off at first: "Fake mode only. With this on, the Live view also shows measured frames while a run flies:
-rbench reads the newest part of the frame file about once a second. The table's column Frame file read during the
-run shows which runs were flown with it." Under it stands: "A real run cannot show them: the frame file cannot be
+rbench reads the newest part of the frame file about once a second. The table's column “Frame file read during
+the run” shows which runs were flown with it." Under it stands: "A real run cannot show them: the frame file cannot be
 read while the recorder writes it, so its measured frames come when the run ends." The measured frames are a
 preview, one candle a second in the runner's colour under the grey lines; the last second of a run is not shown
 live. A real rbench has no such switch, and a switch left on in fake mode changes nothing in a real run.

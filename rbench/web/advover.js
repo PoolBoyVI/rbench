@@ -537,18 +537,25 @@
       load();
     });
     // A chart is drawn for the width it has: a new width is a new drawing, and a new step when it asks for one.
+    const resized = () => {
+      const now = host.clientWidth;
+      if (!now || !(late || Math.abs(now - wide) > 1) || !ctx.alive || !st.answer || st.problem) return;
+      readTall = 0;                                      // another width breaks the lines elsewhere
+      read.style.minHeight = "";
+      draw();
+      const step = O.request([], null, st.zone, st.asks && st.asks.seconds, plotWidth(), st.steps).step;
+      if (step !== st.answer.step_s) load();
+    };
+    // Not inside the observer's own call: the drawing changes the box's height, and a size changed there is reported
+    // by the browser as an error of the page.
     if (window.ResizeObserver) {
+      let sizing = 0;
       const watch = new ResizeObserver(() => {
-        const now = host.clientWidth;
-        if (!now || !(late || Math.abs(now - wide) > 1) || !ctx.alive || !st.answer || st.problem) return;
-        readTall = 0;                                    // another width breaks the lines elsewhere
-        read.style.minHeight = "";
-        draw();
-        const step = O.request([], null, st.zone, st.asks && st.asks.seconds, plotWidth(), st.steps).step;
-        if (step !== st.answer.step_s) load();
+        cancelAnimationFrame(sizing);
+        sizing = requestAnimationFrame(resized);
       });
       watch.observe(host);
-      ctx.offs.push(() => watch.disconnect());
+      ctx.offs.push(() => { cancelAnimationFrame(sizing); watch.disconnect(); });
     }
     const tall = () => { if (ctx.alive && st.answer && !st.problem) draw(); };
     window.addEventListener("resize", tall);

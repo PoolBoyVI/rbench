@@ -548,3 +548,50 @@ test("a chart that got a run's frames lets the rows be asked again: the table co
   await data.candles(OTHER, {pass: 2}, {step: 1});
   assert.deepStrictEqual(heard, ["rows", "rows", "rows"]);
 });
+
+test("a page that cannot reach rbench does not ask the rows again by itself; it does when rbench is back", async () => {
+  const {RB, data, time, events} = page({"POST /api/advanced/table": {index: {building: true}}});
+  let away = false, rows = 0;
+  RB.reconnecting = () => away;
+  data.on(what => { if (what === "rows") { rows += 1; data.table({rows: "runs"}); } });
+  // The engine still reads the runs folder: the rows are asked again each second.
+  await data.table({rows: "runs"});
+  time.tick(1000);
+  await settle();
+  assert.strictEqual(rows, 1);
+  // rbench ends (the page was left open in a browser). The second that was counting runs out and nothing is asked:
+  // the event stream's own tries are all that asks then.
+  away = true;
+  time.tick(60000);
+  await settle();
+  assert.deepStrictEqual([rows, time.waiting()], [1, 0], "no notice, and no timer that would bring one");
+  // Another event of the page's own changes nothing ...
+  events("pass");
+  assert.strictEqual(rows, 1);
+  // ... and rbench answering again brings the rows that were held back: once, and then each second as before.
+  away = false;
+  events("reconnected");
+  await settle();
+  assert.strictEqual(rows, 2);
+  time.tick(1000);
+  await settle();
+  assert.strictEqual(rows, 3);
+  // The run that flew during a break ends as the first thing the page hears: that asks for the rows, once.
+  away = true;
+  time.tick(60000);
+  await settle();
+  assert.strictEqual(rows, 3);
+  away = false;
+  events("run_finished");
+  events("reconnected");
+  await settle();
+  assert.strictEqual(rows, 4);
+  // A break during which no rows were waited for asks nothing when it ends.
+  const quiet = page({"POST /api/advanced/table": {index: {building: false}}});
+  let heard = 0;
+  quiet.RB.reconnecting = () => false;
+  quiet.data.on(what => { if (what === "rows") heard += 1; });
+  await quiet.data.table({rows: "runs"});
+  quiet.events("reconnected");
+  assert.strictEqual(heard, 0);
+});

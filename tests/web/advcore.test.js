@@ -672,3 +672,42 @@ test("a clicked row is held where it is while the board above it changes its hei
   stay.hold([null, null, 300], 0);
   assert.strictEqual(stay.shift([700, 700, 340]), 40);
 });
+
+test("a row of a side list: the list's own box brings it into sight, the page does the rest", () => {
+  // "Newest runs" is as tall as the chart beside it. Its rows show between 300 px (under its head) and 664 px; the
+  // 16th row is clicked at 712 px, where the list has been moved to before.
+  const row = (top, tall = 26) => ({top, bottom: top + tall});
+  assert.strictEqual(A.listShift(row(500), {top: 300, bottom: 664}, 500), 0, "in sight where it is wanted: nothing");
+  // The chart gets shorter by 219 px and the list with it: it ends at 446 px now, above the row. The box moves
+  // by as much as shows the row whole, at its end.
+  assert.strictEqual(A.listShift(row(712), {top: 300, bottom: 446}, 712), 292);
+  // ... and the page then follows by what is left: A.stay says how far (the row stands 292 px above its place).
+  const stay = A.stay();
+  assert.strictEqual(stay.wanted(1), null, "nothing is held");
+  stay.hold([712.5, 712, 96], 250);
+  assert.deepStrictEqual([stay.wanted(0), stay.wanted(1), stay.wanted(2), stay.wanted(3)], [712.5, 712, 96, null]);
+  assert.strictEqual(stay.shift([null, 420, 96]), -292);
+  // The page could follow all the way: the box stands 292 px lower and the row is where it was clicked.
+  assert.strictEqual(A.listShift(row(712), {top: 592, bottom: 738}, stay.wanted(1)), 0);
+  // The page was at its top and could not: the row stays at the list's end, in sight.
+  assert.strictEqual(A.listShift(row(420), {top: 300, bottom: 446}, stay.wanted(1)), 0);
+  // The chart's answer comes and the card is tall again: the box goes back, and the row is where it was clicked.
+  assert.strictEqual(A.listShift(row(420), {top: 300, bottom: 664}, 712), -218, "only as far as it is whole in sight");
+  assert.strictEqual(A.listShift(row(420), {top: 300, bottom: 764}, 712), -292);
+  // A list that was moved while its row was drawn anew goes back by as much (the row is 109 px too high).
+  assert.strictEqual(A.listShift(row(467), {top: 300, bottom: 638}, 576), -109);
+  // The row is never put under the head that stays, and of a row taller than the box the beginning shows.
+  assert.strictEqual(A.listShift(row(320), {top: 300, bottom: 664}, 250), 20);
+  assert.strictEqual(A.listShift(row(500, 80), {top: 300, bottom: 360}, 500), 200);
+  // Parts of a pixel: the box moves by whole pixels, to the side that shows the row whole.
+  assert.strictEqual(A.listShift({top: 712.6, bottom: 738.9}, {top: 300.4, bottom: 446.5}, 712.6), 293);
+  assert.strictEqual(A.listShift({top: 310.2, bottom: 336.5}, {top: 300.4, bottom: 446.5}, 250), 9);
+  assert.strictEqual(A.listShift({top: 500.3, bottom: 526.6}, {top: 300.4, bottom: 664.5}, 500.6), 0);
+  // A mark that was not there when the row was clicked is wanted nowhere: the row is only brought into sight.
+  stay.hold([700, null, 96], 0);
+  assert.strictEqual(stay.wanted(1), null);
+  assert.strictEqual(A.listShift(row(712), {top: 300, bottom: 446}, stay.wanted(1)), 292);
+  assert.strictEqual(A.listShift(row(400), {top: 300, bottom: 446}, null), 0);
+  stay.drop();
+  assert.strictEqual(stay.wanted(0), null);
+});
