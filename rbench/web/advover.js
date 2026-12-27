@@ -226,7 +226,8 @@
                        "aria-label": "Take " + nameOf(id) + " off the chart", onclick: () => data.takeOff(id)}, "x")));
       }), h("span", {class: "muted small"}, T.add));
       const buttons = legendEl.querySelectorAll("button");
-      if (had >= 0 && buttons.length) buttons[Math.min(had, buttons.length - 1)].focus();
+      // Drawn anew by itself too (the answer has come, a run has ended): the page stays.
+      if (had >= 0 && buttons.length) buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: true});
     }
 
     /** "Zone" (the zones the base run flew) and "Base run of the chart": one flight, which a difference second by

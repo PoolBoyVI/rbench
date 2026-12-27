@@ -269,9 +269,24 @@
       const el = find();
       return el ? el.getBoundingClientRect().top : null;
     });
+    /** While something is held this screen moves the page for it. The browser's own scroll anchoring would follow a
+        line of the chart as well, and where the chart's card kept its height that passed for the user's scroll. */
+    const anchor = () => { board.children[0].style.overflowAnchor = stay.holding() ? "none" : ""; };
+    const drop = () => {
+      stay.drop();
+      anchor();
+    };
+    /** The box of its list that a thing moves in. */
+    const boxOf = el => {
+      let box = el.parentElement;
+      while (box && box !== board && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
+        box = box.parentElement;
+      }
+      return box === board ? null : box;
+    };
     const hold = el => {
       const slot = slots.find(one => one.contains(el));
-      if (!slot) return stay.drop();
+      if (!slot) return drop();
       // The lists are drawn anew when the selection changes: the row is then found again by its key.
       const keyed = el.closest("[data-key], [data-run]");
       const name = keyed && keyed.hasAttribute("data-key") ? "data-key" : "data-run";
@@ -281,30 +296,37 @@
       // The lists' own boxes that the row moves in: scrolled by the user, they move it too.
       boxes = [];
       for (let box = el.parentElement; box && box !== board; box = box.parentElement) boxes.push([box, box.scrollTop]);
-      const moves = box => ["auto", "scroll"].includes(getComputedStyle(box).overflowY);
-      list = el.closest("thead") ? null : (boxes.find(([box]) => moves(box)) || [null])[0];
+      list = el.closest("thead") ? null : boxOf(el);
       beside = slot === side;
       high = board.offsetHeight;
       stay.hold(tops(), window.scrollY);
+      anchor();
     };
-    const drop = () => stay.drop();
+    /** How far the list's box must move so that the row is whole in sight in it (wanted: and stands there). */
+    const outBy = (row, wanted) => {
+      const head = list.querySelector("thead"), shown = list.getBoundingClientRect();
+      const top = shown.top + list.clientTop + (head ? head.getBoundingClientRect().height : 0);
+      // What lies under the rows inside the box (a scroll bar across) shows none of them.
+      const bottom = shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop);
+      return A.listShift(row.getBoundingClientRect(), {top, bottom}, wanted);
+    };
     /** A side list is as tall as the chart beside it, and the table as what the chart leaves of a tall window: when
         the chart changes, the box may end above the row that is held. The box moves first, so that the row is in
         sight in it (in a side list, where the box can do it, where it was); the page then follows. */
     const showInBox = () => {
       const row = list ? marks[1]() : null;
-      if (!row) return;
-      const head = list.querySelector("thead"), shown = list.getBoundingClientRect();
-      const top = shown.top + list.clientTop + (head ? head.getBoundingClientRect().height : 0);
-      // What lies under the rows inside the box (a scroll bar across) shows none of them.
-      const bottom = shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop);
-      const by = A.listShift(row.getBoundingClientRect(), {top, bottom}, beside ? stay.wanted(1) : null);
+      if (row && !list.contains(row)) list = boxOf(row);          // the table was drawn anew: it has another box
+      if (!row || !list) return;
+      const by = outBy(row, beside ? stay.wanted(1) : null);
       if (!by) return;
       list.scrollTop += by;
       for (const entry of boxes) if (entry[0] === list) entry[1] = list.scrollTop;      // no scroll of the user's
     };
     const keep = () => {
       if (!stay.holding()) return;
+      // "Show more" gives the keys to the first new row, and the new button stands far below it: the row is held.
+      const now = document.activeElement;
+      if (!marks[0]() && now !== marks[1]() && slots.some(slot => slot.contains(now))) hold(now);
       high = board.offsetHeight;
       showInBox();
       const by = stay.shift(tops());
@@ -316,11 +338,12 @@
     const scrolled = ev => {
       if (!stay.holding()) return;
       if (ev.target !== document) {
-        if (boxes.some(([box, top]) => box === ev.target && Math.abs(box.scrollTop - top) > 1)) stay.drop();
+        if (boxes.some(([box, top]) => box === ev.target && Math.abs(box.scrollTop - top) > 1)) drop();
       } else if (board.offsetHeight !== high) {
         keep();       // the browser moved the page because the board changed (a shorter page ends earlier)
       } else {
         stay.scrolled(window.scrollY, performance.now() < quietUntil);
+        anchor();
       }
     };
     const on = (target, type, fn) => {
@@ -330,7 +353,13 @@
     on(document, "pointerdown", drop);
     on(document, "wheel", drop);
     on(document, "touchmove", drop);
-    on(document, "keydown", () => hold(document.activeElement));
+    on(document, "keydown", ev => {
+      hold(document.activeElement);
+      // The user has gone on to other rows (Page Down, or the wheel and then Shift): the box does not go back to a
+      // row that was left behind. Enter asks for that row.
+      const row = list && ev.key !== "Enter" ? marks[1]() : null;
+      if (row && Math.abs(outBy(row, null)) >= 2) list = null;
+    });
     // An arrow key goes on to another row, and the page or the table's box moves with it: from there that row is held.
     // The key's own move was taken for one of the user's, and the chart that came later pushed the row out of sight.
     board.addEventListener("keydown", ev => {

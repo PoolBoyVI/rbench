@@ -855,6 +855,164 @@ test("a row reached with the arrow keys is held where it stands then, until the 
   assert.strictEqual(world.window.scrollY, 40);
 });
 
+/** The Advanced tab with a table of the test's own that moves in a box, as the page's does: rows of 30 px under a head
+    of 40 px, in a box `at.box` px high, which stands `at.chart + at.note` px down the page. draw(n): the table is
+    drawn anew with n rows and "Show more"; the place in the box and the keys are the test's to set. */
+async function tableInABox() {
+  const at = {chart: 200, note: 0, box: 340, things: [], list: null, slot: null};
+  const rect = (top, tall) => ({top, bottom: top + tall, height: tall});
+  const world = await started("#/advanced", made => {
+    Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 1, data: []}});
+    at.draw = count => {
+      const list = at.list = Object.assign(made.RB.h("div"), {parentElement: at.slot, scrollTop: 0, clientTop: 0,
+        moves: true, contains: el => el.parentElement === list,
+        querySelector: () => ({getBoundingClientRect: () => rect(0, 40)}),
+        getBoundingClientRect: () => rect(at.chart + at.note - made.window.scrollY, at.box)});
+      for (const name of ["offsetHeight", "clientHeight"]) Object.defineProperty(list, name, {get: () => at.box});
+      for (const thing of at.things) thing.isConnected = false;
+      at.things = Array.from({length: count + 1}, (_none, n) => {
+        const key = n < count ? "row " + n : "more", el = made.RB.h("tr", {"data-key": key});
+        return Object.assign(el, {isConnected: true, parentElement: list, hasAttribute: name => name === "data-key",
+          closest: name => (name === "thead" ? null : el),
+          getBoundingClientRect: () => rect(list.getBoundingClientRect().top + 40 + n * 30 - list.scrollTop, 30),
+          focus() { made.window.document.activeElement = el; }});
+      });
+    };
+    made.RB.adv.panes.table = {title: "Rows", mount(_ctx, slot) {
+      made.window.getComputedStyle = el => ({overflowY: el.moves ? "auto" : "visible"});
+      at.slot = Object.assign(slot, {contains: el => at.things.includes(el), querySelectorAll: () => at.things});
+      at.draw(10);
+    }};
+  }, ["app.js", "charts.js", "advcore.js", "advdata.js", "views/advanced.js"]);
+  await settle();
+  const page = world.window.document;
+  const sizes = world.watchers.find(watcher => [...watcher.seen].some(el => el.attrs.class === "adv-board"));
+  const tell = (type, ev) => { for (const fn of page.heard[type] || []) fn(Object.assign({type, target: page}, ev)); };
+  return Object.assign(at, {world, tell, press: key => tell("keydown", {key, target: page.activeElement}),
+    board: [...sizes.seen].find(el => el.attrs.class === "adv-board"),
+    /** Something changes its size: the browser tells the screen's watcher. */
+    change: next => { Object.assign(at, next); sizes.fn([]); }});
+}
+
+test("the table's box does not go back to a row that the user has left behind", async () => {
+  const at = await tableInABox();
+  at.things[3].focus();
+  at.press("Shift");
+  at.change({box: 120});
+  assert.strictEqual(at.list.scrollTop, 40, "a shorter box: the row that was in sight in it stays in sight");
+  // The wheel, or Page Down to the table's end, and then a key that moves nothing: other rows are looked at now.
+  // (Space moves the table as Page Down does.)
+  for (const key of ["Shift", "Control", "PageDown", " "]) {
+    at.list.scrollTop = 220;
+    at.tell("wheel");
+    at.press(key);
+    at.change({box: 130});
+    at.change({box: 120, chart: at.chart + 90});
+    assert.strictEqual(at.list.scrollTop, 220, key);
+  }
+  // Enter asks for that row again.
+  at.press("Enter");
+  at.change({box: 130});
+  assert.strictEqual(at.list.scrollTop, 90, "right under the head");
+});
+
+test("a table that was drawn anew moves its new box for the row that is held", async () => {
+  const at = await tableInABox();
+  at.things[5].focus();
+  at.press("Enter");
+  at.draw(11);                                  // a run has ended
+  at.things[5].focus();
+  at.change({box: 120, chart: 290});            // the chart is there now, and the box gets what it leaves
+  assert.strictEqual(at.list.scrollTop, 5 * 30 + 30 + 40 - 120);
+});
+
+test("Show more: the page does not follow the button, which stands below the new rows then", async () => {
+  const at = await tableInABox(), win = at.world.window;
+  at.list.scrollTop = 30;
+  at.things[10].focus();
+  at.press("Enter");
+  at.draw(20);
+  at.list.scrollTop = 30;
+  at.things[10].focus();                        // the first new row, whole in sight in the box
+  at.change({note: 53});                        // and a line came above the table
+  assert.strictEqual(win.scrollY, 0);
+  const top = at.things[10].getBoundingClientRect().top;
+  at.change({chart: 290});
+  assert.deepStrictEqual([win.scrollY, at.things[10].getBoundingClientRect().top], [90, top], "the row is held now");
+});
+
+test("while a row is held the browser does not move the page for a line of the chart", async () => {
+  const at = await tableInABox(), win = at.world.window;
+  const chart = at.board.children[0], anchor = () => chart.style.overflowAnchor || "";
+  assert.strictEqual(chart.attrs.class, "adv-chartslot");
+  assert.strictEqual(anchor(), "", "nothing is held: the browser keeps in place what is looked at");
+  const held = () => {
+    at.things[3].focus();
+    at.press("Shift");
+    assert.strictEqual(anchor(), "none");
+  };
+  held();
+  at.tell("wheel");
+  assert.strictEqual(anchor(), "", "the user moves the page");
+  held();
+  win.scrollY += 50;
+  at.tell("scroll");
+  assert.strictEqual(anchor(), "", "the page was moved another way");
+  held();
+  at.list.scrollTop += 50;
+  at.tell("scroll", {target: at.list});
+  assert.strictEqual(anchor(), "", "the box was moved");
+  held();
+  win.document.activeElement = null;
+  at.press("Shift");
+  assert.strictEqual(anchor(), "", "the keys stand elsewhere");
+});
+
+test("Results: a run that ends leaves the list where it was moved to, and the keys on their row", async () => {
+  const run = n => ({id: "run-" + n, runner: "alder", preset: "a"});
+  const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+  const world = await started("#/results/run-1", made => {
+    Object.assign(made.answers, {"/api/runs": [run(3), run(2), run(1)], "/api/runs/run-1": {id: "run-1"}});
+    // Elements that can be looked for, as far as the list needs it.
+    const page = made.window.document, create = page.createElement;
+    page.createElement = tag => {
+      const el = create(tag), set = el.setAttribute;
+      return Object.assign(el, {contains: one => under(el).includes(one),
+        querySelectorAll: () => under(el).filter(one => one.dataset.id),
+        setAttribute(name, value) { set(name, value); if (name === "data-id") el.dataset.id = value; },
+        focus(how) { page.activeElement = el; el.how = how; }});
+    };
+  }, scripts());
+  await world.time.tick(100);
+  const list = () => under(world.main()).find(el => el.attrs.class === "table-wrap tall");
+  const row = id => under(list()).find(el => el.dataset.id === id);
+  const before = list(), page = world.window.document;
+  Object.assign(before, {scrollTop: 300, scrollLeft: 20});
+  row("run-1").focus();
+  // The row is whole in sight in the box, and is pushed out of it by the new run: the box follows by as much.
+  const drawing = world.RB.adv.draw, moved = [];
+  drawing.outBy = () => 0;
+  drawing.reveal = el => moved.push(el.dataset.id);
+  world.answers["/api/runs"] = [run(4), run(3), run(2), run(1)];
+  world.streams[0].send({seq: 1, type: "job_finished", job: "J1", t: 1, data: {status: "complete"}});
+  await world.time.tick(1000);
+  assert.notStrictEqual(list(), before, "drawn anew");
+  assert.deepStrictEqual([list().scrollTop, list().scrollLeft], [300, 20]);
+  assert.strictEqual(page.activeElement, row("run-1"));
+  assert.strictEqual(page.activeElement.how.preventScroll, true, "the page stays");
+  assert.deepStrictEqual(moved, ["run-1"]);
+  // Once more when the run's report is there. The user has moved the row out of the box: it is not brought back.
+  drawing.outBy = () => 90;
+  await world.time.tick(2500);
+  assert.deepStrictEqual([page.activeElement === row("run-1"), list().scrollTop, moved.length], [true, 300, 1]);
+  // Another question begins at its first row.
+  const search = under(world.main()).find(el => el.attrs["aria-label"] === "Search labels");
+  search.value = "x";
+  search.heard.input[0]();
+  await world.time.tick(300);
+  assert.strictEqual(list().scrollTop, 0);
+});
+
 /** The words of the tooltips an element's charts show, in order (each a line joined with ", "). */
 const tipsOf = el => [el.attrs && el.attrs.class === "hit" ? el.attrs["aria-label"] : null,
                       ...(el.kids || []).flatMap(tipsOf)].filter(Boolean);

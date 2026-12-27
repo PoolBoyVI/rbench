@@ -925,7 +925,7 @@ class FirstRealPc(unittest.TestCase):
         # Where the row stands is taken before the row's own listener changes the chart: in the capture phase.
         self.assertIn('target.addEventListener(type, fn, {capture: true, passive: true});', hold)
         self.assertIn('on(board, "click", ev => hold(ev.target));', hold)
-        self.assertIn('on(document, "keydown", () => hold(document.activeElement));', hold)
+        self.assertIn('on(document, "keydown", ev => {\n      hold(document.activeElement);\n', hold)
         # It is let go when the user scrolls or presses a button; a click inside the lists then holds anew.
         for event in ("pointerdown", "wheel", "touchmove"):
             self.assertIn('on(document, "%s", drop);' % event, hold)
@@ -943,7 +943,7 @@ class FirstRealPc(unittest.TestCase):
     });""", hold)
         # Only the table and the side lists: a click in the chart moves nothing under the pointer.
         self.assertIn("holdClicked(ctx, board, [tableSlot, sideSlot], sideSlot);", screen)
-        self.assertIn("if (!slot) return stay.drop();", hold)
+        self.assertIn("if (!slot) return drop();", hold)
         # The rule itself stays: selecting a row shows that run's frames.
         self.assertIn('data.setMode("one");', block_after(read("advdata.js"), "data.select = (run, zone) => {",
                                                           "\n  };\n"))
@@ -1035,18 +1035,19 @@ class SecondRealPc(unittest.TestCase):
         anew keeps its place."""
         screen = read("views/advanced.js")
         hold = block_after(screen, "function holdClicked(ctx, board, slots, side) {", "\n  }\n")
-        self.assertIn('list = el.closest("thead") ? null : (boxes.find(', hold)
+        self.assertIn('list = el.closest("thead") ? null : boxOf(el);', hold)
         self.assertIn("beside = slot === side;", hold)
         keep = block_after(hold, "const keep = () => {", "\n    };\n")
         self.assertLess(keep.index("showInBox();"), keep.index("const by = stay.shift(tops());"))
         show = block_after(hold, "const showInBox = () => {", "\n    };\n")
-        self.assertIn("const by = A.listShift(row.getBoundingClientRect(),", show)
         # The table's own box moves only as far as the row is in sight in it: a tall window gives the box what the
         # chart leaves, and a taller chart left the row below the box's edge.
-        self.assertIn("{top, bottom}, beside ? stay.wanted(1) : null);", show)
+        self.assertIn("const by = outBy(row, beside ? stay.wanted(1) : null);", show)
         # In sight is what the box shows of its rows: not what lies under its head, nor under a scroll bar across.
-        self.assertIn("(head ? head.getBoundingClientRect().height : 0)", show)
-        self.assertIn("shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop)", show)
+        out = block_after(hold, "const outBy = (row, wanted) => {", "\n    };\n")
+        self.assertIn("return A.listShift(row.getBoundingClientRect(), {top, bottom}, wanted);", out)
+        self.assertIn("(head ? head.getBoundingClientRect().height : 0)", out)
+        self.assertIn("shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop)", out)
         self.assertIn('["auto", "scroll"].includes(getComputedStyle(box).overflowY)', hold)
         self.assertIn("list.scrollTop += by;", show)
         # The box that this screen moved is not taken for a scroll of the user's, which would let the row go.
@@ -1071,6 +1072,9 @@ class SecondRealPc(unittest.TestCase):
                         cells.index("RB.fill(body, rows.map(rowOf));"))
         self.assertIn("cells.get(name(first)).focus({preventScroll: true});\n"
                       "          if (seen) D.reveal(cells.get(name(first)).parentNode);\n", cells)
+        # The list of runs above the chart of several runs: drawn for every answer, and when a run has ended.
+        self.assertIn("buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: true});",
+                      block_after(read("advover.js"), "function fillLegend() {", "\n    }\n"))
         # The buttons that are drawn anew when a run begins or ends, and when a task ends.
         for part in ("function drawActions() {", "function drawNotes() {"):
             self.assertIn("if (again) again.focus({preventScroll: true});", block_after(table, part, "\n    }\n"))

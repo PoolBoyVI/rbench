@@ -178,7 +178,7 @@ test("how far a table's own box moves so that a row is whole in sight in it", ()
   const box = Object.assign(rect(100, 400), {scrollTop: 500, offsetHeight: 300, clientHeight: 283, clientTop: 1,
     querySelector: name => (name === "thead tr" ? rect(101, 141) : null)});
   const row = (top, bottom) => Object.assign(rect(top, bottom),
-    {closest: name => (name === ".adv-scroll" ? box : null)});
+    {closest: name => (name === ".adv-scroll,.table-wrap.tall" ? box : null)});
   assert.deepStrictEqual([D.outBy(row(142, 171)), D.outBy(row(355, 384))], [0, 0], "whole in sight: it stays");
   assert.strictEqual(D.outBy(row(130, 159)), -12, "a pixel below the head, for the box moves by whole pixels");
   assert.strictEqual(D.outBy(row(371, 400)), 16, "clear of the scroll bar, not only of the box's edge");

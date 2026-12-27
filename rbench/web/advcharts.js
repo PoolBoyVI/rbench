@@ -462,9 +462,10 @@
     table.classList.add("adv-table");
     return h("div", {class: "table-wrap tall"}, table);
   };
+  const TABLE_BOX = ".adv-scroll,.table-wrap.tall";              // the second one: the list of runs in Results
   /** How far a table's own box must move so that a row stands whole in it, under the head (0: it does). */
   D.outBy = row => {
-    const box = row.closest(".adv-scroll"), head = box && box.querySelector("thead tr");
+    const box = row.closest(TABLE_BOX), head = box && box.querySelector("thead tr");
     if (!head) return 0;
     const at = row.getBoundingClientRect();
     const top = head.getBoundingClientRect().bottom + 1;         // 1: the browser moves the box by whole pixels
@@ -475,6 +476,6 @@
   /** Moves the table's own box, never the page, so that a row is in sight under the head. */
   D.reveal = row => {
     const by = D.outBy(row);
-    if (by) row.closest(".adv-scroll").scrollTop += by;
+    if (by) row.closest(TABLE_BOX).scrollTop += by;
   };
 })();
