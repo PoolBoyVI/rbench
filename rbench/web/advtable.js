@@ -807,7 +807,7 @@
           "small", {"data-key": "base"}),
         RB.button("Open in Results", () => RB.go("results", sel.run), "small", {"data-key": "results"}));
       const again = keyed(actions, focus);
-      if (again) again.focus();
+      if (again) again.focus({preventScroll: true});       // drawn anew by itself too: the page stays
     }
 
     // ---------------------------------------------------------------- the notes, and reading frames
@@ -845,7 +845,7 @@
       RB.fill(notesSlot, lines.length || read ? h("p", {class: "note row"},
         lines.length ? h("span", null, lines.join(" ")) : null, read) : null);
       const again = keyed(notesSlot, focus);
-      if (again) again.focus();
+      if (again) again.focus({preventScroll: true});       // a run began or ended: the page stays
     }
 
     // ---------------------------------------------------------------- the rows
@@ -869,15 +869,6 @@
         RB.fill(entry.lead, at >= 0 && A.LETTERS[at] ? D.letterBox(A.LETTERS[at]) : null);
       }
     }
-    /** Moves the table's own box, never the page, so that a row is in sight under the head. */
-    function reveal(tr) {
-      const scroll = tr.closest(".adv-scroll"), head = scroll && scroll.querySelector("thead tr");
-      if (!head) return;
-      const box = scroll.getBoundingClientRect(), row = tr.getBoundingClientRect();
-      const top = head.getBoundingClientRect().bottom + 1;       // 1: the browser moves the box by whole pixels
-      if (row.top < top) scroll.scrollTop -= top - row.top;
-      else if (row.bottom > box.bottom) scroll.scrollTop += row.bottom - box.bottom;
-    }
     function commit() {
       clearTimeout(selectTimer);
       const next = pending;
@@ -890,7 +881,7 @@
       pending = {run: entry.row.run, zone: A.num(entry.row.zone) ? entry.row.zone : null};
       mark();
       entry.tr.focus();
-      reveal(entry.tr);
+      D.reveal(entry.tr);
       selectTimer = setTimeout(commit, CHART_AFTER_MS);
     }
     function onRowKey(ev) {
@@ -1009,9 +1000,12 @@
       drawnKey = key;
       const old = bodySlot.querySelector(".adv-scroll");
       // The same question again (more rows, a look at the runs folder): the table stays where it was moved to.
-      const place = old && askedKey === shownAsked ? [old.scrollTop, old.scrollLeft] : [0, 0];
+      const same = !!old && askedKey === shownAsked;
+      const place = same ? [old.scrollTop, old.scrollLeft] : [0, 0];
       shownAsked = askedKey;
       const focus = focusRow ? "row " + focusRow : focusedKey(bodySlot);
+      const had = rowEls.find(entry => entry.tr === document.activeElement);
+      const seen = !!had && Math.abs(D.outBy(had.tr)) < 2;
       const at = columns.findIndex(column => column.type === "series");
       // The tiny lines of the rows share one scale: a flatter line is a steadier run.
       const span = at < 0 ? null : Math.max(0, ...rows.map(row => {
@@ -1056,8 +1050,10 @@
       });
       const again = keyed(bodySlot, focus);
       if (again) {
-        again.focus();
-        if (focusRow) reveal(again);
+        // Drawn anew by itself (a run has ended): the page stays where the user has moved it to, and the box moves
+        // only for a row that was in sight in it, which the new run above has pushed down.
+        again.focus({preventScroll: same && !focusRow});
+        if (focusRow || seen) D.reveal(again);
       }
     }
     function drawBody(focusRow) {
@@ -1162,7 +1158,7 @@
         drawActions();
         nameLater();
         const entry = rowEls.find(found => found.tr.classList.contains("sel"));
-        if (entry && document.activeElement !== entry.tr) reveal(entry.tr);
+        if (entry && document.activeElement !== entry.tr) D.reveal(entry.tr);
       } else if (what === "watch") {
         drawActions();
       } else if (what === "chart") {

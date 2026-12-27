@@ -398,14 +398,6 @@
         tr.setAttribute("aria-selected", selected ? "true" : "false");
       }
     }
-    /** Brings a row into sight inside the map's own box, under its head. */
-    function reveal(tr) {
-      const head = table.querySelector("thead tr");
-      const frame = scroll.getBoundingClientRect(), row = tr.getBoundingClientRect();
-      const top = head.getBoundingClientRect().bottom + 1;       // 1: the browser moves the box by whole pixels
-      if (row.top < top) scroll.scrollTop -= top - row.top;
-      else if (row.bottom > frame.bottom) scroll.scrollTop += row.bottom - frame.bottom;
-    }
     const cellOf = (entry, zone, change, flown) => {
       if (!flown) {
         return h("td", {class: "adv-cell none", title: entry.timed ? T.timed(entry) : T.notFlown(zone)},
@@ -432,7 +424,8 @@
       if (fresh !== drawn) {                             // the same answer again: the map stays as it is
         drawn = fresh;
         cells.clear();
-        const had = document.activeElement && body.contains(document.activeElement);
+        const had = document.activeElement && body.contains(document.activeElement) ? document.activeElement : null;
+        const seen = !!had && Math.abs(D.outBy(had.parentNode)) < 2;
         RB.fill(body, rows.map(rowOf));
         none.hidden = rows.length > 0;
         key.hidden = scroll.hidden = !rows.length;
@@ -444,7 +437,11 @@
         const first = flew(at) ? at : selected ? {run: selected.run, zone: flew(data.sel) ? data.sel.zone : null}
           : rows.length ? {run: rows[0].run, zone: null} : null;
         at = null;
-        if (first) stand(first, had);
+        if (first) stand(first, false);
+        if (first && had) {                              // as the table does it (advtable.js, drawRows)
+          cells.get(name(first)).focus({preventScroll: true});
+          if (seen) D.reveal(cells.get(name(first)).parentNode);
+        }
       }
       mark();
       if (!key.isConnected) ctx.set(key, scroll, note, none);
@@ -470,7 +467,7 @@
       const next = X.mapMove(rows, at, ev.key);
       if (!next) return;
       stand(next, true);
-      reveal(cells.get(name(next)).parentNode);
+      D.reveal(cells.get(name(next)).parentNode);
       follow(FOLLOW_AFTER_MS);
     });
     ctx.offs.push(data.on(what => {

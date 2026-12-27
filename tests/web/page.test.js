@@ -204,7 +204,14 @@ test("an engine's sentence with \"(s)\" is said with the right noun, and nothing
     ["1 in 2 feature and 1 context line(s), 5.6 ms", "1 in 2 feature and 1 context line, 5.6 ms"],
     ["1 row(s) do not have 20 fields", "1 row(s) do not have 20 fields"],     // "1 row do not" would be worse
     ["found 1 hitch line(s); evidence `ready: 1 plugin(s)`", "found 1 hitch line; evidence `ready: 1 plugin(s)`"],
-    ["unknown key(s): fps", "unknown key(s): fps"], ["Took (s)", "Took (s)"], ["", ""]]) {
+    ["unknown key(s): fps", "unknown key(s): fps"], ["Took (s)", "Took (s)"], ["", ""],
+    // rbench's own lines of a run: two counts in one line, and a line that ends with another log's own words.
+    ["deadline 1200 s, 4 accept(s) sent; the runner reports 0 pipeline(s) being made",
+     "deadline 1200 s, 4 accepts sent; the runner reports 0 pipelines being made"],
+    ["2 start(s); its log: ready: 1 plugin(s) | 3 script(s)", "2 starts; its log: ready: 1 plugin(s) | 3 script(s)"],
+    ["the hook's log ends: ready: 0 plugin(s)", "the hook's log ends: ready: 0 plugin(s)"],
+    ["Its last lines: 2 file(s) read", "Its last lines: 2 file(s) read"],
+    ["runner: WARNING stall | 2 draw(s) wait", "runner: WARNING stall | 2 draw(s) wait"]]) {
     assert.strictEqual(RB.counted(engine), said);
   }
   const node = {};
@@ -247,7 +254,8 @@ const TAB_PX = 80, TAB_GAP = 2, ROW_LEFT = 137;       // the stand-in tab row: t
     fail at once while it is not (`world.streams`: each with its address and the clock's time; `world.refused`: the
     stream alone is refused; `world.takes`: ms until it opens or fails; `world.holds`: ms until an open one breaks);
     a tab row with a width (`world.row`), whose tabs know where they stand; the browser's watchers of a size
-    (`world.watchers`); and how many icons were drawn (`world.icons`).
+    (`world.watchers`); how many icons were drawn (`world.icons`); what the browser tells the window
+    (`world.tell("pagehide")`); and the window itself (`world.window`), with how far the page is moved.
     views(world): the screens of the test's own, by tab, and the place to set up what is there when the page starts;
     files: the page's scripts, when a test needs more. */
 async function started(hash, views, files) {
@@ -332,7 +340,11 @@ async function started(hash, views, files) {
     return {ok: world.status === 200, status: world.status, headers: {get: () => "application/json"},
             json: async () => (name in world.answers ? world.answers[name] : {})};
   };
+  const told = {};
+  world.tell = type => { for (const fn of told[type] || []) fn({type}); };
   const RB = world.RB = load(files || ["app.js"], {
+    addEventListener(type, fn) { world.window = this; (told[type] = told[type] || []).push(fn); },
+    scrollY: 0, scrollBy(_across, by) { this.scrollY += by; }, performance: {now: time.now},
     document, Node, EventSource, ResizeObserver, fetch, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
     setInterval: time.setInterval, clearInterval: time.clearInterval,
     Date: class extends Date { static now() { return time.now(); } },
@@ -574,6 +586,66 @@ test("after a break the events come again, each once, from the newest that the p
   assert.strictEqual(RB.live.seq, 4);
 });
 
+test("a page that is left ends its stream, and asks for it again when the browser shows it again", async () => {
+  // A browser may keep the page that was left as it stands ("back" shows it at once) and opens only six connections
+  // to one server: six pages kept with their streams open, and the seventh got no answer.
+  const world = await started("#/home", made => { made.takes = 10; });
+  const {time, streams, RB} = world;
+  const open = () => streams.filter(stream => !stream.closed).length;
+  world.tell("pageshow");                               // the first show of every page: its stream is on its way
+  assert.strictEqual(streams.length, 1);
+  await time.tick(10);
+  streams[0].send({seq: 7, type: "stage", data: {text: "a line"}});
+  await time.tick(10000);
+  world.tell("pagehide");
+  assert.strictEqual(open(), 0, "nothing of a page that is left holds a connection");
+  world.asked.length = world.heard.length = 0;
+  await time.tick(600000);
+  assert.deepStrictEqual([streams.length, open(), world.asked], [1, 0, []], "and nothing of it asks");
+
+  // Shown again: the stream comes from the newest event the page has, and every part hears that it is back.
+  world.tell("pageshow");
+  assert.deepStrictEqual(streams.map(stream => stream.url), ["/api/events", "/api/events?last=7"]);
+  await time.tick(100);
+  assert.deepStrictEqual([open(), RB.live.connected, RB.reconnecting(), world.pill()], [1, true, false, "Ready"]);
+  assert.deepStrictEqual(world.heard, ["reconnected"]);
+  assert.deepStrictEqual(world.asked, ["GET /api/state"]);
+
+  // Left while rbench is away and the page waits for its next try: that try is not made. Shown again it is made at
+  // once, and then less and less often from where the page was.
+  await time.tick(10000);
+  world.up = false;
+  streams[1].onerror();
+  await time.tick(3500);                                // tries after 1 s and 2 s more, the next is 4 s on
+  world.tell("pagehide");
+  const before = streams.length;
+  assert.strictEqual(open(), 0);
+  await time.tick(600000);
+  assert.strictEqual(streams.length, before);
+  const shown = time.now();
+  world.tell("pageshow");
+  await time.tick(30000);
+  assert.deepStrictEqual(streams.slice(before).map(stream => stream.at - shown), [0, 8010, 24020]);
+  world.up = true;
+  await time.tick(60000);
+  assert.deepStrictEqual([open(), RB.reconnecting()], [1, false]);
+});
+
+test("a page that is left before its stream was asked for asks for it once, when it goes on", async () => {
+  let answer = null;
+  const world = await started("#/home", made => {
+    made.stored = {id: "J1", seq: 41};
+    made.answers["/api/jobs/current"] = new Promise(resolve => { answer = resolve; });
+  });
+  assert.strictEqual(world.streams.length, 0, "the page still waits for its first answers");
+  world.tell("pagehide");
+  world.tell("pageshow");
+  answer({job: "J1", status: "running"});
+  await settle();
+  await world.time.tick(100);
+  assert.deepStrictEqual(world.streams.map(stream => [stream.url, stream.closed]), [["/api/events?last=40", false]]);
+});
+
 test("the Run tab with a job that is being stopped asks nothing and draws no icon while rbench is away", async () => {
   const world = await started("#/home", null, ["app.js", "views/run.js"]);
   const {time, streams, RB} = world;
@@ -632,6 +704,41 @@ const shows = world => wordsOf(world.main());
 /** The lines that hold a word, in order. */
 const linesWith = (world, ...some) => shows(world).filter(line => some.some(word => line.includes(word)));
 
+test("the log of the Run tab: rbench's own lines say their counts, the runner's stay as they were written",
+  async () => {
+    const world = await started("#/home", null, ["app.js", "views/run.js"]);
+    await world.time.tick(1000);
+    const event = (seq, type, data) => world.streams[0].send({seq, type, job: "J1", run: "R1", t: seq, data});
+    event(1, "job_started", {runs: [{runner: "alder", index: 1}]});
+    event(2, "run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]});
+    event(3, "stage", {text: "waiting for the game: 30 s since the start, 4 accept(s) sent; 1 pipeline(s) being made"});
+    event(4, "stage", {text: "runner: 9 thing(s) read"});                   // told once more as the runner's own line
+    event(5, "runner_log", {text: "9 thing(s) read", level: "info", line: "9 thing(s) read"});
+    event(6, "error", {code: "hook_timeout", message: "1 start(s) failed; its log: ready: 0 plugin(s)"});
+    await world.time.tick(100);
+    world.RB.go("run");
+    world.RB.render();
+    await settle();
+    assert.deepStrictEqual(linesWith(world, "accept", "thing", "plugin"), [
+      "waiting for the game: 30 s since the start, 4 accepts sent; 1 pipeline being made", "9 thing(s) read",
+      "error hook_timeout: 1 start failed; its log: ready: 0 plugin(s)",
+      "1 start failed; its log: ready: 0 plugin(s)"]);
+  });
+
+test("a task's box: rbench's own lines say their counts, those of a build's tools stay as they are", async () => {
+  const world = await started("#/home");
+  await world.time.tick(1000);
+  const event = (seq, type, data) => world.streams[0].send({seq, type, t: seq, data});
+  const box = (task, kind) => {
+    event(world.RB.live.seq + 1, "task_started", {task, kind});
+    event(world.RB.live.seq + 1, "task_progress", {task, line: "2 file(s) read"});
+    event(world.RB.live.seq + 1, "task_finished", {task, status: "failed", message: "1 file(s) missing"});
+    return wordsOf(world.RB.taskPanel({on() {}}, task)).filter(line => line.includes("file"));
+  };
+  assert.deepStrictEqual(box("T1", "timed"), ["2 files read", "1 file missing"]);
+  assert.deepStrictEqual(box("T2", "build"), ["2 file(s) read", "1 file missing"]);
+});
+
 test("the Run tab after Stop says how many runs were skipped, without \"(s)\"", async () => {
   for (const [skipped, warnings, wanted] of [
     [1, 1, ["Job finished: 1 of 2 runs complete", "1 run skipped", "39 passed, 1 warning, 0 failed"]],
@@ -689,6 +796,63 @@ test("Home, Results and Compare: the noun and the verb go with the count", async
     "1 build without figures: its runs were made before rbench read the game's memory."]);
   assert.deepStrictEqual(await compare(2), ["2 runs left out",
     "2 builds without figures: their runs were made before rbench read the game's memory."]);
+});
+
+test("a row reached with the arrow keys is held where it stands then, until the chart's answer has come", async () => {
+  // The Advanced tab as it is, with a table of the test's own: ten rows of 30 px, whose first stands 300 px below
+  // the chart's end, in a window 700 px high. The chart's height is what the test says.
+  let chart = 200;
+  const rows = [];
+  const world = await started("#/advanced", made => {
+    Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 1, data: []}});
+    made.RB.adv.panes.table = {title: "Rows", mount(_ctx, box) {
+      box.contains = el => rows.includes(el);
+      for (let n = 0; n < 10; n += 1) {
+        const row = made.RB.h("tr"), top = () => 300 + chart + n * 30 - made.window.scrollY;
+        rows.push(Object.assign(row, {isConnected: true,
+          getBoundingClientRect: () => ({top: top(), bottom: top() + 30}),
+          focus() {                             // the browser moves the page as far as the row is out of sight
+            made.window.document.activeElement = row;
+            made.window.scrollY += Math.max(0, top() + 30 - 700);
+          }}));
+      }
+    }};
+  }, ["app.js", "charts.js", "advcore.js", "advdata.js", "views/advanced.js"]);
+  await settle();
+  const sizes = world.watchers.find(watcher => [...watcher.seen].some(el => el.attrs.class === "adv-board"));
+  const board = [...sizes.seen].find(el => el.attrs.class === "adv-board");
+  assert.deepStrictEqual(board.children.filter(part => !sizes.seen.has(part)), [],
+    "the board's parts are watched too: the table may take what the chart gives, and the board keeps its size");
+  const tell = (on, type, ev) => { for (const fn of on.heard[type] || []) fn(Object.assign({type}, ev)); };
+  const page = world.window.document;
+  /** An arrow key as the browser tells it: the page's own listeners first, then the row's, then the board's. */
+  const press = (from, to) => {
+    const ev = {key: "ArrowDown", target: rows[from]};
+    tell(page, "keydown", ev);
+    rows[to].focus();
+    tell(board, "keydown", ev);
+    tell(page, "scroll", {target: page});       // the browser tells of its own move a little later
+  };
+  const change = height => { chart = height; sizes.fn([]); };
+  const top = n => rows[n].getBoundingClientRect().top;
+
+  rows[5].focus();
+  assert.deepStrictEqual([top(5), world.window.scrollY], [650, 0]);
+  press(5, 6);
+  assert.deepStrictEqual([top(6), world.window.scrollY], [670, 10], "the page had to move for this row");
+  change(290);
+  assert.deepStrictEqual([top(6), world.window.scrollY], [670, 100], "a taller chart: the page follows");
+  // The next key comes before the chart's answer: the row that was reached last is the one that is held.
+  press(6, 7);
+  press(7, 8);
+  change(250);
+  assert.deepStrictEqual([top(8), world.window.scrollY], [670, 120]);
+  // The user's own move of the page lets the row go, as ever.
+  world.window.scrollY = 40;
+  tell(page, "wheel", {target: page});
+  tell(page, "scroll", {target: page});
+  change(290);
+  assert.strictEqual(world.window.scrollY, 40);
 });
 
 /** The words of the tooltips an element's charts show, in order (each a line joined with ", "). */

@@ -72,9 +72,9 @@
   /** The time frames a run offers: [[id, words]]. */
   F.scopesOf = run => A.timed(run) ? TIMED_SCOPES : SCOPES;
   /** A mark's sentence for the read-out and the table view: the engine's text with a capital and a full stop;
-      "About here: " before one that is placed only roughly. */
+      "About here: " before one that is placed only roughly. rbench's own lines say their counts as everywhere. */
   F.markSentence = mark => {
-    const text = String(mark.text || "").trim();
+    const said = String(mark.text || "").trim(), text = mark.source === "rbench" ? RB.counted(said) : said;
     const whole = /[.!?]$/.test(text) ? text : text + ".";
     return mark.about ? "About here: " + whole : whole.charAt(0).toUpperCase() + whole.slice(1);
   };

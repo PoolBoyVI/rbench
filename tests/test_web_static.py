@@ -932,10 +932,15 @@ class FirstRealPc(unittest.TestCase):
         self.assertIn('on(document, "scroll", scrolled);', hold)
         # The board's size is what moves a row: now, and when the chart's answer comes later.
         self.assertIn("const sized = new ResizeObserver(keep);", hold)
-        self.assertIn("sized.observe(board);", hold)
+        self.assertIn("for (const el of [board, ...board.children]) sized.observe(el);", hold)
         self.assertIn("if (by) window.scrollBy(0, by);", hold)
         self.assertIn("ctx.offs.push(() => sized.disconnect());", hold)
         self.assertIn("ctx.offs.push(() => target.removeEventListener(type, fn, {capture: true}));", hold)
+        # An arrow key goes on to another row, and the page moves with it: that row is held from where it then stands,
+        # after the row's own listener (not in the capture phase; tests/web/page.test.js walks through it).
+        self.assertIn("""    board.addEventListener("keydown", ev => {
+      if (document.activeElement !== ev.target) hold(document.activeElement);
+    });""", hold)
         # Only the table and the side lists: a click in the chart moves nothing under the pointer.
         self.assertIn("holdClicked(ctx, board, [tableSlot, sideSlot], sideSlot);", screen)
         self.assertIn("if (!slot) return stay.drop();", hold)
@@ -1030,12 +1035,15 @@ class SecondRealPc(unittest.TestCase):
         anew keeps its place."""
         screen = read("views/advanced.js")
         hold = block_after(screen, "function holdClicked(ctx, board, slots, side) {", "\n  }\n")
-        self.assertIn("list = slot === side ?", hold)
+        self.assertIn('list = el.closest("thead") ? null : (boxes.find(', hold)
+        self.assertIn("beside = slot === side;", hold)
         keep = block_after(hold, "const keep = () => {", "\n    };\n")
-        self.assertLess(keep.index("showInList();"), keep.index("const by = stay.shift(tops());"))
-        show = block_after(hold, "const showInList = () => {", "\n    };\n")
+        self.assertLess(keep.index("showInBox();"), keep.index("const by = stay.shift(tops());"))
+        show = block_after(hold, "const showInBox = () => {", "\n    };\n")
         self.assertIn("const by = A.listShift(row.getBoundingClientRect(),", show)
-        self.assertIn("stay.wanted(1)", show)
+        # The table's own box moves only as far as the row is in sight in it: a tall window gives the box what the
+        # chart leaves, and a taller chart left the row below the box's edge.
+        self.assertIn("{top, bottom}, beside ? stay.wanted(1) : null);", show)
         # In sight is what the box shows of its rows: not what lies under its head, nor under a scroll bar across.
         self.assertIn("(head ? head.getBoundingClientRect().height : 0)", show)
         self.assertIn("shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop)", show)
@@ -1043,10 +1051,30 @@ class SecondRealPc(unittest.TestCase):
         self.assertIn("list.scrollTop += by;", show)
         # The box that this screen moved is not taken for a scroll of the user's, which would let the row go.
         self.assertIn("for (const entry of boxes) if (entry[0] === list) entry[1] = list.scrollTop;", show)
-        # The table's own box is left as it is: only the side lists move theirs.
         self.assertEqual(hold.count("scrollTop +="), 1)
         self.assertIn("if (again) again.focus({preventScroll: true});",
                       block_after(read("advextra.js"), "function refill(box, kids) {", "\n  }\n"))
+
+    def test_what_is_drawn_anew_by_itself_leaves_the_page_where_it_is(self):
+        """A run ended while the keys stood on a row that the wheel had moved out of sight: the table was drawn anew,
+        the row got the keys back, and the browser moved the page to it by up to 570 px. The box moves only for a
+        row that was in sight in it; rows that were asked for (Show more, a head's button) are shown as ever."""
+        table, extra = read("advtable.js"), read("advextra.js")
+        rows = block_after(table, "function drawRows(focusRow) {", "\n    }\n")
+        self.assertIn("const same = !!old && askedKey === shownAsked;", rows)
+        self.assertIn("again.focus({preventScroll: same && !focusRow});\n"
+                      "        if (focusRow || seen) D.reveal(again);\n", rows)
+        # Where the row stood is read before the new rows are made.
+        self.assertLess(rows.index("const seen = !!had && Math.abs(D.outBy(had.tr)) < 2;"), rows.index("rowEls = rows"))
+        cells = block_after(extra, "function draw(matched) {", "\n    }\n")
+        self.assertLess(cells.index("const seen = !!had && Math.abs(D.outBy(had.parentNode)) < 2;"),
+                        cells.index("RB.fill(body, rows.map(rowOf));"))
+        self.assertIn("cells.get(name(first)).focus({preventScroll: true});\n"
+                      "          if (seen) D.reveal(cells.get(name(first)).parentNode);\n", cells)
+        # The buttons that are drawn anew when a run begins or ends, and when a task ends.
+        for part in ("function drawActions() {", "function drawNotes() {"):
+            self.assertIn("if (again) again.focus({preventScroll: true});", block_after(table, part, "\n    }\n"))
+        self.assertIn("if (hadFocus) dismiss.focus({preventScroll: true});", read("app.js"))
 
     BOXES = ".adv-scroll,.adv-side .table-wrap,.table-wrap.tall{"      # every table that moves under a head that stays
 
@@ -1119,12 +1147,12 @@ class SecondRealPc(unittest.TestCase):
 
     def test_a_row_reached_by_the_keys_stands_whole_under_the_head(self):
         """Going up, the head lay over the upper line of the row's focus ring: the box was moved a pixel too little.
-        Where the head ends is asked of its row, which is what stays, not of the table's head part."""
-        for name in ("advtable.js", "advextra.js"):
-            reveal = block_after(read(name), "function reveal(tr) {", "\n    }\n")
-            self.assertIn('querySelector("thead tr")', reveal)
-            self.assertIn("const top = head.getBoundingClientRect().bottom + 1;", reveal)
-            self.assertIn("if (row.top < top) scroll.scrollTop -= top - row.top;", reveal)
+        Where the head ends is asked of its row, which is what stays, not of the table's head part. The table and
+        the map share the rule (D.outBy: tests/web/advcharts.test.js)."""
+        self.assertIn('querySelector("thead tr")', block_after(read("advcharts.js"), "D.outBy = row => {", "\n  };\n"))
+        self.assertIn("      entry.tr.focus();\n      D.reveal(entry.tr);\n", read("advtable.js"))
+        self.assertIn("      stand(next, true);\n      D.reveal(cells.get(name(next)).parentNode);\n",
+                      read("advextra.js"))
         # Where the browser itself brings the row into sight (Tab and Shift+Tab in "Newest runs", in the list of
         # runs of Results and in the list of releases), it keeps this much room free: the highest head, of two
         # lines in the Advanced tab's tables, and a pixel, for the browser moves the box by whole pixels.
@@ -1135,8 +1163,72 @@ class SecondRealPc(unittest.TestCase):
         lines = float(re.search(r"\n\.adv-table th\{padding:5px 6px;[^}]*line-height:([\d.]+);", css).group(1))
         self.assertGreaterEqual(int(room.group(1)), 2 * size * lines + 5 + 6 + 1)
         # (Not as scroll-padding of the box: a head's own buttons stand in that room, and every step through them
-        # with the keys moved the table.)
-        self.assertNotIn("scroll-padding", css)
+        # with the keys moved the table. Only the page itself has one: the next test.)
+        self.assertEqual(css.count("scroll-padding"), 1)
+
+    def test_what_the_keys_reach_stops_below_the_top_bar(self):
+        """The top bar lies over the page: a row, a button or a field reached with the keys while the page had to move
+        stopped at the window's upper edge, under the bar. The page keeps the bar's height free there, and the room
+        of the ring at both edges."""
+        css = read("app.css")
+        bar = int(re.search(r"\n\.topbar\{position:sticky;top:0;[^}]*;height:(\d+)px;", css).group(1))
+        ring = re.search(r"\n:focus-visible\{outline:(\d+)px [^;]*;outline-offset:(\d+)px;", css)
+        ring = int(ring.group(1)) + int(ring.group(2))
+        # Only while the keys stand on the page. With the room kept always each step onto the bar's own tabs, which
+        # stand in it, moved the page (by up to 351 px); and without ":not(:active)" a click with the mouse on a list
+        # half under the bar did, for a list shows the ring of the keys after a click too.
+        rule = re.search(r"\n([^\n{}]+)\{scroll-padding:(\d+)px 0 (\d+)px\}\n", css)
+        self.assertEqual(rule.group(1), "html:has(:is(main,.top-banner) :focus-visible:not(:active))")
+        self.assertEqual((int(rule.group(2)), int(rule.group(3))), (bar + ring, ring))
+        # The ring of a row lies inside it in every table: on Home the box cut off its two sides.
+        self.assertIn("\ntr:focus-visible{outline-offset:-%dpx;border-radius:0}\n"
+                      % int(re.search(r"\n:focus-visible\{outline:(\d+)px", css).group(1)), css)
+        # What the keys can reach on the page is inside one of the two; the dialogs move in a box of their own.
+        page = read("index.html")
+        self.assertIn('<main id="main"', page)
+        self.assertIn('<div class="top-banner" id="topBanner"', page)
+        # The task that a click on Runners begins is brought into sight by the page itself: below the bar too.
+        self.assertIn('tasksSlot.scrollIntoView({block: "nearest"});', read("views/runners.js"))
+        self.assertGreaterEqual(int(re.search(r"\n\.tasks\{scroll-margin-top:(\d+)px\}", css).group(1)), bar)
+
+    def test_a_contrast_theme_shows_what_is_chosen(self):
+        """A contrast theme of Windows takes the page's own grounds away: nothing told the open tab, the pressed button
+        of a switch, the selected row or a switch that is on from the others. Every rule that marks what is chosen has
+        its part in the block for such themes, and so must one that is added."""
+        css = re.sub(r"/\*.*?\*/", "", read("app.css"), flags=re.S)
+        start = css.index("@media (forced-colors:active){\n")
+        plain, block = css[:start], css[start:]
+        self.assertNotIn("}\n}\n", block[:-4], "one block, at the file's end")
+        chosen = re.search(r"\{\n([^{}]*)\{([^{}]*--chosen:[^{}]*)\}", block)
+        for part in ("background:var(--chosen)", "color:HighlightText", "forced-color-adjust:none"):
+            self.assertIn(part, chosen.group(2))
+        # The grounds and the words of what lies inside a chosen thing too: the cells of a selected row paint
+        # --surface-3 over the row, and dark cells under the theme's dark words could not be read.
+        for name in ("--surface-2:var(--chosen)", "--surface-3:var(--chosen)", "--text:HighlightText",
+                     "--text-2:HighlightText", "--text-3:HighlightText"):
+            self.assertIn(name + ";", chosen.group(2))
+        self.assertIn("\ntr.sel td{background:var(--surface-3)}\n", plain)
+        # What else would be gone: a switch's dot, a progress bar's edge and its filled part, a runner's colour, and
+        # the words of a chart, which a theme leaves as they are (pale on its white).
+        for rule in (".switch .knob::after{background:ButtonText}", ".prog{outline:1px solid CanvasText}",
+                     ".prog > div{background:Highlight}", ".chart svg{--text:CanvasText;--text-2:CanvasText;"):
+            self.assertIn("\n  " + rule, block)
+        self.assertRegex(block, r"\n  \.sw,\.dot,[^{}]*\{forced-color-adjust:none\}\n")
+        names = {re.sub(r"\s", "", name) for name in re.split(r",(?![^(]*\))", chosen.group(1))}
+        self.assertEqual(names, {
+            '.tab[aria-selected="true"]', '.mtabsbutton[aria-selected="true"]', '.stepslibutton[aria-current="step"]',
+            ':is(.segbutton,.btn,.chip.tick)[aria-pressed="true"]', '.adv-fchipbutton[aria-expanded="true"]',
+            '.switch[aria-checked="true"].knob', ":is(tr,li).sel"})
+        # What the page's own rules mark as chosen: each is one of those above (a chip without a tick only marks an
+        # edge, and one that is switched off is struck through).
+        marked = set(re.findall(r'([.\w-]+(?: li)?(?: button)?)\[aria-(?:selected|pressed|checked|current|expanded)='
+                                r'"(?:true|step)"\]', plain))
+        self.assertEqual(marked, {".tab", ".seg button", ".steps li button", ".mtabs button", ".switch", ".chip",
+                                  ".chip.tick", ".adv-fchip button", ".btn"})
+        # The boxes of a chart are filled with the page's ground: the block names the colour the scripts draw with.
+        ground = re.search(r'RB\.SURFACE = "(#[0-9a-f]{6})";', read("app.js")).group(1)
+        self.assertIn('.chart [fill="%s"]{fill:Canvas}' % ground, block)
+        self.assertIn('.chart [stroke="%s"]{stroke:Canvas}' % ground, block)
 
     def test_the_columns_dialog_names_its_list_by_the_words_above_it(self):
         """The sentence said "the list on the right": in a narrow browser pane that list stands below the other."""
@@ -1157,6 +1249,9 @@ class SecondRealPc(unittest.TestCase):
         self.assertIn("if (response.ok) reached();", code)
         self.assertIn('if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }', code)
         self.assertIn("setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);", code)
+        # A page that the browser keeps after it was left holds no connection (tests/web/page.test.js).
+        self.assertIn('window.addEventListener("pagehide", ', code)
+        self.assertIn('window.addEventListener("pageshow", ', code)
         # "reconnected" is the page's own event: the engine has none of that name.
         self.assertNotIn('"reconnected"', block_after(code, "RB.EVENT_TYPES = [", "];"))
         run = read("views/run.js")

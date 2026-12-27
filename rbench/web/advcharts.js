@@ -462,4 +462,19 @@
     table.classList.add("adv-table");
     return h("div", {class: "table-wrap tall"}, table);
   };
+  /** How far a table's own box must move so that a row stands whole in it, under the head (0: it does). */
+  D.outBy = row => {
+    const box = row.closest(".adv-scroll"), head = box && box.querySelector("thead tr");
+    if (!head) return 0;
+    const at = row.getBoundingClientRect();
+    const top = head.getBoundingClientRect().bottom + 1;         // 1: the browser moves the box by whole pixels
+    // What lies under the rows inside the box (a scroll bar across) shows none of them.
+    const bottom = box.getBoundingClientRect().bottom - (box.offsetHeight - box.clientHeight - box.clientTop);
+    return at.top < top ? at.top - top : Math.max(0, at.bottom - bottom);
+  };
+  /** Moves the table's own box, never the page, so that a row is in sight under the head. */
+  D.reveal = row => {
+    const by = D.outBy(row);
+    if (by) row.closest(".adv-scroll").scrollTop += by;
+  };
 })();

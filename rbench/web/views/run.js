@@ -562,7 +562,8 @@
       }
       const errors = job.errors || [];
       if (shown.errors !== errors.length) {
-        fill(errorSlot, errors.map(e => RB.errorBox(new Error(e.message || RB.words(e.code)), `Error: ${RB.words(e.code || "")}`)));
+        fill(errorSlot, errors.map(e => RB.errorBox(new Error(RB.counted(e.message) || RB.words(e.code)),
+          `Error: ${RB.words(e.code || "")}`)));
         shown.errors = errors.length;
       }
     };

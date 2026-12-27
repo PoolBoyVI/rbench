@@ -172,6 +172,24 @@ test("a change against the run before says so, not 'than the base'", () => {
   assert.strictEqual(D.changeCell(noise, true, "the run before").attrs.title, "within the noise (+0.6 %)");
 });
 
+test("how far a table's own box moves so that a row is whole in sight in it", () => {
+  const rect = (top, bottom) => ({getBoundingClientRect: () => ({top, bottom})});
+  // The box: 100 to 400 on the screen, its head ends at 141, and a scroll bar across takes its last 15 px.
+  const box = Object.assign(rect(100, 400), {scrollTop: 500, offsetHeight: 300, clientHeight: 283, clientTop: 1,
+    querySelector: name => (name === "thead tr" ? rect(101, 141) : null)});
+  const row = (top, bottom) => Object.assign(rect(top, bottom),
+    {closest: name => (name === ".adv-scroll" ? box : null)});
+  assert.deepStrictEqual([D.outBy(row(142, 171)), D.outBy(row(355, 384))], [0, 0], "whole in sight: it stays");
+  assert.strictEqual(D.outBy(row(130, 159)), -12, "a pixel below the head, for the box moves by whole pixels");
+  assert.strictEqual(D.outBy(row(371, 400)), 16, "clear of the scroll bar, not only of the box's edge");
+  assert.strictEqual(D.outBy(Object.assign(rect(0, 29), {closest: () => null})), 0, "a row in no such box");
+  for (const [at, moved] of [[[142, 171], 500], [[130, 159], 488], [[371, 400], 516]]) {
+    box.scrollTop = 500;
+    D.reveal(row(...at));
+    assert.strictEqual(box.scrollTop, moved);
+  }
+});
+
 test("a timed run is a recording: a part without a frame is not a part 'of the flight'", () => {
   const none = {from_s: 0, to_s: 30, s: [0, 10, 20], len_s: [10, 10, 10], n: [0, 0, 0],
                 stutter_lost_ms: [0, 0, 0], never_shown: [0, 0, 0], fps: [null, null, null]};

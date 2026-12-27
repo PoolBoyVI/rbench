@@ -22,6 +22,11 @@ a{color:var(--focus)}
 
 /* ---------- top bar ---------- */
 .topbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:20px;height:58px;padding:0 24px;background:var(--bar);border-bottom:1px solid var(--line)}
+/* The bar lies over the page: what the keys reach on the page stops below it (58px) with room for its ring (4px), not
+   at the window's edge. Only while the keys stand on the page: the bar's own tabs lie in that strip, and with the room
+   kept always each step onto them moved the page. A click moves nothing either (:active: a list or a text field shows
+   the ring of the keys after a click too). */
+html:has(:is(main,.top-banner) :focus-visible:not(:active)){scroll-padding:62px 0 4px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:16px;letter-spacing:.2px}
 .brand svg{display:block}
 .tabs{display:flex;gap:2px;flex:1;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:6px 0}
@@ -105,6 +110,8 @@ td.top{vertical-align:top}
 tr.click{cursor:pointer}
 tr.click:hover td{background:var(--surface-2)}
 tr.sel td{background:var(--surface-3)}
+/* The ring of the keys lies inside a row: a table's box cuts off what stands outside (Home, the end of a job). */
+tr:focus-visible{outline-offset:-2px;border-radius:0}
 .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 9px 2px 6px;border-radius:999px;background:var(--surface-2);border:1px solid var(--line);font-size:12px;white-space:nowrap}
 .rn{display:inline-flex;align-items:center;gap:8px;font-weight:600}
 .rn.big{font-size:16px}
@@ -208,6 +215,8 @@ footer{max-width:1280px;margin:0 auto;padding:0 24px 32px;color:var(--text-3);fo
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .tasks:not(:empty){margin-bottom:16px}
+/* A task that begins is brought into sight (runners.js): below the page's top bar, also after a click. */
+.tasks{scroll-margin-top:74px}
 .grid > *{min-width:0}
 .field > select{max-width:100%}
 .check > select{flex:none;max-width:260px}
@@ -566,3 +575,31 @@ main.adv .chip.adv-markchip[aria-pressed="false"]{opacity:.55;text-decoration:li
 .adv-board[data-side="none"] .adv-side{display:none}
 .adv-board[data-side="none"][data-layout="chart"]{grid-template-areas:"chart"}
 .adv-board[data-side="none"][data-layout="table"]{grid-template-areas:"table"}
+/* ---------- contrast themes of Windows ----------
+   Such a theme lays its own few colours over all of the page's, and nothing showed any more what is chosen: the open
+   tab, a pressed button, a ticked chip, a switch that is on, the selected row. They get the theme's colours for what is
+   chosen, through the names their own rules use. (Canvas under Highlight: the browser gives Highlight a little
+   transparency, and the cells that stay lie over the row's ground.) */
+@media (forced-colors:active){
+  .tab[aria-selected="true"],.mtabs button[aria-selected="true"],.steps li button[aria-current="step"],
+    :is(.seg button,.btn,.chip.tick)[aria-pressed="true"],.adv-fchip button[aria-expanded="true"],
+    .switch[aria-checked="true"] .knob,:is(tr,li).sel{
+    --chosen:linear-gradient(Highlight,Highlight) Canvas;--surface-2:var(--chosen);--surface-3:var(--chosen);
+    --text:HighlightText;--text-2:HighlightText;--text-3:HighlightText;--line-strong:HighlightText;--focus:Highlight;
+    background:var(--chosen);color:HighlightText;forced-color-adjust:none}
+  :is(tr,li).sel{--focus:HighlightText;--faster:HighlightText;--slower:HighlightText}
+  :is(tr,li).sel :is(.adv-cell,.adv-letter){background:none!important;color:inherit!important}
+  /* The keys on a chosen row: dashes, for a whole ring of this colour at a row's edge is one with the page's ground. */
+  tr.sel:focus-visible,li.sel :focus-visible{outline-style:dashed;outline-offset:-2px}
+  .adv-scroll tr.sel:focus-visible .adv-lead::after{border-color:HighlightText;border-left-style:dashed}
+  .switch .knob::after{background:ButtonText}
+  .prog{outline:1px solid CanvasText}
+  .prog > div{background:Highlight}
+  /* A colour that says something (whose run it is, a field that must be filled in) stays as it is. */
+  .sw,.dot,.adv-band,.adv-stut,.shot-line,input.need{forced-color-adjust:none}
+  /* A theme leaves drawings alone: pale words and dark boxes on a light theme's white. #16181d is RB.SURFACE. */
+  .chart svg{--text:CanvasText;--text-2:CanvasText;--text-3:CanvasText;--line-strong:CanvasText;--surface-2:Canvas;
+    --bg:Canvas;--focus:Highlight}
+  .adv-level rect,.chart [fill="#16181d"]{fill:Canvas}
+  .chart [stroke="#16181d"]{stroke:Canvas}
+}

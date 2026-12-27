@@ -418,6 +418,11 @@ test("the read-out of a stretch, and of a whole-flight stretch", () => {
   assert.strictEqual(F.markSentence({text: "WARNING: the window lost the front", about: true}),
     "About here: WARNING: the window lost the front.");
   assert.strictEqual(F.markSentence({text: "It ends already.", about: false}), "It ends already.");
+  // Only rbench's own line leaves its count open; a line of the game's log is shown as it was written.
+  assert.strictEqual(F.markSentence({source: "rbench", text: "the game is in the world (6 accept(s) sent)"}),
+    "The game is in the world (6 accepts sent).");
+  assert.strictEqual(F.markSentence({source: "game", text: "a warning of the game: 2 draw(s) wait"}),
+    "A warning of the game: 2 draw(s) wait.");
 });
 
 test("the wheel zooms by the distance it turned, not by the number of its events", () => {

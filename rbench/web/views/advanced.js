@@ -261,10 +261,10 @@
       clicked (or has the keyboard) in the table or a side list is held: when the board changes its size, now or
       when the chart's answer comes, the page scrolls by as much as the thing moved. It is let go when the user
       scrolls the page or the list, or presses a button or a key anywhere else. side: the slot of the side lists,
-      whose rows move in a box of their own (showInList). */
+      whose own box moves before the page does (showInBox). */
   function holdClicked(ctx, board, slots, side) {
     const stay = A.stay();
-    let marks = [], boxes = [], list = null, quietUntil = 0, high = 0;
+    let marks = [], boxes = [], list = null, beside = false, quietUntil = 0, high = 0;
     const tops = () => marks.map(find => {
       const el = find();
       return el ? el.getBoundingClientRect().top : null;
@@ -282,22 +282,23 @@
       boxes = [];
       for (let box = el.parentElement; box && box !== board; box = box.parentElement) boxes.push([box, box.scrollTop]);
       const moves = box => ["auto", "scroll"].includes(getComputedStyle(box).overflowY);
-      list = slot === side ? (boxes.find(([box]) => moves(box)) || [null])[0] : null;
+      list = el.closest("thead") ? null : (boxes.find(([box]) => moves(box)) || [null])[0];
+      beside = slot === side;
       high = board.offsetHeight;
       stay.hold(tops(), window.scrollY);
     };
     const drop = () => stay.drop();
-    /** A side list is as tall as the chart beside it: when the chart gets shorter the list may end above the row
-        that is held. The list's own box moves first, so that the row is in sight in it and, where the box can do
-        it, where it was; the page then follows as it does for the table. */
-    const showInList = () => {
+    /** A side list is as tall as the chart beside it, and the table as what the chart leaves of a tall window: when
+        the chart changes, the box may end above the row that is held. The box moves first, so that the row is in
+        sight in it (in a side list, where the box can do it, where it was); the page then follows. */
+    const showInBox = () => {
       const row = list ? marks[1]() : null;
       if (!row) return;
       const head = list.querySelector("thead"), shown = list.getBoundingClientRect();
       const top = shown.top + list.clientTop + (head ? head.getBoundingClientRect().height : 0);
       // What lies under the rows inside the box (a scroll bar across) shows none of them.
       const bottom = shown.bottom - (list.offsetHeight - list.clientHeight - list.clientTop);
-      const by = A.listShift(row.getBoundingClientRect(), {top, bottom}, stay.wanted(1));
+      const by = A.listShift(row.getBoundingClientRect(), {top, bottom}, beside ? stay.wanted(1) : null);
       if (!by) return;
       list.scrollTop += by;
       for (const entry of boxes) if (entry[0] === list) entry[1] = list.scrollTop;      // no scroll of the user's
@@ -305,7 +306,7 @@
     const keep = () => {
       if (!stay.holding()) return;
       high = board.offsetHeight;
-      showInList();
+      showInBox();
       const by = stay.shift(tops());
       if (by) window.scrollBy(0, by);
       // The browser's own scroll anchoring may have moved the page in this same change, and tells of it later.
@@ -330,11 +331,17 @@
     on(document, "wheel", drop);
     on(document, "touchmove", drop);
     on(document, "keydown", () => hold(document.activeElement));
+    // An arrow key goes on to another row, and the page or the table's box moves with it: from there that row is held.
+    // The key's own move was taken for one of the user's, and the chart that came later pushed the row out of sight.
+    board.addEventListener("keydown", ev => {
+      if (document.activeElement !== ev.target) hold(document.activeElement);
+    });
     on(document, "scroll", scrolled);
     // Before the row's own listener changes the chart: where the row stands now is where it is wanted.
     on(board, "click", ev => hold(ev.target));
     const sized = new ResizeObserver(keep);
-    sized.observe(board);
+    // Its parts too: the table's box may take in one step what the chart gives, and the board keeps its size.
+    for (const el of [board, ...board.children]) sized.observe(el);
     ctx.offs.push(() => sized.disconnect());
   }
 

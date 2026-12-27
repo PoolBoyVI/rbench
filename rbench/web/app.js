@@ -116,10 +116,12 @@
   RB.plural = (n, noun) => `${n} ${noun}${Number(n) === 1 ? "" : "s"}`;
   // The engine leaves it open ("1 check(s) failed"), also in what is kept with every old run: said here with the count.
   // Where a word after the noun would have to change too ("1 row(s) do not ..."), the sentence stays as it is, and so
-  // does a line of the runner's log, which stands between two back-ticks (\x60).
+  // does a line of the runner's or the hook's log. It stands between two back-ticks (\x60), behind "runner: ", or at
+  // the sentence's end ("its log: ...", "the hook's log ends: ...", "Its last lines: ...").
+  const COUNTED =
+    /\x60[^\x60]*\x60|^runner: .*|\b(?:log(?: ends)?|last lines): .*|\b(\d+)((?: [A-Za-z-]+)+)\(s\)(?! (?:do|hold)\b)/g;
   RB.counted = text => typeof text !== "string" ? text
-    : text.replace(/\x60[^\x60]*\x60|\b(\d+)((?: [A-Za-z-]+)+)\(s\)(?! (?:do|hold)\b)/g,
-      (all, n, noun) => (n ? RB.plural(n, noun.trim()) : all));
+    : text.replace(COUNTED, (all, n, noun) => (n ? RB.plural(n, noun.trim()) : all));
   RB.zoneText = zones => {
     if (!Array.isArray(zones) || !zones.length) return "-";
     const sorted = zones.slice().sort((a, b) => a - b);
@@ -599,9 +601,12 @@
       case "stage":
         // supervise.log writes each runner line as a stage "runner: <text>" too; runner_log already has it.
         if (typeof d.text === "string" && d.text.startsWith("runner: ")) break;
-        pushLog(run, {t, text: d.text, stage: true});
+        pushLog(run, {t, text: RB.counted(d.text), stage: true});     // rbench's own line
         break;
-      case "error": run.errors.push(d); pushLog(run, {t, text: `error ${d.code || ""}: ${d.message || ""}`, level: "warning"}); break;
+      case "error":
+        run.errors.push(d);
+        pushLog(run, {t, text: RB.counted(`error ${d.code || ""}: ${d.message || ""}`), level: "warning"});
+        break;
       default: break;
     }
   }
@@ -667,6 +672,19 @@
   function reached() {
     if (retryTimer !== null && !brief) retry();
   }
+  // A page that is left (another address, "back") may be kept by the browser as it stands, to be shown again at once.
+  // Its stream stayed open for as long, and a browser opens only six connections to one server: after six such pages
+  // the next one got no answer. So the stream ends with the page, and is asked for when the kept page is shown again.
+  window.addEventListener("pagehide", () => {
+    if (!source && retryTimer === null) return;       // none was asked for yet: startEvents goes on by itself
+    if (source) source.close();
+    source = null;
+    clearTimeout(retryTimer);
+    clearTimeout(steadyTimer);
+    retryTimer = steadyTimer = null;
+    away = true;
+  });
+  window.addEventListener("pageshow", () => { if (away && !source && retryTimer === null) retry(); });
   async function startEvents() {
     // After a full reload, replay from the start of the job this tab followed (?last=<seq>) when that job is
     // still the engine's current one; otherwise from the start of what the engine keeps.
@@ -959,7 +977,9 @@
       else bar.setAttribute("aria-valuenow", String(Math.round(share * 100)));
       const lines = task.lines || [];
       if (lines.length !== shownLines) {
-        log.replaceChildren(...lines.slice(-8).map(line => h("div", null, line)));
+        // The lines of a source build are those of its tools, word by word; every other task's are rbench's own.
+        const own = task.kind === "build" ? line => line : RB.counted;
+        log.replaceChildren(...lines.slice(-8).map(line => h("div", null, own(line))));
         log.hidden = !lines.length;
         shownLines = lines.length;
       }
@@ -967,11 +987,12 @@
         bar.hidden = task.status !== "ok";       // a bar that stands still partway says nothing: the words do
         message.hidden = !task.message;
         message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
-        if (task.message && message.textContent !== task.message) message.textContent = task.message;
+        const said = RB.counted(task.message);
+        if (said && message.textContent !== said) message.textContent = said;
         if (buttonSlot.contains(cancel)) {       // also for a box drawn after its task ended (not yet on the page)
           const hadFocus = document.activeElement === cancel;
           buttonSlot.replaceChildren(dismiss);
-          if (hadFocus) dismiss.focus();
+          if (hadFocus) dismiss.focus({preventScroll: true});      // the task ended by itself: the page stays
         }
       }
       if (!running && !finished) {
