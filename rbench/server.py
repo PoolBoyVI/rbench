@@ -71,6 +71,8 @@ def _same(a, b):
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+    # A browser opens six connections at a time, and Windows refuses at once what this queue cannot hold.
+    request_queue_size = 128
 
 
 class Handler(http.server.BaseHTTPRequestHandler):

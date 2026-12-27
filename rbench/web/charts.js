@@ -230,7 +230,8 @@
     counts.forEach((v, i) => {
       const bx = L + i * bw + 1;
       if (v > 0) svg.append(s("path", {d: barV(bx, y(v), Math.max(bw - 2, 1), y(0) - y(v), 2), fill: color}));
-      if (v > 0) svg.append(hit({x: L + i * bw, y: T, width: bw, height: H - T - B}, [binText(i), `${v} frames`]));
+      if (v > 0) svg.append(hit({x: L + i * bw, y: T, width: bw, height: H - T - B},
+                                [binText(i), RB.plural(v, "frame")]));
     });
     const every = axis((n - 1) * bin, 8).step;
     for (let ms = 0; ms <= (n - 1) * bin + 1e-9; ms += every) {

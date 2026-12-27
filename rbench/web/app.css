@@ -223,7 +223,23 @@ footer{max-width:1280px;margin:0 auto;padding:0 24px 32px;color:var(--text-3);fo
 .rcard > .row:last-child{margin-top:auto}
 .table-wrap.tall{max-height:460px;overflow:auto}
 .table-wrap.tall.half{max-height:300px}
-.table-wrap.tall thead th{position:sticky;top:0;background:var(--surface);z-index:1}
+/* A table that moves in a box of its own, under a head that stays. The box is a drawing area of its own (contain): it
+   begins on a whole pixel of the screen wherever it stands, so nothing of what moves shows at its edges. The head
+   stays as one row, with one ground under all its cells (the last cell lays it) and a line of its own, for which each
+   cell has a pixel more room: the table's line would move away with the rows. The ring of a row that has the keys lies
+   inside the row: the box cuts off what stands outside. A row that the browser moves into sight for the keys keeps
+   the head's height free above it (scroll-margin), or it would stand under the head.
+   What stays at a box's edge begins 3px outside it: where a browser only previews a scaled screen, the box can still
+   begin between two pixels. */
+.adv-scroll,.adv-side .table-wrap,.table-wrap.tall{contain:paint;
+  & thead tr{position:sticky;top:0;z-index:2}
+  & thead tr::after{content:"";position:absolute;z-index:2;inset:auto 0 0;border-bottom:1px solid var(--line)}
+  & thead th{background:var(--surface);border-bottom:0;padding-bottom:9px}
+  & .adv-table thead th{padding-bottom:6px}
+  & thead th:last-child::before{content:"";position:absolute;z-index:-1;inset:-3px 0 0 -3px;background:var(--surface)}
+  & tr:focus-visible{outline-offset:-2px;border-radius:0}
+  & tbody :is(tr,input){scroll-margin:41px 0 1px}
+}
 input.need{border-color:var(--warn);box-shadow:0 0 0 1px var(--warn)}
 code.copyable{user-select:all;font-size:12px;color:var(--text-2)}
 .where{display:flex;flex-direction:column;gap:4px;align-items:flex-end}
@@ -295,7 +311,6 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 /* position: the words for screen readers in a row that is scrolled out of its list are cut off with the row.
    Without it they stand on the page itself, below its end, and the page can be scrolled past its footer. */
 .adv-side .adv-watch,.adv-side .table-wrap{overflow:auto;min-height:0;position:relative}
-.adv-side thead th{position:sticky;top:0;background:var(--surface);z-index:1}
 .adv-tableslot{grid-area:table;min-width:0}
 .adv-board[data-layout="chart"]{grid-template-areas:"chart side"}
 .adv-board[data-layout="chart"] .adv-tableslot{display:none}
@@ -315,12 +330,14 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
   .adv-side > .card:first-child{max-height:none}
 }
 @media (max-width:700px){.adv-side{grid-template-columns:1fr}}
+.adv-keep{display:contents}
 /* A browser pane narrower than rbench's own window (which is never under 900 px): the controls of a card's head
    go onto a second line, and so do the words of a run on the chart, where they stood out of the card and made
-   the page wider than the window. */
+   the page wider than the window. The button that takes a run off stays with the run's last word. */
 @media (max-width:899px){
   main.adv .card-h > .row{flex:0 1 auto;min-width:0}
   .adv-runkey{flex-wrap:wrap}
+  .adv-keep{display:inline-flex;align-items:center;gap:6px;min-width:0}
 }
 .adv-controls,.adv-panes,.adv-filters,.adv-fedit,.adv-strip,.adv-marks,.adv-zoom{display:flex;flex-wrap:wrap;
   align-items:center;gap:8px}
@@ -378,57 +395,37 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-table .badge{padding:0 7px 0 4px;font-size:11.5px;gap:5px}
 .adv-table .rn{gap:6px}
 .adv-table td.mono{font-size:12px}
-.adv-scroll{overflow:auto;border-top:1px solid var(--line);position:relative}
-.adv-scroll thead th{position:sticky;top:0;background:var(--surface);z-index:2}
-.adv-scroll .adv-lead{position:sticky;left:0;width:22px;min-width:22px;padding:3px 0 3px 4px;background:var(--surface);
-  z-index:1}
-/* The second column stays 1 px over the first one's end, not at it: where Windows scales the page (125 %, 175 %)
-   the two met between two pixels, and bits of the columns that move under them showed in the gap. */
-.adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:21px;background:var(--surface);z-index:1}
-.adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}
-/* The map has no column of letters: its runner column stays at the box's own left edge, not 21 px inside it,
-   where the end of the dates showed beside it. */
+.adv-scroll{overflow:auto;border-top:1px solid var(--line)}
+/* The first two columns stay when the table is moved sideways. The browser sets each such cell to whole pixels by
+   itself, so nothing that runs through a row may be drawn cell by cell: the row's ground, its line and its focus
+   ring are drawn once, by the row and the table. A cell that stays only lays the row's ground over what moves under
+   it, and leaves the row's edges free (3px: no cell has anything there), where line, ring and ground run on. */
+.adv-scroll .adv-lead{position:sticky;left:0;width:22px;min-width:22px;padding:3px 0 3px 4px;z-index:1}
+/* 1 px over the first one's end, not at it: two cells that only touch can leave a gap at a scaled screen. */
+.adv-scroll th:nth-child(2),.adv-scroll td:nth-child(2){position:sticky;left:21px;z-index:1}
+.adv-scroll tbody tr{--ground:var(--surface);background:var(--ground)}
+.adv-scroll tr.sel{--ground:var(--surface-3)}
+.adv-scroll tr.click:hover{--ground:var(--surface-2)}
+.adv-scroll tr.click td:not(.adv-cell){background:none}
+.adv-scroll .adv-lead::before,.adv-scroll td:nth-child(2):not(:last-child)::before{content:"";position:absolute;
+  z-index:-1;inset:3px 0;background:var(--ground,var(--surface))}
+.adv-scroll .adv-lead::before{left:-3px}
+/* The map has no column of letters: its runner column stays at the box's own left edge, not 21 px inside it, where
+   the end of the dates showed beside it. The colours of its zones fill a row's whole height, so this cell does too. */
 table.adv-map th:nth-child(2),table.adv-map td:nth-child(2){left:0}
-/* Where the page is not drawn at 100 % or 200 % (Windows at 125 % or 175 %), a table's box and the cells that stay in
-   it begin between two pixels of the screen, and a strip of what moves under them showed, one pixel wide: at the left
-   of the first column that stays, between two heads, and above the head. So such a cell lays its own ground two
-   pixels further to the left, a head also further up, and a strip of the card's ground lies over the box's upper
-   edge, with the table's own line on it. That strip is placed by the card, not by the box, which would cut it off
-   with the rows. */
-@media not ((resolution:1dppx) or (resolution:2dppx)){
-  main.adv .card,.adv-scroll > *,.adv-side .table-wrap > *{position:relative}
-  .adv-scroll,.adv-side .table-wrap{position:static}
-  .adv-scroll thead th::before,.adv-side thead th::before,main.adv .table-wrap.tall thead th::before{
-    content:"";position:absolute;z-index:-1;inset:-2px 0 0 -2px;background:inherit}
-  .adv-scroll td.adv-lead::before,table.adv-map td:nth-child(2)::before{
-    content:"";position:absolute;inset:0 auto 0 -2px;width:3px;background:inherit}
-  /* The focus ring of a row is two pixels of its first cell: this strip lies over one of them. */
-  .adv-scroll tr:focus-visible .adv-lead::before{background:var(--focus)}
-  /* The browser leaves such a cell out of the pixel that the box covers by half, but not always what moves under it
-     (the lines between the rows; letters and colours when the table stands at an odd place). A quarter of a pixel
-     further left the cell is drawn there too. */
-  .adv-scroll .adv-lead,table.adv-map thead th:nth-child(2){transform:translateX(-.25px)}
-  /* The quarter that opens between a row's first two cells is covered from the second one, the focus ring with it. */
-  .adv-scroll td.adv-lead + td::before{content:"";position:absolute;inset:0 auto 0 -1px;width:2px;background:inherit}
-  .adv-scroll tr:focus-visible .adv-lead + td::before{
-    box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)}
-  .adv-scroll::before,.adv-side .table-wrap::before,main.adv .table-wrap.tall::before{
-    content:"";position:absolute;z-index:4;left:13px;right:13px;margin-top:-1px;height:2px;background:var(--surface)}
-  .adv-scroll::before{background:linear-gradient(var(--line) 0 0) 1px 0/calc(100% - 2px) 1px no-repeat var(--surface)}
-}
-.adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}
+.adv-scroll .adv-map td:nth-child(2)::before{inset:0 0 0 -3px}
 /* Grey words on the selected ground, and the search field's only label, in a grey that can be read there (4.5 to 1
    and more). */
 main.adv tr.sel .muted,.adv-watch li.sel .muted{color:var(--text-2)}
 main.adv input::placeholder{color:var(--text-3);opacity:1}
-.adv-scroll tr.click:hover td:not(.adv-cell){background:var(--surface-2)}
-/* The focus ring of a row is drawn on its cells: the two sticky first cells lie over an outline of the row itself. */
-.adv-scroll tr:focus-visible{outline:none}
-.adv-scroll tr:focus-visible td{box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)}
-.adv-scroll tr:focus-visible td:first-child{box-shadow:inset 2px 0 0 var(--focus),inset 0 2px 0 var(--focus),
-  inset 0 -2px 0 var(--focus)}
-.adv-scroll tr:focus-visible td:last-child{box-shadow:inset -2px 0 0 var(--focus),inset 0 2px 0 var(--focus),
-  inset 0 -2px 0 var(--focus)}
+/* The left side of a row's focus ring stays with the first column. It is always there and only gets its colour with
+   the keys: a piece that comes and goes makes the browser lay the whole table out again. A contrast theme of Windows
+   gives every border a colour, also one that is not to be seen: this one keeps its own (forced-color-adjust) and
+   gets the colour of the theme's rings with the keys. */
+.adv-scroll td.adv-lead::after{content:"";position:absolute;inset:0 auto 0 -3px;border-left:5px solid transparent;
+  forced-color-adjust:none}
+.adv-scroll tr:focus-visible .adv-lead::after{border-color:var(--focus)}
+@media (forced-colors:active){.adv-scroll tr:focus-visible .adv-lead::after{border-color:Highlight}}
 .adv-sort{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;text-align:inherit;
   display:inline-flex;gap:4px;align-items:flex-end}
 .adv-sort:hover,th[aria-sort] .adv-sort{color:var(--text)}
@@ -466,7 +463,7 @@ table.adv-map{width:auto}
 .adv-map tr.sel td.adv-cell,
   .adv-map tr.click:hover td.adv-cell{box-shadow:inset 0 2px 0 var(--text-3),inset 0 -2px 0 var(--text-3)}
 .adv-map tr.sel td.adv-cell.none,.adv-map tr.sel td.adv-cell.differs,.adv-map tr.click:hover td.adv-cell.none,
-  .adv-map tr.click:hover td.adv-cell.differs{background:none}
+  .adv-map tr.click:hover td.adv-cell.differs{background:var(--surface)}
 .adv-cell{font-variant-numeric:tabular-nums;font-weight:600;font-size:12.5px}
 .adv-cell.faster-1{background:var(--faster-1);color:var(--text)}
 .adv-cell.faster-2{background:var(--faster-2);color:var(--text)}

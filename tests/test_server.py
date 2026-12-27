@@ -201,6 +201,16 @@ class Security(Base):
         self.assertEqual(answers[-1][0], 405)
         self.assertEqual(answers[1][1]["Cache-Control"], "no-store")
 
+    def test_several_browsers_may_open_the_page_at_once(self):
+        """A browser opens six connections at a time. Here nobody takes one, as in the moment before the server comes
+        to them: those of eight browsers wait in its queue. With Python's own queue of five, Windows refused the
+        rest at once, and a page opened in the third browser at that moment lacked some of its files."""
+        httpd = server._Server((server.HOST, 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        for _connection in range(8 * 6):
+            waiting = socket.create_connection(httpd.server_address[:2], timeout=10)
+            self.addCleanup(waiting.close)
+
     def test_it_listens_on_the_loopback_only(self):
         self.assertEqual(self.server._httpd.server_address[0], "127.0.0.1")
 

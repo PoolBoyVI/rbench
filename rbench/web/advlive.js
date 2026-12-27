@@ -165,8 +165,9 @@
     }
     const own = point.source === "game";
     const lines = [`${span(point)}, ${own ? "as the game reports it" : "measured (preview)"}`];
-    if (RB.num(point.n)) lines.push(`${point.n} frames${RB.num(point.fps) ? `, ${RB.fmt(point.fps, 1)} fps` : ""}`);
-    else if (RB.num(point.fps)) lines.push(`${RB.fmt(point.fps, 1)} fps`);
+    const fps = RB.num(point.fps) ? `${RB.fmt(point.fps, 1)} fps` : "";
+    if (RB.num(point.n)) lines.push([RB.plural(point.n, "frame"), fps].filter(Boolean).join(", "));
+    else if (fps) lines.push(fps);
     if (RB.num(point.max_ms)) lines.push(`longest ${ms(point.max_ms)}`);
     if (RB.num(point.p99_ms)) lines.push(`99th percentile ${ms(point.p99_ms)}`);
     if (RB.num(point.p95_ms)) lines.push(`95th percentile ${ms(point.p95_ms)}`);

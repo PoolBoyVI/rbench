@@ -104,7 +104,8 @@
         fill(readySlot, readinessCard(data));
         const items = data.items || [];
         const open = items.filter(i => i.state !== "ok" && i.state !== "info").length;
-        sub.textContent = open ? `${open} item(s) need attention before a benchmark.` : "Everything needed for a benchmark is in place.";
+        sub.textContent = !open ? "Everything needed for a benchmark is in place."
+          : `${RB.plural(open, "item")} ${open === 1 ? "needs" : "need"} attention before a benchmark.`;
       }).catch(error => fill(readySlot, RB.errorBox(error, "Readiness could not be checked"))),
       RB.api.post("/api/compare", {runs: [], include_invalid: false}).then(data => {
         const rows = rankRows(data);

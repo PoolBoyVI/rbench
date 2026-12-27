@@ -27,8 +27,6 @@
   const WHICH = [["playable", "Playable", b => b.playable], ["wanted", "Wants testers", b => b.wanted > 0],
                  ["mine", "In my library", b => !!runnerOf(b)], ["all", "All", () => true]];
 
-  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
   // ------------------------------------------------------------------ getting a build
 
   // The Add runner dialog with the build filled in; its end leads to the test. A project that is not on GitHub is
@@ -59,11 +57,12 @@
         mine ? h("span", {class: "tag"}, "in your library") : null,
         h("span", {class: "tag"}, REACHED[build.reached] || "not scored yet"),
         RB.num(build.fps) ? h("span", {class: "tag"}, `${RB.fmt(build.fps, 1)} fps`) : null,
-        h("span", {class: "tag"}, plural(build.testers, "tester")),
+        h("span", {class: "tag"}, RB.plural(build.testers, "tester")),
         build.wanted ? h("span", {class: "tag"}, `${build.wanted} more wanted`) : null,
         build.under_review ? h("span", {class: "tag warn", title: "Many new accounts reported on this build: the Lab's staff are checking"}, "under review") : null),
       h("p", {class: "sub small m0"}, yours
-        ? `On ${yours.vendor} cards like yours: ${plural(yours.reports, "report")}${RB.num(yours.fps) ? `, about ${RB.fmt(yours.fps, 1)} fps` : ""}.`
+        ? `On ${yours.vendor} cards like yours: ${RB.plural(yours.reports, "report")}`
+          + `${RB.num(yours.fps) ? `, about ${RB.fmt(yours.fps, 1)} fps` : ""}.`
         : "No report from a card like yours yet."),
       build.playable ? null : h("p", {class: "note m0"}, "Testers do not get to play with it yet, so there is little to measure. A report of how far it gets still helps the Lab."),
       h("div", {class: "row"}, mine ? test : RB.button(build.repo ? "Get it" : "Add a downloaded copy", () => get(build, redraw), "primary"), mine ? null : test));
@@ -88,7 +87,7 @@
       if (!ctx.alive || !data) return;
       const wanted = WHICH.find(item => item[0] === shown.which)[2];
       const found = data.builds.filter(b => wanted(b) && (!shown.q || b.name.toLowerCase().includes(shown.q.toLowerCase()) || String(b.repo || "").toLowerCase().includes(shown.q.toLowerCase())));
-      count.textContent = data.builds.length ? `${found.length} of ${plural(data.builds.length, "build")}` : "";
+      count.textContent = data.builds.length ? `${found.length} of ${RB.plural(data.builds.length, "build")}` : "";
       fill(noteSlot,
         data.problem ? RB.statusLine("warn", data.builds.length ? "This is the last list rbench read" : "No list", `${data.problem[0].toUpperCase()}${data.problem.slice(1)}.`) : null,
         data.fake ? h("p", {class: "note"}, "Fake mode: a constructed list; nothing was asked for.") : null);

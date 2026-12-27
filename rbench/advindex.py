@@ -239,15 +239,17 @@ TIMED_ALONE = "A timed run is not set against the run or the build before it: ch
 NO_BUILD = "unknown"        # report.build_of's key of a run that recorded no build, no exe and no version
 CAPPED = "The game's 60 fps limit shaped part of this flight: Compare would call no lead."
 # What the kept list says of itself when it could not be used as it was (Index.state()["problem"]).
-DAMAGED_LINES = "%d line(s) of the list of runs kept by rbench were damaged. Those runs are read again."
+DAMAGED_LINE = "1 line of the list of runs kept by rbench was damaged. That run is read again."
+DAMAGED_LINES = "%d lines of the list of runs kept by rbench were damaged. Those runs are read again."
 DAMAGED_FILE = ("The list of runs kept by rbench was damaged or made by another version. It is made again from the "
                 "runs.")
 NOT_READABLE = "The list of runs kept by rbench could not be read (%s). It is made again from the runs."
 NOT_KEPT = "The list of runs could not be kept on disk (%s). The table still works."
 NOT_LISTED = "The runs folder could not be read just now (%s). The runs listed are those rbench knew before."
 # A note of the table: folders the page's own routes could not open are not listed at all.
-NOTE_ODD_NAMES = ("%d folder(s) of the runs folder are not listed: a run folder's name has only letters, digits, "
-                  "'.', '_' and '-' (a copy made in Explorer gets a blank). Rename such a folder to see it here.")
+NOTE_ODD_NAMES = ("%s not listed: a run folder's name has only letters, digits, '.', '_' and '-' (a copy made in "
+                  "Explorer gets a blank). Rename such a folder to see it here.")
+ODD_NAME, ODD_NAMES = "1 folder of the runs folder is", "%d folders of the runs folder are"
 # The status of a run whose record still says that it is being flown while nothing flies it: its rbench was ended
 # hard. The record is left as it is; the page reads this word like any status of a run that ended badly.
 DID_NOT_END = "did_not_end"
@@ -698,7 +700,7 @@ class Index:
             else:
                 bad += 1
         self._bad_lines = bad
-        return entries, lines, DAMAGED_LINES % bad if bad else None
+        return entries, lines, None if not bad else DAMAGED_LINE if bad == 1 else DAMAGED_LINES % bad
 
     def _ensure_loaded(self):
         """Read the file once, before the first thing that needs to know what is kept."""
@@ -1372,7 +1374,7 @@ def _notes(columns, shown, unlisted=0):
     """The sentences the rows of an answer need, each once. shown: (entry, zone) of each row. unlisted: how many
     folders of the runs folder have a name that is no run's."""
     asked = set(columns)
-    notes = [NOTE_ODD_NAMES % unlisted] if unlisted else []
+    notes = [NOTE_ODD_NAMES % (ODD_NAME if unlisted == 1 else ODD_NAMES % unlisted)] if unlisted else []
     if asked & set(FRAME_COLUMNS + ("spark_ms",)) and any(frames_state(entry) == "not_read" for entry, _ in shown):
         notes.append(NOTE_FRAMES)
     if asked & set(LOG_COLUMNS):

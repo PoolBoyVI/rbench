@@ -115,7 +115,8 @@
       return h("div", {class: "check"}, RB.icon(kind, 16), h("div", {class: "t"},
         h("div", null, `${c.headline}${where}`),
         c.advice ? h("div", {class: "muted small"}, c.advice) : null,
-        h("details", {class: "mt4"}, h("summary", {class: "sub small"}, "Details"), h("p", {class: "small muted break"}, c.details || ""))));
+        h("details", {class: "mt4"}, h("summary", {class: "sub small"}, "Details"),
+          h("p", {class: "small muted break"}, RB.counted(c.details || "")))));
     };
     const flagCheck = all.find(c => c.id === "run.flags" && c.status !== "pass");
     const flagsCovered = Boolean(flagCheck);
@@ -123,7 +124,8 @@
     // several it only counts them, and the warning stays.
     const flagTexts = flagCheck && !String(flagCheck.observed || "").includes("; ") ? (detail.flags || []).map(f => f.text) : [];
     return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Checks"),
-        h("span", {class: "sub small"}, `${counts.pass || 0} passed, ${counts.warn || 0} warnings, ${counts.fail || 0} failed${counts.unknown ? ", " + counts.unknown + " could not be decided" : ""}`)),
+        h("span", {class: "sub small"}, `${counts.pass || 0} passed, ${RB.plural(counts.warn || 0, "warning")}, `
+          + `${counts.fail || 0} failed${counts.unknown ? ", " + counts.unknown + " could not be decided" : ""}`)),
       (verdict.reasons || []).map(r => RB.statusLine("crit", r)),
       issues.length ? issues.map(line)
         : checks.present === false ? h("p", {class: "sub"}, "This run has no checks.") : h("p", {class: "sub"}, "No check failed or warned."),
@@ -131,7 +133,8 @@
       // that a check of its own reports, would only repeat them.
       (verdict.warnings || []).filter(w => !/^\d+ check\(s\) gave a warning/.test(w) && !flagTexts.includes(w)).map(w => RB.statusLine("warn", w)),
       flagsCovered ? null : (detail.flags || []).map(f => RB.statusLine("info", f.text || f.flag)),
-      unknown.length ? h("details", {class: "mt8"}, h("summary", {class: "sub small"}, `${unknown.length} check(s) could not be decided`),
+      unknown.length ? h("details", {class: "mt8"},
+        h("summary", {class: "sub small"}, `${RB.plural(unknown.length, "check")} could not be decided`),
         h("div", {class: "mt8"}, unknown.map(line))) : null,
       verdict.verdict === "invalid" ? h("p", {class: "note mt8"}, "An invalid run is shown but never ranked. The checks above say why; most can be avoided with a warm lap or a fresh start.") : null);
   }

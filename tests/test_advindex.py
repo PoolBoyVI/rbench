@@ -439,8 +439,8 @@ class Entry(Runs):
         again = self.index()
         state = again.refresh()
         self.assertEqual((made.call_count, state["read"]), (1, 3))
-        self.assertEqual(state["problem"], "1 line(s) of the list of runs kept by rbench were damaged. Those runs are "
-                                           "read again.")
+        self.assertEqual(state["problem"], "1 line of the list of runs kept by rbench was damaged. That run is read "
+                                           "again.")
         self.assertEqual(advindex.query(again, {"rows": "runs"})["total"], 3)
 
 
@@ -627,13 +627,16 @@ class Staleness(Runs):
         answer = advindex.query(index, {"rows": "runs", "columns": ["fps"]})
         self.assertEqual([row["run"] for row in answer["data"]], [A1])
         self.assertEqual(answer["notes"], [
-            "2 folder(s) of the runs folder are not listed: a run folder's name has only letters, digits, '.', '_' "
+            "2 folders of the runs folder are not listed: a run folder's name has only letters, digits, '.', '_' "
             "and '-' (a copy made in Explorer gets a blank). Rename such a folder to see it here."])
         for request in ({"rows": "zones", "columns": ["fps"]}, {"runs": []}):
             self.assertEqual(advindex.query(index, request)["notes"], answer["notes"])
+        shutil.rmtree(os.path.join(self.runs, "20261203T100000Z alder"))
+        index.refresh(force=True)
+        note = advindex.query(index, {"columns": ["fps"]})["notes"][0]
+        self.assertTrue(note.startswith("1 folder of the runs folder is not listed: a run folder's name has "), note)
         # Renamed, it is a run like every other.
         os.rename(os.path.join(self.runs, A1 + " - Copy"), os.path.join(self.runs, A2))
-        shutil.rmtree(os.path.join(self.runs, "20261203T100000Z alder"))
         self.assertEqual((index.refresh(force=True)["runs"], index.unlisted), (2, 0))
         self.assertEqual(advindex.query(index, {"columns": ["fps"]})["notes"], [])
 
@@ -909,8 +912,8 @@ class TheFile(Runs):
                     index = self.index()
                     state = index.refresh()
                 self.assertEqual((made.call_count, state["runs"], state["read"]), (1, 3, 3))
-                self.assertEqual(state["problem"], "1 line(s) of the list of runs kept by rbench were damaged. Those "
-                                                   "runs are read again.")
+                self.assertEqual(state["problem"], "1 line of the list of runs kept by rbench was damaged. That run "
+                                                   "is read again.")
                 # It is said once: the file was written anew without the line, so the next start finds nothing
                 # damaged and reads no run again.
                 self.assertEqual(sorted(row["id"] for row in self.file()), sorted([A1, A2, B1]))
@@ -918,6 +921,10 @@ class TheFile(Runs):
                     later = self.index()
                     state = later.refresh()
                 self.assertEqual((made.call_count, state["read"], state["problem"]), (1, 3, None))
+        with open(path, "wb") as handle:
+            handle.write(b"\n".join(rows[:1] + [b"not json", b"nor this"] + rows[3:]))
+        self.assertEqual(self.index().refresh()["problem"], "2 lines of the list of runs kept by rbench were damaged. "
+                                                            "Those runs are read again.")
 
     def test_a_line_cut_at_the_files_end_is_not_counted_for_ever(self):
         """rbench was ended in the middle of a line: the file ends without a line break. The next line written must
@@ -941,14 +948,14 @@ class TheFile(Runs):
             self.assertEqual(rows[-1], b"", "the file ends with a whole line")
             for row in rows[:-1]:
                 json.loads(row)
-        self.assertEqual(problems, ["1 line(s) of the list of runs kept by rbench were damaged. Those runs are read "
-                                    "again.", None, None])
+        self.assertEqual(problems, ["1 line of the list of runs kept by rbench was damaged. That run is read again.",
+                                    None, None])
         self.assertEqual(sorted(row["id"] for row in self.file()), sorted([A1, A2, B1]))
         # Even when the one line of the one run is cut: the file is written anew, with its head alone.
         with open(path, "wb") as handle:
             handle.write(whole.split(b"\n")[0] + b"\n" + whole.split(b"\n")[1][:50])
         index = self.index(os.path.join(self.work, "no-runs"))
-        self.assertIn("1 line(s)", index.refresh()["problem"])
+        self.assertIn("1 line of the list", index.refresh()["problem"])
         self.assertEqual(self.file(), [])
 
     def test_another_file_or_another_version_is_made_again(self):

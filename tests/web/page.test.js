@@ -188,6 +188,29 @@ test("the Run tab's plan: the count of first starts and its verb agree", () => {
   assert.strictEqual(RB.firstStartWords(3), "3 first starts of a build add a few minutes");
 });
 
+test("a count and its noun agree", () => {
+  const RB = load(["app.js"]);
+  assert.deepStrictEqual([0, 1, 2, 12].map(n => RB.plural(n, "run")), ["0 runs", "1 run", "2 runs", "12 runs"]);
+});
+
+test("an engine's sentence with \"(s)\" is said with the right noun, and nothing else in it is touched", () => {
+  const RB = load(["app.js"]);
+  for (const [engine, said] of [
+    ["1 check(s) failed: The measured lap was not clean.", "1 check failed: The measured lap was not clean."],
+    ["6 check(s) failed: One. Two.", "6 checks failed: One. Two."],
+    ["found 3 fps line(s) with pipelines being made (most 2); 1 hitch line(s) that waited; 1 draw(s) waited",
+     "found 3 fps lines with pipelines being made (most 2); 1 hitch line that waited; 1 draw waited"],
+    ["0 in 12 fps line(s)", "0 in 12 fps lines"],                             // the nearest number is the noun's
+    ["1 in 2 feature and 1 context line(s), 5.6 ms", "1 in 2 feature and 1 context line, 5.6 ms"],
+    ["1 row(s) do not have 20 fields", "1 row(s) do not have 20 fields"],     // "1 row do not" would be worse
+    ["found 1 hitch line(s); evidence `ready: 1 plugin(s)`", "found 1 hitch line; evidence `ready: 1 plugin(s)`"],
+    ["unknown key(s): fps", "unknown key(s): fps"], ["Took (s)", "Took (s)"], ["", ""]]) {
+    assert.strictEqual(RB.counted(engine), said);
+  }
+  const node = {};
+  assert.deepStrictEqual([RB.counted(node) === node, RB.counted(null)], [true, null], "what is no text stays as it is");
+});
+
 // ---------------------------------------------------------------- the page, started as a browser starts it
 
 /** Lets what the page awaits arrive. */
@@ -224,7 +247,7 @@ const TAB_PX = 80, TAB_GAP = 2, ROW_LEFT = 137;       // the stand-in tab row: t
     fail at once while it is not (`world.streams`: each with its address and the clock's time; `world.refused`: the
     stream alone is refused; `world.takes`: ms until it opens or fails; `world.holds`: ms until an open one breaks);
     a tab row with a width (`world.row`), whose tabs know where they stand; the browser's watchers of a size
-    (`world.watchers`); and how many icons were drawn (`world.icons`: a request each while rbench does not answer).
+    (`world.watchers`); and how many icons were drawn (`world.icons`).
     views(world): the screens of the test's own, by tab, and the place to set up what is there when the page starts;
     files: the page's scripts, when a test needs more. */
 async function started(hash, views, files) {
@@ -417,7 +440,7 @@ test("a page left open after rbench ended asks less and less often, and is itsel
   assert.deepStrictEqual(since(1).map(at => at - broke),
     [1000, 3000, 7000, 15000, 31000, 61000, 91000, 121000, 151000]);
   // A whole day: one try every 30 seconds and nothing else. No state is asked, and the pill is drawn once (the
-  // word "Reconnecting"): every drawing of an icon is one more request while rbench does not answer.
+  // word "Reconnecting").
   await time.tick(24 * 3600 * 1000 - 180000);
   const tries = streams.length - 1;
   assert.ok(tries >= 2870 && tries <= 2890, `${tries} tries in a day (once in 30 seconds is 2,880)`);
@@ -599,4 +622,111 @@ test("the Lab testing card looks for the game every 4 seconds, and not while rbe
   world.up = true;
   await time.tick(30000);
   assert.ok((await asked(8000)).includes("GET /api/timed"), "rbench is there again: the card looks again");
+});
+
+/** Every word that an element of the page shows, in order. */
+const wordsOf = el => (el.textContent !== undefined ? [el.textContent]
+  : el.text !== undefined ? [el.text] : el.kids.flatMap(wordsOf)).filter(Boolean);
+/** What the open screen shows, as lines: one an element or a text. */
+const shows = world => wordsOf(world.main());
+/** The lines that hold a word, in order. */
+const linesWith = (world, ...some) => shows(world).filter(line => some.some(word => line.includes(word)));
+
+test("the Run tab after Stop says how many runs were skipped, without \"(s)\"", async () => {
+  for (const [skipped, warnings, wanted] of [
+    [1, 1, ["Job finished: 1 of 2 runs complete", "1 run skipped", "39 passed, 1 warning, 0 failed"]],
+    [2, 2, ["Job finished: 1 of 3 runs complete", "2 runs skipped", "39 passed, 2 warnings, 0 failed"]],
+    [0, 0, ["Job finished: 1 of 1 run complete", "39 passed, 0 warnings, 0 failed"]]]) {
+    const world = await started("#/home", null, ["app.js", "views/run.js"]);
+    await world.time.tick(1000);
+    const event = (seq, type, data, run) => world.streams[0].send({seq, type, job: "J1", run, t: seq, data});
+    event(1, "job_started", {runs: Array.from({length: 1 + skipped}, (_none, n) => ({runner: "alder", index: n + 1}))});
+    event(2, "run_created", {index: 1, of: 1 + skipped, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
+    if (skipped) event(3, "stop_requested", {force: false}, "R1");
+    event(4, "run_finished", {status: "complete", counts: {pass: 39, warn: warnings, fail: 0}}, "R1");
+    event(5, "job_finished", {status: skipped ? "stopped" : "complete", skipped});
+    await world.time.tick(100);
+    world.RB.go("run");
+    world.RB.render();
+    await settle();
+    assert.deepStrictEqual(linesWith(world, "complete", "skipped", "passed").filter(line => /\d/.test(line)), wanted);
+  }
+});
+
+test("Home, Results and Compare: the noun and the verb go with the count", async () => {
+  const some = (n, more) => Array.from({length: n}, (_none, at) => Object.assign({id: "c" + at}, more));
+  const open = async (tab, answers) => {
+    const world = await started("#/" + tab, made => { Object.assign(made.answers, answers); }, scripts());
+    await world.time.tick(100);
+    return world;
+  };
+  const home = async n => linesWith(await open("home",
+    {"/api/readiness": {items: some(n, {state: "warn", title: "Game file"})}}), "before a benchmark");
+  assert.deepStrictEqual(await home(1), ["1 item needs attention before a benchmark."]);
+  assert.deepStrictEqual(await home(2), ["2 items need attention before a benchmark."]);
+  const run = "20261201T103000Z-alder-a";
+  const results = async n => linesWith(await open("results/" + run, {
+    "/api/runs": [{id: run, runner: "alder", preset: "a"}],
+    ["/api/runs/" + run]: {id: run, runner: "alder", passes: [], checks: {counts: {pass: 3, warn: n, fail: 0},
+      issues: some(n, {status: "unknown", text: "Nothing was read"})}}}), "passed", "decided");
+  assert.deepStrictEqual(await results(1), ["3 passed, 1 warning, 0 failed", "1 check could not be decided"]);
+  assert.deepStrictEqual(await results(2), ["3 passed, 2 warnings, 0 failed", "2 checks could not be decided"]);
+  // The engine's own sentences too: the red line, and the proof under "Details".
+  assert.deepStrictEqual(linesWith(await open("results/" + run, {
+    "/api/runs": [{id: run, runner: "alder", preset: "a"}],
+    ["/api/runs/" + run]: {id: run, runner: "alder", passes: [],
+      verdict: {verdict: "invalid", reasons: ["1 check(s) failed: The measured lap was not clean."]},
+      checks: {counts: {pass: 3, warn: 0, fail: 1}, issues: [{id: "clean.pipelines", status: "fail",
+        headline: "The measured lap was not clean.", details: "found 2 fps line(s) with pipelines being made"},
+        {id: "clean.stalls", scope: "pass:4", status: "warn", observed: "1 draw(s) waited"}]}}}),
+  "check failed", "(s)", "fps line", "draw"), ["1 check failed: The measured lap was not clean.",
+    "found 2 fps lines with pipelines being made", "observed 1 draw waited"]);
+  const compare = async n => linesWith(await open("compare", {"/api/compare": {
+    picked: [run], runs: [], excluded: some(n, {run, reason: "invalid"}),
+    builds: [{runner: "alder", build: "a", vram_mb: 1, ram_mb: 1}].concat(some(n, {runner: "birch", build: "b"}))}}),
+  "left out", "without figures");
+  assert.deepStrictEqual(await compare(1), ["1 run left out",
+    "1 build without figures: its runs were made before rbench read the game's memory."]);
+  assert.deepStrictEqual(await compare(2), ["2 runs left out",
+    "2 builds without figures: their runs were made before rbench read the game's memory."]);
+});
+
+/** The words of the tooltips an element's charts show, in order (each a line joined with ", "). */
+const tipsOf = el => [el.attrs && el.attrs.class === "hit" ? el.attrs["aria-label"] : null,
+                      ...(el.kids || []).flatMap(tipsOf)].filter(Boolean);
+
+test("the charts' tooltips, the Run tab's steps and the Lab's cards: one is one", async () => {
+  const open = async (tab, answers) => {
+    const world = await started("#/" + tab, made => { Object.assign(made.answers, answers); }, scripts());
+    await world.time.tick(100);
+    return world;
+  };
+  const RB = load(["app.js", "charts.js"]);
+  assert.deepStrictEqual(plain(tipsOf(RB.charts.histogram({counts: [1, 0, 2], bin_ms: 1}, "#fff"))),
+    ["0-1 ms, 1 frame", "2 ms or longer, 2 frames"]);
+  const compare = await open("compare", {"/api/compare": {picked: ["r1"], runs: [], builds: [
+    {runner: "alder", build: "a", zones: [{zone: 1, name: "beach", fps: 60, n: 1},
+                                          {zone: 2, name: "port", fps: 50, n: 3}]}]}});
+  assert.deepStrictEqual(tipsOf(compare.main()).map(tip => /\(([^)]*run[^)]*)\)/.exec(tip)[1]),
+    ["1 run", "median of 3 runs"]);
+  const lab = await open("lab", {"/api/lab/builds": {builds: [1, 2].map(n => (
+    {id: "b" + n, name: "birch " + n, playable: true, testers: n, wanted: 0}))}});
+  assert.deepStrictEqual(linesWith(lab, "tester").filter(line => /^\d/.test(line)), ["1 tester", "2 testers"]);
+  for (const [n, wanted] of [[1, ["1 check", "1 pipeline being made", "1.0 s after start, 1 accept sent"]],
+                             [2, ["2 checks", "2 pipelines being made", "1.0 s after start, 2 accepts sent"]]]) {
+    const world = await started("#/home", null, ["app.js", "views/run.js"]);
+    await world.time.tick(1000);
+    const event = (seq, type, data, run) => world.streams[0].send({seq, type, job: "J1", run, t: seq, data});
+    event(1, "job_started", {runs: [{runner: "alder", index: 1}]});
+    event(2, "run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
+    event(3, "preflight", {checks: Array.from({length: n}, () => ({id: "quiet", state: "ok"}))}, "R1");
+    event(4, "loading", {pipelines: n}, "R1");
+    event(5, "world_reached", {seconds: 1, accepts: n}, "R1");
+    await world.time.tick(100);
+    world.RB.go("run");
+    world.RB.render();
+    await settle();
+    await world.time.tick(1000);
+    assert.deepStrictEqual(linesWith(world, "check", "pipeline", "accept").filter(line => /^\d/.test(line)), wanted);
+  }
 });

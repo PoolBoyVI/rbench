@@ -39,8 +39,8 @@
     noRuns: "No runs yet. This page lists every run with all its figures, draws each flight frame by frame and "
       + "lays runs over each other.",
     busy: "Reading frames is not possible while a benchmark runs.",
-    columns: "Tick what the table shows. The list on the right is the order of the columns; the first one stays "
-      + "in sight when the table is moved sideways.",
+    columns: "Tick what the table shows. The list \u201cShown, in this order\u201d is the order of the columns; "
+      + "the first one stays in sight when the table is moved sideways.",
     zoneOnly: "Only a zone's row has it.",
     set: "A filter set keeps the filters, the kind of row, the sorting and the columns under a name of yours.",
     setExists: "A filter set with this name exists. Saving replaces it.",
@@ -871,10 +871,10 @@
     }
     /** Moves the table's own box, never the page, so that a row is in sight under the head. */
     function reveal(tr) {
-      const scroll = tr.closest(".adv-scroll"), head = scroll && scroll.querySelector("thead");
+      const scroll = tr.closest(".adv-scroll"), head = scroll && scroll.querySelector("thead tr");
       if (!head) return;
       const box = scroll.getBoundingClientRect(), row = tr.getBoundingClientRect();
-      const top = box.top + head.getBoundingClientRect().height;
+      const top = head.getBoundingClientRect().bottom + 1;       // 1: the browser moves the box by whole pixels
       if (row.top < top) scroll.scrollTop -= top - row.top;
       else if (row.bottom > box.bottom) scroll.scrollTop += row.bottom - box.bottom;
     }

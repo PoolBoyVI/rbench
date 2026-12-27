@@ -155,6 +155,7 @@ test("the read-out says whose figures they are", () => {
   assert.deepStrictEqual(plain(live.readout(measured(4, 2))),
     ["2.0-3.0 s, measured (preview)", "30 frames, 30.0 fps", "longest 46.7 ms", "middle half 32.1-34.9 ms",
      "median 33.3 ms", "shortest 30.0 ms", "1 stutter, 13 ms lost", "2 frames never reached the screen"]);
+  assert.strictEqual(live.readout(measured(4, 2, {n: 1, fps: null}))[1], "1 frame");
   // The filled box of the chart, in words; a second without a stutter says nothing of it, as its hollow box.
   const lines = more => plain(live.readout(measured(8, 3, more)));
   assert.ok(lines({stutters: 3, stutter_lost_ms: 52.4}).includes("3 stutters, 52 ms lost"));

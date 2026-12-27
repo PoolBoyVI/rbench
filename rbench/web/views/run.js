@@ -407,7 +407,8 @@
     add(0, "good", "Prepared", `${run.build_label || run.build}, preset ${run.preset}, zones ${RB.zoneText(run.zones)}${run.weather ? ", " + run.weather : ""}${run.warm ? ", warm lap" : ""}`);
     if (run.preflight) {
       const failed = run.preflight.filter(c => (c.state || c.status) === "fail");
-      add(null, failed.length ? "crit" : "good", "Preflight", failed.length ? failed.map(c => c.text || c.id).join("; ") : `${run.preflight.length} checks`);
+      add(null, failed.length ? "crit" : "good", "Preflight",
+        failed.length ? failed.map(c => c.text || c.id).join("; ") : RB.plural(run.preflight.length, "check"));
     }
     if (run.elevation && run.elevation.state !== "not_needed") add(run.elevation.t, run.elevation.state === "declined" ? "crit" : "good", "Administrator rights", RB.words(run.elevation.state));
     if (run.capture) add(run.capture.t, "good", "Capture ready", [run.capture.backend, run.capture.presentmon ? `PresentMon ${run.capture.presentmon.version || run.capture.presentmon}` : null].filter(Boolean).join(", "));
@@ -417,9 +418,11 @@
     if (run.loading || run.world) {
       const l = run.loading || {};
       add(run.world ? (run.loading ? run.loading.t : run.world.t) : l.t, run.world ? "good" : "busy", "Loading",
-        [RB.num(l.pipelines) ? `${l.pipelines} pipelines being made` : null, RB.num(l.seconds) ? `${RB.fmt(l.seconds, 0)} s` : null].filter(Boolean).join(", "));
+        [RB.num(l.pipelines) ? `${RB.plural(l.pipelines, "pipeline")} being made` : null,
+         RB.num(l.seconds) ? `${RB.fmt(l.seconds, 0)} s` : null].filter(Boolean).join(", "));
     } else items.push({t: null, kind: "todo", title: "Loading"});
-    if (run.world) add(run.world.t, "good", "World reached", `${RB.fmt(run.world.seconds, 1)} s after start${RB.num(run.world.accepts) ? ", " + run.world.accepts + " accepts sent" : ""}`);
+    if (run.world) add(run.world.t, "good", "World reached", `${RB.fmt(run.world.seconds, 1)} s after start`
+      + (RB.num(run.world.accepts) ? `, ${RB.plural(run.world.accepts, "accept")} sent` : ""));
     else items.push({t: null, kind: "todo", title: "World reached"});
     const seen = new Set();
     for (const p of run.passes.values()) {
@@ -540,7 +543,7 @@
       if (!run) {
         if (shown.timeline !== "none") { fill(timelineSlot, RB.loading("Waiting for the first run...")); shown.timeline = "none"; }
       } else if (shown.timeline !== run.id || !RB.reconnecting()) {
-        // No event comes while the page cannot reach rbench, and each icon drawn anew would ask for its file again.
+        // No event comes while the page cannot reach rbench: there is nothing new to draw.
         fill(timelineSlot, timeline(run));
         shown.timeline = run.id;
       }
@@ -584,10 +587,12 @@
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, `Job ${job.id}, started ${RB.stamp(job.utc)} UTC.`)),
         RB.badge(job.status === "complete" ? "good" : "warn", `Finished: ${RB.words(job.status)}`)),
-      h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, `Job finished: ${complete} of ${job.planned.length || done.length} runs complete`),
+      h("section", {class: "card"}, h("div", {class: "card-h"},
+          h("h2", null, `Job finished: ${complete} of ${RB.plural(job.planned.length || done.length, "run")} complete`),
           h("div", {class: "row"}, RB.button("New benchmark", () => { sessionStorage.setItem(dismissedKey, job.id); RB.render(); }),
             ids.length ? RB.button("Compare these runs", () => RB.go("compare", ids.join(",")), "primary") : null)),
-        result.skipped ? RB.statusLine("warn", `${result.skipped} run(s) skipped`, job.stop ? "the job was stopped" : null) : null,
+        result.skipped ? RB.statusLine("warn", `${RB.plural(result.skipped, "run")} skipped`,
+          job.stop ? "the job was stopped" : null) : null,
         (job.errors || []).map(e => RB.statusLine("crit", RB.words(e.code || "error"), e.message)),
         done.length ? h("div", {class: "table-wrap"}, h("table", null,
           h("thead", null, h("tr", null, h("th", null, "Run"), h("th", null, "Runner"), h("th", {class: "num"}, "Mean of zones (fps)"), h("th", null, "Verdict"), h("th", null, "Checks"))),
@@ -595,7 +600,9 @@
             onkeydown: ev => { if (ev.key === "Enter") RB.go("results", r.id); }},
             h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, r.build_label, r.display_name)),
             h("td", {class: "num"}, RB.fpsOf(r.fps, r.verdict)), h("td", null, RB.verdictBadge(r.verdict, r.status)),
-            h("td", {class: "sub small"}, r.counts ? `${r.counts.pass || 0} passed, ${r.counts.warn || 0} warnings, ${r.counts.fail || 0} failed` : "")))))) :
+            h("td", {class: "sub small"}, !r.counts ? ""
+              : `${r.counts.pass || 0} passed, ${RB.plural(r.counts.warn || 0, "warning")}, `
+                + `${r.counts.fail || 0} failed`)))))) :
           h("p", {class: "sub"}, "No run was made.")));
   }
 

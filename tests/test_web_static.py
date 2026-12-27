@@ -4,10 +4,10 @@
 style element or attribute and no event-handler attribute (the server's CSP refuses them); the scripts never put text
 into the page as HTML (innerHTML, insertAdjacentHTML, document.write, ...) and never set a style attribute; no file
 loads anything from outside the app (the only addresses are the SVG namespace and GitHub links the window opens in
-the default browser); every API call and the event stream use a path of api.ROUTES with the right method; the icon
-sprite is well-formed and holds every icon the code uses; every tab has its screen and the tabs take arrow keys;
-every chart card has a table view and a legend helper; the selects of the Settings page offer the values the server's
-settings check accepts, and every value a settings file can hold. No browser is started."""
+the default browser); every API call and the event stream use a path of api.ROUTES with the right method; the page
+itself (index.html) holds every icon the code uses, none is drawn from a file; every tab has its screen and the tabs
+take arrow keys; every chart card has a table view and a legend helper; the selects of the Settings page offer the
+values the server's settings check accepts, and every value a settings file can hold. No browser is started."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -44,6 +44,16 @@ def read(name):
 
 def js_files():
     return [name for name in FILES if name.endswith(".js")]
+
+
+def page_icons():
+    """The <svg> of index.html that holds the page's icons, read as XML."""
+    found = re.search(r"<svg hidden>(.*?)</svg>", read("index.html"), re.S)
+    return ET.fromstring("<svg>%s</svg>" % (found.group(1) if found else ""))
+
+
+def icon_names():
+    return {element.get("id") for element in page_icons().iter("symbol")}
 
 
 # ---------------------------------------------------------------- a small JavaScript scanner
@@ -248,7 +258,7 @@ class IndexHtml(unittest.TestCase):
                 if value is None:
                     continue
                 if tag == "use":
-                    self.assertTrue(value.startswith("icons.svg#"), value)
+                    self.assertIn(value, {"#" + name for name in icon_names()})
                     continue
                 self.assertNotRegex(value, r"^[a-z]+:|^//", value)
                 self.assertTrue(os.path.isfile(os.path.join(WEB, *value.split("#")[0].split("/"))), value)
@@ -373,6 +383,13 @@ class Scripts(unittest.TestCase):
                 self.assertRegex(near, r"RB\.(charts\.(table|linesTable|histogramTable)|rankTable)\(", name)
         self.assertGreaterEqual(cards, 6)
 
+    def test_no_sentence_leaves_its_plural_open(self):
+        """"1 run skipped" and "2 runs skipped", never "2 run(s) skipped" (RB.plural writes the count and the noun)."""
+        for name in js_files():
+            for literal in scan_js(read(name))[1]:
+                self.assertNotRegex(literal[3], r"[a-z]\(e?s\)", name)
+        self.assertNotRegex(read("index.html"), r"[a-z]\(e?s\)")
+
     def test_only_allowed_addresses(self):
         for name in FILES:
             text = read(name)
@@ -403,29 +420,43 @@ class Css(unittest.TestCase):
 
 
 class Icons(unittest.TestCase):
-    def test_sprite_is_well_formed_and_holds_the_icons(self):
-        root = ET.fromstring(read("icons.svg"))
-        self.assertEqual(root.tag, "{%s}svg" % SVG_NS)
-        ids = {element.get("id") for element in root.iter("{%s}symbol" % SVG_NS)}
-        self.assertTrue({"brand", "i-good", "i-warn", "i-crit", "i-info", "i-todo", "i-busy", "i-stop"} <= ids, ids)
-        for element in root.iter():
-            self.assertNotEqual(element.tag, "{%s}script" % SVG_NS)
-            for key, value in element.attrib.items():
-                self.assertFalse(key.lower().startswith("on"), key)
-                if key.endswith("href"):
-                    self.assertTrue(value.startswith("#"), value)
+    def test_the_page_holds_its_icons(self):
+        self.assertTrue({"brand", "i-good", "i-warn", "i-crit", "i-info", "i-todo", "i-busy", "i-stop"} <= icon_names(),
+                        icon_names())
+        names = re.findall(r'\bid="([^"]+)"', read("index.html"))
+        self.assertEqual(len(names), len(set(names)), "each name of the page once")
+        for root in (page_icons(), ET.fromstring(read("icons.svg"))):
+            for element in root.iter():
+                self.assertNotIn(element.tag, ("script", "{%s}script" % SVG_NS))
+                for key in element.attrib:
+                    self.assertFalse(key.lower().startswith("on"), key)
+                    self.assertFalse(key.endswith("href"), key)
+
+    def test_no_icon_is_drawn_from_a_file(self):
+        """The browser asked for icons.svg again whenever an icon was drawn later: the sign beside "Reconnecting"
+        had no picture once rbench had ended, and a quiet page asked for the file twice a minute. That file is the
+        page's own icon in the window and the browser's tab, and nothing else."""
+        self.assertEqual(re.findall(r"\S*icons\.svg\S*", "".join(read(name) for name in FILES if name != "icons.svg")),
+                         ['href="icons.svg"'])
+        for name in FILES:
+            self.assertNotRegex(read(name), r"\.svg#", name)
+        self.assertIn('s("use", {href: `#i-${name}`})', read("app.js"))
+
+    def test_the_mark_of_the_page_and_that_of_its_file_are_one(self):
+        def shapes(element):
+            return [(child.tag.replace("{%s}" % SVG_NS, ""), child.attrib) for child in element]
+        brand = [element for element in page_icons().iter("symbol") if element.get("id") == "brand"]
+        self.assertEqual(len(brand), 1)
+        file = ET.fromstring(read("icons.svg"))
+        self.assertEqual(file.tag, "{%s}svg" % SVG_NS)
+        self.assertEqual(shapes(file), shapes(brand[0]))
+        self.assertEqual(file.get("viewBox"), brand[0].get("viewBox"))
 
     def test_every_icon_the_code_names_exists(self):
-        root = ET.fromstring(read("icons.svg"))
-        ids = {element.get("id") for element in root.iter("{%s}symbol" % SVG_NS)}
-        app = read("app.js")
-        block = re.search(r"const ICON_OF = \{(.*?)\};", app, re.S).group(1)
-        for name in set(re.findall(r':\s*"([a-z]+)"', block)):
-            self.assertIn("i-" + name, ids)
-        for name in FILES:
-            # A name built in code (icons.svg#i-${...}) is covered by ICON_OF above.
-            for ref in re.findall(r"icons\.svg#([A-Za-z0-9_-]+)(?![-\w]|\$\{)", read(name)):
-                self.assertIn(ref, ids, name)
+        block = re.search(r"const ICON_OF = \{(.*?)\};", read("app.js"), re.S).group(1)
+        named = set(re.findall(r':\s*"([a-z]+)"', block))
+        self.assertTrue(named)
+        self.assertEqual({name for name in named if "i-" + name not in icon_names()}, set())
 
 
 def block_after(text, start, end):
@@ -525,15 +556,11 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("steps 2-4, 6 and 7 are optional", read("views/setup.js"))
 
     def test_a_window_not_drawn_still_learns_the_page_loaded(self):
-        # The fake setup now opens on a screen that reads no layout; a hidden window then held the load event back
-        # for the icons for good (tests/test_webview2.py's LiveWebView): the page lays itself out until the event.
-        app = read("app.js")
-        helper = block_after(app, "function layoutUntilLoaded() {", "\n  }\n")
-        self.assertIn('document.readyState === "complete"', helper)
-        self.assertIn("getBoundingClientRect()", helper)
-        self.assertIn("setTimeout(layoutUntilLoaded", helper)
-        boot = block_after(app, "async function boot() {", "\n  }\n")
-        self.assertLess(boot.index("layoutUntilLoaded();"), boot.index("render();"))
+        # An engine whose window is not drawn (hidden, or started minimized) held the load event back for good for
+        # the file of an icon (<use href="icons.svg#...">), so WebView2's NavigationCompleted never came
+        # (tests/test_webview2.py's LiveWebView): the page, its scripts and its screens name no such file.
+        for name in FILES:
+            self.assertNotRegex(read(name), r"<use\s[^>]*href=\"[^#\"]|\"use\",\s*\{href:\s*[`\"'][^#]", name)
 
 
 class AdvancedReviewFixes(unittest.TestCase):
@@ -947,14 +974,9 @@ class FirstRealPc(unittest.TestCase):
         self.assertEqual(re.search(r"min-width:(\d+)px", lead).group(1), str(width))
         left = int(re.search(r"position:sticky;left:(\d+)px", second).group(1))
         self.assertEqual(left, width - 1, "the second column lies 1 px over the end of the first")
-        # Each of them covers what moves under it: its own ground, also in a selected and in a pointed-at row
-        # (whose every cell but the map's gets the row's ground), above the cells that move.
         for rule in (lead, second):
-            self.assertIn("background:var(--surface)", rule)
             self.assertIn("z-index:1", rule)
-        self.assertIn(".adv-scroll tr.sel td:not(.adv-cell){background:var(--surface-3)}", css)
-        self.assertIn(".adv-scroll tr.click:hover td:not(.adv-cell){background:var(--surface-2)}", css)
-        self.assertIn(".adv-scroll thead .adv-lead,.adv-scroll thead th:nth-child(2){z-index:3}", css)
+            self.assertNotIn("background", rule, "a ground on the cell itself would lie over the row's own line")
         # The letter's box fits the first column with its padding: nothing of it lies under the second.
         self.assertIn("padding:3px 0 3px 4px", lead)
         self.assertIn(".adv-letter{display:inline-grid;place-items:center;min-width:16px;height:16px;padding:0 3px;",
@@ -1026,57 +1048,101 @@ class SecondRealPc(unittest.TestCase):
         self.assertIn("if (again) again.focus({preventScroll: true});",
                       block_after(read("advextra.js"), "function refill(box, kids) {", "\n  }\n"))
 
+    BOXES = ".adv-scroll,.adv-side .table-wrap,.table-wrap.tall{"      # every table that moves under a head that stays
+
     def test_nothing_shows_at_the_tables_own_edges(self):
-        """Not drawn at 100 % or 200 % a table's box and its cells that stay begin between two pixels, and a strip
-        of what moves under them showed at the left, between two heads and above the head. Such a cell lays its
-        own ground over the edge, and a strip on the card lies over the box's upper edge. At 100 % none of these
-        rules applies. The map has no column of letters: its column that stays stands at the box's edge."""
+        """At 125 % or 175 % a table's box can begin between two pixels, and a strip of what moves showed at its left
+        edge, between two heads and above the head. The box is a drawing area of its own, which begins on a whole
+        pixel, and the head stays as one row. No rule asks for the scaling: there is one way at all of them."""
         css = read("app.css")
-        scaled = block_after(css, "@media not ((resolution:1dppx) or (resolution:2dppx)){", "\n}\n")
-        self.assertEqual(css.count("resolution:"), 2)
-        heads = block_after(scaled, ".adv-scroll thead th::before,.adv-side thead th::before,"
-                                    "main.adv .table-wrap.tall thead th::before{", "}")
-        first = block_after(scaled, ".adv-scroll td.adv-lead::before,table.adv-map td:nth-child(2)::before{", "}")
-        for rule in (heads, first):
-            # The cell's own ground, whatever it is (plain, selected, pointed at), two pixels outside the cell.
-            self.assertIn('content:"";position:absolute;', rule)
-            self.assertIn("background:inherit", rule)
-        # A head's lies under its words. A row's does not reach the line under the row, and is one pixel inside
-        # its cell, so that there is no seam: where the row's focus ring is, it has the ring's colour.
-        self.assertIn("z-index:-1;inset:-2px 0 0 -2px;", heads)
-        self.assertIn("inset:0 auto 0 -2px;width:3px;", first)
-        self.assertIn(".adv-scroll tr:focus-visible .adv-lead::before{background:var(--focus)}", scaled)
-        # The first column that stays, head and rows, covers the pixel that the box covers by half: without this
-        # letters and colours of the rows showed there at every second place of the table (150 %, 250 %).
-        self.assertIn(".adv-scroll .adv-lead,table.adv-map thead th:nth-child(2)"
-                      "{transform:translateX(-.25px)}", scaled)
-        # ... and what that opens between a row's first two cells is covered: a dark line stood there in a selected
-        # row, and the focus ring had a gap. The strip does not reach the letter in the first cell.
-        self.assertIn('.adv-scroll td.adv-lead + td::before{content:"";position:absolute;inset:0 auto 0 -1px;'
-                      "width:2px;background:inherit}", scaled)
-        self.assertIn("box-shadow:inset 0 2px 0 var(--focus),inset 0 -2px 0 var(--focus)",
-                      block_after(scaled, ".adv-scroll tr:focus-visible .adv-lead + td::before{", "}"))
-        # The strip over the box's upper edge: above every head, one pixel outside the box and one inside, or the
-        # table's own line and one pixel under it. The box would cut it off with the rows, so the card places it:
-        # the box has no position there, and what is in the box has one of its own.
-        top = block_after(scaled, ".adv-scroll::before,.adv-side .table-wrap::before,"
-                                  "main.adv .table-wrap.tall::before{", "}")
-        self.assertIn("z-index:4;left:13px;right:13px;margin-top:-1px;height:2px;background:var(--surface)", top)
-        self.assertIn(".adv-scroll::before{background:linear-gradient(var(--line) 0 0) 1px 0/calc(100% - 2px) 1px "
-                      "no-repeat var(--surface)}", scaled)
-        self.assertIn(".adv-scroll{overflow:auto;border-top:1px solid var(--line);position:relative}", css)
-        self.assertIn("main.adv .card,.adv-scroll > *,.adv-side .table-wrap > *{position:relative}", scaled)
-        self.assertIn(".adv-scroll,.adv-side .table-wrap{position:static}", scaled)
-        self.assertNotRegex(css[css.index(scaled):], r"\n\.(adv-scroll|table-wrap)\{", "a later rule would undo it")
-        self.assertNotIn("position", block_after(css, ".table-wrap.tall{", "}"))
-        self.assertIn("main.adv .card{padding:12px 14px;", css)
-        # Every head that stays lies above the rows, and is the place its strip is measured from; so is every
-        # first column that stays.
-        for rule in (".adv-scroll thead th{position:sticky;top:0;", ".adv-side thead th{position:sticky;top:0;",
-                     ".table-wrap.tall thead th{position:sticky;top:0;",
-                     ".adv-scroll .adv-lead{position:sticky;left:0;"):
-            self.assertRegex(css, re.escape(rule) + r"[^}]*z-index:[12]\}")
+        self.assertNotIn("resolution", css)
+        self.assertEqual(css.count("\n" + self.BOXES), 1)
+        rules = block_after(css, "\n" + self.BOXES, "\n}\n")
+        self.assertIn("{contain:paint;", rules)
+        self.assertIn("& thead tr{position:sticky;top:0;z-index:2}", rules)
+        self.assertNotRegex(css, r"\bth(ead)?\{[^}]*position:sticky", "a head's cells do not stay one by one")
+        # One ground under all heads, also where a head that stays sideways leaves a gap beside it. It hangs on the
+        # last head: as a piece of the row itself, before the heads, it would move them one column on. Each head has
+        # the ground too: without one the words of a head that stays sideways lose their fine edges.
+        self.assertIn('& thead th:last-child::before{content:"";position:absolute;z-index:-1;inset:-3px 0 0 -3px;'
+                      "background:var(--surface)}", rules)
+        self.assertNotRegex(css, r"\btr::before")
+        # The line under the head is the head's own: the table's would move away with the rows. It takes a pixel of
+        # room that every head has more than its padding.
+        self.assertIn('& thead tr::after{content:"";position:absolute;z-index:2;inset:auto 0 0;'
+                      "border-bottom:1px solid var(--line)}", rules)
+        self.assertIn("& thead th{background:var(--surface);border-bottom:0;padding-bottom:%dpx}" % (8 + 1), rules)
+        self.assertRegex(css, r"\nth\{[^}]*padding:8px 10px;")
+        self.assertIn("& .adv-table thead th{padding-bottom:%dpx}" % (5 + 1), rules)
+        self.assertIn("\n.adv-table th{padding:5px 6px;", css)
+        # The first column that stays lays its ground over the box's left edge, in the map the runner's column.
+        self.assertIn(".adv-scroll .adv-lead::before{left:-3px}", css)
+        self.assertIn(".adv-scroll .adv-map td:nth-child(2)::before{inset:0 0 0 -3px}", css)
         self.assertIn("table.adv-map th:nth-child(2),table.adv-map td:nth-child(2){left:0}", css)
+
+    def test_a_rows_line_ground_and_ring_are_drawn_once(self):
+        """The browser sets every cell that stays to whole pixels by itself. At 125 % and 175 % such a cell covered
+        the line under its row, and its piece of the focus ring stood one pixel beside the rest. So the row draws
+        its ground and its ring itself, and a cell that stays covers what moves only where cells have words."""
+        css = read("app.css")
+        self.assertIn(".adv-scroll tbody tr{--ground:var(--surface);background:var(--ground)}", css)
+        self.assertIn(".adv-scroll tr.sel{--ground:var(--surface-3)}", css)
+        self.assertIn(".adv-scroll tr.click:hover{--ground:var(--surface-2)}", css)
+        self.assertIn(".adv-scroll tr.click td:not(.adv-cell){background:none}", css)
+        # (A second column that is the last one has nothing that moves under it, but the ring's right side.)
+        cover = block_after(css, ".adv-scroll .adv-lead::before,"
+                                 ".adv-scroll td:nth-child(2):not(:last-child)::before{", "}")
+        self.assertIn("z-index:-1;", cover)
+        self.assertIn("background:var(--ground,var(--surface))", cover)
+        # The cover leaves free exactly the room above and below a cell's words: more than the ring's 2 px, so that
+        # it never lies over the ring, whichever way the browser rounds.
+        self.assertIn("inset:3px 0;", cover)
+        self.assertIn(":focus-visible{outline:2px solid var(--focus);", css)
+        self.assertIn("\n.adv-table td{padding:3px 6px;", css)
+        # The ring is one outline, inside the row: the box of a side list cuts off what stands outside.
+        self.assertIn("& tr:focus-visible{outline-offset:-2px;border-radius:0}",
+                      block_after(css, "\n" + self.BOXES, "\n}\n"))
+        # Its left side stays with the first column, 3 px outside the box and 2 px of ring. It is always there: a
+        # piece that comes and goes with the keys makes the browser lay the whole table out anew at every key.
+        side = block_after(css, ".adv-scroll td.adv-lead::after{", "}")
+        self.assertIn('content:"";position:absolute;inset:0 auto 0 -3px;border-left:5px solid transparent;', side)
+        self.assertIn(".adv-scroll tr:focus-visible .adv-lead::after{border-color:var(--focus)}", css)
+        # A contrast theme of Windows gives every border a colour, also this one while it is not to be seen: a bar
+        # stood at the left of every row. It keeps its own, and with the keys it has the colour of the theme's ring.
+        self.assertIn("forced-color-adjust:none", side)
+        self.assertIn("\n@media (forced-colors:active){.adv-scroll tr:focus-visible .adv-lead::after"
+                      "{border-color:Highlight}}\n", css)
+        self.assertNotRegex(css, r"focus-visible[^{},]*::(before|after)\{[^}]*content")
+        # The map's zones have grounds of their own over a row's whole height: its runner cell covers all of it, and
+        # a zone's cell without a colour does not take the selected ground.
+        self.assertIn(".adv-map tr.click:hover td.adv-cell.differs{background:var(--surface)}", css)
+
+    def test_a_row_reached_by_the_keys_stands_whole_under_the_head(self):
+        """Going up, the head lay over the upper line of the row's focus ring: the box was moved a pixel too little.
+        Where the head ends is asked of its row, which is what stays, not of the table's head part."""
+        for name in ("advtable.js", "advextra.js"):
+            reveal = block_after(read(name), "function reveal(tr) {", "\n    }\n")
+            self.assertIn('querySelector("thead tr")', reveal)
+            self.assertIn("const top = head.getBoundingClientRect().bottom + 1;", reveal)
+            self.assertIn("if (row.top < top) scroll.scrollTop -= top - row.top;", reveal)
+        # Where the browser itself brings the row into sight (Tab and Shift+Tab in "Newest runs", in the list of
+        # runs of Results and in the list of releases), it keeps this much room free: the highest head, of two
+        # lines in the Advanced tab's tables, and a pixel, for the browser moves the box by whole pixels.
+        css = read("app.css")
+        room = re.search(r"& tbody :is\(tr,input\)\{scroll-margin:(\d+)px 0 1px\}",
+                         block_after(css, "\n" + self.BOXES, "\n}\n"))
+        size = int(re.search(r"\nth\{[^}]*font-size:(\d+)px", css).group(1))
+        lines = float(re.search(r"\n\.adv-table th\{padding:5px 6px;[^}]*line-height:([\d.]+);", css).group(1))
+        self.assertGreaterEqual(int(room.group(1)), 2 * size * lines + 5 + 6 + 1)
+        # (Not as scroll-padding of the box: a head's own buttons stand in that room, and every step through them
+        # with the keys moved the table.)
+        self.assertNotIn("scroll-padding", css)
+
+    def test_the_columns_dialog_names_its_list_by_the_words_above_it(self):
+        """The sentence said "the list on the right": in a narrow browser pane that list stands below the other."""
+        table = read("advtable.js")
+        heading = re.search(r'h\("h3", null, "(Shown[^"]*)"\)', table).group(1)
+        self.assertIn("The list \\u201c%s\\u201d is the order of the columns" % heading, table)
 
     def test_a_page_left_open_asks_less_and_less(self):
         """After rbench has ended a page left open in a browser asked about once a second for ever. The page asks
@@ -1170,12 +1236,18 @@ class SecondRealPc(unittest.TestCase):
         narrow = block_after(css, "@media (max-width:899px){", "\n}\n")
         self.assertIn("main.adv .card-h > .row{flex:0 1 auto;min-width:0}", narrow)
         self.assertIn(".adv-runkey{flex-wrap:wrap}", narrow)
+        # The "x" that takes a run off stood alone on a line of its own: down there it goes with the run's last word.
+        self.assertIn(".adv-keep{display:inline-flex;align-items:center;gap:6px;min-width:0}", narrow)
+        self.assertIn('h("span", {class: "adv-keep"}, shown[shown.length - 1], button)', read("advover.js"))
+        self.assertRegex(read("advover.js"), r'h\("span", \{class: "adv-runkey"[^}]*\}, O\.keepLast\(\[')
         self.assertEqual(css.count("@media (max-width:899px)"), 1)
         with open(os.path.join(ROOT, "rbench", "webview2.py"), encoding="utf-8") as handle:
             self.assertIn("MIN_SIZE_DIP = (900, 600)", handle.read(), "the smallest window is where these rules end")
         # What they change is as it was outside them.
         self.assertIn("main.adv .card-h > .row{flex:none;justify-content:flex-end}", css)
         self.assertIn(".adv-runkey{display:inline-flex;align-items:center;gap:6px;padding-right:8px}", css)
+        self.assertLess(css.index("\n.adv-keep{display:contents}\n"), css.index("@media (max-width:899px)"),
+                        "the usual rule first: the later of the two counts")
 
 
 if __name__ == "__main__":

@@ -64,7 +64,8 @@
         h("div", {class: "muted small"}, `Noise: ${RB.fmt(lead.noise_mean_pct, 1)} % in the mean of zones, ${RB.fmt(lead.noise_median_pct, 1)} % in the median frame time. The pooled frame rate (all frames of all zones) is in the report as information; it never decides.`))) : null,
       (data.not_ranked || []).map(n => h("div", {class: "banner bad mt10"}, RB.icon("crit", 18), h("div", {class: "t"},
         h("div", null, `${n.label || RB.nameOf(n.runner)} is shown but not ranked.`), h("div", {class: "muted small"}, n.reason)))),
-      (data.excluded || []).length ? h("details", {class: "mt10"}, h("summary", {class: "sub small"}, `${data.excluded.length} run(s) left out`),
+      (data.excluded || []).length ? h("details", {class: "mt10"},
+        h("summary", {class: "sub small"}, `${RB.plural(data.excluded.length, "run")} left out`),
         h("div", {class: "mt8"}, data.excluded.map(e => RB.statusLine("info", RB.stamp(e.run), e.reason, RB.button("Open", () => RB.go("results", e.run), "ghost small"))))) : null);
   }
 
@@ -79,7 +80,8 @@
         h("thead", null, h("tr", null, h("th", null, "Runner"), h("th", null, "Build"), h("th", {class: "num"}, "Video memory"), h("th", {class: "num"}, "RAM"))),
         h("tbody", null, builds.map(b => h("tr", null, h("td", null, RB.rn(b.runner)), h("td", null, RB.buildText(b.runner, b.label) || b.build),
           h("td", {class: "num"}, RB.gb(b.vram_mb)), h("td", {class: "num"}, RB.gb(b.ram_mb))))))),
-      missing ? h("p", {class: "note mt8"}, `${missing} build(s) without figures: their runs were made before rbench read the game's memory.`) : null);
+      missing ? h("p", {class: "note mt8"}, `${RB.plural(missing, "build")} without figures: `
+        + `${missing === 1 ? "its" : "their"} runs were made before rbench read the game's memory.`) : null);
   }
 
   function zoneChart(data) {
@@ -95,7 +97,8 @@
       return {name, color: RB.colorOf(b.runner), hollow,
               values: zones.map(z => { const f = (b.zones || []).find(x => x.zone === z.zone); return f ? f.fps : null; }),
               tips: zones.map(z => { const f = (b.zones || []).find(x => x.zone === z.zone) || {};
-                return [`${name}, zone ${z.zone} ${z.name || ""}`, `${RB.fmt(f.fps, 2)} fps (median of ${f.n || 0} run(s))`,
+                return [`${name}, zone ${z.zone} ${z.name || ""}`,
+                        `${RB.fmt(f.fps, 2)} fps (${f.n === 1 ? "1 run" : `median of ${f.n || 0} runs`})`,
                         RB.num(f.p50_ms) ? `median frame time ${RB.fmt(f.p50_ms, 2)} ms` : null, hollow ? "not ranked" : null]; })};
     });
     const legend = RB.charts.legend(series.map(s => ({name: s.name, color: s.color, dashed: s.hollow})),

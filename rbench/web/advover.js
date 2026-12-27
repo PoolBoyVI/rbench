@@ -162,6 +162,13 @@
       tag.kind === "differs" && tag.title ? h("span", {class: "sr-only"}, ": " + tag.title) : null);
   }
 
+  /** What stands in a run's entry of the legend, the last of it and the button that takes the run off held together
+      (.adv-keep): where an entry goes onto a second line, in a narrow pane, no "x" stands there alone. */
+  O.keepLast = (parts, button) => {
+    const shown = parts.flat(Infinity).filter(part => part);
+    return [shown.slice(0, -1), h("span", {class: "adv-keep"}, shown[shown.length - 1], button)];
+  };
+
   function mount(ctx, box) {
     // infos: the run answers of the runs on the chart (who flew it, its zones); answer: the overlay; picked: the
     // zone chosen in this card (null: the selected run's zone); index: the stretch of the read-out line (-1: none).
@@ -206,7 +213,7 @@
       RB.fill(legendEl, data.onChart.map((id, n) => {
         const info = infoOf(id), run = ((answer && answer.runs) || []).find(entry => entry.id === id) || {};
         const entry = Object.assign({verdict: info.verdict, status: info.status}, run, {base: id === data.chartBase});
-        return h("span", {class: "adv-runkey" + (run.left_out ? " muted" : "")},
+        return h("span", {class: "adv-runkey" + (run.left_out ? " muted" : "")}, O.keepLast([
           D.letterBox(run.label || A.LETTERS[n]), run.left_out ? null : D.key(shapeOf(id), colorOf(id)),
           info.runner ? [h("b", null, RB.nameOf(info.runner, info.runner_name)),
                          RB.buildText(info.runner, info.build_label)] : h("b", {class: "mono"}, id),
@@ -214,9 +221,9 @@
           O.tagsOf(entry).map(tagEl), run.left_out ? h("span", {class: "small"}, run.left_out) : null,
           // which run it is that has no frames to lay over the others (the engine's sentence for that state)
           ["none", "live"].includes(info.frames_state) && st.states[info.frames_state]
-            ? h("span", {class: "muted small"}, st.states[info.frames_state]) : null,
+            ? h("span", {class: "muted small"}, st.states[info.frames_state]) : null],
           h("button", {type: "button", class: "adv-x", title: T.off,
-                       "aria-label": "Take " + nameOf(id) + " off the chart", onclick: () => data.takeOff(id)}, "x"));
+                       "aria-label": "Take " + nameOf(id) + " off the chart", onclick: () => data.takeOff(id)}, "x")));
       }), h("span", {class: "muted small"}, T.add));
       const buttons = legendEl.querySelectorAll("button");
       if (had >= 0 && buttons.length) buttons[Math.min(had, buttons.length - 1)].focus();

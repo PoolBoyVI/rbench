@@ -112,6 +112,14 @@
     return i === 0 ? `${v} bytes` : `${v.toFixed(1)} ${units[i]}`;
   };
   RB.words = text => String(text || "").replace(/_/g, " ");
+  // A count and its noun agree: "1 run", "2 runs", "0 runs".
+  RB.plural = (n, noun) => `${n} ${noun}${Number(n) === 1 ? "" : "s"}`;
+  // The engine leaves it open ("1 check(s) failed"), also in what is kept with every old run: said here with the count.
+  // Where a word after the noun would have to change too ("1 row(s) do not ..."), the sentence stays as it is, and so
+  // does a line of the runner's log, which stands between two back-ticks (\x60).
+  RB.counted = text => typeof text !== "string" ? text
+    : text.replace(/\x60[^\x60]*\x60|\b(\d+)((?: [A-Za-z-]+)+)\(s\)(?! (?:do|hold)\b)/g,
+      (all, n, noun) => (n ? RB.plural(n, noun.trim()) : all));
   RB.zoneText = zones => {
     if (!Array.isArray(zones) || !zones.length) return "-";
     const sorted = zones.slice().sort((a, b) => a - b);
@@ -137,7 +145,7 @@
   function icon(kind, size = 14) {
     const name = ICON_OF[kind] || "info";
     return s("svg", {class: `ic ic-${name === "stop" ? "crit" : name}`, width: size, height: size, "aria-hidden": "true",
-                     focusable: "false"}, s("use", {href: `icons.svg#i-${name}`}));
+                     focusable: "false"}, s("use", {href: `#i-${name}`}));
   }
   RB.icon = icon;
   RB.badge = (kind, word) => h("span", {class: "badge"}, icon(kind), word);
@@ -152,7 +160,8 @@
     return RB.badge(kind, word);
   };
   RB.statusLine = (kind, title, detail, extra) => h("div", {class: "check"}, icon(kind, 16),
-    h("div", {class: "t"}, h("div", null, title), detail ? h("div", {class: "muted small break"}, detail) : null), extra || null);
+    h("div", {class: "t"}, h("div", null, RB.counted(title)),
+      detail ? h("div", {class: "muted small break"}, RB.counted(detail)) : null), extra || null);
   RB.swatch = (color, cls) => h("span", {class: "sw" + (cls ? " " + cls : ""), style: {background: color || RB.NEUTRAL},
                                          "aria-hidden": "true"});
   RB.rn = (runnerId, extra, name) => h("span", {class: "rn"}, RB.swatch(RB.colorOf(runnerId)),
@@ -1009,18 +1018,7 @@
 
   // ------------------------------------------------------------------ start
 
-  // A window that is not drawn (hidden, or started minimized) runs no rendering steps, and its engine holds the page's
-  // load event back for the icons (<use href="icons.svg#...">) until the page is laid out: without a layout the
-  // window never learns that the page loaded (WebView2's NavigationCompleted). Lay the page out until that event.
-  const LAYOUT_EVERY_MS = 250;
-  function layoutUntilLoaded() {
-    if (document.readyState === "complete") return;
-    document.body.getBoundingClientRect();
-    setTimeout(layoutUntilLoaded, LAYOUT_EVERY_MS);
-  }
-
   async function boot() {
-    layoutUntilLoaded();
     watchTabs();
     renderTabs(parseHash().tab || "home");
     await RB.refreshState();

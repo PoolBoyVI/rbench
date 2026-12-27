@@ -116,6 +116,14 @@ test("the legend's tags from the verdict, from what Compare would say and from t
   assert.strictEqual(O.tagsOf({against_base: {marked: true, why: ["One.", "Two."]}})[0].title, "One. Two.");
 });
 
+test("the button that takes a run off is held together with the last thing its entry shows", () => {
+  const button = RB.h("button", null, "x");
+  const [before, kept] = O.keepLast(["A", null, ["birch", "v2.0"], [], "2026-12-01 10:20", false, null], button);
+  assert.deepStrictEqual(plain(before), ["A", "birch", "v2.0"], "the others in order, what is not shown left out");
+  assert.strictEqual(kept.attrs.class, "adv-keep");
+  assert.deepStrictEqual([kept.kids.length, kept.kids[0].text, kept.kids[1]], [2, "2026-12-01 10:20", button]);
+});
+
 test("the table view: every run's median and stutters, and each difference", () => {
   const table = O.tableOf(OVERLAY());
   const text = cell => typeof cell === "string" ? cell : cell.text;

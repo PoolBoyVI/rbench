@@ -400,9 +400,9 @@
     }
     /** Brings a row into sight inside the map's own box, under its head. */
     function reveal(tr) {
-      const head = table.querySelector("thead");
+      const head = table.querySelector("thead tr");
       const frame = scroll.getBoundingClientRect(), row = tr.getBoundingClientRect();
-      const top = frame.top + head.getBoundingClientRect().height;
+      const top = head.getBoundingClientRect().bottom + 1;       // 1: the browser moves the box by whole pixels
       if (row.top < top) scroll.scrollTop -= top - row.top;
       else if (row.bottom > frame.bottom) scroll.scrollTop += row.bottom - frame.bottom;
     }
