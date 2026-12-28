@@ -2237,9 +2237,9 @@ class UpdatesAndStartup(unittest.TestCase):
         record = self.env.library.get_runner(self.env.cfg, runner)
         asked = []
         for ref, offered, wanted in (("v1.0.0", None, "v1.0.0"), ("v1.0.0", "v2.0.0", "v2.0.0"),
-                                     ("main", "main@0123abc", "main"), (None, "HEAD@0123abc", None),
+                                     ("main", "main@0123abc", "main"), (None, "HEAD@0123abc", "HEAD"),
                                      # The newest build is of another branch than the one that has moved.
-                                     ("dev", "main@0123abc", "main"), ("dev", "HEAD@0123abc", None),
+                                     ("dev", "main@0123abc", "main"), ("dev", "HEAD@0123abc", "HEAD"),
                                      ("alder@1.2.0", "alder@1.2.0@0123abc", "alder@1.2.0"),
                                      ("alder@1.2.0", "alder@1.3.0", "alder@1.3.0")):
             with self.subTest(ref=ref, offered=offered):
@@ -2258,6 +2258,7 @@ class UpdatesAndStartup(unittest.TestCase):
 
     def test_a_badge_that_no_longer_holds_ends_with_the_press(self):
         # A branch that moved on after the look, and a newest tag that ends like the commit in "main@0123abc".
+        from rbench import source_build
         library, runner = self.env.library, self.env.add_runner("alder", exe_name="alder.exe")[0]["runner"]
         library._save_runner(self.env.cfg, dict(library.get_runner(self.env.cfg, runner), source={
             "kind": "github-source", "repo": "example/alder"}))
@@ -2267,18 +2268,19 @@ class UpdatesAndStartup(unittest.TestCase):
             refs = {"tags": commits, "branches": {}} if kind == "tag" else {"tags": {}, "branches": commits}
             builds = []
 
-            def add(cfg, name, progress=None, cancel=None):
+            def add(cfg, plan, progress=None, cancel=None):
+                name = plan["ref"]
                 builds.insert(0, {"source": {"kind": "source", "ref": name, "ref_kind": kind, "commit": commits[name]}})
                 return {"runner": runner}
 
             def badge():
                 return library.get_runner(self.env.cfg, runner)["update"]["available"]
-            add(None, ref)
+            add(None, {"ref": ref})
             with self.subTest(ref=ref), mock.patch.object(library.github, "ls_remote", return_value=refs), \
                     mock.patch.object(library.github, "latest_tag", return_value=newest), \
                     mock.patch.object(library, "list_builds", return_value=builds), \
-                    mock.patch.object(library, "plan_source", side_effect=lambda cfg, repo, name: name), \
-                    mock.patch.object(library, "add_source", side_effect=add):
+                    mock.patch.object(library, "plan_source", side_effect=lambda cfg, repo, name: {"ref": name}), \
+                    mock.patch.object(source_build, "build", side_effect=add):
                 commits[newest] = "d" * 40
                 library.check_updates(self.env.cfg, runner)
                 self.assertEqual(badge(), offered)
@@ -2287,7 +2289,8 @@ class UpdatesAndStartup(unittest.TestCase):
                 self.assertEqual(self.env.wait_task(data["task"])["status"], "ok")
                 self.assertEqual((builds[0]["source"]["ref"], badge()), (newest, None))
 
-    def test_whatever_brings_a_build_in_looks_again_while_the_badge_offers_something(self):
+    def test_whatever_brings_a_build_in_ends_with_it(self):
+        # With the build in the library GitHub is not asked for the runner's badge: it could be silent, or a look fail.
         library = self.env.library
         added, exe = self.env.add_runner("alder", exe_name="alder.exe")
         runner, looked = added["runner"], []
@@ -2297,22 +2300,19 @@ class UpdatesAndStartup(unittest.TestCase):
 
         def look(cfg, name):
             looked.append(name)
-            raise PermissionError(13, "Permission denied")          # the build is there all the same
+            raise ValueError("odd")
+        self.env.cfg["fake"] = False
         for path, body in ((update, {"kind": "release"}), (update, {"kind": "rebuild"}), (update, {"kind": "picked"}),
                            ("/api/runners", {"kind": "release", "repo": "example/alder"}),
                            ("/api/runners", {"kind": "source", "plan": {"repo": "example/alder"}}),
                            ("/api/runners", {"kind": "picked", "path": exe})):
-            for offered, fake in ((None, False), ("v2.0.0", False), ("v2.0.0", True)):
-                looked.clear()
-                self.env.cfg["fake"] = fake                         # fake mode asks nobody
-                library._save_runner(self.env.cfg, dict(record, update={"available": offered, "kind": "release"}))
-                with self.subTest(path=path, kind=body["kind"], offered=offered, fake=fake), \
-                        mock.patch.multiple(library, add_release=mock.Mock(**found), add_source=mock.Mock(**found),
-                                            add_picked=mock.Mock(**found), plan_source=mock.Mock(), check_updates=look):
-                    code, data, _ = self.env.call("POST", path, body)
-                    self.assertEqual(code, 200, data)
-                    self.assertEqual(self.env.wait_task(data["task"])["status"], "ok")
-                    self.assertEqual(looked, [runner] if offered and not fake else [])
+            library._save_runner(self.env.cfg, dict(record, update={"available": "v2.0.0", "kind": "release"}))
+            with self.subTest(path=path, kind=body["kind"]), \
+                    mock.patch.multiple(library, add_release=mock.Mock(**found), add_source=mock.Mock(**found),
+                                        add_picked=mock.Mock(**found), plan_source=mock.Mock(), check_updates=look):
+                code, data, _ = self.env.call("POST", path, body)
+                self.assertEqual(code, 200, data)
+                self.assertEqual((self.env.wait_task(data["task"])["status"], looked), ("ok", []))
 
     def test_the_button_does_not_look_beside_a_run_or_a_move(self):
         def refused(words):

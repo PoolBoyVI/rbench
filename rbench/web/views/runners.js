@@ -339,7 +339,6 @@
             RB.button(next && id ? "Close" : "Done", RB.closeModal, next && id ? "ghost" : "primary"),
             next && id ? RB.button(next.text, () => { RB.closeModal(); next.go(id); }, "primary") : null));
         if (onAdded) onAdded(record);
-        else if (RB.route().tab === "runners") RB.render();
       }
     };
     let current = "pick";
@@ -387,7 +386,7 @@
       h("thead", null, h("tr", null, h("th", null, "Build"), h("th", null, "From"), h("th", null, "Added"), h("th", null, "NVIDIA profile"), h("th", null, ""))),
       h("tbody", null, (runner.builds || []).map(build => {
         const state = nv[build.key];
-        return h("tr", null,
+        return h("tr", {"data-build": build.key},
           h("td", null, build.label || build.key, build.key === runner.default_build ? h("span", {class: "tag"}, " default") : null,
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
           h("td", {class: "sub small"}, [RB.sourceWords(build.kind), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
@@ -416,6 +415,12 @@
             }, "ghost small") : null) : null));
       }))));
   }
+
+  const dialogOpen = () => document.getElementById("modalBack").classList.contains("open");
+  // What a task that adds a build does, as the card's button that starts it says it.
+  const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of"};
+  const taskTitle = task => TASK_TITLES[task.kind] && RB.runner(task.runner)
+    ? `${TASK_TITLES[task.kind]} ${RB.nameOf(task.runner)}` : RB.taskWords(task.kind);
 
   const newestWords = newest => newest ? `${newest.title || "a save"}${newest.utc ? ", " + RB.stamp(newest.utc) : ""}` : "no save yet";
 
@@ -475,23 +480,14 @@
         RB.button("Close", () => close(), "primary"))), {narrow: true, label: "Main save"});
   }
 
-  function runnerCard(ctx, runner, tasksSlot) {
-    const build = RB.defaultBuild(runner);
+  function runnerCard(ctx, runner, startTask) {
     const library = RB.isLibrary(runner);
     const source = runner.source || {};
     const kind = RB.runnerSource(runner);
     const badge = slot("row"), facts = slot(), main = slot("row"), buildsBox = slot("hidden mt8");
-    const startTask = (answer, title) => {
-      tasksSlot.prepend(RB.taskPanel(ctx, answer.task, {title, onDone: record => {
-        const status = (record && record.status) || "ended";
-        RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
-          `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
-        ctx.later(1500, () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}));
-      }}));
-      tasksSlot.scrollIntoView({block: "nearest"});
-    };
     // The card's first button does what its badge offers, and else what fits where the runner came from. While a press
     // is under way it stays as it is, and takes no second one; what a look found meanwhile shows when the press ends.
+    // Nor does it take one while a task adds a build to this runner: that would fetch or build the same again.
     let mainKind = null, mainButton = null, latest = null;
     const mainAction = (label, press, attrs) => RB.action(label,
       () => press().finally(() => ctx.later(0, () => showMain(latest))), "", attrs);
@@ -504,17 +500,6 @@
       if (!ok) return;
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), `New build of ${runner.display_name}`);
     }, {title: "Adds the program at its original place again, as a new build"}), release: () => mainAction("Update", async () => {
-      // A release that offers several builds cannot be updated blindly: the user picks the build, in the same
-      // dialog that adds a runner (the new build joins this runner, since it comes from the same repository).
-      if (source.repo) {
-        let newest = null;
-        try { newest = ((await RB.api.get(`/api/github/releases?repo=${enc(source.repo)}`)).releases || [])[0] || null; } catch (_e) { newest = null; }
-        if (newest && !newest.asset && (newest.choices || []).length) {
-          RB.toast("info", `${newest.tag} offers several builds: pick the one to add`, 8000);
-          RB.openAddRunner("release", () => RB.loadRunners().then(() => { if (ctx.alive) RB.render(); }).catch(() => {}), {repo: source.repo, title: `Update ${runner.display_name}: pick the build`});
-          return;
-        }
-      }
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
     })};
     const showMain = update => {
@@ -530,12 +515,31 @@
         if (keys) mainButton.focus({preventScroll: true});
       }
       mainButton.classList.toggle("primary", newer || wanted !== "release");
+      RB.hold(mainButton, RB.tasksRunning().some(task => task.runner === runner.id && TASK_TITLES[task.kind]));
     };
-    const nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
-    // What a look for updates can change on the card. The rest of it stays, with what is open on it and the focus.
-    const showUpdate = now => {
+    const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
+      {title: "Continue your own game with this runner: your save and your settings are kept"}) : null;
+    // The open table of builds, drawn again when they have changed; the button that has the keys keeps them. Not
+    // under a dialog, which gives the keys back to the button it was opened with.
+    let shownBuilds = null;
+    const showBuilds = () => {
+      const builds = JSON.stringify([runner.builds, runner.default_build, runner.nvprofile]);
+      if (buildsBox.classList.contains("hidden") || builds === shownBuilds || dialogOpen()) return;
+      shownBuilds = builds;
+      const keys = buildsBox.contains(document.activeElement) ? document.activeElement : null;
+      const row = keys && keys.closest("tr");
+      fill(buildsBox, buildsTable(ctx, runner));
+      const same = row && [...buildsBox.querySelectorAll("tr button")].find(b =>
+        b.textContent === keys.textContent && b.closest("tr").dataset.build === row.dataset.build);
+      if (same) same.focus({preventScroll: true});
+    };
+    // What a look for updates or a task can change on the card. The rest stays, with what is open on it and the focus.
+    const show = now => {
+      runner = now;
+      const build = RB.defaultBuild(runner), nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
       fill(badge, updateBadge(now));
-      if (library) showMain(now.update);
+      if (library) { showMain(now.update); play.classList.toggle("hidden", !build); }
+      showBuilds();
       fill(facts, RB.kv([["Default build", build ? build.label || build.key : "none"],
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
@@ -543,7 +547,7 @@
                          ["NVIDIA profile", nv ? NV_WORDS[nv.state] || RB.words(nv.state) : "not set"],
                          now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
     };
-    showUpdate(runner);
+    show(runner);
     return Object.assign(h("section", {class: "card rcard"},
       h("div", {class: "top"}, h("div", null, h("div", {class: "rn big"}, RB.swatch(runner.color || RB.colorOf(runner.id)), runner.display_name || runner.id),
         h("div", {class: "sub small mt4"}, RB.sourceWords(kind), source.repo ? ": " : "", source.repo ? RB.githubLink(`https://github.com/${source.repo}`, source.repo) : null)),
@@ -551,11 +555,11 @@
       facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, library ? main : null,
-        library && build ? RB.action("Play", () => playMain(runner, startTask), "", {title: "Continue your own game with this runner: your save and your settings are kept"}) : null,
+        play,
         RB.button("Builds", ev => {
           const open = buildsBox.classList.toggle("hidden") === false;
           ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
-          if (open) fill(buildsBox, buildsTable(ctx, runner));
+          if (open) showBuilds();
         }, "", {"aria-expanded": "false"}),
         library ? RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/open-folder`), "ghost") : null),
       buildsBox,
@@ -620,27 +624,64 @@
           RB.toast("good", "Runner removed");
           await RB.loadRunners();
           RB.render();
-        }, "ghost danger"))) : null), {showUpdate});
+        }, "ghost danger"))) : null), {show});
   }
 
+  const TASKS = ["download", "unpack", "build", "nvprofile", "play"];       // those that have a box on the page
+
   RB.views.runners = async ctx => {
+    const opened = Date.now();
     const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot();
     let cards = null;                               // by runner id, once they are drawn
-    const drawCards = async () => {
-      const list = await RB.loadRunners();
+    const showCards = () => {
       if (!ctx.alive) return;
-      if (cards && cards.size === list.length && list.every(r => cards.has(r.id))) {
-        for (const r of list) cards.get(r.id).showUpdate(r);
-        return;
-      }
-      cards = new Map();
-      const made = list.map(r => { const card = runnerCard(ctx, r, tasksSlot); cards.set(r.id, card); return card; });
+      const list = RB.data.runners, had = cards || new Map(), keys = document.activeElement;
+      for (const r of list) if (had.has(r.id)) had.get(r.id).show(r);
+      if (cards && cards.size === list.length && list.every(r => cards.has(r.id))) return;
+      const made = list.map(r => had.get(r.id) || runnerCard(ctx, r, startTask));
+      cards = new Map(list.map((r, i) => [r.id, made[i]]));
       fill(cardsSlot, list.length ? h("div", {class: "grid g3"}, made)
         : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
+      if (cardsSlot.contains(keys)) keys.focus({preventScroll: true});
     };
+    const drawCards = () => RB.loadRunners().then(showCards);
+    // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
+    const taskEnded = (title, record, box) => {
+      const status = (record && record.status) || "ended";
+      // A release that offers several builds cannot be updated blindly: the user picks the build, in the same dialog
+      // that adds a runner (the new build joins this runner, since it comes from the same repository). Not over
+      // another page or another dialog: then the box says where to pick it.
+      const files = (status === "failed" && record.result && record.result.choices) || [];
+      const runner = files.length && files.every(name => /\.zip$/i.test(name)) ? RB.runner(record.runner) : null;
+      if (runner && ctx.alive && !dialogOpen()) {
+        RB.dismissTask(record.id);
+        box.remove();
+        RB.toast("info", "The newest release offers several builds: pick the one to add", 8000);
+        RB.openAddRunner("release", null,
+          {repo: runner.source.repo, title: `Update ${runner.display_name}: pick the build`});
+        return;
+      }
+      RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
+        `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
+    };
+    const boxed = id => [...tasksSlot.children].some(box => box.getAttribute("data-task") === id);
+    const startTask = (answer, title) => {
+      if (boxed(answer.task)) return;
+      tasksSlot.prepend(RB.taskPanel(ctx, answer.task,
+        {title, onDone: (record, box) => taskEnded(title, record, box)}));
+      tasksSlot.scrollIntoView({block: "nearest"});
+    };
+    ctx.on(batch => {
+      const has = type => batch.some(ev => ev.type === type), changed = has("task_started") || has("closed");
+      // A task that a dialog started goes on when the dialog is closed: its box, with Cancel, is on the page then. So
+      // is that of a task the page hears of late, because it was loaded again.
+      const running = changed && !dialogOpen() ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
+      for (const task of running) startTask({task: task.id}, taskTitle(task));
+      if (has("task_finished")) drawCards().catch(showCards); else if (changed) showCards();
+    });
     await drawCards();
     // The box says what was found; of the rest only what the cards say of updates changes: the button keeps the keys.
-    const looking = {kind: "updates", title: "Check for updates", answer: true, onDone: () => drawCards().catch(() => {})};
+    const looking = {kind: "updates", title: "Check for updates", answer: true};
     const route = ctx.route.parts;
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Runners"), h("div", {class: "sub"}, "Each runner keeps its builds side by side. Results always name the exact build.")),
@@ -652,7 +693,11 @@
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
       lookSlot, tasksSlot, cardsSlot);
     fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: 60000}, looking))[0]);
-    for (const panel of RB.runningTaskPanels(ctx, ["download", "unpack", "build", "nvprofile", "play"], {recentMs: 60000})) tasksSlot.append(panel);
+    // The box of a task that ended before the page was opened says so, and nothing more comes of it.
+    const running = {recentMs: 60000, title: taskTitle, onDone: (record, box) => {
+      if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(taskTitle(record), record, box);
+    }};
+    for (const panel of RB.runningTaskPanels(ctx, TASKS, running)) tasksSlot.append(panel);
     if (route[0] === "add") RB.openAddRunner(route[1] || "pick", () => { RB.setHash("runners"); RB.render(); });
   };
 })();

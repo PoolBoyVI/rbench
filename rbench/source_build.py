@@ -288,12 +288,13 @@ def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
 
 def resolve_ref(repo, ref=None):
     """(ref name, kind: tag | branch | commit, commit sha) from the refs advertisement (no API request): the newest
-    release tag by default, else the default branch head."""
+    release tag by default, else the default branch head, as "HEAD" asks for it."""
     refs = github.ls_remote(repo)
-    if ref is None or str(ref).strip() == "":
+    ref = str(ref or "").strip()
+    if ref in ("", "HEAD"):
         tag = None
         try:
-            tag = github.latest_tag(repo)
+            tag = github.latest_tag(repo) if not ref else None
         except github.GitHubError:
             tag = None
         if tag and tag in refs["tags"]:
@@ -303,7 +304,6 @@ def resolve_ref(repo, ref=None):
         if not head:
             raise library.Refused("%s has no branch to build" % repo)
         return branch or "HEAD", "branch", head
-    ref = str(ref).strip()
     if ref in refs["tags"]:
         return ref, "tag", refs["tags"][ref]
     if ref in refs["branches"]:
@@ -589,8 +589,8 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
     """What a source build of repo at ref would do, before anything is downloaded (POST /api/runners/source/plan):
     {schema, repo, ref, ref_kind, commit, package, bin, build_id_env, toolchain, toolchain_installed, crates, flags,
     flags_hash, key, runner, runner_exists, source_dir, target_dir, log_dir, clone_url, commands, env, needs,
-    preflight, ready, warnings, already}."""
-    repo = github.parse_repo(repo)
+    preflight, ready, warnings, already, made_epoch: the time at which the ref was read}."""
+    repo, made = github.parse_repo(repo), time.time()
     ref_name, ref_kind, commit = resolve_ref(repo, ref)
     warnings = []
     files = {}
@@ -628,7 +628,7 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
         "clone_url": "%s/%s.git" % (github.client().web, repo),
         "checkout_exists": os.path.isdir(os.path.join(source, ".git")), "tools": checks["tools"],
         "dxc": checks["tools"].get("dxc"), "needs": checks["needs"], "preflight": checks["items"],
-        "ready": checks["ok"], "warnings": warnings,
+        "ready": checks["ok"], "warnings": warnings, "made_epoch": made,
         "already": os.path.isdir(os.path.join(folder, "builds", key)),
         "notice": "Building runs this project's own build scripts on this PC with your rights; build only projects "
                   "you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.",

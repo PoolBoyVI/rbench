@@ -369,7 +369,7 @@
       modals.splice(i, 1);
       box.remove();
       const top = modals[modals.length - 1];
-      if (top) top.box.hidden = false; else back.classList.remove("open");
+      if (top) top.box.hidden = false; else { back.classList.remove("open"); notify({type: "closed", data: {}}); }
       if (opts.onClose) opts.onClose();
       if (before && before.focus && before.isConnected) before.focus();
     };
@@ -496,8 +496,9 @@
   // live: the job of this app session (rebuilt from the stream), the tasks, the connection.
   const live = RB.live = {job: null, tasks: new Map(), seq: 0, connected: false, everConnected: false};
   const listeners = new Set();
-  // fn(batch) gets the engine's events, and two of the page's own: {type: "reconnected"} when the stream is open
-  // again after a break, and {type: "trouble"} when the page says at its top that rbench is not there or not the same.
+  // fn(batch) gets the engine's events, and three of the page's own: {type: "reconnected"} when the stream is open
+  // again after a break, {type: "trouble"} when the page says at its top that rbench is not there or not the same, and
+  // {type: "closed"} when the last open dialog was closed.
   RB.subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   let notifyTimer = null;
   const pending = [];
@@ -541,10 +542,13 @@
                     result: null, errors: [], label: null};
         try { sessionStorage.setItem("rb.job", JSON.stringify({id: ev.job, seq: ev.seq})); } catch (_e) { /* private */ }
         return;
-      case "task_started":
-        live.tasks.set(d.task, {id: d.task, kind: d.kind, runner: d.runner, status: "running", progress: {}, lines: [],
-                                message: null, started: ev.utc});
+      case "task_started": {
+        // A page that is loaded again hears of every task once more: one that it knows has ended does not run again.
+        const known = live.tasks.get(d.task);
+        live.tasks.set(d.task, {id: d.task, kind: d.kind, runner: d.runner, status: known ? known.status : "running",
+                                progress: {}, lines: [], message: null, started: ev.utc});
         return;
+      }
       case "task_progress": {
         const task = live.tasks.get(d.task);
         if (!task) return;
@@ -554,7 +558,7 @@
       }
       case "task_finished": {
         const task = live.tasks.get(d.task) || {id: d.task, progress: {}, lines: []};
-        Object.assign(task, {status: d.status, message: d.message, build: d.build, endedHere: Date.now()});
+        Object.assign(task, {status: d.status, message: d.message, build: d.build, ended: Date.parse(ev.utc) || Date.now()});
         live.tasks.set(d.task, task);
         return;
       }
@@ -1032,7 +1036,7 @@
     if (task) task.dismissed = true;
   };
   RB.taskWords = kind => TASK_WORDS[kind] || RB.words(kind || "task");
-  // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is
+  // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record, box) once it has ended. The panel is
   // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a
   // screen reader hears only the short status line (aria-live), not the whole panel again. Cancel becomes Dismiss
   // when the task ends (the focus moves along when Cancel had it). opts.answer: the user waits for the sentence at
@@ -1057,7 +1061,7 @@
       box.remove();
     }, "ghost small");
     const buttonSlot = h("div", {class: "row"}, cancel);
-    const box = h("div", {class: "task"}, h("div", {class: "row between"}, status, buttonSlot), bar, log, message);
+    const box = h("div", {class: "task", "data-task": taskId}, h("div", {class: "row between"}, status, buttonSlot), bar, log, message);
     let finished = false, shownKind = null, shownLines = 0;
     const draw = () => {
       const task = live.tasks.get(taskId) || {id: taskId, kind: opts.kind, status: "running", progress: {}, lines: []};
@@ -1099,21 +1103,22 @@
       }
       if (!running && !finished) {
         finished = true;
-        if (opts.onDone) RB.taskRecord(taskId).then(record => opts.onDone(record || task), () => opts.onDone(task));
+        const done = record => opts.onDone(record || task, box);
+        if (opts.onDone) RB.taskRecord(taskId).then(done, () => done(null));
       }
     };
     draw();
     ctx.on(batch => { if (batch.some(ev => ev.data && ev.data.task === taskId)) draw(); });
     return box;
   };
-  // The running tasks of these kinds; with recentMs also those that ended that recently while this page was open, so
-  // a screen drawn again after a task keeps its outcome on show (opts.recentOf(task): only these of them). opts.title
-  // may be a function of the task.
+  // The running tasks of these kinds; with recentMs also those that ended that recently, so a screen drawn again after
+  // a task keeps its outcome on show (opts.recentOf(task): only these of them). opts.title may be a function of the
+  // task.
   RB.runningTaskPanels = (ctx, kinds, opts = {}) => {
     const now = Date.now();
     const recent = opts.recentMs ? [...live.tasks.values()]
-      .filter(task => task.status !== "running" && !task.dismissed && task.endedHere && now - task.endedHere < opts.recentMs && (!opts.recentOf || opts.recentOf(task)))
-      .sort((a, b) => b.endedHere - a.endedHere) : [];
+      .filter(task => task.status !== "running" && !task.dismissed && task.ended && now - task.ended < opts.recentMs && (!opts.recentOf || opts.recentOf(task)))
+      .sort((a, b) => b.ended - a.ended) : [];
     const panelOpts = Object.assign({}, opts);
     delete panelOpts.recentMs;
     delete panelOpts.recentOf;

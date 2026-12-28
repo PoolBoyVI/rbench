@@ -292,7 +292,9 @@ class ServerBase(ToolsBase):
 
 class Plans(ServerBase):
     def test_plan_lists_the_exact_commands(self):
+        before = time.time()
         plan = self.plan()
+        self.assertTrue(before <= plan["made_epoch"] <= time.time(), "a look for updates may end after it")
         self.assertEqual((plan["ref"], plan["ref_kind"], plan["commit"]), ("v0.7.6", "tag", TAG_COMMIT))
         self.assertEqual((plan["package"], plan["bin"], plan["toolchain"]), ("larp", "alder", "1.98.1"))
         self.assertEqual(plan["build_id_env"], "ALDER_BUILD_ID")
@@ -332,6 +334,9 @@ class Plans(ServerBase):
     def test_refs(self):
         self.assertEqual(self.plan("main")["commit"], MAIN_COMMIT)
         self.assertEqual(self.plan("v0.7.5")["commit"], OTHER_COMMIT)
+        self.assertEqual(self.plan()["ref_kind"], "tag", "the newest release, when nothing is asked for")
+        plan = self.plan("HEAD")                    # "default branch (newest commit)" of the dialog
+        self.assertEqual((plan["ref"], plan["ref_kind"], plan["commit"]), ("main", "branch", MAIN_COMMIT))
         plan = self.plan(MAIN_COMMIT[:10])
         self.assertEqual((plan["ref_kind"], plan["commit"]), ("commit", MAIN_COMMIT))
         self.assertEqual(self.plan(OTHER_COMMIT.upper())["commit"], OTHER_COMMIT)

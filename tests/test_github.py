@@ -196,6 +196,17 @@ class Api(ServerCase):
         everything = self.client.releases("example-owner/alder-rdna", include_pre=True)
         self.assertEqual([release["tag"] for release in everything], ["v1.4.1-pre.4", "v1.4.0"])
 
+    def test_one_release_by_its_tag(self):
+        path = "/api/repos/example-owner/alder/releases/tags/"
+        self.server.add(path + "win%2Fv1.4.0", 200, {}, dict(fx.releases("alder-rdna")[0], tag_name="win/v1.4.0"))
+        found = self.client.release("example-owner/alder", "win/v1.4.0")
+        self.assertEqual((found["tag"], len(found["assets"]) > 0), ("win/v1.4.0", True))
+        self.server.add(path + "v1.5.0", 200, {}, [])
+        with self.assertRaises(github.ApiError):
+            self.client.release("example-owner/alder", "v1.5.0")
+        with self.assertRaises(github.NotFound):
+            self.client.release("example-owner/alder", "v1.6.0")
+
     def test_drafts_are_dropped_and_the_newest_comes_first(self):
         listing = [fx.special("ambiguous"), fx.special("draft"), fx.special("checksums")]
         self.server.add("/api/repos/example-owner/example-runner/releases?per_page=30", 200, {}, listing)

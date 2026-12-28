@@ -464,6 +464,14 @@ class Client:
         found.sort(key=lambda release: release["published_utc"] or release["created_utc"] or "", reverse=True)
         return found
 
+    def release(self, repo, tag):
+        """One release by its tag, for one that is not among the newest PER_PAGE."""
+        repo = parse_repo(repo)
+        data = self.get_json("/repos/%s/releases/tags/%s" % (repo, urllib.parse.quote(tag, safe="")), repo)
+        if not isinstance(data, dict):
+            raise ApiError("GitHub's answer for release %s of %s has no release in it" % (tag, repo))
+        return release_record(data)
+
     def latest_tag(self, repo):
         """The newest stable release's tag from the web redirect of /releases/latest (costs no API request);
         None when the repository has no release."""
@@ -655,6 +663,10 @@ def repo_info(repo):
 
 def releases(repo, include_pre=False):
     return client().releases(repo, include_pre)
+
+
+def release(repo, tag):
+    return client().release(repo, tag)
 
 
 def latest_tag(repo):

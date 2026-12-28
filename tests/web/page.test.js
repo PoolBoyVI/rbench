@@ -1463,8 +1463,26 @@ async function pressing(tab, answers) {
     Object.assign(made.answers, answers);
     const page = made.window.document, create = page.createElement;
     page.createElement = tag => {
-      const el = create(tag);
-      return Object.assign(el, {prepend(...kids) { el.kids.unshift(...kids); }, scrollIntoView() {},
+      const el = create(tag), set = el.setAttribute, replace = el.replaceChildren;
+      if (tag === "button") Object.defineProperty(el, "textContent", {get: () => el.kids.flatMap(wordsOf).join("")});
+      return Object.assign(el, {scrollIntoView() {},
+                                setAttribute(name, value) {
+                                  set(name, value);
+                                  if (name.startsWith("data-")) el.dataset[name.slice(5)] = String(value);
+                                },
+                                replaceChildren(...kids) {                     // what is taken off the page loses the keys
+                                  if (under(el).includes(page.activeElement)) page.activeElement = null;
+                                  replace(...kids);
+                                },
+                                closest: wanted => el.tag === wanted ? el : el.parentNode && el.parentNode.closest(wanted),
+                                querySelectorAll: some => under(el).filter(kid => kid.tag === some.split(" ").pop()),
+                                prepend(...kids) {
+                                  el.kids.unshift(...kids);
+                                  for (const kid of kids) kid.parentNode = el;
+                                },
+                                remove() {
+                                  if (el.parentNode) el.parentNode.kids = el.parentNode.kids.filter(kid => kid !== el);
+                                },
                                 focus() { page.activeElement = el; },
                                 contains: other => under(el).includes(other)});
     };
@@ -1472,7 +1490,8 @@ async function pressing(tab, answers) {
   await world.time.tick(100);
   world.under = (el = world.main()) => under(el);
   world.press = async words => {
-    world.under().find(el => el.tag === "button" && wordsOf(el).join("") === words).heard.click[0]();
+    const button = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === words);
+    button.heard.click[0]({currentTarget: button});
     await settle();
   };
   return world;
@@ -1633,7 +1652,8 @@ test("Runners: a runner with builds of two kinds has the button for the update i
     assert.deepStrictEqual(main(), [button]);
     assert.strictEqual(keys(), buttons()[0], "the button that takes its place takes the keys too");
   }
-  const same = buttons()[0], elsewhere = world.under().find(el => wordsOf(el).join("") === "Builds");
+  const same = buttons()[0];
+  const elsewhere = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === "Builds");
   elsewhere.focus();
   await look(found("rebuild", "main@0123abc"));
   assert.ok(buttons()[0] === same && keys() === elsewhere, "nothing to change: the button stays, and so do the keys");
@@ -1648,9 +1668,9 @@ test("Runners: a press that is under way keeps its button, whatever a look finds
                                            "/api/runners/check-updates": {task: "T1"}});
   const main = () => world.under().filter(el => el.tag === "button" && ["Rebuild", "Update"].includes(
     wordsOf(el).join(""))).map(el => [wordsOf(el).join(""), el.attrs["aria-busy"] || null].join());
-  let answer = null;                                  // GitHub is slow to name its releases
-  const get = world.RB.api.get;
-  world.RB.api.get = path => path.startsWith("/api/github/") ? new Promise(done => { answer = done; }) : get(path);
+  let answer = null;                                  // rbench is slow to start the update
+  const post = world.RB.api.post;
+  world.RB.api.post = path => path.endsWith("/update") ? new Promise(done => { answer = done; }) : post(path);
   await world.press("Update");
   world.answers["/api/runners"] = [card("rebuild")];
   await world.press("Check for updates");
@@ -1659,10 +1679,280 @@ test("Runners: a press that is under way keeps its button, whatever a look finds
   await world.time.tick(100);
   await settle();
   assert.deepStrictEqual(main(), ["Update,true"]);
-  answer({releases: []});
+  answer({task: "T2"});
   await settle();
   await world.time.tick(100);
   assert.deepStrictEqual(main(), ["Rebuild,"], "the press has ended");
+});
+
+/** The Runners page with one runner whose card offers v1.1.0, and what a test needs to see a task to its end. */
+async function updating() {
+  const build = tag => ({key: tag, label: `${tag} (release)`, kind: "release", exe_sha256: "9e51f507"});
+  const card = (id, tags, offer) => Object.assign({}, RUNNERS[0], {id, display_name: id, builds: tags.map(build),
+    default_build: tags[0], source: {kind: "github-release", repo: `example/${id}`},
+    update: {checked_utc: "x", kind: offer && "release", available: offer,
+             results: [{kind: "release", available: offer}]}});
+  const world = await pressing("runners", {"/api/runners": [card("alder", ["v1.0.0"], "v1.1.0")],
+                                           "/api/runners/alder/update": {task: "T1"}});
+  const say = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+  world.card = card;
+  world.toasts = [];
+  world.dialogs = [];
+  world.openAddRunner = world.RB.openAddRunner;                       // the real one
+  world.RB.toast = (kind, text) => world.toasts.push(`${kind}: ${text}`);
+  world.RB.openAddRunner = (...args) => world.dialogs.push(args);
+  world.say = say;
+  world.starts = task => { say("task_started", {task, kind: "download", runner: "alder"}); };
+  world.ends = async (task, status, message, result) => {
+    world.answers["/api/tasks"] = [{id: task, kind: "download", runner: "alder", status, message, result}];
+    say("task_finished", {task, status, build: null, message});
+    await world.time.tick(2000);
+    await settle();
+  };
+  world.openAgain = async () => { world.RB.render(); await settle(); await world.time.tick(100); };
+  world.cards = () => world.under().filter(el => el.attrs.class === "card rcard");
+  world.button = (words, card) => world.under(card).find(el => el.tag === "button" && wordsOf(el).join("") === words);
+  return world;
+}
+
+test("Runners: an update that ran when the page was opened shows on its card when it ends, once", async () => {
+  // Live: Update on Home opens this page. The box ended "ok", and the card went on offering what was there.
+  const world = await updating();
+  world.starts("T1");
+  await world.openAgain();
+  assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: running"]);
+  await world.press("Builds");
+  const [before] = world.cards(), more = world.button("Rename", before);
+  more.focus();
+  assert.deepStrictEqual(linesWith(world, "(release)"), ["v1.0.0 (release)", "v1.0.0 (release)"], "facts and table");
+  world.answers["/api/runners"] = [world.card("alder", ["v1.1.0", "v1.0.0"], null)];
+  await world.ends("T1", "ok", null, {runner: "alder", build: "v1.1.0"});
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Update of alder: ok"]]);
+  assert.strictEqual(world.button("Update").classes(), "");
+  assert.deepStrictEqual(linesWith(world, "(release)"), ["v1.1.0 (release)", "v1.1.0 (release)", "v1.0.0 (release)"]);
+  assert.ok(world.cards()[0] === before && world.under(before).includes(more)
+    && world.window.document.activeElement === more, "the card is the same one, with what is open on it and the keys");
+  // The box of a task that has ended says so when the page is opened again, and nothing more comes of it.
+  world.asked.length = 0;
+  await world.openAgain();
+  await world.time.tick(5000);
+  assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: ok"]);
+  assert.deepStrictEqual([world.asked.filter(line => line === "GET /api/runners").length, world.toasts.length], [1, 1]);
+});
+
+test("Runners: a runner that a task brings in gets its card, and the cards of the others stay", async () => {
+  const world = await updating();
+  world.starts("T1");
+  await world.openAgain();
+  await world.press("Builds");
+  const [before] = world.cards(), keys = world.button("Builds", before);
+  keys.focus();
+  world.answers["/api/runners"] = [world.card("alder", ["v1.0.0"], "v1.1.0"), world.card("birch", ["v3.0.0"], null)];
+  await world.ends("T1", "ok", null, {runner: "birch", build: "v3.0.0"});
+  assert.deepStrictEqual(badges(world), ["v1.1.0 available", "up to date"]);
+  assert.ok(world.cards()[0] === before && world.window.document.activeElement === keys);
+  assert.ok(!world.under(before).find(el => el.tag === "table").parentNode.parentNode.classList.contains("hidden"));
+});
+
+test("Runners: rbench answers Update; only a release with several builds opens the dialog, on this page", async () => {
+  const world = await updating();
+  const files = ["alder-avx2-win64.zip", "alder-sse4-win64.zip"];
+  const several = "release v1.1.0 offers several Windows builds: open Add runner, GitHub release, and pick the build";
+  const press = async task => {
+    world.answers["/api/runners/alder/update"] = {task};
+    world.asked.length = world.toasts.length = world.dialogs.length = 0;
+    await world.press("Update");
+    assert.deepStrictEqual(world.asked, ["POST /api/runners/alder/update"], "the page asks for no releases itself");
+    world.starts(task);
+  };
+  // The newest release is older than the pre-release that is there: the library knows, whatever builds it offers.
+  await press("T1");
+  await world.ends("T1", "ok", "There is nothing newer.", {runner: "alder", added: false});
+  assert.deepStrictEqual([world.dialogs, world.toasts], [[], ["good: Update of alder: ok. There is nothing newer."]]);
+  await press("T2");
+  await world.ends("T2", "failed", several, {choices: files});
+  assert.deepStrictEqual(world.toasts, ["info: The newest release offers several builds: pick the one to add"]);
+  assert.strictEqual(world.dialogs.length, 1);
+  assert.deepStrictEqual([world.dialogs[0][0], world.dialogs[0][2].repo, world.dialogs[0][2].title],
+    ["release", "example/alder", "Update alder: pick the build"]);
+  assert.deepStrictEqual(linesWith(world, several), [], "nothing failed: the dialog goes on with it");
+  await world.openAgain();
+  assert.deepStrictEqual(linesWith(world, several), []);
+  // A zip with several programs is no such question: its box says what to do.
+  await press("T3");
+  await world.ends("T3", "failed", "pick one", {choices: ["alder.exe", "bin/alder-rdna.exe"]});
+  assert.deepStrictEqual([world.dialogs, world.toasts], [[], ["crit: Update of alder: failed. pick one"]]);
+  // Another dialog is open: it stays in front, and the box says where to pick the build.
+  await press("T4");
+  const back = world.window.document.getElementById("modalBack");
+  back.classList.add("open");
+  await world.ends("T4", "failed", several, {choices: files});
+  assert.deepStrictEqual([world.dialogs, linesWith(world, several)], [[], [several]]);
+  back.classList.remove("open");
+  // Another page was opened before the answer: no dialog comes there, nor when the user is back.
+  await press("T5");
+  world.window.location.hash = "#/home";
+  await world.openAgain();
+  await world.ends("T5", "failed", several, {choices: files});
+  world.window.location.hash = "#/runners";
+  await world.openAgain();
+  assert.deepStrictEqual([world.dialogs, linesWith(world, several).length], [[], 2], "the boxes of the last minute");
+  // The page is left between the end of the task and what rbench tells of it.
+  await press("T6");
+  let tell = null;
+  world.RB.taskRecord = () => new Promise(done => { tell = done; });
+  await world.ends("T6", "failed", several, {choices: files});
+  world.window.location.hash = "#/home";
+  await world.openAgain();
+  tell(world.answers["/api/tasks"][0]);
+  await settle();
+  assert.deepStrictEqual([world.dialogs, world.toasts], [[], ["crit: Update of alder: failed. " + several]]);
+});
+
+test("Runners: a page that is loaded again brings no toast and no dialog of what is long over", async () => {
+  // Live: F5 on the page. The stream is played again from its start while the list of the runners is still read.
+  const world = await updating(), RB = world.RB, waiting = [];
+  const files = ["alder-avx2-win64.zip", "alder-sse4-win64.zip"];
+  const past = (seconds, type, data) => world.streams[0].send({seq: RB.live.seq + 1, type, t: 1, data,
+    utc: new Date(world.time.now() - 1000 * seconds).toISOString()});
+  world.answers["/api/tasks"] = ["T1", "T2", "T3"].map(id => ({id, kind: "download", runner: "alder",
+    status: id === "T2" ? "ok" : "failed", message: null, result: id === "T1" ? {choices: files} : {}}));
+  RB.live.tasks.set("T3", {id: "T3", kind: "download", runner: "alder", status: "failed"});     // from GET /api/tasks
+  RB.loadRunners = () => new Promise(done => waiting.push(() => done(RB.data.runners)));
+  RB.render();
+  await settle();
+  for (const [task, status, ago] of [["T1", "failed", 300], ["T2", "ok", 20]]) {
+    past(ago + 5, "task_started", {task, kind: "download", runner: "alder"});
+    past(ago, "task_finished", {task, status, build: null, message: null});
+  }
+  past(305, "task_started", {task: "T3", kind: "download", runner: "alder"});        // its end is yet to come
+  await world.time.tick(100);
+  for (const go of waiting) go();
+  await settle();
+  await world.time.tick(100);
+  assert.deepStrictEqual([world.toasts, world.dialogs], [[], []]);
+  assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: ok"], "that of the last minute");
+});
+
+test("Runners: a page that is loaded again while an update runs has its box, and shows how it ends", async () => {
+  const world = await updating();                   // the page is drawn before it hears of the task
+  world.starts("T1");
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: running"]);
+  world.starts("T2");
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Update of alder").length, 2, "one box for each");
+  world.answers["/api/runners"] = [world.card("alder", ["v1.1.0", "v1.0.0"], null)];
+  await world.ends("T1", "ok", null, {runner: "alder", build: "v1.1.0"});
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Update of alder: ok"]]);
+});
+
+test("Runners: while an update runs, the card's button takes no second press", async () => {
+  const world = await updating();
+  const button = () => world.button("Update"), held = () => button().getAttribute("aria-disabled");
+  world.answers["/api/runners"].push(world.card("birch", ["v1.0.0"], "v1.1.0"));
+  await world.openAgain();
+  world.asked.length = 0;
+  await world.press("Update");
+  world.starts("T1");
+  await world.time.tick(100);
+  await world.press("Update");
+  assert.deepStrictEqual(world.asked.filter(line => line.startsWith("POST")), ["POST /api/runners/alder/update"]);
+  assert.deepStrictEqual(world.cards().map(card => world.button("Update", card).getAttribute("aria-disabled")),
+    ["true", null], "the other runner's button goes on");
+  await world.openAgain();
+  assert.strictEqual(held(), "true", "also when the page was opened again");
+  await world.ends("T1", "cancelled", "cancelled");
+  assert.strictEqual(held(), null);
+  world.starts("T2");
+  await world.time.tick(100);
+  assert.strictEqual(held(), "true");
+  world.RB.loadRunners = async () => { throw new Error("no answer"); };
+  await world.ends("T2", "ok", null, {});
+  assert.strictEqual(held(), null, "also when the list of runners cannot be read then");
+});
+
+test("Runners: a task goes on when the dialog it was started in is closed", async () => {
+  const world = await updating(), {RB} = world;
+  const start = task => world.say("task_started", {task, kind: "download", runner: null});      // it names no runner
+  const [before] = world.cards();
+  // The dialog is still open when the task ends: the card changes under it.
+  RB.modal(RB.h("div"));
+  start("T1");
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Download"), [], "the dialog shows its box");
+  world.answers["/api/runners"] = [world.card("alder", ["v1.1.0", "v1.0.0"], "v1.2.0")];
+  await world.ends("T1", "ok", null, {});
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.deepStrictEqual([badges(world), world.toasts, linesWith(world, "Download")], [["v1.2.0 available"], [], []]);
+  // The dialog is closed first.
+  RB.modal(RB.h("div"));
+  start("T2");
+  await world.time.tick(100);
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Download"), ["Download: running"]);
+  world.answers["/api/runners"] = [world.card("alder", ["v1.2.0", "v1.1.0", "v1.0.0"], null)];
+  await world.ends("T2", "ok", null, {});
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Download: ok"]]);
+  assert.ok(world.cards()[0] === before, "the card is the same one");
+});
+
+test("Runners: what the dialog adds shows on the cards, and what is open there stays", async () => {
+  const world = await updating(), {RB} = world, back = world.window.document.getElementById("modalBack");
+  await world.press("Builds");
+  const [before] = world.cards();
+  world.answers["/api/github/releases"] = {repo: "example/alder", releases: [
+    {tag: "v1.1.0", asset: {name: "alder-win64.zip"}, prerelease: false}]};
+  RB.api.post = async () => ({task: "T1"});
+  world.openAddRunner("release", null, {repo: "example/alder"});
+  await settle();
+  const button = world.under(back).find(el => el.textContent === "Download and add");
+  button.heard.click[0]({currentTarget: button});
+  await settle();
+  world.say("task_started", {task: "T1", kind: "download", runner: null});
+  world.answers["/api/runners"] = [world.card("alder", ["v1.1.0", "v1.0.0"], null)];
+  await world.ends("T1", "ok", null, {runner: "alder", build: "v1.1.0", added: true});
+  assert.ok(wordsOf(back).includes("Alder is added"), wordsOf(back).join(" | "));
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Runner added"]]);
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.ok(world.cards()[0] === before, "the page is not drawn again");
+  assert.deepStrictEqual(linesWith(world, "(release)"), ["v1.1.0 (release)", "v1.1.0 (release)", "v1.0.0 (release)"]);
+});
+
+test("Runners: the open table of builds changes with them, never under a dialog, and keeps the keys", async () => {
+  const world = await updating(), {RB} = world;
+  const table = () => world.under().find(el => el.tag === "table"), page = world.window.document;
+  const remove = tag => table().querySelectorAll("tr button").find(el =>
+    el.closest("tr").dataset.build === tag && el.textContent === "Remove");
+  const play = () => world.button("Play").classes();
+  world.answers["/api/runners"] = [world.card("alder", [], "v1.0.0")];
+  await world.openAgain();
+  await world.press("Builds");
+  const task = async (id, tags) => {
+    world.starts(id);
+    world.answers["/api/runners"] = [world.card("alder", tags, null)];
+    await world.ends(id, "ok", null, {});
+  };
+  assert.strictEqual(play(), "hidden", "no build to play with");
+  await task("T1", ["v1.1.0", "v1.0.0"]);
+  assert.strictEqual(play(), "");
+  remove("v1.0.0").focus();
+  const first = table();
+  await task("T2", ["v1.1.0", "v1.0.0"]);
+  assert.ok(table() === first, "nothing changed");
+  await task("T3", ["v1.2.0", "v1.1.0", "v1.0.0"]);
+  assert.ok(table() !== first && page.activeElement === remove("v1.0.0"));
+  // "Remove this build?" is asked: closed, it gives the keys back to the button it was opened with.
+  const second = table();
+  RB.modal(RB.h("div"));
+  await task("T4", ["v1.3.0", "v1.2.0", "v1.1.0", "v1.0.0"]);
+  assert.ok(table() === second && page.activeElement === remove("v1.0.0"));
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.ok(table() !== second && remove("v1.3.0") && page.activeElement === remove("v1.0.0"));
 });
 
 test("Home names the build a runner flies with, not where the runner came from first", async () => {

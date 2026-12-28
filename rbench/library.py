@@ -71,6 +71,9 @@ LICENCE_FOLDERS = ("licenses", "licences", "LICENSES")
 STRAY_ITEMS = ("mods", "data", "cache", "birch.env", "xinput1_4.dll")
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 UPDATE_EVERY_S = 6 * 3600
+# A look at a runner from a release when GitHub names no newest one: whether there is an update is not known then.
+NO_NEWEST = ("GitHub names no newest release, which happens when an author publishes only pre-releases. To see those, "
+             "use Add runner, GitHub release, and switch on Include pre-releases")
 MAX_DISPLAY_NAME = 80
 NVPROFILE_TIMEOUT_S = 120
 # 2 has two meanings that rbench cannot tell apart: the runner's own "needs administrator rights", and the answer
@@ -860,12 +863,8 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                 record["detected"] = {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                       "family": detection.get("family") or "larp",
                                       "build_id": detection.get("build_id")}
-            update, built = record.get("update") or {}, build.get("source") or {}
-            if added and update.get("available") and update.get("available") in (    # as _check_one names them
-                    built.get("tag"), built.get("commit"), built.get("ref"),
-                    "%s@%s" % (built.get("ref") or "HEAD", str(built.get("commit") or "")[:7])):
-                record["update"] = dict(update, available=None)
         _save_runner(cfg, record)
+        _settle(cfg, runner_id)
         return {"runner": runner_id, "build": key, "added": added, "label": build.get("label")}
 
 
@@ -935,8 +934,11 @@ def add_picked(cfg, exe_path, name=None, shader_dir=None, runner_id=None, versio
     builds\\exe-<sha12>\\payload; the original folder is only read. runner_id adds it as a new build of that runner
     (a program that changed since it was added); the same path as an earlier pick does the same. Returns
     {runner, build, added, label, warnings}."""
+    asked = time.time()
     with activity("adding %s" % os.path.basename(str(exe_path or ""))):
-        return _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel)
+        result = _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel)
+    _settle(cfg, result["runner"], asked, {"kind": "picked"})
+    return result
 
 
 def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel):
@@ -981,15 +983,9 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
                          "original_bytes": stat_result.st_size, "original_mtime_ns": stat_result.st_mtime_ns,
                          "original_sha256": detection["sha256"]}
         _check_cancel(cancel)
+        # The runner then follows this program for "changed since it was added"; its kind and repository stay.
         result = commit_build(cfg, runner_id, _seed_of_program(exe_path), payload, build, runner_source, detection,
                               display_name=name or os.path.splitext(detection["exe_name"])[0])
-        if result["added"] and runner_id is not None:
-            # The runner now follows this program for "changed since it was added"; its kind and repository stay.
-            with _lock:
-                record = get_runner(cfg, result["runner"])
-                record["source"] = dict(record.get("source") or {}, **{
-                    key: value for key, value in runner_source.items() if key.startswith("original_")})
-                _save_runner(cfg, record)
         result["warnings"] = warnings
         return result
     finally:
@@ -1056,16 +1052,32 @@ def replaced_text(tag, keys):
                                                                ", ".join(keys)))
 
 
-def _choose_release(releases, tag):
+def _newest_release(repo, releases):
+    """The stable release that GitHub calls the latest, as the badge names it (_check_one): an author may publish a fix
+    of an older version after it, or a page full of pre-releases. The one with the newest date where GitHub does not
+    say; None when there is none."""
+    stable = [release for release in releases if not release["prerelease"]]
+    try:
+        latest = github.latest_tag(repo)
+        if latest:
+            return next((one for one in stable if one["tag"] == latest), None) or github.release(repo, latest)
+    except github.GitHubError:
+        pass
+    return stable[0] if stable else None
+
+
+def _choose_release(releases, tag, newest):
     if tag:
         for release in releases:
             if release["tag"] == tag:
                 return release
         raise Refused("the repository has no release %s" % tag)
-    stable = [release for release in releases if not release["prerelease"]]
-    if not stable:
-        raise Refused("the repository has no stable release; choose a pre-release by its tag, or build from source")
-    return stable[0]
+    if newest:
+        return newest
+    if not releases:
+        raise Refused("This repository has no release. To build it yourself, use Add runner, Build from source.")
+    raise Refused("GitHub lists only pre-releases of this runner. To add one, use Add runner, GitHub release, and "
+                  "switch on Include pre-releases.")
 
 
 def _tag_commit(repo, tag):
@@ -1138,13 +1150,18 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
     refuse_while_running(cfg, "Downloading a runner")
     updating = runner_id is not None        # else the user is adding: several programs are always a question
     _report(progress, line="reading the releases of %s" % repo)
-    release = _choose_release(github.releases(repo, include_pre=True), tag)
+    asked = time.time()
+    releases = github.releases(repo, include_pre=True)
+    newest = _newest_release(repo, releases)
+    release = _choose_release(releases, tag, newest)
+    newest = newest and newest["tag"]
     if runner_id is None:
         runner_id = find_runner_by_repo(cfg, repo)
     else:
         get_runner(cfg, runner_id)
         builds = list_builds(cfg, runner_id)
         if not tag and _held_back(release["tag"], [build.get("source") or {} for build in builds]):
+            _settle(cfg, runner_id, asked, newest=newest)
             return {"runner": runner_id, "build": builds[0]["key"], "added": False, "label": builds[0].get("label"),
                     "warnings": [], "message": "There is nothing newer. The newest release is %s, and you have a "
                     "pre-release of a later version. To add %s too, use Add runner, GitHub release."
@@ -1264,6 +1281,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         _check_cancel(cancel)
         result = commit_build(cfg, runner_id, repo.split("/", 1)[1], payload, build, runner_source, detection,
                               display_name=repo.split("/", 1)[1])
+        _settle(cfg, result["runner"], asked, newest=newest)
         result["warnings"] = warnings
         return result
     finally:
@@ -1283,7 +1301,10 @@ def add_source(cfg, plan, progress=None, cancel=None):
     """Build the plan's commit with the user's own tools and add it as build src-<commit12>-<flags6>
     (rbench.source_build.build). A failure is explained in plain words; its log is kept; nothing enters builds\\."""
     from . import source_build
-    return source_build.build(cfg, plan, progress=progress, cancel=cancel)
+    asked = time.time()
+    result = source_build.build(cfg, plan, progress=progress, cancel=cancel)
+    _settle(cfg, result["runner"], plan.get("made_epoch") or asked, {"kind": "source", "ref": plan.get("ref")})
+    return result
 
 
 # ---------------------------------------------------------------- updates
@@ -1315,6 +1336,73 @@ def _held_back(tag, sources):
     return bool(newest and there) and all(early and numbers > newest for numbers, early in there)
 
 
+def _commits(sources):
+    """The commits that were built here."""
+    return [one["commit"] for one in sources if one.get("kind") == "source" and one.get("commit")]
+
+
+def _is_new(tag, commit, sources):
+    """Whether a release (its tag, and its commit where that is known) is an update for a runner whose builds come from
+    these sources: it is not in the library, whichever way it came in, also when an older one was added after it, and
+    no pre-release alone holds it back."""
+    there = {name for one in sources for name in (one.get("tag"), one.get("ref"))}
+    return tag not in there and commit not in _commits(sources) and not _held_back(tag, sources)
+
+
+def offered_ref(item):
+    """What Rebuild builds for an offer: the newer tag that it names, or the ref that has moved ("main@0123abc")."""
+    moved = re.fullmatch(r"(.+)@[0-9a-f]{7}", item["available"])                # a look of 0.5.0 kept no ref
+    return item.get("ref") or (moved.group(1) if moved else item["available"])
+
+
+def _still_open(update, builds, came=None, newest=None):
+    """What a runner's update entry still offers, from what the last look found and the builds that are there now;
+    GitHub is not asked. An offer has ended when what it names is in the library, when it was taken, and one to rebuild
+    also when no build made here is left that it could follow: came is the source of the build that was just asked for,
+    the newest of its ref or of the picked program; newest is the newest release that was read with it, in the place
+    of the one an offer names. The badge is the first offer left."""
+    sources, came = [build.get("source") or {} for build in builds], came or {}
+    refs = {source.get("ref") or "HEAD" for source in sources if source.get("kind") == "source"}
+    results = []
+    for item in update.get("results") or []:
+        name = item.get("available")
+        if name and item["kind"] == "picked-changed":
+            programs = [str((build.get("exe") or {}).get("sha256")) for build in builds]
+            if came.get("kind") == "picked" or any(name == "exe %s" % sha[:8] for sha in programs):
+                item = dict(item, available=None)
+        elif name and item["kind"] == "rebuild" and offered_ref(item) != name:
+            ref = offered_ref(item)
+            taken = came.get("kind") == "source" and ref in (came.get("ref"), "HEAD")
+            if taken or ref not in refs or any(commit[:7] == name[-7:] for commit in _commits(sources)):
+                item = dict(item, available=None)
+        elif name:
+            tag = newest or name
+            if not _is_new(tag, item.get("commit") if tag == name else None, sources) \
+                    or (item["kind"] == "rebuild" and not refs):
+                item = dict(item, available=None)
+            elif tag != name:
+                item = dict(item, available=tag, **({"ref": tag, "commit": None} if item["kind"] == "rebuild" else {}))
+        results.append(item)
+    first = next((item for item in results if item.get("available")), {})
+    return dict(update, available=first.get("available"), kind=first.get("kind"), results=results)
+
+
+def _settle(cfg, runner_id, asked=None, came=None, newest=None):
+    """After its builds have changed, the runner's record offers what is still open (_still_open). A look that ended
+    after the time `asked` knows better than came and newest. No trouble here fails an addition: its build is there."""
+    try:
+        with _lock:
+            record = get_runner(cfg, runner_id)
+            update = record.get("update") or {}
+            if update.get("results"):
+                if asked is None or (update.get("checked_epoch") or 0) > asked:
+                    came = newest = None
+                record["update"] = _still_open(update, list_builds(cfg, runner_id), came, newest)
+                _save_runner(cfg, record)
+    except Exception:
+        pass
+
+
 def _check_one(cfg, runner_id):
     record = get_runner(cfg, runner_id)
     builds = list_builds(cfg, runner_id)
@@ -1323,16 +1411,15 @@ def _check_one(cfg, runner_id):
     repo = source.get("repo")
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
-    # Nothing is offered that is in the library, whichever way it came in: also when an older one was added after it.
     sources = [build.get("source") or {} for build in builds]
-    there = {name for one in sources for name in (one.get("tag"), one.get("ref"))}
-    commits = {one.get("commit") for one in sources if one.get("kind") == "source"}
     try:
         if repo and (release_build or source.get("kind") == "github-release"):
             current = (release_build.get("source") or {}).get("tag") if release_build else None
             latest = github.latest_tag(repo)
-            available = latest if latest and latest not in there and not _held_back(latest, sources) else None
+            available = latest if latest and _is_new(latest, None, sources) else None
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
+            if release_build and not latest:
+                found[-1]["error"] = NO_NEWEST
         if repo and source_build_record:
             built = source_build_record.get("source") or {}
             ref, ref_kind = built.get("ref"), built.get("ref_kind")
@@ -1348,18 +1435,17 @@ def _check_one(cfg, runner_id):
                 except github.GitHubError as error:
                     problem = str(error)
             available = wanted = None
-            if newest_tag and newest_tag not in there and refs["tags"].get(newest_tag) not in commits \
-                    and not _held_back(newest_tag, sources):
+            if newest_tag and _is_new(newest_tag, refs["tags"].get(newest_tag), sources):
                 available = wanted = newest_tag
-            elif head and head not in commits:
+            elif head and head not in _commits(sources):
                 wanted = ref or "HEAD"
                 available = "%s@%s" % (wanted, head[:7])
             elif not (head or newest_tag or problem) and ref_kind != "commit":      # a commit never changes
                 problem = "its %s %s is no longer on GitHub" % (ref_kind or "branch or tag", ref or "HEAD")
             found.append({"runner": runner_id, "kind": "rebuild", "current": "%s@%s" % (
                 ref or "source", str(built.get("commit") or "")[:7]), "available": available})
-            if available:
-                found[-1]["ref"] = wanted               # what Rebuild asks for
+            if available:                               # what Rebuild asks for, and the commit where it is a tag
+                found[-1].update(ref=wanted, commit=refs["tags"].get(wanted))
             if problem:
                 found[-1]["error"] = problem
         if source.get("original_path"):
@@ -1396,17 +1482,16 @@ def _check_one(cfg, runner_id):
 
 def _ask_now(cfg, runner_id):
     """Look for one runner's update now and keep the answer in its record: the results of _check_one. What changed in
-    the record while GitHub was asked (a new name, a new build) stays; UnknownRunner when the runner is gone."""
+    the record while GitHub was asked (a new name, a new build) stays, and no build that came in meanwhile is offered;
+    UnknownRunner when the runner is gone."""
     asked, results = _check_one(cfg, runner_id)
-    available = next((item["available"] for item in results if item.get("available")), None)
-    kind = next((item["kind"] for item in results if item.get("available")), None)
     with _lock:
         record = get_runner(cfg, runner_id)
         record["unavailable_since"] = asked.get("unavailable_since")
-        record["update"] = {"checked_utc": _now(), "checked_epoch": time.time(), "available": available,
-                            "kind": kind, "results": results}
+        record["update"] = _still_open({"checked_utc": _now(), "checked_epoch": time.time(), "results": results},
+                                       list_builds(cfg, runner_id))
         _save_runner(cfg, record)
-    return results
+    return record["update"]["results"]
 
 
 def check_updates(cfg, runner_id=None, max_age_s=None):
@@ -1471,9 +1556,9 @@ def look_for_updates(cfg, progress=None, cancel=None):
 
 
 def _looked_words(asked):
-    """(what a look found, as sentences; how many runners have an update; of how many it is known). The sentences: the
-    updates; else that there are none, naming the runners this is true of when others could not be asked; then those,
-    with the reason. asked: [(name, results of _check_one)]."""
+    """(what a look found, as sentences; how many runners have an update; of how many there was an answer, also one that
+    names no newest release). The sentences: the updates; else that there are none, naming the runners this is true of
+    when others could not be asked; then those, with the reason. asked: [(name, results of _check_one)]."""
     updates, same, failed = [], [], {}
     for name, results in asked:
         newer = next((item for item in results if item.get("available")), None)
@@ -1492,7 +1577,7 @@ def _looked_words(asked):
         words.append("No updates found%s." % (" for " + ", ".join(same) if failed else ""))
     for problem, names in failed.items():
         words.append("%s could not be checked: %s." % (", ".join(names), problem.rstrip(".")))
-    return words, len(updates), len(updates) + len(same)
+    return words, len(updates), len(updates) + len(same) + len(failed.get(NO_NEWEST, []))
 
 
 # ---------------------------------------------------------------- remove, rename, default, caches
@@ -1515,6 +1600,7 @@ def remove_build(cfg, runner_id, key):
             record["default_build"] = remaining[0] if remaining else None
         record.get("nvprofile", {}).pop(key, None)
         _save_runner(cfg, record)
+        _settle(cfg, runner_id)                         # a pre-release that is left alone holds an older release back
     return None
 
 
