@@ -6,7 +6,7 @@ through the same title in several runners (and in several builds of one runner),
 PresentMon, checks that each run was made under the conditions it claims, and tells you which build is faster and
 whether the difference is larger than the noise.
 
-- **Status:** version 0.4.0. Tested with NVIDIA graphics cards; on AMD and Intel cards
+- **Status:** version 0.5.0. Tested with NVIDIA graphics cards; on AMD and Intel cards
   rbench uses preset b and marks the results "graphics vendor not verified". Windows 10 and 11, x64 only.
 - **rbench ships no game files and downloads none.** You need your own copy of the game and the runners you want to
   compare, and rbench recommends none: you add the ones you trust. (The Lab testing tab shows the public list of a
@@ -21,8 +21,8 @@ whether the difference is larger than the noise.
 Contents: [A real example](#a-real-example) · [Before you start](#before-you-start) · [Install](#install) ·
 [First start](#first-start-the-setup-wizard) · [Add runners](#add-runners) · [Run a benchmark](#run-a-benchmark) ·
 [Results and comparisons](#read-results-and-compare) · [What rbench does to your PC](#what-rbench-does-to-your-pc) ·
-[Troubleshooting](#troubleshooting) · [Command line](#command-line) · [Build from source](#build-rbench-from-source) ·
-[Licence](#licence-and-third-party-notices)
+[Troubleshooting](#troubleshooting) · [Command line](#command-line) ·
+[Build from source](#build-rbench-from-source) · [Licence](#licence-and-third-party-notices)
 
 The [user guide](docs/user-guide.md) describes every screen and setting; [how rbench measures](docs/method.md)
 describes the flight, the figures and the checks.
@@ -93,7 +93,7 @@ How long things take:
 2. Check the file before you start it. In PowerShell:
 
    ```
-   Get-FileHash .\rbench-0.4.0-setup.exe -Algorithm SHA256
+   Get-FileHash .\rbench-0.5.0-setup.exe -Algorithm SHA256
    ```
 
    The hash must equal the setup's line in `SHA256SUMS.txt` (upper or lower case does not matter).
@@ -134,17 +134,15 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
    is downloaded until you choose Download. Every file is checked against a pinned SHA-256 and its signer.
 4. **Frame capture.** "Test capture" starts rbench's capture helper (one administrator prompt), which checks the
    bundled PresentMon (version, hash, Intel's signature) and stops again.
-5. **First runner.** Add at least one runner (see [Add runners](#add-runners)). A runner that rbench finds already
-   installed is shown as already available.
+5. **First runner.** Add at least one runner (see [Add runners](#add-runners)).
 6. **Title profile.** The game asks for its terms and brightness on its first start. rbench needs a settings profile
-   in which you answered them yourself: it finds one in your runners' data folders, or "Play once" starts a runner in
-   a fresh folder, you answer those screens and quit, and rbench takes a copy.
+   in which you answered them yourself: pick one that rbench found, or "Play once" starts a runner in a fresh folder,
+   you answer those screens and quit, and rbench takes a copy.
 7. **Benchmark save.** Pick a manual save made in free roam (autosaves are marked as a poor choice). No usable save?
-   "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. If an installed
-   runner ships its own benchmark save, that save can be used instead (copied into rbench's data folder on this PC
-   only).
+   "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. Or use the
+   ready-made save, or import one from a folder.
 8. **Flight check.** One short flight of zone 1 (about 3 minutes) checks the hook, the plugin, the save and the
-   capture. A failure names the step that failed. You may skip it; the setup then says "not checked".
+   capture. A failure names the step that failed. You may skip it.
 9. **Done.** Add more runners, or run a benchmark.
 
 ## Add runners
@@ -152,13 +150,13 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
 Runners tab, "Add runner". A runner keeps several builds side by side; every result names the exact build.
 
 - **Pick program.** Choose a runner `.exe` you already have. rbench inspects it without starting it (a 64-bit
-  runner program of a family rbench can fly), finds its shader folder, and copies the program and its files into
-  its library. Your original folder is only read.
+  runner program of a family rbench can fly), finds its shader folder if it has one, and copies the program and its
+  files into its library. Your original folder is only read.
 - **GitHub release.** Paste a repository address such as `https://github.com/<owner>/<repo>` (or `owner/repo`).
-  rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use, and asks
-  before it downloads. It downloads only from GitHub's own hosts, checks the size and the SHA-256 that GitHub and the
-  release publish, unpacks safely and keeps only the runner's files. Installers are never run. Later, "Check for
-  updates" finds a newer release; an update adds a new build and keeps the old one.
+  rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use; nothing is
+  downloaded before you press "Download and add". It downloads only from GitHub's own hosts, checks the size and the
+  SHA-256 that GitHub and the release publish, unpacks safely and keeps only the runner's files. Installers are never
+  run. rbench looks for newer releases when it starts; "Update" adds one as a new build and keeps the old one.
 - **Build from source.** Paste a repository address and choose a tag, branch or commit (the newest release tag by
   default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools, the Windows
   SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
@@ -169,7 +167,8 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
 
 rbench recognises a runner from the program itself (its environment-variable prefix and build id), never from its
 name, and flies every runner of the family with one profile: the prefix the program uses, the log lines the family
-shares, and the settings the program itself knows.
+shares, and the settings the program itself knows. A program it cannot fly is refused, and rbench says in plain words
+why and what you can do instead.
 
 Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
 build (one administrator prompt) lets the runner set it; results show whether it was set.
@@ -220,7 +219,7 @@ the **Advanced** tab shows what the game itself reports about every 5 seconds: i
 shaders being built and hitches. rbench's own measured figures come when the run ends.
 
 **Stop** closes the runner's window, stops the capture and marks the run aborted; the remaining runs of the job are
-skipped. "Force stop" appears 60 seconds later and ends the runner at once.
+skipped. "Force stop" can be used 60 seconds later and ends the runner at once.
 
 ### A runner rbench cannot fly: the timed run
 
@@ -228,7 +227,8 @@ The card "Timed run" on the Run tab records a game that is already running: star
 program, name the scene you are going to play and press Start. After a countdown rbench records 60 seconds while
 you play, with the same capture and the same figures. It needs no hook pack, save or route, so it works with every
 runner. The scene is played by hand and the game's settings are yours, so compare timed runs only with timed runs
-of the same scene; rbench never ranks them against a flight.
+of the same scene; rbench never ranks them against a flight. Of a game that rbench's Play started, rbench also reads in
+the game's log whether frame generation was on; such a run is not ranked with one without.
 
 A timed run can also be made to the testing standard of the PortWatch Lab, a community tracker of test reports:
 its page then shows the numbers the Lab's form asks for and saves the frame-time log the form accepts. rbench
@@ -262,10 +262,11 @@ The **Compare** tab ranks runner builds:
 - The **comparability banner** groups the conditions the runs were made under:
   - **blocking** differences stop a ranking (for example the route, the zones, the preset, the save, the graphics
     card and driver, the display mode, the power source, the laptop's lid): only the largest group of builds that
-    agree is ranked, and the others are listed as "not ranked" with the fields that differ;
+    agree is ranked, and the others are listed as "not ranked" with the fields that differ. When several groups are
+    equally large, nothing is ranked. An old run that does not record a condition can be ranked, with a note, but it
+    never brings together two builds that differ in it;
   - **caveats** are named beside the lead but do not stop it (for example the hook or plugin build, the warm-up, the
-    runners' rights, rbench's version; a runner with its own built-in benchmark uses its own hook, plugin and
-    warm-up);
+    runners' rights, rbench's version);
   - **information** is only shown (for example the runner build itself).
 - **Invalid runs** are listed apart with their reason, unless you tick "Include invalid runs".
 
@@ -278,8 +279,9 @@ The **Advanced** tab lists every run and every zone in one table with all their 
 and keep your filters under a name. Select a row to see that flight frame by frame: each candle is one second of a
 zone (the whole run is drawn in longer stretches, and the chart says how long), and what the game's own log says
 (shaders being built, hitches) is marked on the same time line. Up to four runs can be
-laid over each other for one zone, to see in which seconds one is slower. A change in percent is against a base you
-pick; this tab never ranks, Compare does. While a run flies, its Live view shows what the game itself reports.
+laid over each other for one zone, to see in which seconds one is slower. "Map" is a coloured table with one row for
+each run and one column for each zone. A change in percent is against a base you pick; this tab never ranks, Compare
+does. While a run flies, its Live view shows what the game itself reports.
 
 ## What rbench does to your PC
 
@@ -289,21 +291,21 @@ pick; this tab never ranks, Compare does. While a run flies, its Live view shows
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes; movable in Settings), `snapshots\` (copies of your save and profile), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (each runner's main save and its backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
 
 rbench never writes into the game's folder, a runner's original folder, your own data folders and saves (it only
-copies from them) or the folders of an installed runner, and it changes no Windows setting (power plan, display mode, graphics
-driver settings) except the NVIDIA profile when you apply it.
+copies from them) or the folders of an installed runner, and it changes no Windows setting (power plan, display mode,
+graphics driver settings) except the NVIDIA profile when you apply it.
 
 **Processes and rights.**
 
 - `rbench.exe` runs with your normal rights. It holds the window, the engine and a small web server for its own page
   that listens on `127.0.0.1` only (a one-time secret and a session cookie; no other PC can reach it).
 - **Runners** start with standard rights (also when rbench itself runs as administrator, unless you change that in
-  Settings, Advanced) inside a Windows job object, so they end when rbench ends. While a run is live, rbench keeps the
+  Settings, Runs) inside a Windows job object, so they end when rbench ends. While a run is live, rbench keeps the
   PC awake, and it stops the run at once when the game or another runner is started.
 - **Frame capture:** `rbench-capture.exe` is the only part with administrator rights (one prompt per app session).
   It runs only the bundled, signature-checked PresentMon, which records the frames of processes with the runner's
@@ -316,7 +318,7 @@ driver settings) except the NVIDIA profile when you apply it.
 
 | Host | What for | When |
 | --- | --- | --- |
-| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of VISE and of VIrage's flight file | when you add or update a runner, download VISE, or run `rbench-cli virage install`; update checks at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
+| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when rbench starts, at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
@@ -330,13 +332,13 @@ driver settings) except the NVIDIA profile when you apply it.
 The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 
 - **"The data folder cannot be used"**: its path has a space or a non-ASCII letter, or is too long. Choose a folder
-  such as `C:\rbench-data` in Setup, step 1, or in Settings, Folders.
+  such as `C:\rbench-data` in Setup, step 1.
 - **The capture test fails, or a run says the capture is not ready**: the administrator prompt was declined (choose
   "Test capture" again and answer Yes), or a capture of an earlier session is left over (Settings, Frame capture,
   "Clean up"). From a source checkout the capture needs a console started as administrator.
-- **The hook or the plugin did not load** (flight check or run): "Verify hook pack" in Settings, and check that the
-  runner build passed detection. An antivirus program may have removed or blocked a file of the hook pack or of
-  rbench's proxy: restore it, or reinstall rbench.
+- **The hook or the plugin did not load** (flight check or run): press "Verify" beside "Hook pack" in Settings, and
+  check that the runner build passed detection. An antivirus program may have removed or blocked a file of the hook
+  pack or of rbench's proxy: restore it, or reinstall rbench.
 - **The save does not start in free roam** (the flight check fails before zone 1, or the camera is not on the
   route): load the save in the game yourself. If it starts in a mission or a cut-scene, make a new manual save in free
   roam (Setup, step 7, "Play once to make a save").
@@ -353,7 +355,12 @@ The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 
 ## Command line
 
-`rbench-cli.exe` in the install folder runs the same engine without the window:
+`rbench-cli.exe` in the install folder runs the same engine without the window. Windows does not find it by its name
+alone. Open PowerShell and type this line first, in every new PowerShell window; then the commands work as written:
+
+```
+Set-Alias rbench-cli "C:\Program Files\rbench\rbench-cli.exe"
+```
 
 | Command | What it does |
 | --- | --- |
@@ -371,13 +378,13 @@ The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 The installed `rbench-cli` uses the capture helper like the app. Every command and option is in the
 [user guide](docs/user-guide.md#command-line).
 
-**Flying without a save: a first version.** A flight normally starts from your benchmark save. The command line has
-a first version of a second way. `rbench-cli virage install` downloads VIrage's flight file (a file of the VIrage
-project, GPL-3.0-or-later; it is no part of rbench). `rbench-cli run <runner> --provider virage` then starts a new
-game with it and flies the same route, with no save. The flight file and rbench's proxy have flown this way in one
-trial, started by hand, on one PC that has no antivirus program. The command itself has not flown a game yet, and
-nothing more is proven. The window does not offer it, and the benchmark save stays the default and the recommended
-way for now. Runs made this way are never ranked with runs from a save. The
+**New: flying without a save, a first version.** A flight normally starts from your benchmark save. The command line,
+and only the command line, now has a first version of a second way. `rbench-cli virage install` downloads VIrage's
+flight file (a file of the VIrage project, GPL-3.0-or-later; it is no part of rbench).
+`rbench-cli run <runner> --provider virage` then starts a new game with it and flies the same route, with no save.
+Results made this way are ranked apart: never with runs from a save. The flight file and rbench's proxy have flown
+this way in one trial, started by hand, on one PC that has no antivirus program. The command itself has not flown a
+game yet, and nothing more is proven, so the benchmark save stays the default and the recommended way for now. The
 [user guide](docs/user-guide.md#flying-without-a-save) has the steps.
 
 ## Build rbench from source

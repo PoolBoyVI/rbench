@@ -16,8 +16,8 @@ body:
     id: version
     attributes:
       label: rbench version
-      description: Shown under About, or in the first line of `rbench-cli --help`.
-      placeholder: "0.4.0"
+      description: Shown under About, or at the top of `rbench-cli --help`.
+      placeholder: "0.5.0"
     validations:
       required: true
   - type: input
@@ -35,8 +35,10 @@ body:
         - Install or uninstall
         - Setup wizard
         - Runners (adding, updating, building)
+        - Lab testing
         - A benchmark run
         - Results or Compare
+        - Advanced
         - Settings or About
         - Command line (rbench-cli)
         - Other

@@ -118,16 +118,16 @@ it measures from outside the game, as in every run, and checks afterwards that n
 
 ## 2. How the flight gets into a runner
 
-The runners do not start the hook themselves. rbench copies the runner build's files into a **host folder** of its
-own library (one stable folder per build, so that the runner's warm shader cache stays valid) and puts its own small
+The runners do not start the hook themselves. rbench copies the runner build's files into a **host folder** of its own
+library (one stable folder per build, so that the runner's warm shader cache stays valid) and puts its own small
 `xinput1_4.dll` beside the runner's program: the **proxy** (C source in `proxy\`). The runner loads it at start, as it
 loads the system's game-controller library (a runner that loads that library by its own code, a little later, takes
-the proxy the same way; rbench accepts such a runner when its program shows that it does, and says so). When the run's environment asks for it, the proxy loads the hook from the
-run's own `shvi\` folder (the core, its native table and the plugin, copied from the verified hook pack, with the
-hook's overlay and crash helper switched off) and calls its documented start function; the hook then loads the
-plugin. Without that environment the proxy only passes controller calls on to Windows. This way is the provider
-`shvi`. A second way, `vise`, loads the same plugin through the VISE runtime (downloaded on request); it is less
-proven and used only when chosen. Both start from the benchmark save.
+the proxy the same way; rbench accepts such a runner when its program shows that it does, and says so). When the run's
+environment asks for it, the proxy loads the hook from the run's own `shvi\` folder (the core, its native table and
+the plugin, copied from the verified hook pack, with the hook's overlay and crash helper switched off) and calls its
+documented start function; the hook then loads the plugin. Without that environment the proxy only passes controller
+calls on to Windows. This way is the provider `shvi`. A second way, `vise`, loads the same plugin through the VISE
+runtime (downloaded on request); it is less proven and used only when chosen. Both start from the benchmark save.
 
 The third provider, `virage`, is the one that starts a new game. It uses the same proxy in the same host folder as
 `shvi`: a host folder of its own would make the first flight of every build slow again, because the folder is part
@@ -217,10 +217,11 @@ bundled PresentMon after checking its hash and signature, writes into its own fo
 afterwards. When rbench itself runs as administrator, PresentMon is started directly. Each run records which way was
 used (`capture.backend`).
 
-PresentMon writes one row per call of the DXGI `Present` function by any process with that program name. The columns used are the process id, the swap chain, `QPCTime` (the counter value at the start
-of the `Present` call, the same clock as the plugin's events), `msBetweenPresents`, `Dropped`, `PresentMode`,
-`AllowsTearing`, `msInPresentAPI` and `msGPUActive`. Before the stop command rbench reads the trace session's own
-counters of lost events and buffers, because PresentMon does not report them when it is stopped from outside.
+PresentMon writes one row per call of the DXGI `Present` function by any process with that program name. The columns
+used are the process id, the swap chain, `QPCTime` (the counter value at the start of the `Present` call, the same
+clock as the plugin's events), `msBetweenPresents`, `Dropped`, `PresentMode`, `AllowsTearing`, `msInPresentAPI` and
+`msGPUActive`. Before the stop command rbench reads the trace session's own counters of lost events and buffers,
+because PresentMon does not report them when it is stopped from outside.
 
 PresentMon runs at high priority, with Windows' power-saving slowdown switched off for it: what it cannot read in
 time Windows drops, and the frames with it. The run record keeps the processor time it used and its priority next
@@ -377,7 +378,7 @@ figures, a failed or aborted run).
 
 | Group | What it checks | Fails when | Warns when |
 | --- | --- | --- | --- |
-| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; how full the graphics card's memory was (`run.video_memory`) | no pass finished; the PC ran on battery; the frames could not be seen | some passes missing; a flag (busy PC, runner ended by force, lid opened or closed during the run, ...); 95 % or more of the card's memory in use |
+| `run` | every planned measured pass finished; the run's flags; the power source; the game's frames could be seen on a screen at the start and at the end; how full the graphics card's memory was (`run.video_memory`); that the weather stayed as set (`run.weather`) and, where a job asked for one, that the game showed it (`run.weather_asked`, `run.rain`) | no pass finished; the PC ran on battery; the frames could not be seen | some passes missing; a flag (busy PC, runner ended by force, lid opened or closed during the run, ...); 95 % or more of the card's memory in use; the weather changed on the way, or was not the one asked for |
 | `conditions` | the runner's log proves the preset: output and render size, upscaler and mode, DLSS model, frame generation, Reflex, frame-rate request and cap, console profile, ray tracing, the settings line, refused settings, data and cache folders, shader replacement, variables | a condition is proven wrong | a mod was loaded, Streamline not in use, a variable the preset does not name |
 | `title` | the six pinned settings as the runner put them in; the game's start values are Series X; the game's settings file; the settings profile container; the temporal anti-aliasing field | a pin off its value; another console's start values | the container missing or rewritten; the temporal anti-aliasing field not the game's own value |
 | `clean` | per measured pass, inside its window: no pipelines being made, no dropped draws, no hitch line, no exception report | pipelines made, draws dropped or an exception inside a measured pass | a hitch line |
@@ -404,7 +405,8 @@ and the flight's own events prove the flight. A run flown by a version that this
 2. **The metric is the mean of zones.** The pooled frame rate is shown as information and never decides.
 3. **A build's figure is the median of its valid repeats.** Invalid repeats are left out unless "Include invalid
    runs" is ticked; a repeat whose blocking conditions differ from its build's other repeats is left out with the
-   field named. The same median is taken for the median frame time, the 1 % low and each zone.
+   field named. The repeats that stay are the largest set that agrees; of several equally large ones, the one with
+   the repeat flown first. The same median is taken for the median frame time, the 1 % low and each zone.
 4. **Repeat spread** = 100 x (largest - smallest) / median of the valid repeats' mean of zones (and the same for the
    median frame time); unknown with one valid repeat.
 5. **A lead** between the first and the second build is called when the first's mean of zones is ahead by at least
@@ -422,7 +424,8 @@ and the flight's own events prove the flight. A run flown by a version that this
      timed runs whether the frame rate counts generated pictures, where the game's log says it;
      and the game's settings in force when both runs prove them and they differ. Builds are ranked together only when
      they agree in all of them; the largest such group is ranked when it is the only largest one, and the others are
-     listed "not ranked" with the fields that differ.
+     listed "not ranked" with the fields in which they differ from it. When several groups are the largest, nobody is
+     ranked. The order in which the runs were chosen does not decide who is ranked together.
    - **caveat**: warm state, hook build, plugin build, runner rights, rbench's version, and the game's settings in
      force when one run cannot prove them. A caveat never stops a ranking; it is named beside the lead.
    - **information**: the runner build, the save kind, whether the graphics vendor is verified. Only shown.
@@ -430,6 +433,14 @@ and the flight's own events prove the flight. A run flown by a version that this
    A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block. One
    exception: a run that started a new game is kept apart from a run that records no save, because that run flew
    from a save.
+
+   A missing value is no bridge either. Among the builds that are ranked, every blocking field has at most one
+   recorded value, and so have the game's settings in force where they are proven. An old run that does not record
+   the weather is ranked with builds that agree with each other, with the caveat beside the lead; it never brings a
+   flight in kept weather and one in changed weather into one ranking. Such a run can fit more than one group. When
+   that leaves several largest groups, nobody is ranked. The reason then names the builds that fit more than one
+   group, or says how many they are when there are more than three. The repeats of a build follow the same rule, here
+   and where the Advanced tab takes a build as the base.
 
    A flight that starts a new game is never ranked with a flight from a save: its save is "none (new game)", its hook
    is the flight file, and its route fingerprint is of another kind, which also covers the flight file that flew. Two
@@ -470,7 +481,8 @@ files, it is a field of the comparison's conditions.
   the full output and let the desktop compositor scale it, others present at the screen's size; on a laptop the
   picture may also be copied to the adapter that drives the panel. The report shows the present modes. Only a screen
   of the output's size on the graphics card that renders removes this.
-- **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps. The `cap` check and the comparison catch zones where a cap shaped the result.
+- **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps. The `cap` check and
+  the comparison catch zones where a cap shaped the result.
 - **Runner rights.** Runners started with standard rights do not write NVIDIA's shader-heap driver profile unless it
   is applied once per build; the check `runner.nvprofile` and the field "runner rights" show it.
 - **The laptop's lid.** A closed laptop cools differently from an open one; the lid is a blocking field.
