@@ -433,10 +433,7 @@ class Client:
                 entry["max_age"] = _max_age(response.headers)
                 self._cache_write(url, entry)
                 return entry["data"]
-            try:
-                body = fetch.read_capped(response, MAX_JSON_BYTES)
-            except fetch.FetchError as error:
-                raise Unreachable("GitHub's answer broke off: %s" % error) from None
+            body = _whole_answer(response, MAX_JSON_BYTES)
         finally:
             response.close()
         if status == 200:
@@ -482,7 +479,7 @@ class Client:
                 raise ApiError(str(error)) from None
             try:
                 status, location = response.status, response.header("location")
-                body = fetch.read_capped(response, 1 << 16) if status not in fetch.REDIRECTS and status != 200 else b""
+                body = _whole_answer(response, 1 << 16) if status not in fetch.REDIRECTS and status != 200 else b""
             finally:
                 response.close()
             if status in fetch.REDIRECTS and location:
@@ -520,7 +517,7 @@ class Client:
         try:
             status = response.status
             kind = response.header("content-type", "")
-            body = fetch.read_capped(response, MAX_REFS_BYTES)
+            body = _whole_answer(response, MAX_REFS_BYTES)
         finally:
             response.close()
         if status in (401, 404):
@@ -561,6 +558,14 @@ class Client:
                 expected = value
                 checked_by.append(label)
         return {"sha256": expected, "checked_by": checked_by, "problems": problems}
+
+
+def _whole_answer(response, max_bytes):
+    """The body of an answer; Unreachable when it breaks off while it is read (or is longer than max_bytes)."""
+    try:
+        return fetch.read_capped(response, max_bytes)
+    except fetch.FetchError as error:
+        raise Unreachable("GitHub's answer could not be read: %s" % error) from None
 
 
 def answer_error(status, headers, body, what):

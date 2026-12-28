@@ -141,6 +141,9 @@
             value => put({advanced: {runner_rights: value}})))));
   }
 
+  const RUNNERS_LOOK = "no update known; with the switch above on, rbench looks when it starts, if the last look is "
+    + "over 6 hours old";
+
   function updatesCard(ctx, settings, app, runners) {
     const result = slot();
     const updates = settings.updates || {};
@@ -158,7 +161,10 @@
           if (error.extra && error.extra.url) result.append(h("p", {class: "small mt8"}, "Release page: ", RB.githubLink(error.extra.url)));
           else result.append(RB.errorBox(error, "No update"));
         }
-      }, "primary")) : RB.statusLine("good", "rbench is up to date", data.detail || data.error || null));
+      }, "primary"))
+      // An answered check names the newest version. Without one nothing was learned: no network, or a run is on.
+      : data.version ? RB.statusLine("good", "rbench is up to date", data.detail || null)
+      : RB.statusLine("info", "rbench could not check for a new version", data.detail || data.error || null));
     const checkedWords = utc => `${app ? app.version : "-"}${utc ? ", last checked " + RB.stamp(utc) : ""}`;
     const checked = h("div", {class: "muted small break"}, checkedWords(updates.last_check_utc));
     return card("Updates",
@@ -169,14 +175,15 @@
           // The line beside the button follows the check just made (the page's own copy is from when it opened).
           if (data && data.checked_utc) checked.textContent = checkedWords(data.checked_utc);
           showUpdate(data);
+          RB.refreshState();                     // the line above every tab comes or goes with this answer
         })),
       result,
-      row("Runners", runnerUpdates ? `${runnerUpdates} update${runnerUpdates === 1 ? "" : "s"} available` : "checked every 6 hours; no update known", RB.button("Show", () => RB.go("runners"))));
+      row("Runners", runnerUpdates ? `${runnerUpdates} update${runnerUpdates === 1 ? "" : "s"} available` : RUNNERS_LOOK, RB.button("Show", () => RB.go("runners"))));
   }
 
   function privacyCard() {
     return card("Privacy and logs",
-      row("Telemetry", "none. Network only when you ask: GitHub (runners, VISE, update check), portwatch-vi.xyz (the Lab testing list), Microsoft NuGet and NVIDIA's GitHub (runtimes)", null),
+      row("Telemetry", "none. Network only for what you ask, plus the update checks: GitHub (runners, VISE, update checks), portwatch-vi.xyz (the Lab testing list), Microsoft NuGet and NVIDIA's GitHub (runtimes)", null),
       row("Logs", "app.log, api.log, broker.log", RB.action("Open logs", () => RB.api.post("/api/logs/open"))),
       row("Diagnostics", "versions and checks without paths or names", RB.action("Copy", async () => {
         const data = await RB.api.get("/api/diagnostics");

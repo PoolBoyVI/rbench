@@ -860,9 +860,10 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                 record["detected"] = {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                       "family": detection.get("family") or "larp",
                                       "build_id": detection.get("build_id")}
-            update = record.get("update") or {}
-            if added and update.get("available") and update.get("available") in (
-                    (build.get("source") or {}).get("tag"), (build.get("source") or {}).get("commit")):
+            update, built = record.get("update") or {}, build.get("source") or {}
+            if added and update.get("available") and update.get("available") in (    # as _check_one names them
+                    built.get("tag"), built.get("commit"), built.get("ref"),
+                    "%s@%s" % (built.get("ref") or "HEAD", str(built.get("commit") or "")[:7])):
                 record["update"] = dict(update, available=None)
         _save_runner(cfg, record)
         return {"runner": runner_id, "build": key, "added": added, "label": build.get("label")}
@@ -1310,44 +1311,74 @@ def _check_one(cfg, runner_id):
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
         if repo and source_build_record:
             built = source_build_record.get("source") or {}
-            ref = built.get("ref")
+            ref, ref_kind = built.get("ref"), built.get("ref_kind")
             refs = github.ls_remote(repo)
-            head = refs["tags"].get(ref) or refs["branches"].get(ref) if ref else refs.get("head")
-            newest_tag = None
-            if ref in refs["tags"]:
+            head = refs["tags"].get(ref) or refs["branches"].get(ref) if ref not in (None, "", "HEAD") \
+                else refs.get("head")
+            newest_tag = problem = None
+            if ref in refs["tags"] or ref_kind == "tag":
                 try:
                     newest_tag = github.latest_tag(repo)
-                except github.GitHubError:
-                    newest_tag = None
+                except github.NotFound:                 # tags, and no page of releases
+                    pass
+                except github.GitHubError as error:
+                    problem = str(error)
             available = None
             if newest_tag and newest_tag != ref:
                 available = newest_tag
             elif head and head != built.get("commit"):
                 available = "%s@%s" % (ref or "HEAD", head[:7])
+            elif not (head or newest_tag or problem) and ref_kind != "commit":      # a commit never changes
+                problem = "its %s %s is no longer on GitHub" % (ref_kind or "branch or tag", ref or "HEAD")
             found.append({"runner": runner_id, "kind": "rebuild", "current": "%s@%s" % (
                 ref or "source", str(built.get("commit") or "")[:7]), "available": available})
+            if problem:
+                found[-1]["error"] = problem
         if source.get("original_path"):
             path = source["original_path"]
-            changed = None
+            changed = problem = None
             if os.path.isfile(path):
-                info = os.stat(path)
-                if info.st_size != source.get("original_bytes") or info.st_mtime_ns != source.get("original_mtime_ns"):
-                    sha = fetch.sha256_file(path)
-                    known = {(build.get("exe") or {}).get("sha256") for build in builds}
-                    changed = None if sha in known else "exe %s" % sha[:8]
+                try:
+                    info = os.stat(path)
+                    if info.st_size != source.get("original_bytes") \
+                            or info.st_mtime_ns != source.get("original_mtime_ns"):
+                        sha = fetch.sha256_file(path)
+                        known = {(build.get("exe") or {}).get("sha256") for build in builds}
+                        changed = None if sha in known else "exe %s" % sha[:8]
+                except OSError as error:
+                    problem = "its program cannot be read (%s)" % (error.strerror or type(error).__name__)
+            elif not repo:                              # one from GitHub was asked for there
+                problem = "the program it was picked from is no longer there"
             found.append({"runner": runner_id, "kind": "picked-changed", "current": source.get("file_name"),
                           "available": changed,
                           "text": ("%s changed since it was added: add it as a new build?" % source.get("file_name"))
                           if changed else None, "missing": not os.path.isfile(path)})
+            if problem:
+                found[-1]["error"] = problem
         if repo:
             record["unavailable_since"] = None
     except (github.NotFound, github.Blocked) as error:
         record["unavailable_since"] = record.get("unavailable_since") or _now()
         found.append(_unavailable_result(runner_id, "release" if release_build else "rebuild", error, record))
-    except github.GitHubError as error:
+    except Exception as error:                          # no answer, or other trouble: the next runner is still asked
         found.append({"runner": runner_id, "kind": "release" if release_build else "rebuild", "current": None,
-                      "available": None, "error": str(error)})
+                      "available": None, "error": str(error) or type(error).__name__})
     return record, found
+
+
+def _ask_now(cfg, runner_id):
+    """Look for one runner's update now and keep the answer in its record: the results of _check_one. What changed in
+    the record while GitHub was asked (a new name, a new build) stays; UnknownRunner when the runner is gone."""
+    asked, results = _check_one(cfg, runner_id)
+    available = next((item["available"] for item in results if item.get("available")), None)
+    kind = next((item["kind"] for item in results if item.get("available")), None)
+    with _lock:
+        record = get_runner(cfg, runner_id)
+        record["unavailable_since"] = asked.get("unavailable_since")
+        record["update"] = {"checked_utc": _now(), "checked_epoch": time.time(), "available": available,
+                            "kind": kind, "results": results}
+        _save_runner(cfg, record)
+    return results
 
 
 def check_updates(cfg, runner_id=None, max_age_s=None):
@@ -1371,15 +1402,68 @@ def check_updates(cfg, runner_id=None, max_age_s=None):
         if live or recent:
             found += update.get("results") or []
             continue
-        record, results = _check_one(cfg, identifier)
-        available = next((item["available"] for item in results if item.get("available")), None)
-        kind = next((item["kind"] for item in results if item.get("available")), None)
-        record["update"] = {"checked_utc": _now(), "checked_epoch": time.time(), "available": available,
-                            "kind": kind, "results": results}
-        with _lock:
-            _save_runner(cfg, record)
-        found += results
+        try:
+            found += _ask_now(cfg, identifier)
+        except UnknownRunner:                           # removed meanwhile
+            if runner_id:
+                raise
     return found
+
+
+def look_for_updates(cfg, progress=None, cancel=None):
+    """"Check for updates" on the Runners tab, as a task: every runner of the library is asked now, whenever the last
+    look was. {asked, of, updates, message}: the message is the line the page shows (_looked_words). Never during a
+    run: a benchmark that starts meanwhile ends the look before the next runner. Never installs anything. A look that
+    learned nothing of any runner has failed: LibraryError with the same line."""
+    ids = runner_ids(cfg)
+    asked, stopped = [], False
+    for number, runner_id in enumerate(ids, 1):
+        _check_cancel(cancel)
+        stopped = run_live(cfg)
+        if stopped:
+            break
+        try:
+            record = get_runner(cfg, runner_id)
+            name = record.get("display_name") or record.get("name") or runner_id
+            _report(progress, line="looking for updates of %s (%d of %d)" % (name, number, len(ids)))
+            asked.append((name, _ask_now(cfg, runner_id)))
+        except UnknownRunner:                           # removed meanwhile
+            continue
+        except Exception as error:                      # one runner's trouble does not end the look
+            asked.append((name, [{"error": str(error) or type(error).__name__}]))
+    words, updates, learned = _looked_words(asked)
+    if stopped:
+        words.insert(0, "Stopped, because a benchmark or Play started: %d of %d runners were checked."
+                     % (len(asked), len(ids)))
+    message = " ".join(words) or "There is no runner in your library yet."
+    if words and not learned:
+        raise LibraryError(message)
+    return {"asked": len(asked), "of": len(ids), "updates": updates, "message": message}
+
+
+def _looked_words(asked):
+    """(what a look found, as sentences; how many runners have an update; of how many it is known). The sentences: the
+    updates; else that there are none, naming the runners this is true of when others could not be asked; then those,
+    with the reason. asked: [(name, results of _check_one)]."""
+    updates, same, failed = [], [], {}
+    for name, results in asked:
+        newer = next((item for item in results if item.get("available")), None)
+        problem = next((item["error"] for item in results if item.get("error")), None)
+        if newer:
+            updates.append("%s (%s)" % (name, "its program has changed" if newer["kind"] == "picked-changed"
+                                        else newer["available"]))
+        elif problem or not results:
+            failed.setdefault(problem or "rbench has no build of it to compare with", []).append(name)
+        else:
+            same.append(name)
+    words = []
+    if updates:
+        words.append("%d update%s found: %s." % (len(updates), "" if len(updates) == 1 else "s", ", ".join(updates)))
+    elif same:
+        words.append("No updates found%s." % (" for " + ", ".join(same) if failed else ""))
+    for problem, names in failed.items():
+        words.append("%s could not be checked: %s." % (", ".join(names), problem.rstrip(".")))
+    return words, len(updates), len(updates) + len(same)
 
 
 # ---------------------------------------------------------------- remove, rename, default, caches

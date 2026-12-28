@@ -13,7 +13,7 @@
   const CHECK_WORDS = {runner: "Runner build", modules: "Engine modules", elevated: "Administrator rights",
                        lock: "No other run holds the data folder", processes: "No game, runner or build is running",
                        "work-folder": "Work folder", display: "Display on and shown", game: "Game file",
-                       presentmon: "PresentMon", vendor: "Graphics vendor", host: "Runner host folder",
+                       presentmon: "PresentMon", vendor: "Hook pack", host: "Runner host folder",
                        profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power",
                        "capture-leftover": "No frame capture left over from an earlier run", job: "No other job is running",
                        "analysis-modules": "Analysis modules", proxy: "Flight hook loader"};

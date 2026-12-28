@@ -569,6 +569,10 @@ class Builds(ServerBase):
                         {"Location": self.server.base + "/%s/releases/tag/v0.7.7" % REPO})
         self.assertEqual(library.check_updates(self.cfg, "example-runner")[0]["available"], "v0.7.7")
         self.assertEqual(library.get_runner(self.cfg, "example-runner")["update"]["kind"], "rebuild")
+        self.commit = newer
+        self.plan_ = self.plan("v0.7.7")
+        self.run_build(Replay(self))
+        self.assertIsNone(library.get_runner(self.cfg, "example-runner")["update"]["available"], "it is there now")
 
     def test_rebuild_of_a_branch_follows_its_head(self):
         self.commit = MAIN_COMMIT
@@ -580,6 +584,10 @@ class Builds(ServerBase):
                         {"Content-Type": "application/x-git-upload-pack-advertisement"},
                         refs_body({"v0.7.6": TAG_COMMIT}, {"main": moved}))
         self.assertEqual(library.check_updates(self.cfg, "example-runner")[0]["available"], "main@%s" % moved[:7])
+        self.commit = moved
+        self.plan_ = self.plan("main")
+        self.run_build(Replay(self))
+        self.assertIsNone(library.get_runner(self.cfg, "example-runner")["update"]["available"], "it is there now")
 
     def test_an_unknown_failure(self):
         with self.assertRaises(source_build.SourceBuildError) as caught:

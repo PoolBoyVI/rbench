@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -350,6 +351,19 @@ class LatestTagAndRefs(ServerCase):
         with self.assertRaises(github.ApiError):
             github.parse_refs_advertisement(b"00zzbroken")
         self.assertEqual(github.parse_refs_advertisement(b"0000")["tags"], {})
+
+    def test_an_answer_that_breaks_off_is_an_error_of_github_too(self):
+        # Every caller waits for the errors of this module: one of fetch's went past them.
+        self.server.add("/example-owner/alder.git/info/refs?service=git-upload-pack", 200,
+                        {"Content-Type": "application/x-git-upload-pack-advertisement"}, b"0000")
+        self.server.add("/example-owner/alder/releases/latest", 500, {}, b"sorry")
+        self.server.add("/api/repos/example-owner/alder", 200, {}, fx.load("repo"))
+        with mock.patch.object(fetch.Response, "read", side_effect=ConnectionResetError("reset by the other side")):
+            for ask in (self.client.ls_remote, self.client.latest_tag, self.client.repo_info):
+                with self.subTest(ask=ask.__name__), self.assertRaises(github.Unreachable) as caught:
+                    ask("example-owner/alder")
+                self.assertIn("GitHub's answer could not be read", str(caught.exception))
+                self.assertIn("reset by the other side", str(caught.exception))
 
 
 class ReleaseFlow(ServerCase):

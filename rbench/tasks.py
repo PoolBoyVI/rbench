@@ -3,7 +3,8 @@
 """Tasks: the long actions outside a job, in one registry (design 7.3.5, 7.3.9).
 
 A task is a download, an unpack, a source build, a runtime install, a snapshot, a "Play once", a data-folder move,
-an NVIDIA profile, the VISE download, a clean-up, a timed run or the reading of runs' frames for the Advanced page.
+an NVIDIA profile, the VISE download, a clean-up, a timed run, the reading of runs' frames for the Advanced page or
+the look for the runners' updates.
 Each runs on a thread of its own; the API answers {task} at once and the page follows the task_* events (design
 7.3.4):
 
@@ -33,7 +34,7 @@ import time
 from . import events
 
 KINDS = ("download", "unpack", "build", "runtimes", "snapshot", "play", "move", "nvprofile", "vise", "cleanup",
-         "timed", "frames")
+         "timed", "frames", "updates")
 STATUSES = ("running", "ok", "failed", "cancelled")
 PROGRESS_FIELDS = ("bytes", "total", "compiled", "line")
 KEEP_FINISHED = 50

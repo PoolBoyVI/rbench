@@ -469,12 +469,17 @@
     if (found && found.color) return found.color;
     return looseColor(id);
   };
-  const SOURCE_WORDS = {release: "GitHub release", "github-release": "GitHub release", source: "built here",
+  const SOURCE_WORDS = {release: "GitHub release", source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
                         library: "library"};
   // How a runner (or build) came into the library, in words.
   RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
-  RB.runnerSource = runner => (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
+  // The library's names for where a runner comes from, and those its builds have (rbench/library.py, source_build.py).
+  const RUNNER_SOURCES = {"github-release": "release", "github-source": "source"};
+  RB.runnerSource = runner => {
+    const kind = (runner && runner.source && runner.source.kind) || (runner && runner.kind) || null;
+    return RUNNER_SOURCES[kind] || kind;
+  };
   RB.isLibrary = runner => !!runner && runner.kind === "library";
   RB.buildOf = (runner, key) => ((runner && runner.builds) || []).find(b => b.key === key) || null;
   RB.defaultBuild = runner => RB.buildOf(runner, runner && runner.default_build) || ((runner && runner.builds) || [])[0] || null;
@@ -896,9 +901,9 @@
       text = job.stop ? "Stopping" : `Running ${index || 1} of ${job.planned.length || (job.current && job.current.of) || "?"}`;
     } else if (app && app.busy) { kind = "busy"; text = app.busy.play ? "Play once running" : "Busy"; }
     else if (busyTasks.length) {
-      // The Advanced tab's reading of frames says what it does; every other task keeps "Working: <its kind>".
+      // Reading frames and looking for updates say what they do; every other task keeps "Working: <its kind>".
       const task = busyTasks[0].kind;
-      kind = "busy"; text = task === "frames" ? RB.taskWords(task) : `Working: ${RB.words(task)}`;
+      kind = "busy"; text = ["frames", "updates"].includes(task) ? RB.taskWords(task) : `Working: ${RB.words(task)}`;
     }
     else if (app && !app.setup_done) { kind = "warn"; text = "Setup incomplete"; }
     if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }
@@ -1019,7 +1024,8 @@
 
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
                       snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
-                      vise: "VISE download", cleanup: "Clean-up", timed: "Timed run", frames: "Reading frames"};
+                      vise: "VISE download", cleanup: "Clean-up", timed: "Timed run", frames: "Reading frames",
+                      updates: "Looking for updates"};
   // A task whose outcome was dealt with where it was started: no other screen shows its box any more.
   RB.dismissTask = id => {
     const task = live.tasks.get(id);
@@ -1029,7 +1035,8 @@
   // A task's progress with Cancel (POST /api/tasks/<id>/cancel); onDone(record) once it has ended. The panel is
   // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a
   // screen reader hears only the short status line (aria-live), not the whole panel again. Cancel becomes Dismiss
-  // when the task ends (the focus moves along when Cancel had it).
+  // when the task ends (the focus moves along when Cancel had it). opts.answer: the user waits for the sentence at
+  // the end, so the log goes when it is there.
   RB.taskPanel = (ctx, taskId, opts = {}) => {
     const statusIcon = h("span", {class: "row"});
     const what = h("b");
@@ -1079,6 +1086,7 @@
       }
       if (!running) {
         bar.hidden = task.status !== "ok";       // a bar that stands still partway says nothing: the words do
+        if (opts.answer) log.hidden = true;
         message.hidden = !task.message;
         message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
         const said = RB.counted(task.message);

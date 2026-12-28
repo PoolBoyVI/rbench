@@ -7,11 +7,14 @@ schema rbench-settings-1 (design 7.3.2):
 
     {"schema": "rbench-settings-1", "setup_done": false, "game_exe": "<absolute path, local only>",
      "library_dir": null, "runs_dir": null, "capture": {"backend": "auto"},
-     "updates": {"check": true, "last_check_utc": null},
+     "updates": {"check": true, "last_check_utc": null, "found_version": null, "found_url": null},
      "save": {"active": null}, "profile": {"active": null},
      "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
                   "provider": "shvi", "input": "keys"},
      "advanced": {"runner_rights": "standard"}}
+
+updates.found_version and found_url are the newer rbench that the last answered update check found, and its release
+page (null: it found none); api.py writes them and shows them at a start that asks nothing.
 
 defaults.preset null means "by graphics vendor" (presets.default_preset_name). cfg = these keys plus work_dir (the
 data root) and fake, plus the keys the other modules still read from the configuration of the command-line tool this
@@ -58,6 +61,8 @@ _RUNNER_KEYS = {"exe": True, "cache_dir": True, "shader_replace": False, "source
 SETTINGS_KEYS = ("schema", "setup_done", "game_exe", "library_dir", "runs_dir", "capture", "updates", "save",
                  "profile", "defaults", "advanced")
 _SETTINGS_BLOCKS = ("capture", "updates", "save", "profile", "defaults", "advanced")
+# Not read as %NAME% references: what an update check found is shown as it is, or not at all.
+_AS_WRITTEN = ("config.updates.found_version", "config.updates.found_url")
 # Keys of the old configuration form that the engine's other modules still read.
 LEGACY_KEYS = ("work_dir", "presentmon_exe", "presentmon_sha256", "fake", "runners", "profile_container", "vise")
 _TOP_KEYS = tuple(dict.fromkeys(SETTINGS_KEYS + LEGACY_KEYS))
@@ -78,7 +83,7 @@ def default_settings():
         "library_dir": None,
         "runs_dir": None,
         "capture": {"backend": "auto"},
-        "updates": {"check": True, "last_check_utc": None},
+        "updates": {"check": True, "last_check_utc": None, "found_version": None, "found_url": None},
         "save": {"active": None},
         "profile": {"active": None},
         "defaults": {"preset": None, "zones": "all", "repeats": 3, "warm": True, "order": "interleaved",
@@ -132,6 +137,8 @@ def settings_problems(settings):
     if "check" in blocks["updates"]:
         _bool(problems, "updates.check", blocks["updates"]["check"])
     _optional_text(problems, "updates.last_check_utc", blocks["updates"].get("last_check_utc"))
+    # updates.found_version and found_url are not looked at here: a value that no check would have kept is simply not
+    # shown (updates.kept_answer), and is no reason to refuse the file.
     for key in ("save", "profile"):
         _optional_text(problems, key + ".active", blocks[key].get("active"))
     default = blocks["defaults"]
@@ -258,6 +265,8 @@ def defaults():
 
 
 def _expand(value, where, environ):
+    if where in _AS_WRITTEN:
+        return value
     if isinstance(value, str):
         def replace(match):
             name = match.group(1)

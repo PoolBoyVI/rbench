@@ -15,6 +15,11 @@ published) answers "no update check". Every request goes through fetch.request w
 
 check(current_version) -> {available, version, current, notes_url, installer: {name, url, sha256, size} or None,
                            in_app, detail, checked_utc}
+    version is the newest release's when the check was answered, null when it was not (no network, no release, an
+    answer that cannot be read): then nothing is known, and nothing that an earlier check found is out of date.
+
+kept_answer(version, notes_url) -> the same for what an earlier check found, as settings.json keeps it from one start
+to the next (api.py). It has no installer, so it is never in_app: rbench installs only what a check just answered.
 
 in_app is true only when a release signer is pinned (pins.signing.publisher). While it is not, "Update" opens
 notes_url (the release page) in the browser and the user installs the new version as the first one: nothing is
@@ -50,6 +55,9 @@ DOWNLOAD_HOSTS = ("github.com", "release-assets.githubusercontent.com", "objects
 INSTALLER_ARGUMENTS = "/SILENT /CLOSEAPPLICATIONS /NORESTART"
 INSTALLER_NAME = re.compile(r"^rbench-(\d+\.\d+\.\d+)-setup\.exe$")
 VERSION = re.compile(r"^v?(\d{1,4})\.(\d{1,4})\.(\d{1,4})$")
+# What may follow <project>/releases/ in a release page's address. No "%": the address is kept in settings.json,
+# where %NAME% stands for a variable of Windows (config.py; rbench 0.4.0 refuses the file over an unknown one).
+RELEASE_PAGE = re.compile(r"[A-Za-z0-9._/+-]+")
 MANIFEST_MAX_BYTES = 64 * 1024
 INSTALLER_MAX_BYTES = 512 * 1024 * 1024
 CHECK_EVERY_S = 24 * 3600
@@ -85,6 +93,15 @@ def parse_version(text):
 def project_url(data=None):
     """https://github.com/<owner>/<repo> from the pins, or None (not published yet)."""
     return pins.source_url(data)
+
+
+def _is_release_page(address, base):
+    """True for a page of the project's releases, the only address that is shown as "the release page". Not one that
+    climbs out of them again ("/releases/../"): the window would not open it (hostbridge.allowed_url)."""
+    page = base.rstrip("/") + "/releases/"
+    return isinstance(address, str) and address.startswith(page) \
+        and RELEASE_PAGE.fullmatch(address[len(page):]) is not None \
+        and not any(part in ("..", ".") for part in address[len(page):].split("/"))
 
 
 def _hosts_of(base, defaults):
@@ -176,8 +193,7 @@ def read_manifest(base, tag, hosts=None, timeout=fetch.TIMEOUT_S):
     if version is None or version != parse_version(tag):
         raise UpdateError("%s of the release %s names version %r" % (MANIFEST_NAME, tag, manifest.get("version")))
     notes = manifest.get("notes_url")
-    page = base.rstrip("/") + "/releases/"
-    if not (isinstance(notes, str) and notes.startswith(page)):
+    if not _is_release_page(notes, base):
         notes = base.rstrip("/") + "/releases/tag/" + urllib.parse.quote(tag)
     return {"version": "%d.%d.%d" % version, "notes_url": notes,
             "installer": _manifest_installer(manifest, base, tag)}
@@ -239,6 +255,22 @@ def check(current_version=__version__, force=False, base=None, data=None, hosts=
     with _lock:
         _last.update(at=time.monotonic(), key=key, result=dict(result))
     return result
+
+
+def kept_answer(version, notes_url, current_version=__version__, data=None):
+    """The answer an earlier check gave, from what settings.json keeps of it, or None: this rbench is that version
+    or a later one, or the values are none that a check would have kept (the file can be edited by hand)."""
+    if data is None:
+        try:
+            data = pins.load()
+        except pins.PinError:
+            return None
+    base, found, current = project_url(data), parse_version(version), parse_version(current_version)
+    if base is None or found is None or current is None or found <= current or not _is_release_page(notes_url, base):
+        return None
+    newer = "%d.%d.%d" % found
+    return dict(_answer(current_version, True, newer, notes_url, detail="rbench %s is available" % newer),
+                checked_utc=None)               # nothing was asked now
 
 
 def forget():

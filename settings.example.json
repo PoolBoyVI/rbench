@@ -5,7 +5,7 @@
  "library_dir": null,
  "runs_dir": null,
  "capture": {"backend": "auto"},
- "updates": {"check": true, "last_check_utc": null},
+ "updates": {"check": true, "last_check_utc": null, "found_version": null, "found_url": null},
  "save": {"active": null},
  "profile": {"active": null},
  "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",

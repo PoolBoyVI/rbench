@@ -163,7 +163,8 @@ class ConfigTest(unittest.TestCase):
             example = json.load(handle)
         self.assertEqual(sorted(example), sorted(config.SETTINGS_KEYS))
         self.assertEqual(example["schema"], config.SETTINGS_SCHEMA)
-        self.assertEqual(sorted(example["defaults"]), sorted(config.default_settings()["defaults"]))
+        for block in ("defaults", "updates"):
+            self.assertEqual(sorted(example[block]), sorted(config.default_settings()[block]))
         self.assertEqual(config.settings_problems(example), [])
         cfg = config.load_config(path, environ=self.env)
         self.assertEqual(cfg["_unknown_keys"], [])
@@ -258,6 +259,35 @@ class SettingsFileTest(unittest.TestCase):
         old = config.load_config(path, environ=self.env)
         with self.assertRaises(config.ConfigError):
             config.save_cfg_settings(old, {"setup_done": True})
+
+    def test_the_kept_new_version_never_keeps_the_file_from_opening(self):
+        # What an update check found (updates.found_version and found_url) is a notice: rbench shows it or not
+        # (updates.kept_answer), and a value put there by hand must not cost the user the other settings.
+        os.makedirs(self.root, exist_ok=True)
+        for found in ("0.6.0", "", "soon", 7, True, ["0.6.0"], {"version": "0.6.0"}, "%NO_SUCH_VARIABLE_HERE%"):
+            with self.subTest(found=found):
+                with open(paths.settings_path(), "w", encoding="utf-8") as handle:
+                    json.dump({"schema": config.SETTINGS_SCHEMA, "defaults": {"repeats": 5},
+                               "updates": {"check": False, "found_version": found, "found_url": found}}, handle)
+                self.assertEqual(config.load_settings()["defaults"]["repeats"], 5)
+                cfg = config.load_config(environ=self.env)
+                self.assertEqual(cfg["updates"], {"check": False, "last_check_utc": None, "found_version": found,
+                                                  "found_url": found}, "as it is written, never as %NAME%")
+
+    def test_a_settings_file_of_0_4_0_opens_unchanged(self):
+        # The block "updates" as 0.4.0 writes it, and one with a key that this rbench does not know: both open, and
+        # the unknown key is kept. 0.4.0 treats the two keys it does not know in the same way.
+        os.makedirs(self.root, exist_ok=True)
+        for more in ({}, {"of_a_later_rbench": "kept"}):
+            with self.subTest(more=more):
+                block = dict({"check": True, "last_check_utc": "2026-12-23T08:00:00.000Z"}, **more)
+                with open(paths.settings_path(), "w", encoding="utf-8") as handle:
+                    json.dump({"schema": config.SETTINGS_SCHEMA, "setup_done": True, "updates": block}, handle)
+                cfg = config.load_config(environ=self.env)
+                self.assertEqual(cfg["_unknown_keys"], [])
+                self.assertEqual(cfg["updates"], dict(block, found_version=None, found_url=None))
+                config.save_cfg_settings(cfg, {"defaults": {"repeats": 2}})
+                self.assertEqual(config.load_settings()["updates"], dict(block, found_version=None, found_url=None))
 
     def test_unreadable_settings_file_is_named(self):
         os.makedirs(self.root, exist_ok=True)

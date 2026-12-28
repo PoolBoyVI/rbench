@@ -263,6 +263,11 @@ class IndexHtml(unittest.TestCase):
                 self.assertNotRegex(value, r"^[a-z]+:|^//", value)
                 self.assertTrue(os.path.isfile(os.path.join(WEB, *value.split("#")[0].split("/"))), value)
 
+    def test_what_the_page_says_of_the_network(self):
+        # rbench also looks for updates by itself when it starts, so "only when you ask" was not so.
+        for name in ("index.html", "views/settings.js"):
+            self.assertRegex(read(name), "[Nn]etwork (is used )?only for what you ask, plus the update checks", name)
+
     def test_every_script_file_is_loaded(self):
         sources = [attrs["src"] for tag, attrs in self.parsed().tags if tag == "script"]
         self.assertEqual(sorted(sources), sorted(js_files()))

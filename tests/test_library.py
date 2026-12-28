@@ -1064,6 +1064,233 @@ class Releases(ServerBase):
             self.assertIn("its builds stay usable", record["update"]["results"][0]["error"])
 
 
+# ---------------------------------------------------------------- "Check for updates" on the Runners tab
+
+class LookForUpdates(Base):
+    """Every runner is asked now, one line says what was found, and of a runner that could not be asked nothing says
+    that it has no update."""
+
+    NO_NETWORK = github.Unreachable("GitHub cannot be reached: could not reach github.com: timed out")
+
+    def setUp(self):
+        super().setUp()
+        self.asked = []
+        self.latest = {}                # what GitHub answers for example/<runner>: a tag, None or an error
+        patcher = mock.patch.object(library.github, "latest_tag", self.latest_tag)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def latest_tag(self, repo):
+        name = repo.split("/")[1]
+        self.asked.append(name)
+        answer = self.latest[name]() if callable(self.latest.get(name)) else self.latest.get(name)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def runners(self, **latest):
+        """A runner from a repository of its own for each name, and GitHub's answer for it."""
+        self.latest.update(latest)
+        for name in latest:
+            added, _exe = self.add(name, exe_name=name + ".exe",
+                                   build_id=("%s-BUILD-ID:one;" % name.upper()).encode())
+            self.assertEqual(added["runner"], name)
+            self.change(name, source={"kind": "github-release", "repo": "example/" + name})
+
+    def change(self, name, **fields):
+        library._save_runner(self.cfg, dict(library.get_runner(self.cfg, name), **fields))
+
+    def look(self, **options):
+        return library.look_for_updates(self.cfg, **options)
+
+    def said(self):
+        """The line of a look made now, with "failed: " before it when the look learned nothing."""
+        try:
+            return self.look()["message"]
+        except library.LibraryError as error:
+            return "failed: " + str(error)
+
+    def known(self, name):
+        """What the runner's record says for its card: (the update, the reason why it is not known)."""
+        update = library.get_runner(self.cfg, name)["update"]
+        return update["available"], next((item["error"] for item in update["results"] if item.get("error")), None)
+
+    def test_every_runner_is_asked_whenever_the_last_look_was(self):
+        self.runners(alder="v2.0.0", birch=None, spruce="v3.1.0")
+        self.look()
+        self.asked.clear()
+        self.assertEqual(library.check_updates(self.cfg, max_age_s=3600)[0]["available"], "v2.0.0")
+        self.assertEqual(self.asked, [], "what rbench does when it starts")
+        lines = []
+        found = self.look(progress=lambda **fields: lines.append(fields["line"]))
+        self.assertEqual(self.asked, ["alder", "birch", "spruce"])
+        self.assertEqual(lines, ["looking for updates of %s (%d of 3)" % (name, number)
+                                 for number, name in enumerate(self.asked, 1)])
+        self.assertEqual(found, {"asked": 3, "of": 3, "updates": 2,
+                                 "message": "2 updates found: alder (v2.0.0), spruce (v3.1.0)."})
+        self.assertEqual({entry["id"]: entry["update"]["available"] for entry in library.list_runners(self.cfg)},
+                         {"alder": "v2.0.0", "birch": None, "spruce": "v3.1.0"}, "the badges of the cards")
+
+    def test_the_line_never_says_no_update_of_a_runner_that_could_not_be_asked(self):
+        self.runners(alder=None, birch=None, spruce=None)
+        why = "GitHub cannot be reached: could not reach github.com: timed out."
+        for latest, message in (
+                ({}, "No updates found."),
+                ({"alder": "v2.0.0"}, "1 update found: alder (v2.0.0)."),
+                ({"alder": "v2.0.0", "spruce": self.NO_NETWORK},
+                 "1 update found: alder (v2.0.0). spruce could not be checked: " + why),
+                ({"spruce": self.NO_NETWORK}, "No updates found for alder, birch. spruce could not be checked: " + why),
+                ({"alder": self.NO_NETWORK, "birch": self.NO_NETWORK, "spruce": self.NO_NETWORK},
+                 "failed: alder, birch, spruce could not be checked: " + why)):
+            with self.subTest(message=message):
+                self.latest.update(dict({"alder": None, "birch": None, "spruce": None}, **latest))
+                self.assertEqual(self.said(), message)
+        self.latest.update(alder=library.github.NotFound("example/alder was not found on GitHub, or it is private"),
+                           birch=ValueError("an answer nobody expected."), spruce=None)
+        message = self.said()
+        self.assertTrue(message.startswith("No updates found for spruce. alder could not be checked: example/alder was "
+                                           "not found on GitHub, or it is private; its builds stay usable"), message)
+        self.assertTrue(message.endswith(". birch could not be checked: an answer nobody expected."), message)
+
+    def test_a_picked_program_that_changed_or_is_gone(self):
+        self.assertEqual(self.said(), "There is no runner in your library yet.")
+        added, exe = self.add("alder")
+        self.assertEqual(self.said(), "No updates found.")
+        pe_builder.write_file(exe, pe_builder.runner_pe("LARP", b"LIMITALDER-BUILD-ID:a later one;"))
+        self.assertEqual(self.said(), "1 update found: alder (its program has changed).")
+        with mock.patch.object(library.fetch, "sha256_file", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(self.said(), "failed: alder could not be checked: its program cannot be read "
+                                          "(Permission denied).")
+        os.remove(exe)
+        gone = "the program it was picked from is no longer there"
+        self.assertEqual(self.said(), "failed: alder could not be checked: %s." % gone)
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["results"][0]["error"], gone)
+        # A runner from GitHub that also has a picked build was asked for where it comes from.
+        source = library.get_runner(self.cfg, "alder")["source"]
+        self.change("alder", source=dict(source, kind="github-release", repo="example/alder"))
+        self.assertEqual(self.said(), "No updates found.")
+        library.remove_build(self.cfg, "alder", added["build"])
+        self.change("alder", source={"kind": "github-source", "repo": "example/alder"})
+        self.assertEqual(self.said(), "failed: alder could not be checked: rbench has no build of it to compare with.")
+
+    def test_a_source_build_whose_newest_release_could_not_be_asked_for(self):
+        self.runners(alder=self.NO_NETWORK)
+        build = {"key": "src-1", "source": {"kind": "source", "ref": "v1.0.0", "commit": TAG_COMMIT}}
+        refs = {"tags": {"v1.0.0": TAG_COMMIT}, "branches": {}, "head": MAIN_COMMIT}
+        self.change("alder", source={"kind": "github-source", "repo": "example/alder"})
+        with mock.patch.object(library, "list_builds", return_value=[build]), \
+                mock.patch.object(library.github, "ls_remote", return_value=refs):
+            self.assertIn("failed: alder could not be checked: GitHub cannot be reached", self.said())
+            self.latest["alder"] = library.github.NotFound("no release page", 404)      # tags, and no release
+            self.assertEqual(self.said(), "No updates found.")
+            self.latest["alder"] = "v2.0.0"
+            self.assertEqual(self.said(), "1 update found: alder (v2.0.0).")
+
+    def test_a_source_build_whose_branch_or_tag_is_gone(self):
+        # Live: rbench had nothing to compare the build with, and said "No updates found".
+        self.runners(alder=None)
+        self.change("alder", source={"kind": "github-source", "repo": "example/alder"})
+        refs = {"tags": {"v2.0.0": MAIN_COMMIT}, "branches": {"trunk": MAIN_COMMIT}, "head": MAIN_COMMIT}
+        gone = "failed: alder could not be checked: its %s is no longer on GitHub."
+        no_page = library.github.NotFound("no release page", 404)
+        for kind, ref, latest, message in (
+                ("branch", "main", "v2.0.0", gone % "branch main"),
+                ("tag", "v1.0.0", "v2.0.0", "1 update found: alder (v2.0.0)."),
+                ("tag", "v1.0.0", None, gone % "tag v1.0.0"),
+                ("tag", "v1.0.0", no_page, gone % "tag v1.0.0"),
+                ("tag", "v1.0.0", self.NO_NETWORK, "failed: alder could not be checked: %s." % self.NO_NETWORK),
+                ("commit", TAG_COMMIT, "v2.0.0", "No updates found."),          # a commit does not change
+                ("branch", "HEAD", None, "1 update found: alder (HEAD@%s)." % MAIN_COMMIT[:7]),
+                ("branch", "trunk", None, "1 update found: alder (trunk@%s)." % MAIN_COMMIT[:7])):
+            with self.subTest(kind=kind, ref=ref, latest=latest):
+                self.latest["alder"] = latest
+                build = {"key": "src-1", "source": {"kind": "source", "ref": ref, "ref_kind": kind,
+                                                    "commit": TAG_COMMIT}}
+                with mock.patch.object(library, "list_builds", return_value=[build]), \
+                        mock.patch.object(library.github, "ls_remote", return_value=refs):
+                    self.assertEqual(self.said(), message)
+                self.assertEqual("could not be checked" in message, self.known("alder")[1] is not None, "the badge")
+
+    def test_a_runner_with_trouble_of_its_own_neither_says_up_to_date_nor_ends_the_look(self):
+        # Live: the connection broke off in the middle of an answer. The card kept what the look before had found, and
+        # rbench's own look when it starts ended there: the runners after it were not asked.
+        self.runners(alder="v2.0.0", birch="v2.0.0", spruce="v2.0.0")
+        self.look()
+        self.latest["birch"] = fetch.NetworkError("the connection broke off")
+        self.assertEqual(self.said(), "2 updates found: alder (v2.0.0), spruce (v2.0.0). birch could not be checked: "
+                                      "the connection broke off.")
+        self.assertEqual(self.known("birch"), (None, "the connection broke off"))
+        self.asked.clear()
+        found = library.check_updates(self.cfg)
+        self.assertEqual(self.asked, ["alder", "birch", "spruce"])
+        self.assertEqual([item["available"] for item in found], ["v2.0.0", None, "v2.0.0"])
+        # A record that cannot be written is the trouble of its runner too.
+        self.latest["birch"] = "v2.0.0"
+        save = library._save_runner
+
+        def saving(cfg, record):
+            if record["id"] == "birch":
+                raise PermissionError(13, "Permission denied")
+            return save(cfg, record)
+        with mock.patch.object(library, "_save_runner", saving):
+            self.assertEqual(self.said(), "2 updates found: alder (v2.0.0), spruce (v2.0.0). birch could not be "
+                                          "checked: [Errno 13] Permission denied.")
+
+    def test_it_ends_when_a_benchmark_starts_and_when_it_is_cancelled(self):
+        self.runners(alder="v2.0.0", birch="v2.0.0", spruce="v2.0.0")
+        live = mock.patch.object(library, "run_live", side_effect=lambda cfg: bool(self.asked))
+        with live:
+            found = self.look()
+        self.assertEqual((self.asked, found["asked"], found["of"]), (["alder"], 1, 3))
+        self.assertEqual(found["message"], "Stopped, because a benchmark or Play started: 1 of 3 runners were checked. "
+                                           "1 update found: alder (v2.0.0).")
+        self.assertIsNone(library.get_runner(self.cfg, "birch")["update"])
+        with mock.patch.object(library, "run_live", return_value=True):
+            self.assertEqual(self.said(), "failed: Stopped, because a benchmark or Play started: 0 of 3 runners were "
+                                          "checked.")
+        self.asked.clear()
+        cancel = threading.Event()
+        self.latest["alder"] = lambda: cancel.set() or "v2.0.0"
+        with self.assertRaises(fetch.Cancelled):
+            self.look(cancel=cancel)
+        self.assertEqual(self.asked, ["alder"])
+
+    def test_what_changed_while_github_was_asked_stays(self):
+        self.runners(alder=None, birch=None)
+
+        def renamed():
+            library.rename_runner(self.cfg, "alder", display_name="My alder")
+            return "v2.0.0"
+
+        def removed():
+            library.remove_runner(self.cfg, "birch")
+            return "v2.0.0"
+        self.latest.update(alder=renamed, birch=removed)
+        found = self.look()
+        self.assertEqual(library.get_runner(self.cfg, "alder")["display_name"], "My alder")
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], "v2.0.0")
+        self.assertEqual(library.runner_ids(self.cfg), ["alder"], "a runner that was removed does not come back")
+        self.assertEqual(found["message"], "1 update found: alder (v2.0.0).")
+        self.latest.update(alder=lambda: library.remove_runner(self.cfg, "alder") or "v2.0.0")
+        self.assertEqual(library.check_updates(self.cfg), [], "rbench's own look when it starts")
+
+    def test_a_change_made_while_the_answer_is_written_waits_for_it(self):
+        self.runners(alder="v2.0.0")
+        save, renaming = library._save_runner, []
+
+        def saving(cfg, record):
+            if not renaming:                # the answer is about to be written, and another thread renames the runner
+                renaming.append(threading.Thread(target=library.rename_runner, args=(self.cfg, "alder", "My alder")))
+                renaming[0].start()
+                renaming[0].join(0.5)
+            return save(cfg, record)
+        with mock.patch.object(library, "_save_runner", saving):
+            self.look()
+            renaming[0].join(10)
+        self.assertEqual(library.get_runner(self.cfg, "alder")["display_name"], "My alder")
+        self.assertEqual(self.known("alder"), ("v2.0.0", None))
+
+
 # ---------------------------------------------------------------- moving the data folders
 
 class MoveData(Base):

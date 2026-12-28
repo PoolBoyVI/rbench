@@ -223,6 +223,46 @@ class Check(_Base):
         found = updates.check("0.2.0", force=True, base=server.base, data=pins_data())
         self.assertEqual(found["notes_url"], server.base + "/releases/tag/v" + NEW)
 
+    def test_a_notes_address_that_settings_cannot_keep_is_replaced_by_the_tag_page(self):
+        # The address is kept in settings.json, where rbench 0.4.0 reads %NAME% as a variable of Windows and refuses
+        # the file when there is none of that name.
+        for rest in ("tag/v0.3.0%E2%9C%85", "tag/v0.3.0 beta", "tag/v0.3.0\u2705", "", "../../other/tag/v0.3.0"):
+            with self.subTest(rest=rest):
+                server = self.server(installer=b"x")
+                good = "%s/releases/tag/v%s" % (server.base, NEW)
+                path = "%s/releases/download/v%s/%s" % (PROJECT, NEW, updates.MANIFEST_NAME)
+                manifest = dict(json.loads(server.routes[path][2]), notes_url=server.base + "/releases/" + rest)
+                server.routes[path] = (200, {}, json.dumps(manifest).encode("utf-8"))
+                self.assertEqual(updates.read_manifest(server.base, "v" + NEW)["notes_url"], good)
+
+    def test_what_an_earlier_check_found_holds_until_it_is_installed(self):
+        project = "https://github.com/example/rbench"
+        page = project + "/releases/tag/v" + NEW
+        signed = pins_data(publisher="The Publisher", source=project)
+        found = updates.kept_answer(NEW, page, "0.2.0", data=signed)
+        self.assertEqual({key: found[key] for key in ("available", "version", "notes_url", "installer", "in_app")},
+                         {"available": True, "version": NEW, "notes_url": page, "installer": None, "in_app": False})
+        self.assertEqual(set(found), set(updates.check("0.2.0", force=True, data=pins_data())),
+                         "the fields of a check's answer")
+        self.assertIsNone(found["checked_utc"], "nothing was asked now")
+        for current in (NEW, "v" + NEW, "9.0.0", "", None):
+            self.assertIsNone(updates.kept_answer(NEW, page, current, data=signed), current)
+        self.assertIsNone(updates.kept_answer(NEW, page, "0.2.0", data=pins_data()), "a build that names no project")
+
+    def test_a_kept_value_that_no_check_would_have_kept_is_no_answer(self):
+        project = "https://github.com/example/rbench"
+        page = project + "/releases/tag/v" + NEW
+        data = pins_data(source=project)
+        for version in (None, "", "soon", "0.3", 3, True, [NEW], {"version": NEW}, NEW + "-rc1"):
+            self.assertIsNone(updates.kept_answer(version, page, "0.2.0", data=data), version)
+        for address in (None, "", 5, [page], {"url": page}, "javascript:alert(1)", page.replace("https", "http"),
+                        "https://github.com/someone/else/releases/tag/v" + NEW, "https://evil.example.net/" + page,
+                        project + ".evil.example.net/releases/tag/v" + NEW, project, project + "/releases/",
+                        project + "/releases/../../../evil/thing/releases/tag/v" + NEW, project + "/releases/tag/..",
+                        project + "/releases/./tag/v" + NEW,
+                        page + "%HOME%", page + "\ud800", page + "\nx", " " + page):
+            self.assertIsNone(updates.kept_answer(NEW, address, "0.2.0", data=data), repr(address))
+
     def test_no_api_and_no_other_host(self):
         with open(updates.__file__, encoding="utf-8") as handle:
             source = handle.read()

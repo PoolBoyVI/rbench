@@ -156,7 +156,8 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
   rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use; nothing is
   downloaded before you press "Download and add". It downloads only from GitHub's own hosts, checks the size and the
   SHA-256 that GitHub and the release publish, unpacks safely and keeps only the runner's files. Installers are never
-  run. rbench looks for newer releases when it starts; "Update" adds one as a new build and keeps the old one.
+  run. rbench looks for newer releases when it starts and when you press "Check for updates"; "Update" adds one as a
+  new build and keeps the old one.
 - **Build from source.** Paste a repository address and choose a tag, branch or commit (the newest release tag by
   default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools, the Windows
   SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
@@ -318,7 +319,7 @@ graphics driver settings) except the NVIDIA profile when you apply it.
 
 | Host | What for | When |
 | --- | --- | --- |
-| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when rbench starts, at most every 6 hours for runners and once a day for rbench, never during a run (Settings, Updates switches them off) |
+| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |

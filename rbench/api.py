@@ -15,8 +15,8 @@ Errors are {"error": {"code", "message", ...}} with the status of their code:
 
 Fake mode (cfg["fake"], tools/dev_server.py --fake): runs use the fake runner, the capture is synthetic, and the
 actions that would reach the network, start a toolchain or ask for administrator rights (GitHub releases and
-source plans, release downloads, source builds, runtime, VISE and VIrage downloads, the NVIDIA profile, the app's
-update check) are simulated: they report progress, can be cancelled and change nothing. The load check of VIrage's
+source plans, release downloads, source builds, runtime, VISE and VIrage downloads, the NVIDIA profile, the update
+checks) are simulated: they report progress, can be cancelled and change nothing. The load check of VIrage's
 flight file loads nothing and says so. Everything local (the library, runs, compare, the Advanced page's routes,
 exports, settings, snapshots, data moves, Play once with the fake runner) is real.
 """
@@ -40,7 +40,7 @@ CAPTURE_TTL_S = 10.0
 UPDATE_CHECK_EVERY_S = 24 * 3600
 RUNNER_UPDATE_EVERY_S = 6 * 3600
 # Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
-HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed")
+HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed", "updates")
 # The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
 ABOUT_COMPONENTS = (
     ("python_embed", "CPython (embeddable)", "PSF-2.0"),
@@ -65,6 +65,7 @@ ROUTES = (
     ("GET", "/api/runners/running", "runners_running"),
     ("POST", "/api/runners/inspect", "runners_inspect"),
     ("POST", "/api/runners", "runners_add"),
+    ("POST", "/api/runners/check-updates", "runners_check_updates"),
     ("GET", "/api/github/releases", "github_releases"),
     ("POST", "/api/github/source-plan", "github_source_plan"),
     ("GET", "/api/lab/builds", "lab_builds"),
@@ -404,6 +405,9 @@ def fake_releases(repo, include_pre=False):
                                         "created_utc": "2025-06-01T00:00:00Z", "pushed_utc": "2026-02-01T09:00:00Z",
                                         "stars": 0},
             "runner": None, "releases": entries, "note": None, "fake": True}
+
+
+FAKE_UPDATES = "Fake mode: rbench asks GitHub nothing, so it does not know whether there are updates."
 
 
 def app_update_checked_recently(cfg, now=None):
@@ -806,6 +810,24 @@ class Api:
             return self._start("build", library.add_source, self.cfg, plan)
         raise ApiError("invalid", "kind must be picked, release or source")
 
+    def runners_check_updates(self, params, query, body):
+        """"Check for updates" on the Runners tab: a task that asks for every runner's update now. Not beside a run,
+        which must not share the network or the disk with it (and no run starts beside it: HEAVY_TASKS), and not
+        while the library is being moved, because the answers are written into it."""
+        with self.lock:                                 # two presses at the same moment start one look
+            if self.registry.running(kinds=("updates",)):
+                raise ApiError("busy", "rbench is already looking for updates.")
+            if self.registry.running(kinds=("move",)):
+                raise ApiError("busy", "rbench does not look for updates while it moves a data folder. Try again when "
+                               "that is done.")
+            if self.busy() is not None or self.registry.running(kinds=("timed", "play")):
+                raise ApiError("busy", "rbench does not look for updates while a benchmark, a timed run or Play runs. "
+                               "Try again when it has ended.")
+            if self.fake:
+                return self._start("updates", tasks.simulated(what="the look for updates", total_bytes=0,
+                                                              result={"message": FAKE_UPDATES}))
+            return self._start("updates", _module("library").look_for_updates, self.cfg)
+
     def github_releases(self, params, query, body):
         github = _module("github")
         repo = github.parse_repo(self.query_value(query, "repo") or "")
@@ -866,6 +888,11 @@ class Api:
             built = [build for build in library.list_builds(self.cfg, runner_id)
                      if (build.get("source") or {}).get("kind") == "source"]
             ref = (built[0].get("source") or {}).get("ref") if built else None
+            # What the badge offers is what is built: a build of a tag has nothing newer under its own name.
+            found = record.get("update") or {}
+            newer = found.get("available") if found.get("kind") == "rebuild" else None
+            if newer and not newer.startswith("%s@" % (ref or "HEAD")):
+                ref = newer
         cfg = self.cfg
 
         def rebuild(progress=None, cancel=None):
@@ -1571,8 +1598,22 @@ class Api:
 
     # ------------------------------------------------------------ the app's own update (WP-J)
 
+    def _kept_update(self):
+        """The newer rbench that an earlier check found, as settings.json keeps it, or None. It is only shown: it is
+        no check's answer (self._update stays empty), so the next question is really asked and nothing is installed
+        from it."""
+        kept = self.cfg.get("updates") or {}
+        if self.fake or not kept.get("check", True) or not kept.get("found_version"):
+            return None
+        updates = _optional("updates")
+        if updates is None or not hasattr(updates, "kept_answer"):
+            return None
+        return updates.kept_answer(kept["found_version"], kept.get("found_url"), __version__)
+
     def _update_summary(self):
         found = self._update
+        if not (found or {}).get("version"):        # nothing was asked, or it was not answered
+            found = self._kept_update() or found
         if not found:
             return None
         return {"available": bool(found.get("available")), "version": found.get("version"),
@@ -1601,9 +1642,14 @@ class Api:
             return {"available": False, "version": None, "notes_url": None, "installer": None, "in_app": False,
                     "error": str(error)}
         try:
-            settings = {"updates": {"last_check_utc": events.utc_now()}}
+            kept = {"last_check_utc": events.utc_now()}
+            if self._update.get("version"):         # answered; a check that failed takes nothing back
+                newer = bool(self._update.get("available"))
+                kept.update(found_version=self._update["version"] if newer else None,
+                            found_url=self._update.get("notes_url") if newer else None)
             if self.cfg.get("_settings_path"):
-                config.save_cfg_settings(self.cfg, settings)
+                with self.lock:
+                    config.save_cfg_settings(self.cfg, {"updates": kept})
         except Exception:
             pass
         return self._update

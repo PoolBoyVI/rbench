@@ -373,7 +373,10 @@
     const update = runner.update || {};
     if (runner.unavailable_since) return RB.badge("warn", "no longer on GitHub");
     if (update.available) return RB.badge("info", `${update.available} available`);
-    if (update.checked_utc) return RB.badge("good", "up to date");
+    // Looked for and not learned: GitHub did not answer, or the picked program is gone. That is not "up to date".
+    const found = update.results || [];
+    const known = found.length > 0 && !found.some(item => item.error);
+    if (update.checked_utc) return known ? RB.badge("good", "up to date") : RB.badge("warn", "updates not known");
     return null;
   }
 
@@ -477,8 +480,7 @@
     const library = RB.isLibrary(runner);
     const source = runner.source || {};
     const kind = RB.runnerSource(runner);
-    const update = runner.update || {};
-    const buildsBox = slot("hidden mt8");
+    const badge = slot("row"), facts = slot(), buildsBox = slot("hidden mt8");
     const startTask = (answer, title) => {
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task, {title, onDone: record => {
         const status = (record && record.status) || "ended";
@@ -509,18 +511,25 @@
         }
       }
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
-    }, update.available ? "primary" : "");
+    });
     const nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
-    return h("section", {class: "card rcard"},
+    // What a look for updates can change on the card. The rest of it stays, with what is open on it and the focus.
+    const showUpdate = now => {
+      fill(badge, updateBadge(now));
+      if (library && kind !== "source" && kind !== "picked") mainAction.classList.toggle("primary", Boolean(now.update && now.update.available));
+      fill(facts, RB.kv([["Default build", build ? build.label || build.key : "none"],
+                         ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
+                         ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
+                         ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
+                         ["NVIDIA profile", nv ? NV_WORDS[nv.state] || RB.words(nv.state) : "not set"],
+                         now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
+    };
+    showUpdate(runner);
+    return Object.assign(h("section", {class: "card rcard"},
       h("div", {class: "top"}, h("div", null, h("div", {class: "rn big"}, RB.swatch(runner.color || RB.colorOf(runner.id)), runner.display_name || runner.id),
         h("div", {class: "sub small mt4"}, RB.sourceWords(kind), source.repo ? ": " : "", source.repo ? RB.githubLink(`https://github.com/${source.repo}`, source.repo) : null)),
-        updateBadge(runner)),
-      RB.kv([["Default build", build ? build.label || build.key : "none"],
-             ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
-             ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
-             ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
-             ["NVIDIA profile", nv ? NV_WORDS[nv.state] || RB.words(nv.state) : "not set"],
-             runner.unavailable_since ? ["Unavailable since", RB.stamp(runner.unavailable_since)] : null]),
+        badge),
+      facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, mainAction,
         library && build ? RB.action("Play", () => playMain(runner, startTask), "", {title: "Continue your own game with this runner: your save and your settings are kept"}) : null,
@@ -592,23 +601,38 @@
           RB.toast("good", "Runner removed");
           await RB.loadRunners();
           RB.render();
-        }, "ghost danger"))) : null);
+        }, "ghost danger"))) : null), {showUpdate});
   }
 
   RB.views.runners = async ctx => {
-    const tasksSlot = slot("tasks");
-    const list = await RB.loadRunners();
+    const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot();
+    let cards = null;                               // by runner id, once they are drawn
+    const drawCards = async () => {
+      const list = await RB.loadRunners();
+      if (!ctx.alive) return;
+      if (cards && cards.size === list.length && list.every(r => cards.has(r.id))) {
+        for (const r of list) cards.get(r.id).showUpdate(r);
+        return;
+      }
+      cards = new Map();
+      const made = list.map(r => { const card = runnerCard(ctx, r, tasksSlot); cards.set(r.id, card); return card; });
+      fill(cardsSlot, list.length ? h("div", {class: "grid g3"}, made)
+        : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
+    };
+    await drawCards();
+    // The box says what was found; of the rest only what the cards say of updates changes: the button keeps the keys.
+    const looking = {kind: "updates", title: "Check for updates", answer: true, onDone: () => drawCards().catch(() => {})};
     const route = ctx.route.parts;
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Runners"), h("div", {class: "sub"}, "Each runner keeps its builds side by side. Results always name the exact build.")),
         h("div", {class: "row"}, RB.action("Check for updates", async () => {
-          await RB.loadRunners();
-          RB.render();
-          RB.toast("info", "Runner list read again. Update checks run every 6 hours in the background.");
+          const answer = await RB.api.post("/api/runners/check-updates");
+          // One box, that of the newest look: what an earlier one found no longer holds.
+          for (const task of RB.live.tasks.values()) if (task.kind === "updates" && task.id !== answer.task) RB.dismissTask(task.id);
+          fill(lookSlot, RB.taskPanel(ctx, answer.task, looking));
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
-      tasksSlot,
-      list.length ? h("div", {class: "grid g3"}, list.map(r => runnerCard(ctx, r, tasksSlot)))
-        : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
+      lookSlot, tasksSlot, cardsSlot);
+    fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: 60000}, looking))[0]);
     for (const panel of RB.runningTaskPanels(ctx, ["download", "unpack", "build", "nvprofile", "play"], {recentMs: 60000})) tasksSlot.append(panel);
     if (route[0] === "add") RB.openAddRunner(route[1] || "pick", () => { RB.setHash("runners"); RB.render(); });
   };

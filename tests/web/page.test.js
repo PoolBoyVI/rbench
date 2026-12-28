@@ -956,7 +956,7 @@ test("the Lab testing card looks for the game every 4 seconds, and not while rbe
 });
 
 /** Every word that an element of the page shows, in order. */
-const wordsOf = el => (el.textContent !== undefined ? [el.textContent]
+const wordsOf = el => (typeof el === "string" ? [el] : el.textContent !== undefined ? [el.textContent]
   : el.text !== undefined ? [el.text] : el.kids.flatMap(wordsOf)).filter(Boolean);
 /** What the open screen shows, as lines: one an element or a text. */
 const shows = world => wordsOf(world.main());
@@ -1454,4 +1454,179 @@ test("the charts' tooltips, the Run tab's steps and the Lab's cards: one is one"
     await world.time.tick(1000);
     assert.deepStrictEqual(linesWith(world, "check", "pipeline", "accept").filter(line => /^\d/.test(line)), wanted);
   }
+});
+
+/** Open a tab with every script of the page, press buttons by their words, and read what is shown. */
+async function pressing(tab, answers) {
+  const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+  const world = await started("#/" + tab, made => {
+    Object.assign(made.answers, answers);
+    const page = made.window.document, create = page.createElement;
+    page.createElement = tag => {
+      const el = create(tag);
+      return Object.assign(el, {prepend(...kids) { el.kids.unshift(...kids); }, scrollIntoView() {},
+                                contains: other => under(el).includes(other)});
+    };
+  }, scripts());
+  await world.time.tick(100);
+  world.under = (el = world.main()) => under(el);
+  world.press = async words => {
+    world.under().find(el => el.tag === "button" && wordsOf(el).join("") === words).heard.click[0]();
+    await settle();
+  };
+  return world;
+}
+
+const RUNNERS = [
+  {id: "alder", display_name: "alder", kind: "library", builds: [], source: {kind: "github-release"},
+   update: {checked_utc: "2026-12-27T08:00:00Z", available: null, results: [{available: null}]}},
+  {id: "birch", display_name: "birch", kind: "library", builds: [], source: {kind: "github-release"},
+   update: {checked_utc: "2026-12-27T08:00:00Z", available: null, results: [{available: null}]}}];
+/** The badge of each runner's card, by the runner. */
+const badges = world => world.under().filter(el => el.attrs.class === "card rcard")
+  .map(card => wordsOf(card.children[0].children[1] || {kids: []}).join(""));
+
+test("Runners: Check for updates really looks, says what it found, and the cards show it", async () => {
+  const answers = {"/api/runners": RUNNERS, "/api/runners/check-updates": {task: "T1"}};
+  const world = await pressing("runners", answers);
+  assert.deepStrictEqual(badges(world), ["up to date", "up to date"]);
+  world.asked.length = 0;
+  await world.press("Check for updates");
+  assert.ok(world.asked.includes("POST /api/runners/check-updates"), world.asked.join());
+  assert.deepStrictEqual(linesWith(world, "updates: "), ["Check for updates: running"]);
+  const say = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+  say("task_started", {task: "T1", kind: "updates", runner: null});
+  await world.time.tick(100);
+  assert.strictEqual(world.pill(), "Looking for updates");
+  say("task_progress", {task: "T1", line: "looking for updates of alder (1 of 2)"});
+  const log = () => world.under().filter(el => el.attrs.class === "log short mt8");
+  await world.time.tick(100);
+  assert.deepStrictEqual(log().map(el => el.hidden), [false]);
+  // What the user opened on a card meanwhile, and the focus, stay: the card is the same one afterwards.
+  const cards = () => world.under().filter(el => el.attrs.class === "card rcard"), before = cards();
+  const strong = () => cards().map(card => world.under(card).find(el => wordsOf(el).join("") === "Update").classes());
+  assert.deepStrictEqual(strong(), ["", ""]);
+  const head = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === "Check for updates");
+  const why = "GitHub cannot be reached";
+  const after = (runner, result) => Object.assign({}, runner,
+    {update: {checked_utc: "x", available: result.available, results: [result]}});
+  world.answers["/api/runners"] = [after(RUNNERS[0], {available: "v2.0.0"}),
+                                   after(RUNNERS[1], {available: null, error: why})];
+  const message = "1 update found: alder (v2.0.0). birch could not be checked: " + why + ".";
+  say("task_finished", {task: "T1", status: "ok", build: null, message});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual(linesWith(world, "update found"), [message], "in one line, and it stays");
+  assert.deepStrictEqual(badges(world), ["v2.0.0 available", "updates not known"]);
+  assert.deepStrictEqual(strong(), ["primary", ""], "the button to press next");
+  assert.ok(cards().length === 2 && cards().every((card, i) => card === before[i]), "no card was made anew");
+  assert.deepStrictEqual(log().map(el => el.hidden), [true], "the answer stands alone, without the log above it");
+  assert.ok(world.under().includes(head), "the button that was pressed is still there: it keeps the keys");
+  assert.ok(!shows(world).some(line => line.includes("6 hours")));
+  // The user leaves the tab and comes back: the line is still there, and a look that goes on then ends in the same way.
+  world.RB.render();
+  await settle();
+  assert.deepStrictEqual(linesWith(world, "update found"), [message]);
+  say("task_started", {task: "T2", kind: "updates", runner: null});
+  world.RB.render();
+  await settle();
+  world.answers["/api/runners"] = RUNNERS;
+  say("task_finished", {task: "T2", status: "ok", build: null, message: "No updates found."});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual([linesWith(world, "No updates").length, badges(world)], [1, ["up to date", "up to date"]]);
+});
+
+test("Runners: a new look takes the place of the one before, and one that learned nothing has failed", async () => {
+  const world = await pressing("runners", {"/api/runners": RUNNERS});
+  const say = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+  const look = async (task, status, message) => {
+    world.answers["/api/runners/check-updates"] = {task};
+    await world.press("Check for updates");
+    say("task_started", {task, kind: "updates", runner: null});
+    say("task_finished", {task, status, build: null, message});
+    await world.time.tick(100);
+    await settle();
+  };
+  const boxes = () => linesWith(world, "Check for updates: ", "update found", "could not be checked");
+  await look("T1", "ok", "1 update found: alder (v2.0.0).");
+  assert.deepStrictEqual(boxes(), ["Check for updates: ok", "1 update found: alder (v2.0.0)."]);
+  await look("T2", "failed", "alder, birch could not be checked: no answer.");
+  const last = ["Check for updates: failed", "alder, birch could not be checked: no answer."];
+  assert.deepStrictEqual(boxes(), last);
+  world.RB.render();                                // the user leaves the tab and comes back
+  await settle();
+  assert.deepStrictEqual(boxes(), last);
+  await world.press("Dismiss");
+  world.RB.render();
+  await settle();
+  assert.deepStrictEqual(boxes(), [], "the first look's box does not come back either");
+});
+
+test("Runners: a runner that was added while rbench looked gets its card", async () => {
+  const world = await pressing("runners", {"/api/runners": [], "/api/runners/check-updates": {task: "T1"}});
+  assert.strictEqual(linesWith(world, "No runner yet").length, 1);
+  await world.press("Check for updates");
+  world.answers["/api/runners"] = RUNNERS;
+  world.streams[0].send({seq: world.RB.live.seq + 1, type: "task_finished", t: 1,
+                         data: {task: "T1", status: "ok", build: null, message: "No updates found."}});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual([badges(world), linesWith(world, "No runner yet")], [["up to date", "up to date"], []]);
+});
+
+test("Runners: a card never says up to date of a runner that could not be checked", async () => {
+  const card = update => Object.assign({}, RUNNERS[0], {update});
+  const world = await pressing("runners", {"/api/runners": [
+    card({checked_utc: "x", available: null, results: [{available: null}, {available: null, error: "no answer"}]}),
+    card({checked_utc: "x", available: null, results: []}), card(null),
+    card({checked_utc: "x", available: "v2.0.0", results: [{available: "v2.0.0"}, {available: null, error: "x"}]})]});
+  assert.deepStrictEqual(badges(world), ["updates not known", "updates not known", "", "v2.0.0 available"]);
+});
+
+test("Runners: the card of a runner that was built here offers Rebuild, one from a release Update", async () => {
+  const from = (id, kind) =>
+    Object.assign({}, RUNNERS[0], {id, display_name: id, source: {kind, repo: `example/${id}`}});
+  const list = [from("alder", "github-source"), from("birch", "github-release"), from("spruce", "picked")];
+  const world = await pressing("runners", {"/api/runners": list, "/api/runners/alder/update": {task: "T1"}});
+  const cards = world.under().filter(el => el.attrs.class === "card rcard");
+  const main = cards.map(card => ["Rebuild", "Update", "Add new build"].filter(words =>
+    world.under(card).some(el => el.tag === "button" && wordsOf(el).join("") === words)).join());
+  assert.deepStrictEqual(main, ["Rebuild", "Update", "Add new build"]);
+  assert.deepStrictEqual(linesWith(world, "built here", "GitHub release", "picked program", "github-").map(line =>
+    line.split(":")[0]), ["built here", "GitHub release", "picked program"]);
+  world.asked.length = 0;
+  await world.press("Rebuild");
+  assert.deepStrictEqual(world.asked.filter(line => line.startsWith("POST")), ["POST /api/runners/alder/update"]);
+});
+
+test("Settings, Updates: what it says of the runners, and of a check that was not answered", async () => {
+  const answers = {"/api/settings": {updates: {check: true}, defaults: {}, capture: {}}, "/api/runners": RUNNERS,
+                   "/api/update": {available: false, version: null, detail: "the release page did not answer"}};
+  const world = await pressing("settings", answers);
+  assert.deepStrictEqual(linesWith(world, "6 hours"), ["no update known; with the switch above on, rbench looks when "
+    + "it starts, if the last look is over 6 hours old"]);
+  const said = () => linesWith(world, "could not check", "is up to date", "did not answer", "newest release");
+  world.asked.length = 0;
+  await world.press("Check now");
+  assert.deepStrictEqual(said(), ["rbench could not check for a new version",
+    "the release page did not answer"]);
+  assert.deepStrictEqual(world.asked, ["GET /api/update", "GET /api/state"], "the line at the top follows at once");
+  world.answers["/api/update"] = {available: false, version: "0.5.0", detail: "rbench 0.5.0 is the newest release"};
+  await world.press("Check now");
+  assert.deepStrictEqual(said(), ["rbench is up to date", "rbench 0.5.0 is the newest release"]);
+});
+
+test("the Run tab names the checks before the start for what they look at", async () => {
+  const checks = [{id: "vendor", state: "ok", detail: "hook pack verified"},
+                  {id: "proxy", state: "ok", detail: "the loader's file"}];
+  const world = await pressing("run", {
+    "/api/runners": [Object.assign({}, RUNNERS[0], {builds: [{key: "a", label: "a"}]})],
+    "/api/settings": {defaults: {}}, "/api/own-settings": {runners: []},
+    "/api/timed": {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60}, countdown: {default: 10}},
+    "/api/jobs/plan": {ok: true, runs: [{runner: "alder"}], preflight: [{runner: "alder", checks}]}});
+  await world.time.tick(2000);
+  const lines = shows(world), before = detail => lines[lines.indexOf(detail) - 1];
+  assert.strictEqual(before("hook pack verified"), "Hook pack", "it reads the hook pack's files, no graphics card");
+  assert.strictEqual(before("the loader's file"), "Flight hook loader", "another check, another name");
 });

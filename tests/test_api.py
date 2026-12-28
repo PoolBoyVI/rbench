@@ -8,6 +8,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import contextlib
 import http.client
 import importlib.util
 import inspect
@@ -40,6 +41,7 @@ BIRCH_RUN = "20261102T093000Z-birch-a"
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
     ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
+    ("POST", "/api/runners/check-updates"),
     ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("GET", "/api/lab/builds"),
     ("POST", "/api/runners/<id>/update"),
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
@@ -316,6 +318,13 @@ class Contract(unittest.TestCase):
         built = self.task_ends(self.ok("POST", "/api/runners", {"kind": "source", "plan": plan}))
         self.assertEqual(built["kind"], "build")
         self.assertEqual(self.env.call("POST", "/api/runners", {"kind": "copied"})[0], 400)
+
+    def case_runners_check_updates(self):
+        before = self.ok("GET", "/api/runners")
+        with mock.patch("rbench.fetch.request", side_effect=AssertionError("fake mode asks nobody")):
+            snapshot = self.task_ends(self.ok("POST", "/api/runners/check-updates"))
+        self.assertEqual((snapshot["kind"], snapshot["message"]), ("updates", api.FAKE_UPDATES))
+        self.assertEqual(self.ok("GET", "/api/runners"), before, "nothing is known, so no badge changes")
 
     def case_github_releases(self):
         data = self.ok("GET", "/api/github/releases", query={"repo": ["example/runner"], "pre": ["0"]})
@@ -2067,6 +2076,240 @@ class UpdatesAndStartup(unittest.TestCase):
                 self.assertEqual(self.env.call("GET", "/api/update", query={"force": ["1"]})[1], known,
                                  "the last answer during a run")
             self.assertEqual(calls, [True])
+
+    PAGE = "https://github.com/example/rbench/releases/tag/v0.6.0"
+    NEWER = {"available": True, "version": "0.6.0", "notes_url": PAGE, "installer": {"name": "x"}, "in_app": True}
+    NOTHING_NEWER = {"available": False, "version": "0.5.0", "notes_url": None, "installer": None, "in_app": False}
+    FAILED = {"available": False, "version": None, "notes_url": None, "installer": None, "in_app": False,
+              "detail": "the update check could not reach the release page"}
+    KEPT_LINE = {"available": True, "version": "0.6.0", "in_app": False, "notes_url": PAGE}
+
+    @contextlib.contextmanager
+    def releases(self, answer, running="0.5.0"):
+        """rbench `running` whose update checks give this answer (counted), in a project of the test's own."""
+        from rbench import updates
+        asked = []
+        project = {"source": {"url": "https://github.com/example/rbench"}}
+        with mock.patch.object(updates, "check", lambda version, force=False: asked.append(force) or dict(answer)), \
+                mock.patch.object(updates.pins, "load", return_value=project), \
+                mock.patch.object(api, "__version__", running), \
+                mock.patch.object(self.env.library, "check_updates", return_value=None):
+            yield asked
+
+    def start_again(self, hours_later=0):
+        """rbench closed and opened again: another Api over the settings file as it is. Then the line at the top of
+        the page (state's update)."""
+        import datetime
+        self.env.cfg = config.load_config(environ=os.environ)
+        stamp = self.env.cfg["updates"]["last_check_utc"]
+        if hours_later and stamp:
+            when = datetime.datetime.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S") - datetime.timedelta(hours=hours_later)
+            self.env.cfg["updates"]["last_check_utc"] = when.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.env.api = api.Api(self.env.cfg, emitter=self.env.emitter, bridge=self.env.bridge,
+                               registry=self.env.registry)
+        self.env.api.startup(background=False, cleanup=False)
+        return self.line()
+
+    def line(self):
+        code, state, _ = self.env.call("GET", "/api/state")
+        self.assertEqual(code, 200, state)
+        return state["update"] if (state["update"] or {}).get("available") else None
+
+    def test_a_new_version_is_named_at_every_start_until_it_is_installed(self):
+        with self.releases(self.NEWER) as asked:
+            self.assertEqual(self.start_again(), dict(self.KEPT_LINE, in_app=True), "a fresh answer")
+            self.assertEqual(asked, [False])
+            for _start in range(2):
+                self.assertEqual(self.start_again(), self.KEPT_LINE, "nothing is asked: the version found before")
+            self.assertEqual(asked, [False])
+        for running, wanted in (("0.5.1", self.KEPT_LINE), ("0.6.0", None), ("0.7.0", None)):
+            with self.releases(self.NEWER, running) as asked:
+                self.assertEqual(self.start_again(), wanted, running)
+                self.assertEqual(asked, [])
+
+    def test_only_an_answer_that_names_nothing_newer_ends_the_line(self):
+        with self.releases(self.NEWER):
+            self.start_again()
+        with self.releases(self.FAILED) as asked:
+            self.assertEqual(self.start_again(hours_later=25), self.KEPT_LINE, "asked, and not answered")
+            self.assertEqual(asked, [False])
+            self.assertFalse(self.env.call("GET", "/api/update", query={"force": ["1"]})[1]["available"])
+            self.assertEqual(self.line(), self.KEPT_LINE)
+            self.assertEqual(self.start_again(), self.KEPT_LINE)
+            self.assertEqual(asked, [False, True], "a check that failed counts as one, as before")
+        with self.releases(self.NOTHING_NEWER):
+            self.env.call("GET", "/api/update", query={"force": ["1"]})
+            self.assertIsNone(self.line())
+            self.assertIsNone(self.start_again())
+        kept = config.load_settings()["updates"]
+        self.assertEqual((kept["found_version"], kept["found_url"]), (None, None))
+
+    def test_a_check_and_the_settings_screen_save_one_after_the_other(self):
+        # Both read the settings, change their part and write the whole file: at once, one would undo the other.
+        free = []
+
+        def taken(lock):
+            free.append(lock.acquire(timeout=0.05))
+            if free[-1]:
+                lock.release()
+
+        def save(cfg, partial=None):
+            other = threading.Thread(target=taken, args=(self.env.api.lock,))
+            other.start()
+            other.join()
+        with self.releases(self.NEWER), mock.patch.object(config, "save_cfg_settings", save):
+            self.env.call("GET", "/api/update", query={"force": ["1"]})
+            self.env.call("PUT", "/api/settings", {"updates": {"check": True}})
+        self.assertEqual(free, [False, False])
+
+    def test_a_kept_version_is_never_a_check_and_never_an_installer(self):
+        with self.releases(self.NEWER):
+            self.start_again()
+        with self.releases(self.NEWER) as asked:
+            self.start_again()
+            code, data, _ = self.env.call("GET", "/api/update")
+            self.assertEqual((code, data["in_app"], asked), (200, True, [False]), "the route asks: nothing is known")
+            self.start_again()
+            self.assertEqual(self.env.call("GET", "/api/update", query={"force": ["1"]})[1]["in_app"], True)
+            self.assertEqual(asked, [False, True], "Check now asks")
+        with self.releases(self.FAILED) as asked:
+            self.start_again()
+            code, data, _ = self.env.call("POST", "/api/update/install")
+            self.assertEqual((code, asked), (409, [False]), "installing asks first, and needs an answer")
+
+    def test_with_the_check_switched_off_a_start_names_no_version(self):
+        with self.releases(self.NEWER) as asked:
+            self.start_again()
+            self.env.call("PUT", "/api/settings", {"updates": {"check": False}})
+            self.assertIsNone(self.start_again())
+            self.assertEqual(asked, [False])
+            self.assertTrue(self.env.call("GET", "/api/update", query={"force": ["1"]})[1]["available"])
+            self.assertIsNotNone(self.line(), "Check now was pressed")
+            self.assertIsNone(self.start_again())
+
+    def test_fake_mode_neither_reads_nor_writes_the_kept_version(self):
+        with self.releases(self.NEWER) as asked:
+            self.start_again()
+            kept = config.load_settings()["updates"]
+            asked.clear()
+            self.env.cfg["fake"] = True
+            self.env.api = api.Api(self.env.cfg, emitter=self.env.emitter, bridge=self.env.bridge,
+                                   registry=self.env.registry)
+            self.env.api.startup(background=False, cleanup=False)
+            self.assertIsNone(self.line())
+            self.env.call("GET", "/api/update", query={"force": ["1"]})
+            self.assertIsNone(self.line())
+            self.assertEqual((asked, config.load_settings()["updates"]), ([], kept))
+
+    def test_a_settings_file_changed_by_hand_shows_no_line(self):
+        with self.releases(self.NEWER):
+            self.start_again()
+            good = config.load_settings()
+            for found in ({"found_version": "soon"}, {"found_version": 7}, {"found_version": ["0.6.0"]},
+                          {"found_url": None}, {"found_url": "https://evil.example.net/v0.6.0"},
+                          {"found_url": "javascript:alert(1)"}, {"found_url": {"a": 1}}, {"found_url": "%NOT_SET%"}):
+                with self.subTest(found=found):
+                    config.save_settings(dict(good, updates=dict(good["updates"], **found)))
+                    self.assertIsNone(self.start_again())
+
+    def test_the_button_check_for_updates_asks_for_every_runner_now(self):
+        for name in ("alder", "birch"):
+            runner = self.env.add_runner(name, exe_name=name + ".exe")[0]["runner"]
+            record = self.env.library.get_runner(self.env.cfg, runner)
+            self.env.library._save_runner(self.env.cfg, dict(record, source={
+                "kind": "github-release", "repo": "example/" + name}))
+        asked = []
+        with mock.patch.object(self.env.library.github, "latest_tag", lambda repo: asked.append(repo) or "v2.0.0"):
+            self.env.library.check_updates(self.env.cfg)
+            asked.clear()
+            code, data, _ = self.env.call("POST", "/api/runners/check-updates")
+            self.assertEqual(code, 200, data)
+            done = self.env.wait_task(data["task"])
+        self.assertEqual(asked, ["example/alder", "example/birch"], "although both were asked a moment ago")
+        self.assertEqual((done["kind"], done["status"]), ("updates", "ok"), done)
+        self.assertEqual(done["message"], "2 updates found: alder (v2.0.0), birch (v2.0.0).")
+        self.assertEqual({runner["id"]: runner["update"]["available"] for runner in
+                          self.env.call("GET", "/api/runners")[1] if runner["kind"] == "library"},
+                         {"alder": "v2.0.0", "birch": "v2.0.0"})
+
+    def test_rebuild_builds_what_the_badge_offers(self):
+        runner = self.env.add_runner("alder", exe_name="alder.exe")[0]["runner"]
+        record = self.env.library.get_runner(self.env.cfg, runner)
+        asked = []
+        for ref, offered, wanted in (("v1.0.0", None, "v1.0.0"), ("v1.0.0", "v2.0.0", "v2.0.0"),
+                                     ("main", "main@0123abc", "main"), (None, "HEAD@0123abc", None)):
+            with self.subTest(ref=ref, offered=offered):
+                self.env.library._save_runner(self.env.cfg, dict(
+                    record, source={"kind": "github-source", "repo": "example/alder"},
+                    update={"available": offered, "kind": "rebuild" if offered else None, "results": []}))
+                with mock.patch.object(self.env.library, "list_builds",
+                                       return_value=[{"source": {"kind": "source", "ref": ref}}]), \
+                        mock.patch.object(self.env.library, "plan_source",
+                                          side_effect=lambda cfg, repo, ref: asked.append((repo, ref)) or {}), \
+                        mock.patch.object(self.env.library, "add_source", return_value={"runner": runner}):
+                    code, data, _ = self.env.call("POST", "/api/runners/%s/update" % runner, {"kind": "rebuild"})
+                    self.assertEqual(code, 200, data)
+                    self.assertEqual(self.env.wait_task(data["task"])["status"], "ok")
+                self.assertEqual(asked.pop(), ("example/alder", wanted))
+
+    def test_the_button_does_not_look_beside_a_run_or_a_move(self):
+        def refused(words):
+            with mock.patch.object(self.env.library, "look_for_updates", side_effect=AssertionError("it looked")):
+                code, data, _ = self.env.call("POST", "/api/runners/check-updates")
+            self.assertEqual((code, data["error"]["code"]), (409, "busy"), data)
+            self.assertIn(words, data["error"]["message"])
+        run = ("rbench does not look for updates while a benchmark, a timed run or Play runs. Try again when it has "
+               "ended.")
+        with mock.patch.object(api.Api, "busy", return_value={"job": "j1"}):
+            refused(run)
+        for kind, words in (("timed", run), ("play", run), ("move", "while it moves a data folder"),
+                            ("updates", "rbench is already looking for updates.")):
+            with self.subTest(kind=kind):
+                task = self.env.registry.start_task(kind, lambda progress=None, cancel=None: cancel.wait(30))
+                refused(words)
+                self.env.registry.cancel_task(task)
+                self.env.wait_task(task, 10)
+
+    def test_two_presses_at_the_same_moment_start_one_look(self):
+        end, together, codes = threading.Event(), threading.Barrier(2), []
+        self.addCleanup(end.set)
+        running = self.env.registry.running
+
+        def slowly(kinds=None, runner=None):
+            found = running(kinds, runner)
+            time.sleep(0.1)                     # the other press comes between this answer and the start
+            return found
+
+        def press():
+            together.wait(10)
+            codes.append(self.env.call("POST", "/api/runners/check-updates")[0])
+        with mock.patch.object(self.env.library, "look_for_updates", lambda cfg, **more: end.wait(30)), \
+                mock.patch.object(self.env.registry, "running", slowly):
+            presses = [threading.Thread(target=press) for _ in range(2)]
+            for thread in presses:
+                thread.start()
+            for thread in presses:
+                thread.join(10)
+        self.assertEqual(sorted(codes), [200, 409])
+
+    def test_no_benchmark_starts_while_rbench_looks_for_updates(self):
+        going, end = threading.Event(), threading.Event()
+        self.addCleanup(end.set)
+
+        def slow(cfg, progress=None, cancel=None):
+            going.set()
+            end.wait(30)
+            return {"message": "No updates found."}
+        with mock.patch.object(self.env.library, "look_for_updates", slow):
+            task = self.env.call("POST", "/api/runners/check-updates")[1]["task"]
+            self.assertTrue(going.wait(10))
+            for path, body in (("/api/jobs", {}), ("/api/timed", {}),
+                               ("/api/data/move", {"what": "library", "dest": self.env.root})):
+                code, data, _ = self.env.call("POST", path, body)
+                self.assertEqual((code, data["error"]["code"]), (409, "busy"), path)
+                self.assertIn("waits until the updates task", data["error"]["message"])
+            end.set()
+            self.assertEqual(self.env.wait_task(task, 10)["message"], "No updates found.")
 
     def test_startup_cleans_up_only_without_a_prompt(self):
         from rbench import capture

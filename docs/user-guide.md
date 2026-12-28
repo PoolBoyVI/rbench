@@ -23,8 +23,8 @@ title profile, save), the latest comparison as bars, the most recent runs, and y
 "New benchmark" opens the Run tab.
 
 rbench looks for a new version of itself when it starts, at most once in 24 hours. When it finds one, a line above
-every tab says so until you close rbench. A start within those 24 hours does not look again and shows no line:
-"Check now" in [Settings](#settings) looks at any time, except during a run.
+every tab says so, now and at every later start, until you have installed it. "Check now" in [Settings](#settings)
+looks at any time, except during a run. With the check switched off there, a start does not look and shows no line.
 
 Long actions (downloads, builds, a data move, "Play once") run as tasks: a panel shows their progress, and Cancel
 stops them. Only one benchmark job runs at a time, and no download or build runs during a benchmark.
@@ -149,14 +149,20 @@ route, but you can still measure it with a [timed run](#timed-run-any-runner-pla
 
 ### Builds and actions
 
+**Check for updates**, at the top of the tab, looks for updates of all your runners now, whenever the last look was: it
+asks GitHub for the runners that come from there, and sees whether a picked program has changed. Then one line says how
+many updates there are, and which runners could not be checked and why; the badges on the cards follow. A runner that
+was built from a commit has no updates, because a commit does not change. The button installs nothing, and it does not
+look during a benchmark, a timed run or Play.
+
 On the card are **Update** (or **Rebuild**, or **Add new build**), **Play**, **Builds** and **Open folder**. "More"
 holds **Rename**, **Main save**, **Play once**, **Clear cache** and **Remove runner**. The table that "Builds" opens
 has **Set default**, **Apply NVIDIA profile** and **Remove**.
 
 - **Update** (release) adds the newest release as a new build; the old build stays. **Rebuild** (source) builds the
-  newest commit of the ref, reusing the build folder. **Add new build** (picked program) adds the program at its
-  original place again. rbench looks for updates when it starts, at most every 6 hours and never during a run, and
-  never installs one by itself; when a publisher replaces a release's file under the same tag, the next
+  newest commit of the ref, or the newer release tag that rbench found, reusing the build folder. **Add new build** (picked program) adds the program at its
+  original place again. rbench also looks for updates when it starts, at most every 6 hours and never during a run,
+  and never installs one by itself; when a publisher replaces a release's file under the same tag, the next
   update is a new build with a warning.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
@@ -594,9 +600,10 @@ Changes apply at once; nothing here is sent anywhere.
   This matters only when rbench itself runs as administrator: then the default still starts runners with standard
   rights, so that results match a normal PC.
 - **Updates**: "Check for rbench updates once a day (never during a run)" and "Check now"; the same switch covers the
-  runner update checks. rbench checks when it starts. While its releases are not code-signed, rbench only says that
-  there is a new version, with a link to the release page: you download and check the installer yourself. Your runs,
-  runners and settings are kept when you install over the old version.
+  runner update checks. rbench checks when it starts. "Check now", and "Check for updates" on the Runners tab, look with
+  the switch off too. While its releases are not code-signed, rbench only says that there is a new version, with a link
+  to the release page: you download and check the installer yourself. Your runs, runners and settings are kept when you
+  install over the old version.
 - **Privacy and logs**: no telemetry; "Open logs" (`app.log`, `api.log`; the capture helper's `broker.log` is under
   `%ProgramData%\rbench\logs`); "Copy" diagnostics (versions and checks, without paths or names).
 
