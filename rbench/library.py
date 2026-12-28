@@ -1143,6 +1143,12 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         runner_id = find_runner_by_repo(cfg, repo)
     else:
         get_runner(cfg, runner_id)
+        builds = list_builds(cfg, runner_id)
+        if not tag and _held_back(release["tag"], [build.get("source") or {} for build in builds]):
+            return {"runner": runner_id, "build": builds[0]["key"], "added": False, "label": builds[0].get("label"),
+                    "warnings": [], "message": "There is nothing newer. The newest release is %s, and you have a "
+                    "pre-release of a later version. To add %s too, use Add runner, GitHub release."
+                    % (release["tag"], release["tag"])}
     pattern = (get_runner(cfg, runner_id).get("source") or {}).get("asset_pattern") if runner_id else None
     if asset:
         chosen = next((item for item in release["assets"] if item["name"] == asset), None)
@@ -1294,6 +1300,21 @@ def _newest_source_build(builds):
     return sources[0] if sources else None
 
 
+def _held_back(tag, sources):
+    """Whether the newest release (its tag) is no update for a runner whose builds come from these sources: every
+    version there is a pre-release of a later one, added by hand. A version is a number with a dot: v1.2.0, 2026.12."""
+    def version(name):
+        found = re.search(r"\d+(?:\.\d+)+", str(name or ""))
+        numbers = [int(part) for part in found.group().split(".")] if found else []
+        while numbers and not numbers[-1]:              # v1.2 and v1.2.0 are one version
+            numbers.pop()
+        return numbers, bool(found) and found.end() < len(name)
+    newest = version(tag)[0]
+    there = [(numbers, source.get("prerelease", more)) for source in sources
+             for numbers, more in [version(source.get("tag") or source.get("ref"))] if numbers]
+    return bool(newest and there) and all(early and numbers > newest for numbers, early in there)
+
+
 def _check_one(cfg, runner_id):
     record = get_runner(cfg, runner_id)
     builds = list_builds(cfg, runner_id)
@@ -1302,12 +1323,15 @@ def _check_one(cfg, runner_id):
     repo = source.get("repo")
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
+    # Nothing is offered that is in the library, whichever way it came in: also when an older one was added after it.
+    sources = [build.get("source") or {} for build in builds]
+    there = {name for one in sources for name in (one.get("tag"), one.get("ref"))}
+    commits = {one.get("commit") for one in sources if one.get("kind") == "source"}
     try:
         if repo and (release_build or source.get("kind") == "github-release"):
             current = (release_build.get("source") or {}).get("tag") if release_build else None
             latest = github.latest_tag(repo)
-            have = {(build.get("source") or {}).get("tag") for build in builds}
-            available = latest if latest and latest not in have else None
+            available = latest if latest and latest not in there and not _held_back(latest, sources) else None
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
         if repo and source_build_record:
             built = source_build_record.get("source") or {}
@@ -1323,15 +1347,19 @@ def _check_one(cfg, runner_id):
                     pass
                 except github.GitHubError as error:
                     problem = str(error)
-            available = None
-            if newest_tag and newest_tag != ref:
-                available = newest_tag
-            elif head and head != built.get("commit"):
-                available = "%s@%s" % (ref or "HEAD", head[:7])
+            available = wanted = None
+            if newest_tag and newest_tag not in there and refs["tags"].get(newest_tag) not in commits \
+                    and not _held_back(newest_tag, sources):
+                available = wanted = newest_tag
+            elif head and head not in commits:
+                wanted = ref or "HEAD"
+                available = "%s@%s" % (wanted, head[:7])
             elif not (head or newest_tag or problem) and ref_kind != "commit":      # a commit never changes
                 problem = "its %s %s is no longer on GitHub" % (ref_kind or "branch or tag", ref or "HEAD")
             found.append({"runner": runner_id, "kind": "rebuild", "current": "%s@%s" % (
                 ref or "source", str(built.get("commit") or "")[:7]), "available": available})
+            if available:
+                found[-1]["ref"] = wanted               # what Rebuild asks for
             if problem:
                 found[-1]["error"] = problem
         if source.get("original_path"):
@@ -1382,11 +1410,12 @@ def _ask_now(cfg, runner_id):
 
 
 def check_updates(cfg, runner_id=None, max_age_s=None):
-    """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all. Releases
-    from the web redirect of releases/latest (no API request), source builds from the refs advertisement (no API
-    request), picked programs from their file. Never installs anything. max_age_s skips runners checked more
-    recently and answers their last result (the app's start-up check uses 6 h). Never during a run (design 4.5):
-    while a benchmark or a job is live, nothing is asked or hashed and each runner's last result is answered."""
+    """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all; a rebuild that
+    is available also names its ref. Releases from the web redirect of releases/latest (no API request), source builds
+    from the refs advertisement (no API request), picked programs from their file. Never installs anything. max_age_s
+    skips runners checked more recently and answers their last result (the app's start-up check uses 6 h). Never during
+    a run (design 4.5): while a benchmark or a job is live, nothing is asked or hashed and each runner's last result is
+    answered."""
     found = []
     live = run_live(cfg)
     for identifier in ([runner_id] if runner_id else runner_ids(cfg)):

@@ -1465,6 +1465,7 @@ async function pressing(tab, answers) {
     page.createElement = tag => {
       const el = create(tag);
       return Object.assign(el, {prepend(...kids) { el.kids.unshift(...kids); }, scrollIntoView() {},
+                                focus() { page.activeElement = el; },
                                 contains: other => under(el).includes(other)});
     };
   }, scripts());
@@ -1504,7 +1505,8 @@ test("Runners: Check for updates really looks, says what it found, and the cards
   assert.deepStrictEqual(log().map(el => el.hidden), [false]);
   // What the user opened on a card meanwhile, and the focus, stay: the card is the same one afterwards.
   const cards = () => world.under().filter(el => el.attrs.class === "card rcard"), before = cards();
-  const strong = () => cards().map(card => world.under(card).find(el => wordsOf(el).join("") === "Update").classes());
+  const strong = () => cards().map(card => world.under(card).find(el =>
+    el.tag === "button" && wordsOf(el).join("") === "Update").classes());
   assert.deepStrictEqual(strong(), ["", ""]);
   const head = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === "Check for updates");
   const why = "GitHub cannot be reached";
@@ -1598,6 +1600,80 @@ test("Runners: the card of a runner that was built here offers Rebuild, one from
   world.asked.length = 0;
   await world.press("Rebuild");
   assert.deepStrictEqual(world.asked.filter(line => line.startsWith("POST")), ["POST /api/runners/alder/update"]);
+});
+
+test("Runners: a runner with builds of two kinds has the button for the update its badge names", async () => {
+  // Built from source first, then a release was added: the card came from "source", the update is a release.
+  const source = {kind: "github-source", repo: "example/alder"};
+  const card = update => Object.assign({}, RUNNERS[0], {source, update});
+  const found = (kind, available) => ({checked_utc: "x", kind, available, results: [{kind, available}]});
+  const world = await pressing("runners", {"/api/runners": [card(found("release", "v1.1.0"))]});
+  const buttons = () => world.under().filter(el => el.tag === "button"
+    && ["Rebuild", "Update", "Add new build"].includes(wordsOf(el).join("")));
+  const main = () => buttons().map(el => `${wordsOf(el).join("")} ${el.classes()}`.trim());
+  assert.deepStrictEqual([badges(world), main()], [["v1.1.0 available"], ["Update primary"]]);
+  let number = 0;
+  const look = async update => {
+    world.answers["/api/runners"] = [card(update)];
+    const task = "T" + (number += 1);
+    world.answers["/api/runners/check-updates"] = {task};
+    await world.press("Check for updates");
+    const say = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+    say("task_started", {task, kind: "updates", runner: null});
+    say("task_finished", {task, status: "ok", build: null, message: "found"});
+    await world.time.tick(100);
+    await settle();
+  };
+  const keys = () => world.window.document.activeElement;
+  buttons()[0].focus();
+  for (const [update, button] of [[found("rebuild", "main@0123abc"), "Rebuild primary"],
+    [found("picked-changed", "exe 01234567"), "Add new build primary"], [found("release", "v1.2.0"), "Update primary"],
+    [found(null, null), "Rebuild primary"]]) {
+    await look(update);
+    assert.deepStrictEqual(main(), [button]);
+    assert.strictEqual(keys(), buttons()[0], "the button that takes its place takes the keys too");
+  }
+  const same = buttons()[0], elsewhere = world.under().find(el => wordsOf(el).join("") === "Builds");
+  elsewhere.focus();
+  await look(found("rebuild", "main@0123abc"));
+  assert.ok(buttons()[0] === same && keys() === elsewhere, "nothing to change: the button stays, and so do the keys");
+  await look(found("release", "v1.2.0"));
+  assert.ok(buttons()[0] !== same && keys() === elsewhere, "keys that are elsewhere stay there");
+});
+
+test("Runners: a press that is under way keeps its button, whatever a look finds meanwhile", async () => {
+  const card = kind => Object.assign({}, RUNNERS[0], {source: {kind: "github-source", repo: "example/alder"},
+    update: {checked_utc: "x", kind, available: "v1.1.0", results: [{kind, available: "v1.1.0"}]}});
+  const world = await pressing("runners", {"/api/runners": [card("release")],
+                                           "/api/runners/check-updates": {task: "T1"}});
+  const main = () => world.under().filter(el => el.tag === "button" && ["Rebuild", "Update"].includes(
+    wordsOf(el).join(""))).map(el => [wordsOf(el).join(""), el.attrs["aria-busy"] || null].join());
+  let answer = null;                                  // GitHub is slow to name its releases
+  const get = world.RB.api.get;
+  world.RB.api.get = path => path.startsWith("/api/github/") ? new Promise(done => { answer = done; }) : get(path);
+  await world.press("Update");
+  world.answers["/api/runners"] = [card("rebuild")];
+  await world.press("Check for updates");
+  world.streams[0].send({seq: world.RB.live.seq + 1, type: "task_finished", t: 1,
+                         data: {task: "T1", status: "ok", build: null, message: "found"}});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual(main(), ["Update,true"]);
+  answer({releases: []});
+  await settle();
+  await world.time.tick(100);
+  assert.deepStrictEqual(main(), ["Rebuild,"], "the press has ended");
+});
+
+test("Home names the build a runner flies with, not where the runner came from first", async () => {
+  const build = (key, kind, label) => ({key, kind, label, exe_sha256: "9e51f507"});
+  const runner = (id, source, kind, label) => ({id, display_name: id, kind: "library", source: {kind: source},
+                                                default_build: "b", builds: [build("b", kind, label)]});
+  const world = await pressing("home", {"/api/runners": [
+    runner("alder", "github-source", "release", "v1.0.0 (release, exe 9e51f507)"),
+    runner("birch", "github-source", "source", "v1.0.0@0123abc (built here)")]});
+  const lines = linesWith(world, "exe 9e51f507)", "0123abc");
+  assert.ok(lines.length === 2 && !lines[0].includes("built here") && !lines.join().includes("github-"), lines.join());
 });
 
 test("Settings, Updates: what it says of the runners, and of a check that was not answered", async () => {

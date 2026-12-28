@@ -560,6 +560,22 @@ class Api:
     def _start(self, kind, fn, *args, runner=None, **kwargs):
         return {"task": self.registry.start_task(kind, fn, *args, runner=runner, **kwargs)}
 
+    def _start_adding(self, kind, fn, *args, runner=None, **kwargs):
+        """A task that brings a build into the library. When the runner's badge still offers something afterwards (what
+        came in is newer than it says, or was there already), rbench looks for this runner again."""
+        library = _module("library")
+
+        def run(progress=None, cancel=None):
+            result = fn(*args, progress=progress, cancel=cancel, **kwargs)
+            try:
+                update = library.get_runner(self.cfg, result["runner"]).get("update") or {}
+                if update.get("available") and not self.fake:           # fake mode asks nobody
+                    library.check_updates(self.cfg, result["runner"])
+            except (library.LibraryError, OSError):     # the build is there, and the next look sees to the badge
+                pass
+            return result
+        return self._start(kind, run, runner=runner)
+
     def _cached(self, key, ttl_s, compute):
         now = time.monotonic()
         with self.lock:
@@ -786,8 +802,8 @@ class Api:
                 else None
             if not os.path.isabs(path) or not os.path.isfile(path):
                 raise ApiError("invalid", "path must name the runner's program (.exe)")
-            return self._start("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader,
-                               version=_optional_text(body, "version"))
+            return self._start_adding("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader,
+                                      version=_optional_text(body, "version"))
         if kind == "release":
             repo = _module("github").parse_repo(_text(body, "repo"))
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
@@ -798,7 +814,7 @@ class Api:
                 return self._start("download", tasks.simulated(
                     what="the release %s %s" % (repo, tag or "(newest)"),
                     result={"runner": None, "build": "rel-%s-0123abcd" % (tag or "v1.2.0"), "repo": repo}))
-            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe)
+            return self._start_adding("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe)
         if kind == "source":
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("repo"):
@@ -807,7 +823,7 @@ class Api:
                 return self._start("build", tasks.simulated(what="the source build of %s" % plan.get("repo"),
                                                             compiled=True, result={"build": plan.get("key"),
                                                                                    "runner": plan.get("runner")}))
-            return self._start("build", library.add_source, self.cfg, plan)
+            return self._start_adding("build", library.add_source, self.cfg, plan)
         raise ApiError("invalid", "kind must be picked, release or source")
 
     def runners_check_updates(self, params, query, body):
@@ -868,8 +884,8 @@ class Api:
             original = source.get("original_path")
             if not original or not os.path.isfile(original):
                 raise ApiError("not_found", "the program this runner was picked from is no longer there")
-            return self._start("unpack", library.add_picked, self.cfg, original, runner_id=runner_id,
-                               version=_optional_text(body, "version"), runner=runner_id)
+            return self._start_adding("unpack", library.add_picked, self.cfg, original, runner_id=runner_id,
+                                      version=_optional_text(body, "version"), runner=runner_id)
         if kind not in ("release", "rebuild"):
             raise ApiError("invalid", "kind must be release, rebuild or picked")
         if not repo:
@@ -881,25 +897,27 @@ class Api:
                 compiled=kind == "rebuild", result={"runner": runner_id}), runner=runner_id)
         if kind == "release":
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
-            return self._start("download", library.add_release, self.cfg, repo, tag=tag, runner_id=runner_id,
-                               runner=runner_id)
+            return self._start_adding("download", library.add_release, self.cfg, repo, tag=tag, runner_id=runner_id,
+                                      runner=runner_id)
         ref = body.get("ref") if isinstance(body.get("ref"), str) and body.get("ref") else None
         if ref is None:
             built = [build for build in library.list_builds(self.cfg, runner_id)
                      if (build.get("source") or {}).get("kind") == "source"]
             ref = (built[0].get("source") or {}).get("ref") if built else None
-            # What the badge offers is what is built: a build of a tag has nothing newer under its own name.
+            # What the badge offers is what is built: a newer tag, or a ref that has moved ("main@0123abc").
             found = record.get("update") or {}
-            newer = found.get("available") if found.get("kind") == "rebuild" else None
-            if newer and not newer.startswith("%s@" % (ref or "HEAD")):
-                ref = newer
+            if found.get("available") and found.get("kind") == "rebuild":
+                offer = next((item for item in found.get("results") or [] if item.get("kind") == "rebuild"), {})
+                moved = re.fullmatch(r"(.+)@[0-9a-f]{7}", found["available"])       # a look of 0.5.0 kept no ref
+                ref = offer.get("ref") or (moved.group(1) if moved else found["available"])
+                ref = None if ref == "HEAD" else ref
         cfg = self.cfg
 
         def rebuild(progress=None, cancel=None):
             plan = library.plan_source(cfg, repo, ref)
             return library.add_source(cfg, plan, progress=progress, cancel=cancel)
 
-        return self._start("build", rebuild, runner=runner_id)
+        return self._start_adding("build", rebuild, runner=runner_id)
 
     def _runner_entry(self, runner_id):
         for entry in _module("library").list_runners(self.cfg):

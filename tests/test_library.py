@@ -31,6 +31,7 @@ BIRCH_ID = b"BIRCH-BUILD-ID:0f331e0aa1b2-20261201120000;"
 REPO = "example-owner/alder"
 TAG_COMMIT = hashlib.sha1(b"constructed tag v0.7.6").hexdigest()
 MAIN_COMMIT = hashlib.sha1(b"constructed main").hexdigest()
+BETA_COMMIT = hashlib.sha1(b"constructed tag v2.0.0-beta").hexdigest()
 
 
 def sha256(data):
@@ -760,6 +761,18 @@ class Releases(ServerBase):
         with self.assertRaises(library.Refused):
             library.add_release(self.cfg, REPO, tag="v9.9.9")
 
+    def test_an_update_takes_no_release_that_is_older_than_the_pre_release_there(self):
+        self.publish([release_answer("v0.8.0-pre", ["alder-pre-win64.zip"], prerelease=True, number=300100),
+                      release_answer("v0.7.6", ["alder-win64.zip"], number=300001)],
+                     {"alder-pre-win64.zip": release_zip(extra=[("alder-win64/NOTES", b"pre")]),
+                      "alder-win64.zip": release_zip()})
+        pre = library.add_release(self.cfg, REPO, tag="v0.8.0-pre")
+        update = library.add_release(self.cfg, REPO, runner_id="alder")
+        self.assertEqual((update["build"], update["added"]), (pre["build"], False))
+        self.assertIn("nothing newer. The newest release is v0.7.6,", update["message"])
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 1)
+        self.assertTrue(library.add_release(self.cfg, REPO, tag="v0.7.6", runner_id="alder")["added"], "asked for")
+
     def test_only_prereleases_needs_a_choice(self):
         self.publish([release_answer("v1.0-pre", ["alder-win64.zip"], prerelease=True)],
                      {"alder-win64.zip": release_zip()})
@@ -1210,6 +1223,59 @@ class LookForUpdates(Base):
                         mock.patch.object(library.github, "ls_remote", return_value=refs):
                     self.assertEqual(self.said(), message)
                 self.assertEqual("could not be checked" in message, self.known("alder")[1] is not None, "the badge")
+
+    def test_nothing_is_offered_that_is_there_or_older(self):
+        self.runners(alder=None)
+        self.change("alder", source={"kind": "github-source", "repo": "example/alder"})
+        refs = {"tags": {"v1.0.0": TAG_COMMIT, "v1.1.0": MAIN_COMMIT, "v2.0.0-beta": BETA_COMMIT},
+                "branches": {"main": MAIN_COMMIT}, "head": MAIN_COMMIT}
+
+        def built(ref, commit, kind="tag"):
+            return {"key": "src-" + ref, "source": {"kind": "source", "ref": ref, "ref_kind": kind, "commit": commit}}
+
+        def released(tag, commit=None, prerelease=False):
+            return {"key": "rel-" + tag, "source": {"kind": "release", "tag": tag, "commit": commit,
+                                                    "prerelease": prerelease}}
+
+        def early(tag):
+            return released(tag, prerelease=True)
+        old, new, beta = built("v1.0.0", TAG_COMMIT), built("v1.1.0", MAIN_COMMIT), built("v2.0.0-beta", BETA_COMMIT)
+        for name, latest, builds, offered in (             # builds: the one that was added last stands first
+                ("an older tag, built for a comparison", "v1.1.0", [old, new], None),
+                ("the same, and a newer release", "v1.2.0", [old, new], "v1.2.0"),
+                ("the newest tag is there as a release", "v1.1.0", [old, released("v1.1.0")], None),
+                ("only the old tag", "v1.1.0", [old], "v1.1.0"),
+                ("a pre-release, and an older newest release", "v1.0.0", [beta], None),
+                ("a pre-release, and its release", "v2.0.0", [beta], "v2.0.0"),
+                ("a pre-release from a release page", "v1.0.0", [early("v2.0.0-beta")], None),
+                ("one that only GitHub calls a pre-release", "v1.9.0", [early("v1.10.0")], None),
+                ("and one that is older", "v1.10.0", [early("v1.9.0")], "v1.10.0"),
+                ("one version, written in two ways", "v2.0", [beta], "v2.0"),
+                ("a pre-release without a version number", "v1.0.0", [early("nightly-20261201")], "v1.0.0"),
+                ("a pre-release beside an older release", "v1.1.0", [early("v2.0.0-beta"), released("v1.0.0")],
+                 "v1.1.0"),
+                ("the same, built here", "v1.1.0", [beta, old], "v1.1.0"),
+                ("other version numbers than before", "v1.0.0", [released("2026.11.30")], "v1.0.0"),
+                ("the newest tag names a commit that was built under another name", "v1.1.0", [
+                    old, built("main", MAIN_COMMIT, "branch")], None),
+                ("the newest release was built here from its tag", "v1.1.0", [new, released("v1.0.0")], None),
+                ("a tag that ends like a commit", "alder@1234567", [built("alder@1234566", TAG_COMMIT)],
+                 "alder@1234567"),
+                ("a tag without a version number", "nightly", [old], "nightly"),
+                ("a branch that moved", None, [built("main", TAG_COMMIT, "branch")], "main@" + MAIN_COMMIT[:7]),
+                ("a branch whose head was built", None, [built("main", TAG_COMMIT, "branch"),
+                                                         built("main", MAIN_COMMIT, "branch")], None),
+                ("its head is there as a release only", None, [
+                    built("main", TAG_COMMIT, "branch"), released("v1.1.0", MAIN_COMMIT)], "main@" + MAIN_COMMIT[:7])):
+            with self.subTest(name):
+                self.latest["alder"] = latest
+                with mock.patch.object(library, "list_builds", return_value=builds), \
+                        mock.patch.object(library.github, "ls_remote", return_value=refs):
+                    self.said()
+                self.assertEqual(self.known("alder"), (offered, None))
+                for item in library.get_runner(self.cfg, "alder")["update"]["results"]:
+                    if item["kind"] == "rebuild":           # what Rebuild asks for
+                        self.assertEqual(item.get("ref"), "main" if "main@" in (offered or "") else offered)
 
     def test_a_runner_with_trouble_of_its_own_neither_says_up_to_date_nor_ends_the_look(self):
         # Live: the connection broke off in the middle of an answer. The card kept what the look before had found, and

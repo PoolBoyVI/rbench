@@ -480,7 +480,7 @@
     const library = RB.isLibrary(runner);
     const source = runner.source || {};
     const kind = RB.runnerSource(runner);
-    const badge = slot("row"), facts = slot(), buildsBox = slot("hidden mt8");
+    const badge = slot("row"), facts = slot(), main = slot("row"), buildsBox = slot("hidden mt8");
     const startTask = (answer, title) => {
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task, {title, onDone: record => {
         const status = (record && record.status) || "ended";
@@ -490,15 +490,20 @@
       }}));
       tasksSlot.scrollIntoView({block: "nearest"});
     };
-    const mainAction = !library ? null : kind === "source" ? RB.action("Rebuild", async () => {
+    // The card's first button does what its badge offers, and else what fits where the runner came from. While a press
+    // is under way it stays as it is, and takes no second one; what a look found meanwhile shows when the press ends.
+    let mainKind = null, mainButton = null, latest = null;
+    const mainAction = (label, press, attrs) => RB.action(label,
+      () => press().finally(() => ctx.later(0, () => showMain(latest))), "", attrs);
+    const mainActions = {source: () => mainAction("Rebuild", async () => {
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "rebuild"}), `Rebuild of ${runner.display_name}`);
-    }, "primary") : kind === "picked" ? RB.action("Add new build", async () => {
+    }), picked: () => mainAction("Add new build", async () => {
       const version = versionInput();
       version.need(false);
       const ok = await RB.confirm(`Add a new build of ${runner.display_name}?`, "rbench adds the program at its original place again, as a new build. Name its version so results can tell the builds apart.", "Add build", {extra: version.field});
       if (!ok) return;
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), `New build of ${runner.display_name}`);
-    }, "primary", {title: "Adds the program at its original place again, as a new build"}) : RB.action("Update", async () => {
+    }, {title: "Adds the program at its original place again, as a new build"}), release: () => mainAction("Update", async () => {
       // A release that offers several builds cannot be updated blindly: the user picks the build, in the same
       // dialog that adds a runner (the new build joins this runner, since it comes from the same repository).
       if (source.repo) {
@@ -511,12 +516,26 @@
         }
       }
       startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
-    });
+    })};
+    const showMain = update => {
+      latest = update;
+      if (mainButton && mainButton.getAttribute("aria-busy") === "true") return;
+      const newer = Boolean(update && update.available);
+      const wanted = [newer ? {release: "release", rebuild: "source", "picked-changed": "picked"}[update.kind] : null, kind]
+        .find(name => mainActions[name]) || "release";
+      if (wanted !== mainKind) {
+        const keys = mainButton && mainButton === document.activeElement;
+        mainKind = wanted;
+        fill(main, mainButton = mainActions[wanted]());
+        if (keys) mainButton.focus({preventScroll: true});
+      }
+      mainButton.classList.toggle("primary", newer || wanted !== "release");
+    };
     const nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
     // What a look for updates can change on the card. The rest of it stays, with what is open on it and the focus.
     const showUpdate = now => {
       fill(badge, updateBadge(now));
-      if (library && kind !== "source" && kind !== "picked") mainAction.classList.toggle("primary", Boolean(now.update && now.update.available));
+      if (library) showMain(now.update);
       fill(facts, RB.kv([["Default build", build ? build.label || build.key : "none"],
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
@@ -531,7 +550,7 @@
         badge),
       facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
-      h("div", {class: "row"}, mainAction,
+      h("div", {class: "row"}, library ? main : null,
         library && build ? RB.action("Play", () => playMain(runner, startTask), "", {title: "Continue your own game with this runner: your save and your settings are kept"}) : null,
         RB.button("Builds", ev => {
           const open = buildsBox.classList.toggle("hidden") === false;

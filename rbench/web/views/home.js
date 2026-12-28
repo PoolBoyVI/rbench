@@ -51,7 +51,8 @@
       const update = r.update && r.update.available ? r.update : null;
       return h("div", {class: "check"}, RB.swatch(r.color || RB.colorOf(r.id), "mt"),
         h("div", {class: "t"}, h("div", null, h("b", null, r.display_name || r.id), " ",
-          h("span", {class: "sub"}, [build ? RB.buildText(r.id, build.label) : "no build", RB.sourceWords(RB.runnerSource(r))]
+          h("span", {class: "sub"}, [build ? RB.buildText(r.id, build.label) : "no build",
+            RB.sourceWords((build && build.kind) || RB.runnerSource(r))]
             .filter((part, i, all) => i === 0 || !all[0].includes(part.split(" ")[0])).join(", "))),
           h("div", {class: "muted small"}, build && build.exe_sha256 ? `exe ${RB.short(build.exe_sha256)}` : `profile ${r.profile || "-"}`)),
         update ? h("div", {class: "row"}, RB.badge("info", `${update.available} available`),

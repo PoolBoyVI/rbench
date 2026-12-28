@@ -159,11 +159,13 @@ On the card are **Update** (or **Rebuild**, or **Add new build**), **Play**, **B
 holds **Rename**, **Main save**, **Play once**, **Clear cache** and **Remove runner**. The table that "Builds" opens
 has **Set default**, **Apply NVIDIA profile** and **Remove**.
 
-- **Update** (release) adds the newest release as a new build; the old build stays. **Rebuild** (source) builds the
-  newest commit of the ref, or the newer release tag that rbench found, reusing the build folder. **Add new build** (picked program) adds the program at its
-  original place again. rbench also looks for updates when it starts, at most every 6 hours and never during a run,
-  and never installs one by itself; when a publisher replaces a release's file under the same tag, the next
-  update is a new build with a warning.
+- **Update** (release) adds the newest release as a new build; the old build stays. If all you have is a pre-release
+  of a later version, it adds nothing: Add runner takes the older release. **Rebuild** (source) builds the newest
+  commit of the branch or tag, or the newer release tag that rbench found, reusing the build folder. **Add new build**
+  (picked program) adds the program at its original place again. A card whose badge names an update has the button for
+  it. rbench also looks for updates when it starts, at most every 6 hours and never during a run, and never installs
+  one by itself; when a publisher replaces a release's file under the same tag, the next update is a new build with a
+  warning.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their
