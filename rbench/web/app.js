@@ -281,7 +281,7 @@
     } catch (error) {
       throw new ApiError(0, {error: {code: "offline", message: "rbench's engine does not answer (" + error.message + ")"}}, method, path.split("?")[0]);
     }
-    if (response.ok) reached();
+    if (response.ok) reached(response.headers.get("X-Rbench-Start"));
     const type = response.headers.get("Content-Type") || "";
     let unread = false;
     const data = !type.startsWith("application/json") ? await response.text()
@@ -491,8 +491,8 @@
   // live: the job of this app session (rebuilt from the stream), the tasks, the connection.
   const live = RB.live = {job: null, tasks: new Map(), seq: 0, connected: false, everConnected: false};
   const listeners = new Set();
-  // fn(batch) gets the engine's events, and one of the page's own: {type: "reconnected"} when the stream is open
-  // again after a break.
+  // fn(batch) gets the engine's events, and two of the page's own: {type: "reconnected"} when the stream is open
+  // again after a break, and {type: "trouble"} when the page says at its top that rbench is not there or not the same.
   RB.subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   let notifyTimer = null;
   const pending = [];
@@ -625,6 +625,22 @@
   RB.RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];
   const STEADY_MS = 5000;
   let source = null, streamFrom = 0, away = false, tries = 0, retryTimer = null, steadyTimer = null, brief = false;
+  // What the page then says at its top (drawBanner). "silent": nobody has answered for longer than SILENT_MS, said
+  // at a try that fails, so that a PC that slept for hours hears nothing of it when the first try is answered.
+  // "refused": rbench answers and does not know this page: it was started again, or another rbench was opened in this
+  // browser and its cookie took the place of this page's. No asking helps then, so the page stops.
+  // "old": the page's cookie is good again (rbench was opened anew in this browser), but what it holds is of the
+  // start before, and it would hear no event: its event numbers are higher than those of the new engine.
+  const SILENT_MS = 60000, ANEW_MS = 60000;
+  let trouble = null, quietSince = null, there = null, startSeen = null, leaving = false;
+  function say(what) {
+    if (trouble === what) return;
+    trouble = what;
+    updateChrome();
+    notify({type: "trouble", data: {}});
+  }
+  /** True while the page says so at its top: nothing on it may then speak of a run that flies now. */
+  RB.outOfTouch = () => trouble !== null;
   /** True from the stream's break until it is open again: the page cannot reach rbench. */
   RB.reconnecting = () => away;
   function connect(after) {
@@ -641,6 +657,8 @@
     source.onopen = () => {
       const back = away;
       away = false;
+      quietSince = there = null;
+      if (trouble !== "old") trouble = null;
       steadyTimer = setTimeout(() => { steadyTimer = null; tries = 0; }, STEADY_MS);
       live.connected = true;
       live.everConnected = true;
@@ -648,6 +666,7 @@
       if (back) notify({type: "reconnected", data: {}});
     };
     source.onerror = () => {
+      const refused = source.readyState === 2;        // somebody answered and said no (0: nobody answered)
       source.close();                                 // the browser's own asking again ends here
       source = null;
       // "Reconnecting" is said when the break has lasted three seconds: once, not after every try.
@@ -659,7 +678,27 @@
       steadyTimer = null;
       retryTimer = setTimeout(retry, RB.RETRY_MS[Math.min(tries, RB.RETRY_MS.length - 1)]);
       tries += 1;
+      if (quietSince === null) quietSince = Date.now();
+      if (!refused) there = null;
+      if (refused && there === null) whyRefused();
+      else if (!there && Date.now() - quietSince >= SILENT_MS) say("silent");
     };
+  }
+  /** The stream does not tell why it was refused, so the state is asked for, once in a break. there: rbench is, and
+      only its stream is not. */
+  async function whyRefused() {
+    there = false;
+    try {
+      await RB.api.get("/api/state");
+      there = true;
+    } catch (error) {
+      if (error.status !== 403 || !away) return;
+      if (source) source.close();
+      source = null;
+      clearTimeout(retryTimer);
+      retryTimer = there = null;
+      say("refused");
+    }
   }
   /** Ask for the stream again, from the newest event this page has. */
   function retry() {
@@ -668,9 +707,38 @@
     connect(Math.max(streamFrom, live.seq));
   }
   /** rbench answered a request while the stream waits for its next try: that try is made now, unless the stream was
-      open a moment ago and broke again: then it is not rbench that was missing. */
-  function reached() {
-    if (retryTimer !== null && !brief) retry();
+      open a moment ago and broke again: then it is not rbench that was missing. start: which start of rbench it was
+      (server.py, START_HEADER). */
+  function reached(start) {
+    quietSince = null;
+    if (startSeen === null) startSeen = start || null;
+    else if (start && start !== startSeen) otherStart();
+    if (leaving) return;
+    if ((retryTimer !== null && !brief) || (trouble === "refused" && !source)) retry();
+  }
+  // What was filled in or chosen on a screen is lost when the page is loaded, also when the user has left the field or
+  // the screen since (the Run tab keeps its form while other tabs are looked at).
+  const FORM = "#main :is(input, select, textarea, .field, .switch, [aria-pressed])";
+  let filledIn = false;
+  for (const type of ["input", "click", "keydown"]) {
+    document.addEventListener(type, ev => {
+      if (ev.target && ev.target.closest && ev.target.closest(FORM)) filledIn = true;
+    }, true);
+  }
+  /** Another start of rbench answers than the one this page was loaded from: the page loads itself anew. Not under
+      the user's hands (something filled in, an open dialog, a field that has the keys), and not twice within a minute,
+      whatever comes: then it says so and leaves it to the user. */
+  function otherStart() {
+    if (leaving || trouble === "old") return;
+    const at = document.activeElement;
+    const busy = filledIn || modals.length > 0 || !!(at && at.matches && at.matches("input, select, textarea"));
+    try {
+      if (!busy && Date.now() - Number(sessionStorage.getItem("rb.anew")) >= ANEW_MS) {
+        sessionStorage.setItem("rb.anew", String(Date.now()));
+        leaving = true;
+      }
+    } catch (_e) { /* private: nothing would stop a second time */ }
+    if (leaving) location.reload(); else say("old");
   }
   // A page that is left (another address, "back") may be kept by the browser as it stands, to be shown again at once.
   // Its stream stayed open for as long, and a browser opens only six connections to one server: after six such pages
@@ -684,7 +752,11 @@
     retryTimer = steadyTimer = null;
     away = true;
   });
-  window.addEventListener("pageshow", () => { if (away && !source && retryTimer === null) retry(); });
+  window.addEventListener("pageshow", () => {
+    if (!away || source || retryTimer !== null) return;
+    there = null;
+    retry();
+  });
   async function startEvents() {
     // After a full reload, replay from the start of the job this tab followed (?last=<seq>) when that job is
     // still the engine's current one; otherwise from the start of what the engine keeps.
@@ -779,7 +851,38 @@
     // A tab the keyboard reaches is brought into sight. Not after a click: the row would move under the pointer.
     row.addEventListener("focusin", ev => { if (ev.target.matches(":focus-visible")) showTab(ev.target); });
   }
-  let besideTabs = "";
+  const TROUBLE = {
+    silent: ["rbench does not answer.", "What you see here is from before. If you closed rbench, open it again: it "
+      + "comes up in a new page, and you can close this one. If it is still open, this page goes on by itself."],
+    refused: ["rbench does not know this page any more.", "Most likely rbench was started again. Open rbench again: "
+      + "choose \u201cOpen in browser again\u201d in its small window. Then close this page."],
+    old: ["rbench was started again. This page is from before that.", "Load it again to see what is there now."],
+  };
+  let bannerIs = "";
+  /** The place at the top of the page: what stands between the page and rbench, else the notice of an update. Drawn
+      only when it changes: a button in it keeps the keys, and a screen reader says it once. */
+  function drawBanner() {
+    const banner = document.getElementById("topBanner");
+    const update = RB.data.app && RB.data.app.update, words = TROUBLE[trouble];
+    const now = words ? trouble : update && update.available ? JSON.stringify(update) : "";
+    if (now === bannerIs) return;
+    bannerIs = now;
+    banner.hidden = !now;
+    // Where the page was scrolled down the sentence is out of sight and the pill is not: pointed at, it says it.
+    document.getElementById("statusPill").title = words ? words.join(" ") : "";
+    fill(banner, words ? h("div", {class: "banner warn", role: "alert"}, icon("warn", 18), h("div", {class: "t"},
+      h("div", null, words[0]), h("div", {class: "muted small"}, words[1])),
+      trouble === "old" ? RB.button("Load this page again", () => location.reload()) : null)
+      : now ? h("div", {class: "banner ok"}, icon("info", 18), h("div", {class: "t"},
+        h("div", null, `rbench ${update.version} is available.`),
+        h("div", {class: "muted small"}, update.in_app ? "It can be installed from Settings."
+          : "Download the new setup program from the release page and run it. Your runs, runners and settings are "
+            + "kept.")),
+        // Without an in-app install the notice leads straight to the download: the release page, in the browser.
+        !update.in_app && update.notes_url ? RB.githubLink(update.notes_url, "Open the release page") : null,
+        RB.button(update.in_app ? "Show" : "Details", () => RB.go("settings"), "ghost")) : null);
+  }
+  let besideTabs = "", pillIs = "";
   function updateChrome() {
     const app = RB.data.app;
     const pill = document.getElementById("statusPill");
@@ -799,7 +902,12 @@
     }
     else if (app && !app.setup_done) { kind = "warn"; text = "Setup incomplete"; }
     if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }
-    pill.replaceChildren(kind === "busy" ? h("span", {class: "dot busy", "aria-hidden": "true"}) : icon(kind, 12), text);
+    if (trouble === "refused" || trouble === "old") { kind = "warn"; text = "Out of date"; }
+    if (pillIs !== kind + text) {
+      pillIs = kind + text;
+      pill.replaceChildren(kind === "busy" ? h("span", {class: "dot busy", "aria-hidden": "true"}) : icon(kind, 12),
+        text);
+    }
     document.getElementById("modeTag").hidden = !(app && app.fake);
     // Other words in the pill change its width and so the room of the tab row: the chosen tab stays in sight.
     const beside = `${text}|${!!(app && app.fake)}`;
@@ -807,21 +915,7 @@
       besideTabs = beside;
       showTab();
     }
-    const banner = document.getElementById("topBanner");
-    const update = app && app.update;
-    if (update && update.available) {
-      banner.hidden = false;
-      fill(banner, h("div", {class: "banner ok"}, icon("info", 18), h("div", {class: "t"},
-        h("div", null, `rbench ${update.version} is available.`),
-        h("div", {class: "muted small"}, update.in_app ? "It can be installed from Settings."
-          : "Download the new setup program from the release page and run it. Your runs, runners and settings are kept.")),
-        // Without an in-app install the notice leads straight to the download: the release page, in the browser.
-        !update.in_app && update.notes_url ? RB.githubLink(update.notes_url, "Open the release page") : null,
-        RB.button(update.in_app ? "Show" : "Details", () => RB.go("settings"), "ghost")));
-    } else {
-      banner.hidden = true;
-      banner.replaceChildren();
-    }
+    drawBanner();
   }
   RB.updateChrome = updateChrome;
 

@@ -390,6 +390,10 @@ main.adv .chip.tick::before{width:12px;height:12px;font-size:9px}
 .adv-chg-up{fill:var(--faster);color:var(--faster)}
 .adv-chg-down{fill:var(--slower);color:var(--slower)}
 .adv-chg-level{fill:var(--text-3);color:var(--text-3)}
+/* A figure that is not there says why where it is pointed at: anywhere in its cell, not only on the short dash. A row
+   that is copied stays one line and holds the dash alone: so no block, and the hidden words are not taken along. */
+td > .adv-dash{display:inline-block;width:100%}
+.adv-dash .sr-only{user-select:none}
 .adv-change{display:inline-flex;align-items:center;gap:5px;justify-content:flex-end;white-space:nowrap}
 /* a change between two that Compare would not rank together: the tag before the sign (every figure ends at one edge),
    and the sign hollow, as everything that does not count in this app */

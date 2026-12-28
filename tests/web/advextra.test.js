@@ -41,7 +41,8 @@ test("the rows of a table answer, each cell under its column's id", () => {
   const rows = plain(X.rowsOf(answer(["runner", "zone", "fps"], [[A1, 2, ["alder", 2, 57.5], change(1.5, "faster")],
                                                                 [B1, null, ["birch", null, 46.25]]])));
   assert.deepStrictEqual(rows[0], {run: A1, zone: 2, runner: "alder", verdict: "valid", status: "complete",
-                                   frames_state: "ready", change: change(1.5, "faster"), mode: null, scene: null,
+                                   frames_state: "ready", problem: null, change: change(1.5, "faster"), mode: null,
+                                   scene: null,
                                    cell: {runner: "alder", zone: 2, fps: 57.5}});
   assert.strictEqual(rows[1].zone, null);
   assert.strictEqual(rows[1].change, null, "a question without a base brings no change");
@@ -66,7 +67,8 @@ test("a build's label in few words", () => {
 test("the questions of the watched runs: their rows against the base, and every zone's tiny line", () => {
   const base = {kind: "build_before"};
   assert.deepStrictEqual(plain(X.watchRequest([A1, B1], base)), {
-    rows: "runs", runs: [A1, B1], columns: ["created_utc", "runner", "build_label", "fps"], base, limit: 50});
+    rows: "runs", runs: [A1, B1], columns: ["created_utc", "runner", "build_label", "fps", "p50_ms"], base,
+    limit: 50});
   assert.deepStrictEqual(plain(X.sparkRequest([A1, B1], 6)), {
     rows: "zones", runs: [A1, B1], columns: ["zone", "spark_ms"], limit: 12});
   // The settings' file takes 50 watched runs; the engine is never asked for more.
@@ -112,7 +114,8 @@ test("the rows of Watched runs: the run watched last first, and a watched run th
 
 test("Newest runs: the 30 newest, each against the run before it", () => {
   assert.deepStrictEqual(plain(X.tapeRequest()), {
-    rows: "runs", columns: ["created_utc", "runner", "build_label", "fps"], base: {kind: "previous"}, limit: 30});
+    rows: "runs", columns: ["created_utc", "runner", "build_label", "fps", "p50_ms"], base: {kind: "previous"},
+    limit: 30});
   // No sorting is asked: the engine's own first order is the newest run first. The page keeps that order.
   const many = Array.from({length: 35}, (_, n) => ["run-" + String(n).padStart(2, "0") + "-alder-a", null,
                                                    ["2026-12-05T18:30:00Z", "alder", "v1.1.0", 60 + n]]);
@@ -162,6 +165,36 @@ test("the map's cells from rows by run and zone, and a zone that was not flown",
                                 [], [1, 2]));
   assert.deepStrictEqual(alone[0].cells, [{zone: 1, flown: false, change: null},
                                           {zone: 2, flown: false, change: null}]);
+});
+
+test("a run without results: its row in the side lists and its cells in the map say so", () => {
+  const ids = ["created_utc", "runner", "build_label", "fps", "p50_ms"];
+  const why = "This run is invalid: Compare would leave it out.";
+  const answered = answer(ids, [
+    [A1, null, ["2026-12-01T10:00:00Z", "alder", "v1.1.0", null, null], change(null, null, why)],
+    [A2, null, ["2026-12-01T10:20:00Z", "alder", "v1.1.0", null, null], change(null, null, why)],
+    [B1, null, ["2026-12-01T10:50:00Z", "birch", "v2.0.0", null, 21.4], change(null, null, why)],
+    [S1, null, ["2026-12-01T11:10:00Z", "spruce", "v3.0.0", 40.1, 25.0], change(null, null)]]);
+  for (const row of answered.data) row.change.against = {kind: "run", id: A1};
+  answered.data[1].status = "aborted";
+  answered.data[3].change.against = null;
+  const rows = X.rowsOf(answered);
+  const said = row => [X.whyNot(row, "fps"), X.whyNoChange(row)];
+  const none = "This run has no results, so this is not known.", early = "This run has no results: it ended early.";
+  assert.deepStrictEqual(rows.slice(0, 2).map(said), [[none, none], [early, early]]);
+  // It has results and no frame rate: a zone lost its frames.
+  const few = "Too few frames were recorded to give a frame rate.";
+  assert.deepStrictEqual(said(rows[2]), [few, few]);
+  assert.strictEqual(X.whyNoChange(rows[3]), "There is nothing to set this against.");
+  assert.strictEqual(X.whyNoChange(rows[3], {reading: true}),
+    "rbench is still reading the runs: what this stands against may come.");
+  assert.strictEqual(X.whyNoChange({change: change(3.4, "faster")}), null, "a change that is there has its own words");
+  // The map: the engine gives no row for any zone. "This run did not fly zone 1" would be a guess.
+  const zones = X.rowsOf(answer(["zone"], [[B1, 2, [2], change(-4.1, "slower")], [S1, 1, [1], change(null, null)]]));
+  const map = X.mapRows(rows, zones, [1, 2]);
+  assert.deepStrictEqual(Array.from(map, row => row.why), [none, early, null, null]);
+  assert.deepStrictEqual(plain(X.mapCell(rows[0].change, none)), {cls: "none", text: "-", title: none});
+  assert.strictEqual(X.mapCell(rows[2].change, null).title, why, "else the engine's own sentence");
 });
 
 /** A table answer whose rows say what kind of run they are of, as the engine's do. */

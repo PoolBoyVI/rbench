@@ -487,7 +487,8 @@
     const logBox = h("div", {class: "log", id: "runLog", hidden: true});
     const noLine = h("p", {class: "muted"}, "No line yet.");
     const errorSlot = slot();
-    let shown = {run: null, title: null, logLast: null, logCount: -1, errors: -1, timeline: null};
+    const badge = h("span");
+    let shown = {run: null, title: null, logLast: null, logCount: -1, errors: -1, timeline: null, lost: null};
     const stopButton = RB.action("Stop", async () => {
       const job = RB.live.job;
       const ok = await RB.confirm("Stop the job?", "Stop closes the runner's window, stops the capture and marks the run aborted. Remaining runs are skipped.", "Stop", {danger: true});
@@ -517,7 +518,9 @@
       const job = RB.live.job;
       if (!job || !ctx.alive) return;
       if (job.status !== "running") { RB.render(); return; }
-      const run = job.current;
+      const run = job.current, lost = RB.outOfTouch();
+      if (shown.lost !== lost) fill(badge, lost ? RB.badge("info", "Was running") : RB.badge("busy", "Running"));
+      shown.lost = lost;
       const of = job.planned.length || (run && run.of) || 1;
       const index = run ? run.index : 0;
       const planned = run ? job.planned.find(p => p.index === run.index) : null;
@@ -568,7 +571,7 @@
       }
     };
     ctx.set(h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, "One job runs at a time. Runs of several runners are interleaved so slow drift hits all of them alike.")),
-      RB.badge("busy", "Running")), card);
+      badge), card);
     const poll = () => RB.api.get("/api/jobs/current").then(cur => { if (cur && cur.status === "running") left.s = cur.estimate_left_s; }).catch(() => {});
     poll();
     // Not while the page cannot reach rbench (a page left open after rbench ended): only the event stream asks then.

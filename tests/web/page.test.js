@@ -5,7 +5,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const {load, scripts, plain, touched} = require("./load.js");
+const {load, scripts, plain, example, touched} = require("./load.js");
 
 // The parts of the Advanced screen that a pane file may register, and where the screen puts each.
 const PANES = ["frames", "over", "table", "map", "watch", "tape", "live"];
@@ -233,12 +233,13 @@ function clock() {
     now: () => now,
     setTimeout: (fn, ms) => set(fn, ms, 0), clearTimeout: id => { timers.delete(id); },
     setInterval: (fn, ms) => set(fn, ms, ms), clearInterval: id => { timers.delete(id); },
+    sleep: ms => { now += ms; },                        // the PC sleeps: the time goes on, no timer comes
     async tick(ms) {
       const end = now + ms;
       for (;;) {
         const due = [...timers].filter(entry => entry[1].at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
         if (!due) break;
-        now = due[1].at;
+        now = Math.max(now, due[1].at);                 // after a sleep a timer comes late
         if (due[1].every) due[1].at += due[1].every; else timers.delete(due[0]);
         due[1].fn();
         await settle();
@@ -252,16 +253,18 @@ const TAB_PX = 80, TAB_GAP = 2, ROW_LEFT = 137;       // the stand-in tab row: t
 /** The page (app.js alone) on stand-ins that a test can read and move: a counted clock; an engine that writes down
     what it is asked and answers while `world.up`, with `world.status`; event streams that open while it is up and
     fail at once while it is not (`world.streams`: each with its address and the clock's time; `world.refused`: the
-    stream alone is refused; `world.takes`: ms until it opens or fails; `world.holds`: ms until an open one breaks);
+    stream alone is refused; a page that rbench does not know, `world.status` 403, gets none either;
+    `world.takes`: ms until it opens or fails; `world.holds`: ms until an open one breaks);
     a tab row with a width (`world.row`), whose tabs know where they stand; the browser's watchers of a size
     (`world.watchers`); how many icons were drawn (`world.icons`); what the browser tells the window
-    (`world.tell("pagehide")`); and the window itself (`world.window`), with how far the page is moved.
+    (`world.tell("pagehide")`); which start of rbench answers (`world.start`) and how often the page loaded itself
+    anew (`world.loads`); and the window itself (`world.window`), with how far the page is moved.
     views(world): the screens of the test's own, by tab, and the place to set up what is there when the page starts;
     files: the page's scripts, when a test needs more. */
 async function started(hash, views, files) {
   const time = clock();
   const world = {time, up: true, status: 200, refused: false, takes: 0, holds: null, icons: 0,
-                 asked: [], streams: [], watchers: [], heard: [], tabPx: TAB_PX,
+                 asked: [], streams: [], watchers: [], heard: [], tabPx: TAB_PX, start: "one", loads: 0, kept: {},
                  answers: {"/api/state": {setup_done: true, fake: false}, "/api/runners": [], "/api/tasks": [],
                            "/api/jobs/current": null}};
   function Node() {}
@@ -321,7 +324,9 @@ async function started(hash, views, files) {
     world.streams.push(this);
     time.setTimeout(() => {
       if (this.closed) return;
-      if (!world.up || world.refused) { this.onerror(); return; }
+      const refused = world.up && (world.refused || world.status === 403);
+      this.readyState = refused ? 2 : world.up ? 1 : 0;            // as a browser: 2 when somebody answered and said no
+      if (this.readyState !== 1) { this.onerror(); return; }
       this.onopen();
       if (world.holds !== null) time.setTimeout(() => { if (!this.closed) this.onerror(); }, world.holds);
     }, world.takes);
@@ -337,8 +342,12 @@ async function started(hash, views, files) {
     const name = path.split("?")[0];
     world.asked.push(`${init.method} ${name}`);
     if (!world.up) throw new TypeError("Failed to fetch");
-    return {ok: world.status === 200, status: world.status, headers: {get: () => "application/json"},
-            json: async () => (name in world.answers ? world.answers[name] : {})};
+    return {ok: world.status === 200, status: world.status,
+            headers: {get: header => (header === "X-Rbench-Start" ? world.start : "application/json")},
+            json: async () => {
+              const answer = name in world.answers ? world.answers[name] : {};
+              return typeof answer === "function" ? answer(JSON.parse(init.body)) : answer;
+            }};
   };
   const told = {};
   world.tell = type => { for (const fn of told[type] || []) fn({type}); };
@@ -348,13 +357,21 @@ async function started(hash, views, files) {
     document, Node, EventSource, ResizeObserver, fetch, setTimeout: time.setTimeout, clearTimeout: time.clearTimeout,
     setInterval: time.setInterval, clearInterval: time.clearInterval,
     Date: class extends Date { static now() { return time.now(); } },
-    location: {hash, origin: "http://127.0.0.1:1", replace(next) { this.hash = next; }},
-    sessionStorage: {getItem: name => (name === "rb.job" && world.stored ? JSON.stringify(world.stored) : null),
-                     setItem() {}, removeItem() {}}});
+    location: {hash, origin: "http://127.0.0.1:1", replace(next) { this.hash = next; }, reload() { world.loads += 1; }},
+    sessionStorage: {getItem: name => (name === "rb.job" && world.stored ? JSON.stringify(world.stored)
+                       : world.kept[name] || null),
+                     setItem(name, value) { world.kept[name] = value; }, removeItem() {}}});
   Object.assign(RB.views, views ? views(world) : {});
   RB.subscribe(batch => world.heard.push(...batch.map(ev => ev.type)));
   world.pill = () => { const kids = document.getElementById("statusPill").kids; return kids[kids.length - 1]; };
   world.main = () => document.getElementById("main");
+  world.document = document;
+  /** The words at the top of the page, below its bar (null: nothing stands there). */
+  world.banner = () => {
+    const words = el => (el.kids || []).map(kid => (typeof kid.text === "string" ? kid.text : words(kid))).join(" ");
+    const banner = document.getElementById("topBanner");
+    return banner.hidden || !banner.kids.length ? null : words(banner).trim().replace(/ +/g, " ");
+  };
   world.pillDrawn = () => document.getElementById("statusPill").drawn;
   for (const fn of document.heard.DOMContentLoaded) fn();
   await settle();
@@ -646,6 +663,242 @@ test("a page that is left before its stream was asked for asks for it once, when
   assert.deepStrictEqual(world.streams.map(stream => [stream.url, stream.closed]), [["/api/events?last=40", false]]);
 });
 
+const SILENT = /^rbench does not answer\. What you see here is from before\. If you closed rbench, open it again: /;
+const STARTED_AGAIN = "rbench was started again. This page is from before that.";
+const UNKNOWN = "rbench does not know this page any more. Most likely rbench was started again. Open rbench again: "
+  + "choose \u201cOpen in browser again\u201d in its small window. Then close this page.";
+
+test("after a minute without any answer the page says that rbench does not answer, and what to do", async () => {
+  const world = await started("#/home");
+  const {time, streams, RB} = world;
+  await time.tick(100000);
+  world.up = false;
+  streams[0].onerror();
+  await time.tick(60999);
+  assert.deepStrictEqual([world.pill(), world.banner()], ["Reconnecting", null], "a short break is not said twice");
+  await time.tick(1);
+  assert.match(world.banner(), SILENT);
+  assert.match(world.banner(), /If it is still open, this page goes on by itself\.$/);
+  assert.strictEqual(world.pill(), "Reconnecting", "it goes on asking, and the pill says so");
+  assert.strictEqual(world.document.getElementById("topBanner").kids[0].attrs.role, "alert", "read aloud at once");
+  // Where the page was scrolled down the sentence is out of sight and the pill is not: pointed at, it says it.
+  assert.match(world.document.getElementById("statusPill").title, SILENT);
+  // Said once: what has the keys is not drawn anew, and a screen reader does not hear it every 30 seconds.
+  const place = world.document.getElementById("topBanner"), drawn = place.drawn;
+  await time.tick(600000);
+  RB.updateChrome();
+  assert.strictEqual(place.drawn, drawn);
+  // It was only away (the same start): the first good answer takes the sentence away.
+  world.up = true;
+  await time.tick(30000);
+  assert.deepStrictEqual([world.banner(), world.pill(), RB.reconnecting(), world.loads], [null, "Ready", false, 0]);
+  assert.strictEqual(world.document.getElementById("statusPill").title, "");
+
+  // A PC that slept in a short break: the first try after it is answered, and nothing is said of the hours.
+  world.up = false;
+  streams[streams.length - 1].onerror();
+  await time.tick(5000);
+  world.up = true;
+  time.sleep(8 * 3600 * 1000);
+  const before = place.drawn;
+  await time.tick(1000);
+  assert.deepStrictEqual([world.banner(), world.pill(), place.drawn], [null, "Ready", before]);
+});
+
+test("the notice of a new version makes room for what is wrong, and is drawn once while it stands", async () => {
+  const world = await started("#/home", made => {
+    made.answers["/api/state"] = {setup_done: true, fake: false,
+                                  update: {available: true, version: "9.9.9", in_app: true}};
+  });
+  const place = world.document.getElementById("topBanner"), drawn = place.drawn;
+  const NOTICE = "rbench 9.9.9 is available. It can be installed from Settings. Show";
+  await world.time.tick(120000);                        // the state is asked every 30 seconds
+  assert.deepStrictEqual([world.banner(), place.drawn], [NOTICE, drawn], "its button keeps the keys");
+  world.up = false;
+  world.streams[0].onerror();
+  await world.time.tick(61000);
+  assert.match(world.banner(), SILENT);
+  world.up = true;
+  await world.time.tick(30000);
+  assert.strictEqual(world.banner(), NOTICE);
+  world.answers["/api/state"].update = null;
+  await world.RB.refreshState();
+  assert.strictEqual(world.banner(), null);
+});
+
+test("rbench is there and only its stream is not: the page does not say that rbench does not answer", async () => {
+  const world = await started("#/home");
+  await world.time.tick(10000);
+  world.refused = true;
+  world.asked.length = 0;
+  world.streams[0].onerror();
+  await world.time.tick(600000);
+  assert.deepStrictEqual([world.banner(), world.pill()], [null, "Reconnecting"]);
+  assert.deepStrictEqual(world.asked, ["GET /api/state"], "why it was refused is asked once in a break");
+  // Another program answers there, with an error: rbench does not.
+  world.refused = false;
+  await world.time.tick(30000);
+  world.refused = true;
+  world.status = 404;
+  world.asked.length = 0;
+  world.streams[world.streams.length - 1].onerror();
+  await world.time.tick(120000);
+  assert.match(world.banner(), SILENT);
+  assert.deepStrictEqual(world.asked, ["GET /api/state"]);
+});
+
+test("rbench does not know the page any more: it says so and stops asking", async () => {
+  const world = await started("#/home");
+  const {time, streams, RB} = world;
+  await time.tick(100000);
+  world.up = false;
+  streams[0].onerror();
+  await time.tick(5000);
+  world.up = true;                                      // the same port, another start: this page's cookie is refused
+  world.status = 403;
+  world.start = "two";
+  world.asked.length = 0;
+  await time.tick(2000);
+  assert.strictEqual(world.banner(), UNKNOWN);
+  assert.deepStrictEqual([world.pill(), RB.reconnecting()], ["Out of date", true]);
+  const tries = streams.length;
+  await time.tick(24 * 3600 * 1000);
+  assert.deepStrictEqual([streams.length, streams.filter(stream => !stream.closed).length], [tries, 0]);
+  assert.deepStrictEqual(world.asked, ["GET /api/state"], "one question told it; a day later there is no other");
+
+  // The browser kept the page and shows it again: it looks once, and says the same.
+  world.tell("pagehide");
+  world.tell("pageshow");
+  await time.tick(600000);
+  assert.deepStrictEqual([streams.length, world.asked.length, world.pill()], [tries + 1, 2, "Out of date"]);
+  assert.strictEqual(world.banner(), UNKNOWN);
+
+  // rbench was opened anew in this browser, so the page's cookie is good again. The page does not ask by itself;
+  // the first answer to a click tells that it is another start: the page loads itself anew, once.
+  world.status = 200;
+  await Promise.all([RB.api.get("/api/runs"), RB.api.get("/api/runners")]);
+  await time.tick(100);
+  assert.deepStrictEqual([world.loads, world.streams.length], [1, tries + 1]);
+});
+
+test("a page that rbench did not know goes on when its cookie is good again and rbench is the same", async () => {
+  const world = await started("#/home");
+  const {time, streams, RB} = world;
+  await time.tick(10000);
+  // A second rbench was opened in this browser and its cookie took the place of the page's: the first never ended.
+  world.status = 403;
+  streams[0].onerror();
+  await time.tick(5000);
+  assert.strictEqual(world.banner(), UNKNOWN);
+  world.status = 200;
+  const tries = streams.length;
+  await RB.api.get("/api/runs");
+  await time.tick(10000);
+  assert.deepStrictEqual([world.banner(), world.pill(), streams.length - tries, world.loads], [null, "Ready", 1, 0]);
+});
+
+test("a page that the browser kept asks anew why its stream is refused", async () => {
+  const world = await started("#/home");
+  await world.time.tick(10000);
+  world.refused = true;
+  world.streams[0].onerror();
+  await world.time.tick(60000);
+  assert.deepStrictEqual([world.banner(), world.pill()], [null, "Reconnecting"], "rbench is there");
+  world.tell("pagehide");
+  world.status = 403;                                   // while the page was not shown rbench was started again
+  world.tell("pageshow");
+  await world.time.tick(1000);
+  assert.deepStrictEqual([world.banner(), world.pill()], [UNKNOWN, "Out of date"]);
+});
+
+test("the Advanced tab says that a run is flying only while the page and rbench are in touch", async () => {
+  const world = await started("#/advanced", made => {
+    Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 1, data: []}});
+    made.RB.adv.panes.live = {title: "Live", mount() {}};
+  }, ["app.js", "charts.js", "advcore.js", "advdata.js", "views/advanced.js"]);
+  world.streams[0].send({seq: 1, type: "job_started", job: "J1", t: 1, data: {runs: []}});
+  await world.time.tick(1000);
+  const words = el => (el.kids || []).map(kid => (typeof kid.text === "string" ? kid.text : words(kid))).join("");
+  const all = el => el.children.flatMap(kid => [kid].concat(all(kid)));
+  const live = () => words(all(world.main()).find(el => el.tag === "button" && words(el).includes("Live"))).trim();
+  assert.strictEqual(live(), "Live: a run is flying");
+  world.up = false;
+  world.streams[0].onerror();
+  await world.time.tick(50000);
+  assert.strictEqual(live(), "Live: a run is flying", "a short break is no news");
+  await world.time.tick(20000);
+  assert.deepStrictEqual([live(), world.heard.filter(type => type === "trouble").length], ["Live", 1]);
+  world.up = true;
+  await world.time.tick(35000);
+  assert.strictEqual(live(), "Live: a run is flying");
+});
+
+/** A page whose rbench has ended and is there again as another start; the browser holds the new start's cookie. */
+async function startedAgain(before) {
+  const world = await started("#/home");
+  await world.time.tick(100000);
+  world.streams[0].send({seq: 70, type: "stage", data: {text: "a line"}});
+  world.up = false;
+  world.streams[0].onerror();
+  await world.time.tick(4000);
+  if (before) before(world);
+  Object.assign(world, {up: true, start: "two"});
+  await world.time.tick(5000);
+  return world;
+}
+
+test("another start of rbench answers an old page: the page loads itself anew, once", async () => {
+  const world = await startedAgain();
+  assert.strictEqual(world.loads, 1);
+  await world.RB.refreshState();
+  await world.time.tick(1000);
+  assert.strictEqual(world.loads, 1, "whatever answers come until the page is gone");
+  // Whatever comes, a page does not load itself twice within a minute: then it says it.
+  const again = await startedAgain(made => { made.kept["rb.anew"] = String(made.time.now()); });
+  assert.deepStrictEqual([again.loads, again.pill()], [0, "Out of date"]);
+  assert.strictEqual(again.banner(), STARTED_AGAIN + " Load it again to see what is there now. Load this page again");
+  // A browser that keeps nothing for the page: nothing would stop a second time, so there is no first one.
+  const bare = await startedAgain(made => {
+    made.window.sessionStorage.setItem = () => { throw new Error("not allowed"); };
+  });
+  assert.deepStrictEqual([bare.loads, bare.pill()], [0, "Out of date"]);
+});
+
+test("an old page under the user's hands does not load itself: it says that rbench was started again", async () => {
+  /** The browser tells the page of a key or a click; the element stands inside whatever `inside` names. */
+  const tell = (world, type, inside) => {
+    const target = {closest: name => (name.startsWith("#main ") && name.includes(inside) ? target : null),
+                    getAttribute: () => null};
+    for (const fn of world.document.heard[type]) fn({type, target});
+  };
+  const hands = {
+    // The Run tab lost a label without a word: the field was left, or another tab opened, before rbench came back.
+    "a text typed, its field left": world => tell(world, "input", "input"),
+    "a chip pressed": world => tell(world, "click", "[aria-pressed]"),
+    "a button of a field": world => tell(world, "click", ".field"),
+    "a switch turned with the keys": world => tell(world, "keydown", ".switch"),
+    "an open dialog": world => { world.RB.modal(world.RB.h("p", null, "a question")); },
+    "a field that has the keys": world => { world.document.activeElement = {matches: all => all.includes("input")}; }};
+  for (const [name, put] of Object.entries(hands)) {
+    const world = await startedAgain(put);
+    assert.deepStrictEqual([world.loads, world.pill()], [0, "Out of date"], name);
+    assert.ok(world.banner().startsWith(STARTED_AGAIN), name);
+    // It stays with the user, also when the dialog is closed or the field is left: the button loads the page.
+    world.RB.closeModal();
+    world.document.activeElement = null;
+    await world.time.tick(120000);
+    assert.deepStrictEqual([world.loads, world.pill()], [0, "Out of date"], name);
+    const place = world.document.getElementById("topBanner"), drawn = place.drawn;
+    // A short break of the stream: the sentence stands as it is, and is not read aloud again.
+    world.streams[world.streams.length - 1].onerror();
+    await world.time.tick(20000);
+    assert.deepStrictEqual([world.RB.reconnecting(), place.drawn, world.pill()], [false, drawn, "Out of date"], name);
+    const find = el => (el.kids || []).map(kid => (kid.tag === "button" ? kid : find(kid))).find(Boolean);
+    find(place).heard.click[0]();
+    assert.strictEqual(world.loads, 1, name);
+  }
+});
+
 test("the Run tab with a job that is being stopped asks nothing and draws no icon while rbench is away", async () => {
   const world = await started("#/home", null, ["app.js", "views/run.js"]);
   const {time, streams, RB} = world;
@@ -669,7 +922,12 @@ test("the Run tab with a job that is being stopped asks nothing and draws no ico
   // on being counted: "Force stop" can be used after a minute.
   world.up = false;
   streams[0].onerror();
-  await now(5000);                                      // the word "Reconnecting" is drawn with its sign
+  // "Reconnecting" and, after a minute, the sentence at the top and the word in place of "Running": a sign each.
+  const says = words => !!find(world.main(), words);
+  assert.deepStrictEqual([says("Running"), says("Was running")], [true, false]);
+  await now(65000);
+  assert.deepStrictEqual([world.asked, world.icons], [[], 3]);
+  assert.deepStrictEqual([says("Running"), says("Was running")], [false, true]);
   await now(600000);
   assert.deepStrictEqual([world.asked, world.icons, force()], [[], 0, null]);
   // It is there again: the step list is drawn, and the job is asked for as before.
@@ -677,6 +935,7 @@ test("the Run tab with a job that is being stopped asks nothing and draws no ico
   await time.tick(30000);
   await now(5000);
   assert.deepStrictEqual([world.asked, world.icons > 0], [["GET /api/jobs/current"], true]);
+  assert.deepStrictEqual([says("Running"), says("Was running")], [true, false]);
 });
 
 test("the Lab testing card looks for the game every 4 seconds, and not while rbench is away", async () => {
@@ -939,6 +1198,118 @@ test("Show more: the page does not follow the button, which stands below the new
   const top = at.things[10].getBoundingClientRect().top;
   at.change({chart: 290});
   assert.deepStrictEqual([win.scrollY, at.things[10].getBoundingClientRect().top], [90, top], "the row is held now");
+});
+
+/** One part of the Advanced tab, drawn as the page draws it, over an engine whose runs are `runs`: {id, status, and
+    the cells it has by column}. table(asked): what an answer says as a whole. again(): the part asks once more. */
+async function part(name, runs, {settings, table, request} = {}) {
+  const state = {asked: [], table: table || (() => ({}))};
+  const info = example("columns").answer;
+  const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+  const world = await started("#/home", made => {
+    const answer = asked => {
+      state.asked.push(asked);
+      const zones = asked.rows === "zones";
+      const rows = runs.filter(run => !asked.runs || asked.runs.includes(run.id))
+        .flatMap(run => (zones ? run.zones || [] : [null]).map(zone => [run, zone]));
+      return Object.assign({rows: asked.rows, total: rows.length, matched: rows.length, columns: asked.columns.map(id =>
+        info.columns.find(column => column.id === id)), data: rows.slice(asked.offset || 0).slice(0, asked.limit)
+        .map(([run, zone]) => ({key: run.id + (zone ? "#" + zone : ""), run: run.id, zone, pass: zone, runner: "alder",
+          status: run.status || "complete", verdict: "valid", mode: "route", problem: null,
+          frames_state: run.frames_state || "ready", change: run.change || {word: null, against: null,
+            why: ["There is nothing to set this row against."]},
+          cells: asked.columns.map(id => (id === "zone" ? zone : id in run ? run[id] : null))}))},
+      {index: {building: false}, notes: []}, state.table(asked));
+    };
+    Object.assign(made.answers, {"/api/advanced/page": {settings: settings || {}}, "/api/advanced/table": answer,
+      "/api/advanced/columns": Object.assign({}, info, {limits: Object.assign({}, info.limits, {default_rows: 2})})});
+    return {home() {}};
+  }, scripts());
+  const {RB} = world, box = RB.h("div");
+  const ctx = {alive: true, offs: [], main: box, set: (...kids) => box.replaceChildren(...kids), on() {}};
+  await RB.adv.data.page();
+  await RB.adv.panes[name].mount(ctx, box, request);
+  await world.time.tick(10);
+  const words = el => (el.kids || []).map(kid => (typeof kid.text === "string" ? kid.text : words(kid))).join("");
+  const rows = () => under(box).filter(el => el.tag === "tr" && el.children.some(kid => kid.tag === "td"));
+  return Object.assign(state, {world, box, under, words, rows,
+    /** What the last `n` cells of each row say, and what they say when they are pointed at. */
+    cells: n => rows().map(row => row.children.slice(-n).map(td => {
+      const dash = [td].concat(under(td)).find(el => el.attrs.title);
+      return [words(td), dash ? dash.attrs.title : null];
+    })),
+    async again() {
+      RB.adv.data.shown();
+      world.streams[world.streams.length - 1].send({seq: 9, type: "run_finished", job: "J1", t: 9, data: {}});
+      await world.time.tick(60000);
+    }});
+}
+const NO_RESULTS = "This run has no results, so this is not known.", EARLY = "This run has no results: it ended early.";
+const NOTHING = "There is nothing to set this row against.";
+const READING = "rbench is still reading the runs: what this stands against may come.";
+
+test("the table asks what tells why a \"-\" stands there, draws the chosen columns alone, and says it", async () => {
+  const runs = [{id: "r1", fps: 60, p50_ms: 16.4, frames: 3600, game_reports: 24, hitch_lines: 0},
+                {id: "r2", frames_state: "not_read"}, {id: "r3", fps: 27.8, frames_state: "none"}];
+  const columns = ["fps", "hitch_longest_ms", "worst_ms", "stutters", "change_fps_pct"];
+  const at = await part("table", runs, {settings: {table: {rows: "runs", columns, sort: [], filters: [], q: ""}}});
+  assert.deepStrictEqual(at.asked[0].columns.slice(0, 5), columns);
+  assert.deepStrictEqual(at.rows().map(row => row.children.length), [6, 6], "the sign's column and the chosen ones");
+  assert.strictEqual(at.under(at.box).filter(el => el.tag === "th").length, 6);
+  const said = why => ["- " + why, why];
+  const [first, second] = at.cells(5);
+  assert.deepStrictEqual(first, [["60.00", null], said("The game reported no hitch, so there is no longest one."),
+                                 ["-", null], ["-", null], said(NOTHING)]);
+  // "rbench has not read this run's frames yet" stood here when only such columns were chosen.
+  assert.deepStrictEqual(second, Array(5).fill(said(NO_RESULTS)));
+});
+
+test("Show more keeps what the engine said of the rows above, also for their \"-\"", async () => {
+  const LATER = "rbench reads the game's log of some of these runs when the benchmark has finished.";
+  const runs = ["r1", "r2", "r3"].map(id => ({id, fps: 60, p50_ms: 16.4, frames: 3600}));
+  const at = await part("table", runs, {
+    settings: {table: {rows: "runs", columns: ["fps", "game_reports"], sort: [], filters: [], q: ""}},
+    table: asked => ({matched: 3, notes: [asked.offset ? "A note of the third run." : LATER]})});
+  assert.deepStrictEqual(at.cells(1), [[["-", null]], [["-", null]]], "the note says it");
+  at.under(at.box).find(el => el.tag === "button" && at.words(el).startsWith("Show ")).heard.click[0]();
+  await settle();
+  assert.deepStrictEqual(at.cells(1), [[["-", null]], [["-", null]], [["-", null]]]);
+  const notes = at.under(at.box).find(el => el.classes && el.attrs.class === "note row");
+  assert.ok(at.words(notes).includes(LATER + " A note of the third run."), at.words(notes));
+});
+
+test("when the engine has read the runs, a change that is not there says the final reason", async () => {
+  const runs = [{id: "r1", fps: 60, p50_ms: 16.4, frames: 3600, created_utc: "2026-12-01T10:00:00Z", zones: [1]},
+                {id: "r2", created_utc: "2026-12-01T09:00:00Z", status: "aborted"}];
+  const last = at => at.cells(1).map(row => row[0][1]);
+  const reading = () => ({index: {building: true}}), read = () => ({index: {building: false}});
+  // The table: the same rows come again, and only the reason is another one.
+  const table = await part("table", runs, {table: reading,
+    settings: {table: {rows: "runs", columns: ["fps", "change_p50_pct"], sort: [], filters: [], q: ""}}});
+  assert.deepStrictEqual(last(table), [READING, EARLY]);
+  const slot = table.under(table.box).find(el => el.children.some(kid => kid.attrs.class === "table-wrap adv-scroll"));
+  slot.querySelector = () => slot.children[0];
+  slot.children[0].querySelector = () => null;
+  table.table = read;
+  await table.again();
+  assert.deepStrictEqual(last(table), [NOTHING, EARLY]);
+  const newest = await part("tape", runs, {table: reading});
+  assert.deepStrictEqual(last(newest), [READING, EARLY]);
+  const map = await part("map", runs, {table: reading, request: {}});
+  assert.deepStrictEqual(last(map), [READING, EARLY]);
+});
+
+test("a run without results in the map and in Watched runs: every part of it that is empty says why", async () => {
+  const runs = [{id: "r1", fps: 60, p50_ms: 16.4, frames: 3600, zones: [1]}, {id: "r2"}];
+  const map = await part("map", runs, {request: {}});
+  const [flown, none] = map.cells(7);                   // six zones and their mean
+  assert.deepStrictEqual(flown[1], ["not flown", "This run did not fly zone 2"]);
+  assert.deepStrictEqual(none, Array(6).fill([NO_RESULTS, NO_RESULTS]).concat([["-", NO_RESULTS]]),
+    "read aloud as well: these cells cannot be reached with the keys");
+  const watch = await part("watch", runs, {settings: {watch: ["r2"]}});
+  const titles = name => watch.under(watch.box).filter(el => (el.attrs.class || "").includes(name))
+    .map(el => el.attrs.title);
+  assert.deepStrictEqual([titles("adv-dash"), titles("adv-spark")], [[NO_RESULTS, NO_RESULTS], [NO_RESULTS]]);
 });
 
 test("while a row is held the browser does not move the page for a line of the chart", async () => {

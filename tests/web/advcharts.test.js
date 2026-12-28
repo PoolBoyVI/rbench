@@ -155,9 +155,19 @@ test("the frame rate's cell wears the sign; the cells of the median and the 1 % 
   const unknown = D.figureCell(Object.assign({}, change, {low_pct: null}), "low_pct");
   assert.match(words(unknown), /^-1 % low not known; by the frame rate: 9\.8 % faster than the base$/);
   const none = D.figureCell({word: null, why: ["The base did not fly zone 3."]}, "low_pct");
-  assert.deepStrictEqual([words(none), none.attrs.title], ["-", "The base did not fly zone 3."]);
+  assert.deepStrictEqual([words(none), none.attrs.title],
+    ["- The base did not fly zone 3.", "The base did not fly zone 3."]);
   assert.deepStrictEqual([words(D.figureCell(null, "p50_pct")), D.figureCell(null, "p50_pct").attrs.title],
-    ["-", "There is nothing to set this against."]);
+    ["- There is nothing to set this against.", "There is nothing to set this against."]);
+});
+
+test("a figure that is not there says why to who points at it and to who listens", () => {
+  const dash = D.dash("This run has no label.");
+  assert.deepStrictEqual([dash.attrs.title, words(dash)], ["This run has no label.", "- This run has no label."]);
+  const aloud = all(dash, "span").find(el => el.attrs.class === "sr-only");
+  assert.strictEqual(words(aloud).trim(), "This run has no label.");
+  // A reason the page does not know is not made up: the dash alone.
+  assert.deepStrictEqual([D.dash(null).attrs.title, words(D.dash(null))], [undefined, "-"]);
 });
 
 test("a change against the run before says so, not 'than the base'", () => {

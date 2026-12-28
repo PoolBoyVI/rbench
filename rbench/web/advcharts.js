@@ -422,6 +422,9 @@
                                    "aria-hidden": "true"},
     s("path", {d: kind === "up" ? "M4.5 0.5L9 8.5H0Z" : kind === "down" ? "M4.5 8.5L9 0.5H0Z"
       : "M1 2h7v1.6h-7ZM1 5.4h7v1.6h-7Z"}));
+  /** A figure that is not there: "-", and why (null: the page does not know) for who points at it or listens. */
+  D.dash = why => h("span", {class: "muted adv-dash", title: why || null}, "-",
+    why ? h("span", {class: "sr-only"}, " " + why) : null);
   /** A change against the base in a table cell: the sign (a shape), the signed figure, and before both the tag
       "differs" when Compare would not rank the two together (so every figure ends at one edge; the sign is
       hollow then). compact: the tag is a sign of its own, for a narrow list. than: what the row stands against,
@@ -432,7 +435,7 @@
     if (change && change.word === "the base") {
       return h("span", {class: "adv-change", title: A.changeWords(change)}, h("span", {class: "tag"}, "base"));
     }
-    if (!mark) return h("span", {class: "muted", title: A.changeWords(change)}, "-");
+    if (!mark) return D.dash(A.changeWords(change));
     const marked = !!change.marked;
     const words = A.changeWords(change, undefined, undefined, than)
       + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");
@@ -449,7 +452,7 @@
   D.figureCell = (change, which) => {
     if (change && change.word === "the base") return D.changeCell(change, false);
     const pct = change ? change[which] : null;
-    if (!change || !change.word) return h("span", {class: "muted", title: A.changeWords(change, pct, which)}, "-");
+    if (!change || !change.word) return D.dash(A.changeWords(change, pct, which));
     const marked = !!change.marked;
     const words = A.changeWords(change, pct, which)
       + (marked && (change.why || []).length ? ". " + change.why.join(" ") : "");

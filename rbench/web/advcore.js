@@ -500,6 +500,124 @@
     return size >= 12 ? 3 : size >= 6 ? 2 : 1;
   };
 
+  // ---------- why something is not there: what a "-" says ----------
+  // Only what the engine's answer proves is said: the run's status and kind, the state of its frames, its other
+  // figures in the same answer. Where none of them gives the reason, the "-" stays without a sentence.
+  const WHY = A.WHY = {
+    unreadable: "rbench could not read this run's files.",
+    live: "This run is still being flown.",
+    early: "This run has no results: it ended early.",
+    none: "This run has no results, so this is not known.",
+    noFrame: "No frame was recorded here.",
+    fewFrames: "Too few frames were recorded to give a frame rate.",
+    noStutter: "There was no stutter, so there is no longest one.",
+    noHitch: "The game reported no hitch, so there is no longest one.",
+    noReport: "rbench has no report of the game from the measured lap.",
+    memory: "This run holds no reading of it.",
+    older: "Runs made by older versions of rbench have none.",
+    looks: "This run kept no list of its memory readings.",
+    zoneMemory: "This run holds no memory reading of this zone.",
+    label: "This run has no label.",
+    weather: "No weather was asked for.",
+    flags: "Nothing unusual was noted.",
+    fails: "No check failed.",
+    notChecked: "This run was not checked.",
+    job: "No job is noted for this run.",
+    condition: "This run's files do not tell.",
+    liveView: "This run was made before rbench noted this.",
+    timedJob: "A timed run belongs to no job.",
+    timedLooks: "A timed run keeps no list of its memory readings.",
+    timedLog: "A timed run keeps no log of the game.",
+    timedStart: "rbench does not start the game of a timed run.",
+    timedCamera: "A timed run flies no camera path.",
+    timedLive: "The Live view does not follow a timed run.",
+    reading: "rbench is still reading the runs: what this stands against may come.",
+    noRate: "What this stands against has no frame rate.",
+  };
+  const ENDED_BADLY = ["failed", "aborted", "did_not_end"];
+  // What a column is made from. The first list: every run that has results has these, but for fps, which can be
+  // missing alone.
+  const MADE_FROM = {
+    results: ["fps_pooled", "p50_ms", "seconds", "frames", "low_1pct_fps", "low_0_1pct_fps", "p95_ms", "p99_ms",
+              "p99_9_ms", "worst_ms", "frames_over_100ms", "never_shown_pct", "fps"],
+    frames: ["stutters", "stutter_lost_ms", "stutter_longest_ms", "unevenness_pct", "spark_ms"],
+    memory: ["vram_mb", "ram_mb", "card_used_mb", "card_mb", "card_share_pct", "memory_looks"],
+    log: ["game_reports", "shader_reports", "shader_most", "hitch_lines", "hitch_longest_ms", "stall_lines"],
+    zones: ["camera", "clean", "start_first_flight_s"],
+    start: ["start_flight_code_s", "run_s"],
+    view: ["live_frames_read", "live_asked"],
+  };
+  const madeFrom = id => Object.keys(MADE_FROM).find(name => MADE_FROM[name].includes(id)) || null;
+  A.unknown = value => value === null || value === undefined || value === ""
+    || (Array.isArray(value) && !value.length);
+  const ofZone = row => A.num(row.zone) || A.num(row.pass);
+  // Which other columns tell why a "-" stands in one. (Those of READS_ALWAYS tell whether there are results.)
+  const READS_ALWAYS = ["fps", "p50_ms", "frames"];
+  const READS = {stutter_longest_ms: ["stutters"], hitch_longest_ms: ["hitch_lines"], fails: ["checks_passed"],
+                 repeat: ["job"], card_share_pct: ["card_used_mb", "card_mb"]};
+  /** The columns to ask for beside the shown ones (ids), so that A.whyUnknown knows the reason of every "-". */
+  A.askedBeside = ids => [...new Set(READS_ALWAYS.concat(...ids.map(id => READS[id] || [])))]
+    .filter(id => !ids.includes(id));
+  /** Whether a run's row proves that the run has no results: its frame rate and every other measured figure that was
+      asked are missing. (The frame rate alone proves nothing: it can be missing alone. A zone's row is made from the
+      results.) */
+  const noResults = (row, cell) => {
+    const asked = MADE_FROM.results.filter(id => id !== "fps").map(cell).filter(value => value !== undefined);
+    return !ofZone(row) && cell("fps") === null && asked.length > 0 && asked.every(value => A.unknown(value));
+  };
+  /** Why the column `id` of a row is not known: one sentence, or null where the answer does not tell. row: a row of
+      a table answer; cell(id): its value of another column, undefined for one that was not asked. opts.states: the
+      engine's sentences for a run's frames (`frames_states` of the columns answer); opts.logLater: the engine left
+      the game's logs of some runs for later. */
+  A.whyUnknown = (id, row, cell, opts = {}) => {
+    const timed = A.timed(row), from = madeFrom(id);
+    if (row.problem || (!row.runner && !row.status)) return WHY.unreadable;
+    if (id.startsWith("cond_")) return WHY.condition;
+    if (["label", "weather", "flags"].includes(id)) return WHY[id];
+    if (id === "job" || id === "repeat") {
+      return timed ? WHY.timedJob : id === "job" || cell("job") === null ? WHY.job : null;
+    }
+    if (id === "fails") {
+      return row.verdict === "not_checked" ? WHY.notChecked
+        : ["valid", "valid_with_warnings"].includes(row.verdict) || cell("checks_passed") > 0 ? WHY.fails : null;
+    }
+    if (!from) return null;
+    if (row.frames_state === "live") return WHY.live;
+    if (["results", "frames", "log", "zones"].includes(from) && noResults(row, cell)) {
+      return ENDED_BADLY.includes(row.status) ? WHY.early : WHY.none;
+    }
+    if (["results", "frames"].includes(from) && ofZone(row) && cell("frames") === 0) return WHY.noFrame;
+    switch (from) {
+      // The engine gives no mean for a run with a zone that lost its frames; the other figures are there.
+      case "results": return id === "fps" && !ofZone(row) && cell("fps") === null
+        && MADE_FROM.results.some(other => !A.unknown(cell(other))) ? WHY.fewFrames : null;
+      case "frames": return row.frames_state !== "ready" ? (opts.states || {})[row.frames_state] || null
+        : id === "stutter_longest_ms" && cell("stutters") === 0 ? WHY.noStutter : null;
+      case "memory":
+        if (id === "card_share_pct" && cell("card_mb") !== null && cell("card_used_mb") !== null) return null;
+        if (timed && (ofZone(row) || id === "memory_looks") && id !== "card_mb") return WHY.timedLooks;
+        return ofZone(row) && !["card_mb", "card_share_pct"].includes(id) ? WHY.zoneMemory
+          : (id === "memory_looks" ? WHY.looks : WHY.memory)
+            + (timed || ENDED_BADLY.includes(row.status) ? "" : " " + WHY.older);
+      case "log": return timed ? WHY.timedLog : id === "hitch_longest_ms" && cell("hitch_lines") === 0 ? WHY.noHitch
+        : opts.logLater || (id === "hitch_longest_ms" && cell("hitch_lines") !== null) ? null : WHY.noReport;
+      case "zones": return id === "start_first_flight_s" ? null : timed && id === "camera" ? WHY.timedCamera
+        : row.verdict === "not_checked" ? WHY.notChecked : null;
+      case "start": return timed ? WHY.timedStart : null;
+      default: return timed ? WHY.timedLive : row.status === "complete" ? WHY.liveView : null;
+    }
+  };
+  /** Why a row has no change (its change has no word): what the row itself lacks first, then what it stands
+      against, then the engine's own sentence. opts.reading: the engine still reads the runs folder. */
+  A.whyNoChange = (row, cell, opts = {}) => {
+    const change = row.change || null, against = change && change.against;
+    const own = A.unknown(cell("fps")) ? A.whyUnknown("fps", row, cell, opts) : null;
+    if (own) return own;
+    if (!against && opts.reading && !A.timed(row)) return WHY.reading;
+    if (against && change.fps_pct === null && !ofZone(row) && A.num(cell("fps"))) return WHY.noRate;
+    return A.changeWords(change);
+  };
+
   // ---------- the base: the entries of its select ----------
   /** A runner and its build in few words: "alder v1.1.0" for the label "v1.1.0 (release, exe 1a1a1a1a)". */
   A.buildWords = (runner, label) => {

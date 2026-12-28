@@ -660,7 +660,7 @@ class AdvancedReviewFixes(unittest.TestCase):
     def test_where_the_sign_of_a_change_stands_and_what_the_page_promises(self):
         said = lambda name: re.sub(r'"\s*\+\s*"', "", read(name))         # noqa: E731 - sentences in one piece
         table = said("advtable.js")
-        cell = block_after(table, "function cellOf(column, value, row, span) {", "\n    }\n")
+        cell = block_after(table, "function cellOf(column, value, row, span, about) {", "\n    }\n")
         # The sign of faster, slower or level stands in the frame rate's cell alone: the two other change columns
         # show their own figure, and a cell made for them draws no sign.
         self.assertIn('column.id === "change_fps_pct" ? D.changeCell(row.change || null, false)', cell)
@@ -673,8 +673,9 @@ class AdvancedReviewFixes(unittest.TestCase):
         for name in ADVANCED + ["views/advanced.js"]:
             self.assertNotIn("under 3 %", said(name), name)
         extra = read("advextra.js")
-        self.assertIn("D.changeCell(X.tapeChange(change), true, X.TAPE_AGAINST)",
-                      block_after(extra, "async function mountTape(", "\n  }\n"))
+        tape = block_after(extra, "async function mountTape(", "\n  }\n")
+        self.assertIn("const change = X.tapeChange(row.change), ", tape)
+        self.assertIn("D.changeCell(change, true, X.TAPE_AGAINST)", tape)
         # The map's key follows "No colour" while the map is shown.
         self.assertIn('what === "settings") keyWords.textContent = X.keyWords(coloursOf());', extra)
         # So does the map card's own sentence, which the table's card shows: the map's pane gives the sentence of
@@ -695,6 +696,33 @@ class AdvancedReviewFixes(unittest.TestCase):
         self.assertIn('(colours === "none" ? "" : "no colour and ") + "a dashed edge."', extra)
         # The Live view's passes know of a stop.
         self.assertIn("live.passRows(now, run).map(passRow)", read("advlive.js"))
+
+    def test_a_figure_that_is_not_there_says_why_in_the_engines_terms(self):
+        """What a "-" of the table says rests on the engine's own words and names: its note about the logs it left
+        for later, its status of a run whose rbench was ended hard, its columns. Were one of them changed there
+        alone, a sentence would be missing or, worse, untrue."""
+        with open(os.path.join(ROOT, "rbench", "advindex.py"), encoding="utf-8") as handle:
+            engine = handle.read()
+        core, table = read("advcore.js"), read("advtable.js")
+        later = re.search(r'\nNOTE_LOG_LATER = "([^"]+)"\n', engine).group(1)
+        self.assertIn('const LOG_LATER = "%s";' % later, table)
+        flying = re.search(r'"live": "([^"]+)"', engine).group(1)
+        self.assertIn('live: "%s",' % flying, block_after(core, "const WHY = A.WHY = {", "\n  };"))
+        ended = re.search(r'\nDID_NOT_END = "([^"]+)"\n', engine).group(1)
+        self.assertIn('const ENDED_BADLY = ["failed", "aborted", "%s"];' % ended, core)
+        columns = set(re.findall(r'\n        \("(\w+)", "', block_after(engine, "_COLUMNS_BY_GROUP = (", "\n)\n")))
+        named = set(re.findall(r'"(\w+)"', block_after(core, "const MADE_FROM = {", "\n  };")
+                               + block_after(core, "const READS_ALWAYS = [", "];")
+                               + block_after(core, "const READS = {", "};")))
+        self.assertGreater(len(named), 30)
+        self.assertEqual(sorted(named - columns), [])
+        # The table and the two side lists give the word through one place each.
+        self.assertIn("const dash = () => td(D.dash(own.missing(column.id, row, answer.columns, about)));", table)
+        self.assertIn('A.unknown(row.cell.fps) ? D.dash(X.whyNot(row, "fps"))', read("advextra.js"))
+        # The short dash is hard to hit with a pointer: its whole cell says it. As a block it broke a row that was
+        # copied into several lines, and the hidden words went along: a copied row holds tabs and the dash alone.
+        self.assertIn("\ntd > .adv-dash{display:inline-block;width:100%}\n.adv-dash .sr-only{user-select:none}\n",
+                      read("app.css"))
 
     def test_newest_runs_looks_for_the_engines_own_sentences(self):
         """"Newest runs" stands against the run before, so it says two of the engine's sentences its own way. What
@@ -1251,14 +1279,15 @@ class SecondRealPc(unittest.TestCase):
         self.assertIn("source.close();", error)
         self.assertIn("retryTimer = setTimeout(retry, RB.RETRY_MS[Math.min(tries, RB.RETRY_MS.length - 1)]);", error)
         self.assertIn('if (back) notify({type: "reconnected", data: {}});', connect)
-        self.assertIn("if (response.ok) reached();", code)
+        self.assertIn('if (response.ok) reached(response.headers.get("X-Rbench-Start"));', code)
         self.assertIn('if (live.everConnected && !live.connected) { kind = "warn"; text = "Reconnecting"; }', code)
         self.assertIn("setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);", code)
         # A page that the browser keeps after it was left holds no connection (tests/web/page.test.js).
         self.assertIn('window.addEventListener("pagehide", ', code)
         self.assertIn('window.addEventListener("pageshow", ', code)
-        # "reconnected" is the page's own event: the engine has none of that name.
-        self.assertNotIn('"reconnected"', block_after(code, "RB.EVENT_TYPES = [", "];"))
+        # "reconnected" and "trouble" are the page's own events: the engine has none of those names.
+        for name in ("reconnected", "trouble"):
+            self.assertNotIn('"%s"' % name, block_after(code, "RB.EVENT_TYPES = [", "];"))
         run = read("views/run.js")
         self.assertIn("ctx.every(5000, () => { if (!RB.reconnecting()) poll(); });", run)
         self.assertIn("body.contains(document.activeElement) || RB.reconnecting()) return;", run)
@@ -1282,6 +1311,28 @@ class SecondRealPc(unittest.TestCase):
                          ["app.js: setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);"], repeats)
         self.assertIn("ctx.every(1000, () => { if (RB.live.job && RB.live.job.stop) draw(); });", run)
         self.assertIn('ctx.every(5000, () => { if (mode === "idle") idle(); });', view)
+
+    def test_an_old_page_says_that_rbench_was_closed_or_started_again(self):
+        """A page left open said "Reconnecting" for ever, whether rbench was closed, had been started again and
+        refused it, or answered it as another start (tests/web/page.test.js has what it does then)."""
+        code = read("app.js")
+        # The page and the server name the same header, which tells one start of rbench from another.
+        with open(os.path.join(ROOT, "rbench", "server.py"), encoding="utf-8") as handle:
+            header = re.search(r'\nSTART_HEADER = "([^"]+)"', handle.read()).group(1)
+        self.assertIn('reached(response.headers.get("%s"))' % header, code)
+        # The sentence names the button of rbench's small window by the words that stand on it.
+        with open(os.path.join(ROOT, "rbench", "gui_main.py"), encoding="utf-8") as handle:
+            button = re.search(r'add_control\("BUTTON", "([^"]+)", [^\n]*PANEL_OPEN', handle.read()).group(1)
+        words = re.sub(r'"\s*\+\s*"', "", block_after(code, "const TROUBLE = {", "\n  };"))
+        self.assertIn("choose \\u201c%s\\u201d in its small window" % button, words)
+        # The page loads itself anew in one place only, and by the button of the sentence.
+        self.assertEqual(code.count("location.reload()"), 2)
+        self.assertEqual([name for name in js_files() if name != "app.js" and "location.reload" in read(name)], [])
+        # No other place speaks of a run that flies now while the page says that.
+        self.assertIn("RB.jobRunning() && !RB.outOfTouch()", read("views/advanced.js"))
+        self.assertIn('lost ? RB.badge("info", "Was running") : RB.badge("busy", "Running")', read("views/run.js"))
+        # The place at the top is drawn when its words change, not with every event.
+        self.assertIn("if (now === bannerIs) return;", block_after(code, "function drawBanner() {", "\n  }\n"))
 
     def test_a_watcher_of_a_size_changes_no_size_in_its_own_call(self):
         """A box that gets another height while the browser tells of sizes is reported by the browser as an error,

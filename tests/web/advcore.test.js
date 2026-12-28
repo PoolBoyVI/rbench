@@ -559,6 +559,140 @@ test("the page's heads, conditions and filter sets name columns and conditions t
   assert.strictEqual(A.columnTip(byId.get("runner"), {}), "Runner.");
 });
 
+test("a figure that is not there: why, where the engine's answer tells it, and else nothing", () => {
+  const STATES = {ready: "", not_read: "Not read yet.", none: "No frame file."};
+  const flown = {run: "r", zone: null, pass: null, runner: "alder", status: "complete", verdict: "valid",
+                 mode: "route", frames_state: "ready", problem: null};
+  const usual = {fps: 60.1, p50_ms: 16.4, frames: 3600, stutters: 2, vram_mb: 7000};
+  /** row: what differs from a run that was flown well; cells: what differs in the asked cells (undefined: a cell
+      that was not asked). */
+  const why = (id, row, cells, opts) => {
+    const have = Object.assign({}, usual, {[id]: null}, cells);
+    return A.whyUnknown(id, Object.assign({}, flown, row), other => have[other],
+                        Object.assign({states: STATES}, opts));
+  };
+  const zone = {zone: 2, pass: 4}, timed = {mode: "timed", scene: "Beach"};
+  const bare = {fps: null, p50_ms: null, frames: null, stutters: null};       // the cells of a run without results
+
+  // A run without results. That is told by its figures, never by the frames: with a frame file the page said
+  // "rbench has not read this run's frames yet", and nothing at all when they were read.
+  const none = "This run has no results, so this is not known.", early = "This run has no results: it ended early.";
+  for (const id of ["fps", "p50_ms", "worst_ms", "never_shown_pct", "stutters", "stutter_longest_ms", "spark_ms",
+                    "shader_reports", "hitch_longest_ms", "camera", "clean", "start_first_flight_s"]) {
+    for (const frames_state of ["ready", "not_read", "none"]) {
+      assert.strictEqual(why(id, {verdict: "invalid", frames_state}, bare), none, id);
+      for (const status of ["failed", "aborted", "did_not_end"]) {
+        assert.strictEqual(why(id, {verdict: "invalid", status, frames_state}, bare), early, `${id} ${status}`);
+      }
+    }
+    assert.strictEqual(why(id, {status: "running", frames_state: "live"}, bare), "This run is still being flown.", id);
+  }
+  // Where no measured figure was asked nobody knows whether there are results: the frames alone are told. (The table
+  // and the lists ask some with every question: A.askedBeside.)
+  const alone = {fps: undefined, p50_ms: undefined, frames: undefined};
+  assert.strictEqual(why("stutters", {frames_state: "not_read"}, alone), STATES.not_read);
+  assert.strictEqual(why("stutters", {status: "aborted"}, alone), null);
+  // One frame rate is a result: a run that holds nothing else has results, and why the rest is missing is not known.
+  const rate = {fps: 27.8, p50_ms: null, frames: null, stutters: null};
+  assert.strictEqual(why("worst_ms", {}, rate), null);
+  assert.strictEqual(why("worst_ms", {}, Object.assign({}, rate, {fps: undefined})), null, "not even asked");
+  assert.strictEqual(why("stutters", {frames_state: "none"}, rate), STATES.none);
+
+  // The figures that need every frame.
+  assert.strictEqual(why("stutters", {frames_state: "not_read"}), STATES.not_read);
+  assert.strictEqual(why("spark_ms", {frames_state: "none"}), STATES.none);
+  assert.strictEqual(why("stutters", {}), null, "the frames were read and gave none: the page does not know why");
+  assert.strictEqual(why("stutter_longest_ms", {}, {stutters: 0}), "There was no stutter, so there is no longest one.");
+  assert.strictEqual(why("stutter_longest_ms", {}, {stutters: undefined}), null);
+  // No other figure waits for the frames: each of these said that rbench had not read them yet.
+  for (const id of ["vram_mb", "memory_looks", "live_asked", "game_reports", "start_world_s", "repeat"]) {
+    assert.notStrictEqual(why(id, {frames_state: "not_read"}), STATES.not_read, id);
+  }
+
+  // A frame rate alone that is missing, and a zone without a frame.
+  assert.strictEqual(why("fps", {}), "Too few frames were recorded to give a frame rate.");
+  assert.strictEqual(why("p95_ms", {}), null);
+  assert.strictEqual(why("p95_ms", zone, {frames: 0}), "No frame was recorded here.");
+  assert.strictEqual(why("stutters", Object.assign({frames_state: "not_read"}, zone), bare), STATES.not_read,
+    "a zone's row is made from the results: they are there");
+
+  // Memory: of the run, of a zone, of a run that is older than the readings, of a timed run.
+  const older = " Runs made by older versions of rbench have none.";
+  assert.strictEqual(why("vram_mb", {}), "This run holds no reading of it." + older);
+  assert.strictEqual(why("vram_mb", {status: "aborted"}), "This run holds no reading of it.");
+  assert.strictEqual(why("memory_looks", {}), "This run kept no list of its memory readings." + older);
+  assert.strictEqual(why("vram_mb", zone), "This run holds no memory reading of this zone.");
+  assert.strictEqual(why("memory_looks", timed), "A timed run keeps no list of its memory readings.");
+  assert.strictEqual(why("card_share_pct", {}, {card_mb: null}), "This run holds no reading of it." + older);
+  assert.strictEqual(why("card_share_pct", {}, {card_mb: 8192, card_used_mb: 400}), null);
+
+  // The game's log.
+  const report = "rbench has no report of the game from the measured lap.";
+  assert.deepStrictEqual([why("shader_reports", {}), why("hitch_lines", zone)], [report, report]);
+  assert.strictEqual(why("shader_reports", {}, {}, {logLater: true}), null, "the note above the table says it then");
+  assert.strictEqual(why("hitch_longest_ms", {}, {hitch_lines: 0}),
+    "The game reported no hitch, so there is no longest one.");
+  // It has reports, as far as the answer tells: "no report of the game" stood beside "24 reports".
+  assert.strictEqual(why("hitch_longest_ms", {}, {hitch_lines: undefined}), null);
+  assert.strictEqual(why("hitch_longest_ms", {}, {hitch_lines: null}), report);
+  assert.strictEqual(why("game_reports", timed), "A timed run keeps no log of the game.");
+
+  // What a run says of itself, and what an empty list means.
+  assert.strictEqual(why("label", {}), "This run has no label.");
+  assert.strictEqual(why("weather", {}), "No weather was asked for.");
+  assert.strictEqual(why("flags", {}), "Nothing unusual was noted.");
+  assert.strictEqual(why("job", {}), "No job is noted for this run.");
+  assert.deepStrictEqual([why("repeat", {}, {job: null}), why("repeat", {}, {job: "J1"}), why("repeat", {})],
+    ["No job is noted for this run.", null, null]);
+  assert.strictEqual(why("job", timed), "A timed run belongs to no job.");
+  assert.strictEqual(why("cond_lid", {}), "This run's files do not tell.");
+  assert.strictEqual(why("fails", {}), "No check failed.");
+  assert.strictEqual(why("fails", {verdict: "invalid"}), null, "invalid for another reason, or never checked");
+  assert.strictEqual(why("fails", {verdict: "invalid"}, {checks_passed: 12}), "No check failed.");
+  assert.deepStrictEqual([why("fails", {verdict: "not_checked"}), why("clean", {verdict: "not_checked"})],
+    ["This run was not checked.", "This run was not checked."]);
+  assert.deepStrictEqual([why("camera", {}), why("camera", timed)], [null, "A timed run flies no camera path."]);
+  assert.strictEqual(why("live_asked", {}), "This run was made before rbench noted this.");
+  assert.strictEqual(why("live_asked", {status: "failed"}), null);
+  assert.strictEqual(why("live_asked", timed), "The Live view does not follow a timed run.");
+  assert.deepStrictEqual([why("run_s", {}), why("run_s", timed)],
+    [null, "rbench does not start the game of a timed run."]);
+  for (const id of ["start_world_s", "events_lost", "present_modes", "gpu_p50_ms", "a_new_column"]) {
+    assert.strictEqual(why(id, {}), null, id + ": the answer does not tell why");
+  }
+  // A folder the engine could not read: every column.
+  for (const id of ["fps", "label", "created_utc", "cond_lid", "vram_mb"]) {
+    assert.strictEqual(why(id, {problem: "ValueError: x", runner: null, status: null}, bare),
+      "rbench could not read this run's files.", id);
+    assert.strictEqual(why(id, {runner: null, status: null, verdict: "invalid"}, bare),
+      "rbench could not read this run's files.", id);
+  }
+});
+
+test("a change that is not there: what the row lacks first, then what it stands against", () => {
+  const nothing = "There is nothing to set this row against.";
+  const left = "This run is invalid: Compare would leave it out.";
+  const why = (row, cells, opts) => A.whyNoChange(Object.assign({run: "r", zone: null, runner: "alder",
+    status: "complete", mode: "route", frames_state: "ready", problem: null}, row), id => cells[id], opts);
+  const change = (against, said) => ({fps_pct: null, p50_pct: null, low_pct: null, word: null, marked: true,
+                                      why: said, against});
+  const base = {kind: "build", runner: "alder", build: "b"}, has = {fps: 60.1, p50_ms: 16.4};
+  assert.strictEqual(why({change: change(null, [nothing])}, has), nothing);
+  // While the engine still reads the runs folder that is not certain; of a timed run it is.
+  assert.strictEqual(why({change: change(null, [nothing])}, has, {reading: true}),
+    "rbench is still reading the runs: what this stands against may come.");
+  const alone = "A timed run is not set against the run or the build before it: choose a run as the base.";
+  assert.strictEqual(why({mode: "timed", change: change(null, [alone])}, has, {reading: true}), alone);
+  // There is something to stand against, and the row has no figure: "Compare would leave it out" is not the reason.
+  assert.strictEqual(why({change: change(base, [left])}, {fps: null, p50_ms: null}),
+    "This run has no results, so this is not known.");
+  assert.strictEqual(why({status: "running", frames_state: "live", change: change(base, [left])}, {fps: null}),
+    "This run is still being flown.");
+  assert.strictEqual(why({change: change(base, [left])}, has), "What this stands against has no frame rate.");
+  assert.strictEqual(why({zone: 3, change: change(base, ["The base did not fly zone 3."])}, has),
+    "The base did not fly zone 3.");
+});
+
 test("the entries of the select Base", () => {
   const selected = {run: "20261201T102000Z-alder-a", runner: "alder", build: "rel-v1.1.0-1a1a1a1a",
                     build_label: "v1.1.0 (release, exe 1a1a1a1a)", created_utc: "2026-12-01T10:20:00Z"};

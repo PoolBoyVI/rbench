@@ -62,8 +62,9 @@
   // "zones" (a run's zones) and "zone" (a zone row's zone) are one column of the table.
   const zoneKey = (id, rows) => id === "zones" || id === "zone" ? (rows === "zones" ? "zone" : "zones") : id;
   const isMb = column => !!column && column.unit === "MB";
-  const unknown = value => value === null || value === undefined || value === ""
-    || (Array.isArray(value) && !value.length);
+  const unknown = A.unknown;
+  // The engine's note that it left the logs of some runs for later (rbench/advindex.py, NOTE_LOG_LATER).
+  const LOG_LATER = "rbench reads the game's log of some of these runs when the benchmark has finished.";
 
   /** The columns of the table as the settings keep them: the kept list, or the engine's usual columns for this
       kind of row when none is kept (info: the columns answer). Ids the engine does not know are left out. */
@@ -99,11 +100,14 @@
     const end = v => Number((v * unit).toFixed(d + 3));
     return {key: filter.key, op: "between", value: [end(shown - half), end(shown + half)]};
   };
-  /** The question for the engine. table: the settings' table; base: what every change is worked out against.
+  /** The question for the engine. table: the settings' table; base: what every change is worked out against. After the
+      shown columns come those that tell why a "-" stands in one: they are not drawn.
       The first question after the tab is shown gets its `fresh` from RB.adv.data.table, not here. */
   own.request = (table, info, base, offset, limit) => {
     const rows = kindOfRows(table);
-    const request = {rows, columns: own.columnsFor(rows, table.columns, info), offset: offset || 0, limit, base};
+    const shown = own.columnsFor(rows, table.columns, info), known = new Set(info.columns.map(column => column.id));
+    const request = {rows, columns: shown.concat(A.askedBeside(shown).filter(id => known.has(id))),
+                     offset: offset || 0, limit, base};
     if (table.filters && table.filters.length) {
       const columns = new Map(info.columns.map(column => [column.id, column]));
       request.filters = table.filters.map(filter => own.asked(filter, columns.get(filter.key)));
@@ -185,6 +189,14 @@
     if (column.type === "time") return RB.stamp(value);
     if (Array.isArray(value)) return column.id === "zones" ? RB.zoneText(value) : value.join(", ");
     return String(value);
+  };
+  /** What an answer as a whole says of the figures that are not there (the opts of A.whyUnknown). */
+  own.about = (answer, info) => ({states: info.frames_states, reading: !!(answer.index && answer.index.building),
+                                  logLater: (answer.notes || []).includes(LOG_LATER)});
+  /** What a "-" of a row says when it is pointed at or read aloud; null where the page does not know the reason. */
+  own.missing = (id, row, columns, about) => {
+    const cell = other => row.cells[columns.findIndex(column => column.id === other)];
+    return CHANGES[id] || id === "change_word" ? A.whyNoChange(row, cell, about) : A.whyUnknown(id, row, cell, about);
   };
   /** Whether a row is the selected one. sel: {run, zone}; a zone of null is every zone row of the run. */
   own.selected = (row, sel) => !!sel && row.run === sel.run
@@ -332,6 +344,7 @@
     });
 
     let answer = null, rows = [], failed = null, seq = 0;
+    let shown = 0;                                       // how many of the answer's columns are drawn: the first ones
     let editor = null;                  // the filter being made or changed: {index, key, op, value}
     let rowEls = [];                    // the rows on screen: [{tr, lead, row}]
     let pending = null, selectTimer = null, searchTimer = null, nameTimer = null;
@@ -901,21 +914,18 @@
     }
 
     const numeric = column => column.type === "number" && column.id !== "zone";
-    function cellOf(column, value, row, span) {
+    function cellOf(column, value, row, span, about) {
       const num = numeric(column);
       const td = (kid, cls) => h("td", {class: cls || (num ? "num" : null)}, kid);
+      const dash = () => td(D.dash(own.missing(column.id, row, answer.columns, about)));
       if (CHANGES[column.id]) {
+        if (!row.change || !row.change.word) return dash();
         // The engine's word, and with it the sign, judges the frame rate: that cell alone wears the sign. The
         // two other change columns show their own figure with its plus or minus, and their words name it.
         return td(column.id === "change_fps_pct" ? D.changeCell(row.change || null, false)
           : D.figureCell(row.change || null, CHANGES[column.id]), "num");
       }
-      if (unknown(value) || (column.type === "series" && !(Array.isArray(value) && value.some(A.num)))) {
-        // A figure that is not there says why, where the reason is the run's frames.
-        const why = (num || column.type === "series") && row.frames_state !== "ready"
-          ? (info.frames_states || {})[row.frames_state] : null;
-        return td(h("span", {class: "muted", title: why || null}, "-"));
-      }
+      if (unknown(value) || (column.type === "series" && !(Array.isArray(value) && value.some(A.num)))) return dash();
       if (column.type === "series") {
         return td(D.spark(value.map(v => A.num(v) ? Number(v) : null), RB.colorOf(row.runner), 84, 22, span));
       }
@@ -992,10 +1002,12 @@
       try { Promise.resolve(pane.mount(mine, box, request)).catch(fail); } catch (error) { fail(error); }
     }
     function drawRows(focusRow) {
-      const now = table(), kind = answer.rows, sort = own.sortOf(now), columns = answer.columns;
+      const now = table(), kind = answer.rows, sort = own.sortOf(now);
+      const columns = answer.columns.slice(0, shown);
       const more = own.moreWords(rows.length, answer.matched, most, step);
       // Nothing changed (the engine is asked again whenever the runs folder may have changed): nothing is drawn.
-      const key = JSON.stringify([columns.map(column => column.id), rows, data.base(), sort, more]);
+      const about = own.about(answer, info);
+      const key = JSON.stringify([columns.map(column => column.id), rows, data.base(), sort, more, about]);
       if (key === drawnKey && bodySlot.querySelector(".adv-scroll")) return;
       drawnKey = key;
       const old = bodySlot.querySelector(".adv-scroll");
@@ -1015,7 +1027,7 @@
       rowEls = rows.map(row => {
         const lead = h("td", {class: "adv-lead"});
         const tr = h("tr", {class: "click", tabindex: -1, "data-key": "row " + row.key},
-          lead, columns.map((column, i) => cellOf(column, row.cells[i], row, span)));
+          lead, columns.map((column, i) => cellOf(column, row.cells[i], row, span, about)));
         tr.addEventListener("click", () => {
           clearTimeout(selectTimer);
           pending = null;
@@ -1102,6 +1114,7 @@
       if (!ctx.alive || mine !== seq) return;
       failed = error;
       answer = got;
+      shown = own.columnsFor(request.rows, now.columns, info).length;
       rows = (got && got.data) || [];
       askedKey = asked;
       draw();
@@ -1113,7 +1126,8 @@
       const have = new Set(rows.map(row => row.key));
       const added = (got.data || []).filter(row => !have.has(row.key));
       rows = rows.concat(added);
-      answer = Object.assign({}, got, {data: rows});
+      // The rows that were there stay, and with them what the engine said of them.
+      answer = Object.assign({}, got, {data: rows, notes: [...new Set((answer.notes || []).concat(got.notes || []))]});
       failed = null;
       draw(added.length ? added[0].key : null);
     }

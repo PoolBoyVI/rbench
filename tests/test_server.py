@@ -201,6 +201,20 @@ class Security(Base):
         self.assertEqual(answers[-1][0], 405)
         self.assertEqual(answers[1][1]["Cache-Control"], "no-store")
 
+    def test_the_apis_answers_name_the_start_they_come_from(self):
+        """A page left open from an earlier start of rbench notices by it that it is old (rbench/web/app.js)."""
+        self.client.login()
+        told = lambda path: self.client.request("GET", path)[1].get(server.START_HEADER)     # noqa: E731
+        first = told("/api/state")
+        self.assertTrue(first)
+        self.assertEqual([told("/api/tasks"), told("/api/nothing")], [first, first], "an error of the API too")
+        self.assertNotIn(first, (self.server.session, self.url), "it opens nothing")
+        self.client.cookie = "rbench_session=guessed"
+        self.assertIsNone(told("/api/state"), "who is refused is told nothing")
+        self.make_server()
+        self.client.login()
+        self.assertNotEqual(told("/api/state"), first, "another start, another name")
+
     def test_several_browsers_may_open_the_page_at_once(self):
         """A browser opens six connections at a time. Here nobody takes one, as in the moment before the server comes
         to them: those of eight browsers wait in its queue. With Python's own queue of five, Windows refused the

@@ -45,18 +45,19 @@ test("the pane is registered, with the card's title", () => {
 
 test("the question is built from the table's state", () => {
   const {own} = page();
-  // The first state: the engine's usual columns for run rows, the first 200 rows, the base.
+  // The first state: the engine's usual columns for run rows, the first 200 rows, the base. The count of frames is
+  // asked beside the shown columns (the next test).
   assert.deepStrictEqual(plain(own.request(TABLE(), INFO, BEFORE, 0, 200)),
-    {rows: "runs", columns: INFO.defaults.runs, offset: 0, limit: 200, base: BEFORE});
+    {rows: "runs", columns: INFO.defaults.runs.concat("frames"), offset: 0, limit: 200, base: BEFORE});
   // Zone rows: a run's zones become the zone; without kept columns the usual ones of zone rows.
   assert.deepStrictEqual(plain(own.request(Object.assign(TABLE(), {rows: "zones"}), INFO, BEFORE, 0, 200)).columns,
-    INFO.defaults.zones);
+    INFO.defaults.zones.concat("frames"));
   const kept = Object.assign(TABLE(), {columns: ["runner", "zones", "pass", "fps", "price", "runner"]});
   // A column only a zone has is left out of a question for run rows; an id the engine does not know and a
   // second mention are dropped.
-  assert.deepStrictEqual(plain(own.request(kept, INFO, BEFORE, 0, 200)).columns, ["runner", "zones", "fps"]);
+  assert.deepStrictEqual(plain(own.request(kept, INFO, BEFORE, 0, 200)).columns, ["runner", "zones", "fps", "frames"]);
   assert.deepStrictEqual(plain(own.request(Object.assign(kept, {rows: "zones"}), INFO, BEFORE, 0, 200)).columns,
-    ["runner", "zone", "pass", "fps"]);
+    ["runner", "zone", "pass", "fps", "frames"]);
   // Filters, the search text, the sorting, the place and the base.
   const filters = [{key: "stutters", op: "ge", value: 1}, {key: "runner", op: "in", value: ["alder", "birch"]}];
   const full = {rows: "zones", columns: ["runner", "fps"], filters, q: "  v1.1 ",
@@ -64,7 +65,7 @@ test("the question is built from the table's state", () => {
   const base = {kind: "run", id: "20261201T100000Z-alder-a"};
   const request = own.request(full, INFO, base, 400, 200);
   assert.deepStrictEqual(plain(request), {
-    rows: "zones", columns: ["runner", "fps"], offset: 400, limit: 200, base, filters, q: "v1.1",
+    rows: "zones", columns: ["runner", "fps", "frames"], offset: 400, limit: 200, base, filters, q: "v1.1",
     sort: [{key: "zone", dir: "asc"}, {key: "fps", dir: "desc"}]});
   // The question is the table's own copy: changing it does not change the settings.
   request.filters[0].value = 99;
@@ -72,6 +73,23 @@ test("the question is built from the table's state", () => {
   // Nothing that is as at first is sent, and the pane never says `fresh` itself.
   assert.deepStrictEqual(Object.keys(plain(own.request(TABLE(), INFO, BEFORE, 0, 200))).sort(),
     ["base", "columns", "limit", "offset", "rows"]);
+});
+
+test("what tells why a \"-\" stands in a column is asked with it, after the shown columns", () => {
+  const {own} = page();
+  const info = example("columns").answer;
+  const asked = (columns, rows) => plain(own.request(Object.assign(TABLE(), {columns, rows: rows || "runs"}), info,
+    BEFORE, 0, 200)).columns;
+  // Whether the run has results at all: the page said so of runs that have some, or did not know it.
+  assert.deepStrictEqual(asked(["runner", "worst_ms"]), ["runner", "worst_ms", "fps", "p50_ms", "frames"]);
+  // Whether the game reported no hitch, or nothing at all.
+  assert.deepStrictEqual(asked(["fps", "hitch_longest_ms"]),
+    ["fps", "hitch_longest_ms", "p50_ms", "frames", "hitch_lines"]);
+  assert.deepStrictEqual(asked(["stutter_longest_ms", "repeat"], "zones").slice(2),
+    ["fps", "p50_ms", "frames", "stutters", "job"]);
+  // Nothing twice, and never more columns than the engine has.
+  const every = info.columns.map(column => column.id);
+  assert.deepStrictEqual(asked(every, "zones").sort(), every.filter(id => id !== "zones").sort());
 });
 
 test("the first question after the tab is shown carries fresh, the table's own question does not", async () => {
@@ -367,6 +385,31 @@ test("a cell's words", () => {
   assert.strictEqual(own.fullName(byId("fps")), "Frame rate (fps)");
   assert.strictEqual(own.fullName(byId("vram_mb")), "Video memory (game, GB)");
   assert.strictEqual(own.fullName(byId("created_utc")), "Date (UTC)");
+});
+
+test("what a cell without a figure says, from the answer the row stands in", () => {
+  const {own} = page();
+  const columns = ["fps", "p50_ms", "stutters", "shader_reports", "change_p50_pct", "change_word"].map(id => ({id}));
+  const row = {run: "r", zone: null, pass: null, runner: "alder", status: "complete", verdict: "invalid", mode: "route",
+               frames_state: "not_read", problem: null, cells: [null, null, null, null, null, null],
+               change: {fps_pct: null, word: null, why: ["There is nothing to set this row against."], against: null}};
+  const info = {frames_states: {ready: "", not_read: "Not read yet."}};
+  const about = own.about({index: {building: false}, notes: []}, info);
+  const none = "This run has no results, so this is not known.";
+  for (const {id} of columns) assert.strictEqual(own.missing(id, row, columns, about), none, id);
+  // A run that has results: every column its own reason.
+  const flown = Object.assign({}, row, {verdict: "valid", cells: [60.1, 16.4, null, null, null, null]});
+  const said = (id, answer) => own.missing(id, flown, columns, answer ? own.about(answer, info) : about);
+  assert.strictEqual(said("stutters"), "Not read yet.");
+  assert.strictEqual(said("shader_reports"), "rbench has no report of the game from the measured lap.");
+  for (const id of ["change_p50_pct", "change_word"]) {
+    assert.strictEqual(said(id), "There is nothing to set this row against.", id);
+    assert.strictEqual(said(id, {index: {building: true}}),
+      "rbench is still reading the runs: what this stands against may come.", id);
+  }
+  // The engine left some logs for later: which run's, only its note above the table knows.
+  assert.strictEqual(said("shader_reports", {notes: [
+    "rbench reads the game's log of some of these runs when the benchmark has finished."]}), null);
 });
 
 test("which row is the selected one, and when reading frames is offered", () => {

@@ -60,19 +60,27 @@
       const cell = {};
       ids.forEach((id, at) => { cell[id] = (row.cells || [])[at]; });
       return {run: row.run, zone: A.num(row.zone) ? Number(row.zone) : null, runner: row.runner,
-              verdict: row.verdict, status: row.status, frames_state: row.frames_state, change: row.change || null,
+              verdict: row.verdict, status: row.status, frames_state: row.frames_state,
+              problem: row.problem || null, change: row.change || null,
               mode: row.mode || null, scene: row.scene || null, cell};
     });
   };
+  /** Why a figure of such a row is not there (id: its column), and why the row has no change; null for a change that
+      is there, or a figure whose reason the page does not know. opts: A.whyUnknown's. */
+  X.whyNot = (row, id, opts) => A.whyUnknown(id, row, other => row.cell[other], opts);
+  X.whyNoChange = (row, opts) => row.change && row.change.word ? null
+    : A.whyNoChange(row, other => row.cell[other], opts);
   /** A build's label in few words: "v1.1.0" for "v1.1.0 (release, exe 1a1a1a1a)". */
   X.version = (runner, label) => {
     const text = RB.buildText(runner, label);
     return text.includes(" (") ? text.slice(0, text.indexOf(" (")) : text;
   };
 
+  // What a row of the two lists shows. The median is asked too: it tells a run without results from one that lost
+  // frames, and with it what a "-" says.
+  const ROW_COLUMNS = ["created_utc", "runner", "build_label", "fps", "p50_ms"];
   /** The question for the watched runs' own rows: each against the page's base. */
-  X.watchRequest = (watch, base) => ({rows: "runs", runs: watch.slice(0, MOST_WATCH),
-                                     columns: ["created_utc", "runner", "build_label", "fps"], base,
+  X.watchRequest = (watch, base) => ({rows: "runs", runs: watch.slice(0, MOST_WATCH), columns: ROW_COLUMNS, base,
                                      limit: MOST_WATCH});
   /** The question for their tiny lines: every zone's row, because each run may need another zone's. */
   X.sparkRequest = (watch, zones) => ({rows: "zones", runs: watch.slice(0, MOST_WATCH), columns: ["zone", "spark_ms"],
@@ -115,8 +123,7 @@
   };
 
   /** The question of "Newest runs": the engine's own first order is the newest run first. */
-  X.tapeRequest = () => ({rows: "runs", columns: ["created_utc", "runner", "build_label", "fps"],
-                          base: {kind: "previous"}, limit: NEWEST});
+  X.tapeRequest = () => ({rows: "runs", columns: ROW_COLUMNS, base: {kind: "previous"}, limit: NEWEST});
   X.tapeRows = answer => X.rowsOf(answer).slice(0, NEWEST);
 
   /** The map's question for its rows: the runs the table's question matches, in the table's order. request: the
@@ -132,7 +139,7 @@
   /** The map: one entry per run row, with one cell per zone of `zones`. A zone the run did not fly has `flown`
       false; `change` is the engine's change of that zone's row (null: nothing to set against). A timed run flew
       no zone of the route (it recorded a scene the player named): none of its zone cells is flown, and the entry
-      says so (`timed`, `scene`). */
+      says so (`timed`, `scene`). A run without a row for any zone has no results, whatever it flew: `why` says it. */
   X.mapRows = (runs, zoneRows, zones) => {
     const flown = new Map();
     for (const row of zoneRows) {
@@ -144,6 +151,7 @@
       const own = flown.get(row.run) || new Map();
       return {run: row.run, runner: row.runner, created_utc: row.cell.created_utc,
               build_label: row.cell.build_label, change: row.change, timed: A.timed(row), scene: row.scene || null,
+              why: A.timed(row) || flown.has(row.run) ? null : A.whyUnknown("p50_ms", row, () => null),
               cells: zones.map(zone => ({zone, flown: own.has(zone), change: own.has(zone) ? own.get(zone) : null}))};
     });
   };
@@ -167,11 +175,13 @@
   X.tapeChange = change => !change || !Array.isArray(change.why) ? change : Object.assign({}, change, {
     why: change.why.map(said => said === TAPE_TIMED[0] ? TAPE_TIMED[1] : String(said).replace(...TAPE_BEFORE))});
   /** How a cell of the map reads: {cls, text, title}. The step of the colour follows the engine's word first and
-      then the figure's size; a pair that Compare would not rank together loses the colour ("differs"). */
-  X.mapCell = change => {
+      then the figure's size; a pair that Compare would not rank together loses the colour ("differs"). why: what
+      the page knows of a change that is not there (else the engine's sentence says it). */
+  X.mapCell = (change, why) => {
     // A cell is not a row: where the engine's sentence speaks of "this row", the cell says "this".
     const mark = A.changeMark(change), words = A.changeWords(change).replace(" this row ", " this ");
-    if (!mark) return {cls: "none", text: change && change.word === "the base" ? "base" : "-", title: words};
+    if (change && change.word === "the base") return {cls: "none", text: "base", title: words};
+    if (!mark) return {cls: "none", text: "-", title: why || words};
     const step = A.changeStep(change), marked = !!change.marked;
     return {cls: (step ? (mark === "up" ? "faster-" : "slower-") + step : "level") + (marked ? " differs" : ""),
             text: RB.pct(change.fps_pct).replace(" %", ""),
@@ -212,6 +222,10 @@
     const again = [...box.querySelectorAll("[data-key]")].find(el => el.getAttribute("data-key") === key);
     if (again) again.focus({preventScroll: true});
   }
+  /** The frame rate of a row; one that is not there says why. */
+  const fpsCell = row => A.unknown(row.cell.fps) ? D.dash(X.whyNot(row, "fps")) : RB.fpsOf(row.cell.fps, row.verdict);
+  /** While the engine still reads the runs folder, what a row stands against may still come. */
+  const readingOf = index => ({reading: !!(index && index.building)});
   /** Asks again after a notice. A question that fails then leaves on screen what was there. */
   const later = promise => promise.catch(error => console.error(error));
 
@@ -229,7 +243,7 @@
     const tinyLine = entry => {
       if (entry.spark_ms.some(A.num)) return D.spark(entry.spark_ms, RB.colorOf(entry.row.runner), ...SPARK, span);
       // No line yet: the place stays, so that the figures of every row stand in one column.
-      return h("span", {class: "adv-spark", title: states[entry.row.frames_state] || null});
+      return h("span", {class: "adv-spark", title: X.whyNot(entry.row, "spark_ms", {states})});
     };
     const rowOf = entry => {
       const row = entry.row, there = entry.state === "there";
@@ -246,7 +260,7 @@
             entry.state === "gone" ? T.gone : T.reading(index))), stop);
       }
       const selected = !!data.sel && data.sel.run === entry.id, letter = data.onChart.indexOf(entry.id);
-      const when = X.whenWords(row, entry.zone);
+      const when = X.whenWords(row, entry.zone), noChange = X.whyNoChange(row, readingOf(index));
       return h("li", {class: selected ? "sel" : null},
         h("button", {type: "button", class: "adv-watch-row", "data-key": "row " + entry.id,
                      "aria-current": selected ? "true" : null, onclick: () => choose(entry.id, entry.zone)},
@@ -255,9 +269,8 @@
             letter >= 0 ? D.letterBox(A.LETTERS[letter]) : null),
           h("span", {class: "adv-w2 muted small", title: when}, when),      // cut where the list is narrow
           tinyLine(entry),
-          h("span", {class: "adv-w3 num"}, RB.fpsOf(row.cell.fps, row.verdict),
-            h("span", {class: "muted small"}, " fps")),
-          h("span", {class: "adv-w4 num"}, D.changeCell(row.change, true))),
+          h("span", {class: "adv-w3 num"}, fpsCell(row), h("span", {class: "muted small"}, " fps")),
+          h("span", {class: "adv-w4 num"}, noChange ? D.dash(noChange) : D.changeCell(row.change, true))),
         stop);
     };
     function draw() {
@@ -302,13 +315,15 @@
         h("thead", null, h("tr", null, h("th", null, "Date (UTC)"), h("th", null, "Runner"),
           h("th", {class: "num"}, "fps"),
           h("th", {class: "num"}, "vs run", h("span", {class: "adv-unit"}, "before (%)")))), body)));
-    let rows = [], seq = 0;
+    let rows = [], index = null, seq = 0;
 
     // Four columns in a narrow list leave no room for the tag of a pair that Compare would not rank together (it
     // would cost every row its build): the hollow sign says it here, the card's sentence says what a hollow sign
     // is, and the cell's own words say why.
-    const changeOf = change => {
-      const cell = D.changeCell(X.tapeChange(change), true, X.TAPE_AGAINST), tag = cell.querySelector(".tag");
+    const changeOf = row => {
+      const change = X.tapeChange(row.change), why = X.whyNoChange(Object.assign({}, row, {change}), readingOf(index));
+      if (why) return D.dash(why);
+      const cell = D.changeCell(change, true, X.TAPE_AGAINST), tag = cell.querySelector(".tag");
       if (tag && cell.classList.contains("differs")) tag.remove();
       return cell;
     };
@@ -328,8 +343,7 @@
           RB.swatch(RB.colorOf(row.runner)), h("b", null, RB.nameOf(row.runner)), " ",
           h("span", {class: "muted small adv-clip", style: {maxWidth: VERSION_PX}, title: row.cell.build_label || null},
             X.version(row.runner, row.cell.build_label))),
-        h("td", {class: "num"}, RB.fpsOf(row.cell.fps, row.verdict)),
-        h("td", {class: "num"}, changeOf(row.change)));
+        h("td", {class: "num"}, fpsCell(row)), h("td", {class: "num"}, changeOf(row)));
     };
     function draw() {
       refill(body, rows.map(rowOf));
@@ -339,6 +353,7 @@
       const mine = ++seq, answer = await data.table(X.tapeRequest());
       if (!ctx.alive || mine !== seq) return;
       rows = X.tapeRows(answer);
+      index = answer.index || null;
       draw();
     }
     ctx.offs.push(data.on(what => {
@@ -370,7 +385,7 @@
       pair("differs", "+3", "conditions differ"), pair("none", "-", "nothing to set against"));
     const scroll = h("div", {class: "table-wrap adv-scroll"}, table);
     const none = h("p", {class: "sub adv-note"}, T.noMatch);
-    let rows = [], drawn = null, seq = 0, timer = null;
+    let rows = [], drawn = null, seq = 0, timer = null, reading = false;
     let at = null;                                       // the cell the keys stand on: {run, zone}
     const cells = new Map();                             // "<run> <zone>" -> its cell
     const name = where => where.run + " " + (where.zone === null ? "mean" : where.zone);
@@ -400,10 +415,11 @@
     }
     const cellOf = (entry, zone, change, flown) => {
       if (!flown) {
-        return h("td", {class: "adv-cell none", title: entry.timed ? T.timed(entry) : T.notFlown(zone)},
-          h("span", {class: "sr-only"}, entry.timed ? "no zone" : "not flown"));
+        return h("td", {class: "adv-cell none", title: entry.timed ? T.timed(entry) : entry.why || T.notFlown(zone)},
+          h("span", {class: "sr-only"}, entry.timed ? "no zone" : entry.why || "not flown"));
       }
-      const look = X.mapCell(change), where = {run: entry.run, zone};
+      const toCome = reading && !entry.timed && !(change && change.against) ? A.WHY.reading : null;
+      const look = X.mapCell(change, entry.why || toCome), where = {run: entry.run, zone};
       const td = h("td", {class: "adv-cell " + look.cls, title: look.title, tabindex: -1, "data-key": name(where),
                           "aria-label": look.title,      // the words hold the figure: a colour says nothing aloud
                           onclick: ev => { ev.stopPropagation(); stand(where, true); follow(0); }}, look.text);
@@ -420,7 +436,7 @@
       cellOf(entry, null, entry.change, true));
 
     function draw(matched) {
-      const fresh = JSON.stringify([rows, matched]);
+      const fresh = JSON.stringify([rows, matched, reading]);
       if (fresh !== drawn) {                             // the same answer again: the map stays as it is
         drawn = fresh;
         cells.clear();
@@ -454,6 +470,7 @@
       const cellRows = runs.length ? await data.table(X.mapZonesRequest(runs.map(row => row.run), base)) : null;
       if (!ctx.alive || mine !== seq) return;
       rows = X.mapRows(runs, X.rowsOf(cellRows), zones);
+      reading = !!(own.index && own.index.building);
       draw(A.num(own.matched) ? own.matched : runs.length);
     }
     body.addEventListener("keydown", ev => {

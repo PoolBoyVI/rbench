@@ -14,7 +14,8 @@ Only this PC's page may use it:
     and, when the browser names one, their own origin; anything else is 403;
   * no CORS headers, ever; every answer has the CSP default-src 'self'; img-src 'self' data:;
     frame-ancestors 'none' and nosniff; API answers are not cached;
-  * request bodies are JSON of at most api.MAX_BODY_BYTES.
+  * request bodies are JSON of at most api.MAX_BODY_BYTES;
+  * the API's answers name the start of rbench they come from (START_HEADER).
 
 GET /api/events is a Server-Sent-Events stream of the 7.3.4 envelopes: "id: <seq>", "event: <type>", "data:
 <envelope>". A page that reconnects sends Last-Event-ID (EventSource does) or ?last=<seq> and gets what it
@@ -42,6 +43,7 @@ from . import __version__, api as api_module, events, fileio, hostbridge, paths
 HOST = "127.0.0.1"
 COOKIE = "rbench_session"
 HEADER = "X-Rbench"
+START_HEADER = "X-Rbench-Start"     # which start of rbench answers: a page left open from an earlier one notices
 CSP = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
 LOG_NAME = "api.log"
 LOG_BYTES = 2 * 1024 * 1024
@@ -269,7 +271,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         response = self.app.api.handle(self.command, path, query, body)
         self._send(response.status, response.payload(), content_type=response.content_type,
-                   headers=response.headers)
+                   headers=dict(response.headers, **{START_HEADER: self.app.start_id}))
 
     # ------------------------------------------------------------ the event stream
 
@@ -369,6 +371,7 @@ class AppServer:
         self.poll_s = poll_s
         self.wanted_port = port
         self.session = secrets.token_urlsafe(32)
+        self.start_id = secrets.token_hex(8)            # no secret: it opens nothing
         self.stopping = threading.Event()
         self._secrets = set()
         self._lock = threading.Lock()

@@ -102,10 +102,11 @@
   function showControl(ctx, view) {
     const live = h("button", {type: "button", "aria-pressed": view === "live" ? "true" : "false",
                               onclick: () => { if (view !== "live") RB.go("advanced", "live"); }});
-    const words = () => RB.fill(live, RB.jobRunning() ? [h("span", {class: "dot busy", "aria-hidden": "true"}),
-                                                          " Live: a run is flying"] : "Live");
+    const words = () => RB.fill(live, RB.jobRunning() && !RB.outOfTouch()
+      ? [h("span", {class: "dot busy", "aria-hidden": "true"}), " Live: a run is flying"] : "Live");
     words();
-    ctx.on(batch => { if (batch.some(ev => ev.type === "job_started" || ev.type === "job_finished")) words(); });
+    const TELLS = ["job_started", "job_finished", "trouble", "reconnected"];
+    ctx.on(batch => { if (batch.some(ev => TELLS.includes(ev.type))) words(); });
     return h("div", {class: "seg", role: "group", "aria-label": "Show"},
       h("button", {type: "button", "aria-pressed": view === "runs" ? "true" : "false",
                    onclick: () => { if (view !== "runs") RB.go("advanced"); }}, "Runs"), live);
