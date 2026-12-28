@@ -1073,7 +1073,8 @@ class SecondRealPc(unittest.TestCase):
         self.assertIn("cells.get(name(first)).focus({preventScroll: true});\n"
                       "          if (seen) D.reveal(cells.get(name(first)).parentNode);\n", cells)
         # The list of runs above the chart of several runs: drawn for every answer, and when a run has ended.
-        self.assertIn("buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: true});",
+        # Only after an "x" was pressed is the next one brought into sight (page.test.js walks through it).
+        self.assertIn("buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: !pressed});",
                       block_after(read("advover.js"), "function fillLegend() {", "\n    }\n"))
         # The buttons that are drawn anew when a run begins or ends, and when a task ends.
         for part in ("function drawActions() {", "function drawNotes() {"):

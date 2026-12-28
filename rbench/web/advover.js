@@ -203,6 +203,7 @@
         : id;
     };
 
+    let pressed = false;                                 // an "x" was pressed, and the entries are not made anew yet
     /** One entry a run on the chart, also while the engine has not answered: the letter, the key of its line, who
         flew it, the tags, and the button that takes it off. A run the engine left out keeps its entry, muted,
         with the engine's sentence. */
@@ -223,11 +224,14 @@
           ["none", "live"].includes(info.frames_state) && st.states[info.frames_state]
             ? h("span", {class: "muted small"}, st.states[info.frames_state]) : null],
           h("button", {type: "button", class: "adv-x", title: T.off,
-                       "aria-label": "Take " + nameOf(id) + " off the chart", onclick: () => data.takeOff(id)}, "x")));
+                       "aria-label": "Take " + nameOf(id) + " off the chart",
+                       onclick: () => { pressed = true; data.takeOff(id); }}, "x")));
       }), h("span", {class: "muted small"}, T.add));
       const buttons = legendEl.querySelectorAll("button");
-      // Drawn anew by itself too (the answer has come, a run has ended): the page stays.
-      if (had >= 0 && buttons.length) buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: true});
+      // Drawn anew by itself (the answer has come, a run has ended): the page stays. After an "x" was pressed the next
+      // one is brought into sight: it stands a line higher then, and could lie under the page's top bar.
+      if (had >= 0 && buttons.length) buttons[Math.min(had, buttons.length - 1)].focus({preventScroll: !pressed});
+      pressed = false;
     }
 
     /** "Zone" (the zones the base run flew) and "Base run of the chart": one flight, which a difference second by

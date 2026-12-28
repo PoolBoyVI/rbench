@@ -1013,6 +1013,38 @@ test("Results: a run that ends leaves the list where it was moved to, and the ke
   assert.strictEqual(list().scrollTop, 0);
 });
 
+test("Several runs: the next x comes into sight after one was pressed, and else the page stays", async () => {
+  const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+  const ids = ["r1", "r2", "r3"], stays = [];
+  const world = await started("#/advanced", made => {
+    Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 3, data: []}});
+    for (const id of ids) made.answers["/api/advanced/runs/" + id] = {id, runner: "alder"};
+    const page = made.window.document, create = page.createElement;
+    page.createElement = tag => {
+      const el = create(tag);
+      return Object.assign(el, {querySelectorAll: name => under(el).filter(one => one.tag === name),
+        focus(how) { page.activeElement = el; stays.push(!!how && how.preventScroll === true); }});
+    };
+    const adv = made.RB.adv;                      // the card of several runs alone, as the screen mounts it
+    for (const id of Object.keys(adv.panes)) if (id !== "over") delete adv.panes[id];
+    for (const id of ids) adv.data.addToChart(id);
+  }, scripts());
+  await world.time.tick(1000);
+  const crosses = () => under(world.main()).filter(el => el.attrs.class === "adv-x");
+  assert.strictEqual(crosses().length, 3);
+  crosses()[2].focus();
+  // The list is drawn at once for the runs that are left, and again when the engine has answered: by then the user
+  // may have moved the page on.
+  for (const left of [2, 1]) {
+    stays.length = 0;
+    crosses()[left].heard.click[0]();
+    await settle();
+    assert.strictEqual(crosses().length, left);
+    assert.strictEqual(world.window.document.activeElement, crosses()[left - 1], "the keys are on the next x");
+    assert.deepStrictEqual(stays, [false, true]);
+  }
+});
+
 /** The words of the tooltips an element's charts show, in order (each a line joined with ", "). */
 const tipsOf = el => [el.attrs && el.attrs.class === "hit" ? el.attrs["aria-label"] : null,
                       ...(el.kids || []).flatMap(tipsOf)].filter(Boolean);
