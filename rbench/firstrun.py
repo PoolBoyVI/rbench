@@ -9,7 +9,7 @@ r"""The first-run setup wizard's backend (design 3.13, 7.3.11).
 Actions by step (payload {"action": ..., ...}; the first action named is the default):
 
     welcome       check_paths {sizes} | choose_data_dir {path, make_private} | make_private {folder}
-                  | open_folder {folder}                       paths.check_data_paths / usable_data_paths (A)
+                  | open_folder {folder}                       paths.check_data_paths (A)
     game          check {path} | set {path}                      the game file: x64 PE, build stamp, image size
     runtimes      status | download {names} | cancel {task}      runtimes (E1), by the graphics vendor
     capture       status | test                                  capture.status / check_now (D)
@@ -28,6 +28,7 @@ error code (invalid, busy, refused, not_found, elevation_declined).
 Settings are written with config.save_cfg_settings (the settings.json the configuration came from); a
 configuration dict made by hand (tests, a configuration file of the old form) changes in memory only.
 """
+import contextlib
 import copy
 import ctypes
 import os
@@ -64,6 +65,20 @@ PROFILE_HELP = ("No settings profile was found. Use \"Play once\": rbench starts
                 "folder, you accept the terms, set the brightness and quit; rbench then keeps a copy of the profile.")
 # Owner-only access for a data folder rbench makes (design 2.5): this user, SYSTEM and Administrators.
 PRIVATE_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)"
+
+# In a chosen data folder: the copies that are not complete yet (_bring).
+MOVING = "rbench-moving"
+# How many folders below one of paths.FOLDER_WORDS hold things of their own (each run; each main save; each snapshot
+# and Play once folder, below its kind). The library is one thing.
+_SEPARATE = {"runs": 1, "play": 1, "snapshots": 2, "library": 0}
+# The tasks that write into the data folders, and what a refusal says about them.
+_WRITING_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play")
+_TASK_WORDS = {"unpack": "a runner is being added", "build": "a source build is running",
+               "move": "a data folder is being moved", "play": "Play is running",
+               "updates": "rbench is looking for updates"}
+# What a chosen data folder held already, for the message of _bring.
+_KEPT_WORDS = (("play", "the main save of %s"), ("library", "a runner library"), ("runs", "some of the runs"),
+               ("snapshots", "some of the snapshots"))
 
 _session_lock = threading.Lock()
 _session = {}                          # per data root: {"capture": last check_now answer}
@@ -121,43 +136,67 @@ def save_settings(cfg, partial):
 # ---------------------------------------------------------------- step 1: the data folder
 
 def check_paths(cfg, sizes=False):
-    """The data folder check of step 1: {ok, source, folders, problem, proposal, short_form, data_dir, runs_dir,
-    library_dir, snapshots_dir, private_offer}. source is default / short / chosen when the folders can be used.
-    private_offer lists the chosen runs or library folders that others may change and that "make_private" can fix
-    ([{folder, path}]). sizes adds {data, runs, library, snapshots: bytes} (Settings)."""
+    """The data folder check of step 1: {ok, source, folders, problem, breaks_rule, proposal, data_dir, runs_dir,
+    library_dir, snapshots_dir, play_dir, private_offer}. source is default, or chosen when the settings place one of
+    the folders. problem is the first problem as a sentence; breaks_rule is true when a folder breaks the path rules:
+    the step then offers proposal with one press ("choose_data_dir"), and that ends it.
+    private_offer lists the chosen folders that others may change and that "make_private" can fix ([{folder, path}]).
+    sizes adds {data, runs, library, snapshots, play: bytes} (Settings)."""
     folders = paths.check_data_paths(cfg)
-    result = {"ok": False, "source": None, "folders": folders, "problem": None, "proposal": paths.propose_data_dir(),
-              "short_form": None, "data_dir": (cfg or {}).get("work_dir") or paths.data_root(),
-              "runs_dir": paths.runs_dir(cfg), "library_dir": paths.library_dir(cfg),
-              "snapshots_dir": paths.snapshots_dir(cfg), "private_offer": []}
+    failing = [item for item in folders if item["problems"]]
+    broken = paths.rule_sentences(folders)
+    result = {"ok": not failing, "folders": folders, "problem": None, "breaks_rule": bool(broken),
+              "source": "chosen" if any((cfg or {}).get(key) for key in config.FOLDER_KEYS) else "default",
+              "proposal": _proposal(cfg) if broken else paths.propose_data_dir(),
+              "data_dir": (cfg or {}).get("work_dir") or paths.data_root(), "private_offer": []}
+    result.update({item["folder"] + "_dir": item["path"] for item in folders})
     for item in folders:
         if item.get("access"):
             checked = paths.access_check(item["path"])
             if checked["exists"] and checked["problems"] and checked["fixable"]:
                 result["private_offer"].append({"folder": item["folder"], "path": item["path"]})
     if sizes:
-        result["sizes"] = {key: folder_bytes(result[key + "_dir"]) for key in ("data", "runs", "library",
-                                                                               "snapshots")}
-    try:
-        usable = paths.usable_data_paths(cfg)
-    except paths.PathError as error:
-        result["problem"] = str(error)
-        result["folder"] = error.folder
-        return result
-    result["source"] = usable["source"]
-    if usable["source"] == "short":
-        # The 8.3 form passes but the configured folders do not: offered, used once chosen (choose_data_dir).
-        result["short_form"] = os.path.dirname(usable["runs_dir"])
-        result["problem"] = ("the data folder %s breaks the path rules; its short form %s can be used instead"
-                             % ((cfg or {}).get("work_dir"), result["short_form"]))
-        return result
-    failing = [item for item in folders if item["problems"]]
-    result["ok"] = not failing
-    if failing:
+        result["sizes"] = {key: folder_bytes(result[key + "_dir"]) for key in ("data",) + tuple(paths.FOLDER_WORDS)}
+    if broken:
+        result["problem"] = broken[0]
+    elif failing:
         item = failing[0]
-        result["problem"] = "the %s %s: %s" % (paths.FOLDER_WORDS.get(item["folder"], item["folder"]), item["path"],
-                                               "; ".join(item["problems"]))
+        result["problem"] = "the %s %s: %s" % (item["words"], item["path"], "; ".join(item["problems"]))
     return result
+
+
+def _proposal(cfg):
+    """The folder that step 1 offers with one press: the one that holds the chosen runs and library already (never a
+    whole drive), else <system drive>\\rbench-data. A folder that is another user's or holds other files is left out:
+    then <system drive>\\rbench-data with a number behind it."""
+    chosen, first = os.path.dirname(paths.runs_dir(cfg)), paths.propose_data_dir()
+    again = [paths.runs_dir(cfg), paths.library_dir(cfg)] == [os.path.join(chosen, name) for name in
+                                                              ("runs", "library")] \
+        and os.path.dirname(chosen) != chosen and not folder_problems(chosen)
+    for path in ([chosen] if again else []) + [first] + ["%s-%d" % (first, number) for number in range(2, 10)]:
+        try:
+            if not os.path.lexists(path) or _fits(cfg, path) and not paths.access_check(path)["owner"]:
+                return path
+        except OSError:                             # another user's private folder
+            continue
+    return first
+
+
+def _fits(cfg, path):
+    """False when the existing folder path cannot become the data folder because of the other files in it. They do not
+    matter where a chosen folder lies already, but for a whole drive, and for a folder that others may change: making
+    it private would take those files from them. Raises OSError when path cannot be read."""
+    others = _other_files(path)
+    holds = [os.path.normcase(os.path.dirname(cfg[key])) for key in config.FOLDER_KEYS if cfg.get(key)]
+    return not others or MOVING not in others and os.path.normcase(path) in holds and \
+        os.path.dirname(path) != path and not paths.access_problems(path)
+
+
+def _other_files(folder):
+    """The names in a folder that are not a data folder's: MOVING is one only while it holds nothing but copies,
+    because _bring removes it. Raises OSError when the folder cannot be read."""
+    return [name for name in os.listdir(folder) if name.lower() not in paths.FOLDER_WORDS and (
+        name != MOVING or _other_files(os.path.join(folder, name)))]
 
 
 def folder_bytes(folder):
@@ -458,9 +497,9 @@ def make_private_folder(path):
 
 
 def _chosen_access(path):
-    """What a chosen data folder, and its runs and library folders when they exist, let others do (sentences)."""
+    """What a chosen data folder, and the data folders in it that exist, let others do (sentences)."""
     problems = []
-    for folder in (path, os.path.join(path, "runs"), os.path.join(path, "library")):
+    for folder in [path] + [os.path.join(path, name) for name in paths.FOLDER_WORDS]:
         if folder == path or os.path.lexists(folder):
             for text in paths.access_problems(folder):
                 if text not in problems:
@@ -478,28 +517,122 @@ def _refuse_loose(path, problems, fixable):
         access=problems, can_make_private=bool(fixable), path=path, proposal=paths.propose_data_dir())
 
 
-def choose_data_dir(cfg, path, make_private=False):
-    """Use path as the data folder: runs in <path>\\runs and the library in <path>\\library (settings runs_dir and
-    library_dir). A folder that breaks the path rules is refused with the rule named; so is a change while the
-    current folders already hold runs or runners (Settings > Change folder moves them). A new folder is made with
-    the private permissions; a folder that exists (the folder picker makes one with Explorer's permissions) is used
-    only when nobody but this user, SYSTEM and Administrators may change it, or, with make_private (the user said
-    yes), after make_folder_private gave it those permissions."""
+def _placing(cfg, path):
+    """What using path as the data folder changes: ({settings key: folder}, [(name, from, to)] of the folders whose
+    files are taken along). Only a folder that breaks the path rules is taken along: one that holds files and can be
+    used stays where it is (Settings moves the runs and the library). SetupError when every folder can be used and
+    the runs or the library hold files, and when others may change such a folder: its files are not trusted."""
+    change, along = {}, []
+    folders = paths.check_data_paths(cfg)
+    usable = not any(item["problems"] for item in folders)
+    for item in folders:
+        name, current, target = item["folder"], item["path"], os.path.join(path, item["folder"])
+        if os.path.normcase(os.path.abspath(current)) != os.path.normcase(target) and _has_files(current):
+            if paths.breaks_rule(item) and not item["access"]:
+                along.append((name, current, target))
+            elif name in ("runs", "library") and (usable or item["access"]):
+                raise SetupError("refused", "the %s folder %s already holds files: \"Move\" in Settings, Folders, "
+                                 "takes them to another folder" % (name, current))
+            else:
+                continue
+        change[name + "_dir"] = target
+    return change, along
+
+
+def _put(source, target, separate, placed, kept):
+    """Rename source, a complete copy, to target. What target holds already is kept: then only what it lacks goes in,
+    down to separate folders below it. placed lists what was put there, kept what was there."""
+    save = _module("save")
+    if not os.path.lexists(target) or os.path.isdir(target) and not _has_files(target):
+        save._remove_tree(target)
+        save._retry_busy(os.rename, source, target)
+        placed.append(target)
+    elif not separate or not os.path.isdir(source):
+        kept.append(target)
+    else:
+        for name in sorted(os.listdir(source)):
+            _put(os.path.join(source, name), os.path.join(target, name), separate - 1, placed, kept)
+
+
+def _bring(cfg, path, change, along, progress=None, cancel=None):
+    """The task of choose_data_dir: copy the folders of along into path, checked by their SHA-256, then switch the
+    settings (change) in one write, and only then move the old folders to the Recycle Bin. Until the switch the old
+    folders are in use and complete; a cancelled or failed copy leaves nothing. What path holds already is kept, and
+    an old folder with something of the same name stays where it is: left names it. message says what was kept, and
+    which old folder the Recycle Bin did not take."""
+    library, lock, save = _module("library"), _module("lock"), _module("save")
+    config.ensure_data_root(cfg)
+    held = lock.RunLock(cfg["work_dir"])            # no run and no play while the main saves are copied
+    try:
+        held.acquire({"runner": None, "play": "move"})
+    except lock.LockHeld as error:
+        raise SetupError("busy", "a run or a play is live: %s" % error)
+    moving, placed, kept = os.path.join(path, MOVING), [], {}
+    try:
+        save._remove_tree(moving)                   # of a copy that was cut short
+        files, size = library.copy_folders([(source, os.path.join(moving, name)) for name, source, _to in along],
+                                           progress, cancel)
+        for name, _source, target in along:
+            _put(os.path.join(moving, name), target, _SEPARATE[name], placed, kept.setdefault(name, []))
+        save_settings(cfg, change)
+    except BaseException:
+        for item in placed:
+            with contextlib.suppress(OSError):
+                save._remove_tree(item)
+        raise
+    finally:
+        with contextlib.suppress(OSError):
+            save._remove_tree(moving)
+        held.release()
+    left = [source for name, source, _target in along if kept[name]]
+    messages = []
+    if left:
+        words = [text % ", ".join(map(os.path.basename, kept[name])) if "%s" in text else text
+                 for name, text in _KEPT_WORDS if kept.get(name)]
+        messages.append("%s already held %s. rbench uses that one; the other one stays in %s." % (
+            path, " and ".join(words), " and ".join(left)))
+    for source in [source for _name, source, _target in along if source not in left]:
+        try:
+            library.trash(source)
+        except library.LibraryError:
+            messages.append("The old folder %s could not be moved to the Recycle Bin. It is still there, and rbench no "
+                            "longer uses it." % source)
+    return {"chosen": path, "files": files, "bytes": size, "left": left, "message": " ".join(messages) or None}
+
+
+def choose_data_dir(cfg, path, make_private=False, registry=None):
+    """Use path as the data folder: runs, library, snapshots and main saves lie in it, each in a folder of its name
+    (settings runs_dir, library_dir, snapshots_dir, play_dir). A folder that breaks the path rules is refused with the
+    rule named. What the present folders hold is taken along when they break the rules (_placing): the answer then has
+    a task (_bring), and the settings change at its end. A new folder is made with the private permissions; a folder
+    that exists (the folder picker makes one with Explorer's permissions) is used only when nobody but this user,
+    SYSTEM and Administrators may change it, or, with make_private (the user said yes), after make_folder_private gave
+    it those permissions."""
     problems = folder_problems(path)
     if problems:
-        raise SetupError("invalid", "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)),
-                         problems=problems, proposal=paths.propose_data_dir())
+        full = isinstance(path, str) and os.path.isabs(path.strip())
+        raise SetupError("invalid", "%s. Choose another folder, such as %s" % (
+            paths.rule_sentence(path.strip()), paths.propose_data_dir()) if full else
+            "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)),
+            problems=problems, proposal=paths.propose_data_dir())
     path = os.path.normpath(os.path.abspath(path.strip()))
-    runs, library = os.path.join(path, "runs"), os.path.join(path, "library")
-    for folder, current in (("runs", paths.runs_dir(cfg)), ("library", paths.library_dir(cfg))):
-        target = runs if folder == "runs" else library
-        if os.path.normcase(os.path.abspath(current)) != os.path.normcase(target) and _has_files(current):
-            raise SetupError("refused", "the %s folder %s already holds files; move it with Settings > Change "
-                             "folder instead" % (folder, current))
+    change, along = _placing(cfg, path)
+    if along:
+        library = _module("library")
+        if library._old_form(cfg):
+            raise SetupError("refused", "rbench never writes this configuration file: set the folders in it instead")
+        try:
+            library.refuse_while_building(cfg, "Changing the data folder")
+        except library.Busy as error:
+            raise SetupError("busy", str(error))
     if os.path.isfile(path):
         raise SetupError("invalid", "%s is a file, not a folder" % path)
-    if os.path.isdir(path) and os.listdir(path) and not all(
-            name.lower() in ("runs", "library") for name in os.listdir(path)):
+    try:
+        fits = not os.path.isdir(path) or _fits(cfg, path)
+    except OSError as error:
+        raise SetupError("refused", "%s cannot be opened (%s): it may belong to another user of this PC. Choose "
+                         "another folder, such as %s" % (path, error.strerror or error, _proposal(cfg)))
+    if not fits:
         raise SetupError("refused", "%s is not empty: choose a new or empty folder" % path)
     made = privatized = False
     if not os.path.isdir(path):
@@ -522,21 +655,24 @@ def choose_data_dir(cfg, path, make_private=False):
         access = _chosen_access(path)
     if access:
         _refuse_loose(path, access, False)
-    saved = save_settings(cfg, {"runs_dir": runs, "library_dir": library})
+    if along:
+        return {"chosen": path, "made": made, "made_private": privatized,
+                "task": _registry(registry).start_task("move", _bring, cfg, path, change, along)}
+    saved = save_settings(cfg, change)
     result = check_paths(cfg)
     result.update(chosen=path, made=made, made_private=privatized, saved=saved)
     return result
 
 
 def make_private(cfg, folder):
-    """The step-1 fix for a chosen runs or library folder (settings runs_dir / library_dir) that exists and that
-    others may change: make_folder_private on it. Returns check_paths with made_private."""
-    if folder not in ("runs", "library"):
-        raise SetupError("invalid", "folder must be runs or library")
+    """The step-1 fix for a chosen folder of paths.FOLDER_WORDS (settings <folder>_dir) that exists and that others
+    may change: make_folder_private on it. Returns check_paths with made_private."""
+    if folder not in paths.FOLDER_WORDS:
+        raise SetupError("invalid", "folder must be one of %s" % ", ".join(paths.FOLDER_WORDS))
     if not (cfg or {}).get(folder + "_dir"):
         raise SetupError("refused", "the %s folder is rbench's default one in your user folder; only a folder you "
                          "chose is checked" % folder)
-    path = os.path.normpath(os.path.abspath(paths.runs_dir(cfg) if folder == "runs" else paths.library_dir(cfg)))
+    path = os.path.normpath(os.path.abspath(paths.folder_dir(cfg, folder)))
     if not os.path.isdir(path):
         raise SetupError("not_found", "the %s folder %s does not exist; choose a new data folder instead"
                          % (folder, path))
@@ -547,9 +683,9 @@ def make_private(cfg, folder):
 
 
 def open_folder(cfg, folder, bridge):
-    """Show one of rbench's folders (data, runs, library, snapshots) in Explorer through the host bridge."""
-    places = {"data": (cfg or {}).get("work_dir") or paths.data_root(), "runs": paths.runs_dir(cfg),
-              "library": paths.library_dir(cfg), "snapshots": paths.snapshots_dir(cfg)}
+    """Show one of rbench's folders (data, or one of paths.FOLDER_WORDS) in Explorer through the host bridge."""
+    places = {name: paths.folder_dir(cfg, name) for name in paths.FOLDER_WORDS}
+    places["data"] = (cfg or {}).get("work_dir") or paths.data_root()
     if folder not in places:
         raise SetupError("invalid", "folder must be one of %s" % ", ".join(sorted(places)))
     if not os.path.isdir(places[folder]):
@@ -626,13 +762,15 @@ def busy_reason(cfg, registry=None):
             current = None
         if current is not None and current.get("status") == "running":
             return "job %s is running" % current["job"]
+    registry = registry or tasks.registry()
+    if registry.running(kinds=("move",)):
+        return _TASK_WORDS["move"]
     work = (cfg or {}).get("work_dir") or paths.data_root()
     held = lock.busy(work)
     if held is not None:
         return "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?"))
     if lock.lock_state(lock.lock_path(work))[0] == "live":
         return "a run or a Play once is live"
-    registry = registry or tasks.registry()
     playing = registry.running(kinds=("play",))
     if playing:
         return "Play once is running (task %s)" % playing[0]["id"]
@@ -643,6 +781,13 @@ def _refuse_if_busy(cfg, registry, what):
     reason = busy_reason(cfg, registry)
     if reason:
         raise SetupError("busy", "%s is not possible now: %s" % (what, reason))
+
+
+def _refuse_while_writing(registry, what, kinds):
+    live = registry.running(kinds=kinds)
+    if live:
+        raise SetupError("busy", "%s is not possible now: %s. Try again when that is done" % (
+            what, _TASK_WORDS.get(live[0]["kind"], "a download is running")))
 
 
 # ---------------------------------------------------------------- the steps
@@ -866,7 +1011,9 @@ def _act_welcome(cfg, payload, emitter, bridge, registry):
         return check_paths(cfg, sizes=payload.get("sizes") is True)
     if action == "choose_data_dir":
         _refuse_if_busy(cfg, registry, "Changing the data folder")
-        return choose_data_dir(cfg, payload.get("path"), make_private=payload.get("make_private") is True)
+        _refuse_while_writing(registry, "Changing the data folder", _WRITING_TASKS + ("updates",))
+        return choose_data_dir(cfg, payload.get("path"), make_private=payload.get("make_private") is True,
+                               registry=registry)
     if action == "make_private":
         _refuse_if_busy(cfg, registry, "Changing the data folder's permissions")
         return make_private(cfg, payload.get("folder"))
@@ -1086,6 +1233,7 @@ def _act_profile(cfg, payload, emitter, bridge, registry):
         path = payload.get("path") or payload.get("folder")
         if not isinstance(path, str) or not os.path.isabs(path) or not os.path.exists(path):
             raise SetupError("invalid", "name a container or data folder that exists (path)")
+        _refuse_while_writing(registry, "Taking the profile", ("move",))
         try:
             record = save.snapshot_profile(cfg, path)
         except save.SaveError as error:
@@ -1229,6 +1377,7 @@ def _act_save(cfg, payload, emitter, bridge, registry):
         if not isinstance(folder, str) or not os.path.isdir(folder) or not isinstance(container, str) or \
                 not container:
             raise SetupError("invalid", "name the data folder (folder) and the save slot (container)")
+        _refuse_while_writing(registry, "Taking the save", ("move",))
         try:
             record = save.snapshot_save(cfg, folder, container)
         except save.SaveError as error:
@@ -1256,7 +1405,7 @@ def _act_flight(cfg, payload, emitter, bridge, registry):
         jobs = _module("jobs")
         runner, build = _play_runner(cfg, payload)
         reason = busy_reason(cfg, registry)
-        busy_tasks = registry.running(kinds=("download", "unpack", "build", "runtimes", "move", "vise", "play"))
+        busy_tasks = registry.running(kinds=_WRITING_TASKS)
         if reason or busy_tasks:
             raise SetupError("busy", "the flight check waits: %s" % (reason or "task %s is running" %
                                                                       busy_tasks[0]["id"]))

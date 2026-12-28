@@ -301,6 +301,17 @@ class LibraryHostTest(unittest.TestCase):
         with mock.patch.object(hosts.shutil, "copytree", side_effect=AssertionError("copied")):
             self.assertFalse(hosts.sync_host(self.cfg, self.runner, self.key, "shvi")["copied_now"])
 
+    def test_a_host_of_a_library_that_was_moved_is_used_where_it_lies_now(self):
+        # Its record names the folder it was made in, which is in the Recycle Bin now: rbench started the runner there.
+        hosts.sync_host(self.cfg, self.runner, self.key, "shvi")
+        moved = dict(self.cfg, library_dir=os.path.join(self.base, "moved"))
+        shutil.copytree(self.lib, moved["library_dir"])
+        record = hosts.sync_host(moved, self.runner, self.key, "shvi")
+        folder = hosts.host_dir(moved, self.runner, self.key, "shvi")
+        self.assertFalse(record["copied_now"])
+        self.assertEqual((record["host_dir"], record["exe"]), (folder, os.path.join(folder, "alder.exe")))
+        self.assertEqual(record["shader_replace_dir"], os.path.join(folder, "shader-replace"))
+
     def test_host_dirs_lists_every_host(self):
         self.assertEqual(hosts.host_dirs(self.cfg), [])
         shvi = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")

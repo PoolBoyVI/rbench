@@ -159,6 +159,16 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(code, runone.EXIT_USAGE)
         self.assertIn("configuration error", text)
 
+    def test_a_letter_that_the_output_cannot_hold_ends_no_command(self):
+        # Written to a file or a pipe, the output has Windows' own code page, and a user's folder any letter.
+        work = os.path.join(self.work, "\u0141ukasz")
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        with unittest.mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": work, "RBENCH_CONFIG": ""}), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["list"]), 0)
+        out.flush()
+        self.assertIn("no runs in", out.buffer.getvalue().decode("cp1252"))
+
     def test_doctor_changes_nothing(self):
         before = sorted(os.listdir(self.work))
         code, text = self.main("--config", self.cfg_path, "doctor")

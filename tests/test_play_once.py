@@ -151,6 +151,22 @@ class PlayOnce(unittest.TestCase):
         self.assertEqual(result["exit_code"], 0)
         self.assert_clean()
 
+    def test_a_data_folder_of_rbench_that_breaks_the_path_rules_is_never_given_to_a_runner(self):
+        spaced = os.path.join(self.work, "Ann Lee")
+        earlier = os.path.join(spaced, "snapshots", "play", "20261201T100000Z-alder", "data")
+        main = os.path.join(spaced, "play", "alder", "data")
+        for folder in (earlier, main):
+            os.makedirs(folder)
+        with mock.patch.object(runone, "spawn_process", side_effect=AssertionError("started")):
+            for data_dir in (None, earlier, main):
+                with self.assertRaises(runone.PlayRefused) as caught:
+                    runone.play_once(core_support.fake_config(spaced), "alder", data_dir=data_dir, out=io.StringIO())
+                self.assertIn("has a space in it. Step 1 of the setup offers", str(caught.exception))
+            # A folder that the user names (rbench-cli play --data-dir) is the user's choice.
+            with self.assertRaisesRegex(AssertionError, "started"):
+                runone.play_once(self.cfg, "alder", data_dir=main, out=io.StringIO())
+        self.assertEqual(sorted(os.listdir(spaced)), ["play", "snapshots"])
+
     def test_refusals(self):
         held = lock.RunLock(self.work)
         held.acquire({"runner": "birch"})

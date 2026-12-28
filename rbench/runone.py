@@ -440,13 +440,16 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
         else:
             _check(checks, "processes", "ok", "no runner, engine or build is running")
 
-    problems = []
-    for folder in paths.check_data_paths(cfg):
-        problems += ["%s: %s" % (paths.FOLDER_WORDS[folder["folder"]], text) for text in folder["problems"]]
+    folders = paths.check_data_paths(cfg)
+    broken = paths.rule_sentences(folders)
+    problems = ["%s. Step 1 of the setup offers a folder that works" % "; ".join(broken)] if broken else []
+    for folder in folders:
+        problems += ["%s: %s" % (folder["words"], text) for text in folder["access"]]
     if not os.path.isdir(cfg["work_dir"]):
         problems.append("the work folder does not exist: %s" % cfg["work_dir"])
-    _check(checks, "work-folder", "fail" if problems else "ok",
-           "; ".join(problems) if problems else cfg["work_dir"])
+    _check(checks, "work-folder", "fail" if problems else "ok", "; ".join(problems) or (", ".join(
+        "%s %s" % (folder["words"], folder["path"]) for folder in folders)
+        if any(cfg.get(key) for key in config.FOLDER_KEYS) else cfg["work_dir"]))
     _display_check(checks, cfg, live)
 
     if fake:
@@ -2275,6 +2278,11 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         raise PlayRefused(str(error))
     if data_dir is not None and not os.path.isdir(data_dir):
         raise PlayRefused("the data folder to continue in does not exist: %s" % data_dir)
+    # rbench's own folders; one that the user names (rbench-cli play --data-dir) is the user's choice.
+    handed = os.path.abspath(data_dir or paths.snapshots_dir(cfg))
+    if paths.check_path(handed) and (data_dir is None or any(
+            winutil.path_is_under(handed, folder) for folder in (paths.snapshots_dir(cfg), paths.play_dir(cfg)))):
+        raise PlayRefused("%s. Step 1 of the setup offers a folder that works" % paths.rule_sentence(handed))
     if _job_in_this_process() is not None:
         raise PlayRefused("a job is running: Play once waits until it has finished")
     held = lock.busy(cfg["work_dir"])

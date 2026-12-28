@@ -772,6 +772,8 @@ def cmd_timed(cfg, process, scene, seconds, countdown, label, out, lab_upscaler=
 def main(argv):
     """Entry point of rbench-cli and bench.py. Returns the process exit code."""
     out = sys.stdout
+    if hasattr(out, "reconfigure"):
+        out.reconfigure(errors="replace")       # a letter of a path that a file's or a pipe's code page has not
     try:
         arguments = build_parser().parse_args(argv)
     except SystemExit as stop:

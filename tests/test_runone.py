@@ -788,6 +788,22 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(checks["lock"]["state"], "warn")
         self.assertIn("[WARN] lock:", runone.format_check(checks["lock"]))
 
+    def test_what_the_preflight_says_of_the_folders(self):
+        spaced = core_support.fake_config(os.path.join(self.work, "Ann Lee"))
+        os.makedirs(spaced["work_dir"])
+        chosen = dict(core_support.fake_config(self.work), runs_dir=os.path.join(self.work, "runs"))
+        found = {}
+        with core_support.stub_modules(), mock.patch.object(paths, "access_problems", return_value=[]):
+            for name, cfg in (("default", core_support.fake_config(self.work)), ("spaced", spaced),
+                              ("chosen", chosen)):
+                found[name] = next(check["detail"] for check in runone.preflight(cfg, "alder", "shvi")
+                                   if check["id"] == "work-folder")
+        self.assertEqual(found["default"], self.work)
+        self.assertEqual(found["spaced"], "%s. Step 1 of the setup offers a folder that works"
+                         % paths.rule_sentence(spaced["work_dir"]), "one sentence, however many folders lie in it")
+        for words, path in (("runs folder", chosen["runs_dir"]), ("main saves folder", paths.play_dir(chosen))):
+            self.assertIn("%s %s" % (words, path), found["chosen"])
+
     def test_the_fake_runner_writes_no_bytecode_into_the_app(self):
         command = runone.fake_command(core_support.fake_config(self.work), runners.get("alder"), "console.log")
         self.assertEqual(command[1:4], ["-I", "-B", runone.fake_runner_path()])

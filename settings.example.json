@@ -4,6 +4,8 @@
  "game_exe": "D:\\Games\\Title\\game_scarlett_master.exe",
  "library_dir": null,
  "runs_dir": null,
+ "snapshots_dir": null,
+ "play_dir": null,
  "capture": {"backend": "auto"},
  "updates": {"check": true, "last_check_utc": null, "found_version": null, "found_url": null},
  "save": {"active": null},

@@ -1019,6 +1019,131 @@ test("the Run tab after Stop says how many runs were skipped, without \"(s)\"", 
   }
 });
 
+const PLACE = "C:\\rbench-data", COPYING = "Copying your data to the new folder";
+/** The setup at step 1 with a data folder that breaks the path rules, or as `found` says; world.sent: what it asked. */
+async function firstStep(found) {
+  const folders = ["runs", "library", "snapshots", "play"].map(folder => ({folder, words: folder + " folder",
+    path: "D:\\data\\Ann Lee\\rbench\\" + folder, problems: ["a long rule about ANSI"], access: []}));
+  const checked = {ok: false, breaks_rule: true, folders, proposal: PLACE, source: "chosen",
+                   problem: "The runners need a folder without spaces, and D:\\data\\Ann Lee\\rbench has a space in it"};
+  const under = el => (el.kids || []).flatMap(kid => [kid].concat(under(kid)));
+  const world = await started("#/setup/welcome", w => {
+    const page = w.window.document, create = page.createElement;
+    page.createElement = tag => {
+      const el = create(tag);
+      return Object.assign(el, {contains: other => under(el).includes(other)});
+    };
+    Object.assign(w, {sent: [], found: Object.assign(checked, found), made: {chosen: PLACE, task: "T1"}});
+    w.answers["/api/setup"] = {steps: [{id: "welcome", title: "Welcome", state: "todo", required: true},
+                                       {id: "game", title: "Game file", state: "todo", required: true}]};
+    w.answers["/api/setup/welcome"] = body => {
+      w.sent.push(body);
+      return body.action === "choose_data_dir" ? w.made : w.found;
+    };
+  }, scripts());
+  world.buttons = words => under(world.main()).filter(el => el.tag === "button"
+    && wordsOf(el).join(" ").includes(words));
+  const settled = async () => { for (let turn = 0; turn < 5; turn += 1) await settle(); };
+  world.press = async words => {
+    for (const fn of world.buttons(words)[0].heard.click) fn({target: null});
+    await settled();
+  };
+  /** Next or Back, and the step it goes to. The browser draws it when the address changes. */
+  world.go = async (words, step) => {
+    await world.press(words);
+    world.RB.render();
+    await settled();
+    assert.strictEqual(linesWith(world, `Step ${step} of 2`).length, 1);
+  };
+  world.event = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+  /** The task T1 ends so: its record, and the two events of it. */
+  world.ends = async (status, message, chosen) => {
+    world.answers["/api/tasks"] = [{id: "T1", kind: "move", status, message, result: chosen ? {chosen, message} : null}];
+    world.event("task_started", {task: "T1", kind: "move"});
+    world.event("task_finished", {task: "T1", status, message});
+    await world.time.tick(1000);
+  };
+  await world.time.tick(100);
+  return world;
+}
+
+test("step 1 of the setup: a folder that works is one press away, and its copy is shown to its end", async () => {
+  const world = await firstStep();
+  assert.deepStrictEqual(linesWith(world, "Ann Lee", "ANSI"), ["The runners need a folder without spaces, and "
+    + "D:\\data\\Ann Lee\\rbench has a space in it. Press \"Use C:\\rbench-data\": rbench then keeps there what cannot stay "
+    + "where it is now, and takes along what you have already."]);
+  await world.press("Use " + PLACE);
+  assert.deepStrictEqual(plain(world.sent[world.sent.length - 1]), {action: "choose_data_dir", path: PLACE});
+  assert.strictEqual(linesWith(world, COPYING).length, 1);
+  assert.deepStrictEqual(linesWith(world, "cannot be used", "Press \"Use"), [], "it was pressed: nothing more is asked");
+  assert.strictEqual(world.buttons("another folder").length, 0);
+  world.found = Object.assign({}, world.found, {ok: true, breaks_rule: false, folders: []});
+  await world.ends("ok", null, PLACE);
+  assert.strictEqual(linesWith(world, "The data folder can be used").length, 1, "the step is drawn again");
+  assert.strictEqual(world.buttons("Use " + PLACE).length, 0);
+  assert.deepStrictEqual(linesWith(world, COPYING), [], "all went well: there is nothing more to say");
+});
+
+test("step 1 of the setup: whoever goes on while the data is copied still reads how it ended", async () => {
+  for (const [status, message, chosen] of [["failed", "there is not enough space on the disk", null],
+                                           ["ok", "C:\\rbench-data already held the main save of alder", PLACE]]) {
+    const world = await firstStep();
+    await world.press("Use " + PLACE);
+    world.event("task_started", {task: "T1", kind: "move"});
+    await world.go("Next", 2);
+    assert.strictEqual(linesWith(world, COPYING).length, 1, "step 2 shows the copy too");
+    await world.ends(status, message, chosen);
+    assert.strictEqual(linesWith(world, message).length, 1, "step 2");
+    await world.go("Back", 1);
+    assert.strictEqual(linesWith(world, message).length, 1, "step 1");
+    assert.strictEqual(world.buttons("Use " + PLACE).length, 1, "it can be pressed again");
+    await world.press("Dismiss");
+    await world.go("Next", 2);
+    assert.deepStrictEqual(linesWith(world, message, COPYING), []);
+  }
+});
+
+test("step 1 of the setup: a copy that fails brings the button back, and only the last refusal is shown", async () => {
+  const world = await firstStep();
+  await world.press("Use " + PLACE);
+  await world.ends("failed", "there is not enough space on the disk", null);
+  assert.strictEqual(linesWith(world, "not enough space").length, 1);
+  for (const message of ["A download is running.", "The folder is not empty."]) {
+    world.status = 409;
+    world.made = {error: {code: "busy", message}};
+    await world.press("Use " + PLACE);
+    world.status = 200;
+    assert.deepStrictEqual(linesWith(world, "The data folder was not changed", "download is", "not empty"),
+      ["The data folder was not changed", message]);
+  }
+});
+
+test("step 1 of the setup: a chosen folder that others may change is not recommended again", async () => {
+  const path = "C:\\rbench-data\\play";
+  const loose = {breaks_rule: false, problem: "the main saves folder can be changed by others", folders: [
+    {folder: "play", words: "main saves folder", path, problems: ["others may"], access: ["others may"]}]};
+  const world = await firstStep(Object.assign({private_offer: [{folder: "play", path}]}, loose));
+  assert.deepStrictEqual(linesWith(world, "can be changed by others"), ["the main saves folder can be changed by others. "
+    + "Make it private here, or choose another folder."]);
+  assert.strictEqual(world.buttons("Make the main saves folder private").length, 1);
+  const without = await firstStep(Object.assign({private_offer: []}, loose));
+  assert.strictEqual(linesWith(without, "A new folder such as C:\\rbench-data works.").length, 1);
+});
+
+test("Settings, Folders: the main saves when a folder was chosen, and no path rules by the letter", async () => {
+  const data = "D:\\data\\annlee\\rbench", play = "D:\\data\\annlee\\rbench-data\\play";
+  for (const [source, rows] of [["chosen", [play]], ["default", []]]) {
+    const world = await pressing("settings", {"/api/settings": {updates: {}, defaults: {}, capture: {}}, "/api/runners": [],
+      "/api/setup/welcome": {ok: false, breaks_rule: true, problem: "The runners need another folder", source, data_dir: data,
+                             play_dir: play, folders: [{folder: "play", words: "main saves folder", path: play,
+                                                       problems: ["a long rule about ANSI", "others may"],
+                                                       access: ["others may"]}]}});
+    assert.deepStrictEqual(linesWith(world, "Main saves", play), rows.length ? ["Main saves"].concat(rows) : []);
+    assert.deepStrictEqual(linesWith(world, "ANSI", "others may", "need another"),
+      ["The runners need another folder. Step 1 of the setup offers a folder that works.", "others may"]);
+  }
+});
+
 test("Home, Results and Compare: the noun and the verb go with the count", async () => {
   const some = (n, more) => Array.from({length: n}, (_none, at) => Object.assign({id: "c" + at}, more));
   const open = async (tab, answers) => {

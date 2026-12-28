@@ -50,10 +50,12 @@
       row("Runs folder", `${paths.runs_dir || "-"}${size("runs")}`, h("div", {class: "row"}, open("runs"), move("runs"))),
       row("Runner library", `${paths.library_dir || "-"}${size("library")}`, h("div", {class: "row"}, open("library"), move("library"))),
       row("Snapshots", `${paths.snapshots_dir || "-"}${size("snapshots")}`, open("snapshots")),
-      row("Path rule", paths.ok ? "plain ASCII, no spaces, at most 120 characters (the engine's and the flight plugin's rule); a folder you chose can be changed only by you, SYSTEM and Administrators" : paths.problem || "", rule),
-      (paths.folders || []).filter(f => (f.problems || []).length).map(f => {
+      // Where they are is a question only when a folder was chosen: step 1 of the setup may have placed them there.
+      paths.source === "chosen" ? row("Main saves", `${paths.play_dir}${size("play")}`, open("play")) : null,
+      row("Path rule", paths.ok ? "plain ASCII, no spaces, at most 120 characters (the engine's and the flight plugin's rule); a folder you chose can be changed only by you, SYSTEM and Administrators" : `${paths.problem}.${paths.breaks_rule ? " Step 1 of the setup offers a folder that works." : ""}`, rule),
+      (paths.folders || []).filter(f => (f.access || []).length).map(f => {
         const offer = (paths.private_offer || []).find(o => o.folder === f.folder);
-        return RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "), offer ? makePrivate(f.folder, offer.path) : null);
+        return RB.statusLine("warn", f.words, f.access.join("; "), offer ? makePrivate(f.folder, offer.path) : null);
       }),
       row("Setup", "the wizard's steps: data folder, game file, runtimes, capture, runners, profile and save", RB.button("Run setup again", () => RB.go("setup"), "ghost")));
   }

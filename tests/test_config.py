@@ -157,6 +157,16 @@ class ConfigTest(unittest.TestCase):
                                    environ=self.env)
         self.assertEqual(config.runs_dir(moved), "E:\\elsewhere\\runs")
 
+    def test_the_folders_of_the_data(self):
+        self.assertEqual(sorted(config.FOLDER_KEYS), ["library_dir", "play_dir", "runs_dir", "snapshots_dir"])
+        # A settings file of an rbench that did not know all of them: the others are in the data folder.
+        folder = os.path.abspath(os.path.join(os.sep, "elsewhere", "runs"))
+        old = config.load_config(self.write({"schema": config.SETTINGS_SCHEMA, "runs_dir": folder}), environ=self.env)
+        self.assertEqual([old[key] for key in config.FOLDER_KEYS], [folder, None, None, None])
+        self.assertEqual(old["_unknown_keys"], [])
+        for key in config.FOLDER_KEYS:
+            self.assertEqual(len(config.settings_problems({key: "relative"})), 1, key)
+
     def test_example_file_is_a_valid_settings_file_without_this_pc(self):
         path = os.path.join(config.repo_dir(), "settings.example.json")
         with open(path, "r", encoding="utf-8") as handle:

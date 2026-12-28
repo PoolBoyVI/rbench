@@ -113,7 +113,8 @@ The release page also holds `rbench-<version>-source.zip` and the hook pack's so
 source of what the setup installs.
 
 Uninstall from Windows Settings, Apps. The uninstaller removes the program and its capture folders and asks whether
-to keep your data (results, runner builds, settings); the default is to keep it.
+to keep your data in `%LOCALAPPDATA%\rbench` (results, runner builds, saves, settings); the default is to keep it. It
+never deletes a data folder you chose yourself.
 
 ## First start: the setup wizard
 
@@ -123,9 +124,10 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
    uses the network for. Then the data folder check. The runners, the flight plugin and PresentMon work only with
    plain, short paths, so every folder rbench runs in must be **plain ASCII, without spaces, and short** (a run
    folder at most 120 characters). The default data folder is `%LOCALAPPDATA%\rbench`, under your user profile; if
-   your account name has a space or a non-ASCII letter, that path breaks the rule. rbench then uses the folder's 8.3
-   short name when the drive has 8.3 names (they can be switched off per drive: `fsutil 8dot3name query C:`), and
-   otherwise asks you to choose a folder and proposes one such as `C:\rbench-data`.
+   your account name has a space or a letter such as ö, that path breaks the rule. Step 1 then says so and offers a
+   folder that works with one press ("Use C:\rbench-data"); "Choose another folder" takes any other. The runs, the
+   runner library, the snapshots and the main saves lie there from then on, except what already lies in another
+   folder that works. Settings and logs stay in `%LOCALAPPDATA%\rbench`.
 2. **Game file.** Pick the game's executable. rbench checks that it is a 64-bit program with the expected image time
    stamp and size, and keeps its path in your settings only.
 3. **Runtimes.** The runners need runtime libraries in the exact versions they were built for. rbench shows your
@@ -292,7 +294,7 @@ does. While a run flies, its Live view shows what the game itself reports.
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench`, or the data folder you chose | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (each runner's main save and its backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (each runner's main save and its backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
@@ -332,8 +334,8 @@ graphics driver settings) except the NVIDIA profile when you apply it.
 
 The [user guide](docs/user-guide.md#troubleshooting) has more. The usual cases:
 
-- **"The data folder cannot be used"**: its path has a space or a non-ASCII letter, or is too long. Choose a folder
-  such as `C:\rbench-data` in Setup, step 1.
+- **"The data folder cannot be used"**: its path has a space or a letter such as ö, or is too long. Press
+  "Use C:\rbench-data" in Setup, step 1; what you have already is taken along.
 - **The capture test fails, or a run says the capture is not ready**: the administrator prompt was declined (choose
   "Test capture" again and answer Yes), or a capture of an earlier session is left over (Settings, Frame capture,
   "Clean up"). From a source checkout the capture needs a console started as administrator.

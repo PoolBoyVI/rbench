@@ -59,7 +59,8 @@ def _roots(cfg=None, environ=None, run_dirs=()):
     try:
         from rbench import paths
         for function, placeholder in (("runs_dir", "<runs>"), ("library_dir", "<library>"), ("jobs_dir", "<jobs>"),
-                                      ("snapshots_dir", "<snapshots>"), ("logs_dir", "<logs>")):
+                                      ("snapshots_dir", "<snapshots>"), ("play_dir", "<play>"),
+                                      ("logs_dir", "<logs>")):
             roots.append((getattr(paths, function)(cfg or {}), placeholder))
         roots.append((paths.data_root(environ), "<data>"))
         roots.append((paths.app_root(), "<app>"))

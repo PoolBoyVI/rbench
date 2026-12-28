@@ -42,10 +42,13 @@ wizard again on the next start.
    telemetry), and the data folder check. A folder rbench runs in must be plain ASCII, without spaces, and short: a
    run folder at most 120 characters, a runner's host folder at most 150. The flight plugin reads its paths with
    ANSI functions and the classic path length limit, and PresentMon and the runners are only known to work with such
-   paths. If the default `%LOCALAPPDATA%\rbench` breaks the rule (an account name with a space or an accent), rbench
-   uses its 8.3 short form when the drive has 8.3 names and that form passes; otherwise "Choose another folder"
-   proposes a folder such as `C:\rbench-data`, which rbench creates with access for you, SYSTEM and Administrators
-   only. Runs are refused until a folder passes.
+   paths. If the default `%LOCALAPPDATA%\rbench` breaks the rule (an account name with a space or an accent), the step
+   says so and offers a folder that works: press "Use C:\rbench-data", or "Choose another folder" for one of your own.
+   rbench creates the folder with access for you, SYSTEM and Administrators only and keeps everything there that a
+   runner is given: the runs, the runner library, the snapshots and the main saves. What the old folder holds already
+   is copied and checked first and then moved to the Recycle Bin; you can cancel the copy, and nothing has changed
+   then. A folder that already works stays where it is. Settings, logs and caches stay in `%LOCALAPPDATA%\rbench`.
+   Runs and "Play once" are refused until a folder passes.
 2. **Game file.** Pick the game's executable. rbench checks that it is a 64-bit program
    and that its image time stamp and size are those of the build the route was made for, and says which check
    failed otherwise. The path stays in your `settings.json`; rbench never writes next to the game.
@@ -589,9 +592,9 @@ never changes a finished run's folder for it.
 
 Changes apply at once; nothing here is sent anywhere.
 
-- **Folders**: the runs folder, the runner library and the snapshots, with their sizes and the path rule. "Move"
-  moves the runs or the library to another folder after a confirm: rbench copies, verifies, and only then switches;
-  Cancel or a failure changes nothing.
+- **Folders**: the runs folder, the runner library and the snapshots, with their sizes and the path rule, and the
+  main saves when you chose a folder. "Move" moves the runs or the library to another folder after a confirm: rbench
+  copies, verifies, and only then switches; Cancel or a failure changes nothing.
 - **Frame capture**: the backend (Automatic; Helper, with the administrator prompt; Direct, when rbench itself runs
   as administrator), its state, PresentMon's version, signature and hash, and "Clean up" for a capture session an
   earlier run left open.
@@ -618,7 +621,9 @@ this installation (from the install's own record), the note on the hook pack's s
 
 ## Your data
 
-`%LOCALAPPDATA%\rbench`, or the folders you chose:
+This is `%LOCALAPPDATA%\rbench`. When you chose a data folder (Setup, step 1), `runs\` and `library\` lie there
+instead, and `snapshots\` and `play\` when step 1 placed them there; the runs or the library may also lie where you
+moved them in Settings. Settings, Folders, shows where each of them is.
 
 ```
 settings.json                    your settings (rbench-settings-1)
@@ -675,8 +680,8 @@ during the run gets a warning, and the lid is a blocking condition in comparison
 ## Troubleshooting
 
 **"The data folder cannot be used" / a run is refused with a work-folder check.** The message names the folder and the
-rule (not plain ASCII, a space, too long). Choose a folder such as `C:\rbench-data` (Setup, step 1), or move the
-runs or the library in Settings, Folders.
+rule (a letter that is not plain ASCII, a space, too long). Setup, step 1, offers a folder that works, such as
+`C:\rbench-data`, with one press and takes along what you have already.
 
 **The capture test fails, or "the capture needs an elevated console or the installed rbench".** Answer Yes to the
 administrator prompt ("Test capture" again). In Settings, Frame capture, "Clean up" ends a capture session an earlier

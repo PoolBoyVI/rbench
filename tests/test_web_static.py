@@ -558,6 +558,7 @@ class ReviewFixes(unittest.TestCase):
         welcome = block_after(read("views/setup.js"), "PANELS.welcome = async", "PANELS.game = async")
         self.assertIn("extra.can_make_private", welcome)
         self.assertLess(welcome.index("RB.confirm("), welcome.index("make_private: true"))
+        self.assertIn('RB.pickFolder("data_dir")', welcome, "the folder window names rbench's data folder")
         self.assertIn("steps 2-4, 6 and 7 are optional", read("views/setup.js"))
 
     def test_a_window_not_drawn_still_learns_the_page_loaded(self):

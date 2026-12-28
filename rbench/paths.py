@@ -9,19 +9,20 @@ r"""Where rbench's files are, found at run time: no machine path is written in t
     install root   <install> when the launcher (rbench.exe, rbench-cli.exe) started this Python: it sets
                    RBENCH_LAUNCHER to its own full path. None otherwise.
 
-The folders of one configuration (cfg, see config.py): runs_dir and library_dir may be moved in Settings
-(settings.json runs_dir / library_dir); the others follow the data root.
+The folders of one configuration (cfg, see config.py): the runs, the library, the snapshots and the main saves hold
+every path that a runner, the flight plugin or PresentMon is given. Each may lie elsewhere (settings.json runs_dir,
+library_dir, snapshots_dir, play_dir): step 1 of the setup places them together, Settings moves the first two. The
+others are read by rbench alone and follow the data root.
 
 Path rules (design 2.5). The flight plugin reads BENCHMARK_RUN_DIR and FLIGHT_PATH with ANSI APIs and MAX_PATH, and
 PresentMon and the runners are only known to work with plain short paths, so a run folder must be plain ASCII,
 without a space and at most 120 characters long (route.check_run_dir states the same rule); a host folder at most
 150 characters, so that the deepest file of a runner's payload stays under MAX_PATH. check_data_paths tests the
-configured folders with sample names of the longest form; usable_data_paths falls back to the 8.3 short form of the
-data root when that passes, and otherwise names the folder and the rule (the setup wizard then asks for a folder,
-proposing propose_data_dir()).
+configured folders with sample names of the longest form; when one breaks a rule, the setup wizard asks for a folder
+and offers one such as propose_data_dir().
 
-Access rule (design 2.5). A runs or library folder chosen in the settings must be changeable only by this user, SYSTEM
-and Administrators (access_problems): check_data_paths lists what such a folder lets others do among its problems.
+Access rule (design 2.5). A folder chosen in the settings must be changeable only by this user, SYSTEM and
+Administrators (access_problems): check_data_paths lists what such a folder lets others do among its problems.
 """
 import os
 import sys
@@ -43,18 +44,9 @@ RULE_WORDS = {
     "host": "a runner's host folder path may be at most %d characters long (its deepest file must stay under "
             "MAX_PATH)" % PATH_RULES["host_dir_max"],
 }
-FOLDER_WORDS = {"runs": "runs folder", "library": "library folder", "snapshots": "snapshots folder"}
-
-
-class PathError(Exception):
-    """A data folder breaks the path rules: names the folder, the path and the rule."""
-
-    def __init__(self, folder, path, problems):
-        self.folder = folder
-        self.path = path
-        self.problems = list(problems)
-        Exception.__init__(self, "the %s %s cannot hold rbench's files: %s; choose a folder such as %s" % (
-            FOLDER_WORDS.get(folder, folder), path, "; ".join(self.problems), propose_data_dir()))
+# The folders whose paths a runner is given; the settings key <name>_dir places one outside the data root.
+FOLDER_WORDS = {"runs": "runs folder", "library": "library folder", "snapshots": "snapshots folder",
+                "play": "main saves folder"}
 
 
 # ---------------------------------------------------------------- roots
@@ -142,12 +134,17 @@ def _work(cfg):
     return work if work else data_root()
 
 
+def folder_dir(cfg, name):
+    """One of the folders of FOLDER_WORDS: where the settings place it (<name>_dir), else in the data root."""
+    return (cfg or {}).get(name + "_dir") or os.path.join(_work(cfg), name)
+
+
 def library_dir(cfg):
-    return (cfg or {}).get("library_dir") or os.path.join(_work(cfg), "library")
+    return folder_dir(cfg, "library")
 
 
 def runs_dir(cfg):
-    return (cfg or {}).get("runs_dir") or os.path.join(_work(cfg), "runs")
+    return folder_dir(cfg, "runs")
 
 
 def jobs_dir(cfg):
@@ -155,7 +152,7 @@ def jobs_dir(cfg):
 
 
 def snapshots_dir(cfg):
-    return os.path.join(_work(cfg), "snapshots")
+    return folder_dir(cfg, "snapshots")
 
 
 def own_presets_dir(cfg):
@@ -165,7 +162,7 @@ def own_presets_dir(cfg):
 
 def play_dir(cfg):
     """The runners' main saves (playthrough.py), one folder per runner id."""
-    return os.path.join(_work(cfg), "play")
+    return folder_dir(cfg, "play")
 
 
 def logs_dir(cfg):
@@ -215,29 +212,52 @@ def check_path(path, kind="folder"):
     return problems
 
 
-def _samples(runs, library, snapshots):
-    return [{"folder": "runs", "path": runs, "sample": os.path.join(runs, SAMPLE_RUN_NAME), "kind": "run"},
-            {"folder": "library", "path": library, "sample": os.path.join(library, *SAMPLE_HOST_PARTS),
-             "kind": "host"},
-            {"folder": "snapshots", "path": snapshots, "sample": snapshots, "kind": "folder"}]
+def rule_sentence(path):
+    """Why a runner cannot be given path, in one plain sentence for the window (check_path has the exact rules)."""
+    found = [words for words, there in (("a space", " " in path), ("a special letter (such as \u00f6)",
+                                                                   not path.isascii())) if there]
+    if found:
+        return "The runners need a folder without spaces and special letters, and %s has %s in it" % (
+            path, " and ".join(found))
+    return "The path %s is too long for the files that rbench keeps there" % path
 
 
 def check_data_paths(cfg):
-    """[{folder: runs/library/snapshots, path, problems: [...], access: [...]}] for the configured folders, each
-    tested with the longest sample name it must hold (a run folder name, a host folder under the library). A runs or
-    library folder chosen in the settings (runs_dir, library_dir) must also be changeable by nobody but this user,
-    SYSTEM and Administrators (access_problems); what it lets others do is in access and among the problems."""
+    """[{folder, words, path, problems: [...], access: [...]}] for the folders of FOLDER_WORDS, each tested with the
+    longest sample name it must hold (a run folder name, a host folder under the library). A folder chosen in the
+    settings (<folder>_dir) must also be changeable by nobody but this user, SYSTEM and Administrators
+    (access_problems); what it lets others do is in access and among the problems."""
+    samples = {"runs": ((SAMPLE_RUN_NAME,), "run"), "library": (SAMPLE_HOST_PARTS, "host")}
     found = []
-    for item in _samples(runs_dir(cfg), library_dir(cfg), snapshots_dir(cfg)):
-        problems = check_path(item["sample"], item["kind"])
-        if item["sample"] != item["path"]:
-            problems = [text.replace(repr(item["sample"]), repr(item["sample"]) + " (a sample of the longest name "
-                                     "the folder must hold)") for text in problems]
-        access = []
-        if (cfg or {}).get(item["folder"] + "_dir"):
-            access = access_problems(item["path"])
-        found.append({"folder": item["folder"], "path": item["path"], "problems": problems + access,
+    for name, words in FOLDER_WORDS.items():
+        path = folder_dir(cfg, name)
+        parts, kind = samples.get(name, ((), "folder"))
+        sample = os.path.join(path, *parts)
+        problems = check_path(sample, kind)
+        if parts:
+            problems = [text.replace(repr(sample), repr(sample) + " (a sample of the longest name the folder must "
+                                     "hold)") for text in problems]
+        access = access_problems(path) if (cfg or {}).get(name + "_dir") else []
+        found.append({"folder": name, "words": words, "path": path, "problems": problems + access,
                       "access": access})
+    return found
+
+
+def breaks_rule(item):
+    """True when a folder of check_data_paths breaks the path rules (its other problems are its access list)."""
+    return len(item["problems"]) > len(item["access"])
+
+
+def rule_sentences(folders):
+    """rule_sentence for the folders of check_data_paths that break the path rules: one for each place, however many
+    of them lie in it."""
+    found = []
+    for item in folders:
+        if breaks_rule(item):
+            above, name = os.path.split(item["path"])
+            text = rule_sentence(above if name == item["folder"] else item["path"])
+            if text not in found:
+                found.append(text)
     return found
 
 
@@ -262,7 +282,8 @@ def _short_path_name(path):
 
 
 def short_form(path):
-    """The 8.3 short form of a folder when it is usable: the deepest existing part of the path is shortened with
+    """The 8.3 short form of a folder when it is usable, for the tests' and the tools' temporary folders (rbench does
+    not run in it: Windows names a running program by its long path). The deepest existing part is shortened with
     GetShortPathNameW, the rest (which does not exist yet) is kept; returned only when the result differs and passes
     check_path. None otherwise (8.3 names can be switched off per volume: `fsutil 8dot3name query`)."""
     path = os.path.normpath(os.path.abspath(path))
@@ -280,35 +301,6 @@ def short_form(path):
     if os.path.normcase(candidate) == os.path.normcase(path) or check_path(candidate, "folder"):
         return None
     return candidate
-
-
-def _check_set(runs, library, snapshots):
-    for item in _samples(runs, library, snapshots):
-        problems = check_path(item["sample"], item["kind"])
-        if problems:
-            return item["folder"], item["path"], problems
-    return None
-
-
-def usable_data_paths(cfg):
-    """{runs_dir, library_dir, snapshots_dir, source: default/short/chosen}: the folders to use. A folder chosen in
-    settings.json (runs_dir or library_dir) is used as it is or refused; otherwise the default folders under the data
-    root, or their 8.3 short form when only that passes. Raises PathError naming the folder and the rule."""
-    work = _work(cfg)
-    chosen = bool((cfg or {}).get("runs_dir") or (cfg or {}).get("library_dir"))
-    runs, library, snapshots = runs_dir(cfg), library_dir(cfg), snapshots_dir(cfg)
-    failed = _check_set(runs, library, snapshots)
-    if failed is None:
-        return {"runs_dir": runs, "library_dir": library, "snapshots_dir": snapshots,
-                "source": "chosen" if chosen else "default"}
-    if not chosen:
-        short = short_form(work)
-        if short is not None:
-            short_set = (os.path.join(short, "runs"), os.path.join(short, "library"), os.path.join(short, "snapshots"))
-            if _check_set(*short_set) is None:
-                return {"runs_dir": short_set[0], "library_dir": short_set[1], "snapshots_dir": short_set[2],
-                        "source": "short"}
-    raise PathError(*failed)
 
 
 def propose_data_dir(environ=None):

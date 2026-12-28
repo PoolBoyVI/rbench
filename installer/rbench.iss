@@ -385,7 +385,7 @@ begin
     Data := ExpandConstant('{localappdata}\rbench');
     if DirExists(Data) then
     begin
-      if SuppressibleMsgBox('Keep your rbench data in ' + Data + '?' + #13#10#13#10 + 'It holds your results, the runner builds rbench downloaded and your settings. Choose No to delete it. Work folders you chose yourself in rbench''s settings are never deleted.', mbConfirmation, MB_YESNO, IDYES) = IDNO then
+      if SuppressibleMsgBox('Keep your rbench data in ' + Data + '?' + #13#10#13#10 + 'It holds your settings and can hold your results, the runner builds, and the saves you play on with their backups. Choose No to delete it. A folder you chose yourself in rbench is never deleted.', mbConfirmation, MB_YESNO, IDYES) = IDNO then
       begin
         if DelTree(Data, True, True, True) then
           Log('deleted ' + Data)

@@ -1600,6 +1600,17 @@ class MoveData(Base):
         self.assertEqual(library.library_dir(self.cfg), dest)
         self.assertEqual(library.get_runner(self.cfg, self.added["runner"])["id"], self.added["runner"])
 
+    def test_copied_folders_keep_their_empty_folders(self):
+        source, dest = os.path.join(self.root, "from"), os.path.join(self.root, "to")
+        pe_builder.write_file(os.path.join(source, "a", "file"), b"12345")
+        os.makedirs(os.path.join(source, "b", "empty"))
+        seen = []
+        copied = library.copy_folders([(source, dest)], progress=lambda **fields: seen.append(fields))
+        self.assertEqual(copied, (1, 5))
+        self.assertEqual(tree(dest), tree(source))
+        self.assertTrue(os.path.isdir(os.path.join(dest, "b", "empty")))
+        self.assertEqual(seen[-1], {"bytes": 5, "total": 5})
+
     def test_move_runs(self):
         dest = os.path.join(self.root, "newruns")
         library.move_data(self.cfg, "runs", dest)
@@ -2026,6 +2037,14 @@ class NameOfAPickedProgram(unittest.TestCase):
         path = os.path.join(os.sep, "apps", "SomeRunner", "versions", "v1.0.1", "game.exe")
         self.assertEqual(library._seed_of_program(path), "SomeRunner")
         self.assertEqual(library._seed_of_program(os.path.join(os.sep, "apps", "Other", "game.exe")), "Other")
+
+    def test_the_users_folder_names_no_runner(self):
+        from rbench import library
+        home = os.path.abspath(os.path.join(os.sep, "Users", "J\u00f6rg M\u00fcller"))
+        with mock.patch.dict(os.environ, {"USERPROFILE": home, "HOME": home}):
+            for folder in ("Downloads", "Desktop", "."):
+                self.assertEqual(library._seed_of_program(os.path.join(home, folder, "alder.exe")), "alder")
+            self.assertEqual(library._seed_of_program(os.path.join(home, "Downloads", "Birch", "x.exe")), "Birch")
 
 
 if __name__ == "__main__":

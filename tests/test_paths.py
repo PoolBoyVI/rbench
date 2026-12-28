@@ -63,6 +63,12 @@ class Roots(unittest.TestCase):
         self.assertEqual(paths.runs_dir(moved), "E:\\elsewhere\\runs")
         self.assertEqual(paths.library_dir(moved), "E:\\elsewhere\\library")
         self.assertEqual(paths.jobs_dir(moved), "D:\\data\\rbench\\jobs")
+        self.assertEqual(paths.snapshots_dir(moved), "D:\\data\\rbench\\snapshots", "never worked out from the runs")
+        self.assertEqual(paths.play_dir(moved), "D:\\data\\rbench\\play")
+        placed = dict(cfg, snapshots_dir="E:\\elsewhere\\snapshots", play_dir="E:\\elsewhere\\play")
+        self.assertEqual(paths.snapshots_dir(placed), "E:\\elsewhere\\snapshots")
+        self.assertEqual(paths.play_dir(placed), "E:\\elsewhere\\play")
+        self.assertEqual(paths.runs_dir(placed), "D:\\data\\rbench\\runs")
         with mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": "D:\\data\\root"}):
             self.assertEqual(paths.runs_dir(None), "D:\\data\\root\\runs")
             self.assertEqual(paths.settings_path(), "D:\\data\\root\\settings.json")
@@ -116,39 +122,51 @@ class Rules(unittest.TestCase):
             with self.subTest(root=root), mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": root}):
                 cfg = {"work_dir": paths.data_root()}
                 found = {item["folder"]: item for item in paths.check_data_paths(cfg)}
-                self.assertEqual(sorted(found), ["library", "runs", "snapshots"])
+                self.assertEqual(sorted(found), ["library", "play", "runs", "snapshots"])
                 for item in found.values():
                     self.assertTrue(item["problems"], item)
                     self.assertIn(words, item["problems"][0])
                 self.assertIn("a sample of the longest name", found["runs"]["problems"][0])
-                with mock.patch.object(paths, "short_form", return_value=None):
-                    with self.assertRaises(paths.PathError) as caught:
-                        paths.usable_data_paths(cfg)
-                self.assertEqual(caught.exception.folder, "runs")
-                self.assertIn("runs folder", str(caught.exception))
-                self.assertIn(words, str(caught.exception))
-                self.assertIn("rbench-data", str(caught.exception))
+                self.assertEqual(found["runs"]["words"], "runs folder")
 
     def test_a_long_root_breaks_the_length_rules(self):
         cfg = {"work_dir": "D:\\data\\" + "d" * 75}
         found = {item["folder"]: item["problems"] for item in paths.check_data_paths(cfg)}
         self.assertIn("at most 120 characters", found["runs"][0])
         self.assertIn("at most 150 characters", found["library"][0])
-        self.assertEqual(found["snapshots"], [])
+        self.assertEqual((found["snapshots"], found["play"]), ([], []))
 
-    def test_usable_data_paths(self):
-        cfg = {"work_dir": "D:\\data\\rbench"}
-        self.assertEqual(paths.usable_data_paths(cfg), {
-            "runs_dir": "D:\\data\\rbench\\runs", "library_dir": "D:\\data\\rbench\\library",
-            "snapshots_dir": "D:\\data\\rbench\\snapshots", "source": "default"})
-        spaced = {"work_dir": "C:\\some folder\\rbench"}
-        with mock.patch.object(paths, "short_form", return_value="C:\\s\\rbench"):
-            self.assertEqual(paths.usable_data_paths(spaced)["runs_dir"], "C:\\s\\rbench\\runs")
-            self.assertEqual(paths.usable_data_paths(spaced)["source"], "short")
-        chosen = dict(spaced, runs_dir="C:\\some folder\\runs")
-        with mock.patch.object(paths, "short_form", return_value="C:\\s\\rbench"):
-            with self.assertRaises(paths.PathError):
-                paths.usable_data_paths(chosen)           # a chosen folder is used as it is or refused
+    def test_the_folders_that_can_be_used(self):
+        # The snapshots and the main saves are given to a runner as well: each folder is judged where it lies.
+        self.assertEqual([item["problems"] for item in paths.check_data_paths({"work_dir": "D:\\data\\rbench"})],
+                         [[], [], [], []])
+        with mock.patch.object(paths, "access_problems", return_value=[]) as access:
+            moved = {"work_dir": "C:\\some folder\\rbench", "runs_dir": "D:\\r\\runs", "library_dir": "D:\\r\\library"}
+            self.assertEqual([item["folder"] for item in paths.check_data_paths(moved) if item["problems"]],
+                             ["snapshots", "play"])
+            moved.update(snapshots_dir="D:\\r\\snapshots", play_dir="D:\\r\\play")
+            self.assertEqual([item["folder"] for item in paths.check_data_paths(moved) if item["problems"]], [])
+        self.assertEqual([call.args[0] for call in access.call_args_list[-4:]],
+                         ["D:\\r\\runs", "D:\\r\\library", "D:\\r\\snapshots", "D:\\r\\play"])
+
+    def test_the_rule_in_one_plain_sentence(self):
+        for path, words in (("D:\\data\\Ann Lee\\rbench", "has a space in it"),
+                            ("D:\\data\\J\u00f6rg\\rbench", "has a special letter (such as \u00f6) in it"),
+                            ("D:\\data\\J\u00f6rg M\u00fcller\\rbench", "has a space and a special letter"),
+                            ("D:\\" + "d" * 130, "is too long")):
+            sentence = paths.rule_sentence(path)
+            self.assertIn(words, sentence)
+            self.assertIn(path, sentence)
+            self.assertNotIn("ASCII", sentence)
+
+    def test_one_sentence_for_each_place_that_breaks_the_rules(self):
+        with mock.patch.object(paths, "access_problems", return_value=["others may change it"]):
+            folders = paths.check_data_paths({"work_dir": "D:\\data\\Ann Lee\\rbench", "runs_dir": "D:\\data\\runs",
+                                              "library_dir": "D:\\data\\my\u00fc"})
+        self.assertEqual([item["folder"] for item in folders if paths.breaks_rule(item)],
+                         ["library", "snapshots", "play"], "not the runs folder, which others may change")
+        self.assertEqual(paths.rule_sentences(folders), [paths.rule_sentence("D:\\data\\my\u00fc"),
+                                                         paths.rule_sentence("D:\\data\\Ann Lee\\rbench")])
 
     def test_short_form_of_a_real_folder(self):
         folder = core_support.temp_dir()
@@ -307,7 +325,7 @@ class AccessOfFolders(unittest.TestCase):
     def test_check_data_paths_checks_only_chosen_folders(self):
         self.loosen(self.folder)
         cfg = {"work_dir": self.folder}
-        self.assertEqual([item["access"] for item in paths.check_data_paths(cfg)], [[], [], []],
+        self.assertEqual([item["access"] for item in paths.check_data_paths(cfg)], [[], [], [], []],
                          "rbench's own folders are not checked here")
         chosen = dict(cfg, runs_dir=os.path.join(self.folder, "runs"), library_dir=os.path.join(self.above, "lib"))
         found = {item["folder"]: item for item in paths.check_data_paths(chosen)}

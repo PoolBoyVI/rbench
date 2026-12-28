@@ -6,13 +6,14 @@ The settings file is <data root>\settings.json (paths.data_root(): %LOCALAPPDATA
 schema rbench-settings-1 (design 7.3.2):
 
     {"schema": "rbench-settings-1", "setup_done": false, "game_exe": "<absolute path, local only>",
-     "library_dir": null, "runs_dir": null, "capture": {"backend": "auto"},
+     "library_dir": null, "runs_dir": null, "snapshots_dir": null, "play_dir": null, "capture": {"backend": "auto"},
      "updates": {"check": true, "last_check_utc": null, "found_version": null, "found_url": null},
      "save": {"active": null}, "profile": {"active": null},
      "defaults": {"preset": null, "zones": "all", "repeats": 3, "warm": true, "order": "interleaved",
                   "provider": "shvi", "input": "keys"},
      "advanced": {"runner_rights": "standard"}}
 
+library_dir, runs_dir, snapshots_dir and play_dir place these folders outside the data root (null: in it; paths.py).
 updates.found_version and found_url are the newer rbench that the last answered update check found, and its release
 page (null: it found none); api.py writes them and shows them at a start that asks nothing.
 
@@ -58,8 +59,9 @@ _ENV_REFERENCE = re.compile(r"%([A-Za-z_][A-Za-z0-9_()]*)%")
 _PRESET_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _ZONES = re.compile(r"^(all|\d+(,\d+)*)$")
 _RUNNER_KEYS = {"exe": True, "cache_dir": True, "shader_replace": False, "source_dir": False}
-SETTINGS_KEYS = ("schema", "setup_done", "game_exe", "library_dir", "runs_dir", "capture", "updates", "save",
-                 "profile", "defaults", "advanced")
+FOLDER_KEYS = tuple(name + "_dir" for name in paths.FOLDER_WORDS)
+SETTINGS_KEYS = ("schema", "setup_done", "game_exe") + FOLDER_KEYS + (
+    "capture", "updates", "save", "profile", "defaults", "advanced")
 _SETTINGS_BLOCKS = ("capture", "updates", "save", "profile", "defaults", "advanced")
 # Not read as %NAME% references: what an update check found is shown as it is, or not at all.
 _AS_WRITTEN = ("config.updates.found_version", "config.updates.found_url")
@@ -82,6 +84,8 @@ def default_settings():
         "game_exe": "",
         "library_dir": None,
         "runs_dir": None,
+        "snapshots_dir": None,
+        "play_dir": None,
         "capture": {"backend": "auto"},
         "updates": {"check": True, "last_check_utc": None, "found_version": None, "found_url": None},
         "save": {"active": None},
@@ -123,7 +127,7 @@ def settings_problems(settings):
         problems.append("schema must be %s, not %r" % (SETTINGS_SCHEMA, settings.get("schema")))
     _bool(problems, "setup_done", settings.get("setup_done", False))
     _optional_path(problems, "game_exe", settings.get("game_exe"))
-    for key in ("library_dir", "runs_dir"):
+    for key in FOLDER_KEYS:
         _optional_path(problems, key, settings.get(key))
     blocks = {}
     for key in _SETTINGS_BLOCKS:
@@ -341,7 +345,7 @@ def validate(cfg):
         raise ConfigError("fake must be true or false")
     cfg["work_dir"] = _path(cfg.get("work_dir"), "work_dir")
     cfg["game_exe"] = _path(cfg.get("game_exe"), "game_exe", required=False)
-    for key in ("library_dir", "runs_dir"):
+    for key in FOLDER_KEYS:
         cfg[key] = _path(cfg.get(key), key, required=False) or None
     cfg["presentmon_exe"] = _path(cfg.get("presentmon_exe"), "presentmon_exe", required=False)
     if not cfg["presentmon_exe"]:
@@ -442,7 +446,7 @@ def save_cfg_settings(cfg, partial=None):
 def settings_of(cfg):
     """The settings part of a configuration (what GET /api/settings answers)."""
     settings = only_settings(cfg)
-    for key in ("library_dir", "runs_dir"):
+    for key in FOLDER_KEYS:
         settings[key] = settings.get(key) or None
     return settings
 

@@ -238,6 +238,12 @@ class SanitizerText(unittest.TestCase):
                          "<programfiles>\\PresentMon\\PresentMon.exe started")
         self.assertEqual(clean.text("C:\\Users\\SomeOne\\Desktop"), "<home>\\Desktop")
 
+    def test_a_folder_of_main_saves_that_was_chosen(self):
+        chosen = os.path.abspath(os.path.join(os.sep, "elsewhere", "play"))
+        clean = export.Sanitizer({"play_dir": chosen}, {})
+        self.assertEqual(clean.text(os.path.join(chosen, "alder", "runner.log")),
+                         os.path.join("<play>", "alder", "runner.log"))
+
     def test_other_paths_names_and_hashes(self):
         clean = self.sanitizer()
         self.assertEqual(clean.text("read D:\\Games\\title\\game.exe and F:\\x"), "read <path>\\game.exe and <path>")

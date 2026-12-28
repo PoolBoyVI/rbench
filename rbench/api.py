@@ -291,7 +291,7 @@ def translate(error):
     if name == "Refused":
         plan = getattr(error, "plan", None)
         return ApiError("refused", str(error), **({"plan": plan} if plan is not None else {}))
-    if name in ("UsageError", "ConfigError", "BadRepo", "LabelError", "PinError", "ValueError", "PathError"):
+    if name in ("UsageError", "ConfigError", "BadRepo", "LabelError", "PinError", "ValueError"):
         message = str(error)
         if name == "LabelError" and "still being written" in message:
             return ApiError("busy", message)
@@ -525,7 +525,8 @@ class Api:
 
     def busy(self):
         """{job, run, index, of} while a job runs here, {job, run, pid, what} while another process holds the data
-        root, {play: runner} while Play once runs; else None."""
+        root, {play: runner} while Play once runs, {what: "move"} while step 1 of the setup copies the data; else
+        None."""
         current = self._job_running()
         if current is not None:
             return {"job": current["job"], "run": current.get("run"), "index": current.get("index"),
@@ -540,6 +541,8 @@ class Api:
         state, info = lock.lock_state(lock.lock_path(work))
         if state == "live":
             info = info or {}
+            if info.get("play") == "move":              # step 1 of the setup copies the data (firstrun._bring)
+                return {"job": None, "run": None, "what": "move"}
             if info.get("play"):
                 return {"job": None, "run": None, "play": info.get("runner"), "what": "play"}
             return {"job": None, "run": info.get("run_id"), "pid": info.get("pid"), "what": "run"}
@@ -547,6 +550,9 @@ class Api:
 
     def _refuse_during_job(self, what):
         busy = self.busy()
+        if busy is not None and busy.get("what") == "move":
+            raise ApiError("busy", "%s is not possible while your data is copied to another folder. Try again when "
+                           "that is done." % what)
         if busy is not None:
             raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
                 what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
@@ -651,7 +657,8 @@ class Api:
         checked = firstrun.check_paths(cfg)
         add("data_folder", "Data folder", "ok" if checked["ok"] else "fail",
             "plain ASCII, no spaces, short enough for the flight plugin (%s)" % checked["source"] if checked["ok"]
-            else checked["problem"])
+            else checked["problem"] + (". Step 1 of the setup offers a folder that works" if checked["breaks_rule"]
+                                       else ""))
         game = cfg.get("game_exe") or ""
         if not game:
             add("game", "Game file", "info" if fake else "todo",
@@ -852,7 +859,8 @@ class Api:
         if self.fake:
             return lablist.fake_builds(vendor)
         live = self.busy()
-        measuring = (live is not None and live.get("what") != "play") or bool(self.registry.running(kinds=("timed",)))
+        measuring = (live is not None and live.get("what") not in ("play", "move")) or bool(
+            self.registry.running(kinds=("timed",)))
         return lablist.builds(vendor, refresh=_flag(self.query_value(query, "refresh")), ask=not measuring)
 
     def runner_update(self, params, query, body):
@@ -1506,10 +1514,10 @@ class Api:
 
     def settings_put(self, params, query, body):
         body = _need_dict(body, "a settings change")
-        moved = [key for key in ("runs_dir", "library_dir") if key in body]
+        moved = [key for key in config.FOLDER_KEYS if key in body]
         if moved:
-            raise ApiError("refused", "%s cannot be changed here: Settings > Change folder moves the data "
-                           "(POST /api/data/move), and the setup wizard chooses a new data folder"
+            raise ApiError("refused", "%s cannot be changed here: \"Move\" in Settings, Folders, moves the runs or the "
+                           "library (POST /api/data/move), and step 1 of the setup chooses a new data folder"
                            % " and ".join(moved))
         with self.lock:
             config.save_cfg_settings(self.cfg, body)
@@ -1827,6 +1835,8 @@ class Api:
         """What the window asks on close (design 2.1): {busy, text}; busy is True while a job or a task runs."""
         busy = self.busy()
         live = self.registry.running(kinds=HEAVY_TASKS)
+        if any(task["kind"] == "move" for task in live):
+            return {"busy": True, "text": "Cancel the copy of your data and close?"}
         if busy is not None:
             return {"busy": True, "text": "Stop the run and close?"}
         if live:

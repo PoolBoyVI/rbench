@@ -35,19 +35,48 @@
     return select;
   }
 
+  // The copy of the data that step 1 starts, shown on every step: while it runs, and afterwards, until it is dismissed,
+  // when it failed or has something to say.
+  const COPYING = {kind: "move", title: "Copying your data to the new folder"};
+  const copyPanels = (ctx, onDone) => {
+    const running = RB.runningTaskPanels(ctx, ["move"], Object.assign({onDone}, COPYING));
+    return running.length ? running : RB.runningTaskPanels(ctx, ["move"], Object.assign({recentMs: 3600000,
+      recentOf: task => task.status === "failed" || (task.status === "ok" && task.message)}, COPYING)).slice(0, 1);
+  };
+
   // ------------------------------------------------------------------ the steps' panels
 
   const PANELS = {};
 
   PANELS.welcome = async (ctx, box, info) => {
-    const folderSlot = slot();
+    const folderSlot = slot(), errorSlot = slot(), taskSlot = slot();
+    // This step once more, with its tick in the list (a plain reload would go on to the first open step).
+    const again = () => { if (ctx.alive) RB.go("setup", "welcome"); };
+    const look = async () => draw(await act("welcome", {action: "check_paths"}));
+    // What the old folder holds is copied first when it cannot stay there: a task, and then the step is drawn again.
+    const copied = record => {
+      const done = (record && record.result) || {};
+      if (!done.chosen) { look().catch(RB.toastError); return; }
+      if (!done.message) RB.toast("good", `Data folder set to ${done.chosen}`);
+      ctx.later(300, again);
+    };
+    const chosen = result => {
+      if (result.task) {
+        fill(folderSlot);
+        fill(taskSlot, RB.taskPanel(ctx, result.task, Object.assign({onDone: copied}, COPYING)));
+        return;
+      }
+      if (result.ok) again();
+      else draw(result);
+      RB.toast("good", `Data folder set to ${result.chosen}${result.made_private ? " (now private)" : ""}`);
+    };
     // A folder others may change is refused with what they may do; when rbench can give it the private permissions
     // (only you, SYSTEM and Administrators), it asks, then tries again with make_private.
+    const failed = (error, title) => fill(errorSlot, RB.errorBox(error, title || "The data folder was not changed"));
     const choose = async path => {
+      fill(errorSlot);
       try {
-        const result = await act("welcome", {action: "choose_data_dir", path});
-        draw(result);
-        RB.toast("good", `Data folder set to ${result.chosen}${result.made_private ? " (now private)" : ""}`);
+        chosen(await act("welcome", {action: "choose_data_dir", path}));
       } catch (error) {
         const extra = (error && error.extra) || {};
         if (extra.can_make_private) {
@@ -55,36 +84,39 @@
             "Other users of this PC can change this folder. rbench starts the runner programs kept in its data folder, so only you, SYSTEM and Administrators may change it.",
             "Make private and use", {extra: h("div", null, (extra.access || []).map(text => RB.statusLine("warn", text)),
               h("p", {class: "note mt8"}, "rbench replaces the folder's permissions: only you, SYSTEM and Administrators keep access, and everything inside takes them."))});
-          if (!yes) { folderSlot.append(RB.errorBox(error, "This folder cannot be used")); return; }
+          if (!yes) { failed(error); return; }
           try {
-            const result = await act("welcome", {action: "choose_data_dir", path, make_private: true});
-            draw(result);
-            RB.toast("good", `Data folder set to ${result.chosen} (now private)`);
+            chosen(await act("welcome", {action: "choose_data_dir", path, make_private: true}));
           } catch (again) {
-            folderSlot.append(RB.errorBox(again, "This folder cannot be made private"));
+            failed(again);
           }
           return;
         }
-        folderSlot.append(RB.errorBox(error, "This folder cannot be used"));
+        failed(error);
       }
     };
-    const makePrivate = (folder, path) => RB.action(`Make the ${folder} folder private`, async () => {
+    const makePrivate = (folder, words, path) => RB.action(`Make the ${words} private`, async () => {
       const yes = await RB.confirm(`Make ${path} private?`, "rbench replaces the folder's permissions: only you, SYSTEM and Administrators keep access, and everything inside takes them.", "Make private");
       if (!yes) return;
+      fill(errorSlot);
       try { draw(await act("welcome", {action: "make_private", folder})); RB.toast("good", `${path} is now private`); }
-      catch (error) { folderSlot.append(RB.errorBox(error, "This folder cannot be made private")); }
+      catch (error) { failed(error, "This folder cannot be made private"); }
     }, "small");
     const draw = data => fill(folderSlot,
       data.ok ? RB.statusLine("good", "The data folder can be used", `${data.source === "default" ? "rbench's default folder" : "chosen folder"}: runs in ${data.runs_dir}, runner library in ${data.library_dir}. Plain ASCII, no spaces, short enough for the flight plugin${data.source === "default" ? "" : "; only you, SYSTEM and Administrators can change it"}.`)
-        : RB.statusLine("crit", "The data folder cannot be used", `${data.problem || "it breaks the path rule"}. ${data.proposal ? "A new folder such as " + data.proposal + " works." : ""}`),
-      (data.folders || []).filter(f => (f.problems || []).length).map(f => {
+        : RB.statusLine("crit", "The data folder cannot be used", data.breaks_rule
+          ? `${data.problem}. Press "Use ${data.proposal}": rbench then keeps there what cannot stay where it is now, and takes along what you have already.`
+          : `${data.problem}. ${(data.private_offer || []).length ? "Make it private here, or choose another folder." : `A new folder such as ${data.proposal} works.`}`),
+      (data.folders || []).filter(f => (f.access || []).length).map(f => {
         const offer = (data.private_offer || []).find(o => o.folder === f.folder);
-        return RB.statusLine("warn", `${f.folder} folder`, f.problems.join("; "), offer ? makePrivate(f.folder, offer.path) : null);
+        return RB.statusLine("warn", f.words, f.access.join("; "), offer ? makePrivate(f.folder, f.words, offer.path) : null);
       }),
-      h("div", {class: "row mt6 mb10"}, RB.action("Choose another folder", async () => {
-        const path = await RB.pickFolder("data_folder");
-        if (path) await choose(path);
-      }, "ghost")));
+      h("div", {class: "row mt6 mb10"},
+        data.breaks_rule ? RB.action(`Use ${data.proposal}`, () => choose(data.proposal), "primary") : null,
+        RB.action("Choose another folder", async () => {
+          const path = await RB.pickFolder("data_dir");
+          if (path) await choose(path);
+        }, "ghost")));
     fill(box, panel(info.index, info.count, "Welcome to rbench",
       "rbench flies the same camera route through the same title in several runners, records every frame and tells you which one is faster, and whether the difference is larger than the noise.",
       RB.statusLine("info", "rbench ships no game files", "You need your own copy of the game and runners you trust."),
@@ -92,9 +124,10 @@
       RB.statusLine("info", "A manual save made in free roam", "Saved in any runner, outside a mission. No such save yet? Step 7 starts a runner for you to play until free roam and save. No other program is needed."),
       RB.statusLine("info", "Graphics card", "Verified on NVIDIA cards. On AMD and Intel cards rbench uses preset b (the game's own upscaler) and marks results as not verified."),
       RB.statusLine("info", "Time", "Setup 10-15 minutes. One six-zone run with the warm lap takes about 19 minutes; 3 runners x 3 repeats about 3 hours."),
-      h("h3", {class: "mt12"}, "Data folder"), folderSlot,
+      h("h3", {class: "mt12"}, "Data folder"), folderSlot, errorSlot, taskSlot,
       RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners and app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
-    draw(await act("welcome", {action: "check_paths"}));
+    fill(taskSlot, copyPanels(ctx, copied));
+    if (!RB.tasksRunning().some(task => task.kind === "move")) await look();
   };
 
   PANELS.game = async (ctx, box, info) => {
@@ -437,7 +470,7 @@
         data.fake ? RB.badge("info", "fake mode: steps 2-4, 6 and 7 are optional") : null),
       h("div", {class: "grid gsetup"}, h("section", {class: "card tight"}, list),
         h("div", null, step.state === "blocked" && step.detail ? h("div", {class: "banner warn mb12"}, RB.icon("warn", 18), h("div", {class: "t"}, step.detail)) : null,
-          box,
+          step.id === "welcome" ? null : h("div", {class: "tasks"}, copyPanels(ctx)), box,
           h("div", {class: "row between mt14"},
             RB.button("Back", () => RB.go("setup", ids[Math.max(0, index - 1)]), "", {disabled: index === 0}),
             h("div", {class: "row"},

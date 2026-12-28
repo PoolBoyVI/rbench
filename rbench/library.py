@@ -443,11 +443,12 @@ def new_runner_id(cfg, seed):
 
 def _seed_of_program(exe_path):
     """The folder name that names a picked program: the first folder above it that is not a generic build or
-    download folder, else the program's own name."""
+    download folder, else the program's own name. Never the user's folder: ids go into runs and reports."""
     folder = os.path.dirname(os.path.abspath(exe_path))
+    home = os.path.normcase(os.path.abspath(os.path.expanduser("~")))
     for _level in range(6):
         name = os.path.basename(folder)
-        if not name or folder == os.path.dirname(folder):
+        if not name or folder == os.path.dirname(folder) or os.path.normcase(folder) == home:
             break
         if name.lower() not in GENERIC_FOLDERS and not VERSION_FOLDER.match(name) and slug(name):
             return name
@@ -1704,6 +1705,38 @@ def _unsafe(what, dest, problems):
                    "drive" % (dest, what, "; ".join(problems)))
 
 
+def copy_folders(pairs, progress=None, cancel=None):
+    """Copy the folders of pairs ([(source, dest)]) with all that is in them and check each copy by its SHA-256;
+    returns (files, bytes). Nothing is written over and nothing removed: that is the caller's."""
+    files, folders = [], []
+    for source, dest in pairs:
+        for root, dirs, names in os.walk(source):
+            dirs.sort()
+            inside = os.path.normpath(os.path.join(dest, os.path.relpath(root, source)))
+            folders += [os.path.join(inside, name) for name in dirs]
+            files += [(os.path.join(root, name), os.path.join(inside, name)) for name in sorted(names)]
+    total = sum(os.path.getsize(path) for path, _target in files)
+    done = 0
+    for path, target in files:
+        _check_cancel(cancel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        digest = hashlib.sha256()
+        with open(path, "rb") as reader, open(target, "xb") as writer:
+            for block in iter(lambda: reader.read(1 << 20), b""):
+                _check_cancel(cancel)
+                digest.update(block)
+                writer.write(block)
+                done += len(block)
+                _report(progress, bytes=done, total=total)
+        shutil.copystat(path, target)
+        if fetch.sha256_file(target) != digest.hexdigest():
+            raise LibraryError("the copy of %s does not match the original; nothing was moved" % path)
+    for folder in folders:
+        os.makedirs(folder, exist_ok=True)
+    _check_cancel(cancel)
+    return len(files), done
+
+
 def move_data(cfg, what, dest, progress=None, cancel=None):
     """Move the library or the runs folder to dest: copy every file, verify each copy by its SHA-256, switch the
     setting (library_dir or runs_dir), and only then move the old folder to the Recycle Bin. A cancelled or failed
@@ -1741,15 +1774,6 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
     if problems:
         raise _unsafe(what, dest, problems)
     missing = _missing_folders(dest)
-    files = []
-    if os.path.isdir(source):
-        for root, dirs, names in os.walk(source):
-            dirs.sort()
-            for name in sorted(names):
-                path = os.path.join(root, name)
-                files.append((path, os.path.join(dest, os.path.relpath(path, source))))
-    total = sum(os.path.getsize(path) for path, _target in files)
-    done = 0
     made, old_dacl, copying = [], None, False
     try:
         for folder in reversed(missing):
@@ -1766,24 +1790,7 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
         if os.listdir(dest):
             raise Refused("%s is not empty: choose a new or empty folder" % dest)
         copying = True
-        for path, target in files:
-            _check_cancel(cancel)
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            digest = hashlib.sha256()
-            with open(path, "rb") as reader, open(target, "xb") as writer:
-                for block in iter(lambda: reader.read(1 << 20), b""):
-                    _check_cancel(cancel)
-                    digest.update(block)
-                    writer.write(block)
-                    done += len(block)
-                    _report(progress, bytes=done, total=total)
-            shutil.copystat(path, target)
-            if fetch.sha256_file(target) != digest.hexdigest():
-                raise LibraryError("the copy of %s does not match the original; nothing was moved" % path)
-        for root, dirs, _names in os.walk(source):
-            for name in dirs:
-                os.makedirs(os.path.join(dest, os.path.relpath(os.path.join(root, name), source)), exist_ok=True)
-        _check_cancel(cancel)
+        files, done = copy_folders([(source, dest)], progress, cancel)
         _save_setting(cfg, "library_dir" if what == "library" else "runs_dir", dest)
     except BaseException:
         if dest in made:
@@ -1806,7 +1813,7 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
             recycled = bool(trash(source))
         except LibraryError:
             recycled = False
-    return {"what": what, "from": source, "to": dest, "files": len(files), "bytes": done, "recycled": recycled}
+    return {"what": what, "from": source, "to": dest, "files": files, "bytes": done, "recycled": recycled}
 
 
 # ---------------------------------------------------------------- NVIDIA profile

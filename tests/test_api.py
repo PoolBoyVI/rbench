@@ -24,7 +24,7 @@ import urllib.parse
 from unittest import mock
 
 import core_support
-from rbench import api, config, events, hostbridge, jobs, paths, server, tasks
+from rbench import api, config, events, hostbridge, jobs, lock, paths, server, tasks
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TESTS, "fixtures", "pe"))
@@ -890,9 +890,10 @@ class Contract(unittest.TestCase):
         self.assertFalse(data["updates"]["check"])
         with open(os.path.join(self.env.work, "settings.json"), encoding="utf-8") as handle:
             self.assertFalse(json.load(handle)["updates"]["check"])
-        code, refused, _ = self.env.call("PUT", "/api/settings", {"runs_dir": self.env.root})
-        self.assertEqual(code, 403)
-        error_code(self, refused, "refused")
+        for key in ("runs_dir", "library_dir", "snapshots_dir", "play_dir"):
+            code, refused, _ = self.env.call("PUT", "/api/settings", {key: self.env.root})
+            self.assertEqual(code, 403, key)
+            error_code(self, refused, "refused")
         self.assertEqual(self.env.call("PUT", "/api/settings", {"colour": "red"})[0], 400)
 
     def case_data_move(self):
@@ -1215,6 +1216,7 @@ class JobsAndTasks(unittest.TestCase):
         with mock.patch.object(self.env.api, "cfg", dict(self.env.cfg, fake=False)), \
                 mock.patch.object(lablist, "builds", return_value={}) as asked:
             for busy, running, ask in ((None, [], True), ({"what": "play"}, [], True), ({"what": "run"}, [], False),
+                                       ({"what": "move"}, [], True),
                                        ({"job": "J1"}, [], False), ({"what": "play"}, [{"id": "T1"}], False)):
                 with mock.patch.object(self.env.api, "busy", return_value=busy), \
                         mock.patch.object(self.env.registry, "running", return_value=running):
@@ -1240,6 +1242,30 @@ class JobsAndTasks(unittest.TestCase):
             self.env.call("POST", "/api/tasks/%s/cancel" % play["task"])
             self.env.wait_task(play["task"])
         self.assertIsNone(self.env.api.busy())
+
+    def test_what_is_said_while_step_1_copies_the_data(self):
+        # The copy holds the run lock (firstrun._bring): it is no benchmark and no play.
+        held = lock.RunLock(self.env.work)
+        held.acquire({"runner": None, "play": "move"})
+        self.addCleanup(held.release)
+        self.env.registry.start_task("move", tasks.simulated(seconds=60))
+        self.assertEqual(self.env.api.busy()["what"], "move")
+        code, data, _ = self.env.call("POST", "/api/data/move", {"what": "runs", "dest": os.path.join(
+            self.env.root, "x")})
+        self.assertEqual(code, 409)
+        error_code(self, data, "busy")
+        self.assertEqual(data["error"]["message"], "Moving a data folder is not possible while your data is copied to "
+                         "another folder. Try again when that is done.")
+        self.assertEqual(self.env.api.close_question()["text"], "Cancel the copy of your data and close?")
+        self.assertEqual(self.env.api.shutdown(10), [])
+
+    def test_home_says_where_a_folder_that_works_is_offered(self):
+        from rbench import firstrun
+        for breaks, detail in ((True, "why. Step 1 of the setup offers a folder that works"), (False, "why")):
+            with mock.patch.object(firstrun, "check_paths", return_value={"ok": False, "breaks_rule": breaks,
+                                                                          "problem": "why"}):
+                items = self.env.call("GET", "/api/readiness")[1]["items"]
+            self.assertEqual((items[0]["id"], items[0]["detail"]), ("data_folder", detail))
 
     def test_a_job_waits_for_a_download(self):
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_TASK_S": "60"}):

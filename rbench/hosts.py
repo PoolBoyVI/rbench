@@ -348,8 +348,8 @@ def _library_sync(cfg, runner_id, build_key, provider, force):
     folder = host_dir(cfg, runner_id, build_key, provider)
     problems = _path_problems(folder)
     if problems:
-        raise HostError("the host folder %s breaks the path rules: %s; move the library to a short plain folder "
-                        "(Settings > Data folders)" % (folder, "; ".join(problems)))
+        raise HostError("the host folder %s breaks the path rules: %s; step 1 of the setup offers a folder that works"
+                        % (folder, "; ".join(problems)))
     relative = os.path.relpath(exe, payload)
     host_exe = os.path.join(folder, relative)
     source, runtime, runtime_sha = _d3d12_plan(cfg, payload)
@@ -399,6 +399,7 @@ def _library_sync(cfg, runner_id, build_key, provider, force):
         _write_record(folder, record)
     result = dict(record)
     result["copied_now"] = not current
+    result["host_dir"] = folder         # the record of a library that was moved names the old place
     result["exe"] = host_exe
     result["version"] = build.get("label") or build_key
     result["source_commit"] = (build.get("source") or {}).get("commit")
