@@ -12,7 +12,7 @@ run_summary, run_detail, find_run and set_label (design 7.3.9).
 
 The Advanced tab sets rows against a base without ranking them. It takes the
 rule from here, so that it stays in one place: summary_of, pair_words,
-pair_reading and capped_zones.
+pair_reading, agreeing, shared_key and capped_zones.
 """
 import hashlib
 import json
@@ -125,17 +125,19 @@ FIGURE_HEADER = ["Zone", "Seconds", "Frames", "FPS", "1% low", "0.1% low", "p50 
                  "p99.9 ms", "Over 100 ms", "Worst ms"]
 # The key fields of a comparison (7.3.8), in three classes. Blocking fields change what is drawn or measured: builds
 # are ranked together only when they agree in them. "game settings in force" blocks when two runs prove different
-# values and is a caveat when one of them is not proven. Caveat fields never stop a ranking; they are named beside
-# the lead. Information fields are only shown: the runner build is what is compared.
+# values and is a caveat when one of them is not proven. A value that a run does not record never blocks by itself,
+# and it never brings two recorded values into one ranking. Caveat fields never stop a ranking; they are named
+# beside the lead. Information fields are only shown: the runner build is what is compared.
 BLOCKING_FIELDS = ("route", "zones", "preset", "title temporal AA", "save", "profile container", "hook",
                    "graphics card", "graphics driver", "display", "power", "lid", "drawn over the picture",
                    "frame source", "weather", "frame generation")
 SETTINGS_FIELD = "game settings in force"
+RANKING_FIELDS = BLOCKING_FIELDS + (SETTINGS_FIELD,)        # what decides which runs are ranked together
 CAVEAT_FIELDS = ("warm state", "frames shown", "hook build", "plugin build", "runner rights",
                  "tool version")
 INFORMATION_FIELDS = ("runner build", "save kind", "graphics vendor verified")
-KEY_FIELDS = BLOCKING_FIELDS + (SETTINGS_FIELD,) + CAVEAT_FIELDS + INFORMATION_FIELDS
-FIELD_CLASSES = dict([(field, "blocking") for field in BLOCKING_FIELDS] + [(SETTINGS_FIELD, "blocking")]
+KEY_FIELDS = RANKING_FIELDS + CAVEAT_FIELDS + INFORMATION_FIELDS
+FIELD_CLASSES = dict([(field, "blocking") for field in RANKING_FIELDS]
                      + [(field, "caveat") for field in CAVEAT_FIELDS]
                      + [(field, "information") for field in INFORMATION_FIELDS])
 
@@ -1295,22 +1297,131 @@ def _run_entry(item):
     }
 
 
+def _told(field, value):
+    """A key value, or None where it tells nothing: not recorded, or game settings that are not proven."""
+    return None if field == SETTINGS_FIELD and str(value).startswith(NOT_PROVEN) else value
+
+
 def _comparable(field, first, second):
     """Whether two key values of a blocking field let the runs be ranked together."""
     if field == "save" and NO_SAVE_NEW_GAME in (first, second):
         # A run that does not say it started as a new game flew from a save (runners.start_of_run), also when nobody
         # recorded that save's hash: "not recorded" is no bridge between the two starts.
         return first == second
-    if first is None or second is None:
-        return True
-    if field == SETTINGS_FIELD and (str(first).startswith(NOT_PROVEN) or str(second).startswith(NOT_PROVEN)):
-        return True
-    return first == second
+    first, second = _told(field, first), _told(field, second)
+    # "is": NaN from a damaged file is not equal to itself, but no run may be kept apart from itself.
+    return first is None or second is None or first is second or first == second
 
 
 def _blocking_differences(first, second):
-    return [field for field in BLOCKING_FIELDS + (SETTINGS_FIELD,)
-            if not _comparable(field, first.get(field), second.get(field))]
+    return [field for field in RANKING_FIELDS if not _comparable(field, first.get(field), second.get(field))]
+
+
+def _apart(field, values):
+    """Whether two of these key values of a field keep their runs from being ranked together."""
+    seen = _distinct(values) + ([None] if None in values else [])
+    return any(not _comparable(field, first, second) for first in seen for second in seen)
+
+
+def shared_key(keys):
+    """What runs that may be ranked together record between them: the one value of each field that decides a
+    ranking, None where no run tells it."""
+    return {field: next(iter(_distinct(_told(field, key.get(field)) for key in keys)), None)
+            for field in RANKING_FIELDS}
+
+
+def _places(marks):
+    """The places of the bits that are set in a number, the smallest first."""
+    while marks:
+        yield (marks & -marks).bit_length() - 1
+        marks &= marks - 1
+
+
+def _rivals(keys):
+    """For each key the keys it must not be ranked with, as a number with one bit for each place in keys."""
+    rivals = [0] * len(keys)
+    for field in RANKING_FIELDS:
+        # Asked once for each pair of values, not of runs: many runs have a handful of values between them.
+        values, holders = [], []
+        for place, key in enumerate(keys):
+            value = key.get(field)
+            if value not in values:
+                values.append(value)
+                holders.append(0)
+            holders[values.index(value)] |= 1 << place
+        for value, mine in zip(values, holders):
+            others = 0
+            for other, theirs in zip(values, holders):
+                if not _comparable(field, value, other):
+                    others |= theirs
+            if others:
+                for place in _places(mine):
+                    rivals[place] |= others
+    return rivals
+
+
+def _kinds(rivals):
+    """The places, those with the same rivals in one list: such runs always go together."""
+    kinds = {}
+    for place, others in enumerate(rivals):
+        kinds.setdefault(others, []).append(place)
+    return list(kinds.values())
+
+
+def _largest_group(rivals):
+    """(places, only): the largest set of runs of which no two are rivals, and whether it is the only one that
+    large. Of several it is the one with the earliest run that they do not share.
+
+    Where every run records everything, the kinds are the sets and the largest kind is the answer. A run with a
+    missing value can fit into several sets, so the largest is searched for: a run is taken, then left out, and a
+    way that can no longer win is given up. Taking a run that has rivals settles a field, so the search stays about
+    as shallow as there are fields."""
+    kinds = _kinds(rivals)
+    size = {kind[0]: len(kind) for kind in kinds}
+    best = {"size": 0, "places": 0, "only": True}
+
+    def most(free):
+        """A size no set within free can exceed: of runs that are all rivals of each other it holds one kind."""
+        total = 0
+        while free:
+            rest, top = free, 0
+            while rest:
+                place = next(_places(rest))
+                top = max(top, size[place])
+                free &= ~(1 << place)
+                rest &= rivals[place]
+            total += top
+        return total
+
+    def search(free, taken, count):
+        while True:
+            for place in _places(free):
+                if not rivals[place] & free:            # nothing left speaks against it
+                    free &= ~(1 << place)
+                    taken |= 1 << place
+                    count += size[place]
+            if not free:
+                if count > best["size"]:
+                    best.update(size=count, places=taken, only=True)
+                elif count == best["size"] and taken != best["places"]:
+                    best["only"] = False
+                return
+            limit = count + most(free)
+            if limit < best["size"] or limit == best["size"] and not best["only"]:
+                return
+            place = next(_places(free))
+            free &= ~(1 << place)
+            search(free & ~rivals[place], taken | 1 << place, count + size[place])
+
+    search(sum(1 << place for place in size), 0, 0)
+    return sorted(place for kind in kinds if best["places"] >> kind[0] & 1 for place in kind), best["only"]
+
+
+def agreeing(keys):
+    """Which repeats of a build are kept, as places in keys (their comparability keys in the order they were
+    flown): the largest set in which every two agree in the blocking fields, of several the one with the run flown
+    first. A repeat that does not record a field agrees with any value of it, but it keeps no two values together."""
+    return _largest_group(_rivals(keys))[0]
 
 
 def _distinct(values):
@@ -1569,10 +1680,12 @@ def _compare(run_dirs, include_invalid=False):
         used = [entry for entry in ordered if entry["used"]]
         if len(used) > 1:
             # A repeat whose blocking fields differ from its build's other repeats is left out with the field named.
-            best = max(used, key=lambda entry: sum(1 for other in used
-                                                   if not _blocking_differences(entry["_key"], other["_key"])))
+            # The id decides between runs of the same second, so that the order of the selection never does.
+            used.sort(key=lambda entry: (entry["_created"], entry["id"]))
+            keys = [entry["_key"] for entry in used]
+            kept = shared_key([keys[place] for place in agreeing(keys)])
             for entry in used:
-                fields = _blocking_differences(best["_key"], entry["_key"])
+                fields = _blocking_differences(kept, entry["_key"])
                 if fields:
                     entry["used"] = False
                     excluded.append({"run": entry["id"], "reason": "its conditions differ from the other repeats of "
@@ -1581,52 +1694,34 @@ def _compare(run_dirs, include_invalid=False):
     usable = [build for build in builds if build["n_used"]]
     used_runs = [entry for entry in entries if entry["used"]]
 
-    def build_value(build, field):
-        values = _distinct([entry["_key"].get(field) for entry in used_runs
-                            if (entry["runner"], entry["build"]) == (build["runner"], build["build"])])
-        return values[0] if values else None
-
-    # Rule 6: builds whose blocking fields agree are ranked together; a field some builds do not record never
-    # blocks, and an unproven "game settings in force" is a caveat.
-    compared = [field for field in BLOCKING_FIELDS if all(build_value(build, field) is not None for build in usable)]
-    # How a build's runs started is known for every record (runners.start_of_run), so it is compared also when a
-    # build records no save: a value nobody recorded must not let a new game be ranked with flights from a save.
-    new_game = {(build["runner"], build["build"]): build_value(build, "save") == NO_SAVE_NEW_GAME for build in usable}
-    by_start = "save" not in compared and len(set(new_game.values())) > 1
-    if by_start:
-        compared = [field for field in BLOCKING_FIELDS if field in compared or field == "save"]
-
-    def compared_value(build, field):
-        if by_start and field == "save":
-            return new_game[(build["runner"], build["build"])]
-        return build_value(build, field)
-
-    settings_values = [build_value(build, SETTINGS_FIELD) for build in usable]
-    if usable and all(value is not None and not str(value).startswith(NOT_PROVEN) for value in settings_values):
-        compared.append(SETTINGS_FIELD)
-    signature = {(build["runner"], build["build"]): tuple(compared_value(build, field) for field in compared)
-                 for build in usable}
-    sets = {}
-    for build in usable:
-        sets.setdefault(signature[(build["runner"], build["build"])], []).append(build)
-    by_size = sorted(sets.values(), key=len, reverse=True)
+    # Rule 6: the largest group of builds in which every two may be ranked together is ranked, when there is only one
+    # that large. A build that does not record a field fits every value of it, but the group never holds two.
+    keys = [shared_key([entry["_key"] for entry in groups[(build["runner"], build["build"])] if entry["used"]])
+            for build in usable]
+    rivals = _rivals(keys)
+    members, only = _largest_group(rivals)
     not_ranked, ranked = [], []
-    if by_size and (len(by_size) == 1 or len(by_size[0]) > len(by_size[1])):
-        ranked = by_size[0]
-        reference = signature[(ranked[0]["runner"], ranked[0]["build"])]
-        for group in by_size[1:]:
-            for build in group:
-                own = signature[(build["runner"], build["build"])]
-                fields = [field for field, mine, theirs in zip(compared, own, reference) if mine != theirs]
-                reason = "not ranked: %s differ%s" % (_and(fields), "s" if len(fields) == 1 else "")
-                not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
-                                   "fields": fields, "reason": reason})
-    elif by_size:
-        fields = [field for index, field in enumerate(compared) if len({key[index] for key in sets}) > 1]
-        for build in usable:
-            not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
-                               "fields": fields, "reason": "not ranked: the builds differ in %s, and no group of "
-                                                           "builds with equal conditions is the largest" % _and(fields)})
+
+    def leave_out(place, fields, reason):
+        build = usable[place]
+        not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
+                           "fields": fields, "reason": reason})
+
+    if only:
+        ranked = [usable[place] for place in members]
+        reference = shared_key([keys[place] for place in members])
+        for kind in sorted(_kinds(rivals), key=len, reverse=True):
+            for place in kind:
+                fields = _blocking_differences(reference, keys[place])
+                if fields:
+                    leave_out(place, fields, "not ranked: %s differ%s" % (_and(fields),
+                                                                         "s" if len(fields) == 1 else ""))
+    else:
+        fields = [field for field in RANKING_FIELDS if _apart(field, [key[field] for key in keys])]
+        reason = ("not ranked: the builds differ in %s, and no group of builds with equal conditions is the largest%s"
+                  % (_and(fields), _between_groups(usable, keys, rivals)))
+        for place in range(len(usable)):
+            leave_out(place, fields, reason)
     for build in builds:
         if not build["n_used"]:
             not_ranked.append({"runner": build["runner"], "build": build["build"], "label": build["label"],
@@ -1655,6 +1750,27 @@ def _compare(run_dirs, include_invalid=False):
     return data, entries
 
 
+def _between_groups(builds, keys, rivals):
+    """The end of the sentence for builds of which no group is the largest: which of them fit more than one group,
+    because they do not tell a field in which the others differ; "" when none does."""
+    between, unknown = [], set()
+    for place, key in enumerate(keys):
+        fitting = [other for index, other in enumerate(keys) if not rivals[place] >> index & 1]
+        fields = [field for field in RANKING_FIELDS
+                  if key[field] is None and len(_distinct(other[field] for other in fitting)) > 1]
+        if fields:
+            between.append(place)
+            unknown.update(fields)
+    if not between:
+        return ""
+    names = _names(builds)
+    who = _and(sorted(names[(builds[place]["runner"], builds[place]["build"])] for place in between)) \
+        if len(between) <= 3 else "%d builds" % len(between)
+    return "; %s more than one group, because not all of %s conditions are known (%s)" % (
+        who + (" fits" if len(between) == 1 else " fit"), "its" if len(between) == 1 else "their",
+        _and(field for field in RANKING_FIELDS if field in unknown))
+
+
 def _and(items):
     items = list(items)
     if len(items) < 2:
@@ -1674,10 +1790,13 @@ def _key_summary(used_runs, ranked):
             continue
         missing = [entry["id"] for entry, value in zip(used_runs, values) if value is None]
         kind = FIELD_CLASSES[field]
-        if field == SETTINGS_FIELD and any(str(value).startswith(NOT_PROVEN) for value in recorded):
+        apart = kind == "blocking" and _apart(field, values)
+        if field == SETTINGS_FIELD and not apart and any(_told(field, value) is None for value in recorded):
             kind = "caveat"
         if missing and kind != "information":
             key["caveat"]["not_recorded"].append([field, missing])
+        if apart and len(recorded) == 1:
+            recorded.append("not recorded")         # a new game, and a run that records no save (_comparable)
         if kind == "information":
             key["information"].append([field, recorded])
         elif len(recorded) == 1:

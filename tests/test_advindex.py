@@ -1578,6 +1578,33 @@ class Change(Runs):
         changes, _base = self.changes(index, base={"kind": "build_before"}, runs=["row"])
         self.assertEqual(changes["row"]["against"], base)
 
+    def test_a_repeat_that_records_less_keeps_no_two_conditions_together(self):
+        """Compare's rule for the repeats of a build (report.agreeing), asked of the same runs: a flight that does
+        not record its weather agrees with each of two that differ in it, and the two are still no repeats."""
+        place = report.KEY_FIELDS.index("weather")
+
+        def flown(*weathers):
+            index = self.flights(*[("new%d" % number, 20 + number, "J-new", 100.0 + number, {})
+                                   for number in range(len(weathers))])
+            for run_id, words in [("new%d" % number, words) for number, words in enumerate(weathers)] \
+                    + [("row", "as the route sets it")]:
+                conditions = list(index.entries[run_id]["cond"])
+                conditions[place] = words
+                index.entries[run_id]["cond"] = tuple(conditions)
+            changes, base = self.against_x(index)
+            return base["runs"], base["spread_fps_pct"], changes["row"]["fps_pct"], changes["row"]["why"]
+
+        kept, changed = "as the route sets it", "changed during the flight (7, 8)"
+        differs = ["Compare would not rank these two together. They differ in: weather."]
+        # The two of the first weather are taken: 101 and 102 fps, not the flight between them and 100.
+        self.assertEqual(flown(changed, kept, kept), (2, 1.0, percent(112.0, 101.5), []))
+        self.assertEqual(flown(None, kept, changed), (2, 1.0, percent(112.0, 100.5), []))
+        self.assertEqual(flown(None, changed, kept), (2, 1.0, percent(112.0, 100.5), differs))
+        self.assertEqual(flown(None, changed, kept, kept), (3, 2.9, percent(112.0, 102.0), []))
+        # What one of the flights records stands for the build, also when the first one records nothing.
+        self.assertEqual(flown(None, changed), (2, 1.0, percent(112.0, 100.5), differs))
+        self.assertEqual(flown(None, None), (2, 1.0, percent(112.0, 100.5), []))
+
     def test_a_build_whose_newest_job_has_no_valid_flight(self):
         """Compare goes by the newest VALID flight and takes that flight's job: so does a base build."""
         bad = {"verdict": "invalid"}

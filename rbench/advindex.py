@@ -26,7 +26,8 @@ folder that cannot be listed for a moment changes nothing. A run whose record st
 while no live run of the data folder names it has the status DID_NOT_END: its rbench was ended hard.
 
 Whether two rows would be ranked together, and the word for a change, come from report.py's own rule
-(report.pair_words, report.pair_reading): this page shows a change and never ranks. Standard library only.
+(report.pair_words, report.pair_reading, and report.agreeing for the repeats of a build): this page shows a change
+and never ranks. Standard library only.
 """
 import json
 import math
@@ -1078,11 +1079,12 @@ class Bases:
                 and _number(entry["run"].get("fps")) is not None]
         found = None
         if used:
-            # Compare's rule for repeats that were not flown alike: the one that agrees with the most of them
-            # (of several, the one flown first), and those Compare would rank together with it.
-            first = max(used, key=lambda entry: sum(1 for other in used
-                                                    if _pair(entry["cond"], other["cond"])["together"]))
-            used = [entry for entry in used if _pair(first["cond"], entry["cond"])["together"]]
+            # Compare's rule for repeats that were not flown alike. What the kept ones record between them stands
+            # for the build: a flight that does not record its weather does not hide the weather of the others.
+            keys = [dict(zip(report.KEY_FIELDS, entry["cond"])) for entry in used]
+            kept = report.agreeing(keys)
+            shared = report.shared_key([keys[place] for place in kept])
+            used = [used[place] for place in kept]
             by_zone = {}
             for entry in used:
                 for zone in entry["zones"]:
@@ -1096,7 +1098,8 @@ class Bases:
                         "spread_p50": _spread([row.get("p50_ms") for row in rows])}
             whole = figures([entry["run"] for entry in used])
             found = {"kind": "build", "runner": runner, "build": build,
-                     "build_label": first["run"].get("build_label"), "runs": len(used), "cond": first["cond"],
+                     "build_label": used[0]["run"].get("build_label"), "runs": len(used),
+                     "cond": tuple(shared.get(field) for field in report.KEY_FIELDS),
                      "verdict": "valid", "run": whole, "spread_fps": whole["spread_fps"],
                      "spread_p50": whole["spread_p50"],
                      "zones": {number: figures(rows) for number, rows in by_zone.items()},

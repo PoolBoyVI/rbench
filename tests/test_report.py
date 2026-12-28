@@ -7,7 +7,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import difflib
 import hashlib
+import itertools
 import json
+import random
 import shutil
 import tempfile
 import unittest
@@ -1564,7 +1566,7 @@ class NewGameRuns(Folders):
         data = report.compare_data([from_save, new_game, bare])
         self.assertEqual([(item["rank"], item["runner"]) for item in data["ranking"]], [(1, "alder"), (2, "spruce")])
         self.assertEqual([(item["runner"], item["fields"], item["reason"]) for item in data["not_ranked"]],
-                         [("birch", ["save"], "not ranked: save differs")])
+                         [("birch", ["route", "save", "hook"], "not ranked: route, save and hook differ")])
         self.assertTrue(data["lead"]["text"].startswith("alder leads spruce by 21.2 % in the mean of zones"),
                         data["lead"]["text"])
         self.assertEqual(data["excluded"], [])
@@ -1786,6 +1788,400 @@ class NewGameRuns(Folders):
                 self.assertIn("| Hook and input | %s |\n" % (
                     "provider virage (VIrage's flight file 0.7.3), input none" if start
                     else "provider shvi, input keys"), text)
+
+
+class MissingValues(Folders):
+    """A condition that a run does not record never blocks by itself, and it is no bridge either: runs that record
+    different values of a condition are never ranked together, whatever else is in the selection."""
+
+    KEPT, CHANGED = (7, 7, 7), (7, 8, 8)            # the weather's marks of a flight
+    TIE = ("not ranked: the builds differ in %s, and no group of builds with equal conditions is the largest; "
+           "spruce fits more than one group, because not all of its conditions are known (%s)")
+
+    def setUp(self):
+        super().setUp()
+        self.made = _fixture_helpers()
+        self.flown = 0
+
+    def add(self, build, fps, change=None, weather=KEPT, settings="pass", version=None):
+        """A run folder, made after those before it. change edits its record; weather None and settings None: the
+        run records nothing about them; version: another build of the same runner."""
+        self.flown += 1
+        run_id = "20261107T09%02d00Z-%s-a" % (self.flown, build)
+        folder = os.path.join(self.root, run_id)
+        os.makedirs(folder)
+        record = self.made.run_record(run_id, build)
+        if version:
+            record["build"].update(key="rel-%s" % version, label=version)
+        if change:
+            change(record)
+        checks = self.made.checks_record(run_id)
+        for item in list(checks["checks"]):
+            if item["id"] == "title.settings_file":
+                item["status"] = settings
+                if settings is None:
+                    checks["checks"].remove(item)
+        checks["verdict"] = "invalid" if settings == "fail" else "valid"
+        self.made.write_json(os.path.join(folder, "run.json"), record)
+        self.made.write_json(os.path.join(folder, "checks.json"), checks)
+        zones, medians = self.made.plain(fps, 1000.0 / fps)
+        self.made.write_json(os.path.join(folder, "results.json"),
+                             self.made.results_record(run_id, zones, medians, None, 1000.0 / fps))
+        if weather:
+            with open(os.path.join(folder, "scenario.jsonl"), "w", encoding="utf-8", newline="\n") as handle:
+                for event, mark in zip((("phase", "flight"), ("checkpoint", "half"), ("finish", "flyover")), weather):
+                    handle.write(json.dumps({"event": event[0], "name": event[1], "weather_hash": mark}) + "\n")
+        return folder
+
+    def placed(self, folders, **options):
+        data = report.compare_data(folders, **options)
+        return ([item["runner"] for item in data["ranking"]],
+                {item["runner"]: (item["fields"], item["reason"]) for item in data["not_ranked"]}, data["lead"])
+
+    def test_a_run_without_weather_does_not_bring_two_weathers_together(self):
+        kept = self.add("alder", 40.0)
+        changed = self.add("birch", 36.0, weather=self.CHANGED)
+        old = self.add("spruce", 33.0, weather=None)
+        for folders in itertools.permutations((kept, changed, old)):
+            ranked, left, lead = self.placed(folders)
+            self.assertEqual(ranked, [])
+            self.assertEqual(left, dict.fromkeys(("alder", "birch", "spruce"),
+                                                 (["weather"], self.TIE % ("weather", "weather"))))
+            self.assertEqual((lead["winner"], lead["text"]),
+                             (None, "no lead: the builds were not made under the same conditions (weather differs)"))
+        # With one of the two the old run is ranked as ever, and the missing value is told beside the lead.
+        for other, first in ((kept, "alder"), (changed, "birch")):
+            ranked, left, lead = self.placed([old, other])
+            self.assertEqual((ranked, left, lead["caveats"]),
+                             ([first, "spruce"], {}, ["weather not recorded in 1 run"]))
+            self.assertTrue(lead["text"].endswith("; caveat: weather not recorded in 1 run"), lead["text"])
+        # A second build under the first weather makes that group the largest, with the old run in it.
+        more = self.add("alder", 38.0, version="v1.1.0")
+        for folders in ((kept, changed, old, more), (more, old, changed, kept)):
+            ranked, left, lead = self.placed(folders)
+            self.assertEqual((ranked, left), (["alder", "alder", "spruce"],
+                                              {"birch": (["weather"], "not ranked: weather differs")}))
+            self.assertEqual(lead["caveats"], ["weather not recorded in 1 run"])
+
+    def test_the_same_for_the_other_conditions(self):
+        def machine(**values):
+            return lambda record: record["machine"].update(values)
+
+        def hook(provider):
+            return lambda record: record.update(provider=provider, hook_pack={"provider": provider})
+
+        for field, other, missing in (
+                ("hook", hook("vise"), hook(None)),
+                ("save", lambda record: record["save"].update(sha256="5a7e00000002"),
+                 lambda record: record["save"].update(sha256=None)),
+                ("route", lambda record: record["route"].update(fingerprint="b1a2c3d4e5f60718"),
+                 lambda record: record["route"].pop("fingerprint")),
+                ("preset", lambda record: record.update(preset={"name": "b", "sha256": "prb"}),
+                 lambda record: record.pop("preset")),
+                ("profile container", lambda record: record.update(profile_container={"in_place": False}),
+                 lambda record: record.pop("profile_container")),
+                ("graphics driver", machine(driver="101.00"), machine(driver=None)),
+                ("display", machine(display="1920x1080@60"), machine(display=None)),
+                ("power", machine(on_battery=True), machine(on_battery=None, power_plan=None))):
+            with self.subTest(field=field):
+                plain, second = self.add("alder", 40.0), self.add("birch", 36.0, other)
+                old = self.add("spruce", 33.0, missing)
+                for folders in ([plain, second, old], [old, second, plain]):
+                    ranked, left, _lead = self.placed(folders)
+                    self.assertEqual(ranked, [])
+                    self.assertEqual(left, dict.fromkeys(("alder", "birch", "spruce"),
+                                                         ([field], self.TIE % (field, field))))
+                more = self.add("alder", 38.0, other, version="v1.1.0")
+                ranked, left, lead = self.placed([plain, second, old, more])
+                self.assertEqual((ranked, left), (["alder", "birch", "spruce"],
+                                                  {"alder": ([field], "not ranked: %s differs" % field)}))
+                self.assertIn("%s not recorded in 1 run" % field, lead["caveats"])
+
+    def test_a_tie_names_only_the_builds_that_fit_more_than_one_group(self):
+        def machine(driver, display):
+            return lambda record: record["machine"].update(driver=driver, display=display)
+
+        # alder does not tell its driver, but its display keeps it apart from both others: it fits no second group.
+        three = [self.add("alder", 40.0, machine(None, "1920x1080@60")),
+                 self.add("birch", 36.0, machine("100.00", "3840x2160@60")),
+                 self.add("spruce", 33.0, machine("101.00", "3840x2160@60"))]
+        ranked, left, _lead = self.placed(three)
+        self.assertEqual((ranked, left), ([], dict.fromkeys(("alder", "birch", "spruce"), (
+            ["graphics driver", "display"], "not ranked: the builds differ in graphics driver and display, and no "
+                                            "group of builds with equal conditions is the largest"))))
+        # Of two builds of one runner the sentence says which one it means.
+        ranked, left, _lead = self.placed([self.add("alder", 40.0),
+                                           self.add("alder", 38.0, weather=None, version="v1.1.0"),
+                                           self.add("birch", 36.0, weather=self.CHANGED)])
+        self.assertEqual(ranked, [])
+        self.assertTrue(left["birch"][1].endswith(
+            "is the largest; alder v1.1.0 fits more than one group, because not all of its conditions are known "
+            "(weather)"), left["birch"][1])
+
+    def test_a_damaged_value_ends_in_an_answer(self):
+        # NaN, which only a damaged file holds, is not equal to itself. A run that is its own rival would keep the
+        # search for the largest group going for ever, so that is asked first.
+        self.assertEqual(report._rivals([{"graphics driver": float("nan")}]), [0])
+        damaged = self.add("alder", 40.0, lambda record: record["machine"].update(driver=float("nan")))
+        old = self.add("birch", 36.0, lambda record: record["machine"].update(driver=None))
+        plain = self.add("spruce", 33.0)
+        self.assertEqual(self.placed([damaged, plain])[:2], ([], dict.fromkeys(("alder", "spruce"), (
+            ["graphics driver"], "not ranked: the builds differ in graphics driver, and no group of builds with equal "
+                                 "conditions is the largest"))))
+        self.assertEqual(self.placed([damaged, old])[:2], (["alder", "birch"], {}))
+
+    def test_settings_that_are_not_proven_do_not_bring_two_settings_together(self):
+        # Settings that differ from the pins make a run invalid: they meet only when invalid runs are asked for.
+        proven, other = self.add("alder", 40.0), self.add("birch", 36.0, settings="fail")
+        for status in ("not_applicable", None):         # "not proven", and a run without that check
+            old = self.add("spruce", 33.0, settings=status)
+            for folders in itertools.permutations((proven, other, old)):
+                ranked, left, _lead = self.placed(folders, include_invalid=True)
+                self.assertEqual(ranked, [])
+                self.assertEqual(left, dict.fromkeys(("alder", "birch", "spruce"), (
+                    ["game settings in force"], self.TIE % ("game settings in force", "game settings in force"))))
+                # The page's banner reads this: two proven values that differ do block.
+                key = report.compare_data(folders, include_invalid=True)["key"]
+                self.assertEqual([field for field, _values in key["blocking"]["different"]],
+                                 ["game settings in force"])
+                self.assertEqual(key["caveat"]["different"], [])
+            ranked, left, _lead = self.placed([proven, old], include_invalid=True)
+            self.assertEqual((ranked, left), (["alder", "spruce"], {}))
+
+    def test_repeats_that_differ_are_not_kept_together(self):
+        def kept(*folders):
+            answers = []
+            for order in itertools.permutations(folders):
+                data = report.compare_data(order)
+                answers.append(([run["id"] for run in sorted(data["runs"], key=lambda run: run["id"]) if run["used"]],
+                                sorted((item["run"], item["reason"]) for item in data["excluded"])))
+            self.assertTrue(all(answer == answers[0] for answer in answers), answers)
+            return answers[0]
+
+        reason = "its conditions differ from the other repeats of its build: weather"
+        first, second = self.add("alder", 40.0), self.add("alder", 41.0, weather=self.CHANGED)
+        old = self.add("alder", 42.0, weather=None)
+        one, two, three = (os.path.basename(folder) for folder in (first, second, old))
+        # Two of the three agree either way: the one flown first stays, as with two repeats that differ.
+        self.assertEqual(kept(first, second), ([one], [(two, reason)]))
+        self.assertEqual(kept(first, second, old), ([one, three], [(two, reason)]))
+        third = self.add("alder", 43.0, weather=self.CHANGED)
+        self.assertEqual(kept(first, second, old, third),
+                         ([two, three, os.path.basename(third)], [(one, reason)]))
+        # Of two that were flown in the same second the run id decides.
+        same = [self.add("alder", 40.0, lambda record: record.update(created_utc="2026-11-07T10:00:00Z"), weather)
+                for weather in (self.KEPT, self.CHANGED)]
+        four, five = (os.path.basename(folder) for folder in same)
+        self.assertEqual(kept(*same), ([four], [(five, reason)]))
+        # What one repeat records stands for the build, also when it was flown after one that records nothing.
+        self.assertEqual(kept(old, third), ([three, os.path.basename(third)], []))
+        ranked, left, _lead = self.placed([old, third, self.add("birch", 36.0), self.add("spruce", 33.0)])
+        self.assertEqual((ranked, left), (["birch", "spruce"],
+                                          {"alder": (["weather"], "not ranked: weather differs")}))
+
+    def test_a_new_game_and_a_run_that_records_no_save_are_told_as_different(self):
+        # They are not ranked together, so the summary of the conditions must not call the save the same.
+        new_game = self.add("alder", 40.0, lambda record: record.update(save={"start": "new_game"}))
+        old = self.add("birch", 36.0, lambda record: record.update(save={}))
+        data = report.compare_data([new_game, old])
+        self.assertEqual(([], ["save"]), (data["ranking"], data["not_ranked"][0]["fields"]))
+        self.assertEqual([item for item in data["key"]["blocking"]["different"] if item[0] == "save"],
+                         [["save", ["none (new game)", "not recorded"]]])
+        self.assertNotIn("save", [field for field, _value in data["key"]["blocking"]["same"]])
+
+
+# ---- the rule once more, written plainly and slowly, for many made-up selections
+
+RANKED_BY = report.BLOCKING_FIELDS + (report.SETTINGS_FIELD,)
+NEW_GAME = "none (new game)"
+
+
+def made_entry(name, runner, build, fps, created, key):
+    """A run as a comparison holds it (report._run_entry), with the given key values and no files."""
+    values = dict.fromkeys(report.KEY_FIELDS, "the same")
+    values.update(key)
+    return {"id": name, "runner": runner, "build": build, "build_label": build, "repeat": None, "verdict": "valid",
+            "used": False, "fps_mean_of_zones": fps, "fps_pooled": fps, "frametime_p50_ms": 1000.0 / fps,
+            "low_1pct_fps": fps * 0.8, "memory": None, "screenshots": [], "_display": runner, "_created": created,
+            "zones": [{"zone": 1, "name": "z", "fps": fps, "p50_ms": 1000.0 / fps, "low_1pct_fps": fps * 0.8}],
+            "_verdict": {"verdict": "valid", "reasons": [], "warnings": []}, "_key": values, "_capped": [],
+            "_item": {"run": {}, "results": {}, "checks": {}, "dir": name}}
+
+
+def compare_entries(entries):
+    """compare_data of made_entry runs: everything behind the reading of the folders is report's own code."""
+    held = {entry["id"]: entry for entry in entries}
+    with mock.patch.object(report, "load_run", side_effect=lambda name: {"dir": name}), \
+            mock.patch.object(report, "_run_entry", side_effect=lambda item: dict(held[item["dir"]])):
+        return report.compare_data([entry["id"] for entry in entries])
+
+
+def told(field, key):
+    value = key[field]
+    return None if value is None or field == report.SETTINGS_FIELD and value.startswith("not proven") else value
+
+
+def unlike(first, second):
+    """The fields that keep two runs apart, by the words of docs/method.md, section 9."""
+    fields = []
+    for field in RANKED_BY:
+        one, two = told(field, first), told(field, second)
+        if one is not None and two is not None and one != two \
+                or field == "save" and (one == NEW_GAME) != (two == NEW_GAME):
+            fields.append(field)
+    return fields
+
+
+def largest_sets(keys):
+    """Every largest set of places whose keys may all be ranked together; the first has the earliest places."""
+    apart = {pair for pair in itertools.combinations(range(len(keys)), 2) if unlike(keys[pair[0]], keys[pair[1]])}
+    for size in range(len(keys), 0, -1):
+        found = [places for places in itertools.combinations(range(len(keys)), size)
+                 if not apart.intersection(itertools.combinations(places, 2))]
+        if found:
+            return found
+
+
+def together(keys):
+    """What a set of runs records between them."""
+    return {field: next((value for value in (told(field, key) for key in keys) if value is not None), None)
+            for field in RANKED_BY}
+
+
+class LargestGroup(unittest.TestCase):
+    def selection(self, rng, missing):
+        """Made-up runs of a few builds that differ in a few fields; missing: how often a field is not recorded."""
+        varied = rng.sample([field for field in RANKED_BY if field != "save"], 3) + rng.choice(([], ["save"]))
+        entries = []
+        minutes = rng.sample(range(10, 60), 28)
+        for number in range(rng.randint(1, 7)):
+            for _repeat in range(rng.choice((1, 1, 2, 4))):
+                key = {field: None if rng.random() < missing else rng.choice(
+                    ("x", "x", "y", "z") if field != "save" else ("x", "y", NEW_GAME)) for field in varied}
+                if key.get(report.SETTINGS_FIELD, "") is None and rng.random() < 0.5:
+                    key[report.SETTINGS_FIELD] = "not proven: for some reason"
+                count = len(entries)
+                entries.append(made_entry("run-%02d" % count, "runner%d" % (number // 2), "b%d" % number,
+                                          rng.randrange(3000, 6000) / 100.0 + count / 1000.0,
+                                          "2026-11-07T09:%d:00Z" % minutes[count], key))
+        rng.shuffle(entries)
+        return entries
+
+    def expected(self, entries):
+        """(ranked builds, {build: fields it is left out for}, {run: fields it is left out for}, kept runs)."""
+        builds, left_runs, kept = {}, {}, []
+        for entry in sorted(entries, key=lambda entry: entry["_created"]):
+            builds.setdefault(entry["build"], []).append(entry)
+        for name, repeats in builds.items():
+            stay = [repeats[place] for place in largest_sets([entry["_key"] for entry in repeats])[0]]
+            builds[name] = together([entry["_key"] for entry in stay])
+            kept += stay
+            left_runs.update({entry["id"]: unlike(builds[name], entry["_key"])
+                              for entry in repeats if entry not in stay})
+        names = list(builds)
+        sets = largest_sets([builds[name] for name in names])
+        if len(sets) > 1:
+            fields = {field for one in names for two in names for field in unlike(builds[one], builds[two])}
+            return [], dict.fromkeys(names, [field for field in RANKED_BY if field in fields]), left_runs, kept
+        ranked = [names[place] for place in sets[0]]
+        group = together([builds[name] for name in ranked])
+        return ranked, {name: unlike(group, builds[name]) for name in names if name not in ranked}, left_runs, kept
+
+    def test_made_up_selections_are_ranked_by_the_rule(self):
+        rng = random.Random(20261228)
+        seen = {"ranked": 0, "tie": 0, "left out": 0, "repeat left out": 0}
+        for number in range(600):
+            entries = self.selection(rng, rng.choice((0.0, 0.1, 0.3, 0.6, 0.85)))
+            ranked, left, left_runs, kept = self.expected(entries)
+            answers = []
+            for _order in range(3):
+                data = compare_entries(entries)
+                note = "selection %d: %s" % (number, [(entry["id"], entry["build"], {
+                    field: value for field, value in entry["_key"].items() if value != "the same"})
+                    for entry in entries])
+                group = {item["build"] for item in data["ranking"]}
+                self.assertEqual(sorted(group), sorted(ranked), note)
+                self.assertEqual({item["build"]: item["fields"] for item in data["not_ranked"]}, left, note)
+                self.assertEqual({item["run"]: item["reason"] for item in data["excluded"]},
+                                 {run: "its conditions differ from the other repeats of its build: %s"
+                                       % ", ".join(fields) for run, fields in left_runs.items()}, note)
+                # The point of it all: no two recorded values of any condition among the runs that are ranked.
+                members = [entry["_key"] for entry in kept if entry["build"] in group]
+                for field in RANKED_BY:
+                    self.assertLessEqual(len({told(field, key) for key in members} - {None}), 1, note)
+                answers.append((data["ranking"], data["lead"], data["zone_leads"],
+                                sorted(data["not_ranked"], key=lambda item: item["build"]),
+                                sorted(data["excluded"], key=lambda item: item["run"])))
+                rng.shuffle(entries)
+            self.assertEqual(answers[1:], answers[:-1], note)
+            seen["ranked"] += len(ranked) > 1
+            seen["tie"] += not ranked
+            seen["left out"] += bool(ranked and left)
+            seen["repeat left out"] += bool(left_runs)
+        self.assertGreater(min(seen.values()), 60, seen)
+
+    def test_with_every_condition_recorded_the_answer_is_the_one_of_before(self):
+        """The rule as it is without missing values: builds with the same values are a group, and the largest is
+        ranked when it is the only largest one. Its order and its words stay."""
+        rng = random.Random(20261229)
+        ties = 0
+        for number in range(300):
+            entries = self.selection(rng, 0.0)
+            data = compare_entries(entries)
+            repeats, builds = {}, {}
+            for entry in sorted(entries, key=lambda entry: entry["_created"]):
+                same = repeats.setdefault(entry["build"], {})
+                same.setdefault(tuple(entry["_key"][field] for field in RANKED_BY), []).append(entry["id"])
+            for entry in entries:                       # in the order of the selection
+                builds[entry["build"]] = max(repeats[entry["build"]], key=lambda values: len(
+                    repeats[entry["build"]][values]))
+            groups = {}
+            for build, values in builds.items():
+                groups.setdefault(values, []).append(build)
+            by_size = sorted(groups.items(), key=lambda item: -len(item[1]))
+            wanted = []
+            if len(by_size) > 1 and len(by_size[0][1]) == len(by_size[1][1]):
+                ties += 1
+                fields = [field for place, field in enumerate(RANKED_BY) if len({key[place] for key in groups}) > 1]
+                wanted = [(build, fields, "not ranked: the builds differ in %s, and no group of builds with equal "
+                                          "conditions is the largest" % report._and(fields)) for build in builds]
+                self.assertEqual(data["ranking"], [])
+            else:
+                self.assertEqual(sorted(item["build"] for item in data["ranking"]), sorted(by_size[0][1]), number)
+                for values, members in by_size[1:]:
+                    fields = [field for field, one, two in zip(RANKED_BY, values, by_size[0][0]) if one != two]
+                    wanted += [(build, fields, "not ranked: %s differ%s" % (
+                        report._and(fields), "s" if len(fields) == 1 else "")) for build in members]
+            self.assertEqual([(item["build"], item["fields"], item["reason"]) for item in data["not_ranked"]], wanted,
+                             number)
+            self.assertEqual({run["id"] for run in data["runs"] if run["used"]},
+                             {run for build, values in builds.items() for run in repeats[build][values]}, number)
+        self.assertGreater(ties, 40)
+
+    def test_many_builds(self):
+        # 200 builds with 40 different sets of conditions, and a selection in which each run records one condition
+        # only: 3 ^ 17 groups are equally large there, so an answer that tried them all would never come.
+        rng = random.Random(4)
+        for missing in (0.2, 0.7, 0.9):
+            kinds = [{field: None if rng.random() < missing else rng.choice("xyz") for field in RANKED_BY}
+                     for _kind in range(40)]
+            entries = [made_entry("run-%03d" % number, "runner%d" % number, "b", 40.0 + number / 100.0,
+                                  "2026-11-07T09:00:%03dZ" % number, rng.choice(kinds)) for number in range(200)]
+            data = compare_entries(entries)
+            self.assertEqual(len(data["ranking"]) + len(data["not_ranked"]), 200)
+            group = {item["runner"] for item in data["ranking"]}
+            members = [entry["_key"] for entry in entries if entry["runner"] in group]
+            for first, second in itertools.combinations(members, 2):
+                self.assertEqual(unlike(first, second), [])
+        nothing = dict.fromkeys(RANKED_BY)
+        entries = [made_entry("run-%s-%s" % (place, value), "runner-%s-%s" % (place, value), "b", 40.0 + place, "",
+                              dict(nothing, **{field: value}))
+                   for place, field in enumerate(RANKED_BY) for value in "xyz"]
+        data = compare_entries(entries)
+        self.assertEqual((data["ranking"], len(data["not_ranked"])), ([], 51))
+        self.assertTrue(data["not_ranked"][0]["reason"].endswith(
+            "; 51 builds fit more than one group, because not all of their conditions are known (%s)"
+            % report._and(RANKED_BY)), data["not_ranked"][0]["reason"])
 
 
 # ---- golden data: what this code makes of the runs that exist (tests/fixtures/compare/golden)
