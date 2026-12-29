@@ -5,6 +5,7 @@ launcher's runtime\\ folder)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
 
 import io
 import json
@@ -15,8 +16,9 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import (events, fake_runner, firstrun, jobs, lock, paths, playthrough, runone, tasks, timed,
-                    winutil)
+import pe_builder
+from rbench import (display, events, fake_runner, firstrun, jobs, library, lock, paths, playthrough, runone, tasks,
+                    timed, winutil)
 
 
 class PlayOnce(unittest.TestCase):
@@ -211,6 +213,69 @@ class PlayOnce(unittest.TestCase):
         with core_support.stub_modules():
             checks = {check["id"]: check for check in runone.preflight(self.cfg, "alder")}
         self.assertTrue(checks["lock"]["detail"].startswith("a game that Play started is running: LIVE-RUN.lock"))
+
+
+class NvidiaProfileOfARealStart(unittest.TestCase):
+    """A runner of the real library outside fake mode, up to the start of its program, for which Python stands in."""
+
+    def setUp(self):
+        self.work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, self.work)
+        game = pe_builder.write_file(os.path.join(self.work, "game.exe"), b"MZ constructed game")
+        self.cfg = core_support.fake_config(self.work, fake=False, game_exe=game)
+        self.added = library.add_picked(self.cfg, pe_builder.write_runner_folder(
+            os.path.join(self.work, "src", "alder"), d3d12=620,
+            extra=[b"nvprofile", b"3 nothing to do on this PC, 4 (`--check`) not set"]))
+
+    def play(self, *codes, cancelled=False):
+        """One play, with the runner's answers in this order: what was started and what is known then. cancelled: rbench
+        is closed when the runner has just ended."""
+        order, codes, cancel = [], list(codes), threading.Event()
+
+        def look(exe, environ):
+            order.append(os.path.basename(exe))
+            return codes.pop(0)
+
+        def start(cfg, command, env, cwd, job, stdout=None):
+            order.append(command[1])
+            return subprocess.Popen([sys.executable, "-I", "-c", "pass"], stdout=stdout), True
+
+        def after(log):
+            order.append("saves back")
+            if cancelled:
+                cancel.set()
+
+        out = io.StringIO()
+        with mock.patch.object(library, "_run_look", look), mock.patch.object(runone, "spawn_process", start), \
+                mock.patch.object(runone, "gpu_vendor", return_value="nvidia"):
+            result = runone.play_once(self.cfg, self.added["runner"], out=out, cancel=cancel, after=after)
+        self.assertEqual((result["exit_code"], codes), (0, []), out.getvalue())
+        entry = library.get_runner(self.cfg, self.added["runner"])["nvprofile"][self.added["build"]]
+        return order, (entry["state"], entry["by"]), "its NVIDIA profile is not set" in out.getvalue()
+
+    def test_play_asks_the_runner_first_and_starts_it_whatever_it_says(self):
+        self.assertEqual(self.play(0), (["alder.exe", "run", "saves back"], ("set", "runner"), False))
+
+    def test_a_runner_that_set_it_in_its_own_box_is_asked_again_after_the_play(self):
+        # Live: the box came, its "Yes" set the profile, and rbench went on saying that it was not set.
+        order = ["alder.exe", "run", "saves back", "alder.exe"]
+        self.assertEqual(self.play(4, 0), (order, ("set", "runner"), True))
+        self.assertEqual(self.play(4, 4), (order, ("unset", "runner"), True))
+
+    def test_a_play_that_is_cancelled_starts_nothing_after_it(self):
+        order, known, _said = self.play(4, cancelled=True)
+        self.assertEqual((order, known), (["alder.exe", "run", "saves back"], ("unset", "runner")))
+
+    def test_the_preflight_offers_it_without_starting_anything(self):
+        with core_support.stub_modules(), mock.patch.object(library, "_run_look") as look, \
+                mock.patch.object(runone, "gpu_vendor", return_value="nvidia"), \
+                mock.patch.object(winutil, "display_state", return_value=display.fake_state("open")):
+            checks = runone.preflight(self.cfg, self.added["runner"], "shvi")
+        found = [check for check in checks if check["id"].startswith("nvprofile-")]
+        self.assertEqual([(check["id"], check["state"], check["build"]) for check in found],
+                         [("nvprofile-" + self.added["runner"], "note", self.added["build"])])
+        self.assertIn("rbench has not set", found[0]["detail"])
+        look.assert_not_called()
 
 
 class WhereAPlayStarts(unittest.TestCase):

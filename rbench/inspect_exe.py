@@ -64,7 +64,12 @@ _FEATURES = {
     "frame_capture": (b"--frame-capture",),
     "birch_env_file": (b"birch.env",),
     "pipeline_lists": (b"pipeline-lists",),
-    "nvprofile": (b"nvprofile",),
+    # The command's name, not that of a source file or module (src\\nvprofile.rs, alder::nvprofile): a program keeps
+    # those as texts too, also one whose command has another name.
+    "nvprofile": (re.compile(rb"nvprofile(?!\.rs|::)(?<![\\/]nvprofile)(?<!::nvprofile)"),),
+    # The program's own help says that its command nvprofile has the option --check, whose exit code 4 means "not set"
+    # (library.look_nvprofile). "--check" alone would not say that: a program has it for other commands too.
+    "nvprofile_check": (b"4 (`--check`) not set",),
     # The program loads <its folder>\\xinput1_4.dll itself (it logs this when that fails): with a delay import, the
     # proxy still gets in, only later than through a static import.
     "xinput_self_load": (b"XInput proxy failed to load",),
@@ -332,7 +337,7 @@ def inspect_bytes(data, exe_name="program.exe"):
     ids = build_ids(data, stem, result["prefix"])
     result["build_ids"] = ids
     result["build_id"] = ids[0] if ids else None
-    result["features"] = {key: any(needle in data for needle in needles) for key, needles in _FEATURES.items()}
+    result["features"] = {key: _has(data, key) for key in _FEATURES}
     if result["prefix"]:
         result["features"]["mods_loader"] = (result["prefix"] + "_MODS_DIR").encode("ascii") in data
 
@@ -395,6 +400,21 @@ def _refused(name, why):
             "exe_name": name, "sha256": None, "bytes": None, "machine": None, "subsystem": None, "is_dll": None,
             "d3d12_sdk_version": None, "d3d12_sdk_path": None, "imports_xinput": False, "prefix": None,
             "build_id": None, "build_ids": [], "features": {}, "profile": None, "family": None}
+
+
+def _has(data, feature):
+    return any(needle in data if isinstance(needle, bytes) else bool(needle.search(data))
+               for needle in _FEATURES[feature])
+
+
+def says(path, feature):
+    """Whether the program at path has a text of that feature: for a build whose record is older than the feature."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_BYTES)
+    except OSError:
+        return False
+    return _has(data, feature)
 
 
 def sdk_version_of_runtime(path):

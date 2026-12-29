@@ -770,9 +770,12 @@ class Api:
         library = _module("library")
         runners = _module("runners")
         found = []
+        nvidia = self.gpu()["vendor"] == "nvidia"
         for entry in library.list_runners(self.cfg):
             item = dict(entry)
             item["kind"] = "library"
+            if not nvidia:
+                item["builds"] = [dict(build, nvprofile_hint=None) for build in item["builds"]]
             found.append(item)
         known = {item["id"] for item in found}
         colors = {item.get("color") for item in found}

@@ -289,6 +289,7 @@ class Contract(unittest.TestCase):
                  "update", "cache_bytes", "nvprofile")
             for build in item["builds"]:
                 keys(self, build, "key", "label", "exe_sha256", "added_utc")
+        keys(self, by_id[self.runner]["builds"][0], "nvprofile_hint")
         self.assertEqual(by_id[self.runner]["kind"], "library")
         self.assertEqual(by_id[self.runner]["builds"][0]["key"], self.build)
         self.assertEqual(by_id["alder"]["kind"], "fake")
@@ -1241,6 +1242,17 @@ class PickedVersion(unittest.TestCase):
             with self.subTest(folder=folder):
                 result = self.add(folder, **extra)
                 self.assertRegex(result["label"], r"^birch\.exe \(picked, exe [0-9a-f]{8}\)$")
+
+
+class NvidiaProfileOffer(unittest.TestCase):
+    def test_the_list_offers_the_profile_only_on_an_nvidia_card(self):
+        env = Env(self)
+        added, _exe = env.add_runner("alder", extra=[b"nvprofile"])
+        for vendor, offered in (("nvidia", True), ("amd", False), ("unknown", False)):
+            with mock.patch.object(api.Api, "gpu", return_value={"vendor": vendor}):
+                _code, listed, _ = env.call("GET", "/api/runners")
+            [build] = next(item for item in listed if item["id"] == added["runner"])["builds"]
+            self.assertEqual(bool(build["nvprofile_hint"]), offered, vendor)
 
 
 class JobsAndTasks(unittest.TestCase):

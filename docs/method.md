@@ -494,8 +494,8 @@ files, it is a field of the comparison's conditions.
   of the output's size on the graphics card that renders removes this.
 - **Frame cap.** The runners hold every frame to the title's interval and cannot exceed 60 fps. The `cap` check and
   the comparison catch zones where a cap shaped the result.
-- **Runner rights.** Runners started with standard rights do not write NVIDIA's shader-heap driver profile unless it
-  is applied once per build; the check `runner.nvprofile` and the field "runner rights" show it.
+- **Runner rights.** Runners started with standard rights do not write NVIDIA's shader-heap driver profile; "Apply
+  NVIDIA profile" (Runners) lets them. The check `runner.nvprofile` and the field "runner rights" show how a run was.
 - **The laptop's lid.** A closed laptop cools differently from an open one; the lid is a blocking field.
 - **What the runners are**: their shader and pipeline handling, ray-tracing structure builds, texture streaming and
   memory budgets differ. That is what the benchmark measures.

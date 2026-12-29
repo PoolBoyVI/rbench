@@ -18,7 +18,7 @@
                        "capture-leftover": "No frame capture left over from an earlier run", job: "No other job is running",
                        "analysis-modules": "Analysis modules", proxy: "Flight hook loader"};
   // Checks made once per runner carry its id after a fixed start: "host-<runner>" is that runner's host folder.
-  const CHECK_PREFIXES = [["host-", "Runner host folder"], ["first-start-", "First start of this build"], ["cache-", "Shader cache"]];
+  const CHECK_PREFIXES = [["host-", "Runner host folder"], ["first-start-", "First start of this build"], ["cache-", "Shader cache"], ["nvprofile-", "NVIDIA profile"]];
   const checkTitle = id => {
     if (CHECK_WORDS[id]) return CHECK_WORDS[id];
     for (const [start, words] of CHECK_PREFIXES) if (String(id).startsWith(start)) return `${words} (${RB.nameOf(String(id).slice(start.length))})`;
@@ -70,17 +70,23 @@
       for (const check of runner.checks || []) {
         const entry = byId.get(check.id) || {id: check.id, state: "skip", details: []};
         if ((STATE_ORDER[check.state] || 0) > (STATE_ORDER[entry.state] || 0) || entry.state === "skip" && check.state !== "skip") entry.state = check.state;
-        entry.details.push({runner: runner.runner, state: check.state, detail: check.detail});
+        entry.details.push({runner: runner.runner, state: check.state, detail: check.detail, build: check.build});
         byId.set(check.id, entry);
       }
     }
     const lines = [];
     for (const entry of byId.values()) {
+      // A line with something to press stands before the ones that only report.
+      if (String(entry.id).startsWith("nvprofile-")) {
+        const {runner, build, detail} = entry.details[0];
+        lines.push({order: STATE_ORDER.todo, line: RB.nvidiaLine(runner, build, detail)});
+        continue;
+      }
       const distinct = [...new Set(entry.details.map(d => d.detail))];
       const detail = distinct.length <= 1 ? distinct[0] : entry.details.filter(d => d.state !== "skip" || entry.state === "skip")
         .map(d => `${RB.nameOf(d.runner)}: ${d.detail}`).join("; ");
       const kind = {ok: "good", fail: "crit", warn: "warn", skip: "info"}[entry.state] || "info";
-      lines.push({kind, order: STATE_ORDER[entry.state] || 0, line: RB.statusLine(kind,
+      lines.push({order: STATE_ORDER[entry.state] || 0, line: RB.statusLine(kind,
         `${checkTitle(entry.id)}${entry.state === "skip" ? " (not checked)" : ""}`, detail)});
     }
     lines.sort((a, b) => b.order - a.order);

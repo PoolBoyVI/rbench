@@ -2432,6 +2432,11 @@ class NvProfile(Base):
         self.assertIn("changed since it was added", str(caught.exception))
         self.assertEqual(fake.calls, [])
 
+    def test_after_a_failure_it_does_not_say_that_all_is_well_without_it(self):
+        # The offer says that a runner can be slower or crash without it, on the same line of the page.
+        self.assertIn("slower or crash", library.NVPROFILE_TEXT[1][1])
+        self.assertNotIn("work without it", library.NVPROFILE_TEXT[1][1])
+
     def test_declined_prompt(self):
         fake = ChildElevation(raises=elevate.ElevationDeclined("the administrator prompt was declined"))
         result = self.apply(fake)
@@ -2474,6 +2479,282 @@ class NvProfile(Base):
             with self.assertRaises(library.Busy):
                 library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
         self.assertEqual(fake.calls, [])
+
+
+# What a program says that can tell whether its profile is set, and one that has "--check" for something else.
+NV_TELLS = (b"nvprofile", b"3 nothing to do on this PC, 4 (`--check`) not set")
+NV_OTHER = (b"nvprofile", b"worker requires --check")
+
+
+class NvProfileLook(Base):
+    """A program that can tell is asked whether its NVIDIA profile is set, without administrator rights."""
+
+    def setUp(self):
+        super().setUp()
+        self.started = []                  # what was started, in this order: ("look" or "admin", arguments)
+        self.looks, self.code = [], 4      # what elevate.spawn got; the exit code of the look
+        self.meanwhile = None              # what happens while Windows asks for administrator rights, or the error
+        for target, name, value in ((elevate, "spawn", self.spawn), (elevate, "run_elevated", self.elevated),
+                                    (elevate, "wait_handle", lambda handle, timeout_s: 0),
+                                    (winutil, "kill_on_close_job", lambda: 11),
+                                    (winutil, "close_handle", lambda handle: None)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def elevated(self, exe, args, owner_hwnd=None):
+        self.started.append(("admin", args))
+        if isinstance(self.meanwhile, Exception):
+            raise self.meanwhile
+        if self.meanwhile:
+            self.meanwhile()
+        return 7
+
+    def spawn(self, command, env, cwd, **options):
+        self.started.append(("look", command[1:]))
+        self.looks.append((command[0], env, cwd, options))
+        if isinstance(self.code, Exception):
+            raise self.code
+        return mock.MagicMock(__enter__=lambda process: process, wait=lambda timeout: self.code)
+
+    def have(self, name, extra=NV_TELLS, **options):
+        return self.add(name, d3d12=620, extra=list(extra), **options)[0]
+
+    def entry(self, added):
+        return (library.get_runner(self.cfg, added["runner"])["nvprofile"].get(added["build"]) or {})
+
+    def apply(self, added):
+        self.started.clear()
+        return library.apply_nvprofile(self.cfg, added["runner"], added["build"])
+
+    def test_no_administrator_prompt_when_the_runner_says_that_it_is_set(self):
+        added = self.have("alder")
+        for code, state in ((0, "set"), (3, "nothing_to_do")):
+            self.code = code
+            result = self.apply(added)
+            self.assertEqual((result["code"], result["state"]), (code, state))
+            self.assertEqual(self.started, [("look", ["nvprofile", "--check"])])
+            entry = self.entry(added)
+            self.assertEqual((entry["state"], entry["code"], entry["by"]), (state, code, "runner"))
+        self.assertIn("nothing was changed", library.NVPROFILE_LOOK[0][1])
+
+    def test_it_is_applied_when_the_runner_says_that_it_is_not_set_or_gives_no_answer(self):
+        added = self.have("alder")
+        for code in (4, 1, 2, None, OSError("no start"), subprocess.TimeoutExpired("alder.exe", 15)):
+            with self.subTest(code=code):
+                self.code = code
+                self.assertEqual(self.apply(added)["state"], "set")
+                self.assertEqual(self.started, [("look", ["nvprofile", "--check"]), ("admin", ["nvprofile"])])
+                self.assertNotIn("by", self.entry(added), "this is what rbench did")
+
+    def test_the_look_gets_standard_rights_and_none_of_the_familys_variables(self):
+        added = self.have("alder")
+        with mock.patch.dict(os.environ, {"LARP_DATA_DIR": "x", "RBENCH_LEFT": "x", "KEPT_BY_ALL": "x"}):
+            self.apply(added)
+        exe, env, cwd, options = self.looks[0]
+        self.assertEqual(exe, os.path.join(library.hosts_dir(self.cfg, added["runner"]),
+                                           "%s-shvi" % added["build"], "alder.exe"))
+        self.assertEqual((cwd, options["rights"], options["job"]), (os.path.dirname(exe), "standard", 11))
+        self.assertEqual([name for name in ("LARP_DATA_DIR", "KEPT_BY_ALL") if name in env], ["KEPT_BY_ALL"])
+
+    def test_a_program_that_does_not_name_the_option_is_never_started_with_it(self):
+        # It could set the profile, or start the game: nobody knows what it does with the option.
+        added = self.have("birch", NV_OTHER, exe_name="birch.exe")
+        exe = os.path.join(library.payload_dir(self.cfg, added["runner"], added["build"]), "birch.exe")
+        self.assertIsNone(library.look_nvprofile(self.cfg, added["runner"], added["build"], exe))
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.apply(added)["state"], "set")
+        self.assertEqual(self.started, [("admin", ["nvprofile"])])
+
+    def test_a_build_added_before_rbench_looked_for_the_option_is_read_again(self):
+        for name, extra, asked in (("alder", NV_TELLS, True), ("birch", NV_OTHER, False)):
+            added = self.have(name, extra, exe_name=name + ".exe")
+            path = os.path.join(library.build_dir(self.cfg, added["runner"], added["build"]), "build.json")
+            with open(path, encoding="utf-8") as handle:
+                build = json.load(handle)
+            del build["exe"]["features"]["nvprofile_check"]
+            library.write_json(path, build)
+            self.apply(added)
+            self.assertEqual(("look", ["nvprofile", "--check"]) in self.started, asked, name)
+
+    def test_such_a_build_is_not_started_when_only_a_source_file_has_the_commands_name(self):
+        # Its record says that the program knows the command: rbench then took the file's name for it.
+        added = self.have("alder", [b"nv-profile", b"apps\\alder\\src\\nvprofile.rs"])
+        path = os.path.join(library.build_dir(self.cfg, added["runner"], added["build"]), "build.json")
+        build = library.read_json(path)
+        del build["exe"]["features"]["nvprofile_check"]
+        build["exe"]["features"]["nvprofile"] = True
+        library.write_json(path, build)
+        with self.assertRaisesRegex(library.Refused, "no nvprofile command"):
+            self.apply(added)
+        self.assertEqual(self.started, [])
+
+    def test_a_program_that_does_not_end_is_waited_for_a_while_and_then_ended(self):
+        waited, closed = [], []
+
+        def wait(timeout=None):
+            waited.append(timeout)
+            raise subprocess.TimeoutExpired("alder.exe", timeout)
+
+        process = mock.MagicMock(wait=wait)
+        process.__enter__.return_value = process
+        with mock.patch.object(elevate, "spawn", lambda *args, **options: process), \
+                mock.patch.object(winutil, "close_handle", closed.append):
+            self.assertIsNone(library._run_look("alder.exe", {}))
+        self.assertEqual((waited, closed), ([library.NVPROFILE_LOOK_TIMEOUT_S], [11]), "closing the job ends it")
+        self.assertLessEqual(library.NVPROFILE_LOOK_TIMEOUT_S, 30)
+
+    def test_what_is_known_stays_when_no_program_was_started(self):
+        # A declined prompt, and a start that failed, changed nothing: a profile that was set still is.
+        for error, state in ((elevate.ElevationDeclined("no"), "declined"), (OSError(5, "no access"), "failed")):
+            with self.subTest(state=state):
+                added = self.have(state, NV_OTHER, exe_name=state + ".exe")
+                self.meanwhile = error
+                self.assertEqual(self.apply(added)["state"], state)
+                self.assertEqual(self.entry(added)["state"], state, "nothing else was known")
+                self.meanwhile = None
+                self.assertEqual(self.apply(added)["state"], "set")
+                self.meanwhile = error
+                self.assertEqual(self.apply(added)["state"], state)
+                self.assertEqual((self.entry(added)["state"], self.entry(added)["code"]), ("set", 0))
+                self.assertIsNone(library.nvprofile_hint(self.cfg, added["runner"], added["build"]))
+
+    def test_a_second_press_while_the_first_is_under_way_asks_for_no_second_prompt(self):
+        added, said = self.have("alder"), []
+
+        def again():
+            with self.assertRaises(library.Refused) as caught:
+                library.apply_nvprofile(self.cfg, added["runner"], added["build"])
+            said.append(str(caught.exception))
+
+        self.meanwhile = again
+        self.assertEqual(self.apply(added)["state"], "set")
+        self.assertEqual(self.started, [("look", ["nvprofile", "--check"]), ("admin", ["nvprofile"])])
+        self.assertIn("already", said[0])
+        self.meanwhile = None
+        self.assertEqual(self.apply(added)["state"], "set", "the next press works again")
+
+    def test_without_the_direct3d_runtime_it_is_refused_in_plain_words(self):
+        added, _ = self.add("alder", extra=[b"nvprofile"])
+        with self.assertRaisesRegex(library.Refused, "^the Direct3D 12 runtime is not installed.*install it in"):
+            self.apply(added)
+        self.assertEqual(self.started, [])
+
+    def test_what_was_known_stays_when_the_runner_gives_no_answer(self):
+        added = self.have("alder")
+        self.apply(added)
+        before = self.entry(added)
+        self.code = 1
+        exe = self.looks[0][0]
+        self.assertIsNone(library.look_nvprofile(self.cfg, added["runner"], added["build"], exe))
+        self.assertEqual(self.entry(added), before)
+        self.code = 4
+        self.assertEqual(library.look_nvprofile(self.cfg, added["runner"], added["build"], exe)["state"], "unset")
+        self.assertEqual(self.entry(added)["state"], "unset", "a driver installed anew has lost it")
+
+
+@unittest.skipUnless(os.name == "nt", "starts a program with Windows' own calls")
+class NvProfileLookOnWindows(unittest.TestCase):
+    def test_the_exit_code_of_a_program_that_really_runs(self):
+        # Python stands in for the runner: it looks for a script named "nvprofile" and ends with 2.
+        self.assertEqual(library._run_look(sys.executable, dict(os.environ)), 2)
+        self.assertIsNone(library._run_look(os.path.join(HERE, "no-such-program.exe"), dict(os.environ)))
+
+
+class NvProfileHint(Base):
+    """What rbench says before the first start of a build that can have an NVIDIA profile."""
+
+    def setUp(self):
+        super().setUp()
+        self.minute = 0
+        patcher = mock.patch.object(library, "_now", self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def now(self):
+        self.minute += 1                    # every answer is newer than the one before
+        return "2026-12-01T10:%02d:00Z" % self.minute
+
+    def known(self, added, **entry):
+        library._keep_nvprofile(self.cfg, added["runner"], added["build"], **entry)
+
+    def hint(self, added):
+        hint = library.nvprofile_hint(self.cfg, added["runner"], added["build"])
+        listed = next(item for item in library.list_runners(self.cfg) if item["id"] == added["runner"])
+        self.assertEqual(next(build for build in listed["builds"] if build["key"] == added["build"])["nvprofile_hint"],
+                         hint, "the runners' list says the same")
+        return hint
+
+    def test_until_it_was_applied_or_the_runner_says_that_it_is_not_set(self):
+        plain, _ = self.add("spruce", exe_name="spruce.exe")
+        self.assertIsNone(self.hint(plain), "the program has no such command")
+        added, _ = self.add("alder", extra=[b"nvprofile"])
+        for state, says in ((None, "rbench has not set"), ("declined", "rbench has not set"),
+                            ("unset", "When rbench last asked the runner, it said that its NVIDIA profile was not"),
+                            ("set", None), ("nothing_to_do", None), ("failed", None),
+                            ("needs_admin", None)):
+            with self.subTest(state=state):
+                if state:
+                    self.known(added, state=state, code=None)
+                hint = self.hint(added)
+                self.assertEqual(hint is None, says is None, hint)
+                if says:
+                    self.assertTrue(hint.startswith(says), hint)
+                    self.assertIn("Windows asks once for administrator rights", hint)
+
+    def test_after_an_update_it_goes_by_the_programs_file_name(self):
+        exe = self.runner_folder("alder", extra=[b"nvprofile"])
+        first = library.add_picked(self.cfg, exe)
+        self.known(first, state="set", code=0)
+        for name, holds in (("Alder.exe", True), ("other.exe", False)):
+            with self.subTest(name=name):
+                newer = self.runner_folder("newer-" + name, exe_name=name, extra=[b"nvprofile", name.encode()])
+                added = library.add_picked(self.cfg, newer, runner_id=first["runner"])
+                build = library.get_build(self.cfg, first["runner"], first["build"])
+                shown = library.list_runners(self.cfg)[0]["nvprofile"][added["build"]]
+                self.assertEqual(shown.get("with"), build["label"] if holds else None)
+                hint = self.hint(added)
+                self.assertEqual("was last set with %s." % build["label"] in hint, holds, hint)
+                self.assertEqual("should still hold" in hint, holds)
+                self.assertEqual("rbench has not set" in hint, not holds)
+
+    def test_the_newest_answer_for_the_programs_name_counts(self):
+        # The driver keeps one profile for the name, so three builds of one name cannot be told three things.
+        first = library.add_picked(self.cfg, self.runner_folder("alder", extra=[b"nvprofile"]))
+        second, third = [library.add_picked(self.cfg, self.runner_folder(name, extra=[b"nvprofile", name.encode()]),
+                                            runner_id=first["runner"]) for name in ("alder-2", "alder-3")]
+        label = library.get_build(self.cfg, first["runner"], first["build"])["label"]
+        asked, holds = "When rbench last asked the runner", "The runner's NVIDIA profile was last set with %s." % label
+
+        def says(*expected):
+            known = library.list_runners(self.cfg)[0]["nvprofile"]
+            for added, (state, other, begins) in zip((first, second, third), expected):
+                last, hint = known[added["build"]], self.hint(added)
+                self.assertEqual((last["state"], last.get("with")), (state, other))
+                self.assertTrue(hint is None if begins is None else hint.startswith(begins), hint)
+
+        self.known(first, state="set", code=0)
+        self.known(second, state="unset", code=4, by="runner")      # the driver was installed anew
+        newer = library.get_build(self.cfg, first["runner"], second["build"])["label"]
+        says(("unset", newer, asked), ("unset", None, asked), ("unset", newer, asked))
+        self.known(first, state="set", code=0)                      # and then it was applied again
+        says(("set", None, None), ("set", label, holds), ("set", label, holds))
+        self.known(second, state="failed", code=1)                  # which says nothing of the others
+        says(("set", None, None), ("failed", None, None), ("set", label, holds))
+        self.known(third, state="declined", code=None)              # nor does a declined prompt of anything
+        says(("set", None, None), ("failed", None, None), ("set", label, holds))
+        self.known(second, state="set", code=0)
+        says(("set", None, None), ("set", None, None), ("set", newer, "The runner's NVIDIA profile was last set"))
+
+    def test_a_damaged_entry_is_none(self):
+        added, _ = self.add("alder", extra=[b"nvprofile"])
+        for damaged in ("set", 5, [1], None, {added["build"]: "set"}, {added["build"]: [1]}, {added["build"]: None}):
+            with self.subTest(damaged=damaged):
+                record = library.get_runner(self.cfg, added["runner"])
+                library._save_runner(self.cfg, dict(record, nvprofile=damaged))
+                self.assertTrue(self.hint(added).startswith("rbench has not set"))
+                self.known(added, state="set", code=0)
+                self.assertIsNone(self.hint(added), "a new answer takes its place")
 
 
 class NvProfileWords(unittest.TestCase):

@@ -1228,6 +1228,7 @@ test("step 6 of the setup: it tells of the box a runner may open at its first st
       containers: [{path: "x", utc: "2026-12-02T11:00:00Z"}], runners: []};
   });
   assert.strictEqual(linesWith(world, "open a box of their own at their first start").length, 1);
+  assert.match(linesWith(world, "answer it there").join(), /"Apply NVIDIA profile".*run that command yourself/);
   assert.deepStrictEqual(linesWith(world, "saved 2026"),
     ["version v1, saved 2026-12-01 10:00 UTC", "saved 2026-12-02 11:00 UTC"]);
 });
@@ -2715,6 +2716,7 @@ async function releases(answers, prefill) {
   world.openAddRunner("release", null, prefill || null);
   await settle();
   const all = () => world.under(back);
+  world.dialog = back;
   world.says = (...some) => wordsOf(back).filter(line => some.some(word => line.includes(word)));
   world.in = words => all().find(el => el.tag === "button" && wordsOf(el).join("") === words);
   world.click = async words => {
@@ -3448,6 +3450,148 @@ test("Runners: the NVIDIA profile is what rbench did, never that none is set", a
     await world.press("Builds");
     assert.deepStrictEqual(says(), [words, words], state);
   }
+});
+
+test("Runners: the NVIDIA profile is what the runner says itself, or what another build of its name has", async () => {
+  const world = await updating(), says = () => {
+    const [card] = world.cards(), facts = wordsOf(card);
+    return facts[facts.indexOf("NVIDIA profile") + 1];
+  };
+  const card = world.card("alder", ["v1.1.0", "v1.0.0"], null);
+  const other = {with: "v1.0.0 (release)"};
+  for (const [last, words] of [[{state: "set", by: "runner"}, "set"], [{state: "set"}, "set by rbench"],
+    [{state: "unset", by: "runner"}, "not set when last asked"], [{}, "not set by rbench"],
+    [Object.assign({state: "set", by: "runner"}, other), "set with v1.0.0 (release)"],
+    [Object.assign({state: "unset", by: "runner"}, other), "not set when last asked"]]) {
+    world.answers["/api/runners"] = [Object.assign({}, card, {nvprofile: {"v1.1.0": last}})];
+    await world.openAgain();
+    assert.strictEqual(says(), words);
+  }
+});
+
+/** The builds of the runner alder as the list gives them, of which "old" is said to need nothing. */
+const HINT = "rbench has not set it. Windows asks once for administrator rights.";
+const HINTED = Object.assign({}, RUNNERS[0], {id: "alder", display_name: "Alder", default_build: "new",
+  builds: [{key: "new", label: "v2", nvprofile_hint: HINT}, {key: "old", label: "v1", nvprofile_hint: null}]});
+const APPLY = "/api/runners/alder/builds/new/nvprofile";
+/** The line that offers the profile, and of it its words and whether it still has the button. */
+const offerLine = (world, root) =>
+  world.under(root).find(el => el.attrs.class === "check" && wordsOf(el).includes("NVIDIA profile (Alder)"));
+const offered = (world, root) => {
+  const line = offerLine(world, root);
+  return line ? [wordsOf(line).filter(text => text !== "NVIDIA profile (Alder)")[0],
+    wordsOf(line).includes("Apply NVIDIA profile")] : null;
+};
+
+test("Add runner: its end offers the NVIDIA profile, and says what came of it", async () => {
+  const world = await releases(listed("example/alder", ["v1.0.0"]));
+  await world.lookUp("example/alder");
+  await world.click("Download and add");
+  world.answers["/api/runners"] = [HINTED];
+  await world.ends("T11", "ok", null, {runner: "alder", build: "new", added: true});
+  assert.deepStrictEqual(offered(world, world.dialog), [HINT, true]);
+  assert.deepStrictEqual(world.sent.filter(item => item.path === APPLY), [], "nothing is applied before the press");
+  world.answers[APPLY] = {state: "declined", text: "The prompt was declined."};
+  await world.click("Apply NVIDIA profile");
+  assert.deepStrictEqual(offered(world, world.dialog), ["The prompt was declined.", true], "it can be pressed again");
+  world.answers[APPLY] = {state: "set", text: "It is set."};
+  const page = world.window.document;
+  page.activeElement = world.in("Apply NVIDIA profile");
+  await world.click("Apply NVIDIA profile");
+  assert.deepStrictEqual(offered(world, world.dialog), ["It is set.", false]);
+  assert.ok(wordsOf(page.activeElement).includes("It is set."), "the button is gone: the keys go to the line");
+  assert.deepStrictEqual(world.toasts.filter(text => text.includes("It is set.")), [], "it is said once");
+});
+
+test("Add runner: closed while the NVIDIA profile is set, a message and the card say what came of it", async () => {
+  for (const [state, kind, words] of [["set", "good", "set by rbench"], ["needs_admin", "warn", "not set by rbench"]]) {
+    const world = await releases(listed("example/alder", ["v1.0.0"]));
+    await world.lookUp("example/alder");
+    await world.click("Download and add");
+    world.answers["/api/runners"] = [HINTED];
+    await world.ends("T11", "ok", null, {runner: "alder", build: "new", added: true});
+    const {post} = world.RB.api;
+    let answer = null;
+    world.RB.api.post = (path, body) => path === APPLY ? new Promise(done => { answer = done; }) : post(path, body);
+    await world.click("Apply NVIDIA profile");
+    Object.defineProperty(offerLine(world, world.dialog), "isConnected", {value: false});
+    world.RB.closeModal();
+    await world.time.tick(100);
+    world.toasts.length = 0;
+    world.answers["/api/runners"] = [Object.assign({}, HINTED, {nvprofile: {new: {state}}})];
+    const [card] = world.cards();
+    answer({state, text: "What the runner said."});
+    await settle();
+    assert.deepStrictEqual(world.toasts, [`${kind}: Alder: What the runner said.`]);
+    const facts = wordsOf(world.cards()[0]);
+    assert.strictEqual(facts[facts.indexOf("NVIDIA profile") + 1], words);
+    assert.strictEqual(world.cards()[0], card, "the card is the same one: what has the keys keeps them");
+  }
+});
+
+test("Add runner: no word of an NVIDIA profile for a build that needs none", async () => {
+  const world = await releases(listed("example/alder", ["v1.0.0"]));
+  await world.lookUp("example/alder");
+  await world.click("Download and add");
+  world.answers["/api/runners"] = [HINTED];
+  await world.ends("T11", "ok", null, {runner: "alder", build: "old", added: true});
+  assert.strictEqual(world.says("in your library").length, 1);
+  assert.strictEqual(offered(world, world.dialog), null);
+});
+
+test("step 6 of the setup: it offers the NVIDIA profile of the build that is chosen", async () => {
+  const world = await pressing("setup/profile", {"/api/runners": [HINTED],
+    "/api/setup": {steps: [{id: "profile", title: "Title profile", state: "todo", required: true}]},
+    "/api/setup/profile": {containers: [], runners: [{id: "alder", display_name: "Alder", builds: ["new", "old"]}]}});
+  const picker = world.under().find(el => el.tag === "select");
+  for (const [build, says] of [["new", [HINT, true]], ["old", null], ["new", [HINT, true]]]) {
+    picker.value = `alder|${build}`;
+    picker.heard.change[0]();
+    assert.deepStrictEqual(offered(world), says, build);
+  }
+});
+
+test("the Run tab's preflight offers the NVIDIA profile before the lines that only report", async () => {
+  const checks = [{id: "vendor", state: "ok", detail: "hook pack verified"},
+                  {id: "cache-alder", state: "note", detail: "no cache yet"},
+                  {id: "nvprofile-alder", state: "note", detail: HINT, build: "new"}];
+  const world = await pressing("run", {
+    "/api/runners": [HINTED], "/api/settings": {defaults: {}}, "/api/own-settings": {runners: []},
+    "/api/timed": {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60}, countdown: {default: 10}},
+    "/api/jobs/plan": {ok: true, runs: [{runner: "alder"}], preflight: [{runner: "alder", checks}]},
+    [APPLY]: {state: "set", text: "It is set."}});
+  await world.time.tick(2000);
+  assert.deepStrictEqual(offered(world), [HINT, true]);
+  const lines = shows(world);
+  assert.ok(lines.indexOf(HINT) < lines.indexOf("hook pack verified"));
+  const toasts = [];
+  world.RB.toast = (kind, text) => toasts.push(`${kind}: ${text}`);
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get() { return world.under().includes(this); }});
+  await world.press("Apply NVIDIA profile");
+  assert.deepStrictEqual([offered(world), toasts], [["It is set.", false], []]);
+});
+
+test("the Run tab: a new plan while the NVIDIA profile is set, a message says what came of it", async () => {
+  let answer = null;
+  const checks = [{id: "nvprofile-alder", state: "note", detail: HINT, build: "new"}];
+  const world = await pressing("run", {
+    "/api/runners": [HINTED], "/api/settings": {defaults: {}}, "/api/own-settings": {runners: []},
+    "/api/timed": {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60}, countdown: {default: 10}},
+    "/api/jobs/plan": {ok: true, runs: [{runner: "alder"}], preflight: [{runner: "alder", checks}]}});
+  await world.time.tick(2000);
+  const {post} = world.RB.api, toasts = [], drawn = [];
+  world.RB.api.post = (path, body) => path === APPLY ? new Promise(done => { answer = done; }) : post(path, body);
+  world.RB.toast = (kind, text) => toasts.push(`${kind}: ${text}`);
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get() { return world.under().includes(this); }});
+  await world.press("Apply NVIDIA profile");
+  const label = world.under().find(el => el.tag === "input" && el.attrs.type === "checkbox");
+  label.heard.change[0]({target: label});
+  await world.time.tick(2000);
+  const {render} = world.RB;
+  world.RB.render = () => { drawn.push("again"); render(); };
+  answer({state: "set", text: "It is set."});
+  await settle();
+  assert.deepStrictEqual([toasts, drawn], [["good: Alder: It is set."], []], "what is filled in stays as it is");
 });
 
 test("Runners: the open table of builds changes with them, never under a dialog, and keeps the keys", async () => {

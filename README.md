@@ -140,7 +140,8 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
 5. **First runner.** Add at least one runner (see [Add runners](#add-runners)).
 6. **Title profile.** The game asks for its terms and brightness on its first start. rbench needs a settings profile
    in which you answered them yourself: pick one that rbench found, or "Play once" starts a runner in a fresh folder,
-   you answer those screens and quit, and rbench takes a copy.
+   you answer those screens and quit, and rbench takes a copy. On an NVIDIA card the step offers the runner's NVIDIA
+   profile before that ([Add runners](#add-runners)).
 7. **Benchmark save.** Pick a manual save made in free roam (autosaves are marked as a poor choice). No usable save?
    "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. Or use the
    ready-made save, or import one from a folder.
@@ -187,8 +188,10 @@ name, and flies every runner of the family with one profile: the prefix the prog
 shares, and the settings the program itself knows. A program it cannot fly is refused, and rbench says in plain words
 why and what you can do instead.
 
-Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
-build (one administrator prompt) lets the runner set it; results show whether it was set.
+On NVIDIA cards some runners want more of the driver's memory for shaders than NVIDIA gives a program by itself, and
+with standard rights they cannot set that. "Apply NVIDIA profile" lets the runner's own program set it, with one
+administrator prompt. rbench offers it before the first start: when you have added such a runner, in setup step 6 and
+in the preflight of a run. You can go on without it; results show whether it was set.
 
 ### Play your own game
 
@@ -341,7 +344,8 @@ graphics driver settings) except the NVIDIA profile when you apply it.
   that listens on `127.0.0.1` only (a one-time secret and a session cookie; no other PC can reach it).
 - **Runners** start with standard rights (also when rbench itself runs as administrator, unless you change that in
   Settings, Runs) inside a Windows job object, so they end when rbench ends. While a run is live, rbench keeps the
-  PC awake, and it stops the run at once when the game or another runner is started.
+  PC awake, and it stops the run at once when the game or another runner is started. The one exception is "Apply NVIDIA
+  profile": when you press it, the runner's own command for that runs once with administrator rights.
 - **Frame capture:** `rbench-capture.exe` is the only part with administrator rights (one prompt per app session).
   It runs only the bundled, signature-checked PresentMon, which records the frames of processes with the runner's
   program name in an event-trace session named `rbench_pm_frames`; it takes no program, path or switch from the app.

@@ -69,7 +69,9 @@ wizard again on the next start.
    finds (newest first), for example in the folders of earlier "Play once" starts. None? "Play once" starts the chosen
    runner build normally (no hook, no plugin, no capture) in a fresh folder; accept the terms, set the brightness,
    quit the game, and rbench takes a copy (a snapshot). Your own folders are only read. Some runners open a box of
-   their own at their first start, for example about an NVIDIA setting: see [Troubleshooting](#troubleshooting).
+   their own at their first start, for example about an NVIDIA setting: see [Troubleshooting](#troubleshooting). On an
+   NVIDIA card the step offers "Apply NVIDIA profile" for the chosen build when its program has a command for it: press
+   it before "Play once", so that the runner need not ask ([Builds and actions](#builds-and-actions)).
 7. **Benchmark save.** The step lists the save slots it finds, for example in the folders of earlier "Play once"
    starts, with title, date and version; autosaves are marked as a poor choice. Pick a **manual save made in free
    roam, outside a mission**: rbench snapshots the slot. No usable slot? "Play once to make a save" starts the runner
@@ -92,13 +94,16 @@ wizard again on the next start.
 ## Runners
 
 One card per runner: its name and colour, where its builds come from (release, source, picked program), its current
-build and version, its profile, its cache size, an update badge, and what "Apply NVIDIA profile" last did ("not set by
-rbench" says only that: the runner, or you, may have set it).
+build and version, its profile, its cache size, an update badge, and its NVIDIA profile. There "set" and "not set when
+last asked" are what the runner itself said last; "set by rbench" and "not set by rbench" are what "Apply NVIDIA
+profile" did, because not every runner can tell (then the runner, or you, may have set it). "Set with" and a version
+names another build of the runner whose program has the same file name: it shares the setting.
 "Builds" on the card lists its builds. Every result names the exact build it was made with.
 
 ### Add a runner
 
-"Add runner" opens a dialog with four tabs.
+"Add runner" opens a dialog with four tabs. On an NVIDIA card its end offers "Apply NVIDIA profile" when the program
+has a command for it: best pressed before the runner's first start ([Builds and actions](#builds-and-actions)).
 
 **Pick program.** Choose the runner's `.exe`. If the game is running, **Use a game that is running** lists the
 running programs that rbench can fly and fills the path in for you; after adding it, close the game, because rbench
@@ -232,11 +237,24 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   same program again, and it goes on with them. Another runner of the same name does not take them over.
 - **Clear cache** moves the runner's shader cache to the Recycle Bin; the next start of each build is slow again
   while the runner rebuilds it.
-- **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
-  driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
-  and says what it did: set, nothing to do, failed, or needs administrator rights. A runner may know its command by two
-  names, `nv-profile` and `nvprofile`: that works too. rbench looks for the word `nvprofile` in the build's program;
-  when it is not there, rbench says that the build has no such command and starts nothing.
+- **Apply NVIDIA profile** (NVIDIA cards): some runners want more of the driver's memory for shaders (the "shader
+  heap") than NVIDIA gives a program by itself. Without it they can be slower or crash, and some open a box about it at
+  their first start. Runners started with standard rights cannot set it. This action runs the build's own `nvprofile`
+  command once with administrator rights (one prompt) and says what it did: set, nothing to do, failed, or needs
+  administrator rights. A runner's own box may write the command in another way, for example `nv-profile --mb 2048`; a
+  program that knows `nvprofile` too is served all the same.
+  - *Where rbench offers it:* at the end of "Add runner", in setup step 6 and in the preflight on the Run tab, for a
+    build it was never applied to, and when the runner said last that it was not set. You can go on without it.
+  - *Whether it is set:* a program whose own help says that it can tell (`nvprofile --check`) is asked, without
+    administrator rights and without changing anything: when you press "Apply NVIDIA profile" (when it is set already,
+    there is no prompt), and just before Play, "Play once" and each run. When it was not set before a play, rbench asks
+    once more after it, because the runner's own box may have set it. Of other runners rbench knows only what it did
+    itself.
+  - *After an update:* NVIDIA's driver keeps the setting under the program's file name, whatever folder the program is
+    in. So it still holds after an update that keeps the name, and also for the same runner installed elsewhere. It can
+    be lost when a new version's program has another name (some runners set it for all their names at once), and it is
+    lost when NVIDIA's driver is installed anew with its settings reset (a "clean installation"). A new build can also
+    ask for more than the one before. So rbench offers it again for each new build and says when another one has it.
 - **Play** starts the runner with your own game; the menu asks which save to play on
   ([Play and your saves](#play-and-your-saves)).
 - **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My
@@ -360,7 +378,8 @@ folder, title profile, benchmark save, hook pack, frame capture, runner build, i
 display on and shown, no game, runner or build running, no other run holding the data folder. The estimate takes
 each build's last measured start-up, 1,145 seconds per six-zone run with the warm lap, and more for the first start of
 a build that never ran (its runner prepares its shaders first). It also says when the first flight of a runner will
-probably not count, because its shader cache is still empty.
+probably not count, because its shader cache is still empty. On an NVIDIA card the preflight offers "Apply NVIDIA
+profile" for a build that may need it ([Builds and actions](#builds-and-actions)); this is a hint and stops nothing.
 
 ### Running
 
@@ -834,14 +853,14 @@ again", and "Load this page again" does it.
 **A runner opens a box of its own at its first start**, for example about an NVIDIA setting (a "shader heap" of some
 size) that it needs. The box comes from the runner, not from rbench: read it and answer it there.
 
-- *The box asks for an NVIDIA setting.* Try "Apply NVIDIA profile" first, best before the first start: press "Builds" on
-  the runner's card (Runners), and the button is in the build's row. rbench says what came of it, also when this build
-  has no such command.
+- *The box asks for an NVIDIA setting.* "Apply NVIDIA profile" sets it, best before the first start: rbench offers it
+  when you add the runner, and it is in the build's row under "Builds" on the runner's card (Runners). When the box is
+  open and its own button does not work, quit the runner, press "Apply NVIDIA profile" and start the runner again.
 - *That did not help, the box's own button does not work, and the box names a command.* Quit the runner and run the
   command yourself: on the runner's card press "Open folder", open `hosts` and in it the folder of the build, where the
   runner's program is, type `cmd` in the address bar of that window, press Enter, and type the command as the box
   writes it. If it says that it needs administrator rights, do the same in a Command Prompt that you opened with "Run
-  as administrator". Then press "Play once" again.
+  as administrator". Then start the runner again.
 
 In a benchmark nobody answers such a box: the run ends when the runner has written nothing to its log for a minute.
 Press "Play once" under "More" on the runner's card, answer the box there, quit the game, and fly again.

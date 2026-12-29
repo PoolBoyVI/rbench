@@ -17,7 +17,8 @@
       h("h1", {class: "mt4"}, title), sub ? h("p", {class: "sub"}, sub) : null, body);
   }
   // A runner and build to start (Play once, flight check): the runners setup lists, as a select.
-  function runnerPicker(entries, label) {
+  // onPick() after another one was chosen.
+  function runnerPicker(entries, label, onPick) {
     const options = [];
     for (const entry of entries || []) {
       for (const build of entry.builds || []) {
@@ -26,7 +27,7 @@
         options.push([`${entry.id}|${build}`, `${entry.display_name || entry.id} ${info ? info.label : build}${build === entry.default_build ? " (default)" : ""}`]);
       }
     }
-    const select = RB.select(label || "Runner and build", options.length ? options : [["", "no runner yet"]], options.length ? options[0][0] : "");
+    const select = RB.select(label || "Runner and build", options.length ? options : [["", "no runner yet"]], options.length ? options[0][0] : "", onPick);
     select.pick = () => {
       if (!select.value) return null;
       const [runner, build] = select.value.split("|");
@@ -273,8 +274,13 @@
 
   PANELS.profile = async (ctx, box, info) => {
     const data = await act("profile", {action: "scan"});
-    const taskSlot = slot(), result = slot();
-    const picker = runnerPicker(data.runners, "Runner to play once");
+    const taskSlot = slot(), result = slot(), nvidiaSlot = slot();
+    const picker = runnerPicker(data.runners, "Runner to play once", () => offer());
+    const offer = () => {
+      const pick = picker.pick();
+      fill(nvidiaSlot, pick ? RB.nvidiaLine(pick.runner, pick.build) : null);
+    };
+    offer();
     const active = data.active;
     fill(box, panel(info.index, info.count, "Title profile",
       "The game asks for its terms and brightness on the first start. rbench needs a profile in which you answered them yourself.",
@@ -291,7 +297,8 @@
           }, "small")))) : RB.statusLine("info", "No profile found", data.help),
       result,
       h("p", {class: "note mt10"}, "No profile yet? \"Play once\" starts a runner normally (no benchmark, no hook, a fresh data folder): accept the terms, set brightness, quit."),
-      RB.statusLine("info", "Some runners open a box of their own at their first start", "For example about an NVIDIA setting they need. Read it and answer it there. If its button does not work and the box names a command, run that command yourself: the user guide says how, under Troubleshooting."),
+      RB.statusLine("info", "Some runners open a box of their own at their first start", "For example about an NVIDIA setting they need. Read it and answer it there. If its button does not work, quit the runner and press \"Apply NVIDIA profile\" (Runners, \"Builds\" on its card). If that does not help and the box names a command, run that command yourself: the user guide says how, under Troubleshooting."),
+      nvidiaSlot,
       h("div", {class: "row mt10"}, picker, RB.action("Play once", async () => {
         const pick = picker.pick();
         if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }

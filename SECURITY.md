@@ -80,7 +80,9 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 ## What rbench does to limit risk
 
 - Only PresentMon gets administrator rights, through the capture helper; the window, the engine, the runners and the
-  build tools run with standard rights.
+  build tools run with standard rights. The one exception is "Apply NVIDIA profile": when you press it, the runner's own
+  command `nvprofile` runs once with administrator rights, after a check that the build's files are still those that
+  were added.
 - rbench asks before every download and every build, and shows where a file comes from.
 - Downloads are refused when a redirect leaves the allowed hosts (GitHub's, or for another site those you agreed to),
   or when the size or the hash differs; partial files are removed.

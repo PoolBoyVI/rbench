@@ -10,11 +10,46 @@
   const {h, slot, fill} = RB;
   const enc = RB.enc;
 
-  // What "Apply NVIDIA profile" last did for a build (library.apply_nvprofile). rbench knows nothing of a profile that
-  // the runner or the user has set.
+  // The NVIDIA profile of a build: what its program itself said last (by: "runner", library.look_nvprofile), else what
+  // "Apply NVIDIA profile" last did (library.apply_nvprofile). Of a profile that the runner or the user has set rbench
+  // knows only from the runner. Another build whose program has the same file name shares the profile: with names the
+  // one that is known to have it.
   const NV_WORDS = {set: "set by rbench", needs_admin: "not set by rbench", declined: "administrator prompt declined",
                     timeout: "not known", unknown: "not known"};
-  const nvWords = done => done ? NV_WORDS[done.state] || RB.words(done.state) : "not set by rbench";
+  const nvWords = (runner, build) => {
+    const last = (build && (runner.nvprofile || {})[build.key]) || {};
+    if (!last.state) return "not set by rbench";
+    if (last.state === "unset") return "not set when last asked";          // it may have been set since
+    if (last.state === "set" && last.with) return `set with ${last.with}`;
+    return (last.by === "runner" && last.state === "set" ? "set" : NV_WORDS[last.state]) || RB.words(last.state);
+  };
+  const applyNvidia = (id, key) => RB.api.post(`/api/runners/${enc(id)}/builds/${enc(key)}/nvprofile`);
+  const applied = answer => answer.state === "set" || answer.state === "nothing_to_do";
+  let cardsAgain = () => {};                    // what the page's cards show, brought up to date where they are
+
+  /** The line that offers "Apply NVIDIA profile" for a build before its start, or null: text is what the engine says
+   *  of it (library.nvprofile_hint), by default that of the runner's list. What came of it takes the text's place;
+   *  the button stays only when it did not work, and else the keys go to the line. When the line is gone by then (the
+   *  dialog closed, another plan) a message says it, and the cards show it. */
+  RB.nvidiaLine = (id, key, text) => {
+    text = text || (RB.buildOf(RB.runner(id), key) || {}).nvprofile_hint;
+    if (!text) return null;
+    const words = (kind, said, ...more) => RB.statusLine(kind, `NVIDIA profile (${RB.nameOf(id)})`, [said, more]);
+    const button = RB.action("Apply NVIDIA profile", async () => {
+      const answer = await applyNvidia(id, key), good = applied(answer);
+      const keys = document.activeElement === button;
+      fill(line, [...words(good ? "good" : "warn", answer.text, good ? null : again).children]);
+      line.setAttribute("role", "status");
+      if (keys) (good ? line : button).focus({preventScroll: true});
+      const gone = !line.isConnected;
+      if (gone) RB.toast(good ? "good" : "warn", `${RB.nameOf(id)}: ${answer.text}`);
+      await RB.loadRunners().catch(() => {});
+      if (gone) cardsAgain();
+    }, "small");
+    const again = h("div", {class: "row mt8"}, button), line = words("info", text, again);
+    line.tabIndex = -1;
+    return line;
+  };
 
   // ------------------------------------------------------------------ the Add runner dialog
 
@@ -600,6 +635,7 @@
           h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
             : result.unchecked ? `It is in your library. ${asSentence(result.unchecked)} You can close this window.`
             : "It is checked and in your library. You can close this window."))),
+          id ? RB.nvidiaLine(id, result.build) : null,
           h("div", {class: "row end mt12"}, next && id ? null : RB.button("Add another runner", () => show(current), "ghost"),
             RB.button(next && id ? "Close" : "Done", RB.closeModal, next && id ? "ghost" : "primary"),
             next && id ? RB.button(next.text, () => { RB.closeModal(); next.go(id); }, "primary") : null));
@@ -652,17 +688,15 @@
 
   function buildsTable(ctx, runner) {
     const library = RB.isLibrary(runner);
-    const nv = runner.nvprofile || {};
     return h("div", {class: "table-wrap"}, h("table", null,
       h("thead", null, h("tr", null, h("th", null, "Build"), h("th", null, "From"), h("th", null, "Added"), h("th", null, "NVIDIA profile"), h("th", null, ""))),
       h("tbody", null, (runner.builds || []).map(build => {
-        const state = nv[build.key];
         return h("tr", {"data-build": build.key},
           h("td", null, build.label || build.key, build.key === runner.default_build ? h("span", {class: "tag"}, " default") : null,
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
           h("td", {class: "sub small"}, [RB.sourceWords(build.kind, (runner.source || {}).repo), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
           h("td", {class: "sub small"}, build.added_utc ? RB.stamp(build.added_utc) : "-"),
-          h("td", {class: "sub small"}, nvWords(state)),
+          h("td", {class: "sub small"}, nvWords(runner, build)),
           h("td", null, library ? h("div", {class: "row end nowrap"},
             build.key !== runner.default_build ? RB.action("Set default", async () => {
               await RB.api.put(`/api/runners/${enc(runner.id)}`, {default_build: build.key});
@@ -670,10 +704,10 @@
               RB.render();
             }, "ghost small") : null,
             RB.action("Apply NVIDIA profile", async () => {
-              const ok = await RB.confirm("Apply the NVIDIA profile?", "rbench sets this build's NVIDIA driver profile (the runner's program name and its settings). Windows asks for administrator rights once.", "Apply");
+              const ok = await RB.confirm("Apply the NVIDIA profile?", "The runner's own program writes its setting into NVIDIA's driver, under the program's name. Windows asks once for administrator rights, unless the runner says that the setting is there already.", "Apply");
               if (!ok) return;
-              const answer = await RB.api.post(`/api/runners/${enc(runner.id)}/builds/${enc(build.key)}/nvprofile`);
-              RB.toast(answer.state === "set" || answer.state === "nothing_to_do" ? "good" : "warn", answer.text || RB.words(answer.state));
+              const answer = await applyNvidia(runner.id, build.key);
+              RB.toast(applied(answer) ? "good" : "warn", answer.text || RB.words(answer.state));
               RB.render();
             }, "ghost small"),
             (runner.builds || []).length > 1 ? RB.action("Remove", async () => {
@@ -1001,7 +1035,7 @@
     // What a look for updates or a task can change on the card. The rest stays, with what is open on it and the focus.
     const show = now => {
       runner = now;
-      const build = RB.defaultBuild(runner), nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
+      const build = RB.defaultBuild(runner);
       fill(badge, updateBadge(now));
       if (library) { showMain(now.update); play.classList.toggle("hidden", !build); }
       showBuilds();
@@ -1009,7 +1043,7 @@
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
                          ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
-                         ["NVIDIA profile", nvWords(nv)],
+                         ["NVIDIA profile", nvWords(runner, build)],
                          now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
     };
     show(runner);
@@ -1117,6 +1151,7 @@
       if (cardsSlot.contains(keys)) keys.focus({preventScroll: true});
     };
     const drawCards = () => RB.loadRunners().then(showCards);
+    cardsAgain = showCards;
     // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
     const taskEnded = (title, record, box) => {
       const status = (record && record.status) || "ended";

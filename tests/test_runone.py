@@ -363,6 +363,75 @@ class RecordBlocksTest(unittest.TestCase):
         self.assertEqual((block["nvprofile"], block["rights_setting"], block["display_name"]),
                          ("set", "inherit", "alder (my fork)"))
 
+    def test_a_runner_that_can_tell_is_asked_about_its_profile_just_before_a_real_start(self):
+        asked, said, host = [], [], {"exe": "alder.exe"}
+        answers = {"found": {"state": "set", "by": "runner"}}
+
+        def look(cfg, runner, key, exe):
+            asked.append((runner, key, exe))
+            if isinstance(answers["found"], Exception):
+                raise answers["found"]
+            return answers["found"]
+
+        library = mock.Mock(look_nvprofile=look)
+        with mock.patch.dict(sys.modules, {"rbench.library": library}), \
+                mock.patch.object(runone, "gpu_vendor", return_value="nvidia"):
+            definition = self.definition({})
+            self.assertFalse(runone.look_at_nvprofile({}, definition, host, said.append, "nvidia"))
+            self.assertEqual(asked, [("my-alder", "exe-0123456789ab", "alder.exe")])
+            self.assertEqual(runone.runner_block({}, definition, None, "nvidia")["nvprofile"], "set",
+                             "the run's record says what the runner said")
+            self.assertEqual(said, [])
+            answers["found"] = {"state": "nothing_to_do", "by": "runner"}
+            self.assertFalse(runone.look_at_nvprofile({}, definition, host, said.append, "nvidia"))
+            self.assertEqual(runone.nvprofile_state(definition, "nvidia"), "unknown",
+                             "it finds no NVIDIA driver settings: that is not \"set\"")
+            answers["found"] = {"state": "unset", "by": "runner"}
+            definition.record["nvprofile"] = "damaged"
+            self.assertTrue(runone.look_at_nvprofile({}, definition, host, said.append))
+            self.assertEqual(runone.nvprofile_state(definition, "nvidia"), "unset")
+            self.assertIn("Apply NVIDIA profile", said.pop())
+            for nothing in (None, OSError("the disk is full")):      # the start goes on, and what was known stays
+                answers["found"] = nothing
+                runone.look_at_nvprofile({}, definition, host, said.append, "nvidia")
+                self.assertEqual(runone.nvprofile_state(definition, "nvidia"), "unset")
+            self.assertEqual(len(said), 1)
+            asked.clear()
+            runone.look_at_nvprofile({}, definition, host, said.append, "amd")
+            runone.look_at_nvprofile({}, runners.get("alder"), host, said.append, "nvidia")
+        self.assertEqual(asked, [], "only an NVIDIA card has a profile, and only the library knows a program's text")
+
+    def test_a_run_asks_it_with_the_runs_own_host_and_a_dry_run_starts_nothing(self):
+        class Enough(Exception):
+            pass
+
+        for dry, expected in ((False, ["the host's program"]), (True, [])):
+            asked = []
+            run = mock.Mock(cfg={}, fake=False, dry_run=dry)
+            with mock.patch.object(runone, "sync_host", return_value={"exe": "the host's program", "host_dir": "h"}), \
+                    mock.patch.object(runone, "look_at_nvprofile",
+                                      lambda cfg, definition, host, log, vendor=None: asked.append(host["exe"])), \
+                    mock.patch.object(runone, "_new_run_dir", side_effect=Enough):
+                with self.assertRaises(Enough):
+                    runone._prepare_source(run, self.definition({}), {"name": "a"}, {}, [1], False, "shvi", "keys", [],
+                                           "", {"gpu_vendor": "nvidia"})
+            self.assertEqual(asked, expected, "dry" if dry else "a real run")
+
+    def test_the_preflight_offers_the_profile_on_an_nvidia_card_and_refuses_nothing(self):
+        library = mock.Mock(nvprofile_hint=lambda cfg, runner, key: hints[runner])
+        hints = {"my-alder": "what to say"}
+        with mock.patch.dict(sys.modules, {"rbench.library": library}):
+            for vendor, hint, expected in (("nvidia", "what to say", 1), ("amd", "what to say", 0),
+                                           ("nvidia", None, 0)):
+                hints["my-alder"], checks = hint, []
+                with mock.patch.object(runone, "gpu_vendor", return_value=vendor):
+                    runone._nvprofile_check(checks, {}, self.definition({}))
+                self.assertEqual(len(checks), expected, (vendor, hint))
+                self.assertEqual(runone.refusals(checks), [])
+                if checks:
+                    self.assertEqual(checks, [{"id": "nvprofile-my-alder", "state": "note", "detail": "what to say",
+                                               "build": "exe-0123456789ab"}])
+
     def test_the_hook_pack_record_is_the_one_of_the_runs_provider(self):
         # vendor.run_record(cfg, provider) (WP-B) records VISE's own core and natives for a VISE run.
         asked = []

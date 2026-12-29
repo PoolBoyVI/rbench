@@ -43,6 +43,7 @@ import re
 import secrets
 import shutil
 import stat
+import subprocess
 import threading
 import time
 
@@ -83,13 +84,24 @@ NVPROFILE_TIMEOUT_S = 120
 # of a build whose command line does not know the command at all. Its sentence must be true of both.
 NVPROFILE_TEXT = {
     0: ("set", "The NVIDIA profile for this build is set; its next start uses it."),
-    1: ("failed", "The runner could not set the NVIDIA profile (it reported a failure); runs work without it."),
+    1: ("failed", "The runner could not set the NVIDIA profile (it reported a failure). You can go on without it, but "
+                  "the runner may be slower or crash."),
     2: ("needs_admin", "The runner did not set the NVIDIA profile: it says it needs administrator rights, or this "
                        "build does not know the command; nothing was changed."),
     3: ("nothing_to_do", "Nothing to do: the NVIDIA profile was already set, or this PC has no NVIDIA driver."),
 }
+# "<runner> nvprofile --check", for a program whose own help names it: whether the profile is set. Any other exit code
+# is no answer.
+NVPROFILE_LOOK_TIMEOUT_S = 15
+NVPROFILE_LOOK = {
+    0: ("set", "The runner says that its NVIDIA profile is set already: nothing was changed, and no administrator "
+               "rights were needed."),
+    3: ("nothing_to_do", "Nothing to do: the runner finds no NVIDIA driver settings on this PC."),
+    4: ("unset", "The runner says that its NVIDIA profile is not set."),
+}
 
 _lock = threading.RLock()
+_nvprofile_lock = threading.Lock()      # held while "Apply NVIDIA profile" runs
 _active = {}                   # additions in progress in this process: {token: what}
 
 
@@ -425,6 +437,59 @@ def _folder_bytes(folder):
     return total
 
 
+def _nvprofile_entry(record, key):
+    """What runner.json holds of a build's NVIDIA profile; {} for nothing, and for what is no entry."""
+    known = record.get("nvprofile")
+    entry = known.get(key) if isinstance(known, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def _nvprofile_last(record, build, builds):
+    """What is known of a build's NVIDIA profile now: its own entry, or a newer one that says otherwise, of another
+    build of the runner whose program has the same file name; "with" is that build's label then. The driver keeps the
+    profile under the program's file name, whatever its folder, so the newest answer for the name counts."""
+    def name(item):
+        return str((item.get("exe") or {}).get("exe_name") or "").casefold()
+
+    own = _nvprofile_entry(record, build["key"])
+    found = [own]
+    for other in builds:
+        entry = _nvprofile_entry(record, other["key"])
+        if other["key"] != build["key"] and name(other) and name(other) == name(build) \
+                and entry.get("state") in ("set", "unset"):
+            found.append(dict(entry, **{"with": other.get("label") or other["key"]}))
+    def when(entry):
+        return "" if entry.get("state") in (None, "declined") else str(entry.get("utc") or "")
+
+    last = max(found, key=when)
+    return own if last.get("state") == own.get("state") else last
+
+
+def _nvprofile_hint(record, build, builds):
+    """What to say before a start of this build on an NVIDIA card, or None: its program has the command nvprofile, and
+    the profile was never applied for the build or the runner said last that it was not set. After another answer
+    nothing is said again: the runner's card has it."""
+    own, last = _nvprofile_entry(record, build["key"]), _nvprofile_last(record, build, builds)
+    if not ((build.get("exe") or {}).get("features") or {}).get("nvprofile") or (
+            last.get("state") != "unset" and own.get("state") not in (None, "declined", "unset")):
+        return None
+    if last.get("state") == "set":
+        first = ("The runner's NVIDIA profile was last set with %s. NVIDIA's driver keeps it under the program's file "
+                 "name, which is the same here: it should still hold, but another build can ask for more."
+                 % last["with"])
+    else:
+        first = " ".join([
+            "When rbench last asked the runner, it said that its NVIDIA profile was not set."
+            if last.get("state") == "unset" else "rbench has not set the runner's NVIDIA profile for this build.",
+            "It gives the runner more of the driver's memory for shaders. Without it a runner can be slower or crash, "
+            "and some open a box about it at their first start."])
+    return first + " \"Apply NVIDIA profile\" sets it: Windows asks once for administrator rights."
+
+
+def nvprofile_hint(cfg, runner_id, key):
+    return _nvprofile_hint(get_runner(cfg, runner_id), get_build(cfg, runner_id, key), list_builds(cfg, runner_id))
+
+
 def build_summary(build):
     exe = build.get("exe") or {}
     source = build.get("source") or {}
@@ -441,8 +506,8 @@ def _public_source(source):
 
 def list_runners(cfg):
     """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
-    color, source, builds: [{key, label, kind, exe_sha256, added_utc, ...}], default_build, update, cache_bytes,
-    nvprofile, unavailable_since}]."""
+    color, source, builds: [{key, label, kind, exe_sha256, added_utc, ..., nvprofile_hint}], default_build, update,
+    cache_bytes, nvprofile: {build key: what is known of its NVIDIA profile}, unavailable_since}]."""
     found = []
     for runner_id in runner_ids(cfg):
         try:
@@ -457,9 +522,12 @@ def list_runners(cfg):
             "name": record.get("display_name") or record.get("name") or runner_id,
             "kind": "library", "profile": record.get("profile"), "color": record.get("color"),
             "source": _public_source(record.get("source")), "detected": record.get("detected") or {},
-            "builds": [build_summary(build) for build in builds], "default_build": chosen,
+            "builds": [dict(build_summary(build), nvprofile_hint=_nvprofile_hint(record, build, builds))
+                       for build in builds],
+            "default_build": chosen,
             "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
-            "nvprofile": record.get("nvprofile") or {}, "unavailable_since": record.get("unavailable_since"),
+            "nvprofile": {build["key"]: _nvprofile_last(record, build, builds) for build in builds},
+            "unavailable_since": record.get("unavailable_since"),
             "added_utc": record.get("added_utc")})
     return found
 
@@ -2026,26 +2094,101 @@ def nvprofile_text(code):
     return "unknown", "The runner ended with exit code %s; the NVIDIA profile state is not known." % code
 
 
+def _keep_nvprofile(cfg, runner_id, key, **found):
+    with _lock:
+        record = get_runner(cfg, runner_id)
+        known, entry = record.get("nvprofile"), dict(found, utc=_now())
+        record["nvprofile"] = dict(known if isinstance(known, dict) else {}, **{key: entry})
+        _save_runner(cfg, record)
+    return entry
+
+
+def _run_look(exe, environ):
+    """The exit code of "<exe> nvprofile --check", None when it does not start or end. It gets standard rights also
+    when rbench has administrator rights: then it could not write the profile, whatever it does."""
+    job = winutil.kill_on_close_job()
+    try:
+        process = elevate.spawn([exe, "nvprofile", "--check"], environ, os.path.dirname(exe), rights="standard",
+                                job=job, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=winutil.CREATE_NO_WINDOW)
+        with process:
+            return process.wait(NVPROFILE_LOOK_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    finally:
+        winutil.close_handle(job)               # ends a program that did not end by itself
+
+
+def look_nvprofile(cfg, runner_id, key, exe):
+    """Ask a build's program (exe: that of its host) whether its NVIDIA profile is set, and keep the answer: the entry
+    of runner.json nvprofile, with "by": "runner". None when it does not tell; what was known then stays. Only for a
+    start that the user asked for: "Apply NVIDIA profile", Play and a run.
+
+    Only a program whose own help names the option is asked. What another does with it is not known: one that reads
+    its command line in full ends with an error, but one that looks at the first word alone would set the profile,
+    and one that does not know the command could start the game."""
+    exe_record = get_build(cfg, runner_id, key).get("exe") or {}
+    features = exe_record.get("features") or {}
+    known = features.get("nvprofile_check")
+    if known is None:                           # a build that was added before rbench looked for this
+        known = features.get("nvprofile") and inspect_exe.says(exe, "nvprofile_check")
+    if not known:
+        return None
+    from . import runners
+    strip = runners.strip_prefixes(runners.resolve(cfg, runner_id, key))
+    code = _run_look(exe, {name: value for name, value in os.environ.items() if not name.upper().startswith(strip)})
+    if code not in NVPROFILE_LOOK:
+        return None
+    return _keep_nvprofile(cfg, runner_id, key, state=NVPROFILE_LOOK[code][0], code=code, by="runner")
+
+
 def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
+    """_apply_nvprofile, once at a time: a second press would ask for administrator rights a second time."""
+    if not _nvprofile_lock.acquire(blocking=False):
+        raise Refused("rbench is setting an NVIDIA profile already: answer Windows' prompt for administrator rights, "
+                      "or wait a moment")
+    try:
+        return _apply_nvprofile(cfg, runner_id, key, owner_hwnd)
+    finally:
+        _nvprofile_lock.release()
+
+
+def _apply_nvprofile(cfg, runner_id, key, owner_hwnd):
     """Run "<host exe> nvprofile" of a build with administrator rights (one prompt: elevate.run_elevated, design
-    2.4) and say what happened: {code, state, text}. code is the runner's exit code (0 set, 1 failed, 2 needs
+    2.4) and say what happened: {code, state, text}. A program that can tell is asked first (look_nvprofile): when
+    the profile is set already, there is no prompt. code is the runner's exit code (0 set, 1 failed, 2 needs
     administrator, 3 nothing to do), None when the prompt was declined, the start failed or the runner did not end
     within NVPROFILE_TIMEOUT_S. The host is synced first, so the program started is the build's own (checked by its
     SHA-256), and so is every file beside it: the payload must still match its record's tree hash (else Refused), and
-    a host that is not an exact copy of it (a file added, missing or changed) is copied again before the start."""
+    a host that is not an exact copy of it (a file added, missing or changed) is copied again before the start. When
+    nothing was started, nothing was changed: what an exit code said before stays."""
     refuse_while_running(cfg, "Setting the NVIDIA profile")
     build = get_build(cfg, runner_id, key)
     features = (build.get("exe") or {}).get("features") or {}
+    unknown = "this build has no nvprofile command, so rbench cannot set its NVIDIA profile"
     if features and not features.get("nvprofile"):
-        raise Refused("this build has no nvprofile command, so rbench cannot set its NVIDIA profile")
+        raise Refused(unknown)
     from . import hosts
+
+    def host_now(**options):
+        try:
+            return hosts.sync_host(cfg, runner_id, key, "shvi", **options)
+        except hosts.HostError as error:                # its sentence says what to do
+            raise Refused(str(error)) from None
+
     problem = hosts.payload_problem(cfg, runner_id, key)
     if problem:
         raise Refused("rbench will not start this build with administrator rights: %s; remove the build and add it "
                       "again" % problem)
-    host = hosts.sync_host(cfg, runner_id, key, "shvi")
+    host = host_now()
+    # The record of a build that was added before rbench looked for nvprofile_check also counts a source file's name.
+    if "nvprofile_check" not in features and not inspect_exe.says(host["exe"], "nvprofile"):
+        raise Refused(unknown)
+    there = look_nvprofile(cfg, runner_id, key, host["exe"])
+    if there and there["state"] != "unset":
+        return {"code": there["code"], "state": there["state"], "text": NVPROFILE_LOOK[there["code"]][1]}
     if hosts.host_problem(cfg, runner_id, key, "shvi"):
-        host = hosts.sync_host(cfg, runner_id, key, "shvi", force=True)
+        host = host_now(force=True)
         problem = hosts.host_problem(cfg, runner_id, key, "shvi")
         if problem:
             raise Refused("rbench will not start this build with administrator rights: %s" % problem)
@@ -2054,7 +2197,7 @@ def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
         handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)
     except elevate.ElevationDeclined:
         result = {"code": None, "state": "declined",
-                  "text": "The administrator prompt was declined; the NVIDIA profile was not set."}
+                  "text": "The administrator prompt was declined: nothing was changed."}
     except OSError as error:
         result = {"code": None, "state": "failed", "text": "The runner could not be started with administrator "
                   "rights: %s" % (error.strerror or error)}
@@ -2069,8 +2212,6 @@ def apply_nvprofile(cfg, runner_id, key, owner_hwnd=None):
         else:
             state, text = nvprofile_text(code)
             result = {"code": code, "state": state, "text": text}
-    with _lock:
-        record = get_runner(cfg, runner_id)
-        record.setdefault("nvprofile", {})[key] = {"state": result["state"], "code": result["code"], "utc": _now()}
-        _save_runner(cfg, record)
+    if handle is not None or _nvprofile_entry(get_runner(cfg, runner_id), key).get("code") is None:
+        _keep_nvprofile(cfg, runner_id, key, state=result["state"], code=result["code"])
     return result

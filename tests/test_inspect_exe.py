@@ -477,6 +477,34 @@ class Details(unittest.TestCase):
         self.assertTrue(features["mods_loader"])
         self.assertTrue(features["frame_capture"])
 
+    def test_a_program_says_that_its_nvprofile_command_can_tell_whether_the_profile_is_set(self):
+        # The help of the command itself is what counts. Another runner of the family has an option --check too, of
+        # another command: its nvprofile command does not know it.
+        helped = (b"`nvprofile` alone sets the 2048 MiB the engine needs. Exit code 0 done or set, 1 failed, 2 needs "
+                  b"administrator rights, 3 nothing to do on this PC, 4 (`--check`) not set")
+        other = b"nvprofile: Returns 0 on success, 1 on failure, 2 if administrator rights are required"
+        folder = tempfile.mkdtemp(prefix="rb-says-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        for texts, tells in (([helped], True), ([other], False), ([other, b"worker requires --check"], False)):
+            with self.subTest(texts=texts):
+                data = pe_builder.runner_pe("LARP", ALDER_ID, extra=texts)
+                features = inspect(data, "alder.exe")["features"]
+                self.assertEqual((features["nvprofile"], features["nvprofile_check"]), (True, tells))
+                path = pe_builder.write_file(os.path.join(folder, "alder.exe"), data)
+                self.assertEqual(inspect_exe.says(path, "nvprofile_check"), tells)
+        self.assertFalse(inspect_exe.says(os.path.join(folder, "gone.exe"), "nvprofile_check"))
+
+    def test_the_name_of_a_source_file_or_module_is_no_nvprofile_command(self):
+        # A program keeps such names as texts, packed end to end, also when its command is only called nv-profile.
+        names = (b"nv-profile", b"apps\\alder\\src\\nvprofile.rs:374alder::nvprofileapps\\alder\\src\\nvprofile.rs",
+                 b"apps/alder/src/nvprofile/mod.rs", b"alder::nvprofile::install", b"nvprofile::install")
+        for command, known in ((None, False), (b"title_argsnvprofile", True), (b"nvprofileNVIDIA", True),
+                               (b"run `alder.exe nvprofile` as administrator", True)):
+            with self.subTest(command=command):
+                texts = names + ((command,) if command else ())
+                data = pe_builder.runner_pe("LARP", ALDER_ID, extra=texts)
+                self.assertIs(inspect(data, "alder.exe")["features"]["nvprofile"], known)
+
     def test_one_table_for_detection_and_runs(self):
         """The profile the detection names is the one a run uses: runners.profile_for of the same detection, and of
         the exe block a build record keeps (what runners.resolve reads)."""

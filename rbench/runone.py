@@ -569,7 +569,18 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
             _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
                    "of this runner fills it (10 to 15 minutes at the loading screen, on some PCs longer) and is likely "
                    "not to count; fly it once, then again for a result" % cache)
+        if target.kind == "library":
+            _nvprofile_check(checks, cfg, target)
     return checks
+
+
+def _nvprofile_check(checks, cfg, target):
+    """The note "nvprofile-<runner>" on an NVIDIA card, for a build whose NVIDIA profile was never applied (or whose
+    program says that it is not set). Never a reason to refuse the run; the page has the button for it."""
+    hint = module("library").nvprofile_hint(cfg, target.name, target.build_key)
+    if hint and gpu_vendor({}) == "nvidia":
+        _check(checks, "nvprofile-" + target.name, "note", hint)
+        checks[-1]["build"] = target.build_key
 
 
 def _all_runners(cfg):
@@ -1044,7 +1055,9 @@ def gpu_vendor(machine):
 # nvprofile[<build key>].state, as run.json runner.nvprofile says it (design 7.3.3b: set, unset or unknown).
 # "nothing_to_do" is the runner's answer when the profile is already set or there is no NVIDIA driver: set on an
 # NVIDIA card, not known on another. A declined prompt, a time-out or no elevation module changed nothing that is
-# known. Without a record the runner's own log line decides (WP-R's check reads it first).
+# known. Without a record the runner's own log line decides (WP-R's check reads it first). What the runner's program
+# said itself (look_at_nvprofile, below) is recorded there too ("by": "runner"), as set, unset or nothing_to_do: the
+# last then only means that it finds no NVIDIA driver settings, which leaves the question open.
 NVPROFILE_STATES = {"set": "set", "failed": "unset", "needs_admin": "unset", "unset": "unset"}
 
 
@@ -1056,8 +1069,32 @@ def nvprofile_state(definition, vendor=None):
     if state is None:
         state = (definition.build or {}).get("nvprofile")
     if state == "nothing_to_do":
-        return "set" if vendor == "nvidia" else "unknown"
+        asked = isinstance(entry, dict) and entry.get("by") == "runner"
+        return "set" if vendor == "nvidia" and not asked else "unknown"
     return NVPROFILE_STATES.get(state, "unknown") if isinstance(state, str) else "unknown"
+
+
+def look_at_nvprofile(cfg, definition, host, log, vendor=None):
+    """Just before a real start of a library build on an NVIDIA card: a program that can tell whether its NVIDIA
+    profile is set is asked (library.look_nvprofile), so that rbench knows it also when the runner or the user set
+    it. The start goes on whatever comes of it. True when the program says that it is not set: after a play it is
+    asked once more then."""
+    if definition.kind != "library" or (vendor or gpu_vendor({})) != "nvidia":
+        return False
+    try:
+        found = module("library").look_nvprofile(cfg, definition.name, definition.build_key, host["exe"])
+    except Exception as error:                          # another owner's code: named, never a reason not to start
+        log("the runner could not be asked about its NVIDIA profile: %s" % error)
+        return False
+    if found is None:
+        return False
+    if definition.record is not None:
+        definition.record["nvprofile"] = {definition.build_key: found}      # what nvprofile_state reads for this run
+    if found["state"] != "unset":
+        return False
+    log("the runner says that its NVIDIA profile is not set: it may open a box about it. \"Apply NVIDIA profile\" "
+        "(Runners, Builds) sets it")
+    return True
 
 
 def runner_block(cfg, definition, host, vendor=None):
@@ -1357,6 +1394,8 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
         log("host %s: %s (%s, exe sha256 %s...)" % (
             "copied" if host.get("copied_now") else "current", host["host_dir"],
             host.get("version") or "version unknown", str(host.get("exe_sha256") or "")[:12]))
+        if not run.dry_run:
+            look_at_nvprofile(cfg, definition, host, log, (machine or {}).get("gpu_vendor"))
     run.host, run.provider = host, provider
     run_id, run_dir = _new_run_dir(cfg, definition.name, preset["name"], run_id)
     run.run_dir = run_dir
@@ -2361,6 +2400,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
     proc = job = runner_log = None
     started = time.perf_counter()
     exit_code = None
+    ask_again = False
     try:
         if fake:
             host = _fake_host(cfg, definition, "play")
@@ -2369,6 +2409,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
                 host = sync_host(cfg, definition, "shvi")
             except _Failure as error:
                 raise PlayRefused(error.detail)
+            ask_again = look_at_nvprofile(cfg, definition, host, log)
         if data_dir is None:
             play_id, data_dir = play_folder(cfg, definition.name)
             fill_play_folder(cfg, data_dir, start_kind, start_folder, fake, log)
@@ -2440,6 +2481,9 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         try:
             if after is not None:
                 after(log)
+            # The runner may have set the profile itself in this play, or the user in the runner's own box.
+            if ask_again and exit_code is not None and not (cancel is not None and cancel.is_set()):
+                look_at_nvprofile(cfg, definition, host, log)
         finally:
             run_lock.release()
     return {"data_dir": data_dir, "exit_code": exit_code, "seconds": round(time.perf_counter() - started, 1),
