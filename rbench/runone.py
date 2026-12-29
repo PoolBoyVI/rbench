@@ -412,7 +412,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
     if state == "live":
         _check(checks, "lock", "fail", "%s: %s held by process %s (runner %s, since %s)" % (
-            lock.words(info, "a run is live"), lock.LOCK_NAME, info.get("pid", "?"), info.get("runner", "?"),
+            lock.words(info), lock.LOCK_NAME, info.get("pid", "?"), info.get("runner", "?"),
             events.utc_words(info.get("utc", "?"))))
     elif state == "stale":
         _check(checks, "lock", "warn", "a stale %s of process %s exists (its run %s ended without clean-up): the "
@@ -423,7 +423,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
         _check(checks, "lock", "ok", "no %s" % lock.LOCK_NAME)
     held = lock.busy(cfg["work_dir"])
     if held is not None and held["what"] == "job":
-        _check(checks, "job", "fail", "a job is live: %s held by process %s (job %s)" % (
+        _check(checks, "job", "fail", "a benchmark is on: %s held by process %s (job %s)" % (
             lock.JOB_LOCK_NAME, held["info"].get("pid", "?"), held["info"].get("job", "?")))
     if not fake:
         _capture_leftover_check(checks, cfg)
@@ -2367,13 +2367,17 @@ def refuse_play(cfg, runner_id, build_key, data_dir=None):
         raise PlayRefused("a job is running: Play waits until it has finished")
     held = lock.busy(cfg["work_dir"])
     if held is not None:
-        raise PlayRefused(lock.words(held["info"], "a %s is live (process %s)" % (
-            held["what"], held["info"].get("pid", "?"))) + ": Play waits until it has finished")
+        raise PlayRefused(lock.words(held["info"]) + ": Play waits until it has finished")
     if not cfg.get("fake"):
         game = cfg.get("game_exe") or ""
         if not game or not os.path.isfile(game):
             raise PlayRefused("the game file is not set or missing: %r" % game)
     return definition
+
+
+def _refuse_cancelled(cancel):
+    if cancel is not None and cancel.is_set():
+        raise PlayRefused("cancelled before the game was started")
 
 
 def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None, before=None, after=None):
@@ -2396,7 +2400,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         run_lock.acquire({"runner": definition.name, "build": definition.build_key, "play": purpose,
                           "fake": fake}, notice=log)
     except lock.LockHeld as error:
-        raise PlayRefused(lock.words(error.info, "a run is live: %s" % error))
+        raise PlayRefused(lock.words(error.info))
     proc = job = runner_log = None
     started = time.perf_counter()
     exit_code = None
@@ -2410,6 +2414,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
             except _Failure as error:
                 raise PlayRefused(error.detail)
             ask_again = look_at_nvprofile(cfg, definition, host, log)
+        _refuse_cancelled(cancel)               # the copy of the runner and its answer can take a while
         if data_dir is None:
             play_id, data_dir = play_folder(cfg, definition.name)
             fill_play_folder(cfg, data_dir, start_kind, start_folder, fake, log)
@@ -2448,6 +2453,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
                                                               runners.build_label(definition), data_dir))
         runner_log = open(os.path.join(folder, "runner.log"), "ab")
         log_from = runner_log.tell()            # where this session's lines begin (a timed run reads them, gamelog.py)
+        _refuse_cancelled(cancel)               # and so can the backup of the save
         job = winutil.kill_on_close_job()
         proc, tied = spawn_process(cfg, command, full_env, host["host_dir"], job, runner_log)
         if not tied:

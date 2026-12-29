@@ -176,8 +176,7 @@ class PlayOnce(unittest.TestCase):
         try:
             with self.assertRaises(runone.PlayRefused) as caught:
                 runone.play_once(self.cfg, "alder", out=io.StringIO())
-            self.assertIn("is live", str(caught.exception))
-            self.assertIn("LIVE-RUN.lock", str(caught.exception))
+            self.assertEqual(str(caught.exception), "a benchmark or a timed run is on")
         finally:
             held.release()
         for arguments, words in ((("no-such",), "unknown runner"),
@@ -196,23 +195,47 @@ class PlayOnce(unittest.TestCase):
         self.assert_clean()
 
 
-    def test_a_game_that_play_started_is_no_benchmark_whoever_is_refused(self):
-        held = lock.RunLock(self.work)
-        held.acquire({"runner": "birch", "play": "profile"})
-        self.addCleanup(held.release)
+    def test_what_is_on_is_said_in_plain_words_whoever_is_refused(self):
         here = [lambda: runone.play_once(self.cfg, "alder", out=io.StringIO()),
                 lambda: playthrough.begin(self.cfg, "alder", "new"),
                 lambda: jobs.start(self.cfg, {"runs": ["alder"]}, None),
                 lambda: firstrun._refuse_if_busy(self.cfg, tasks.Registry(), "This")]
         there = here + [lambda: timed._refuse_if_live(self.cfg, {"pid": 1})]    # another rbench program started it
-        for pid, refused in ((os.getpid(), here), (os.getpid() + 1, there)):
-            for number, call in enumerate(refused):
-                with self.subTest(number=number), mock.patch.object(lock.os, "getpid", return_value=pid), \
-                        self.assertRaisesRegex(Exception, "a game that Play started is running"):
-                    call()
-        with core_support.stub_modules():
-            checks = {check["id"]: check for check in runone.preflight(self.cfg, "alder")}
-        self.assertTrue(checks["lock"]["detail"].startswith("a game that Play started is running: LIVE-RUN.lock"))
+        for more, words in (({"play": "profile"}, "a game that Play started is running"),
+                            ({"timed": True}, "a benchmark or a timed run is on")):
+            held = lock.RunLock(self.work)
+            held.acquire(dict(more, runner="birch"))
+            try:
+                for pid, refused in ((os.getpid(), here), (os.getpid() + 1, there)):
+                    for number, call in enumerate(refused):
+                        with self.subTest(words=words, number=number), \
+                                mock.patch.object(lock.os, "getpid", return_value=pid), \
+                                self.assertRaises(Exception) as caught:
+                            call()
+                        self.assertIn(words, str(caught.exception))
+                        self.assertNotRegex(str(caught.exception), "is live|process")
+                with core_support.stub_modules():
+                    checks = {check["id"]: check for check in runone.preflight(self.cfg, "alder")}
+                self.assertTrue(checks["lock"]["detail"].startswith(words + ": LIVE-RUN.lock"), checks["lock"])
+            finally:
+                held.release()
+
+    def test_the_lock_of_a_play_and_that_of_a_change_to_a_save_say_which_they_are(self):
+        # "Play once" to make a save was called "a save is being put in place" for as long as the game ran.
+        said = []
+
+        def held(log=None):
+            said.append(lock.words(lock.read_lock(lock.lock_path(self.work))))
+            raise OSError("not started")
+
+        for purpose in runone.PLAY_PURPOSES:
+            with core_support.stub_modules(), self.assertRaises(runone.PlayRefused):
+                runone.play_once(self.cfg, "alder", purpose=purpose, before=held, out=io.StringIO())
+        with self.assertRaises(OSError), playthrough._Held(self.cfg, "alder"):
+            held()
+        self.assertEqual(said, ["a game that Play started is running"] * len(runone.PLAY_PURPOSES)
+                         + ["a save is being put in place"])
+        self.assert_clean()
 
 
 class NvidiaProfileOfARealStart(unittest.TestCase):
@@ -265,6 +288,30 @@ class NvidiaProfileOfARealStart(unittest.TestCase):
     def test_a_play_that_is_cancelled_starts_nothing_after_it(self):
         order, known, _said = self.play(4, cancelled=True)
         self.assertEqual((order, known), (["alder.exe", "run", "saves back"], ("unset", "runner")))
+
+    def test_a_cancel_before_the_start_starts_no_game(self):
+        """The runner can take a while to answer, and so can the backup of the save."""
+        for when, expected in (("look", ["look", "saves back"]), ("save", ["look", "save", "saves back"])):
+            order, cancels = [], []
+
+            def step(name, at=when):
+                order.append(name)
+                if name == at:
+                    cancels[0].set()
+
+            def play(progress=None, cancel=None):
+                cancels.append(cancel)
+                return runone.play_once(self.cfg, self.added["runner"], out=io.StringIO(), cancel=cancel,
+                                        before=lambda log: step("save"), after=lambda log: order.append("saves back"))
+
+            registry = tasks.Registry()
+            with self.subTest(when=when), mock.patch.object(runone, "spawn_process") as start, \
+                    mock.patch.object(library, "_run_look", lambda exe, environ: step("look")), \
+                    mock.patch.object(runone, "gpu_vendor", return_value="nvidia"):
+                ended = registry.wait(registry.start_task("play", play), 60)
+                self.assertEqual((ended["status"], order), ("cancelled", expected), ended)
+                start.assert_not_called()
+                self.assertFalse(core_support.lock_exists(self.work))
 
     def test_the_preflight_offers_it_without_starting_anything(self):
         with core_support.stub_modules(), mock.patch.object(library, "_run_look") as look, \

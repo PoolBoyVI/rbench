@@ -408,12 +408,13 @@ def _has(data, feature):
 
 
 def says(path, feature):
-    """Whether the program at path has a text of that feature: for a build whose record is older than the feature."""
+    """Whether the program at path has a text of that feature: for a build whose record is older than the feature. None
+    when it cannot be read."""
     try:
         with open(path, "rb") as handle:
             data = handle.read(MAX_BYTES)
     except OSError:
-        return False
+        return None
     return _has(data, feature)
 
 

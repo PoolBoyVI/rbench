@@ -1366,6 +1366,65 @@ class JobsAndTasks(unittest.TestCase):
             409, "A benchmark is not possible while a game that Play started is running"))
         self.env.registry.cancel_task(play)
 
+    def test_what_is_said_while_a_timed_run_is_on(self):
+        added, _exe = self.env.add_runner("alder")
+        runner = "/api/runners/%s" % added["runner"]
+        held = lock.RunLock(self.env.work)
+        held.acquire({"runner": added["runner"], "timed": True})
+        self.addCleanup(held.release)
+        for method, path, body, what in (
+                ("POST", "/api/runners", {"kind": "release", "repo": "example/r"}, "Adding a runner"),
+                ("POST", runner + "/update", {}, "Updating a runner"),
+                ("DELETE", runner, None, "Removing a runner")):
+            with self.subTest(what=what):
+                code, data, _ = self.env.call(method, path, body)
+                self.assertEqual(code, 409, data)
+                self.assertEqual(data["error"]["message"].split(";")[0],
+                                 "%s is not possible while a benchmark or a timed run is on" % what)
+        # Every other refusal says the same, also when another process of rbench holds the lock (rbench-cli).
+        here = os.getpid()
+        for method, path, body in (
+                ("POST", "/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"}),
+                ("POST", "/api/setup/flight_check", {"action": "run"}),
+                ("POST", "/api/setup/capture", {"action": "test"}),
+                ("POST", runner + "/play", {"purpose": "save"}),
+                ("POST", runner + "/playthrough", {"action": "play", "save": "main", "start": "new", "main": None}),
+                ("POST", "/api/timed", {"pid": 1, "scene": "a scene"})):
+            for pid in (here, here + 1):
+                with self.subTest(path=path, pid=pid - here), \
+                        mock.patch.object(lock.os, "getpid", return_value=pid):
+                    code, data, _ = self.env.call(method, path, body)
+                    self.assertEqual(code, 409, data)
+                    self.assertIn("a benchmark or a timed run is on", data["error"]["message"])
+                    self.assertNotRegex(data["error"]["message"], "live|process|LIVE")
+        # One that this window has started is known to be a timed run, also in the moment before it has the lock.
+        held.release()
+        task = self.env.registry.start_task("timed", tasks.simulated(seconds=60))
+        self.addCleanup(self.env.registry.cancel_task, task)
+        for path, body, what in (
+                ("/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"}, "A benchmark"),
+                ("/api/data/move", {"what": "runs"}, "Moving a data folder")):
+            with self.subTest(path=path, task=True):
+                code, data, _ = self.env.call("POST", path, body)
+                self.assertEqual((code, data["error"]["message"]), (
+                    409, "%s is not possible while a timed run is on" % what))
+
+    def test_every_window_hears_that_a_runner_was_changed_or_removed(self):
+        # The end of a task tells of what it added; a name, a default build and a removal came with no word.
+        added, _exe = self.env.add_runner("alder")
+        runner = "/api/runners/%s" % added["runner"]
+        build = "%s/builds/%s" % (runner, added["build"])
+        for method, path, body, code in (("PUT", runner, {"display_name": "My Alder"}, 200),
+                                         ("PUT", runner, {"default_build": added["build"]}, 200),
+                                         ("PUT", runner, {"default_build": "no-such"}, 404),
+                                         ("DELETE", build, None, 200), ("DELETE", build, None, 404),
+                                         ("DELETE", runner, None, 200), ("DELETE", runner, None, 404)):
+            with self.subTest(method=method, path=path, body=body):
+                before = self.env.emitter.seq
+                self.assertEqual(self.env.call(method, path, body)[0], code)
+                self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
+                                 [("runners_changed", {"runner": added["runner"]})] if code == 200 else [])
+
     def test_the_saves_of_a_removed_runner_are_still_there_under_its_name(self):
         from rbench import playthrough
         added, _exe = self.env.add_runner("rowan")                  # not one of the practice runners, which stay

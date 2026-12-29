@@ -303,9 +303,9 @@ def ensure_library(cfg):
 
 
 def removed_runners(cfg):
-    """{id: {"name", "repo", "path", "programs"}} of the runners that were removed (library.json); programs: the SHA-256
-    of the program of each build. Their runs, saves and settings stay and name them by the id: it stays theirs
-    (new_runner_id), and the name they had is still known."""
+    """{id: {"name", "repo", "path", "programs", "nvprofile"}} of the runners that were removed (library.json);
+    programs: the SHA-256 of the program of each build. Their runs, saves and settings stay and name them by the id: it
+    stays theirs (new_runner_id), and the name they had is still known."""
     try:
         found = read_json(os.path.join(library_dir(cfg), "library.json")).get("removed")
     except (OSError, ValueError):
@@ -322,9 +322,12 @@ def _keep_removed(cfg, record):
         found = {"schema": LIBRARY_SCHEMA}
     source, removed = record.get("source") or {}, removed_runners(cfg)
     before = removed.get(record["id"]) or {}            # its address stays known when its program was picked since
+    for build in list_builds(cfg, record["id"]):
+        _name_nvprofile(record, build)
     found["removed"] = dict(removed, **{record["id"]: {
         "name": record.get("display_name") or record.get("name") or record["id"],
         "repo": source.get("repo") or before.get("repo"), "path": source.get("original_path") or before.get("path"),
+        "nvprofile": record.get("nvprofile"),           # NVIDIA's driver keeps the profiles too
         "programs": [(build.get("exe") or {}).get("sha256") for build in list_builds(cfg, record["id"])]}})
     write_json(path, found)
 
@@ -446,14 +449,16 @@ def _nvprofile_entry(record, key):
 
 def _nvprofile_last(record, build, builds):
     """What is known of a build's NVIDIA profile now: its own entry, or a newer one that says otherwise, of another
-    build of the runner whose program has the same file name; "with" is that build's label then. The driver keeps the
-    profile under the program's file name, whatever its folder, so the newest answer for the name counts."""
+    build of the runner whose program has the same file name, also of one that was removed (_name_nvprofile); "with" is
+    that build's label then. The driver keeps the profile under the program's file name, whatever its folder, so the
+    newest answer for the name counts."""
     def name(item):
         return str((item.get("exe") or {}).get("exe_name") or "").casefold()
 
     own = _nvprofile_entry(record, build["key"])
-    found = [own]
-    for other in builds:
+    found, kept, there = [own], record.get("nvprofile"), {other["key"] for other in builds}
+    for other in builds + [dict(_nvprofile_entry(record, key), key=key) for key in (
+            kept if isinstance(kept, dict) else ()) if key not in there]:
         entry = _nvprofile_entry(record, other["key"])
         if other["key"] != build["key"] and name(other) and name(other) == name(build) \
                 and entry.get("state") in ("set", "unset"):
@@ -465,13 +470,40 @@ def _nvprofile_last(record, build, builds):
     return own if last.get("state") == own.get("state") else last
 
 
-def _nvprofile_hint(record, build, builds):
+def _name_nvprofile(record, build):
+    """Keep the label and the program's name of a build that is removed with what is known of its NVIDIA profile: the
+    driver has the profile under that name still, also for the builds that stay."""
+    _nvprofile_entry(record, build["key"]).update(
+        label=build.get("label"), exe={"exe_name": (build.get("exe") or {}).get("exe_name")})
+
+
+def _nvprofile_command(cfg, record, build):
+    """Whether the build's program has the command nvprofile. The record of a build that was added before rbench looked
+    for nvprofile_check also counts a source file's name, and build.json never changes: its program is read once, and
+    runner.json nvprofile_command keeps the answer."""
+    exe, key = build.get("exe") or {}, build["key"]
+    features, known = exe.get("features") or {}, record.get("nvprofile_command")
+    if not features.get("nvprofile") or "nvprofile_check" in features:
+        return bool(features.get("nvprofile"))
+    if isinstance(known, dict) and key in known:
+        return bool(known[key])
+    found = inspect_exe.says(os.path.join(payload_dir(cfg, record["id"], key), str(exe.get("exe_name"))), "nvprofile")
+    if found is not None:
+        with _lock, contextlib.suppress(LibraryError, OSError):         # else it is read again the next time
+            now = get_runner(cfg, record["id"])
+            known = now.get("nvprofile_command")
+            now["nvprofile_command"] = dict(known if isinstance(known, dict) else {}, **{key: found})
+            _save_runner(cfg, now)
+    return bool(found)
+
+
+def _nvprofile_hint(cfg, record, build, builds):
     """What to say before a start of this build on an NVIDIA card, or None: its program has the command nvprofile, and
     the profile was never applied for the build or the runner said last that it was not set. After another answer
     nothing is said again: the runner's card has it."""
     own, last = _nvprofile_entry(record, build["key"]), _nvprofile_last(record, build, builds)
-    if not ((build.get("exe") or {}).get("features") or {}).get("nvprofile") or (
-            last.get("state") != "unset" and own.get("state") not in (None, "declined", "unset")):
+    if last.get("state") != "unset" and own.get("state") not in (None, "declined", "unset") \
+            or not _nvprofile_command(cfg, record, build):
         return None
     if last.get("state") == "set":
         first = ("The runner's NVIDIA profile was last set with %s. NVIDIA's driver keeps it under the program's file "
@@ -487,7 +519,8 @@ def _nvprofile_hint(record, build, builds):
 
 
 def nvprofile_hint(cfg, runner_id, key):
-    return _nvprofile_hint(get_runner(cfg, runner_id), get_build(cfg, runner_id, key), list_builds(cfg, runner_id))
+    return _nvprofile_hint(cfg, get_runner(cfg, runner_id), get_build(cfg, runner_id, key),
+                           list_builds(cfg, runner_id))
 
 
 def build_summary(build):
@@ -522,7 +555,7 @@ def list_runners(cfg):
             "name": record.get("display_name") or record.get("name") or runner_id,
             "kind": "library", "profile": record.get("profile"), "color": record.get("color"),
             "source": _public_source(record.get("source")), "detected": record.get("detected") or {},
-            "builds": [dict(build_summary(build), nvprofile_hint=_nvprofile_hint(record, build, builds))
+            "builds": [dict(build_summary(build), nvprofile_hint=_nvprofile_hint(cfg, record, build, builds))
                        for build in builds],
             "default_build": chosen,
             "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
@@ -666,7 +699,7 @@ def refuse_while_running(cfg, what):
     if run_live(cfg):
         state, info = lock.lock_state(lock.lock_path(data_root(cfg)))
         raise Busy("%s is not possible while %s; try again when it has ended" % (
-            what, lock.words(info if state == "live" else None, "a benchmark is running")))
+            what, lock.words(info if state == "live" else None)))
 
 
 @contextlib.contextmanager
@@ -1001,7 +1034,8 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                       "detected": {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                    "family": detection.get("family") or "larp", "build_id": detection.get("build_id")},
                       "color": _color_for(cfg), "default_build": key, "added_utc": _now(),
-                      "update": None, "nvprofile": {}, "unavailable_since": None}
+                      "update": None, "nvprofile": removed_runners(cfg).get(runner_id, {}).get("nvprofile") or {},
+                      "unavailable_since": None}
         else:
             merged = dict(record.get("source") or {})
             for name, value in runner_source.items():
@@ -1814,10 +1848,11 @@ def _looked_words(asked):
 # ---------------------------------------------------------------- remove, rename, default, caches
 
 def remove_build(cfg, runner_id, key):
-    """Move a build and its hosts to the Recycle Bin (results keep their build records). Refused during a run."""
+    """Move a build and its hosts to the Recycle Bin (results keep their build records, and runner.json what is known of
+    its NVIDIA profile: the driver keeps the profile, and the build can be added again). Refused during a run."""
     refuse_while_running(cfg, "Removing a build")
     refuse_while_building(cfg, "Removing a build", runner_id)
-    get_build(cfg, runner_id, key)
+    build = get_build(cfg, runner_id, key)
     with _lock:
         root = runner_dir(cfg, runner_id)
         hosts = hosts_dir(cfg, runner_id)
@@ -1826,10 +1861,10 @@ def remove_build(cfg, runner_id, key):
                 _trash_inside(os.path.join(hosts, name), root)
         _trash_inside(build_dir(cfg, runner_id, key), root)
         record = get_runner(cfg, runner_id)
+        _name_nvprofile(record, build)
         if record.get("default_build") == key:
             remaining = [build["key"] for build in list_builds(cfg, runner_id)]
             record["default_build"] = remaining[0] if remaining else None
-        record.get("nvprofile", {}).pop(key, None)
         _save_runner(cfg, record)
         _settle(cfg, runner_id)                         # a pre-release that is left alone holds an older release back
     return None
@@ -2193,6 +2228,7 @@ def _apply_nvprofile(cfg, runner_id, key, owner_hwnd):
         problem = hosts.host_problem(cfg, runner_id, key, "shvi")
         if problem:
             raise Refused("rbench will not start this build with administrator rights: %s" % problem)
+    refuse_while_running(cfg, "Setting the NVIDIA profile")     # one can have begun since: the program was asked first
     handle = None
     try:
         handle = elevate.run_elevated(host["exe"], ["nvprofile"], owner_hwnd)

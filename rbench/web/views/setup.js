@@ -134,7 +134,7 @@
       RB.statusLine("info", "Graphics card", "Verified on NVIDIA cards. On AMD and Intel cards rbench uses preset b (the game's own upscaler) and marks results as not verified."),
       RB.statusLine("info", "Time", "Setup 10-15 minutes. One six-zone run with the warm lap takes about 19 minutes; 3 runners x 3 repeats about 3 hours."),
       h("h3", {class: "mt12"}, "Data folder"), folderSlot, errorSlot, taskSlot,
-      RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners from GitHub or from the site whose address you paste, app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
+      RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners from GitHub or from a site you search or whose address you paste, app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
     fill(taskSlot, copyPanels(ctx, copied));
     if (!RB.tasksRunning().some(task => task.kind === "move")) await look();
   };

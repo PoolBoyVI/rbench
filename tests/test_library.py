@@ -142,7 +142,8 @@ class Ids(Base):
         library.rename_runner(self.cfg, "alder", display_name="My Alder")
         library.remove_runner(self.cfg, "alder")
         self.assertEqual(library.removed_runners(self.cfg), {
-            "alder": {"name": "My Alder", "repo": "one.example.org/a/alder", "path": None, "programs": []}})
+            "alder": {"name": "My Alder", "repo": "one.example.org/a/alder", "path": None, "programs": [],
+                      "nvprofile": None}})
         with open(os.path.join(self.lib, "library.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["schema"], library.LIBRARY_SCHEMA, "the rest of the record stays")
         self.assertEqual(runner("two.example.org/a/alder"), "alder-2")
@@ -627,7 +628,7 @@ class Removal(Base):
                            lambda: library.clear_cache(self.cfg, added["runner"])):
                 with self.assertRaises(library.Busy) as caught:
                     action()
-                self.assertIn("is not possible while a benchmark is running", str(caught.exception))
+                self.assertIn("is not possible while a benchmark or a timed run is on", str(caught.exception))
         self.assertEqual(self.trash.items, [])
 
     def test_a_refusal_during_a_play_speaks_of_the_game(self):
@@ -2481,10 +2482,38 @@ class NvProfile(Base):
                 library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
         self.assertEqual(fake.calls, [])
 
+    def test_refused_when_a_run_began_while_it_was_made_ready(self):
+        # The copy is made and the program asked first: that takes a while, and Start and Play do not wait for it.
+        from rbench import lock
+        fake, held, real = ChildElevation(0), lock.RunLock(self.cfg["work_dir"]), hosts.host_problem
+        self.addCleanup(held.release)
+
+        def checked(*args):
+            if held.info is None:
+                held.acquire({"runner": "alder"})
+            return real(*args)
+
+        with mock.patch.object(hosts, "host_problem", checked), mock.patch.object(elevate, "run_elevated", fake), \
+                mock.patch.object(lock, "owner_alive", return_value=True), self.assertRaises(library.Busy):
+            library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
+        self.assertEqual(fake.calls, [])
+
 
 # What a program says that can tell whether its profile is set, and one that has "--check" for something else.
 NV_TELLS = (b"nvprofile", b"3 nothing to do on this PC, 4 (`--check`) not set")
 NV_OTHER = (b"nvprofile", b"worker requires --check")
+# One without the command, whose source file has the command's name.
+SOURCE_FILE_ONLY = (b"nv-profile", b"apps\\alder\\src\\nvprofile.rs")
+
+
+def as_added_before(cfg, added):
+    """Make a build's record what it was before rbench looked for the option --check, and took any "nvprofile" in the
+    program for the command."""
+    path = os.path.join(library.build_dir(cfg, added["runner"], added["build"]), "build.json")
+    build = library.read_json(path)
+    del build["exe"]["features"]["nvprofile_check"]
+    build["exe"]["features"]["nvprofile"] = True
+    library.write_json(path, build)
 
 
 class NvProfileLook(Base):
@@ -2580,12 +2609,8 @@ class NvProfileLook(Base):
 
     def test_such_a_build_is_not_started_when_only_a_source_file_has_the_commands_name(self):
         # Its record says that the program knows the command: rbench then took the file's name for it.
-        added = self.have("alder", [b"nv-profile", b"apps\\alder\\src\\nvprofile.rs"])
-        path = os.path.join(library.build_dir(self.cfg, added["runner"], added["build"]), "build.json")
-        build = library.read_json(path)
-        del build["exe"]["features"]["nvprofile_check"]
-        build["exe"]["features"]["nvprofile"] = True
-        library.write_json(path, build)
+        added = self.have("alder", SOURCE_FILE_ONLY)
+        as_added_before(self.cfg, added)
         with self.assertRaisesRegex(library.Refused, "no nvprofile command"):
             self.apply(added)
         self.assertEqual(self.started, [])
@@ -2746,6 +2771,66 @@ class NvProfileHint(Base):
         says(("set", None, None), ("failed", None, None), ("set", label, holds))
         self.known(second, state="set", code=0)
         says(("set", None, None), ("set", None, None), ("set", newer, "The runner's NVIDIA profile was last set"))
+
+    def test_a_build_added_before_is_read_once_for_the_command(self):
+        # Its record can count a source file's name: every preflight would offer what every press then refuses.
+        cases = [self.add(name, exe_name=name + ".exe", extra=list(extra))[0]
+                 for name, extra in (("alder", SOURCE_FILE_ONLY), ("birch", NV_OTHER))]
+        for added in cases:
+            as_added_before(self.cfg, added)
+        with mock.patch.object(inspect_exe, "says", return_value=None):         # another program has the files open
+            self.assertEqual([self.hint(added) for added in cases], [None, None])
+        with mock.patch.object(inspect_exe, "says", side_effect=inspect_exe.says) as says:
+            for _time in range(2):
+                self.assertEqual([self.hint(added) is not None for added in cases], [False, True])
+        self.assertEqual(says.call_count, 2, "once for each program")
+
+    def test_what_is_known_comes_back_with_the_build_and_the_runner(self):
+        # NVIDIA's driver keeps the profile too: rbench does not say that it has not set what it has.
+        added, exe = self.add("alder", extra=[b"nvprofile"])
+        second = library.add_picked(self.cfg, self.runner_folder("alder-2", extra=[b"nvprofile", b"2"]),
+                                    runner_id=added["runner"])
+        self.assertEqual(second["runner"], added["runner"])
+        self.known(added, state="set", code=0)
+        library.remove_build(self.cfg, added["runner"], added["build"])
+        self.assertEqual(library.add_picked(self.cfg, exe, runner_id=added["runner"])["build"], added["build"])
+        self.assertIsNone(self.hint(added))
+        library.remove_runner(self.cfg, added["runner"])
+        other, _ = self.add("other/alder", extra=[b"nvprofile", b"other"])
+        self.assertTrue(self.hint(other).startswith("rbench has not set"), "another project's runner")
+        self.assertEqual(library.add_picked(self.cfg, exe)["runner"], added["runner"])
+        self.assertIsNone(self.hint(added))
+
+    def test_what_was_set_with_a_build_that_was_removed_still_counts_for_its_programs_name(self):
+        # Removing the build before, after an update, took the word with it that the driver has the profile.
+        added, _ = self.add("alder", extra=[b"nvprofile"])
+        runner, label = added["runner"], library.get_build(self.cfg, added["runner"], added["build"])["label"]
+        other, newer = [library.add_picked(self.cfg, self.runner_folder(folder, exe_name=name, extra=[
+            b"nvprofile", folder.encode()]), runner_id=runner) for folder, name in (
+                ("other", "other.exe"), ("newer", "Alder.exe"))]
+        self.known(added, state="set", code=0)
+
+        def holds(*builds):
+            shown = library.list_runners(self.cfg)[0]["nvprofile"]
+            for one, name in builds:
+                self.assertEqual(shown[one["build"]].get("with"), name)
+                self.assertEqual("was last set with %s." % name in self.hint(one), name is not None)
+
+        holds((newer, label), (other, None))
+        library.remove_build(self.cfg, runner, added["build"])
+        holds((newer, label), (other, None))
+        # The runner is removed too, and comes back with the build after it.
+        library.remove_runner(self.cfg, runner)
+        exe = self.runner_folder("newer", exe_name="Alder.exe", extra=[b"nvprofile", b"after"])
+        after = library.add_picked(self.cfg, exe)
+        self.assertEqual((after["runner"], after["build"] == newer["build"]), (runner, False))
+        holds((after, label))
+        # And once more, this time removed with the build in it that was set last.
+        self.known(after, state="set", code=0)
+        label = library.get_build(self.cfg, runner, after["build"])["label"]
+        library.remove_runner(self.cfg, runner)
+        exe = self.runner_folder("newer", exe_name="Alder.exe", extra=[b"nvprofile", b"again"])
+        holds((library.add_picked(self.cfg, exe), label))
 
     def test_a_damaged_entry_is_none(self):
         added, _ = self.add("alder", extra=[b"nvprofile"])

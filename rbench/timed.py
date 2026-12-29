@@ -443,8 +443,7 @@ def _refuse_if_live(cfg, target):
         raise TimedRefused("a job is running: a timed run waits until it has finished", "busy")
     held = lock.busy(cfg["work_dir"])
     if held is not None:
-        raise TimedRefused(lock.words(held["info"], "a %s is live (process %s)" % (
-            held["what"], held["info"].get("pid", "?"))) + ": a timed run waits until it has finished", "busy")
+        raise TimedRefused(lock.words(held["info"]) + ": a timed run waits until it has finished", "busy")
     if _play_of_ours(cfg) is not None and not _game_of_our_play(cfg, target):
         raise TimedRefused("rbench's Play is running: pick the game it started, or quit that game first", "busy")
 
@@ -509,7 +508,7 @@ def _run(log, cfg, process, pid, scene, label, seconds, countdown, cancel, captu
             state.lock.acquire({"runner": name, "timed": True, "fake": fake}, notice=log,
                                on_stale=lambda found: runone._finish_stale_run(found, log))
     except lock.LockHeld as error:
-        raise TimedRefused(lock.words(error.info, "a run is live: %s" % error), "busy")
+        raise TimedRefused(lock.words(error.info), "busy")
     except OSError as error:
         raise TimedRefused("%s cannot be created: %s" % (lock.LOCK_NAME, error))
     state.lock_taken = time.time()

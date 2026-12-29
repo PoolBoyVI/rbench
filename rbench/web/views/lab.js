@@ -33,11 +33,13 @@
 
   // ------------------------------------------------------------------ getting a build
 
-  // The Add runner dialog with the build filled in; its end leads to the test. Another site than GitHub is asked only
-  // when the user presses Look up there. A project whose address names no repository, or one that rbench cannot ask, is
-  // downloaded by the user, who then picks the program: under the build's name, which the list knows it by.
+  // The Add runner dialog with the build filled in; its end leads to the test when it is this build that was added
+  // (another tab adds any other). Another site than GitHub is asked only when the user presses Look up there. A project
+  // whose address names no repository, or one that rbench cannot ask, is downloaded by the user, who then picks the
+  // program: under the build's name, which the list knows it by.
   function get(build, redraw) {
-    const next = {text: "Test it now", go: () => RB.go("lab", "test", build.id)};
+    const next = {text: "Test it now", go: () => RB.go("lab", "test", build.id),
+                  fits: id => (runnerOf(build) || {}).id === id};
     if (build.repo) RB.openAddRunner("release", redraw,
       {repo: build.repo, name: build.name, wait: !!RB.hostOf(build.repo), title: `Get ${build.name}`, next});
     else RB.openAddRunner("pick", redraw, {name: build.name, title: `Add ${build.name}`, next});

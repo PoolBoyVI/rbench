@@ -15,7 +15,7 @@
   RB.EVENT_TYPES = ["job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
                     "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
                     "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
-                    "task_finished"];
+                    "task_finished", "runners_changed"];
   // The presets and the route's zones the Run screen offers. The API has no list of them (see the work package's
   // open points); the plan (POST /api/jobs/plan) names the preset it will use and refuses an unknown one.
   RB.PRESETS = [
@@ -446,14 +446,20 @@
 
   // ------------------------------------------------------------------ runners: names and colours
 
+  let listsAsked = 0, listTaken = 0;
   RB.loadRunners = async () => {
+    const mine = ++listsAsked, runners = await RB.api.get("/api/runners");
+    // Two that are asked for at nearly the same time can be answered the other way round: the older list is dropped.
+    if (mine < listTaken) return RB.data.runners;
+    listTaken = mine;
     const had = new Set((RB.data.runners || []).map(r => r.color));
-    RB.data.runners = await RB.api.get("/api/runners");
+    RB.data.runners = runners;
     // A colour lent to a runner outside the library that the library has now given to one of its own goes back:
     // the borrower is lent another at its next use.
     for (const [id, color] of [...looseColors]) {
       if (!had.has(color) && RB.data.runners.some(r => r.color === color)) looseColors.delete(id);
     }
+    notify({type: "runners", data: {}});
     return RB.data.runners;
   };
   RB.runner = id => (RB.data.runners || []).find(r => r.id === id) || null;
@@ -523,9 +529,9 @@
   // live: the job of this app session (rebuilt from the stream), the tasks, the connection.
   const live = RB.live = {job: null, tasks: new Map(), seq: 0, connected: false, everConnected: false};
   const listeners = new Set();
-  // fn(batch) gets the engine's events, and three of the page's own: {type: "reconnected"} when the stream is open
-  // again after a break, {type: "trouble"} when the page says at its top that rbench is not there or not the same, and
-  // {type: "closed"} when the last open dialog was closed.
+  // fn(batch) gets the engine's events, and four of the page's own: {type: "reconnected"} when the stream is open
+  // again after a break, {type: "trouble"} when the page says at its top that rbench is not there or not the same,
+  // {type: "closed"} when the last open dialog was closed, and {type: "runners"} when the runners were read anew.
   RB.subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn); };
   let notifyTimer = null;
   const pending = [];
@@ -1201,12 +1207,12 @@
     startEvents();
     RB.subscribe(batch => {
       if (batch.some(ev => ["job_started", "job_finished", "task_started", "task_finished", "run_created",
-                            "reconnected"].includes(ev.type))) {
+                            "runners_changed", "reconnected"].includes(ev.type))) {
         RB.refreshState();
       } else {
         updateChrome();
       }
-      if (batch.some(ev => ev.type === "task_finished")) RB.loadRunners().catch(() => {});
+      if (batch.some(ev => ["task_finished", "runners_changed"].includes(ev.type))) RB.loadRunners().catch(() => {});
     });
     setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);
   }

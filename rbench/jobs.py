@@ -387,7 +387,7 @@ def plan(cfg, request, preflight=True):
             done.add(definition.name)
             found = runone.preflight(cfg, definition, wanted["provider"])
             checks.append({"runner": definition.name, "checks": found})
-            problems += ["%s: %s: %s" % (definition.name, check["id"], check["detail"])
+            problems += ["%s: %s: %s" % (definition.display_name, check["id"], check["detail"])
                          for check in runone.refusals(found)]
     return {"schema": PLAN_SCHEMA, "request": wanted, "preset": preset_name, "preset_title": preset.get("title"),
             "own_settings": own, "differences": unlike,
@@ -424,10 +424,10 @@ def _busy_reason(cfg):
             return "job %s is running" % _current["id"]
     held = lock.busy(cfg["work_dir"])
     if held is not None:
-        return lock.words(held["info"], "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?")))
+        return lock.words(held["info"])
     state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
     if state == "live":
-        return lock.words(info, "a run is live in process %s" % (info or {}).get("pid", "?"))
+        return lock.words(info)
     return None
 
 
@@ -488,7 +488,7 @@ def _prepare_job(cfg, request, emitter, out):
     try:
         job_lock.acquire({"job": job_id})
     except lock.LockHeld as error:
-        raise Busy(str(error))
+        raise Busy(lock.words(error.info))
     own_emitter = emitter is None
     emitter = emitter if emitter is not None else events.Emitter()
     emitter.attach(os.path.join(folder, "events.jsonl"), job_id)

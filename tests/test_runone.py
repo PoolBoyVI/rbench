@@ -829,7 +829,7 @@ class HarnessTest(unittest.TestCase):
         self.addCleanup(held.release)
         result = core_support.run_fake(self.work)
         self.assertEqual(result["code"], runone.EXIT_REFUSED)
-        self.assertRegex(result["output"], r"a run is live: .*, since \d{4}-\d\d-\d\d \d\d:\d\d UTC\)")
+        self.assertRegex(result["output"], r"a timed run is on: .*, since \d{4}-\d\d-\d\d \d\d:\d\d UTC\)")
         self.assertIsNone(result["run_dir"])
         self.assertEqual(lock.read_lock(lock.lock_path(self.work))["runner"], "birch")
 

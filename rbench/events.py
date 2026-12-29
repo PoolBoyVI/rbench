@@ -29,6 +29,7 @@ EVENT_TYPES = (
     "job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started", "runner_log",
     "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis", "run_finished",
     "job_finished", "stage", "error", "task_started", "task_progress", "task_finished",
+    "runners_changed",
 )
 # Events kept in memory for replay; the job's events.jsonl keeps all of them.
 REPLAY_LIMIT = 50000

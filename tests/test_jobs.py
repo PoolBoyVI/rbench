@@ -353,6 +353,14 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(run["failure"]["code"], "stop_requested")
         self.assert_clean()
 
+    def test_a_job_that_another_program_starts_at_the_same_moment_is_said_in_plain_words(self):
+        # It took the lock after this one had looked.
+        held = lock.LockHeld(lock.job_lock_path(self.work), {"job": "J1", "pid": 22913})
+        with core_support.stub_modules(capture=True), self.assertRaises(jobs.Busy) as refused, \
+                mock.patch.object(lock.JobLock, "acquire", side_effect=held):
+            jobs.start(self.cfg, {"runs": ["spruce"], "preset": "a", "zones": "6", "repeats": 1}, events.Emitter())
+        self.assertEqual(str(refused.exception), "a benchmark or a timed run is on")
+
     def test_start_on_a_thread_current_and_request_stop(self):
         emitter = events.Emitter()
         watcher = emitter.subscribe()
@@ -416,6 +424,18 @@ class RealLibrary(unittest.TestCase):
         exe = pe_builder.write_runner_folder(os.path.join(self.work, "src", folder), exe_name=exe_name,
                                              prefix=prefix, **options)
         return library.add_picked(self.cfg, exe)
+
+    def test_what_is_in_the_way_names_the_runner_as_its_card_does(self):
+        # Two runners of one project are "alder" and "alder-2" inside, and told apart by their names on the page.
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
+        import pe_builder
+        from rbench import library
+        added = self.add(library, pe_builder, "alder", "alder.exe", "LARP")
+        library.rename_runner(self.cfg, added["runner"], display_name="alder (forge.example.org)")
+        failing = [{"id": "lock", "state": "fail", "detail": "a run is live"}]
+        with core_support.stub_modules(), mock.patch.object(runone, "preflight", return_value=failing):
+            checked = jobs.plan(self.cfg, {"runs": [added["runner"]], "preset": "a", "zones": "1", "repeats": 1})
+        self.assertEqual(checked["problems"], ["alder (forge.example.org): lock: a run is live"])
 
     def test_my_alder_and_juniper_from_the_library(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))

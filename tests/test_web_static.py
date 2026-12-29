@@ -361,7 +361,7 @@ class Scripts(unittest.TestCase):
         for name in ("job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
                      "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped", "analysis",
                      "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
-                     "task_finished"):
+                     "task_finished", "runners_changed"):
             self.assertIn('"%s"' % name, code)
 
     def test_tabs_take_arrow_keys(self):
@@ -543,7 +543,7 @@ class ReviewFixes(unittest.TestCase):
 
     def test_a_picked_program_gets_a_version(self):
         source = read("views/runners.js")
-        pick = block_after(source, "function pickTab(ctx, body, done, prefill) {", "\n  }\n")
+        pick = block_after(source, "function pickTab(ctx, body, done, prefill, go) {", "\n  }\n")
         self.assertIn("version: version.value.trim() || null", pick)
         self.assertIn("!found.build_id", pick)
         self.assertRegex(source, r'/update`, \{kind: "picked", version: version\.value\.trim\(\) \|\| null\}')
@@ -1292,8 +1292,8 @@ class SecondRealPc(unittest.TestCase):
         # A page that the browser keeps after it was left holds no connection (tests/web/page.test.js).
         self.assertIn('window.addEventListener("pagehide", ', code)
         self.assertIn('window.addEventListener("pageshow", ', code)
-        # "reconnected" and "trouble" are the page's own events: the engine has none of those names.
-        for name in ("reconnected", "trouble"):
+        # These are the page's own events: the engine has none of those names.
+        for name in ("reconnected", "trouble", "closed", "runners"):
             self.assertNotIn('"%s"' % name, block_after(code, "RB.EVENT_TYPES = [", "];"))
         run = read("views/run.js")
         self.assertIn("ctx.every(5000, () => { if (!RB.reconnecting()) poll(); });", run)

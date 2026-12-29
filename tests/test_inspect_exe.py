@@ -492,7 +492,7 @@ class Details(unittest.TestCase):
                 self.assertEqual((features["nvprofile"], features["nvprofile_check"]), (True, tells))
                 path = pe_builder.write_file(os.path.join(folder, "alder.exe"), data)
                 self.assertEqual(inspect_exe.says(path, "nvprofile_check"), tells)
-        self.assertFalse(inspect_exe.says(os.path.join(folder, "gone.exe"), "nvprofile_check"))
+        self.assertIsNone(inspect_exe.says(os.path.join(folder, "gone.exe"), "nvprofile_check"), "not a no")
 
     def test_the_name_of_a_source_file_or_module_is_no_nvprofile_command(self):
         # A program keeps such names as texts, packed end to end, also when its command is only called nv-profile.

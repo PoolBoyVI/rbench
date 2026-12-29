@@ -55,11 +55,11 @@ class EmitterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             emitter.emit("passs", pass_=1)
         self.assertEqual(emitter.seq, 0)
-        self.assertEqual(len(events.EVENT_TYPES), 20)
+        self.assertEqual(len(events.EVENT_TYPES), 21)
         for name in ("job_started", "run_created", "preflight", "elevation", "capture_ready", "runner_started",
                      "runner_log", "loading", "world_reached", "pass", "stop_requested", "runner_stopped",
                      "analysis", "run_finished", "job_finished", "stage", "error", "task_started", "task_progress",
-                     "task_finished"):
+                     "task_finished", "runners_changed"):
             self.assertIn(name, events.EVENT_TYPES)
 
     def test_the_file_of_a_job_and_attach_detach(self):
