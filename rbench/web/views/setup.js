@@ -413,6 +413,7 @@
           ctx.later(400, () => act("flight_check", {action: "status"}).then(s => {
             if (s.state === "done") RB.toast("good", "Flight check passed");
             fill(lastSlot, lastLine(s));
+            return info.refresh();                          // the step's tick in the list
           }).catch(() => {}));
         }
       };
@@ -427,7 +428,10 @@
         last.id ? RB.button("Open run", () => RB.go("results", last.id), "ghost small") : null) :
         RB.statusLine(status.state === "done" ? "good" : "info", status.state === "done" ? "Flight check passed" : "Not checked yet");
     };
-    fill(lastSlot, lastLine(data));
+    // A check goes on when the page is left or loaded again: it is followed on, by the job that runs now.
+    const running = RB.live.job ? RB.jobRunning() && RB.live.job.id : ((RB.data.app || {}).busy || {}).job;
+    if (running && (data.runs || []).some(run => run.job === running && run.status === "running")) follow(running);
+    else fill(lastSlot, lastLine(data));
     fill(box, panel(info.index, info.count, "Flight check",
       "One short flight in zone 1 checks the hook, the plugin, the save and the capture. About 3 minutes.",
       h("div", {class: "row mb10"}, picker, RB.action("Run flight check", async () => {

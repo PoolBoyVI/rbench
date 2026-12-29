@@ -1177,6 +1177,24 @@ test("the setup: a copy that ends while another step is open is seen in the list
   }
 });
 
+test("Settings opened while the data is copied shows the new folders at the end, and is then left alone", async () => {
+  const world = await firstStep(null, w => { w.answers["/api/settings"] = {}; });
+  for (const path of ["capture", "hook", "vise", "runtimes"]) world.answers["/api/" + path] = {};
+  await world.press("Use " + PLACE);
+  world.event("task_started", {task: "T1", kind: "move"});
+  world.RB.go("settings");
+  world.RB.render();
+  await world.time.tick(500);
+  assert.ok(linesWith(world, "Ann Lee").length > 0);
+  world.found = Object.assign({}, world.found, {ok: true, breaks_rule: false, folders: []});
+  await world.ends("ok", MOVED, PLACE);
+  await world.time.tick(1000);
+  assert.deepStrictEqual(linesWith(world, "Ann Lee"), []);
+  const drawn = world.main().drawn;
+  await world.time.tick(5000);
+  assert.strictEqual(world.main().drawn, drawn);
+});
+
 test("step 6 of the setup: why \"Play once\" did not start stays on show", async () => {
   for (const [status, stays] of [["failed", 1], ["ok", 0]]) {
     const world = await firstStep(null, w => {
@@ -1189,6 +1207,38 @@ test("step 6 of the setup: why \"Play once\" did not start stays on show", async
     await world.ends(status, "Step 1 of the setup offers a folder that works", null, "play");
     await world.time.tick(5000);
     assert.strictEqual(linesWith(world, "offers a folder that works").length, stays, status);
+  }
+});
+
+test("step 8 of the setup: a flight check that was left, or a page loaded again, is followed to its end", async () => {
+  for (const reloaded of [false, true]) {
+    let ended = false;
+    const run = {id: "20261201T100000Z-alder-a", runner: "alder", job: "J1"};
+    const world = await firstStep(null, w => {
+      w.window.location.hash = "#/setup/flight_check";
+      const step = {id: "flight_check", title: "Flight check", state: "optional", skip: true};
+      Object.defineProperty(w.answers, "/api/setup", {get: () => (
+        {steps: [Object.assign({}, step, {state: ended ? "done" : "optional"})]})});
+      w.answers["/api/setup/flight_check"] = () => (ended
+        ? {state: "done", runs: [Object.assign({status: "complete", verdict: "valid"}, run)]}
+        : {state: "optional", runs: [Object.assign({status: "running"}, run)]});
+      w.answers["/api/setup/runner"] = {runners: [{id: "alder", display_name: "Alder", builds: ["b"]}]};
+      if (reloaded) w.answers["/api/state"] = Object.assign({}, w.answers["/api/state"], {busy: {job: "J1"}});
+    });
+    const send = (type, data, more) => world.streams[0].send(Object.assign(
+      {seq: world.RB.live.seq + 1, type, t: 1, job: "J1", data}, more));
+    if (reloaded) assert.strictEqual(linesWith(world, "Last flight check").length, 0, "the stream has not come yet");
+    send("job_started", {runs: []});
+    if (!reloaded) { world.RB.render(); await world.time.tick(100); }
+    await world.time.tick(100);
+    assert.strictEqual(linesWith(world, "Flight check running").length, 1);
+    assert.strictEqual(linesWith(world, "Last flight check").length, 0, "it is no result yet");
+    assert.strictEqual(linesWith(world, "optional").length, 1);
+    ended = true;
+    send("job_finished", {status: "complete"});
+    await world.time.tick(1000);
+    assert.strictEqual(linesWith(world, "Last flight check: valid").length, 1);
+    assert.strictEqual(linesWith(world, "optional").length, 0, "the list of the steps says so too");
   }
 });
 

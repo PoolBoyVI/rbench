@@ -211,6 +211,10 @@
         runsCard(settings),
         updatesCard(ctx, settings, app, runners),
         privacyCard()));
-    for (const panel of RB.runningTaskPanels(ctx, ["move", "runtimes", "vise"], {recentMs: 60000})) tasksSlot.append(panel);
+    // A copy of the data that runs already (step 1 of the setup, or a "Move" before the page was opened again) changes
+    // the folders above when it ends.
+    const moving = RB.tasksRunning().some(task => task.kind === "move");
+    const onDone = record => { if (moving && record.kind === "move") ctx.later(500, RB.render); };
+    for (const panel of RB.runningTaskPanels(ctx, ["move", "runtimes", "vise"], {recentMs: 60000, onDone})) tasksSlot.append(panel);
   };
 })();
