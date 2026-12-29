@@ -519,7 +519,7 @@
   const ADDING = ["download", "build", "unpack"];                          // the tasks that add a build
   // What a task does, as the card's button that starts it says it.
   const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of", play: "Play:"};
-  const taskTitle = task => TASK_TITLES[task.kind] && RB.runner(task.runner)
+  const taskTitle = task => TASK_TITLES[task.kind] && (RB.runner(task.runner) || RB.removedName(task.runner))
     ? `${TASK_TITLES[task.kind]} ${RB.nameOf(task.runner)}` : RB.taskWords(task.kind);
 
   // ------------------------------------------------------------------ Play and its saves
@@ -916,15 +916,18 @@
         RB.action("Remove runner", async () => {
           const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results, and your saves and their backups stay on this PC.", "Remove runner", {danger: true});
           if (!ok) return;
-          RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle Bin, which can take a moment`, 15000);
-          await RB.api.del(`/api/runners/${enc(runner.id)}`);
+          // A refusal comes at once. Said only when there is none: that the files are on their way.
+          const told = setTimeout(() => RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle `
+            + "Bin, which can take a moment", 15000), 700);
+          try { await RB.api.del(`/api/runners/${enc(runner.id)}`); } finally { clearTimeout(told); }
           RB.toast("good", "Runner removed");
-          await RB.loadRunners();
+          await Promise.all([RB.loadRunners(), RB.refreshState()]);
           RB.render();
         }, "ghost danger"))) : null), {show});
   }
 
   const TASKS = ["download", "unpack", "build", "nvprofile", "play"];       // those that have a box on the page
+  const RECENT_MS = 60000;                                     // a box of a task that has ended is news for so long
 
   RB.views.runners = async ctx => {
     const opened = Date.now();
@@ -951,7 +954,7 @@
       if (asked.hosts || asked.elsewhere) {                   // an update that needs the user's word
         RB.dismissTask(record.id);
         box.remove();
-        if (asked.hosts) otherHosts(known, asked, title); else filesElsewhere(known, asked.elsewhere);
+        if (asked.hosts) otherHosts(known, asked, title); else filesElsewhere(known);
         return;
       }
       // A release that offers several builds cannot be updated blindly: the user picks the build, in the same dialog
@@ -962,7 +965,6 @@
       if (runner && ctx.alive && !dialogOpen()) {
         RB.dismissTask(record.id);
         box.remove();
-        RB.toast("info", "The newest release offers several builds: pick the one to add", 8000);
         RB.openAddRunner("release", null,
           {repo: runner.source.repo, title: `Update ${runner.display_name}: pick the build`});
         return;
@@ -976,24 +978,29 @@
     const otherHosts = async (runner, asked, title) => {
       const before = runner.source.hosts || [], others = asked.hosts.filter(name => !before.includes(name));
       const last = before.length ? ` The last download of ${runner.display_name} came from ${inWords(before)}.` : "";
-      const ok = await RB.confirm(`Download from ${inWords(others)}?`,
+      await RB.confirm(`Download from ${inWords(others)}?`,
         `The file of the newest release comes from ${inWords(others)} now.${last} ${NOT_KNOWN}`, "Download",
         {extra: h("div", {class: "mt8"}, fileName(asked.asset), h("p", {class: "note mt8"},
-          `Download allows this download from ${inWords(asked.hosts)}, and from nowhere else.`))});
-      if (!ok) return;
-      try {
-        startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`,
-          {kind: "release", tag: asked.tag, hosts: asked.hosts}), title);
-      } catch (error) { RB.toastError(error); }
+          `Download allows this download from ${inWords(asked.hosts)}, and from nowhere else.`)),
+         act: async () => startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`,
+           {kind: "release", tag: asked.tag, hosts: asked.hosts}), title)});
     };
-    // The newest release has no files and says where they are: its page of the dialog offers to look there.
-    const filesElsewhere = (runner, there) => {
-      RB.toast("info", `The files of the newest release are on ${there.host}`, 8000);
-      RB.openAddRunner("release", null, {repo: runner.source.repo, title: `Update ${runner.display_name}`});
-    };
+    // The newest release has no files and says where they are: its page of the dialog says so and offers to look there.
+    const filesElsewhere = runner => RB.openAddRunner("release", null,
+      {repo: runner.source.repo, title: `Update ${runner.display_name}`});
     const boxed = id => [...tasksSlot.children].some(box => box.getAttribute("data-task") === id);
+    // The boxes of what ended well a while ago make room for a new one, but for one that tells of a damaged save.
+    const clearDone = () => {
+      for (const box of [...tasksSlot.children]) {
+        const task = RB.live.tasks.get(box.getAttribute("data-task")) || {};
+        if (task.status === "ok" && Date.now() - task.ended > RECENT_MS && !boxLines.some(line => box.contains(line))) {
+          box.remove();
+        }
+      }
+    };
     const startTask = (answer, title) => {
       if (boxed(answer.task)) return;
+      clearDone();
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task,
         {title, onDone: (record, box) => taskEnded(title, record, box)}));
       tasksSlot.scrollIntoView({block: "nearest"});
@@ -1021,9 +1028,9 @@
           fill(lookSlot, RB.taskPanel(ctx, answer.task, looking));
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
       lookSlot, tasksSlot, cardsSlot);
-    fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: 60000}, looking))[0]);
+    fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: RECENT_MS}, looking))[0]);
     // The box of a task that ended before the page was opened says so, and nothing more comes of it.
-    const running = {recentMs: 60000, title: taskTitle, onDone: (record, box) => {
+    const running = {recentMs: RECENT_MS, title: taskTitle, onDone: (record, box) => {
       if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(taskTitle(record), record, box);
       else RB.playEnded(record, box);
     }};

@@ -424,10 +424,10 @@ def _busy_reason(cfg):
             return "job %s is running" % _current["id"]
     held = lock.busy(cfg["work_dir"])
     if held is not None:
-        return "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?"))
+        return lock.words(held["info"], "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?")))
     state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
     if state == "live":
-        return "a run is live in process %s" % (info or {}).get("pid", "?")
+        return lock.words(info, "a run is live in process %s" % (info or {}).get("pid", "?"))
     return None
 
 

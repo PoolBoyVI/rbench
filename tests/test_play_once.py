@@ -15,7 +15,8 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import events, fake_runner, lock, paths, runone, winutil
+from rbench import (events, fake_runner, firstrun, jobs, lock, paths, playthrough, runone, tasks, timed,
+                    winutil)
 
 
 class PlayOnce(unittest.TestCase):
@@ -191,6 +192,25 @@ class PlayOnce(unittest.TestCase):
         self.assertIn("game file", str(caught.exception))
         self.assertFalse(os.path.exists(os.path.join(self.work, "snapshots")))
         self.assert_clean()
+
+
+    def test_a_game_that_play_started_is_no_benchmark_whoever_is_refused(self):
+        held = lock.RunLock(self.work)
+        held.acquire({"runner": "birch", "play": "profile"})
+        self.addCleanup(held.release)
+        here = [lambda: runone.play_once(self.cfg, "alder", out=io.StringIO()),
+                lambda: playthrough.begin(self.cfg, "alder", "new"),
+                lambda: jobs.start(self.cfg, {"runs": ["alder"]}, None),
+                lambda: firstrun._refuse_if_busy(self.cfg, tasks.Registry(), "This")]
+        there = here + [lambda: timed._refuse_if_live(self.cfg, {"pid": 1})]    # another rbench program started it
+        for pid, refused in ((os.getpid(), here), (os.getpid() + 1, there)):
+            for number, call in enumerate(refused):
+                with self.subTest(number=number), mock.patch.object(lock.os, "getpid", return_value=pid), \
+                        self.assertRaisesRegex(Exception, "a game that Play started is running"):
+                    call()
+        with core_support.stub_modules():
+            checks = {check["id"]: check for check in runone.preflight(self.cfg, "alder")}
+        self.assertTrue(checks["lock"]["detail"].startswith("a game that Play started is running: LIVE-RUN.lock"))
 
 
 class WhereAPlayStarts(unittest.TestCase):

@@ -734,7 +734,34 @@ class StallTest(unittest.TestCase):
                 handle.write(b"the runner's first line\n")
             made._follow_runner_log(made.started + spoke_at)
         found = made._check_stall(made.started + seconds)
-        return None if found is None else (found.code, found.detail)
+        return None if found is None else (found.code, found.detail.partition(". ")[0])
+
+    def stalls(self, phase, title=None):
+        """(the failure's detail, the log's lines) of a runner that falls silent. title: of a box it has open, or an
+        error of the look for one."""
+        said = []
+        made = supervise.Supervisor(types.SimpleNamespace(pid=7, poll=lambda: None), self.folder, FrontTest.PASSES,
+                                    "shvi", "", None, supervise.Timing.for_runner(600), said.append)
+        made.phase = phase
+        with mock.patch.object(winutil, "open_box", side_effect=[title]) as look:
+            detail = made._check_stall(made.started + 60.1).detail
+        look.assert_called_once_with(7)
+        return detail, said
+
+    def test_a_silent_start_names_the_box_that_may_wait_for_an_answer_and_the_way_to_answer_it(self):
+        silent, way = "no new line in runner.log for 60 s", (
+            ". On the Runners tab, open More on this runner's card, press \"Play once\", answer the box there and quit "
+            "the game. Then fly again")
+        maybe = ". At a runner's first start this is most often a box of its own that waits for an answer"
+        seen = ", and the runner has a box of its own open (its title is in the run's log)"
+        for phase in ("hook", "world"):
+            for title in (None, OSError("no look")):
+                self.assertEqual(self.stalls(phase, title), (silent + maybe + way, []))
+            self.assertEqual(self.stalls(phase, "Shader heap"), (
+                silent + seen + way, ["the runner has a box of its own open: \"Shader heap\""]))
+        # In a flight the runner had no such question left: only a box that is seen is named.
+        self.assertEqual(self.stalls("passes"), (silent, []))
+        self.assertEqual(self.stalls("passes", ""), (silent + seen, ["the runner has a box of its own open: \"\""]))
 
     def test_a_practice_runner_has_five_seconds_for_its_first_line(self):
         stalled = ("runner_stalled", "no new line in runner.log for 5 s")

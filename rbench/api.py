@@ -536,8 +536,8 @@ class Api:
 
     def busy(self):
         """{job, run, index, of} while a job runs here, {job, run, pid, what} while another process holds the data
-        root, {play: runner} while Play once runs, {what: "move"} while step 1 of the setup copies the data; else
-        None."""
+        root, {play: runner, what: "play"} while a game that Play started runs, {what: "move"} while step 1 of the
+        setup copies the data; else None."""
         current = self._job_running()
         if current is not None:
             return {"job": current["job"], "run": current.get("run"), "index": current.get("index"),
@@ -545,7 +545,7 @@ class Api:
         lock = _module("lock")
         work = self.cfg.get("work_dir") or paths.data_root()
         held = lock.busy(work)
-        if held is not None:
+        if held is not None and not held["info"].get("play"):
             info = held["info"]
             return {"job": info.get("job"), "run": info.get("run_id") or info.get("run"), "pid": info.get("pid"),
                     "what": held["what"]}
@@ -569,12 +569,16 @@ class Api:
         busy = self.busy()
         if busy is not None and busy.get("what") == "move":
             raise ApiError("busy", DATA_COPIED % what)
+        if busy is not None and busy.get("what") == "play":
+            raise ApiError("busy", "%s is not possible while %s" % (what, _module("lock").GAME_RUNS))
         if busy is not None:
             raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
                 what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
 
     def _refuse_during_tasks(self, what, besides=()):
         live = self.registry.running(kinds=[kind for kind in HEAVY_TASKS if kind not in besides])
+        if live and live[0]["kind"] == "play":
+            raise ApiError("busy", "%s is not possible while %s" % (what, _module("lock").GAME_RUNS))
         if live:
             raise ApiError("busy", "%s waits until the %s task %s has finished or is cancelled" % (
                 what, live[0]["kind"], live[0]["id"]))
@@ -644,6 +648,8 @@ class Api:
                             "detail": capture.get("detail"), "leftover_session": capture.get("leftover_session")},
                 "gpu": {"vendor": gpu["vendor"], "name": gpu["name"], "verified": gpu["verified"]},
                 "paths": {"ok": not problems, "problems": problems},
+                "removed": {key: was.get("name") or key
+                            for key, was in _module("library").removed_runners(self.cfg).items()},
                 "tasks_running": len(self.registry.running())}
 
     def setup_steps(self, params, query, body):
@@ -1009,10 +1015,15 @@ class Api:
         return firstrun.start_play(self.cfg, runner, build, purpose, self.emitter, self.registry, data_dir=data_dir,
                                    start=None if start == "new" else start)
 
+    def _saves_runner(self, runner, build=None, play=False):
+        """(runner id, build key) of a question about saves. Those of a runner that was removed are still there: only to
+        play them takes one of the library."""
+        if not play and runner in _module("library").removed_runners(self.cfg):
+            return runner, None
+        return _module("firstrun")._play_runner(self.cfg, {"runner": runner, "build": build})
+
     def runner_playthrough(self, params, query, body):
-        firstrun, playthrough = _module("firstrun"), _module("playthrough")
-        firstrun._play_runner(self.cfg, {"runner": params["id"]})
-        return playthrough.status(self.cfg, params["id"])
+        return _module("playthrough").status(self.cfg, self._saves_runner(params["id"])[0])
 
     def runner_playthrough_act(self, params, query, body):
         """save: main (the one all runners share) or own (this runner's). action: play (start: null goes on with it,
@@ -1021,8 +1032,8 @@ class Api:
         saw, null for none; refused when it is another one by now."""
         firstrun, playthrough = _module("firstrun"), _module("playthrough")
         body = _need_dict(body)
-        runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
         action, which = body.get("action"), body.get("save")
+        runner, build = self._saves_runner(params["id"], body.get("build"), action == "play")
         if which not in ("main", "own"):
             raise ApiError("invalid", "save must be main or own")
         who = playthrough.MAIN if which == "main" else runner
@@ -1403,7 +1414,7 @@ class Api:
                     return {"cancelled": True, "read": done, "of": len(names)}
                 if not self._advanced_quiet():
                     return {"read": done, "of": len(names), "message":
-                            "Stopped: a benchmark started. %d of %d runs were read." % (done, len(names))}
+                            "Stopped: a benchmark or a game started. %d of %d runs were read." % (done, len(names))}
                 folder = find_run(self._runs_dir(), name)
                 problem = None if folder else "This run's folder is no longer there."
                 if folder:

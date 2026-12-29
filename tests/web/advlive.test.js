@@ -233,16 +233,16 @@ test("the flights are over: what the tile says follows how the run ended", () =>
   }
 });
 
-test("no job of this window flies: a timed run and Play once are not another rbench program", () => {
+test("no job of this window flies: a timed run and a game of Play are not another rbench program", () => {
   const state = live.fresh();
   // A timed run started in this window holds the run lock with this process's own id.
   const own = {job: null, run: "20261225T012605Z-rbench-fake-game-timed", pid: 12219, what: "run"};
   assert.strictEqual(live.stateWords(state, own, ["timed"]),
     "A timed run is being recorded. This view follows only the flights of a job.");
   assert.strictEqual(live.stateWords(state, {job: null, run: null, play: "alder", what: "play"}, ["play"]),
-    "Play once is running. This view follows only the flights of a job.");
+    "A game that Play started is running. This view follows only the flights of a job.");
   assert.strictEqual(live.stateWords(state, {job: null, run: null, play: "alder", what: "play"}, []),
-    "Play once is running. This view follows only the flights of a job.");
+    "A game that Play started is running. This view follows only the flights of a job.");
   // Another task of this window says nothing here; a run of another program is still told as that.
   assert.strictEqual(live.stateWords(state, null, ["frames", "download"]),
     "No run is flying. Start a job on the Run tab: this view then follows it.");

@@ -1278,6 +1278,63 @@ class JobsAndTasks(unittest.TestCase):
             self.env.wait_task(play["task"])
         self.assertIsNone(self.env.api.busy())
 
+    def test_what_is_said_while_a_game_that_play_started_runs(self):
+        added, _exe = self.env.add_runner("alder")
+        runner = "/api/runners/%s" % added["runner"]
+        held = lock.RunLock(self.env.work)
+        held.acquire({"runner": added["runner"], "play": "profile"})
+        self.addCleanup(held.release)
+        here = os.getpid()
+        for pid in (here, here + 1):                    # and one that another rbench program started
+            with mock.patch.object(lock.os, "getpid", return_value=pid):
+                busy = self.env.api.busy()
+                self.assertEqual((busy["what"], busy["play"]), ("play", added["runner"]))
+                for method, path, body, what in (
+                        ("POST", "/api/runners", {"kind": "release", "repo": "example/r"}, "Adding a runner"),
+                        ("POST", runner + "/update", {}, "Updating a runner"),
+                        ("POST", runner + "/clear-cache", None, "Clearing a cache"),
+                        ("DELETE", runner, None, "Removing a runner"),
+                        ("POST", runner + "/playthrough", {"action": "restore", "save": "main", "backup": "x"},
+                         "Restoring a save"),
+                        ("POST", "/api/runners/alder/play", {"purpose": "save"}, "Play once"),
+                        ("POST", "/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"}, "")):
+                    with self.subTest(what=what, pid=pid - here):
+                        code, data, _ = self.env.call(method, path, body)
+                        self.assertEqual(code, 409, data)
+                        error_code(self, data, "busy")
+                        self.assertTrue(data["error"]["message"].startswith(what), data)
+                        self.assertIn("a game that Play started is running", data["error"]["message"])
+                        self.assertNotIn("benchmark", data["error"]["message"])
+        held.release()
+        play = self.env.registry.start_task("play", tasks.simulated(seconds=60))    # its lock is not there yet
+        code, data, _ = self.env.call("POST", "/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"})
+        self.assertEqual((code, data["error"]["message"]), (
+            409, "A benchmark is not possible while a game that Play started is running"))
+        self.env.registry.cancel_task(play)
+
+    def test_the_saves_of_a_removed_runner_are_still_there_under_its_name(self):
+        from rbench import playthrough
+        added, _exe = self.env.add_runner("rowan")                  # not one of the practice runners, which stay
+        runner, path = added["runner"], "/api/runners/%s/playthrough" % added["runner"]
+        self.env.call("PUT", "/api/runners/%s" % runner, {"display_name": "My Rowan"})
+        self.assertEqual(self.env.call("GET", "/api/state")[1]["removed"], {})
+        saved = os.path.join(playthrough.begin(self.env.cfg, runner, "new"), "7952987A", "saves", "one")
+        for text in ("before", "after"):
+            os.makedirs(os.path.dirname(saved), exist_ok=True)
+            with open(saved, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            if text == "before":
+                backup = playthrough.backup(self.env.cfg, runner)
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s" % runner)[0], 200)
+        self.assertEqual(self.env.call("GET", "/api/state")[1]["removed"], {runner: "My Rowan"})
+        self.assertEqual(self.env.call("GET", path)[1]["own"]["backups"][0]["id"], backup)
+        code, data, _ = self.env.call("POST", path, {"action": "restore", "save": "own", "backup": backup})
+        self.assertEqual(code, 200, data)
+        with open(saved, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), "before")
+        for start in (None, "new"):
+            self.assertEqual(self.env.call("POST", path, {"action": "play", "save": "own", "start": start})[0], 404)
+
     def test_what_is_said_while_step_1_copies_the_data(self):
         # The copy holds the run lock (firstrun._bring): it is no benchmark and no play.
         held = lock.RunLock(self.env.work)
@@ -1402,8 +1459,8 @@ class Advanced(unittest.TestCase):
     of runs."""
 
     JOB = {"job": "J20261203T100000Z", "run": None, "index": 1, "of": 1}
-    HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They "
-                 "can be shown when the benchmark has finished.")
+    HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark or a "
+                 "game runs. They can be shown when it has ended.")
 
     def setUp(self):
         self.env = Env(self)
@@ -1794,7 +1851,8 @@ class Advanced(unittest.TestCase):
             snapshot = self.env.wait_task(started["task"])
         self.assertEqual((snapshot["status"], get.call_count), ("ok", 1), snapshot)
         self.assertEqual(snapshot["result"], {"read": 1, "of": 2,
-                                              "message": "Stopped: a benchmark started. 1 of 2 runs were read."})
+                                              "message": "Stopped: a benchmark or a game started. 1 of 2 runs "
+                                                         "were read."})
         cache = os.path.join(paths.advanced_cache_dir(self.env.cfg), "frames")
         self.assertEqual(len(os.listdir(cache)), 1)
         self.assertEqual(len(ids), 2)
@@ -1902,7 +1960,7 @@ class Advanced(unittest.TestCase):
         second and more. Beside a benchmark none of the three reads it, and each does once nothing is measured.
         Counted on the reader's calls, with every log made "large"."""
         from rbench import logcheck
-        waits = "rbench reads the game's log of this run when the benchmark has finished."
+        waits = "rbench reads the game's log of this run when no benchmark or game runs any more."
         runs = paths.runs_dir(self.env.cfg)
         ids = self.maker().write_small(runs)
         run = "/api/advanced/runs/%s" % ids[1]
@@ -1919,8 +1977,8 @@ class Advanced(unittest.TestCase):
                     "rows": "runs", "columns": ["shader_reports"], "fresh": True})
                 self.assertEqual((code, table["index"]["read"], [row["cells"] for row in table["data"]]),
                                  (200, 2, [[None], [None]]))
-                self.assertEqual(table["notes"], ["rbench reads the game's log of some of these runs when the "
-                                                  "benchmark has finished."])
+                self.assertEqual(table["notes"], ["rbench reads the game's log of some of these runs when no benchmark "
+                                                  "or game runs any more."])
                 self.assertEqual(read_log.call_count, 0, "beside a benchmark no large log was read")
             # Nothing is measured any more: the marks read it once and keep it, the table reads each run's once.
             code, marks, _ = self.env.call("GET", run + "/marks", query={"pass": ["3"]})

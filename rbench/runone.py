@@ -411,8 +411,9 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
 
     state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
     if state == "live":
-        _check(checks, "lock", "fail", "a run is live: %s held by process %s (runner %s, since %s)" % (
-            lock.LOCK_NAME, info.get("pid", "?"), info.get("runner", "?"), info.get("utc", "?")))
+        _check(checks, "lock", "fail", "%s: %s held by process %s (runner %s, since %s)" % (
+            lock.words(info, "a run is live"), lock.LOCK_NAME, info.get("pid", "?"), info.get("runner", "?"),
+            info.get("utc", "?")))
     elif state == "stale":
         _check(checks, "lock", "warn", "a stale %s of process %s exists (its run %s ended without clean-up): the "
                "next run removes it, but its frame capture may still be running; bench.py stop, from an elevated "
@@ -2324,11 +2325,11 @@ def refuse_play(cfg, runner_id, build_key, data_dir=None):
             winutil.path_is_under(handed, folder) for folder in (paths.snapshots_dir(cfg), paths.play_dir(cfg)))):
         raise PlayRefused("%s. Step 1 of the setup offers a folder that works" % paths.rule_sentence(handed))
     if _job_in_this_process() is not None:
-        raise PlayRefused("a job is running: Play once waits until it has finished")
+        raise PlayRefused("a job is running: Play waits until it has finished")
     held = lock.busy(cfg["work_dir"])
     if held is not None:
-        raise PlayRefused("a %s is live (process %s): Play once waits until it has finished" % (
-            held["what"], held["info"].get("pid", "?")))
+        raise PlayRefused(lock.words(held["info"], "a %s is live (process %s)" % (
+            held["what"], held["info"].get("pid", "?"))) + ": Play waits until it has finished")
     if not cfg.get("fake"):
         game = cfg.get("game_exe") or ""
         if not game or not os.path.isfile(game):
@@ -2356,7 +2357,7 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         run_lock.acquire({"runner": definition.name, "build": definition.build_key, "play": purpose,
                           "fake": fake}, notice=log)
     except lock.LockHeld as error:
-        raise PlayRefused("a run or another play is live: %s" % error)
+        raise PlayRefused(lock.words(error.info, "a run is live: %s" % error))
     proc = job = runner_log = None
     started = time.perf_counter()
     exit_code = None

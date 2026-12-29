@@ -7,7 +7,7 @@ builds and picked programs. A repository is on GitHub ("owner/name") or on anoth
 github.py). A benchmark picks a build; results name the exact build (design 4, 7.3.6).
 
     <library>\                                   paths.library_dir(cfg): <data root>\library, movable in Settings
-      library.json                               {schema app-library-1}
+      library.json                               app-library-1: also the runners that were removed
       runners\<runner id>\
         runner.json                              app-runner-1: display name, profile, colour, source, default build
         builds\<build key>\build.json            app-build-1: never changed once written
@@ -290,6 +290,43 @@ def ensure_library(cfg):
     return root
 
 
+def removed_runners(cfg):
+    """{id: {"name", "repo", "path", "programs"}} of the runners that were removed (library.json); programs: the SHA-256
+    of the program of each build. Their runs, saves and settings stay and name them by the id: it stays theirs
+    (new_runner_id), and the name they had is still known."""
+    try:
+        found = read_json(os.path.join(library_dir(cfg), "library.json")).get("removed")
+    except (OSError, ValueError):
+        return {}
+    return {runner_id: was for runner_id, was in found.items() if isinstance(was, dict)} \
+        if isinstance(found, dict) else {}
+
+
+def _keep_removed(cfg, record):
+    path = os.path.join(ensure_library(cfg), "library.json")
+    try:
+        found = read_json(path)
+    except ValueError:
+        found = {"schema": LIBRARY_SCHEMA}
+    source, removed = record.get("source") or {}, removed_runners(cfg)
+    before = removed.get(record["id"]) or {}            # its address stays known when its program was picked since
+    found["removed"] = dict(removed, **{record["id"]: {
+        "name": record.get("display_name") or record.get("name") or record["id"],
+        "repo": source.get("repo") or before.get("repo"), "path": source.get("original_path") or before.get("path"),
+        "programs": [(build.get("exe") or {}).get("sha256") for build in list_builds(cfg, record["id"])]}})
+    write_json(path, found)
+
+
+def _same_project(was, repo, path=None, sha256=None):
+    """Whether a removed runner (removed_runners) was made from this repository; where one of the two has none, whether
+    it is this program: the one at this path, or the same file in another place (sha256)."""
+    if was.get("repo") and repo:
+        return str(was["repo"]).casefold() == str(repo).casefold()
+    if path and was.get("path") and os.path.normcase(was["path"]) == os.path.normcase(path):
+        return True
+    return bool(sha256) and sha256 in (was.get("programs") or [])
+
+
 def get_runner(cfg, runner_id):
     """runner.json of a runner (app-runner-1); UnknownRunner (a KeyError) when there is none."""
     path = os.path.join(runner_dir(cfg, runner_id), "runner.json")
@@ -437,13 +474,22 @@ def slug(text, limit=24):
     return text[:limit].strip("-")
 
 
-def new_runner_id(cfg, seed):
-    """A new unique runner id from a repository or folder name: its slug, made unique with -2, -3 ..."""
+def new_runner_id(cfg, seed, repo=None, path=None, sha256=None):
+    """The id of a new runner made from repo, or from the program at path (sha256: the program's): the one it had when
+    it was removed before, else the slug of seed (a repository or folder name), made unique with -2, -3 ... The id of
+    another runner that was removed is never given again: its runs, saves and settings would seem to be the new
+    one's."""
     base = slug(seed) or "runner"
     root = runners_root(cfg)
     taken = set(runner_ids(cfg))
     if os.path.isdir(root):
         taken |= {name for name in os.listdir(root)}
+    removed = removed_runners(cfg)
+    for program in (None, sha256):              # its own address or place first, then the same program from elsewhere
+        for runner_id, was in removed.items():
+            if runner_id not in taken and RUNNER_ID.match(runner_id) and _same_project(was, repo, path, program):
+                return runner_id
+    taken |= set(removed)
     if base not in taken:
         return base
     for number in range(2, 1000):
@@ -493,18 +539,22 @@ def clean_display_name(text, fallback):
     return (text or fallback)[:MAX_DISPLAY_NAME]
 
 
-def name_for(cfg, repo):
-    """The name of a repository's new runner: the repository's own. When another runner has that name already and one of
-    the two is from another site than GitHub, its site is with it, because results are told apart by the name."""
-    name = github.name_of(repo)
-    for runner_id in runner_ids(cfg):
+def name_for(cfg, repo, sha256=None):
+    """The name of a repository's new runner (sha256: its program's): the repository's own. When another runner has that
+    name already, or had it when it was removed, and one of the two is from another site than GitHub, its site is with
+    it, because results and saves are told apart by the name."""
+    name, ids, others = github.name_of(repo), runner_ids(cfg), []
+    for runner_id in ids:
         try:
             other = get_runner(cfg, runner_id)
         except LibraryError:
             continue
-        if str(other.get("display_name")).casefold() == name.casefold() and (
-                github.host_of(repo) or github.host_of((other.get("source") or {}).get("repo"))):
-            return "%s (%s)" % (name, github.site_name(repo))
+        others.append((other.get("display_name"), (other.get("source") or {}).get("repo")))
+    others += [(was.get("name"), was.get("repo")) for runner_id, was in removed_runners(cfg).items()
+               if runner_id not in ids and not _same_project(was, repo, sha256=sha256)]
+    if any(str(other).casefold() == name.casefold() and (github.host_of(repo) or github.host_of(its_repo))
+           for other, its_repo in others):
+        return "%s (%s)" % (name, github.site_name(repo))
     return name
 
 
@@ -531,7 +581,7 @@ def safe_key(text):
 # ---------------------------------------------------------------- busy checks
 
 def run_live(cfg):
-    """True while a benchmark run (LIVE-RUN.lock) or a job (LIVE-JOB.lock) is live."""
+    """True while a benchmark run or a game that Play started (LIVE-RUN.lock) or a job (LIVE-JOB.lock) is live."""
     from . import lock
     work = data_root(cfg)
     for path in (lock.lock_path(work), lock.job_lock_path(work)):
@@ -544,8 +594,11 @@ def run_live(cfg):
 
 
 def refuse_while_running(cfg, what):
+    from . import lock
     if run_live(cfg):
-        raise Busy("%s is not possible while a benchmark runs; try again when it has finished" % what)
+        state, info = lock.lock_state(lock.lock_path(data_root(cfg)))
+        raise Busy("%s is not possible while %s; try again when it has ended" % (
+            what, lock.words(info if state == "live" else None, "a benchmark is running")))
 
 
 @contextlib.contextmanager
@@ -852,7 +905,8 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
             if os.path.isfile(os.path.join(runner_dir(cfg, runner_id), "runner.json")):
                 record = get_runner(cfg, runner_id)
         else:
-            runner_id = new_runner_id(cfg, seed)
+            runner_id = new_runner_id(cfg, seed, runner_source.get("repo"), runner_source.get("original_path"),
+                                      detection.get("sha256"))
         folder = build_dir(cfg, runner_id, key)
         build = dict(build, runner=runner_id)
         added = not os.path.isdir(folder)
@@ -893,7 +947,10 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                                       "family": detection.get("family") or "larp",
                                       "build_id": detection.get("build_id")}
         _save_runner(cfg, record)
-        _settle(cfg, runner_id)
+        # Also of the runner whose repository led the user to this one: its card no longer offers what came from here.
+        for one in (runner_id, find_runner_by_repo(cfg, record["source"].get("named_by"))):
+            if one:
+                _settle(cfg, one)
         return {"runner": runner_id, "build": key, "added": added, "label": build.get("label")}
 
 
@@ -1354,9 +1411,9 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts,
         _check_cancel(cancel)
         with _lock:
             # A new repository: another task may have added its runner meanwhile, or be building it.
-            new_id = None if runner_id else source_build.runner_for_repo(cfg, repo)
+            new_id = None if runner_id else source_build.runner_for_repo(cfg, repo, detection["sha256"])
             result = commit_build(cfg, runner_id, github.name_of(repo), payload, build, runner_source, detection,
-                                  display_name=name_for(cfg, repo), new_id=new_id)
+                                  display_name=name_for(cfg, repo, detection["sha256"]), new_id=new_id)
         _settle(cfg, result["runner"], asked, newest=newest)
         result["warnings"] = warnings
         if github.host_of(repo) and unchecked:  # the page says so at the end, of the dialog and of an update
@@ -1397,6 +1454,22 @@ def _newest_release_build(builds):
 def _newest_source_build(builds):
     sources = [build for build in builds if (build.get("source") or {}).get("kind") == "source"]
     return sources[0] if sources else None
+
+
+def _builds_there(cfg, runner_id):
+    """What an update of a runner is measured by: its builds, and the releases of a runner that its repository led the
+    user to (source.named_by). What was added from there is no update any more."""
+    repo = str((get_runner(cfg, runner_id).get("source") or {}).get("repo") or "").casefold()
+    found = list_builds(cfg, runner_id)
+    for other in runner_ids(cfg) if repo else []:
+        try:
+            named_by = (get_runner(cfg, other).get("source") or {}).get("named_by")
+        except LibraryError:
+            continue
+        if other != runner_id and str(named_by or "").casefold() == repo:
+            found += [build for build in list_builds(cfg, other)
+                      if (build.get("source") or {}).get("kind") == "release"]
+    return found
 
 
 def _held_back(tag, sources):
@@ -1482,7 +1555,7 @@ def _settle(cfg, runner_id, asked=None, came=None, newest=None):
                     came = newest = None
                 if newest or (came or {}).get("kind") == "source":
                     record["unavailable_since"] = None          # what was added came from there just now
-                record["update"] = _still_open(update, list_builds(cfg, runner_id), came, newest)
+                record["update"] = _still_open(update, _builds_there(cfg, runner_id), came, newest)
                 _save_runner(cfg, record)
     except Exception:
         pass
@@ -1497,7 +1570,7 @@ def _check_one(cfg, runner_id):
     site = github.site_name(repo)
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
-    sources = [build.get("source") or {} for build in builds]
+    sources = [build.get("source") or {} for build in _builds_there(cfg, runner_id)]
     try:
         if repo and (release_build or source.get("kind") == "github-release"):
             current = (release_build.get("source") or {}).get("tag") if release_build else None
@@ -1575,7 +1648,7 @@ def _ask_now(cfg, runner_id):
         record = get_runner(cfg, runner_id)
         record["unavailable_since"] = asked.get("unavailable_since")
         record["update"] = _still_open({"checked_utc": _now(), "checked_epoch": time.time(), "results": results},
-                                       list_builds(cfg, runner_id))
+                                       _builds_there(cfg, runner_id))
         _save_runner(cfg, record)
     return record["update"]["results"]
 
@@ -1692,11 +1765,13 @@ def remove_build(cfg, runner_id, key):
 
 
 def remove_runner(cfg, runner_id):
-    """Move a runner's folder (builds, hosts, cache, source) to the Recycle Bin. Results stay."""
+    """Move a runner's folder (builds, hosts, cache, source) to the Recycle Bin. Results and saves stay, and so does
+    what tells whose they are (removed_runners)."""
     refuse_while_running(cfg, "Removing a runner")
     refuse_while_building(cfg, "Removing a runner", runner_id)
-    get_runner(cfg, runner_id)
+    record = get_runner(cfg, runner_id)
     with _lock:
+        _keep_removed(cfg, record)
         _trash_inside(runner_dir(cfg, runner_id), runners_root(cfg))
     return None
 

@@ -22,7 +22,7 @@
     noJob: "No run is flying. Start a job on the Run tab: this view then follows it.",
     otherProgram: "A run is flying in another rbench program. This view follows only runs started in this window.",
     timedRun: "A timed run is being recorded. This view follows only the flights of a job.",
-    playOnce: "Play once is running. This view follows only the flights of a job.",
+    playOnce: "A game that Play started is running. This view follows only the flights of a job.",
     liveWill: "While a run flies you see here which zone is being flown, the game's own frame rate about every 5 "
       + "seconds, shaders being built, hitches and the video memory.",
     openLive: "Open the live view when a job starts",

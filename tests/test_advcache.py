@@ -295,8 +295,8 @@ class FromARun(SmallRuns):
 class Folder(unittest.TestCase):
     """A cache folder and a runs folder of its own for every test, and both readers of frame files counted."""
 
-    HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They "
-                 "can be shown when the benchmark has finished.")
+    HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark or a "
+                 "game runs. They can be shown when it has ended.")
     STILL_FLOWN = "This run is still being flown. Its frames can be shown when it has ended."
     NO_FRAME_FILE = "This run has no frame file, so there are no frames to show."
 

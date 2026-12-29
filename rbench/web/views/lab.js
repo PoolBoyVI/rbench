@@ -17,14 +17,15 @@
   // What the list shows; it survives a change of screen (not a reload).
   const shown = {which: "playable", q: ""};
 
-  // The runner of the library that is this build: the same repository; else one whose files that repository named on
-  // another site; by its name only where one of the two names no repository (a picked program, a project the list gives
-  // no address for), since a copy may share a name.
+  // The runner of the library that is this build: the same repository, or one whose files that repository named on
+  // another site (of the two, the one whose build was added last); by its name only where one of the two names no
+  // repository (a picked program, a project the list gives no address for), since a copy may share a name.
   const runnerOf = build => {
     const runners = (RB.data.runners || []).filter(RB.isLibrary), source = r => r.source || {};
-    return runners.find(r => source(r).repo && build.repo ? same(source(r).repo, build.repo)
-      : same(r.display_name, build.name))
-      || runners.find(r => build.repo && same(source(r).named_by, build.repo)) || null;
+    const added = r => String((RB.defaultBuild(r) || {}).added_utc || "");
+    const from = r => build.repo && (same(source(r).repo, build.repo) || same(source(r).named_by, build.repo));
+    return runners.filter(from).sort((a, b) => added(b).localeCompare(added(a)))[0]
+      || runners.find(r => !(source(r).repo && build.repo) && same(r.display_name, build.name)) || null;
   };
 
   const WHICH = [["playable", "Playable", b => b.playable], ["wanted", "Wants testers", b => b.wanted > 0],

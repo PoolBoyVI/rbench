@@ -64,7 +64,7 @@
   const isMb = column => !!column && column.unit === "MB";
   const unknown = A.unknown;
   // The engine's note that it left the logs of some runs for later (rbench/advindex.py, NOTE_LOG_LATER).
-  const LOG_LATER = "rbench reads the game's log of some of these runs when the benchmark has finished.";
+  const LOG_LATER = "rbench reads the game's log of some of these runs when no benchmark or game runs any more.";
 
   /** The columns of the table as the settings keep them: the kept list, or the engine's usual columns for this
       kind of row when none is kept (info: the columns answer). Ids the engine does not know are left out. */

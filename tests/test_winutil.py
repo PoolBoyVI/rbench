@@ -33,13 +33,13 @@ def sleeper(seconds=30):
 class WindowPlaceTest(unittest.TestCase):
     """What rbench says about a window whose frames do not reach the screen, and the two ways it puts one right."""
 
-    def window(self, left, top, width, height, extra=0):
+    def window(self, left, top, width, height, extra=0, kind="STATIC"):
         user32 = winutil.user32
         user32.CreateWindowExW.restype = ctypes.c_void_p
         user32.CreateWindowExW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32] + \
             [ctypes.c_int] * 4 + [ctypes.c_void_p] * 4
         user32.DestroyWindow.argtypes = [ctypes.c_void_p]
-        hwnd = user32.CreateWindowExW(extra, "STATIC", "private words", 0x90000000 | 0x20000, left, top, width, height,
+        hwnd = user32.CreateWindowExW(extra, kind, "private words", 0x90000000 | 0x20000, left, top, width, height,
                                       None, None, None, None)      # popup, visible, with a minimise box
         self.assertTrue(hwnd)
         self.addCleanup(user32.DestroyWindow, hwnd)
@@ -54,6 +54,13 @@ class WindowPlaceTest(unittest.TestCase):
         small = self.window(60, 60, 100, 100)
         self.assertEqual([hwnd for hwnd, _area in winutil.windows_of(os.getpid())], [game, small, behind])
         self.assertEqual(winutil.find_main_window(os.getpid()), game)
+
+    def test_a_box_of_a_program_is_told_from_its_other_windows(self):
+        self.window(50, 50, 400, 200)
+        self.assertIsNone(winutil.open_box(os.getpid()))
+        self.window(60, 60, 200, 100, kind="#32770")                # the class of every message box
+        self.assertEqual(winutil.open_box(os.getpid()), "private words")
+        self.assertIsNone(winutil.open_box(os.getppid()), "another program's")
 
     def over(self, game, look_inside=True):
         """What covering() says about the game's window when every other window is another program's."""

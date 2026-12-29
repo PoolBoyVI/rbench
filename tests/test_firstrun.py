@@ -191,7 +191,7 @@ class DataFolder(Base):
         self.registry.start_task("play", tasks.simulated(seconds=30))
         error = self.refused("busy", "welcome", {"action": "choose_data_dir",
                                                  "path": os.path.join(self.root, "rbench-data")})
-        self.assertIn("Play once", str(error))
+        self.assertIn("not possible now: a game that Play started is running", str(error))
 
     def test_the_private_folder(self):
         folder = os.path.join(self.root, "private", "rbench-data")

@@ -82,9 +82,10 @@ controller proxy are linked with the Microsoft C runtime statically.
 
 ## Downloaded on your request (not part of rbench)
 
-rbench downloads these only when you ask, checks each file against a pinned SHA-256 (and its signer where the file is
-signed), and keeps them in its data folder. Each comes under its own licence, shown before the download where the
-setup offers it.
+rbench downloads these only when you ask and keeps them in its data folder. It checks each file against a pinned
+SHA-256 (and its signer where the file is signed), with two exceptions. A runner has no pinned value: rbench checks the
+size and the SHA-256 that its publisher gives, and says what it cannot check. The WebView2 Runtime is downloaded by
+Microsoft's own installer. Each part comes under its own licence, shown before the download where the setup offers it.
 
 | Part | Version | From | Licence |
 | --- | --- | --- | --- |

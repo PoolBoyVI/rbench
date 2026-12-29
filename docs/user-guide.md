@@ -202,13 +202,15 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their
-  results.
+  results. The saves and settings of a removed runner stay too: add it again from the same address, or pick the
+  same program again, and it goes on with them. Another runner of the same name does not take them over.
 - **Clear cache** moves the runner's shader cache to the Recycle Bin; the next start of each build is slow again
   while the runner rebuilds it.
 - **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
-  and says what it did: set, nothing to do, failed, or needs administrator rights. A runner whose command has another
-  name, such as `nv-profile`, is not served by it.
+  and says what it did: set, nothing to do, failed, or needs administrator rights. A runner may know its command by two
+  names, `nv-profile` and `nvprofile`: that works too. rbench looks for the word `nvprofile` in the build's program;
+  when it is not there, rbench says that the build has no such command and starts nothing.
 - **Play** starts the runner with your own game; the menu asks which save to play on
   ([Play and your saves](#play-and-your-saves)).
 - **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My
@@ -511,7 +513,7 @@ shows its zones.
 - **How many rows.** 200 rows are shown, "Show 200 more" adds the next 200, up to 1,000; narrow the filters to see
   the others. Stutters, the time lost to stutters and unevenness need every frame of a run. Where rbench has not
   read a run's frames yet the cell shows `-`, and "Read the frames of 5 runs" reads them (not while a benchmark
-  runs).
+  or a game runs).
 - **The selected row.** Click a row, or use Up and Down, to select it; the chart follows. "Add to chart", "Use as
   base" and "Open in Results" work on the selected row.
 - **What a row can say besides its figures.** The verdict of a run whose rbench was ended in the middle of it (the
@@ -655,11 +657,11 @@ live. A real rbench has no such switch, and a switch left on in fake mode change
 **What an older run lacks.** A run made before this version has no memory readings: its two memory charts say "This
 run kept only the highest values of its memory. Runs made with this version of rbench keep a reading every 2
 seconds of the measured lap." For a run whose frame file was never read the table says "rbench has not read this
-run's frames yet."; selecting the run reads them, but not while a benchmark runs. "This run has no frame file."
-means that there are no frames to show: the run's figures are in the table. A run folder that came from someone
-else, or was changed by hand, can hold something rbench cannot use. The chart's place then says "A file of this
-run holds something rbench cannot use, so its frames cannot be shown (logs\api.log says what)."; when only the
-marks are lost, the same is said of them under the chart. The other runs are not touched by it.
+run's frames yet."; selecting the run reads them, but not while a benchmark or a game runs. "This run has no
+frame file." means that there are no frames to show: the run's figures are in the table. A run folder that came
+from someone else, or was changed by hand, can hold something rbench cannot use. The chart's place then says "A file
+of this run holds something rbench cannot use, so its frames cannot be shown (logs\api.log says what)."; when only
+the marks are lost, the same is said of them under the chart. The other runs are not touched by it.
 
 **Where it is kept.** The page remembers how you left it: columns, sorting, filters and filter sets, the chart's
 choices, the base, the layout and the colours. rbench writes that to `advanced-page.json` in the data folder half a
@@ -804,12 +806,19 @@ a dialog is open or when you have filled something in, because that would be los
 again", and "Load this page again" does it.
 
 **A runner opens a box of its own at its first start**, for example about an NVIDIA setting (a "shader heap" of some
-size) that it needs. The box comes from the runner, not from rbench: read it and answer it there. If its button does
-not work and the box names a command, quit the runner and run that command yourself: on the runner's card (Runners)
-press "Open folder", open `hosts` and in it the folder of the build, where the runner's program is, type `cmd` in the
-address bar of that window, press Enter, and type the command as the box writes it. If it says that it needs
-administrator rights, do the same in a Command Prompt that you opened with "Run as administrator". Then press "Play
-once" again. "Apply NVIDIA profile" in rbench helps only with a runner that has the command `nvprofile`.
+size) that it needs. The box comes from the runner, not from rbench: read it and answer it there.
+
+- *The box asks for an NVIDIA setting.* Try "Apply NVIDIA profile" first, best before the first start: press "Builds" on
+  the runner's card (Runners), and the button is in the build's row. rbench says what came of it, also when this build
+  has no such command.
+- *That did not help, the box's own button does not work, and the box names a command.* Quit the runner and run the
+  command yourself: on the runner's card press "Open folder", open `hosts` and in it the folder of the build, where the
+  runner's program is, type `cmd` in the address bar of that window, press Enter, and type the command as the box
+  writes it. If it says that it needs administrator rights, do the same in a Command Prompt that you opened with "Run
+  as administrator". Then press "Play once" again.
+
+In a benchmark nobody answers such a box: the run ends when the runner has written nothing to its log for a minute.
+Press "Play once" under "More" on the runner's card, answer the box there, quit the game, and fly again.
 
 **A download breaks off.** When the connection is gone for a moment, rbench goes on with the download by itself, up to
 five times, with a pause of 2 to 30 seconds before each, and says so in the box; Cancel works in the pause too. It goes

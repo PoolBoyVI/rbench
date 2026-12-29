@@ -341,7 +341,7 @@ class _Held:
         try:
             self.lock.acquire(self.info)
         except lock.LockHeld as error:
-            raise PlaythroughError("refused", "a run or a play is live: %s" % error)
+            raise PlaythroughError("refused", lock.words(error.info, "a run is live: %s" % error))
         try:
             _settle(self.cfg)
         except OSError as error:

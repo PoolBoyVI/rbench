@@ -520,9 +520,9 @@ def flags_hash(flags, toolchain, package):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:6]
 
 
-def runner_for_repo(cfg, repo):
-    """The runner id a source build of repo goes to: the library's runner of that repository, an unfinished first
-    build's folder of the same repository, else a new id."""
+def runner_for_repo(cfg, repo, sha256=None):
+    """The runner id a build of repo goes to: the library's runner of that repository, an unfinished first build's
+    folder of the same repository, else a new id. sha256: the program's, when it is there already (a release)."""
     existing = library.find_runner_by_repo(cfg, repo)
     if existing:
         return existing
@@ -536,7 +536,7 @@ def runner_for_repo(cfg, repo):
                     return name
             except (OSError, ValueError):
                 continue
-    return library.new_runner_id(cfg, github.name_of(repo))
+    return library.new_runner_id(cfg, github.name_of(repo), repo, sha256=sha256)
 
 
 def build_env(cfg, plan, base=None):

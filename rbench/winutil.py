@@ -814,6 +814,21 @@ def find_main_window(pid):
     return windows[0][0] if windows else None
 
 
+def open_box(pid):
+    """The title of a box that the process shows (a message box: a window of Windows' own dialog class), or None."""
+    found = []
+
+    def visit(hwnd, _):
+        name = ctypes.create_unicode_buffer(16)
+        if user32.IsWindowVisible(hwnd) and _window_pid(hwnd) == pid and user32.GetClassNameW(hwnd, name, 16) \
+                and name.value == "#32770":
+            found.append(window_text(hwnd))
+        return True
+
+    user32.EnumWindows(_WNDENUMPROC(visit), 0)
+    return found[0] if found else None
+
+
 def is_window(hwnd):
     return bool(hwnd) and bool(user32.IsWindow(hwnd))
 

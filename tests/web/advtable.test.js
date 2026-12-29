@@ -409,7 +409,7 @@ test("what a cell without a figure says, from the answer the row stands in", () 
   }
   // The engine left some logs for later: which run's, only its note above the table knows.
   assert.strictEqual(said("shader_reports", {notes: [
-    "rbench reads the game's log of some of these runs when the benchmark has finished."]}), null);
+    "rbench reads the game's log of some of these runs when no benchmark or game runs any more."]}), null);
 });
 
 test("which row is the selected one, and when reading frames is offered", () => {

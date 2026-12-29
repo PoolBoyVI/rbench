@@ -51,8 +51,8 @@ NO_CLOCK = "This run's files do not say how fast its clock ran, so its frames ca
 STILL_FLOWN = "This run is still being flown. Its frames can be shown when it has ended."
 STAMP_TOO_LARGE = "a time stamp of the capture file is too large"
 READING_ANOTHER = "rbench is reading the frames of another run"
-HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark runs. They can "
-             "be shown when the benchmark has finished.")
+HELD_BACK = ("rbench has not read this run's frames yet, and it does not read them while a benchmark or a game runs. "
+             "They can be shown when it has ended.")
 
 # One first reading at a time: two would fight for the disk and each hold a whole frame file's rows in memory.
 _reading = threading.Lock()

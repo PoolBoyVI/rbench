@@ -393,14 +393,16 @@
       else if (!top.box.contains(document.activeElement)) { ev.preventDefault(); first.focus(); }
     }
   });
-  // Ask before something that cannot be undone or that changes the PC; resolves true on OK.
+  // Ask before something that cannot be undone or that changes the PC; resolves true on OK. opts.act: what OK does.
+  // When that is refused, the reason is said and the dialog stays, so that OK can be pressed again later.
   RB.confirm = (title, text, okLabel, opts = {}) => new Promise(resolve => {
     let answered = false;
     const done = value => { if (!answered) { answered = true; resolve(value); } close(); };
     const content = h("div", null, h("h1", null, title), text ? h("p", {class: "sub"}, text) : null,
       opts.extra || null,
       h("div", {class: "row end mt16"}, RB.button("Cancel", () => done(false), "ghost"),
-        RB.button(okLabel || "OK", () => done(true), opts.danger ? "danger" : "primary")));
+        RB.action(okLabel || "OK", async () => { if (opts.act) await opts.act(); done(true); },
+          opts.danger ? "danger" : "primary")));
     const close = RB.modal(content, {narrow: true, label: title, onClose: () => { if (!answered) { answered = true; resolve(false); } }});
   });
 
@@ -439,10 +441,12 @@
     return RB.data.runners;
   };
   RB.runner = id => (RB.data.runners || []).find(r => r.id === id) || null;
+  // The name that a runner had when it was removed: its runs and saves are still there. Else null.
+  RB.removedName = id => new Map(Object.entries((RB.data.app && RB.data.app.removed) || {})).get(id) || null;
   RB.nameOf = (id, fallback) => {
     const found = RB.runner(id);
     if (found) return found.display_name || found.id;
-    return fallback || String(id || "-");
+    return fallback || RB.removedName(id) || String(id || "-");
   };
   // A runner of the library has the colour the library gave it, and keeps it. A runner that has runs but is not
   // in the library (runs kept after it was removed, or copied from another PC) is lent a colour of the same set
@@ -914,7 +918,7 @@
       kind = "busy";
       const index = job.current ? job.current.index : 0;
       text = job.stop ? "Stopping" : `Running ${index || 1} of ${job.planned.length || (job.current && job.current.of) || "?"}`;
-    } else if (app && app.busy) { kind = "busy"; text = app.busy.play ? "Play once running" : "Busy"; }
+    } else if (app && app.busy) { kind = "busy"; text = app.busy.play ? "Play running" : "Busy"; }
     else if (busyTasks.length) {
       // Reading frames and looking for updates say what they do; every other task keeps "Working: <its kind>".
       const task = busyTasks[0].kind;
@@ -1041,6 +1045,10 @@
                       snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
                       vise: "VISE download", cleanup: "Clean-up", timed: "Timed run", frames: "Reading frames",
                       updates: "Looking for updates"};
+  // The tasks whose box the user dismissed: it stays away also after the page was loaded again.
+  const dismissed = () => {
+    try { return JSON.parse(sessionStorage.getItem("rb.dismissed")) || []; } catch (_e) { return []; }
+  };
   // A task whose outcome was dealt with where it was started: no other screen shows its box any more.
   RB.dismissTask = id => {
     const task = live.tasks.get(id);
@@ -1069,6 +1077,9 @@
     }, "ghost small");
     const dismiss = RB.button("Dismiss", () => {
       RB.dismissTask(taskId);
+      try {
+        sessionStorage.setItem("rb.dismissed", JSON.stringify([...dismissed(), taskId].slice(-50)));
+      } catch (_e) { /* private: until the page is loaded again */ }
       box.remove();
     }, "ghost small");
     const buttonSlot = h("div", {class: "row"}, cancel);
@@ -1126,9 +1137,10 @@
   // a task keeps its outcome on show (opts.recentOf(task): only these of them). opts.title may be a function of the
   // task.
   RB.runningTaskPanels = (ctx, kinds, opts = {}) => {
-    const now = Date.now();
+    const now = Date.now(), gone = dismissed();
     const recent = opts.recentMs ? [...live.tasks.values()]
-      .filter(task => task.status !== "running" && !task.dismissed && task.ended && now - task.ended < opts.recentMs && (!opts.recentOf || opts.recentOf(task)))
+      .filter(task => task.status !== "running" && !task.dismissed && !gone.includes(task.id)
+        && task.ended && now - task.ended < opts.recentMs && (!opts.recentOf || opts.recentOf(task)))
       .sort((a, b) => b.ended - a.ended) : [];
     const panelOpts = Object.assign({}, opts);
     delete panelOpts.recentMs;

@@ -262,7 +262,7 @@
     const names = (data.runners || []).map(r => r.display_name || r.id);
     fill(box, panel(info.index, info.count, "First runner", "Add the runners you want to compare. You can add more later.",
       h("div", {class: "grid g3"}, [["pick", "Pick program", "Choose a runner .exe you already have, or a game that is running now."],
-        ["release", "Download release", "Paste the address of a runner's repository, on GitHub or on a site like codefloe.com; rbench downloads the newest release and checks it."],
+        ["release", "Download release", "Paste the address of a runner's repository, on GitHub or on a site like codefloe.com; rbench downloads the newest release and checks it as far as it can."],
         ["source", "Build from source", "Paste a repository URL; rbench builds it with your installed tools."]].map(([tab, title, text]) =>
         h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
           h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),

@@ -130,6 +130,72 @@ class Ids(Base):
         for value in (long_id, second):
             self.assertRegex(value, r"^[a-z0-9-]{1,24}$")
 
+    def test_the_id_of_a_removed_runner_stays_its_own(self):
+        """Its runs, saves and settings are still there under that id."""
+        def runner(repo, name="alder"):
+            runner_id = library.new_runner_id(self.cfg, "alder", repo)
+            library._save_runner(self.cfg, {"id": runner_id, "display_name": name, "source": {"repo": repo}})
+            return runner_id
+
+        runner("one.example.org/a/alder")
+        self.assertEqual(library.removed_runners(self.cfg), {})
+        library.rename_runner(self.cfg, "alder", display_name="My Alder")
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual(library.removed_runners(self.cfg), {
+            "alder": {"name": "My Alder", "repo": "one.example.org/a/alder", "path": None, "programs": []}})
+        with open(os.path.join(self.lib, "library.json"), encoding="utf-8") as handle:
+            self.assertEqual(json.load(handle)["schema"], library.LIBRARY_SCHEMA, "the rest of the record stays")
+        self.assertEqual(runner("two.example.org/a/alder"), "alder-2")
+        library.remove_runner(self.cfg, "alder-2")
+        self.assertEqual(runner("three/alder"), "alder-3", "one of GitHub too")
+        # Each project gets its own back, whatever case its address has, and in whichever order.
+        self.assertEqual([runner("Two.example.org/A/alder"), runner("one.example.org/a/alder")], ["alder-2", "alder"])
+        self.assertEqual(library.new_runner_id(self.cfg, "alder", "four/alder"), "alder-4")
+        self.assertEqual(source_build.runner_for_repo(self.cfg, "three/alder"), "alder-3")
+        library.remove_runner(self.cfg, "alder-3")
+        self.assertEqual(source_build.runner_for_repo(self.cfg, "three/alder"), "alder-3", "also a build from source")
+
+    def test_a_removed_program_that_is_picked_again_has_its_id_back(self):
+        first, exe = self.add("alder")
+        library.remove_runner(self.cfg, first["runner"])
+        other = pe_builder.write_runner_folder(os.path.join(self.root, "other", "alder"), exe_name="alder.exe",
+                                               build_id=b"LIMITALDER-BUILD-ID:other;")
+        self.assertEqual(library.add_picked(self.cfg, other)["runner"], "alder-2", "another program of that name")
+        self.assertEqual(library.add_picked(self.cfg, exe)["runner"], "alder")
+
+    def test_the_same_program_picked_from_another_place_has_its_id_back(self):
+        first, exe = self.add("alder")
+        copies = [os.path.join(self.root, name, "alder") for name in ("one", "two")]
+        for folder in copies:
+            shutil.copytree(os.path.dirname(exe), folder)
+        one, two = (os.path.join(folder, "alder.exe") for folder in copies)
+        self.runner_folder("alder", build_id=b"LIMITALDER-BUILD-ID:later;")
+        self.assertEqual(library.add_picked(self.cfg, exe)["runner"], "alder", "the program changed: a second build")
+        library.remove_runner(self.cfg, first["runner"])
+        self.assertEqual(library.add_picked(self.cfg, one)["runner"], "alder", "its first build, from another folder")
+        self.assertEqual(library.add_picked(self.cfg, two)["runner"], "alder-2", "a second runner made from it")
+        for runner_id in ("alder", "alder-2"):
+            library.remove_runner(self.cfg, runner_id)
+        self.assertEqual([library.add_picked(self.cfg, path)["runner"] for path in (two, one)], ["alder-2", "alder"],
+                         "of two that had this program, the one that was picked there")
+
+    def test_a_new_runner_is_told_apart_from_a_removed_one_by_its_name(self):
+        library._save_runner(self.cfg, {"id": "alder", "display_name": "alder",
+                                        "source": {"repo": "one.example.org/a/alder"}})
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual([library.name_for(self.cfg, repo) for repo in ("a/alder", "one.example.org/a/alder")],
+                         ["alder (GitHub)", "alder"], "the same project keeps its name")
+
+    def test_a_library_record_that_cannot_be_read_knows_no_removed_runner(self):
+        os.makedirs(self.lib)
+        for text in ("{", "[]", '{"removed": 1}', '{"removed": {"alder": 1}}'):
+            with open(os.path.join(self.lib, "library.json"), "w", encoding="utf-8") as handle:
+                handle.write(text)
+            self.assertEqual(library.removed_runners(self.cfg), {}, text)
+        self.add("alder")
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual(list(library.removed_runners(self.cfg)), ["alder"])
+
     def test_two_runners_shipping_the_same_exe_name_get_two_ids(self):
         first, _ = self.add("alder-0.7.6")
         second, _ = self.add("alder-rdna", build_id=b"LIMITALDER-BUILD-ID:rdna;")
@@ -559,9 +625,22 @@ class Removal(Base):
             for action in (lambda: library.remove_build(self.cfg, added["runner"], added["build"]),
                            lambda: library.remove_runner(self.cfg, added["runner"]),
                            lambda: library.clear_cache(self.cfg, added["runner"])):
-                with self.assertRaises(library.Busy):
+                with self.assertRaises(library.Busy) as caught:
                     action()
+                self.assertIn("is not possible while a benchmark is running", str(caught.exception))
         self.assertEqual(self.trash.items, [])
+
+    def test_a_refusal_during_a_play_speaks_of_the_game(self):
+        from rbench import lock
+        added, _ = self.add()
+        held = lock.RunLock(self.cfg["work_dir"])
+        held.acquire({"runner": added["runner"], "play": "profile"})
+        self.addCleanup(held.release)
+        with mock.patch.object(lock, "owner_alive", return_value=True), self.assertRaises(library.Busy) as caught:
+            library.remove_runner(self.cfg, added["runner"])
+        self.assertEqual(str(caught.exception), "Removing a runner is not possible while a game that Play started is "
+                                                "running; try again when it has ended")
+        self.assertEqual((self.trash.items, library.removed_runners(self.cfg)), ([], {}))
 
     def test_nothing_outside_the_library_is_ever_recycled(self):
         outside = os.path.join(self.root, "outside")
@@ -1395,6 +1474,42 @@ class OtherSites(Base):
         added = library.add_release(self.cfg, self.HUB, hosts=[ff.HUB], named_by=self.THERE)
         self.assertEqual([(one["id"], one["source"].get("named_by")) for one in library.list_runners(self.cfg)],
                          [("alder", None), (added["runner"], self.THERE)])
+
+    def test_a_removed_runner_has_its_id_back_by_the_address_or_by_the_program(self):
+        self.publish(self.one("v1.0.0"))
+        added = self.add(self.THERE)
+        by_hand = os.path.join(self.root, "by-hand", "alder")
+        shutil.copytree(library.payload_dir(self.cfg, "alder", added["build"]), by_hand)
+        library.remove_runner(self.cfg, "alder")
+        os.remove(os.path.join(self.lib, "library.json"))               # as if it had never been there
+        pick = lambda: library.add_picked(self.cfg, os.path.join(by_hand, "alder.exe"))["runner"]
+        self.assertEqual(pick(), "alder")
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual(self.add(self.THERE)["runner"], "alder", "the program that was picked, now from its address")
+        self.assertEqual(library.get_runner(self.cfg, "alder")["display_name"], "alder")
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual(library.removed_runners(self.cfg)["alder"]["path"], os.path.join(by_hand, "alder.exe"))
+        self.assertEqual(pick(), "alder", "and the release's program, picked by hand")
+        library.remove_runner(self.cfg, "alder")
+        self.assertEqual(library.new_runner_id(self.cfg, "alder", self.THERE), "alder", "its address is still known")
+
+    def test_what_was_added_from_the_site_a_release_led_to_is_no_update_any_more(self):
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        self.publish(ff.release("v1.2.0"), self.one("v1.0.0"))
+        self.assertEqual(library.check_updates(self.cfg)[0]["available"], "v1.2.0")
+        self.publish(self.one("v1.3.0"), self.one("v1.2.0"), host=ff.HUB, store=None)
+        library.add_release(self.cfg, self.HUB, tag="v1.2.0", hosts=[ff.HUB])
+        offered = lambda: library.get_runner(self.cfg, "alder")["update"]["available"]
+        self.assertEqual(offered(), "v1.2.0", "nothing says that the two are one project")
+        library.add_release(self.cfg, self.HUB, tag="v1.2.0", hosts=[ff.HUB], named_by=self.THERE)
+        self.assertIsNone(offered(), "the card shows it at once")
+        self.assertIsNone(library.check_updates(self.cfg, "alder")[0]["available"], "and so does the next look")
+        # What is not there yet is offered, until the other runner is updated to it.
+        self.publish(ff.release("v1.3.0"), ff.release("v1.2.0"), self.one("v1.0.0"))
+        self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], "v1.3.0")
+        library.add_release(self.cfg, self.HUB, runner_id="alder-2")
+        self.assertIsNone(offered())
 
     def test_a_site_of_another_kind_is_refused_before_it_is_asked_for_releases(self):
         self.sites.add("https://%s/api/v1/version" % ff.SITE, 404, {}, b"<html>")

@@ -192,6 +192,12 @@ runner. Each runner keeps its own graphics settings, or a separate save if you w
 before each session, and benchmarks never use it
 ([Play and your saves](docs/user-guide.md#play-and-your-saves)).
 
+<img src="docs/images/play-menu.png" width="520" alt="The menu that Play opens for a runner called alder: Continue my
+main save is picked, with the save's title, its date and the runner that played it last; below it are Play another save,
+Start a new game, Keep a separate save for alder, and Go back to a backup">
+
+*The menu that "Play" opens. A demo with made-up runners and a made-up save.*
+
 ### Find runners to test: the Lab testing tab
 
 The [PortWatch Lab](https://portwatch-vi.xyz/lab/) is a community tracker that collects players' test reports. The
@@ -301,6 +307,10 @@ zone (the whole run is drawn in longer stretches, and the chart says how long), 
 laid over each other for one zone, to see in which seconds one is slower. "Map" is a coloured table with one row for
 each run and one column for each zone. A change in percent is against a base you pick; this tab never ranks, Compare
 does. While a run flies, its Live view shows what the game itself reports.
+
+![The Advanced tab: one zone of a run of a runner called alder, drawn as one candle for each second, with one stutter at 30 seconds, and below it the table of all runs with their verdicts and frame rates](docs/images/advanced-example.png)
+
+*The Advanced tab, with the frames of the run that is selected in the table. A demo with made-up runners and figures.*
 
 ## What rbench does to your PC
 

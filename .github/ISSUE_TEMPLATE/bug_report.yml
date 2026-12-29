@@ -35,6 +35,7 @@ body:
         - Install or uninstall
         - Setup wizard
         - Runners (adding, updating, building)
+        - Play and saves
         - Lab testing
         - A benchmark run
         - Results or Compare

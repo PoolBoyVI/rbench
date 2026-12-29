@@ -1210,6 +1210,16 @@ test("step 6 of the setup: why \"Play once\" did not start stays on show", async
   }
 });
 
+test("step 5 of the setup: it does not promise that every release can be checked", async () => {
+  const world = await firstStep(null, w => {
+    w.window.location.hash = "#/setup/runner";
+    w.answers["/api/setup"] = {steps: [{id: "runner", title: "First runner", state: "todo", required: true}]};
+    w.answers["/api/setup/runner"] = {runners: []};
+  });
+  assert.deepStrictEqual(linesWith(world, "newest release").map(line => line.split("rbench ").pop()),
+    ["downloads the newest release and checks it as far as it can."]);
+});
+
 test("step 6 of the setup: it tells of the box a runner may open at its first start, and says UTC", async () => {
   const world = await firstStep(null, w => {
     w.window.location.hash = "#/setup/profile";
@@ -1629,7 +1639,7 @@ test("the table asks what tells why a \"-\" stands there, draws the chosen colum
 });
 
 test("Show more keeps what the engine said of the rows above, also for their \"-\"", async () => {
-  const LATER = "rbench reads the game's log of some of these runs when the benchmark has finished.";
+  const LATER = "rbench reads the game's log of some of these runs when no benchmark or game runs any more.";
   const runs = ["r1", "r2", "r3"].map(id => ({id, fps: 60, p50_ms: 16.4, frames: 3600}));
   const at = await part("table", runs, {
     settings: {table: {rows: "runs", columns: ["fps", "game_reports"], sort: [], filters: [], q: ""}},
@@ -2169,7 +2179,7 @@ test("Runners: rbench answers Update; only a release with several builds opens t
   assert.deepStrictEqual([world.dialogs, world.toasts], [[], ["good: Update of alder: ok. There is nothing newer."]]);
   await press("T2");
   await world.ends("T2", "failed", several, {choices: files});
-  assert.deepStrictEqual(world.toasts, ["info: The newest release offers several builds: pick the one to add"]);
+  assert.deepStrictEqual(world.toasts, [], "the dialog says it, and a toast would lie on it");
   assert.strictEqual(world.dialogs.length, 1);
   assert.deepStrictEqual([world.dialogs[0][0], world.dialogs[0][2].repo, world.dialogs[0][2].title],
     ["release", "example/alder", "Update alder: pick the build"]);
@@ -2259,8 +2269,11 @@ test("Runners: a task that starts before the page is drawn has one box, one toas
   await world.time.tick(100);
   assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: running"]);
   await world.ends("T1", "failed", "pick the build", {choices: ["alder-avx2-win64.zip", "alder-sse4-win64.zip"]});
-  assert.deepStrictEqual(world.toasts, ["info: The newest release offers several builds: pick the one to add"]);
   assert.deepStrictEqual([world.dialogs.length, linesWith(world, "Update of alder")], [1, []]);
+  world.starts("T2");
+  await world.time.tick(100);
+  await world.ends("T2", "ok", null, {runner: "alder"});
+  assert.deepStrictEqual(world.toasts, ["good: Update of alder: ok"]);
 });
 
 test("Runners: the box of a Play the page hears of late names its runner, whose button stays free", async () => {
@@ -2269,6 +2282,9 @@ test("Runners: the box of a Play the page hears of late names its runner, whose 
   await world.time.tick(100);
   assert.deepStrictEqual(linesWith(world, "Play:"), ["Play: alder: running"]);
   assert.strictEqual(world.button("Update").getAttribute("aria-disabled"), null);
+  world.answers["/api/state"] = {setup_done: true, fake: false, busy: {job: null, play: "alder", what: "play"}};
+  await world.RB.refreshState();
+  assert.strictEqual(world.pill(), "Play running");
 });
 
 /** The answer of GET .../playthrough: nothing there, with what a test puts in. */
@@ -2894,6 +2910,17 @@ test("Lab testing: Get it fills in another site's address and asks it nothing be
   assert.deepStrictEqual(cards.map(card => [lab.under(card).filter(el => el.tag === "a").map(el => el.attrs.href).join(),
     lab.under(card).some(el => el.tag === "button" && wordsOf(el).join("") === "Get it")]),
     [["", false], ["", true], ["https://github.com/example/three", true]]);
+  // Of a project that is there from both sites, the one whose build was added last is tested.
+  const built = (day, ...tags) => ({default_build: tags[0], builds: tags.map((key, i) => (
+    {key, label: key, added_utc: `2026-12-${day - i}T10:00:00Z`}))});
+  for (const [first, second, tested] of [[built(10, "v1"), built(20, "v3"), "second"],
+                                         [built(22, "v4", "v1"), built(20, "v3"), "first"]]) {
+    const twice = await pressing("lab/test/one", {"/api/lab/builds": {builds: [build("one", FORGE)]}, "/api/runs": [],
+      "/api/timed": {targets: [], scenes: ["x"], standards: [], seconds: {default: 60}, countdown: {default: 10}},
+      "/api/runners": [Object.assign(runner("first", {repo: FORGE}), first),
+                       Object.assign(runner("second", {repo: HUB, named_by: FORGE}), second)]});
+    assert.deepStrictEqual(linesWith(twice, "Play starts").map(line => line.split(" ")[2]), [tested]);
+  }
   const opened = [];
   lab.RB.openAddRunner = (tab, _done, filled) => opened.push([tab, filled.repo, filled.wait, filled.name]);
   for (const card of cards.slice(1)) {
@@ -2917,7 +2944,7 @@ test("Runners: an update from another host than the last one is asked about, one
   for (const [task, agrees] of [["T1", false], ["T2", true]]) {
     world.RB.confirm = async (title, text, _button, more) => {
       asked.push([title, text, wordsOf(more.extra)]);
-      return agrees;
+      if (agrees) await more.act();
     };
     await world.press("Update");
     world.starts(task);
@@ -2940,6 +2967,120 @@ test("Runners: an update from another host than the last one is asked about, one
     {elsewhere: {host: "hub.example.net", repo: HUB, address: "https://" + HUB}});
   assert.deepStrictEqual(plain(world.dialogs.map(([tab, _done, filled]) => [tab, filled.repo, filled.wait || false])),
     [["release", FORGE, false]]);
+  assert.deepStrictEqual(world.toasts, ["good: Update of alder: ok"], "no toast lies on a dialog that says the same");
+});
+
+test("Runners: the question about another host stays when its answer is refused", async () => {
+  const world = await updating(), {post} = world.RB.api, said = [];
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+  const back = world.document.getElementById("modalBack"), sent = [];
+  const inIt = words => world.under(back).find(el => el.tag === "button" && wordsOf(el).join("") === words);
+  await world.press("Update");
+  world.starts("T1");
+  await world.ends("T1", "failed", "not agreed", {hosts: ["new.example.com"], tag: "v1.1.0", asset: "alder.zip",
+                                                  site: "forge.example.org"});
+  assert.ok(inIt("Download"));
+  world.RB.toastError = error => said.push(error.message);
+  world.RB.api.post = async () => { throw new Error("a game runs"); };          // Play on another runner, meanwhile
+  inIt("Download").heard.click[0]();
+  await settle();
+  assert.deepStrictEqual([said, wordsOf(back).filter(line => line === "Download from new.example.com?").length],
+    [["a game runs"], 1]);
+  world.RB.api.post = async (path, body) => { sent.push(body); return post(path, body); };
+  world.answers["/api/runners/alder/update"] = {task: "T2"};
+  inIt("Download").heard.click[0]();                                            // the game has ended
+  await settle();
+  assert.deepStrictEqual(plain(sent), [{kind: "release", tag: "v1.1.0", hosts: ["new.example.com"]}]);
+  assert.deepStrictEqual([inIt("Download"), linesWith(world, "Update of alder")],
+    [undefined, ["Update of alder: running"]]);
+});
+
+test("Runners: what ended well a while ago makes room for a new task, what failed stays", async () => {
+  const world = await updating(), boxes = () => linesWith(world, "Update of alder", "Play: alder");
+  const saves = trouble => savesOf({main: savedOf("The Bridge", 27, {trouble}), choice: "main"});
+  world.answers["/api/runners/alder/playthrough"] = () => saves(lostOf("alder", "B1"));
+  const over = async (task, kind, status, result) => {
+    world.say("task_started", {task, kind, runner: "alder"});
+    await world.time.tick(100);
+    world.answers["/api/tasks"] = [{id: task, kind, runner: "alder", status, message: null, result}];
+    world.streams[0].send({seq: world.RB.live.seq + 1, type: "task_finished", t: 1,
+                           utc: new Date(world.time.now()).toISOString(), data: {task, status, message: null}});
+    await world.time.tick(100);
+    await settle();
+  };
+  await over("T1", "download", "ok", {});
+  await over("T2", "download", "failed", {});
+  await over("T3", "play", "ok", {runner: "alder", save: "main", trouble: lostOf("alder", "B1")});
+  await world.time.tick(50000);
+  await over("T4", "download", "ok", {});
+  assert.deepStrictEqual(boxes(), ["Update of alder: ok", "Play: alder: ok", "Update of alder: failed",
+                                   "Update of alder: ok"], "within a minute all stay");
+  await world.time.tick(30000);
+  await over("T5", "download", "ok", {});
+  assert.deepStrictEqual(boxes(), ["Update of alder: ok", "Update of alder: ok", "Play: alder: ok",
+                                   "Update of alder: failed"], "the save that the Play left damaged is still said");
+});
+
+test("Runners: a box that was dismissed stays away when the page is loaded again", async () => {
+  const ended = {"/api/tasks": ["T1", "T2"].map(id => ({id, kind: "download", runner: "alder", status: "failed",
+    message: id, result: {}, finished_utc: new Date(-20000).toISOString()})), "/api/runners": [RUNNERS[0]]};
+  const world = await pressing("runners", ended), boxes = on => linesWith(on, "T1", "T2");
+  const drawn = async on => { on.RB.render(); await settle(); await on.time.tick(100); };
+  assert.deepStrictEqual(boxes(world), ["T1", "T2"]);
+  await world.press("Dismiss");
+  assert.deepStrictEqual(boxes(world), ["T2"]);
+  world.RB.dismissTask("T2");                                     // rbench took it away for a dialog, not the user
+  await drawn(world);
+  assert.deepStrictEqual(boxes(world), []);
+  const again = await pressing("runners", ended);                 // F5
+  assert.deepStrictEqual(boxes(again), ["T1", "T2"]);
+  Object.assign(again.kept, world.kept);                          // with what the browser keeps for this window
+  await drawn(again);
+  assert.deepStrictEqual(boxes(again), ["T2"]);
+});
+
+test("Runners: Remove runner speaks of the Recycle Bin only when it is not refused", async () => {
+  const world = await updating(), refused = [];
+  world.RB.confirm = async () => true;
+  world.RB.toastError = error => refused.push(error.message);
+  world.RB.api.del = async () => { throw new Error("a game runs"); };
+  await world.press("Remove runner");
+  await world.time.tick(20000);
+  assert.deepStrictEqual([refused, world.toasts], [["a game runs"], []]);
+  let done = null;
+  world.RB.api.del = () => new Promise(resolve => { done = resolve; });         // its files take a while
+  await world.press("Remove runner");
+  await world.time.tick(1000);
+  assert.deepStrictEqual(world.toasts.map(text => text.slice(0, 23)), ["info: Removing alder: i"]);
+  world.answers["/api/runners"] = [];
+  world.answers["/api/state"] = {setup_done: true, fake: false, removed: {alder: "My Alder"}};
+  done({});
+  await settle();
+  await world.time.tick(100);
+  assert.deepStrictEqual([world.toasts[1], world.cards().length, world.RB.nameOf("alder")],
+    ["good: Runner removed", 0, "My Alder"], "what is said of its saves has its name at once");
+});
+
+test("Play: what is said of the saves of a removed runner has the name it had, and goes on", async () => {
+  const world = await updating(), posted = [], trouble = lostOf("gone-2", "B1");
+  world.answers["/api/state"] = {setup_done: true, fake: false, removed: {"gone-2": "My Gone"}};
+  world.answers["/api/runners/gone-2/playthrough"] = body => {
+    if (body) posted.push(body);
+    return savesOf({main: savedOf("The Bridge", 27, body ? {} : {trouble, runner: "gone-2"}), choice: "main"});
+  };
+  await world.RB.refreshState();
+  assert.deepStrictEqual([world.RB.nameOf("gone-2"), world.RB.nameOf("gone-2", "of the run"), world.RB.nameOf("other")],
+    ["My Gone", "of the run", "other"]);
+  assert.strictEqual(world.RB.playChoices(savesOf({main: savedOf("The Bridge", 27, {runner: "gone-2"}),
+    choice: "main"}, {runners: [{runner: "gone-2", newest: slotOf("Free Roam", 25)}]}), "alder")[1].from[0].words,
+    `My Gone's own save: Free Roam, ${world.RB.local("2026-12-25T20:00:00Z")}`);
+  world.say("task_started", {task: "T7", kind: "play", runner: "gone-2"});
+  await world.time.tick(100);
+  await world.ends("T7", "ok", null, {runner: "gone-2", save: "main", trouble});
+  assert.deepStrictEqual(linesWith(world, "Play: ", "Since a session"),
+    ["Play: My Gone: ok", "Since a session with My Gone a save is missing in your main save"]);
+  await world.press("Go back");
+  assert.deepStrictEqual(plain(posted), [{main: "M1", action: "restore", save: "main", backup: "B1"}]);
 });
 
 test("Runners: a card names the site its runner comes from", async () => {

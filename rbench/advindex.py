@@ -230,7 +230,7 @@ NOTE_FRAMES = ("Stutters, time lost to stutters and unevenness need every frame 
                "frames of some of these runs yet.")
 NOTE_NO_REPORT = ("The game's log of some of these runs has no report that rbench can read, so their shader figures "
                   "are not known.")
-NOTE_LOG_LATER = "rbench reads the game's log of some of these runs when the benchmark has finished."
+NOTE_LOG_LATER = "rbench reads the game's log of some of these runs when no benchmark or game runs any more."
 NOTE_FEW_FRAMES = "Too few frames were recorded in this zone to say anything about it."
 NOTE_OLD_MEMORY = ("Runs made before this version of rbench kept the highest memory values of the whole run only, "
                    "not of each zone.")

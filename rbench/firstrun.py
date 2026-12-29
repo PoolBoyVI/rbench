@@ -600,7 +600,7 @@ def _bring(cfg, path, change, along, progress=None, cancel=None):
     try:
         held.acquire({"runner": None, "play": "move"})
     except lock.LockHeld as error:
-        raise SetupError("busy", "a run or a play is live: %s" % error)
+        raise SetupError("busy", lock.words(error.info, "a run is live: %s" % error))
     moving, placed, kept = os.path.join(path, MOVING), [], {name: [] for name in paths.FOLDER_WORDS}
     try:
         with contextlib.suppress(OSError):
@@ -816,13 +816,11 @@ def busy_reason(cfg, registry=None):
     work = (cfg or {}).get("work_dir") or paths.data_root()
     held = lock.busy(work)
     if held is not None:
-        return "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?"))
-    if lock.lock_state(lock.lock_path(work))[0] == "live":
-        return "a run or a Play once is live"
-    playing = registry.running(kinds=("play",))
-    if playing:
-        return "Play once is running (task %s)" % playing[0]["id"]
-    return None
+        return lock.words(held["info"], "a %s is live in process %s" % (held["what"], held["info"].get("pid", "?")))
+    state, info = lock.lock_state(lock.lock_path(work))
+    if state == "live":
+        return lock.words(info, "a run is live")
+    return lock.GAME_RUNS if registry.running(kinds=("play",)) else None
 
 
 def _refuse_if_busy(cfg, registry, what):

@@ -334,8 +334,26 @@ class Supervisor:
             # starts, and how long that takes is this PC's affair and not the flight's (Timing.scaled).
             limit = said = FIRST_LINE_FLOOR_S
         if now - self.last_log_bytes > limit:
-            return self._end("runner_stalled", "no new line in runner.log for %.0f s" % said)
+            return self._stalled(said)
         return None
+
+    def _stalled(self, seconds):
+        """The end of a run whose runner says nothing any more. At its first start that is most often a box of its own
+        that waits for an answer: a flight gives none, and rbench presses nothing in it."""
+        text, starting = "no new line in runner.log for %.0f s" % seconds, self.phase in ("hook", "world")
+        try:
+            title = winutil.open_box(self.proc.pid)
+        except Exception:                               # a look that fails must not take the reason's place
+            title = None
+        if title is not None:
+            self.log("the runner has a box of its own open: \"%s\"" % title)
+            text += ", and the runner has a box of its own open (its title is in the run's log)"
+        elif starting:
+            text += ". At a runner's first start this is most often a box of its own that waits for an answer"
+        if starting:
+            text += (". On the Runners tab, open More on this runner's card, press \"Play once\", answer the box there "
+                     "and quit the game. Then fly again")
+        return self._end("runner_stalled", text)
 
     # ------------------------------------------------------------ processes
 

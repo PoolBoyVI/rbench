@@ -23,7 +23,7 @@ from rbench import advcache, advchart, advmarks, logcheck, report, runners
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 CREATED = "2026-12-01T10:00:00Z"
-LOG_WAITS = "rbench reads the game's log of this run when the benchmark has finished."
+LOG_WAITS = "rbench reads the game's log of this run when no benchmark or game runs any more."
 NO_LOG = "This run has no log of the game that could be placed in time."
 PEAKS_ONLY = ("This run kept only the highest values of its memory. Runs made with this version of rbench keep a "
               "reading every 2 seconds of the measured lap.")

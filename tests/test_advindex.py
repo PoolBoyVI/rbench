@@ -840,7 +840,8 @@ class Staleness(Runs):
                              report.shown_mean(load_json(os.path.join(self.runs, B1, "results.json"))))
             answer = advindex.query(index, {"rows": "runs", "columns": ["shader_reports"]})
             self.assertEqual(answer["notes"],
-                             ["rbench reads the game's log of some of these runs when the benchmark has finished."])
+                             ["rbench reads the game's log of some of these runs when no benchmark or game runs any "
+                              "more."])
             self.assertEqual(advindex.query(index, {"rows": "runs", "columns": ["fps"]})["notes"], [])
             calls = made.call_count
             # A request that may make no entry, and one beside the benchmark, leave them as they are.
