@@ -267,11 +267,9 @@ class RuleBreakingUserFolder(Base):
         # Made one private level deep, so the folder above is known (see DataFolderAccess).
         firstrun.make_private_folder(os.path.join(self.root, "p"))
         self.chosen = os.path.join(self.root, "p", "data")
-        self.bin = os.path.join(self.root, "bin")
-        os.makedirs(self.bin)
-        self.recycled = []
+        never = mock.Mock(side_effect=AssertionError("step 1 deletes nothing"))
         for target, name, value in ((paths, "propose_data_dir", lambda environ=None: self.chosen),
-                                    (library, "trash", self.trash)):
+                                    (library, "trash", never)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -280,11 +278,6 @@ class RuleBreakingUserFolder(Base):
         cfg = config.load_config(environ=self.environ)
         cfg["fake"] = True
         return cfg
-
-    def trash(self, path):
-        shutil.move(path, os.path.join(self.bin, str(len(self.recycled))))
-        self.recycled.append(path)
-        return True
 
     def press(self, path=None):
         """The one press of step 1 ("Use <folder>"), and the end of its task when it has one."""
@@ -309,6 +302,13 @@ class RuleBreakingUserFolder(Base):
         if library_too:
             write_file(os.path.join(self.work, "library", "library.json"), b"{}")
             write_file(os.path.join(self.work, "runs", "20261201T100000Z-alder-a", "run.json"), b"{}")
+
+    def fails(self, status="failed"):
+        """The one press of step 1, with a copy that ends so: its message."""
+        answer = self.act("welcome", {"action": "choose_data_dir", "path": self.chosen})
+        done = self.registry.wait(answer["task"], 60)
+        self.assertEqual(done["status"], status, done)
+        return done["message"]
 
     def stuck(self):
         """The settings as an rbench before this one left them: runs and library chosen, a runner in the library."""
@@ -398,20 +398,22 @@ class RuleBreakingUserFolder(Base):
     def test_a_user_who_is_stuck_today_presses_again(self):
         self.stuck()
         self.fill()
-        before = files_of(os.path.join(self.work, "snapshots")), files_of(os.path.join(self.work, "play"))
+        old = os.path.join(self.work, "snapshots"), os.path.join(self.work, "play")
+        before = [files_of(folder) for folder in old]
         active = self.cfg["save"]["active"], self.cfg["profile"]["active"]
         checked = self.act("welcome")
         self.assertEqual((checked["ok"], checked["breaks_rule"], checked["proposal"]), (False, True, self.chosen))
         with mock.patch.object(paths, "propose_data_dir", return_value=os.path.join(self.root, "p", "other")):
             self.assertEqual(self.act("welcome")["proposal"], self.chosen, "the folder that was chosen before")
         pressed = self.press()
-        self.assertEqual((pressed["left"], pressed["message"]), ([], None))
+        self.assertEqual(pressed["message"], "%s now holds what was in the old folders snapshots and play in %s. The "
+                         "old folders were left as they were: you can delete them once you see that everything is "
+                         "there." % (self.chosen, self.work))
         self.assert_all_there()
-        self.assertEqual((files_of(os.path.join(self.chosen, "snapshots")),
-                          files_of(os.path.join(self.chosen, "play"))), before)
+        self.assertEqual([files_of(os.path.join(self.chosen, name)) for name in ("snapshots", "play")], before)
+        self.assertEqual([files_of(folder) for folder in old], before, "nothing of the old data is deleted")
         self.assertEqual((self.cfg["save"]["active"], self.cfg["profile"]["active"]), active)
         self.assertTrue(os.path.isfile(os.path.join(self.chosen, "library", "runners", "my-alder", "runner.json")))
-        self.assertEqual(self.recycled, [os.path.join(self.work, "snapshots"), os.path.join(self.work, "play")])
         # The same folder once more: it is full now, and nothing is to do.
         self.assertTrue(self.press(self.chosen)["ok"])
         self.assert_all_there()
@@ -450,22 +452,6 @@ class RuleBreakingUserFolder(Base):
                     "action": "choose_data_dir", "path": self.chosen})))
                 self.assertTrue(os.path.isfile(theirs))
                 shutil.rmtree(self.chosen)
-
-    def test_an_old_folder_that_the_recycle_bin_does_not_take_is_named(self):
-        self.fill()
-        play = os.path.join(self.work, "play")
-
-        def refuses(path):
-            if path == play:
-                raise library.LibraryError("a file in it is open")
-            return self.trash(path)
-
-        with mock.patch.object(library, "trash", refuses):
-            pressed = self.press()
-        self.assertEqual(pressed["message"], "The old folder %s could not be moved to the Recycle Bin. It is still "
-                         "there, and rbench no longer uses it." % play)
-        self.assertEqual(self.recycled, [os.path.join(self.work, "snapshots")])
-        self.assert_all_there()
 
     def test_a_user_who_went_on_past_step_1_takes_everything_along(self):
         self.fill(library_too=True)
@@ -507,7 +493,6 @@ class RuleBreakingUserFolder(Base):
     def assert_nothing_changed(self, before):
         self.assertEqual(files_of(self.work), before)
         self.assertEqual(files_of(self.chosen), {})
-        self.assertEqual(self.recycled, [])
         for cfg in (self.cfg, self.load()):
             self.assertEqual([cfg[key] for key in config.FOLDER_KEYS], [None] * 4)
 
@@ -535,8 +520,7 @@ class RuleBreakingUserFolder(Base):
                                             (library, "copy_folders", cancelled, "cancelled")):
             with self.subTest(name=name):
                 with mock.patch.object(target, name, value):
-                    answer = self.act("welcome", {"action": "choose_data_dir", "path": self.chosen})
-                    self.assertEqual(self.registry.wait(answer["task"], 60)["status"], status)
+                    self.fails(status)
                 self.assert_nothing_changed(before)
                 self.assertFalse(core_support.lock_exists(self.work))
         write_file(os.path.join(self.chosen, firstrun.MOVING, "play", "alder", "half"))     # rbench was ended
@@ -551,16 +535,123 @@ class RuleBreakingUserFolder(Base):
         write_file(os.path.join(self.chosen, "play", "birch", "data", "7952987A", "saves", "y"))
         old_save = write_file(os.path.join(self.chosen, "snapshots", "saves", "own-0123456789ab", "record"))
         pressed = self.press()
-        self.assertEqual(pressed["left"], [os.path.join(self.work, "play")])
-        self.assertEqual(pressed["message"], "%s already held the main save of alder. rbench uses that one; the other "
-                         "one stays in %s." % (self.chosen, os.path.join(self.work, "play")))
+        self.assertEqual(pressed["message"], "%s already held the main save of alder, and rbench uses what was there. "
+                         "Keep the old data (snapshots and play in %s): what was not taken along is only there." % (
+                             self.chosen, self.work))
         self.assertTrue(playthrough.exists(self.load(), "birch"))
         with open(theirs, "rb") as handle:
             self.assertEqual(handle.read(), b"kept")
         self.assertTrue(os.path.isfile(old_save))
         self.assertEqual(self.states()["save"], "done")
         self.assertTrue(os.path.isdir(os.path.join(self.work, "play", "alder", "data")), "the other one is not lost")
-        self.assertEqual(self.recycled, [os.path.join(self.work, "snapshots")])
+
+    def test_what_cannot_be_read_stops_the_copy_and_is_named(self):
+        self.fill(library_too=True)
+        runners = os.path.join(self.work, "library", "runners")
+        write_file(os.path.join(runners, "my-alder", "runner.json"))
+        before = files_of(self.work)
+        run = os.path.join(self.work, "runs", "20261201T100000Z-alder-a", "run.json")
+
+        def denied(real, wanted):
+            def function(path=".", *args, **kwargs):
+                if os.path.normcase(str(path)) == os.path.normcase(wanted):
+                    raise PermissionError(13, "Access is denied", str(path))
+                return real(path, *args, **kwargs)
+            return function
+
+        for target, name, real, path in ((os, "scandir", os.scandir, runners), (library, "open", open, run)):
+            with self.subTest(path=path), mock.patch.object(target, name, denied(real, path), create=True):
+                self.assertEqual(self.fails(), "%s cannot be read (Access is denied). Nothing was changed: rbench "
+                                 "still uses the old folder" % path)
+            self.assert_nothing_changed(before)
+        # Nobody knows whether a folder that cannot be read at all is empty.
+        play = os.path.join(self.work, "play")
+        with mock.patch.object(os, "scandir", denied(os.scandir, play)):
+            self.assertIn("%s cannot be read" % play, str(self.refused("refused", "welcome", {
+                "action": "choose_data_dir", "path": self.chosen})))
+        self.assert_nothing_changed(before)
+
+    def link(self, target, path):
+        try:
+            os.symlink(target, path, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this account may not make links")
+
+    def test_a_link_in_the_old_data_is_not_left_out_without_a_word(self):
+        elsewhere = os.path.join(self.root, "elsewhere")
+        link = os.path.join(self.work, "runs", "20261202T100000Z-alder-a")
+        write_file(os.path.join(elsewhere, "run.json"))
+        os.makedirs(os.path.dirname(link))
+        self.link(elsewhere, link)
+        self.assertIn("%s is a link to another folder" % link, self.fails())      # also when it is all there is
+        self.assertIsNone(self.cfg["runs_dir"])
+        os.unlink(link)
+        self.assertTrue(self.press()["ok"], "the way out that the sentence names")
+
+    def test_a_runner_library_in_the_chosen_folder_is_not_mixed_with_the_one_taken_along(self):
+        # "Move" in Settings was ended while it copied, or another rbench used the folder.
+        self.fill(library_too=True)
+        before = files_of(self.work)
+        half = write_file(os.path.join(self.chosen, "library", "runners", "my-alder", "runner.json"), b"half")
+        self.assertEqual(self.act("welcome")["proposal"], self.chosen + "-2")
+        error = str(self.refused("refused", "welcome", {"action": "choose_data_dir", "path": self.chosen}))
+        self.assertIn("%s holds a runner library already" % self.chosen, error)
+        self.assertIn("such as %s-2" % self.chosen, error)
+        spaced = {"action": "choose_data_dir", "path": os.path.join(self.root, "my data")}
+        self.assertIn("such as %s-2" % self.chosen, str(self.refused("invalid", "welcome", spaced)))
+        self.assertEqual(files_of(self.work), before)
+        self.press()
+        self.assertEqual(files_of(paths.library_dir(self.cfg)), files_of(os.path.join(self.work, "library")))
+        self.assertTrue(os.path.isfile(half))
+
+    def test_the_same_folder_by_another_spelling_is_not_another_one(self):
+        self.fill(library_too=True)
+        before = files_of(self.work)
+        self.link(self.work, self.chosen)
+        with mock.patch.object(firstrun, "_other_files", return_value=[]), \
+                mock.patch.object(paths, "access_problems", return_value=[]):
+            pressed = self.press(self.chosen)
+            self.assertNotIn("task", pressed, "there is nothing to copy")
+            self.assert_all_there()
+        after = files_of(self.work)
+        self.assertNotEqual(after.pop("settings.json"), before.pop("settings.json"))
+        self.assertEqual(after, before)
+
+    def test_a_chosen_folder_in_an_old_one_or_around_it_is_refused(self):
+        self.fill(library_too=True)
+        inner, around = os.path.join(self.work, "play", "new"), os.path.join(self.root, "p", "around")
+        os.makedirs(inner)
+        self.cfg["runs_dir"] = os.path.join(around, "my runs")
+        write_file(os.path.join(around, "my runs", "20261201T100000Z-alder-a", "run.json"))
+        self.link(inner, self.chosen)
+        before = files_of(self.root)
+        with mock.patch.object(firstrun, "_other_files", return_value=[]):
+            for path, old in ((self.chosen, os.path.join(self.work, "play")), (around, self.cfg["runs_dir"])):
+                error = str(self.refused("refused", "welcome", {"action": "choose_data_dir", "path": path}))
+                self.assertIn("%s and the old folder %s lie one inside the other" % (path, old), error)
+            self.assertEqual(self.act("welcome")["proposal"], self.chosen + "-2")
+        self.assertEqual(files_of(self.root), before)
+
+    def test_a_folder_on_a_drive_that_is_not_connected_makes_way_for_the_chosen_one(self):
+        self.assertFalse(firstrun._away(self.root))
+        free = [letter + ":\\" for letter in "ZYXWVUTSRQPON" if not os.path.exists(letter + ":\\")]
+        if sys.platform == "win32" and free:
+            self.assertTrue(firstrun._away(free[0] + "bench\\runs"))
+        self.fill()
+        gone = os.path.join(self.root, "drive")
+        self.cfg.update({name + "_dir": os.path.join(gone, name) for name in ("runs", "library")})
+        walked = library.walk_data
+
+        def unreadable(folder):                     # as Windows answers for a network drive that is gone
+            if folder.startswith(gone):
+                raise library.LibraryError("%s cannot be read" % folder)
+            return walked(folder)
+
+        with mock.patch.object(firstrun, "_away", side_effect=lambda path: path.startswith(gone)), \
+                mock.patch.object(library, "walk_data", unreadable):
+            self.assertEqual(self.act("welcome")["proposal"], self.chosen, "not the folder that is gone")
+            self.press()
+        self.assert_all_there()
 
     def test_nothing_uses_the_saves_while_they_are_copied(self):
         self.fill()

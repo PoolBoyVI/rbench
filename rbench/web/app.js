@@ -777,15 +777,19 @@
         if (current && current.job === stored.id) after = Math.max(0, stored.seq - 1);
       }
     } catch (_e) { after = 0; }
+    streamFrom = after;
+    connect(after);
+  }
+  // What the engine has done already, before the first screen is drawn: it then shows what the page before it showed.
+  async function loadTasks() {
     try {
       for (const task of await RB.api.get("/api/tasks")) {
         live.tasks.set(task.id, {id: task.id, kind: task.kind, runner: task.runner, status: task.status,
                                  progress: task.progress || {}, lines: task.progress && task.progress.line ? [task.progress.line] : [],
-                                 message: task.message, build: task.result && task.result.build, result: task.result});
+                                 message: task.message, build: task.result && task.result.build, result: task.result,
+                                 ended: Date.parse(task.finished_utc) || undefined});
       }
     } catch (_e) { /* the stream brings them */ }
-    streamFrom = after;
-    connect(after);
   }
 
   // A task's own record with its result (GET /api/tasks), once it has ended.
@@ -1151,6 +1155,7 @@
     renderTabs(parseHash().tab || "home");
     await RB.refreshState();
     try { await RB.loadRunners(); } catch (_e) { RB.data.runners = []; }
+    await loadTasks();
     window.addEventListener("hashchange", render);
     render();
     startEvents();

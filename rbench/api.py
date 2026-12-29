@@ -39,6 +39,7 @@ GPU_TTL_S = 300.0
 CAPTURE_TTL_S = 10.0
 UPDATE_CHECK_EVERY_S = 24 * 3600
 RUNNER_UPDATE_EVERY_S = 6 * 3600
+DATA_COPIED = "%s is not possible while your data is copied to another folder. Try again when that is done."
 # Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
 HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed", "updates")
 # The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
@@ -548,11 +549,16 @@ class Api:
             return {"job": None, "run": info.get("run_id"), "pid": info.get("pid"), "what": "run"}
         return None
 
+    def _refuse_during_move(self, what):
+        """What changes the runs or the library while they are copied (step 1 of the setup, "Move" in Settings) is
+        refused: the copy, which is used from then on, would not have the change."""
+        if self.registry.running(kinds=("move",)):
+            raise ApiError("busy", DATA_COPIED % what)
+
     def _refuse_during_job(self, what):
         busy = self.busy()
         if busy is not None and busy.get("what") == "move":
-            raise ApiError("busy", "%s is not possible while your data is copied to another folder. Try again when "
-                           "that is done." % what)
+            raise ApiError("busy", DATA_COPIED % what)
         if busy is not None:
             raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
                 what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
@@ -924,16 +930,19 @@ class Api:
             raise ApiError("invalid", "display_name must be text")
         if default is not None and not isinstance(default, str):
             raise ApiError("invalid", "default_build must be a build key")
+        self._refuse_during_move("Changing a runner")
         _module("library").rename_runner(self.cfg, params["id"], display_name=name, default_build=default)
         return self._runner_entry(params["id"])
 
     def runner_remove_build(self, params, query, body):
         self._library_runner(params["id"])
+        self._refuse_during_move("Removing a build")
         _module("library").remove_build(self.cfg, params["id"], params["key"])
         return {}
 
     def runner_remove(self, params, query, body):
         self._library_runner(params["id"])
+        self._refuse_during_move("Removing a runner")
         _module("library").remove_runner(self.cfg, params["id"])
         return {}
 
@@ -1169,6 +1178,7 @@ class Api:
         body = _need_dict(body)
         if "label" not in body:
             raise ApiError("invalid", "label is required")
+        self._refuse_during_move("Labelling a run")
         return _module("report").set_label(self._run_dir(params["id"]), body["label"])
 
     def run_open_folder(self, params, query, body):

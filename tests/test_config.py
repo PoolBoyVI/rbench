@@ -5,11 +5,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import json
+import threading
 import unittest
 from unittest import mock
 
 import core_support
-from rbench import config, elevate, paths
+from rbench import config, elevate, fileio, paths
 
 ENV = {"LOCALAPPDATA": "C:\\Users\\someone\\AppData\\Local", "APPDATA": "C:\\Users\\someone\\AppData\\Roaming",
        "DATAROOT": "D:\\data"}
@@ -298,6 +299,42 @@ class SettingsFileTest(unittest.TestCase):
                 self.assertEqual(cfg["updates"], dict(block, found_version=None, found_url=None))
                 config.save_cfg_settings(cfg, {"defaults": {"repeats": 2}})
                 self.assertEqual(config.load_settings()["updates"], dict(block, found_version=None, found_url=None))
+
+    def test_two_changes_at_once_are_both_kept(self):
+        # A copy of the data ends (its thread switches the folders) while the window changes another setting.
+        cfg = config.load_config(environ=self.env)
+        folder = os.path.abspath(os.path.join(os.sep, "elsewhere", "runs"))
+        other = threading.Thread(target=config.save_cfg_settings, args=(cfg, {"runs_dir": folder}))
+        real = fileio.replace
+
+        def replace(temporary, path):
+            if not other.ident:                     # the first change is written, but not in its place yet
+                other.start()
+                other.join(0.5)
+            real(temporary, path)
+
+        with mock.patch.object(fileio, "replace", replace):
+            config.save_cfg_settings(cfg, {"defaults": {"repeats": 7}})
+            other.join(30)
+        for found in (cfg, config.load_settings()):
+            self.assertEqual((found["runs_dir"], found["defaults"]["repeats"]), (folder, 7))
+
+    def test_two_writers_do_not_share_a_temporary_file(self):
+        # Two programs of rbench have no lock in common: the settings are then those of one of them, never half a file.
+        real, written = fileio.replace, []
+
+        def replace(temporary, path):
+            written.append(temporary)
+            if len(written) == 1:
+                config.save_settings({"defaults": {"repeats": 2}})
+            real(temporary, path)
+
+        with mock.patch.object(fileio, "replace", replace):
+            config.save_settings({"defaults": {"repeats": 1}})
+        self.assertEqual(config.load_settings()["defaults"]["repeats"], 1)
+        with mock.patch.object(fileio, "replace", side_effect=PermissionError("in use")):
+            self.assertRaises(PermissionError, config.save_settings, {})
+        self.assertEqual(os.listdir(self.root), ["settings.json"], "no temporary file is left")
 
     def test_unreadable_settings_file_is_named(self):
         os.makedirs(self.root, exist_ok=True)

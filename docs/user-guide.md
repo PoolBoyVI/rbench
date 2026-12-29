@@ -46,9 +46,10 @@ wizard again on the next start.
    says so and offers a folder that works: press "Use C:\rbench-data", or "Choose another folder" for one of your own.
    rbench creates the folder with access for you, SYSTEM and Administrators only and keeps everything there that a
    runner is given: the runs, the runner library, the snapshots and the main saves. What the old folder holds already
-   is copied and checked first and then moved to the Recycle Bin; you can cancel the copy, and nothing has changed
-   then. A folder that already works stays where it is. Settings, logs and caches stay in `%LOCALAPPDATA%\rbench`.
-   Runs and "Play once" are refused until a folder passes.
+   is copied and checked first; you can cancel the copy, and nothing has changed then. rbench deletes nothing of it:
+   at the end it names the old folders, which you can delete yourself once everything is there. A folder that already
+   works stays where it is. Settings, logs and caches stay in `%LOCALAPPDATA%\rbench`. Runs and "Play once" are
+   refused until a folder passes.
 2. **Game file.** Pick the game's executable. rbench checks that it is a 64-bit program
    and that its image time stamp and size are those of the build the route was made for, and says which check
    failed otherwise. The path stays in your `settings.json`; rbench never writes next to the game.

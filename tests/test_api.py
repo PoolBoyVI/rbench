@@ -1259,6 +1259,27 @@ class JobsAndTasks(unittest.TestCase):
         self.assertEqual(self.env.api.close_question()["text"], "Cancel the copy of your data and close?")
         self.assertEqual(self.env.api.shutdown(10), [])
 
+    def test_what_is_changed_while_the_data_is_copied_is_refused(self):
+        # The copy does not see it, and the copy is what rbench uses afterwards.
+        self.env.copy_runs()
+        exe = pe_builder.write_runner_folder(os.path.join(self.env.root, "src", "alder"))
+        added = self.env.library.add_picked(self.env.cfg, exe)
+        runner = "/api/runners/%s" % added["runner"]
+        task = self.env.registry.start_task("move", tasks.simulated(seconds=60))
+        for method, path, body, what in (
+                ("PUT", "/api/runs/%s" % ALDER_RUN, {"label": "new"}, "Labelling a run"),
+                ("PUT", runner, {"display_name": "New"}, "Changing a runner"),
+                ("DELETE", "%s/builds/%s" % (runner, added["build"]), None, "Removing a build"),
+                ("DELETE", runner, None, "Removing a runner")):
+            with self.subTest(what=what):
+                code, data, _ = self.env.call(method, path, body)
+                self.assertEqual(code, 409)
+                self.assertEqual(data["error"]["message"], "%s is not possible while your data is copied to another "
+                                 "folder. Try again when that is done." % what)
+        self.env.registry.cancel_task(task)
+        self.env.registry.wait(task, 30)
+        self.assertEqual(self.env.call("PUT", runner, {"display_name": "New"})[1]["display_name"], "New")
+
     def test_home_says_where_a_folder_that_works_is_offered(self):
         from rbench import firstrun
         for breaks, detail in ((True, "why. Step 1 of the setup offers a folder that works"), (False, "why")):

@@ -1720,25 +1720,58 @@ def _unsafe(what, dest, problems):
                    "drive" % (dest, what, "; ".join(problems)))
 
 
+@contextlib.contextmanager
+def _reading(path):
+    """Say which file or folder of the user's data cannot be read (one that another program holds open, say)."""
+    try:
+        yield
+    except OSError as error:
+        raise LibraryError("%s cannot be read (%s). Nothing was changed: rbench still uses the old folder" % (
+            error.filename or path, error.strerror or error)) from error
+
+
+def walk_data(folder):
+    """os.walk of a folder of the user's data; nothing when it does not exist, LibraryError when it or a folder in it
+    cannot be read (os.walk by itself leaves that one out without a word)."""
+    def stop(error):
+        if error.filename != folder or not isinstance(error, FileNotFoundError):
+            raise error
+
+    with _reading(folder):
+        yield from os.walk(folder, onerror=stop)
+
+
 def copy_folders(pairs, progress=None, cancel=None):
     """Copy the folders of pairs ([(source, dest)]) with all that is in them and check each copy by its SHA-256;
-    returns (files, bytes). Nothing is written over and nothing removed: that is the caller's."""
-    files, folders = [], []
+    returns (files, bytes). Nothing is written over and nothing removed: that is the caller's. LibraryError names what
+    cannot be read, and a link to a folder: what it leads to would be missing in the copy."""
+    files, folders, total, done = [], [], 0, 0
     for source, dest in pairs:
-        for root, dirs, names in os.walk(source):
+        for root, dirs, names in walk_data(source):
             dirs.sort()
+            for path in [os.path.join(root, name) for name in dirs]:
+                if os.path.islink(path):
+                    raise LibraryError("%s is a link to another folder, and rbench does not copy links. Nothing was "
+                                       "changed. Put the folder itself in its place, or remove the link" % path)
             inside = os.path.normpath(os.path.join(dest, os.path.relpath(root, source)))
             folders += [os.path.join(inside, name) for name in dirs]
             files += [(os.path.join(root, name), os.path.join(inside, name)) for name in sorted(names)]
-    total = sum(os.path.getsize(path) for path, _target in files)
-    done = 0
+    for path, _target in files:
+        with _reading(path):
+            total += os.path.getsize(path)
     for path, target in files:
         _check_cancel(cancel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         digest = hashlib.sha256()
-        with open(path, "rb") as reader, open(target, "xb") as writer:
-            for block in iter(lambda: reader.read(1 << 20), b""):
+        with _reading(path):
+            reader = open(path, "rb")
+        with reader, open(target, "xb") as writer:
+            while True:
                 _check_cancel(cancel)
+                with _reading(path):
+                    block = reader.read(1 << 20)
+                if not block:
+                    break
                 digest.update(block)
                 writer.write(block)
                 done += len(block)
@@ -1763,6 +1796,7 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
     winutil.make_private_folder (this user, SYSTEM, Administrators; nothing inherited), and an empty dest of the user's
     own that others could write into gets it too (its old list comes back when the move fails). Refused when someone
     else owns dest or could put another folder in its place on the way (winutil.private_path_problems)."""
+    from . import save
     if what not in ("library", "runs"):
         raise LibraryError("what must be library or runs, not %r" % (what,))
     if _old_form(cfg):
@@ -1808,12 +1842,15 @@ def move_data(cfg, what, dest, progress=None, cancel=None):
         files, done = copy_folders([(source, dest)], progress, cancel)
         _save_setting(cfg, "library_dir" if what == "library" else "runs_dir", dest)
     except BaseException:
-        if dest in made:
-            shutil.rmtree(dest, ignore_errors=True)
-        elif copying:
-            for entry in os.listdir(dest) if os.path.isdir(dest) else []:
-                target = os.path.join(dest, entry)
-                shutil.rmtree(target, ignore_errors=True) if os.path.isdir(target) else fetch.remove_quietly(target)
+        copied = [dest] if dest in made else []
+        if copying and not copied and os.path.isdir(dest):
+            copied = [os.path.join(dest, name) for name in os.listdir(dest)]
+        for target in copied:
+            if os.path.isdir(target):
+                with contextlib.suppress(OSError):
+                    save._remove_tree(target)               # read-only files too (git's own)
+            else:
+                fetch.remove_quietly(target)
         if old_dacl is not None:
             with contextlib.suppress(OSError):
                 winutil.set_folder_dacl(dest, old_dacl)

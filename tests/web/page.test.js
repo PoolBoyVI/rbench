@@ -1019,9 +1019,11 @@ test("the Run tab after Stop says how many runs were skipped, without \"(s)\"", 
   }
 });
 
-const PLACE = "C:\\rbench-data", COPYING = "Copying your data to the new folder";
-/** The setup at step 1 with a data folder that breaks the path rules, or as `found` says; world.sent: what it asked. */
-async function firstStep(found) {
+const PLACE = "C:\\rbench-data", COPYING = "Copying your data to another folder";
+const MOVED = "C:\\rbench-data holds what was in the old folder D:\\data\\play now.";
+/** The setup at step 1 with a data folder that breaks the path rules, or as `found` says; world.sent: what it asked;
+    world.inSight: what it brought into sight. before(world): what else is there when the page is loaded. */
+async function firstStep(found, before) {
   const folders = ["runs", "library", "snapshots", "play"].map(folder => ({folder, words: folder + " folder",
     path: "D:\\data\\Ann Lee\\rbench\\" + folder, problems: ["a long rule about ANSI"], access: []}));
   const checked = {ok: false, breaks_rule: true, folders, proposal: PLACE, source: "chosen",
@@ -1031,15 +1033,17 @@ async function firstStep(found) {
     const page = w.window.document, create = page.createElement;
     page.createElement = tag => {
       const el = create(tag);
-      return Object.assign(el, {contains: other => under(el).includes(other)});
+      return Object.assign(el, {contains: other => under(el).includes(other),
+        focus() { page.activeElement = el; }, scrollIntoView() { w.inSight.push(el); }});
     };
-    Object.assign(w, {sent: [], found: Object.assign(checked, found), made: {chosen: PLACE, task: "T1"}});
+    Object.assign(w, {sent: [], inSight: [], found: Object.assign(checked, found), made: {chosen: PLACE, task: "T1"}});
     w.answers["/api/setup"] = {steps: [{id: "welcome", title: "Welcome", state: "todo", required: true},
                                        {id: "game", title: "Game file", state: "todo", required: true}]};
     w.answers["/api/setup/welcome"] = body => {
       w.sent.push(body);
       return body.action === "choose_data_dir" ? w.made : w.found;
     };
+    if (before) before(w);
   }, scripts());
   world.buttons = words => under(world.main()).filter(el => el.tag === "button"
     && wordsOf(el).join(" ").includes(words));
@@ -1055,11 +1059,17 @@ async function firstStep(found) {
     await settled();
     assert.strictEqual(linesWith(world, `Step ${step} of 2`).length, 1);
   };
+  /** From now on the folder can be used, and step 1 is done. */
+  world.good = () => {
+    world.found = Object.assign({}, world.found, {ok: true, breaks_rule: false, folders: []});
+    const [first, ...rest] = world.answers["/api/setup"].steps;
+    world.answers["/api/setup"] = {steps: [Object.assign({}, first, {state: "done"}), ...rest]};
+  };
   world.event = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
   /** The task T1 ends so: its record, and the two events of it. */
-  world.ends = async (status, message, chosen) => {
-    world.answers["/api/tasks"] = [{id: "T1", kind: "move", status, message, result: chosen ? {chosen, message} : null}];
-    world.event("task_started", {task: "T1", kind: "move"});
+  world.ends = async (status, message, chosen, kind = "move") => {
+    world.answers["/api/tasks"] = [{id: "T1", kind, status, message, result: chosen ? {chosen, message} : null}];
+    world.event("task_started", {task: "T1", kind});
     world.event("task_finished", {task: "T1", status, message});
     await world.time.tick(1000);
   };
@@ -1077,11 +1087,109 @@ test("step 1 of the setup: a folder that works is one press away, and its copy i
   assert.strictEqual(linesWith(world, COPYING).length, 1);
   assert.deepStrictEqual(linesWith(world, "cannot be used", "Press \"Use"), [], "it was pressed: nothing more is asked");
   assert.strictEqual(world.buttons("another folder").length, 0);
-  world.found = Object.assign({}, world.found, {ok: true, breaks_rule: false, folders: []});
-  await world.ends("ok", null, PLACE);
-  assert.strictEqual(linesWith(world, "The data folder can be used").length, 1, "the step is drawn again");
+  world.good();
+  world.inSight = [];
+  await world.ends("ok", MOVED, PLACE);
+  assert.strictEqual(linesWith(world, "The data folder can be used").length, 1, "the folder is looked at again");
   assert.strictEqual(world.buttons("Use " + PLACE).length, 0);
-  assert.deepStrictEqual(linesWith(world, COPYING), [], "all went well: there is nothing more to say");
+  assert.strictEqual(linesWith(world, MOVED).length, 1, "where the data is now, and that the old folder is there");
+});
+
+test("step 1 of the setup: after a choice the page stays where it is, with the folder's line in sight", async () => {
+  for (const copies of [true, false]) {
+    const world = await firstStep();
+    const drawn = world.main().drawn, tick = () => linesWith(world, "to do").length;
+    assert.strictEqual(tick(), 2);
+    if (!copies) {
+      world.good();
+      world.made = Object.assign({chosen: PLACE}, world.found);
+    }
+    await world.press("Use " + PLACE);
+    if (copies) {
+      world.good();
+      await world.ends("ok", MOVED, PLACE);
+    }
+    assert.strictEqual(world.main().drawn, drawn, "the step is not drawn anew from its top");
+    assert.strictEqual(tick(), 1, "the list has its tick");
+    const line = world.inSight[world.inSight.length - 1];
+    assert.ok(wordsOf(line).includes("The data folder can be used"));
+    assert.strictEqual(world.document.activeElement, line, "the button is gone: the keys go to the line");
+  }
+  // Somebody who has gone on to another button while the data is copied stays there.
+  const world = await firstStep();
+  await world.press("Use " + PLACE);
+  world.buttons("Next")[0].focus();
+  world.good();
+  await world.ends("ok", MOVED, PLACE);
+  assert.strictEqual(world.document.activeElement, world.buttons("Next")[0]);
+});
+
+test("step 1 of the setup: only the newest copy is shown, and Settings' Move under a title that is true", async () => {
+  const world = await firstStep();
+  await world.press("Use " + PLACE);
+  await world.ends("failed", "there is not enough space on the disk", null);
+  await world.go("Next", 2);
+  assert.strictEqual(linesWith(world, COPYING + ": failed", "not enough space").length, 2);
+  // It is done once more, by Settings > Move, which has nothing more to say.
+  world.event("task_started", {task: "T2", kind: "move"});
+  world.RB.render();
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, COPYING, "not enough space"), [COPYING + ": running"]);
+  world.event("task_finished", {task: "T2", status: "ok", message: null});
+  await world.time.tick(100);
+  await world.go("Back", 1);
+  assert.deepStrictEqual(linesWith(world, COPYING, "not enough space"), []);
+});
+
+test("the setup of a page that is loaded again shows the copy as the page before it did", async () => {
+  const task = {id: "T1", kind: "move", status: "failed", message: "there is not enough space on the disk",
+                finished_utc: "1970-01-01T00:00:01.000Z", result: null};
+  const failed = await firstStep(null, w => { w.answers["/api/tasks"] = [task]; });
+  assert.strictEqual(linesWith(failed, "not enough space").length, 1);
+  // It still runs: the box, and no button beside it, however late the engine names its tasks.
+  const runs = Object.assign({}, task, {status: "running", message: null, finished_utc: null});
+  const running = await firstStep(null, w => {
+    w.answers["/api/tasks"] = new Promise(done => { w.time.setTimeout(() => done([runs]), 50); });
+  });
+  assert.strictEqual(linesWith(running, COPYING + ": running").length, 1);
+  assert.strictEqual(running.buttons("Use " + PLACE).length, 0);
+});
+
+test("the setup: a copy that ends while another step is open is seen in the list and in \"Done\"", async () => {
+  for (const [id, title] of [["game", "Game file"], ["done", "Done"]]) {
+    const world = await firstStep(null, w => {
+      w.answers["/api/setup"].steps[1] = {id, title, state: "todo", required: id !== "done"};
+      w.answers["/api/settings"] = {};
+    });
+    await world.press("Use " + PLACE);
+    world.event("task_started", {task: "T1", kind: "move"});
+    await world.go("Next", 2);
+    const before = [linesWith(world, "Welcome").length, linesWith(world, "to do").length];
+    const drawn = world.main().drawn;
+    world.good();
+    await world.ends("ok", MOVED, PLACE);
+    assert.strictEqual(linesWith(world, MOVED).length, 1);
+    assert.strictEqual(linesWith(world, "to do").length, before[1] - 1, id);
+    // "Done" names what is missing: it is drawn again. What is typed into another step stays.
+    assert.strictEqual(before[0], id === "done" ? 2 : 1);
+    assert.strictEqual(linesWith(world, "Welcome").length, 1);
+    assert.strictEqual(world.main().drawn > drawn, id === "done");
+  }
+});
+
+test("step 6 of the setup: why \"Play once\" did not start stays on show", async () => {
+  for (const [status, stays] of [["failed", 1], ["ok", 0]]) {
+    const world = await firstStep(null, w => {
+      w.window.location.hash = "#/setup/profile";
+      w.answers["/api/setup"] = {steps: [{id: "profile", title: "Title profile", state: "todo", required: true}]};
+      w.answers["/api/setup/profile"] = body => (body.action === "play" ? {task: "T1"}
+        : {containers: [], runners: [{id: "alder", display_name: "Alder", builds: ["b"]}]});
+    });
+    await world.press("Play once");
+    await world.ends(status, "Step 1 of the setup offers a folder that works", null, "play");
+    await world.time.tick(5000);
+    assert.strictEqual(linesWith(world, "offers a folder that works").length, stays, status);
+  }
 });
 
 test("step 1 of the setup: whoever goes on while the data is copied still reads how it ended", async () => {

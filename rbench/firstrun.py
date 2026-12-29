@@ -167,17 +167,18 @@ def check_paths(cfg, sizes=False):
 
 def _proposal(cfg):
     """The folder that step 1 offers with one press: the one that holds the chosen runs and library already (never a
-    whole drive), else <system drive>\\rbench-data. A folder that is another user's or holds other files is left out:
-    then <system drive>\\rbench-data with a number behind it."""
+    whole drive), else <system drive>\\rbench-data. A folder that is another user's, holds other files or cannot take
+    what is taken along (_no_room) is left out: then <system drive>\\rbench-data with a number behind it."""
     chosen, first = os.path.dirname(paths.runs_dir(cfg)), paths.propose_data_dir()
     again = [paths.runs_dir(cfg), paths.library_dir(cfg)] == [os.path.join(chosen, name) for name in
                                                               ("runs", "library")] \
-        and os.path.dirname(chosen) != chosen and not folder_problems(chosen)
+        and os.path.dirname(chosen) != chosen and not folder_problems(chosen) and not _away(chosen)
     for path in ([chosen] if again else []) + [first] + ["%s-%d" % (first, number) for number in range(2, 10)]:
         try:
-            if not os.path.lexists(path) or _fits(cfg, path) and not paths.access_check(path)["owner"]:
+            if (not os.path.lexists(path) or _fits(cfg, path) and not paths.access_check(path)["owner"]) and \
+                    not _no_room(path, _placing(cfg, path)[1]):
                 return path
-        except OSError:                             # another user's private folder
+        except (OSError, SetupError):               # another user's private folder; old data that cannot be read
             continue
     return first
 
@@ -254,13 +255,36 @@ def folder_problems(path):
 
 
 def _has_files(folder):
-    try:
-        for _root, _dirs, names in os.walk(folder):
-            if names:
-                return True
-    except OSError:
+    """True when a folder holds a file or a link to a folder. SetupError when it cannot be read: nobody knows then. A
+    folder on a drive that is not connected cannot be used and holds nothing here: the user chooses another one."""
+    if _away(folder):
         return False
-    return False
+    library = _module("library")
+    try:
+        return any(names or any(os.path.islink(os.path.join(root, name)) for name in dirs)
+                   for root, dirs, names in library.walk_data(folder))
+    except library.LibraryError as error:
+        raise SetupError("refused", str(error))
+
+
+def _same_folder(one, other):
+    """True when two paths name the same folder, also by a link or a short name."""
+    try:
+        return os.path.normcase(os.path.abspath(one)) == os.path.normcase(os.path.abspath(other)) or \
+            os.path.samefile(one, other)
+    except OSError:                                 # one of them does not exist
+        return False
+
+
+def _inside(path, folder):
+    """True when path is folder or lies in it, wherever links lead."""
+    path, folder = [os.path.join(os.path.normcase(os.path.realpath(item)), "") for item in (path, folder)]
+    return path.startswith(folder)
+
+
+def _away(path):
+    """True when the drive of a path is not there (an external drive that is not connected)."""
+    return not os.path.exists(os.path.join(os.path.splitdrive(path)[0], os.sep))
 
 
 class _Win:
@@ -521,13 +545,14 @@ def _placing(cfg, path):
     """What using path as the data folder changes: ({settings key: folder}, [(name, from, to)] of the folders whose
     files are taken along). Only a folder that breaks the path rules is taken along: one that holds files and can be
     used stays where it is (Settings moves the runs and the library). SetupError when every folder can be used and
-    the runs or the library hold files, and when others may change such a folder: its files are not trusted."""
+    the runs or the library hold files, when others may change such a folder (its files are not trusted), and when a
+    folder cannot be read."""
     change, along = {}, []
     folders = paths.check_data_paths(cfg)
     usable = not any(item["problems"] for item in folders)
     for item in folders:
         name, current, target = item["folder"], item["path"], os.path.join(path, item["folder"])
-        if os.path.normcase(os.path.abspath(current)) != os.path.normcase(target) and _has_files(current):
+        if not _same_folder(current, target) and _has_files(current):
             if paths.breaks_rule(item) and not item["access"]:
                 along.append((name, current, target))
             elif name in ("runs", "library") and (usable or item["access"]):
@@ -537,6 +562,16 @@ def _placing(cfg, path):
                 continue
         change[name + "_dir"] = target
     return change, along
+
+
+def _no_room(path, along):
+    """Why path cannot take the folders of along (_placing), as a sentence; None when it can."""
+    for name, source, target in along:
+        if _inside(path, source) or _inside(source, path):
+            return "%s and the old folder %s lie one inside the other" % (path, source)
+        if name == "library" and os.path.lexists(target) and (not os.path.isdir(target) or _has_files(target)):
+            return "%s holds a runner library already, and the one in %s cannot be mixed with it" % (path, source)
+    return None
 
 
 def _put(source, target, separate, placed, kept):
@@ -556,10 +591,9 @@ def _put(source, target, separate, placed, kept):
 
 def _bring(cfg, path, change, along, progress=None, cancel=None):
     """The task of choose_data_dir: copy the folders of along into path, checked by their SHA-256, then switch the
-    settings (change) in one write, and only then move the old folders to the Recycle Bin. Until the switch the old
-    folders are in use and complete; a cancelled or failed copy leaves nothing. What path holds already is kept, and
-    an old folder with something of the same name stays where it is: left names it. message says what was kept, and
-    which old folder the Recycle Bin did not take."""
+    settings (change) in one write. The old folders are only read: they are in use until the switch, and stay as they
+    are after it. A cancelled or failed copy leaves nothing. What path holds already is kept. message says where the
+    data is now, what was kept, and that the old folders are still there."""
     library, lock, save = _module("library"), _module("lock"), _module("save")
     config.ensure_data_root(cfg)
     held = lock.RunLock(cfg["work_dir"])            # no run and no play while the main saves are copied
@@ -567,13 +601,13 @@ def _bring(cfg, path, change, along, progress=None, cancel=None):
         held.acquire({"runner": None, "play": "move"})
     except lock.LockHeld as error:
         raise SetupError("busy", "a run or a play is live: %s" % error)
-    moving, placed, kept = os.path.join(path, MOVING), [], {}
+    moving, placed, kept = os.path.join(path, MOVING), [], {name: [] for name in paths.FOLDER_WORDS}
     try:
         save._remove_tree(moving)                   # of a copy that was cut short
         files, size = library.copy_folders([(source, os.path.join(moving, name)) for name, source, _to in along],
                                            progress, cancel)
         for name, _source, target in along:
-            _put(os.path.join(moving, name), target, _SEPARATE[name], placed, kept.setdefault(name, []))
+            _put(os.path.join(moving, name), target, _SEPARATE[name], placed, kept[name])
         save_settings(cfg, change)
     except BaseException:
         for item in placed:
@@ -584,20 +618,26 @@ def _bring(cfg, path, change, along, progress=None, cancel=None):
         with contextlib.suppress(OSError):
             save._remove_tree(moving)
         held.release()
-    left = [source for name, source, _target in along if kept[name]]
-    messages = []
-    if left:
-        words = [text % ", ".join(map(os.path.basename, kept[name])) if "%s" in text else text
-                 for name, text in _KEPT_WORDS if kept.get(name)]
-        messages.append("%s already held %s. rbench uses that one; the other one stays in %s." % (
-            path, " and ".join(words), " and ".join(left)))
-    for source in [source for _name, source, _target in along if source not in left]:
-        try:
-            library.trash(source)
-        except library.LibraryError:
-            messages.append("The old folder %s could not be moved to the Recycle Bin. It is still there, and rbench no "
-                            "longer uses it." % source)
-    return {"chosen": path, "files": files, "bytes": size, "left": left, "message": " ".join(messages) or None}
+    return {"chosen": path, "files": files, "bytes": size, "message": _brought(path, along, kept)}
+
+
+def _brought(path, along, kept):
+    """What the user reads at the end of _bring. The old folders may be deleted, but not when path held something of the
+    same name: then the old one is only there."""
+    listed, places = _module("report")._and, {}
+    for _name, source, _target in along:
+        above, name = os.path.split(source)
+        places.setdefault(above, {})[name] = True
+    old = listed("%s in %s" % (listed(names), above) for above, names in places.items())
+    words = [text % listed(map(os.path.basename, kept[name])) if "%s" in text else text
+             for name, text in _KEPT_WORDS if kept[name]]
+    if words:
+        return "%s already held %s, and rbench uses what was there. Keep the old data (%s): what was not taken along " \
+            "is only there." % (path, listed(words), old)
+    one = sum(map(len, places.values())) == 1
+    return "%s now holds what was in the old %s %s. The old %s: you can delete %s once you see that everything is " \
+        "there." % (path, "folder" if one else "folders", old, "folder was left as it was" if one else
+                    "folders were left as they were", "it" if one else "them")
 
 
 def choose_data_dir(cfg, path, make_private=False, registry=None):
@@ -611,12 +651,15 @@ def choose_data_dir(cfg, path, make_private=False, registry=None):
     problems = folder_problems(path)
     if problems:
         full = isinstance(path, str) and os.path.isabs(path.strip())
+        offered = check_paths(cfg)["proposal"]
         raise SetupError("invalid", "%s. Choose another folder, such as %s" % (
-            paths.rule_sentence(path.strip()), paths.propose_data_dir()) if full else
-            "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)),
-            problems=problems, proposal=paths.propose_data_dir())
+            paths.rule_sentence(path.strip()), offered) if full else
+            "%s cannot be rbench's data folder: %s" % (path, "; ".join(problems)), problems=problems, proposal=offered)
     path = os.path.normpath(os.path.abspath(path.strip()))
     change, along = _placing(cfg, path)
+    full = _no_room(path, along)
+    if full:
+        raise SetupError("refused", "%s. Choose another folder, such as %s" % (full, _proposal(cfg)))
     if along:
         library = _module("library")
         if library._old_form(cfg):

@@ -35,13 +35,16 @@
     return select;
   }
 
-  // The copy of the data that step 1 starts, shown on every step: while it runs, and afterwards, until it is dismissed,
-  // when it failed or has something to say.
-  const COPYING = {kind: "move", title: "Copying your data to the new folder"};
+  // A copy of the data (step 1 starts one, and "Move" in Settings), shown on every step: while it runs, and afterwards
+  // the newest one, until it is dismissed, when it failed or has something to say.
+  const COPYING = {kind: "move", title: "Copying your data to another folder"};
   const copyPanels = (ctx, onDone) => {
     const running = RB.runningTaskPanels(ctx, ["move"], Object.assign({onDone}, COPYING));
-    return running.length ? running : RB.runningTaskPanels(ctx, ["move"], Object.assign({recentMs: 3600000,
-      recentOf: task => task.status === "failed" || (task.status === "ok" && task.message)}, COPYING)).slice(0, 1);
+    if (running.length) return running;
+    const copies = [...RB.live.tasks.values()].filter(task => task.kind === "move");
+    const newest = copies.sort((a, b) => b.ended - a.ended)[0];
+    return RB.runningTaskPanels(ctx, ["move"], Object.assign({recentMs: 3600000, recentOf: task => task === newest
+      && (task.status === "failed" || (task.status === "ok" && task.message))}, COPYING));
   };
 
   // ------------------------------------------------------------------ the steps' panels
@@ -50,25 +53,30 @@
 
   PANELS.welcome = async (ctx, box, info) => {
     const folderSlot = slot(), errorSlot = slot(), taskSlot = slot();
-    // This step once more, with its tick in the list (a plain reload would go on to the first open step).
-    const again = () => { if (ctx.alive) RB.go("setup", "welcome"); };
     const look = async () => draw(await act("welcome", {action: "check_paths"}));
-    // What the old folder holds is copied first when it cannot stay there: a task, and then the step is drawn again.
-    const copied = record => {
-      const done = (record && record.result) || {};
-      if (!done.chosen) { look().catch(RB.toastError); return; }
-      if (!done.message) RB.toast("good", `Data folder set to ${done.chosen}`);
-      ctx.later(300, again);
+    // After a choice or a copy only the folder's part and the list of the steps are drawn again: the page stays where
+    // it is, with the folder's line in sight. The button that was pressed is gone, so the keys go to that line.
+    const settled = async result => {
+      try {
+        if (result) draw(result); else await look();
+        const line = folderSlot.children[0];
+        line.setAttribute("tabindex", "-1");
+        line.style.scrollMarginTop = "70px";                    // below the bar at the top of the window
+        for (const part of [taskSlot, line]) part.scrollIntoView({block: "nearest"});
+        if (!document.activeElement || document.activeElement === document.body) line.focus({preventScroll: true});
+        await info.refresh();
+      } catch (error) { RB.toastError(error); }
     };
+    // What the old folder holds is copied first when it cannot stay there: a task, whose box says how it ended.
+    const copied = () => settled();
     const chosen = result => {
       if (result.task) {
         fill(folderSlot);
         fill(taskSlot, RB.taskPanel(ctx, result.task, Object.assign({onDone: copied}, COPYING)));
         return;
       }
-      if (result.ok) again();
-      else draw(result);
       RB.toast("good", `Data folder set to ${result.chosen}${result.made_private ? " (now private)" : ""}`);
+      settled(result);
     };
     // A folder others may change is refused with what they may do; when rbench can give it the private permissions
     // (only you, SYSTEM and Administrators), it asks, then tries again with make_private.
@@ -274,7 +282,8 @@
           const res = record && record.result;
           if (res && res.snapshot) RB.toast("good", "Profile snapshot taken from the played folder");
           else if (res && res.problem) RB.toast("warn", res.problem);
-          ctx.later(500, () => RB.views.setup.reload());
+          // A refusal or a failure stays on show in its box.
+          if (record && record.status === "ok") ctx.later(500, () => RB.views.setup.reload());
         }}));
       })),
       taskSlot, RB.runningTaskPanels(ctx, ["play"])));
@@ -460,7 +469,7 @@
   let current = null;
   RB.views.setup = async ctx => {
     const data = await RB.api.get("/api/setup");
-    const steps = data.steps || [];
+    let steps = data.steps || [];
     const ids = steps.map(s => s.id);
     let id = ctx.route.parts[0];
     if (!ids.includes(id)) {
@@ -472,11 +481,25 @@
     const step = steps[index] || {id, title: id};
     const box = slot();
     current = ctx;
-    const list = h("ol", {class: "steps"}, steps.map((s, i) => h("li", null, h("button", {type: "button",
+    const list = h("ol", {class: "steps"});
+    const drawList = () => fill(list, steps.map((s, i) => h("li", null, h("button", {type: "button",
       "aria-current": i === index ? "step" : null, onclick: () => RB.go("setup", s.id)},
       s.state === "done" ? RB.icon("good", 22) : h("span", {class: "num-c"}, String(i + 1)), h("span", {class: "flex1"}, s.title),
       s.state === "optional" ? h("span", {class: "tag"}, "optional") : s.state === "blocked" ? h("span", {class: "tag warn"}, "blocked")
         : s.state === "todo" && s.required ? h("span", {class: "tag"}, "to do") : null))));
+    drawList();
+    // The states once more, without the step beside them: what is typed there stays, and the keys where they are.
+    const refresh = async () => {
+      steps = (await RB.api.get("/api/setup")).steps || [];
+      const at = [...list.children].findIndex(item => item.contains(document.activeElement));
+      drawList();
+      if (at >= 0) list.children[at].children[0].focus({preventScroll: true});
+    };
+    // A copy that ends while another step is open: only "Done" shows what is missing.
+    const copied = record => {
+      if (!record || record.status !== "ok") return;
+      if (step.id === "done") RB.views.setup.reload(); else refresh().catch(RB.toastError);
+    };
     const next = ids[Math.min(ids.length - 1, index + 1)];
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Setup"), h("div", {class: "sub"},
@@ -484,7 +507,7 @@
         data.fake ? RB.badge("info", "fake mode: steps 2-4, 6 and 7 are optional") : null),
       h("div", {class: "grid gsetup"}, h("section", {class: "card tight"}, list),
         h("div", null, step.state === "blocked" && step.detail ? h("div", {class: "banner warn mb12"}, RB.icon("warn", 18), h("div", {class: "t"}, step.detail)) : null,
-          step.id === "welcome" ? null : h("div", {class: "tasks"}, copyPanels(ctx)), box,
+          step.id === "welcome" ? null : h("div", {class: "tasks"}, copyPanels(ctx, copied)), box,
           h("div", {class: "row between mt14"},
             RB.button("Back", () => RB.go("setup", ids[Math.max(0, index - 1)]), "", {disabled: index === 0}),
             h("div", {class: "row"},
@@ -494,7 +517,7 @@
               }, "ghost") : null,
               step.id !== "done" ? RB.button("Next", () => RB.go("setup", next), "primary") : null)))));
     try {
-      await PANELS[step.id](ctx, box, {index, count: steps.length}, steps);
+      await PANELS[step.id](ctx, box, {index, count: steps.length, refresh}, steps);
     } catch (error) {
       fill(box, RB.errorBox(error, `${step.title || "This step"} could not be shown`));
     }

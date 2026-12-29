@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1704,6 +1705,32 @@ class MoveData(Base):
         self.assertEqual(tree(dest), tree(source))
         self.assertTrue(os.path.isdir(os.path.join(dest, "b", "empty")))
         self.assertEqual(seen[-1], {"bytes": 5, "total": 5})
+        self.assertEqual(library.copy_folders([(os.path.join(self.root, "none"), dest + "2")]), (0, 0))
+
+    def test_a_copy_leaves_nothing_out_without_a_word(self):
+        source, dest = os.path.join(self.root, "from"), os.path.join(self.root, "to")
+        inner = os.path.dirname(pe_builder.write_file(os.path.join(source, "a", "file"), b"12345"))
+        for target, name, real, path in ((os, "scandir", os.scandir, inner), (os, "scandir", os.scandir, source),
+                                         (library, "open", open, os.path.join(inner, "file")),
+                                         (os.path, "getsize", os.path.getsize, os.path.join(inner, "file"))):
+            def denied(asked=".", *args, real=real, path=path):
+                if asked == path:
+                    raise PermissionError(13, "Access is denied", asked)
+                return real(asked, *args)
+
+            with self.subTest(name=name, path=path), mock.patch.object(target, name, denied, create=True):
+                with self.assertRaises(library.LibraryError) as caught:
+                    library.copy_folders([(source, dest)])
+                self.assertEqual(str(caught.exception), "%s cannot be read (Access is denied). Nothing was changed: "
+                                 "rbench still uses the old folder" % path)
+        link = os.path.join(source, "b")
+        try:
+            os.symlink(self.root, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this account may not make links")
+        with self.assertRaises(library.LibraryError) as caught:
+            library.copy_folders([(source, dest)])
+        self.assertIn("%s is a link to another folder" % link, str(caught.exception))
 
     def test_move_runs(self):
         dest = os.path.join(self.root, "newruns")
@@ -1728,6 +1755,37 @@ class MoveData(Base):
         self.assertNotIn("library_dir", self.cfg)
         self.assertEqual(self.trash.items, [])
         self.assertTrue(os.path.isfile(os.path.join(self.lib, "library.json")))
+
+    def test_a_move_that_cannot_read_everything_changes_nothing(self):
+        dest, run = os.path.join(self.root, "newruns"), os.path.join(self.cfg["runs_dir"], "20260301T100000Z-a")
+        real = os.scandir
+
+        def denied(path="."):
+            if path == run:
+                raise PermissionError(13, "Access is denied", path)
+            return real(path)
+
+        with mock.patch.object(os, "scandir", denied):
+            with self.assertRaises(library.LibraryError) as caught:
+                library.move_data(self.cfg, "runs", dest)
+        self.assertIn("%s cannot be read" % run, str(caught.exception))
+        self.assertFalse(os.path.exists(dest))
+        self.assertEqual(self.settings(), {})
+        self.assertEqual(self.trash.items, [])
+
+    def test_a_move_that_fails_leaves_no_read_only_file_behind(self):
+        # git makes its files read-only, and Windows does not delete such a file as it is.
+        kept = pe_builder.write_file(os.path.join(self.lib, "runners", "alder", "source", ".git", "objects", "1"), b"x")
+        os.chmod(kept, stat.S_IREAD)
+        self.addCleanup(os.chmod, kept, stat.S_IWRITE)
+        picked, new = os.path.join(self.root, "picked"), os.path.join(self.root, "newlib")
+        os.makedirs(picked)
+        for dest in (picked, new):
+            with mock.patch.object(library, "_save_setting", side_effect=OSError("no space")):
+                with self.assertRaisesRegex(OSError, "no space"):
+                    library.move_data(self.cfg, "library", dest)
+        self.assertEqual(os.listdir(picked), [])
+        self.assertFalse(os.path.exists(new))
 
     def test_a_cancelled_move_changes_nothing(self):
         dest = os.path.join(self.root, "empty-dest")

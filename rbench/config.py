@@ -31,10 +31,13 @@ grew out of (presentmon_exe, presentmon_sha256, profile_container, runners, vise
 
 Either is laid over the defaults. String values may hold %NAME% environment references, which are expanded on load.
 """
+import contextlib
 import copy
 import json
 import os
 import re
+import secrets
+import threading
 
 from . import fileio, paths
 
@@ -68,6 +71,8 @@ _AS_WRITTEN = ("config.updates.found_version", "config.updates.found_url")
 # Keys of the old configuration form that the engine's other modules still read.
 LEGACY_KEYS = ("work_dir", "presentmon_exe", "presentmon_sha256", "fake", "runners", "profile_container", "vise")
 _TOP_KEYS = tuple(dict.fromkeys(SETTINGS_KEYS + LEGACY_KEYS))
+# Held from the reading of the settings to the end of their writing: a request and a task may change them at once.
+_saving = threading.Lock()
 
 
 class ConfigError(Exception):
@@ -223,11 +228,16 @@ def save_settings(settings, path=None):
     path = path or paths.settings_path()
     clean = validate_settings(only_settings(settings))
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
-        json.dump(clean, handle, indent=1)
-        handle.write("\n")
-    fileio.replace(temporary, path)
+    temporary = "%s.%s.tmp" % (path, secrets.token_hex(4))      # no other writer has this name
+    try:
+        with open(temporary, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(clean, handle, indent=1)
+            handle.write("\n")
+        fileio.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(temporary)
+        raise
     return clean
 
 
@@ -239,9 +249,10 @@ def update_settings(partial, path=None):
     unknown = sorted(key for key in partial if key not in SETTINGS_KEYS)
     if unknown:
         raise ConfigError("settings: unknown key(s): %s" % ", ".join(unknown))
-    current = load_settings(path)
-    merged = _deep_merge(copy.deepcopy(current), {key: value for key, value in partial.items() if key != "schema"})
-    return save_settings(merged, path)
+    with _saving:
+        current = load_settings(path)
+        merged = _deep_merge(copy.deepcopy(current), {key: value for key, value in partial.items() if key != "schema"})
+        return save_settings(merged, path)
 
 
 # ---------------------------------------------------------------- the configuration dict
@@ -429,17 +440,14 @@ def save_cfg_settings(cfg, partial=None):
     if not target:
         raise ConfigError("this configuration came from a file of the old form (%s); its settings are not saved"
                           % cfg.get("_path"))
-    settings = settings_of(cfg)
-    if partial:
-        unknown = sorted(key for key in partial if key not in SETTINGS_KEYS)
-        if unknown:
-            raise ConfigError("settings: unknown key(s): %s" % ", ".join(unknown))
-        _deep_merge(settings, {key: value for key, value in partial.items() if key != "schema"})
-    saved = save_settings(settings, target)
-    for key in SETTINGS_KEYS:
-        if key == "schema":
-            continue
-        cfg[key] = copy.deepcopy(saved[key])
+    partial = partial or {}
+    unknown = sorted(key for key in partial if key not in SETTINGS_KEYS)
+    if unknown:
+        raise ConfigError("settings: unknown key(s): %s" % ", ".join(unknown))
+    with _saving:
+        settings = _deep_merge(settings_of(cfg), {key: value for key, value in partial.items() if key != "schema"})
+        saved = save_settings(settings, target)
+        cfg.update({key: copy.deepcopy(saved[key]) for key in SETTINGS_KEYS if key != "schema"})
     return saved
 
 
