@@ -685,6 +685,14 @@ def release_answer(tag, names, prerelease=False, published="2026-03-01T10:00:00Z
                    for index, name in enumerate(names)]}
 
 
+def later():
+    """The time, once it has moved on from what it is now (the clock of a PC stands still for up to 16 ms)."""
+    now = time.time()
+    while time.time() <= now:
+        time.sleep(0.001)
+    return time.time()
+
+
 def zip_bytes(entries):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
@@ -833,19 +841,88 @@ class Releases(ServerBase):
         self.publish([one("v1.0.0", 0, 1)], files)
         library.add_release(self.cfg, REPO)
         fixed = [one("v1.0.1", 1, 3), one("v2.0.0", 2, 2)]
+        latest_at, third_at = "/%s/releases/latest" % REPO, "/api/repos/%s/releases/tags/v3.0.0" % REPO
         for latest, there, taken in (
-                ("v2.0.0", fixed, "v2.0.0"), ("v3.0.0", [one("v4.0.0-beta", 4, 5, prerelease=True)], "v3.0.0"),
-                (None, fixed, "v1.0.1")):                                       # GitHub does not say: by the date
+                ("v2.0.0", fixed, "v2.0.0"), ("v3.0.0", [one("v4.0.0-beta", 4, 5, prerelease=True)], "v3.0.0")):
             shutil.rmtree(os.path.join(self.root, "gh-cache"))
             self.publish(there, files)
-            self.server.add("/%s/releases/latest" % REPO, 302 if latest else 500, {
-                "Location": "%s/%s/releases/tag/%s" % (self.server.base, REPO, latest)})
+            self.server.add(latest_at, 302, {"Location": "%s/%s/releases/tag/%s" % (self.server.base, REPO, latest)})
             with self.subTest(latest=latest):
                 self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], latest)
                 result = library.add_release(self.cfg, REPO, runner_id="alder")
                 self.assertEqual((library.get_build(self.cfg, "alder", result["build"])["source"]["tag"],
                                   result["added"]), (taken, True))
                 self.assertIsNone(library.get_runner(self.cfg, "alder")["update"]["available"])
+        # GitHub does not say which one it is, or does not give it: nothing is taken in its place, and the offer stays.
+        library.remove_build(self.cfg, "alder", result["build"])
+        offer = {"runner": "alder", "kind": "release", "current": None, "available": "v3.0.0"}
+        library._save_runner(self.cfg, dict(library.get_runner(self.cfg, "alder"),
+                                            update=dict(offer, checked_epoch=1.0, results=[offer])))
+        self.publish([one("v1.0.2", 4, 6)], files)
+        there = library.list_builds(self.cfg, "alder")
+        for path, status, words in ((third_at, 404, "GitHub names v3.0.0 as the newest release and does not find it"),
+                                    (third_at, 500, "GitHub answered 500"), (latest_at, 500, "GitHub answered 500")):
+            shutil.rmtree(os.path.join(self.root, "gh-cache"))
+            self.server.add(path, status, {}, b"")
+            with self.subTest(path=path, status=status):
+                with self.assertRaises((library.Refused, github.GitHubError)) as caught:
+                    library.add_release(self.cfg, REPO, runner_id="alder")
+                self.assertIn(words, str(caught.exception))
+                record = library.get_runner(self.cfg, "alder")
+                self.assertEqual((record["update"]["available"], record["unavailable_since"]), ("v3.0.0", None))
+                self.assertEqual(library.list_builds(self.cfg, "alder"), there)
+        library.add_release(self.cfg, REPO, tag="v1.0.2")
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], "v3.0.0", "one added by hand")
+
+    def test_a_release_asked_for_by_its_tag_costs_one_api_request(self):
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
+        self.server.add("/%s/releases/latest" % REPO, 302, {     # not among the newest releases
+            "Location": "%s/%s/releases/tag/v0.7.0" % (self.server.base, REPO)})
+        library.add_release(self.cfg, REPO, tag="v0.7.6")
+        self.assertEqual([path for _method, path, _headers in self.server.requests if path.startswith("/api/")],
+                         ["/api/repos/%s/releases?per_page=30" % REPO])
+
+    def test_tasks_at_the_same_time_make_one_runner_of_a_new_repository(self):
+        files = {"alder-%d-win64.zip" % n: release_zip(extra=[("alder-win64/NOTES", b"%d" % n)]) for n in (6, 7)}
+        self.publish([release_answer("v0.7.%d" % n, ["alder-%d-win64.zip" % n], number=300000 + 10 * n)
+                      for n in (7, 6)], files)
+        copy, others = library.copy_payload, ["v0.7.7"]
+
+        def meanwhile(*args):
+            if others:
+                library.add_release(self.cfg, REPO, tag=others.pop())
+            return copy(*args)
+        with mock.patch.object(library, "copy_payload", meanwhile):
+            library.add_release(self.cfg, REPO, tag="v0.7.6")
+        self.assertEqual(library.runner_ids(self.cfg), ["alder"])
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 2)
+        # A source build that still runs keeps a folder for the runner it will make.
+        library.remove_runner(self.cfg, "alder")
+        library.write_json(os.path.join(library.runner_dir(self.cfg, "alder"), "pending.json"), {"repo": REPO})
+        library.add_release(self.cfg, REPO, tag="v0.7.6")
+        self.assertEqual(library.runner_ids(self.cfg), ["alder"])
+
+    def test_a_release_that_came_in_answers_what_the_look_could_not(self):
+        self.publish([release_answer("v0.7.%d" % n, ["alder-%d-win64.zip" % n], number=300000 + 10 * n)
+                      for n in (7, 6)], {"alder-%d-win64.zip" % n: release_zip(extra=[
+                          ("alder-win64/NOTES", b"%d" % n)]) for n in (6, 7)})
+        self.server.add("/%s/releases/latest" % REPO, 302, {
+            "Location": "%s/%s/releases/tag/v0.7.7" % (self.server.base, REPO)})
+        library.add_release(self.cfg, REPO, tag="v0.7.6")
+        for tag, built_here, left in (("v0.7.6", False, ("v0.7.7", None)), (None, False, (None, None)),
+                                      (None, True, (None, "no answer"))):       # and of that build nothing is known
+            if built_here:
+                library.write_json(os.path.join(library.build_dir(self.cfg, "alder", "src-1"), "build.json"), {
+                    "key": "src-1", "source": {"kind": "source", "ref": "main", "commit": TAG_COMMIT}})
+            library._save_runner(self.cfg, dict(
+                library.get_runner(self.cfg, "alder"), unavailable_since="2026-01-01T00:00:00Z", update={
+                    "checked_epoch": 1.0, "available": None, "kind": None, "results": [
+                        {"runner": "alder", "kind": "release", "available": None, "error": "no answer"}]}))
+            library.add_release(self.cfg, REPO, tag=tag, runner_id="alder")
+            record = library.get_runner(self.cfg, "alder")
+            with self.subTest(tag=tag, built_here=built_here):
+                self.assertEqual((record["update"]["available"], record["update"]["results"][0]["error"]), left)
+                self.assertIsNone(record["unavailable_since"])
 
     def test_installers_only_are_refused(self):
         self.publish([release_answer("v1.0.0", ["Alder-Setup.exe"])], {"Alder-Setup.exe": b"MZ constructed"})
@@ -1098,6 +1175,8 @@ class Releases(ServerBase):
         self.publish([release_answer("v0.7.%d" % n, ["alder-%d-win64.zip" % n], number=300000 + 10 * n,
                                      published="2026-0%d-01T10:00:00Z" % (n - 3)) for n in (8, 7, 5)],
                      {"alder-%d-win64.zip" % n: notes(n) for n in (8, 7, 5)})
+        self.server.add("/%s/releases/latest" % REPO, 302, {
+            "Location": "%s/%s/releases/tag/v0.7.8" % (self.server.base, REPO)})
         shutil.rmtree(os.path.join(self.root, "gh-cache"))
         release = {"runner": "alder", "kind": "release", "current": "v0.7.6", "available": "v0.7.7"}
         moved = dict(release, kind="rebuild", available="main@0123abc", ref="main")
@@ -1107,6 +1186,9 @@ class Releases(ServerBase):
 
         def last(*args, **more):
             result = commit(*args, **more)
+            if looked == "meanwhile":
+                record = library.get_runner(self.cfg, "alder")
+                library._save_runner(self.cfg, dict(record, update=dict(record["update"], checked_epoch=later())))
             asked.append(len(self.server.requests))
             return result
         # The look found v0.7.7; v0.7.8 came after it.
@@ -1117,11 +1199,11 @@ class Releases(ServerBase):
                 ("one release offered in two kinds", None, 0, [release, tagged], none),
                 ("which is there already", None, 0, [release, moved], still_moved),
                 ("a release that Rebuild offers", None, 0, [tagged], none),
-                ("a look made meanwhile knows better", None, time.time() + 60, [release], ("v0.7.7", "release")),
-                ("what it offers is added by hand", "v0.7.7", time.time() + 60, [release, moved], still_moved)):
+                ("a look made meanwhile knows better", None, "meanwhile", [release], ("v0.7.7", "release")),
+                ("what it offers is added by hand", "v0.7.7", "meanwhile", [release, moved], still_moved)):
             with self.subTest(name), mock.patch.object(library, "commit_build", last):
                 library._save_runner(self.cfg, dict(library.get_runner(self.cfg, "alder"), update={
-                    "checked_utc": "x", "checked_epoch": looked, "available": results[0]["available"],
+                    "checked_utc": "x", "checked_epoch": 0, "available": results[0]["available"],
                     "kind": results[0]["kind"], "results": results}))
                 library.add_release(self.cfg, REPO, tag=tag, runner_id="alder")
                 update = library.get_runner(self.cfg, "alder")["update"]
@@ -1434,24 +1516,36 @@ class LookForUpdates(Base):
         tag = {"kind": "rebuild", "available": "v2.0.0", "ref": "v2.0.0", "commit": TAG_COMMIT}
         old = {"kind": "rebuild", "available": "main@0123abc"}                      # a look of 0.5.0 kept no ref
         head = {"kind": "rebuild", "available": "HEAD@0123abc", "ref": "HEAD"}
+        bare = {"kind": "rebuild", "available": "v2.0.0"}
         release = {"kind": "release", "available": "v2.0.0"}
         now = time.time()
+
+        def built(*_args, **_more):
+            if looked == "meanwhile":
+                self.change("alder", update=dict(library.get_runner(self.cfg, "alder")["update"],
+                                                 checked_epoch=later()))
+            return {"runner": "alder", "added": True}
         for name, plan, looked, results, left in (
                 ("the branch moved on after the look", {"ref": "main"}, 0, [branch], None),
                 ("the same, of an older look", {"ref": "main"}, 0, [old], None),
                 ("the default branch goes by its name then", {"ref": "main"}, 0, [head], None),
                 ("another branch", {"ref": "dev"}, 0, [branch], "main@0123abc"),
-                ("a look made during the build found more", {"ref": "main"}, now + 60, [branch], "main@0123abc"),
+                ("a look made during the build found more", {"ref": "main"}, "meanwhile", [branch], "main@0123abc"),
+                ("a look made while the PC's clock was ahead", {"ref": "main"}, now + 7200, [branch], None),
                 ("a look found more after the plan was made", {"ref": "main", "made_epoch": now - 60}, now - 30,
                  [branch], "main@0123abc"),
                 ("a tag on a commit that was built here", {"ref": "dev"}, 0, [tag], None),
+                ("a tag whose commit an older look did not keep", {"ref": "v2.0.0"}, 0, [bare], None),
+                ("which Update offers too", {"ref": "v2.0.0"}, 0, [release], "v2.0.0"),
                 ("a release that is offered too", {"ref": "main"}, 0, [branch, release], "v2.0.0")):
             with self.subTest(name), \
-                    mock.patch.object(source_build, "build", return_value={"runner": "alder", "added": True}):
-                self.change("alder", update={"checked_epoch": looked, "available": results[0]["available"],
-                                             "kind": results[0]["kind"], "results": results})
+                    mock.patch.object(source_build, "build", built):
+                self.change("alder", unavailable_since="x", update={
+                    "checked_epoch": 0 if looked == "meanwhile" else looked, "available": results[0]["available"],
+                    "kind": results[0]["kind"], "results": results})
                 self.assertTrue(library.add_source(self.cfg, plan)["added"])
                 self.assertEqual(self.known("alder")[0], left)
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["unavailable_since"], "it was built from there")
         # A record that an earlier 0.5.0 wrote says "up to date" beside an offer that is still open.
         self.change("alder", update={"checked_epoch": 0, "available": None, "kind": "release", "results": [branch]})
         self.build("alder", "rel-1", kind="release", tag="v1.0.0")

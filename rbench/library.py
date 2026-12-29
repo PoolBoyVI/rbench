@@ -819,7 +819,7 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
         if runner_id is not None:
             record = get_runner(cfg, runner_id)
         elif new_id is not None:
-            # A folder reserved before (a source build's checkout): it must not hold a runner yet.
+            # A folder reserved before (a source build's checkout), or the runner that another task made meanwhile.
             runner_id = check_runner_id(new_id)
             if os.path.isfile(os.path.join(runner_dir(cfg, runner_id), "runner.json")):
                 record = get_runner(cfg, runner_id)
@@ -1055,26 +1055,22 @@ def replaced_text(tag, keys):
 
 def _newest_release(repo, releases):
     """The stable release that GitHub calls the latest, as the badge names it (_check_one): an author may publish a fix
-    of an older version after it, or a page full of pre-releases. The one with the newest date where GitHub does not
-    say; None when there is none."""
+    of an older version after it, or a page full of pre-releases. Where GitHub does not answer, its error is the
+    answer: the one with the newest date would be a guess."""
     stable = [release for release in releases if not release["prerelease"]]
     try:
         latest = github.latest_tag(repo)
-        if latest:
-            return next((one for one in stable if one["tag"] == latest), None) or github.release(repo, latest)
-    except github.GitHubError:
-        pass
-    return stable[0] if stable else None
-
-
-def _choose_release(releases, tag, newest):
-    if tag:
-        for release in releases:
-            if release["tag"] == tag:
-                return release
-        raise Refused("the repository has no release %s" % tag)
-    if newest:
-        return newest
+    except github.NotFound:                     # it has just listed its releases, and names none of them
+        latest = None
+    if latest:
+        there = next((release for release in stable if release["tag"] == latest), None)
+        try:
+            return there or github.release(repo, latest)
+        except github.NotFound:                 # the release, not the repository
+            raise Refused("GitHub names %s as the newest release and does not find it; try again later"
+                          % latest) from None
+    if stable:
+        return stable[0]
     if not releases:
         raise Refused("This repository has no release. To build it yourself, use Add runner, Build from source.")
     raise Refused("GitHub lists only pre-releases of this runner. To add one, use Add runner, GitHub release, and "
@@ -1147,15 +1143,24 @@ def _unavailable_result(runner_id, kind, error, record):
 
 
 def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
+    from . import source_build
     repo = github.parse_repo(repo)
     refuse_while_running(cfg, "Downloading a runner")
     updating = runner_id is not None        # else the user is adding: several programs are always a question
     _report(progress, line="reading the releases of %s" % repo)
     asked = time.time()
     releases = github.releases(repo, include_pre=True)
-    newest = _newest_release(repo, releases)
-    release = _choose_release(releases, tag, newest)
-    newest = newest and newest["tag"]
+    if tag:
+        release = next((one for one in releases if one["tag"] == tag), None)
+        if release is None:
+            raise Refused("the repository has no release %s" % tag)
+        try:
+            newest = github.latest_tag(repo)
+        except github.GitHubError:              # only what the card offers then depends on it
+            newest = None
+    else:
+        release = _newest_release(repo, releases)
+        newest = release["tag"]
     if runner_id is None:
         runner_id = find_runner_by_repo(cfg, repo)
     else:
@@ -1280,8 +1285,11 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
                          "channel": "pre" if release["prerelease"] else "stable",
                          "asset_pattern": github.asset_pattern(chosen["name"], release["tag"])}
         _check_cancel(cancel)
-        result = commit_build(cfg, runner_id, repo.split("/", 1)[1], payload, build, runner_source, detection,
-                              display_name=repo.split("/", 1)[1])
+        with _lock:
+            # A new repository: another task may have added its runner meanwhile, or be building it.
+            new_id = None if runner_id else source_build.runner_for_repo(cfg, repo)
+            result = commit_build(cfg, runner_id, repo.split("/", 1)[1], payload, build, runner_source, detection,
+                                  display_name=repo.split("/", 1)[1], new_id=new_id)
         _settle(cfg, result["runner"], asked, newest=newest)
         result["warnings"] = warnings
         return result
@@ -1361,11 +1369,14 @@ def _still_open(update, builds, came=None, newest=None):
     GitHub is not asked. An offer has ended when what it names is in the library, when it was taken, and one to rebuild
     also when no build made here is left that it could follow: came is the source of the build that was just asked for,
     the newest of its ref or of the picked program; newest is the newest release that was read with it, in the place
-    of the one an offer names. The badge is the first offer left."""
+    of the one an offer names, and of an answer that the look did not get. The badge is the first offer left."""
     sources, came = [build.get("source") or {} for build in builds], came or {}
     refs = {source.get("ref") or "HEAD" for source in sources if source.get("kind") == "source"}
     results = []
     for item in update.get("results") or []:
+        if newest and item["kind"] == "release":
+            # The look's question is answered anew. One that failed did not get to the builds made here: that stays.
+            item = dict(item, available=newest, error=item.get("error") if refs else None)
         name = item.get("available")
         if name and item["kind"] == "picked-changed":
             programs = [str((build.get("exe") or {}).get("sha256")) for build in builds]
@@ -1378,7 +1389,8 @@ def _still_open(update, builds, came=None, newest=None):
                 item = dict(item, available=None)
         elif name:
             tag = newest or name
-            if not _is_new(tag, item.get("commit") if tag == name else None, sources) \
+            taken = item["kind"] == "rebuild" and came.get("kind") == "source" and came.get("ref") == name
+            if taken or not _is_new(tag, item.get("commit") if tag == name else None, sources) \
                     or (item["kind"] == "rebuild" and not refs):
                 item = dict(item, available=None)
             elif tag != name:
@@ -1390,14 +1402,17 @@ def _still_open(update, builds, came=None, newest=None):
 
 def _settle(cfg, runner_id, asked=None, came=None, newest=None):
     """After its builds have changed, the runner's record offers what is still open (_still_open). A look that ended
-    after the time `asked` knows better than came and newest. No trouble here fails an addition: its build is there."""
+    after the time `asked` knows better than came and newest; a time to come is that of a clock that was wrong. No
+    trouble here fails an addition: its build is there."""
     try:
         with _lock:
             record = get_runner(cfg, runner_id)
             update = record.get("update") or {}
             if update.get("results"):
-                if asked is None or (update.get("checked_epoch") or 0) > asked:
+                if asked is None or asked < (update.get("checked_epoch") or 0) <= time.time():
                     came = newest = None
+                if newest or (came or {}).get("kind") == "source":
+                    record["unavailable_since"] = None          # what was added came from there just now
                 record["update"] = _still_open(update, list_builds(cfg, runner_id), came, newest)
                 _save_runner(cfg, record)
     except Exception:

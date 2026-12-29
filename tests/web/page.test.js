@@ -1972,6 +1972,42 @@ test("Runners: a page that is loaded again while an update runs has its box, and
   assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Update of alder: ok"]]);
 });
 
+test("Runners: a task that starts before the page is drawn has one box, one toast and one dialog", async () => {
+  // Live: Update on Home opens this page, and the event comes while the list of the runners is still read.
+  const world = await updating(), {RB} = world, waiting = [], list = RB.loadRunners;
+  RB.loadRunners = () => new Promise(done => waiting.push(() => done(RB.data.runners)));
+  RB.render();
+  await settle();
+  world.starts("T1");
+  await world.time.tick(100);
+  RB.loadRunners = list;
+  for (const go of waiting) go();
+  await settle();
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Update of alder"), ["Update of alder: running"]);
+  await world.ends("T1", "failed", "pick the build", {choices: ["alder-avx2-win64.zip", "alder-sse4-win64.zip"]});
+  assert.deepStrictEqual(world.toasts, ["info: The newest release offers several builds: pick the one to add"]);
+  assert.deepStrictEqual([world.dialogs.length, linesWith(world, "Update of alder")], [1, []]);
+});
+
+test("Runners: the box of a Play the page hears of late names its runner, whose button stays free", async () => {
+  const world = await updating();
+  world.say("task_started", {task: "T1", kind: "play", runner: "alder"});
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Play:"), ["Play: alder: running"]);
+  assert.strictEqual(world.button("Update").getAttribute("aria-disabled"), null);
+});
+
+test("Runners: no toast of a task whose runner was removed meanwhile", async () => {
+  const world = await updating();
+  world.starts("T1");
+  await world.time.tick(100);
+  world.answers["/api/runners"] = [];
+  await world.RB.loadRunners();
+  await world.ends("T1", "failed", "no runner 'alder' in the library", {});
+  assert.deepStrictEqual([world.toasts, linesWith(world, "no runner '").length], [[], 1], "the box says it");
+});
+
 test("Runners: while an update runs, the card's button takes no second press", async () => {
   const world = await updating();
   const button = () => world.button("Update"), held = () => button().getAttribute("aria-disabled");
@@ -2078,6 +2114,41 @@ test("Runners: the open table of builds changes with them, never under a dialog,
   RB.closeModal();
   await world.time.tick(100);
   assert.ok(table() !== second && remove("v1.3.0") && page.activeElement === remove("v1.0.0"));
+});
+
+test("Setup, First runner: a task goes on when the dialog it was started in is closed", async () => {
+  // Live: the page showed nothing, neither the download nor the runner that came of it.
+  const world = await pressing("setup/runner", {"/api/setup": {steps: [{id: "runner", title: "First runner"}]},
+                                                "/api/setup/runner": {runners: []}}), {RB} = world;
+  const say = (type, data) => world.streams[0].send({seq: RB.live.seq + 1, type, t: 1, data});
+  const start = task => say("task_started", {task, kind: "download", runner: null});
+  const end = async (task, status, message) => {
+    say("task_finished", {task, status, build: null, message});
+    await world.time.tick(100);
+  };
+  const now = () => linesWith(world, "No runner yet", "Added", "Download:", "no Windows build");
+  assert.deepStrictEqual(now(), ["No runner yet."]);
+  const keys = world.under().find(el => el.attrs.class === "card pick");
+  keys.focus();
+  RB.modal(RB.h("div"));
+  start("T1");
+  await world.time.tick(100);
+  assert.deepStrictEqual(now(), ["No runner yet."], "the dialog shows its box");
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.deepStrictEqual(now(), ["No runner yet.", "Download: running"]);
+  assert.ok(world.under().includes(keys), "the page is not drawn again for it");
+  RB.modal(RB.h("div"));
+  world.answers["/api/setup/runner"] = {runners: [{id: "alder", display_name: "alder"}]};
+  await end("T1", "ok", null);
+  assert.ok(world.under().includes(keys), "nor under another dialog");
+  RB.closeModal();
+  await world.time.tick(100);
+  assert.deepStrictEqual(now(), ["Added: alder."]);
+  start("T2");
+  await world.time.tick(100);
+  await end("T2", "failed", "no Windows build");
+  assert.deepStrictEqual(now(), ["Added: alder.", "Download: failed", "no Windows build"]);
 });
 
 test("Home names the build a runner flies with, not where the runner came from first", async () => {

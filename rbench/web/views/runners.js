@@ -417,8 +417,9 @@
   }
 
   const dialogOpen = () => document.getElementById("modalBack").classList.contains("open");
-  // What a task that adds a build does, as the card's button that starts it says it.
-  const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of"};
+  const ADDING = ["download", "build", "unpack"];                          // the tasks that add a build
+  // What a task does, as the card's button that starts it says it.
+  const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of", play: "Play:"};
   const taskTitle = task => TASK_TITLES[task.kind] && RB.runner(task.runner)
     ? `${TASK_TITLES[task.kind]} ${RB.nameOf(task.runner)}` : RB.taskWords(task.kind);
 
@@ -515,7 +516,7 @@
         if (keys) mainButton.focus({preventScroll: true});
       }
       mainButton.classList.toggle("primary", newer || wanted !== "release");
-      RB.hold(mainButton, RB.tasksRunning().some(task => task.runner === runner.id && TASK_TITLES[task.kind]));
+      RB.hold(mainButton, RB.tasksRunning().some(task => task.runner === runner.id && ADDING.includes(task.kind)));
     };
     const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
       {title: "Continue your own game with this runner: your save and your settings are kept"}) : null;
@@ -632,7 +633,7 @@
   RB.views.runners = async ctx => {
     const opened = Date.now();
     const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot();
-    let cards = null;                               // by runner id, once they are drawn
+    let cards = null, drawn = false;                // by runner id, once they are drawn; whether the page is
     const showCards = () => {
       if (!ctx.alive) return;
       const list = RB.data.runners, had = cards || new Map(), keys = document.activeElement;
@@ -661,6 +662,7 @@
           {repo: runner.source.repo, title: `Update ${runner.display_name}: pick the build`});
         return;
       }
+      if (record && record.runner && !RB.runner(record.runner)) return;      // the user removed the runner meanwhile
       RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
         `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
     };
@@ -674,8 +676,10 @@
     ctx.on(batch => {
       const has = type => batch.some(ev => ev.type === type), changed = has("task_started") || has("closed");
       // A task that a dialog started goes on when the dialog is closed: its box, with Cancel, is on the page then. So
-      // is that of a task the page hears of late, because it was loaded again.
-      const running = changed && !dialogOpen() ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
+      // is that of a task the page hears of late, because it was loaded again. Until the page is drawn it makes none:
+      // the boxes of all tasks come with it (below).
+      const running = drawn && changed && !dialogOpen()
+        ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
       for (const task of running) startTask({task: task.id}, taskTitle(task));
       if (has("task_finished")) drawCards().catch(showCards); else if (changed) showCards();
     });
@@ -698,6 +702,7 @@
       if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(taskTitle(record), record, box);
     }};
     for (const panel of RB.runningTaskPanels(ctx, TASKS, running)) tasksSlot.append(panel);
+    drawn = true;
     if (route[0] === "add") RB.openAddRunner(route[1] || "pick", () => { RB.setHash("runners"); RB.render(); });
   };
 })();

@@ -220,6 +220,19 @@
   };
 
   PANELS.runner = async (ctx, box, info) => {
+    // A task goes on when the dialog it was started in is closed: its box, with Cancel, is here then, and at its end
+    // the runner, or why there is none. While a dialog is open it says that itself.
+    const kinds = ["download", "unpack", "build"], tasksSlot = slot();
+    const showTasks = () => fill(tasksSlot, RB.runningTaskPanels(ctx, kinds,
+      {recentMs: 60000, recentOf: task => task.status !== "ok"}));
+    const ended = () => [...RB.live.tasks.values()]
+      .filter(task => kinds.includes(task.kind) && task.status !== "running").length;
+    const before = ended();
+    ctx.on(batch => {
+      if (document.getElementById("modalBack").classList.contains("open")) return;
+      if (ended() !== before) RB.views.setup.reload();
+      else if (batch.some(ev => ev.type === "closed" || ev.type === "task_started")) showTasks();
+    });
     const data = await act("runner", {action: "status"});
     const names = (data.runners || []).map(r => r.display_name || r.id);
     fill(box, panel(info.index, info.count, "First runner", "Add the runners you want to compare. You can add more later.",
@@ -229,7 +242,8 @@
         h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
           h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),
       h("p", {class: "sub mt12"}, names.length ? `Added: ${names.join(", ")}.` : "No runner yet."),
-      RB.runningTaskPanels(ctx, ["download", "unpack", "build"])));
+      tasksSlot));
+    showTasks();
   };
 
   PANELS.profile = async (ctx, box, info) => {
