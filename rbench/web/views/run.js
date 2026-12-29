@@ -401,10 +401,11 @@
 
   // ------------------------------------------------------------------ running
 
-  /** How many shaders the runner says it still has to make before the game can load, or 0. */
+  /** How many shaders the runner says it still has to make before the game can load, or 0. A game that only waits at
+      a screen makes a few now and then: fewer than 100 are not told (supervise.SHADERS_AT_WORK). */
   function shadersLeft(run) {
     const waits = run.loading && !run.world && !run.stopped;
-    return waits && RB.num(run.loading.pipelines) ? Number(run.loading.pipelines) : 0;
+    return waits && Number(run.loading.pipelines) >= 100 ? Number(run.loading.pipelines) : 0;
   }
   const shadersWords = run => `${shadersLeft(run).toLocaleString("en-US")} left`;
 

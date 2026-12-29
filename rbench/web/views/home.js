@@ -42,7 +42,8 @@
     const lead = data.lead;
     if (!lead || !lead.text) return null;
     const notes = [].concat(lead.warnings || [],
-      (data.not_ranked || []).map(r => `${RB.nameOf(r.runner)}: ${RB.notRankedWords(r)}`));
+      // By its build, as Compare names it: another build of the same runner may be ranked above.
+      (data.not_ranked || []).map(r => `${r.label || RB.nameOf(r.runner)}: ${RB.notRankedWords(r)}`));
     return h("div", {class: "banner mt16 " + (lead.winner ? "ok" : "warn")}, RB.icon(lead.winner ? "good" : "warn", 18),
       h("div", {class: "t"}, h("div", null, lead.text), notes.length ? h("div", {class: "muted small"}, notes.join(". ")) : null));
   }

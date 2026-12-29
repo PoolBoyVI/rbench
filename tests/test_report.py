@@ -605,6 +605,47 @@ class Compare(Folders):
         self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
         self.assertIn("in 1 run the game was not in front, or another window lay over it", data["lead"]["caveats"])
 
+    def test_a_setting_that_one_runner_does_not_know_is_named_beside_the_lead(self):
+        # Such a run is valid with a warning. The setting can be the upscaler: a frame rate without the preset's one
+        # must not lead without a word.
+        first, second = self.pair()
+
+        def without(run_dir, *keys, variables=(), definition=None):
+            def change(run):
+                run.update(flags=["generic_settings_dropped"], settings_generic={
+                    "dropped": list(keys), "refused": [], "variables": dict(variables)})
+                if definition:
+                    run["preset"].update(definition=definition, content_sha256="ab" * 32)
+            self.edit_run(run_dir, change)
+            return report.compare_data([first, second])
+
+        field = "settings the runner does not know"
+        words = "birch flew without the preset's upscaler and upscaler_mode, which it does not know"
+        self.assertNotIn(field, json.dumps(report.compare_data([first, second])))
+        data = without(second, "upscaler_mode", "upscaler")
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["birch", "alder"])
+        self.assertIn(words, data["lead"]["caveats"])
+        self.assertTrue(data["lead"]["text"].endswith("; caveat: " + words), data["lead"]["text"])
+        self.assertIn([field, ["none", "upscaler, upscaler_mode"]], data["key"]["caveat"]["different"])
+        self.assertIn("caveat: " + words, report.compare([first, second]))
+        # The run itself names them too.
+        self.assertIn("so they were not set: upscaler, upscaler_mode (flag generic_settings_dropped).",
+                      report.write_report(second))
+        # A setting that reached the runner as a variable was set; two runners that lack the same are equals.
+        self.assertEqual(without(second, "display_mode", variables={"LARP_DISPLAY_MODE": "borderless"})["lead"]
+                         ["caveats"], [])
+        without(second, "reflex")
+        data = without(first, "reflex")
+        self.assertEqual((data["lead"]["caveats"], data["key"]["caveat"]["different"]), ([], []))
+        # A preset of the user's own keeps them apart, as before, and says it once.
+        own = {"name": "mine", "settings": {"reflex": "off"}}
+        without(first, "upscaler", definition=own)
+        data = without(second, definition=own)
+        self.assertEqual((data["ranking"], [item["fields"] for item in data["not_ranked"]]), ([], [["preset"]] * 2))
+        self.assertEqual(data["key"]["caveat"]["different"], [])
+        # A damaged record ends in an answer.
+        without(first, {"a": 1}, 7, None, "no such setting")
+
     def test_invalid_run_is_left_out_of_the_ranking_and_named(self):
         first, second = self.pair()
         bad = self.run_folder(run_id="20261215T064500Z-spruce-a", runner="spruce", step_ticks=(200_000, 400_000),
@@ -1341,10 +1382,12 @@ class RunsWithoutAResult(Folders):
         text = report.compare(folders)
         self.assertIn("- Left out, Birch v2.0.0 (release, exe 0b0b0b0b), repeat 2: %s.\n" % reason, text)
         json.dumps(data)
-        # Without birch's own run nothing is said of birch: its runs were taken out by hand.
+        # Without birch's own run nothing is said of birch: its runs were taken out by hand. Nor of spruce, which
+        # nobody chose: these are not the job's runs any more.
         data = report.compare_data([first, third])
-        self.assertEqual([item.get("runner") for item in data["excluded"]], [None, "spruce"])
+        self.assertEqual([item["run"] for item in data["excluded"]], [os.path.basename(third)])
         self.assertEqual(self.counts(data), {"alder": (1, 2)})
+        self.assertEqual(report.compare_data([first])["excluded"], [])
         # A build that was flown since is not told of as missing.
         later = self.add(30, "spruce", job="J20261110T093000Z")
         self.assertEqual([item.get("runner") for item in report.compare_data(folders + [later])["excluded"]],

@@ -42,7 +42,7 @@ import shutil
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import fetch, paths, unpack
+from . import fetch, fileio, paths, unpack
 
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtimes.json")
 SCHEMA = "rbench-runtimes-1"
@@ -220,7 +220,7 @@ def _write_state(cfg, state):
     temporary = "%s.%s.tmp" % (path, secrets.token_hex(4))
     with open(temporary, "w", encoding="utf-8") as handle:
         json.dump(state, handle, indent=1, sort_keys=True)
-    os.replace(temporary, path)
+    fileio.replace(temporary, path)         # the page may read the file at this moment
 
 
 def _stamp(path):

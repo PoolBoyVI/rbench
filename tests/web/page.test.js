@@ -1255,6 +1255,13 @@ test("step 3 of the setup: the table says what the log says while the download r
   await world.time.tick(1000);
   assert.deepStrictEqual(linesWith(world, "Runtime download", "no connection"),
     ["Runtime download: failed", "no connection"], "also after the page was drawn again");
+  // A second try takes the place of the first.
+  world.answers["/api/setup/runtimes"] = body => (body.action === "download" ? {task: "T2"}
+    : {gpu: {}, items: items(1)});
+  await world.press("Download");
+  say("task_started", {task: "T2", kind: "runtimes"});
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Runtime download", "no connection"), ["Runtime download: running"]);
 });
 
 test("step 8 of the setup: a check that does not count says the way on, and what a first flight takes", async () => {
@@ -1274,7 +1281,8 @@ test("step 8 of the setup: a check that does not count says the way on, and what
 });
 
 test("step 8 of the setup: a flight check that was left, or a page loaded again, is followed to its end", async () => {
-  for (const reloaded of [false, true]) {
+  // "preparing": for example while the administrator prompt of the capture waits for an answer.
+  for (const [reloaded, status] of [[false, "running"], [true, "running"], [false, "preparing"], [true, "prepared"]]) {
     let ended = false;
     const run = {id: "20261201T100000Z-alder-a", runner: "alder", job: "J1"};
     const world = await firstStep(null, w => {
@@ -1284,7 +1292,7 @@ test("step 8 of the setup: a flight check that was left, or a page loaded again,
         {steps: [Object.assign({}, step, {state: ended ? "done" : "optional"})]})});
       w.answers["/api/setup/flight_check"] = () => (ended
         ? {state: "done", runs: [Object.assign({status: "complete", verdict: "valid"}, run)]}
-        : {state: "optional", runs: [Object.assign({status: "running"}, run)]});
+        : {state: "optional", runs: [Object.assign({status}, run)]});
       w.answers["/api/setup/runner"] = {runners: [{id: "alder", display_name: "Alder", builds: ["b"]}]};
       if (reloaded) w.answers["/api/state"] = Object.assign({}, w.answers["/api/state"], {busy: {job: "J1"}});
     });
@@ -1823,8 +1831,11 @@ test("the Run tab says that a runner still makes its shaders and how many are le
   await event("loading", {seconds: 1230.4, deadline_s: 2281, accepts: 9, pipelines: 15020});
   assert.deepStrictEqual(said(), ["The runner is still making its shaders", "15,020 left",
                                   "the runner is still making its shaders, 15,020 left, 1230 s"]);
-  await event("loading", {seconds: 1260.4, deadline_s: 2461, accepts: 9, pipelines: 0});
-  assert.deepStrictEqual(said(), ["Loading the world"]);
+  // The few that a game makes at a waiting screen are no such work.
+  for (const pipelines of [99, 0, null]) {
+    await event("loading", {seconds: 1260.4, deadline_s: 2461, accepts: 9, pipelines});
+    assert.deepStrictEqual(said(), ["Loading the world"]);
+  }
   // Ended while it still made them: nothing is said to go on.
   await event("loading", {seconds: 1290.4, deadline_s: 2461, accepts: 9, pipelines: 9000});
   await event("runner_stopped", {how: "closed", exit_code: 0});
@@ -2560,10 +2571,55 @@ test("Compare names the runs that are left out, also one that was never flown", 
   assert.deepStrictEqual(linesWith(world, "without figures", "spruce v3 (fps)"), []);
   assert.ok(lines.includes("Birch v2.0.0 (release) (fps)"));
   assert.ok(lines.includes("Comparable."));
+  // A long job that was stopped: the list is there, and does not push the charts out of sight.
+  for (const [count, open] of [[8, true], [9, false]]) {
+    const long = await pressing("compare", {"/api/compare": {picked: [id(1)], runs: [run(1, 1)], builds: [build],
+                                                              excluded: Array(count).fill(excluded[1])}});
+    const list = long.under().find(el => el.tag === "details" && wordsOf(el)[0] === `${count} runs left out`);
+    assert.strictEqual("open" in list.attrs, open, `${count} runs`);
+  }
   // Nothing but such a run: nothing is called comparable.
   const alone = await pressing("compare", {"/api/compare": {picked: [id(2)], runs: [failed], excluded: [excluded[0]],
                                                              builds: [Object.assign({}, none, {runner: "birch"})]}});
   assert.deepStrictEqual(linesWith(alone, "Comparable", "1 run left out"), ["1 run left out"]);
+});
+
+test("Home names the build that is not ranked: another one of the same runner may be", async () => {
+  const build = (key, more) => Object.assign({runner: "birch", build: key, label: `birch ${key} (release)`, n_valid: 1,
+                                              n_used: 1, n_runs: 1, fps: 30, zones: []}, more);
+  const failed = build("v2", {n_valid: 0, n_used: 0, fps: null});
+  const world = await pressing("home", {
+    "/api/runners": [{id: "birch", display_name: "birch", builds: []}],
+    "/api/compare": {picked: ["a", "b"], runs: [], builds: [build("v1"), failed],
+      ranking: [Object.assign({rank: 1}, build("v1"))],
+      not_ranked: [Object.assign({reason: "not ranked: none of its runs is usable (see excluded)"}, failed)],
+      lead: {text: "no lead: only one build has figures", winner: null,
+             warnings: ["birch: one valid run: its spread is not known"]}}});
+  assert.deepStrictEqual(linesWith(world, "one valid run"), ["birch: one valid run: its spread is not known. "
+    + "birch v2 (release): not ranked: none of its runs is usable"]);
+});
+
+test("Compare's pictures: a run that counts is chosen before a newer one that broke off, which is marked", async () => {
+  const shots = (...at) => at.map(share => ({zone: 1, at: share, name: "island-road", hour: 12, file: `${share}.png`,
+                                             small: `${share}.jpg`, width: 1600, height: 900}));
+  const run = (minute, runner, used, ...at) => ({id: `20261201T10${minute}00Z-${runner}-a`, runner, build: "b", used,
+                                                 build_label: "v1", screenshots: shots(...at)});
+  const show = async (...runs) => {
+    const world = await pressing("compare", {
+      "/api/runners": ["alder", "birch"].map(id => ({id, display_name: id, builds: []})),
+      "/api/compare": {picked: runs.map(r => r.id), runs, builds: [],
+        ranking: ["alder", "birch"].map((runner, at) => ({runner, build: "b", rank: at + 1}))}});
+    const select = words => world.under().find(el => el.tag === "select" && el.attrs["aria-label"] === words);
+    return {picked: ["Left picture", "Right picture"].map(words => select(words).value), lines: shows(world)};
+  };
+  const alder = run(10, "alder", true, 25, 75), birch = run(11, "birch", true, 25, 75);
+  const newer = run(12, "alder", true, 25, 75), broken = run(13, "birch", false, 25);
+  const {picked, lines} = await show(alder, birch, newer, broken);
+  assert.deepStrictEqual(picked, [newer.id, birch.id], "the newest that counts, of each build");
+  assert.strictEqual(lines.filter(line => line === "birch v1, 2026-12-01 10:13, left out").length, 2, "in both lists");
+  assert.strictEqual(lines.filter(line => /, left out$/.test(line)).length, 2, "and no other run");
+  // Nothing better there: the broken one is shown, and what it lacks is explained by its name.
+  assert.deepStrictEqual((await show(alder, broken)).picked, [alder.id, broken.id]);
 });
 
 test("the timed run picks a runner that rbench knows, and never another program", async () => {

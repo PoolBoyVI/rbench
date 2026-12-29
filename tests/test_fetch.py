@@ -354,6 +354,59 @@ class BrokenDownloads(TempMixin, unittest.TestCase):
                 for name, value in before.items():
                     setattr(self.server, name, value)
 
+    def test_a_weak_etag_that_changed_is_another_file(self):
+        # The same length and the same second, from a server that does not look at If-Range.
+        self.server.marks["ETag"], self.server.careless, self.server.cuts = 'W/"one"', True, [200000]
+
+        def change(number):
+            if number == 2:
+                self.server.data, self.server.marks["ETag"] = os.urandom(300000), 'W/"two"'
+        self.server.change = change
+        self.download()
+        self.assertEqual([wanted for wanted, _mark in self.server.asked], [None, "bytes=200000-", None])
+
+    def test_a_break_before_the_first_byte_is_told_as_it_is(self):
+        self.server.cuts = [0]
+        self.download()
+        self.assertEqual(self.lines[1:], ["starting again from the beginning"])
+
+    def test_an_address_that_cannot_be_asked_for_is_told_without_its_query(self):
+        host = "127.0.0.1:%d" % self.server.server_address[1]
+        with self.assertRaises(fetch.NetworkError) as caught:
+            fetch.request("http://%s/a b?sig=secret" % host, [host])
+        self.assertEqual(str(caught.exception),
+                         "could not reach 127.0.0.1: the server sent an address that cannot be asked for")
+        self.assertEqual(self.server.asked, [])
+
+    def test_a_reason_that_is_a_sentence_gets_one_full_stop(self):
+        real, asked = fetch.request, []
+
+        def request(url, *args, **more):
+            asked.append(url)
+            if len(asked) > 1:
+                raise fetch.NetworkError("The clock is wrong. Set it first.", url)
+            return real(url, *args, **more)
+        self.server.cuts = [1000]
+        with mock.patch.object(fetch, "request", request), self.assertRaises(fetch.NetworkError) as caught:
+            self.download()
+        self.assertEqual(str(caught.exception), "The clock is wrong. Set it first. rbench tried 3 times to go on "
+                                                "with the download")
+
+    def test_what_a_download_left_that_rbenchs_end_cut_short_is_removed(self):
+        left = os.path.join(self.dest, "0123456789abcdef.part")
+        others = ["runner.zip", "notes.part", "0123456789abcdef.part.txt", "0123456789ABCDEFG.part"]
+        for name in others + [os.path.basename(left)]:
+            with open(os.path.join(self.dest, name), "wb") as handle:
+                handle.write(b"x")
+        os.makedirs(os.path.join(self.dest, "fedcba9876543210.part"))          # a folder is none
+        if os.name == "nt":
+            with open(left, "rb"):
+                fetch.remove_leftovers(self.dest)
+                self.assertTrue(os.path.isfile(left), "another process still writes it")
+        fetch.remove_leftovers(self.dest)
+        self.assertEqual(sorted(os.listdir(self.dest)), sorted(others + ["fedcba9876543210.part"]))
+        fetch.remove_leftovers(os.path.join(self.dest, "not there"))
+
     def test_a_server_that_breaks_off_every_time_comes_to_an_end(self):
         self.server.cuts = [1000] * 20
         with self.assertRaises(fetch.NetworkError) as caught:

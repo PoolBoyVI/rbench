@@ -2420,6 +2420,18 @@ class UpdatesAndStartup(unittest.TestCase):
             end.set()
             self.assertEqual(self.env.wait_task(task, 10)["message"], "No updates found.")
 
+    def test_startup_removes_what_a_download_left_when_the_app_was_closed(self):
+        # Closed while a download waited for a network that was gone: 400 MB lay there for good.
+        from rbench import library, updates
+        folders = [library.downloads_dir(self.env.cfg), updates.updates_dir()]
+        for folder in folders:
+            os.makedirs(folder, exist_ok=True)
+            for name in ("0123456789abcdef.part", "kept.zip"):
+                with open(os.path.join(folder, name), "wb") as handle:
+                    handle.write(b"x")
+        self.env.api.startup(background=False, check_updates=False)
+        self.assertEqual([os.listdir(folder) for folder in folders], [["kept.zip"]] * 2)
+
     def test_startup_cleans_up_only_without_a_prompt(self):
         from rbench import capture
         self.env.cfg["fake"] = True

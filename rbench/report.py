@@ -145,6 +145,8 @@ KEY_FIELDS = RANKING_FIELDS + CAVEAT_FIELDS + INFORMATION_FIELDS
 # A route's fingerprint covers the zones and the warm lap as well. A reader is told of the lap by this name, and not
 # of "route", when that is what differs (_differences).
 WARM_FIELD, WARM_LAP = "warm state", "the warm lap"
+# A caveat that is no field of the key: it is told only when the runners of a comparison differ in it (_caveats).
+LEFT_OUT_FIELD = "settings the runner does not know"
 FIELD_CLASSES = dict([(field, "blocking") for field in RANKING_FIELDS]
                      + [(field, "caveat") for field in CAVEAT_FIELDS]
                      + [(field, "information") for field in INFORMATION_FIELDS])
@@ -232,8 +234,11 @@ def run_flags(run):
 
 
 def flag_words(flag, run=None):
-    """The sentence for a flag of a run. The run counts for one flag only: a missing settings profile container
-    is told without the accept presses when the run started as a new game."""
+    """The sentence for a flag of a run. The run counts for two flags: settings that were not set are named, and a
+    missing settings profile container is told without the accept presses when the run started as a new game."""
+    left_out = _left_out(run) if flag == "generic_settings_dropped" else []
+    if left_out:
+        return FLAG_WORDS[flag].replace(" (flag", ": %s (flag" % ", ".join(left_out))
     if flag == "no_profile_container" and runners.start_of_run(run) == "new_game":
         return NO_CONTAINER_NEW_GAME
     return FLAG_WORDS.get(flag, "flag %s" % flag)
@@ -376,19 +381,24 @@ def _run_preset(preset):
         return None
 
 
-def _left_out_words(run):
-    """The settings of the user's own preset that this runner did not get, as words for the preset field: such a run
-    did not have the conditions of one that got them all. Empty for rbench's presets, whose left-out keys are a
-    warning (generic_settings_dropped)."""
-    block = _dict(run.get("settings_generic"))
-    if not isinstance(_dict(run.get("preset")).get("definition"), dict):
-        return ""
+def _left_out(run):
+    """The preset's settings that this runner does not know and did not get as a variable either."""
+    block = _dict(_dict(run).get("settings_generic"))
+    if not block.get("dropped"):
+        return []
     from rbench import settings_ini
     table = settings_ini.options()
     given = _dict(block.get("variables"))
-    gone = [key for key in _list(block.get("dropped")) if key in table
-            and not (table[key].env and any(name.endswith("_" + table[key].env) for name in given))]
-    return " without %s" % ", ".join(sorted(gone)) if gone else ""
+    return sorted(key for key in _list(block.get("dropped")) if isinstance(key, str) and key in table
+                  and not (table[key].env and any(name.endswith("_" + table[key].env) for name in given)))
+
+
+def _left_out_words(run):
+    """The settings of the user's own preset that this runner did not get, as words for the preset field: such a run
+    did not have the conditions of one that got them all. Empty for rbench's presets, whose left-out keys are a
+    warning of the run (generic_settings_dropped) and a caveat of a comparison (LEFT_OUT_FIELD)."""
+    gone = _left_out(run) if isinstance(_dict(run.get("preset")).get("definition"), dict) else []
+    return " without %s" % ", ".join(gone) if gone else ""
 
 
 def _safe_preset_name(name):
@@ -1714,7 +1724,8 @@ def _not_flown(entries):
     """(items of `excluded`, {(runner, build): count}) for the runs of the compared jobs that were never flown: a job
     that is stopped skips the rest of its runs, and those leave no run folder. They are told of a build when every
     run it did fly in the job is compared (a few runs picked by hand are not the job), and of a build the job never
-    came to unless a later run of it is compared. The counts are of the first kind: repeats beside flown ones."""
+    came to when all that the job did fly is compared, unless a later run of that build is. The counts are of the
+    first kind: repeats beside flown ones."""
     chosen, records, items, counts = {entry["id"] for entry in entries}, {}, [], {}
     for entry in entries:
         job = _dict(_dict(entry["_item"]["run"]).get("job")).get("id")
@@ -1723,14 +1734,14 @@ def _not_flown(entries):
                             _job_record(entry["_item"]["dir"], job))
     for folder, record in records.values():
         planned = _dicts(record.get("runs"))
+        done = [item for item in planned if item.get("run_id") and find_run(folder, item["run_id"])]
         for item in planned:
             build = (item.get("runner"), item.get("build"))
             if item.get("run_id") or item.get("status") in ("planned", "running") \
                     or not all(isinstance(part, str) for part in build):
                 continue
-            flown = [other["run_id"] for other in planned if other.get("run_id")
-                     and (other.get("runner"), other.get("build")) == build and find_run(folder, other["run_id"])]
-            if not chosen.issuperset(flown) or not flown and any(
+            flown = [other["run_id"] for other in done if (other.get("runner"), other.get("build")) == build]
+            if not chosen.issuperset(flown or [other["run_id"] for other in done]) or not flown and any(
                     (entry["runner"], entry["build"]) == build
                     and entry["_created"] > str(record.get("started_utc") or "") for entry in entries):
                 continue
@@ -1914,6 +1925,9 @@ def _key_summary(used_runs, ranked):
         laps = next(item for item in key["caveat"]["different"] if item[0] == WARM_FIELD)
         key["caveat"]["different"].remove(laps)
         key["blocking"]["different"].insert(0, ["warm lap", ["no" if lap == "none" else "yes" for lap in laps[1]]])
+    left_out = _distinct(", ".join(_left_out(entry["_item"]["run"])) or "none" for entry in used_runs)
+    if len(left_out) > 1 and "preset" not in words:     # a preset of the user's names them itself (_left_out_words)
+        key["caveat"]["different"].append([LEFT_OUT_FIELD, left_out])
     return key
 
 
@@ -1949,6 +1963,11 @@ def _caveats(key, ranked, used_runs):
         out.append("in %d run%s the game was not in front, or another window lay over it" % (
             len(unfront), "" if len(unfront) == 1 else "s"))
     if len(ranked) > 1:
+        left_out = {build: _distinct(key for entry in runs if (entry["runner"], entry["build"]) == build
+                                     for key in _left_out(entry["_item"]["run"])) for build in members}
+        if len(_distinct(map(sorted, left_out.values()))) > 1:
+            out.extend("%s flew without the preset's %s, which it does not know" % (name, _and(left_out[build]))
+                       for build, name in _names(ranked).items() if left_out[build])
         for field in KEY_FIELDS:
             missing = [entry for entry in runs if entry["_key"].get(field) is None]
             if missing and len(missing) < len(runs) and FIELD_CLASSES[field] != "information":

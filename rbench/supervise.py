@@ -52,9 +52,10 @@ _BEING_MADE = re.compile(r"\((\d+) being made\)")
 # A practice runner's first line: a new Python process needs this long on a busy PC, whatever the practice speed.
 # A real run's wait is not touched (its minute is far above it).
 FIRST_LINE_FLOOR_S = 5.0
-# A report of this many shaders or more still to be made, with fewer in the next one, is a runner that gets on. A game
-# that only waits at a screen makes one now and then, and its few going up and down must not keep it waiting.
+# With this many shaders or more still to be made, a report of fewer than ever before is a runner that gets on. A game
+# that only waits at a screen makes some now and then, and a number that goes up and down must not keep it waiting.
 SHADERS_AT_WORK = 100
+SHADERS_NEW_WAVE = 1000             # so many more than the fewest: the runner has found more to make, counted anew
 # The pass event phase of each step of PASS_EVENTS (design 7.3.4).
 PASS_PHASES = ("started", "teleport", "warm-up", "flight", "quarter", "half", "three_quarters", "finished")
 
@@ -228,6 +229,7 @@ class Supervisor:
         self.known_builds = set()
         self.log_partial = b""
         self.being_made = None              # the runner's latest "(N being made)": shaders it still has to make
+        self.fewest_left = 0                # the fewest it reported, since it last found many more
         self.progress_at = self.started     # when its log last showed that it got on with them
         self.next_wait_note = self.started + timing.wait_note_s
 
@@ -293,10 +295,13 @@ class Supervisor:
             heard = bool(self.watch.line(line)) or heard
             made = _BEING_MADE.search(line)
             if made:
-                left = int(made.group(1))
-                if self.being_made is not None and self.being_made >= SHADERS_AT_WORK and left < self.being_made:
-                    self.progress_at = now
-                self.being_made = left
+                left = self.being_made = int(made.group(1))
+                if left >= self.fewest_left + SHADERS_NEW_WAVE:
+                    self.fewest_left = left
+                elif left < self.fewest_left:
+                    if self.fewest_left >= SHADERS_AT_WORK:
+                        self.progress_at = now
+                    self.fewest_left = left
             if self.on_line is not None:
                 try:
                     self.on_line(line)
@@ -307,7 +312,7 @@ class Supervisor:
                 continue
             index, text, repeat = found
             if runners.LOG_MARKERS[index][0] in runners.SHADERS_MADE and index not in self.shown_markers:
-                self.being_made, self.progress_at = 0, now
+                self.being_made, self.fewest_left, self.progress_at = 0, 0, now
             if repeat or index not in self.shown_markers:
                 self.shown_markers.add(index)
                 self.log("runner: %s%s" % (text, (" | " + line[:160]) if text.startswith("WARNING") else ""))
@@ -622,10 +627,14 @@ class Supervisor:
         def minutes(seconds):
             return "%d minutes" % round(seconds * timing.speed / 60.0)
         left = "{:,}".format(self.being_made or 0)
-        if (self.being_made or 0) < SHADERS_AT_WORK:
+        at_work, longest = (self.being_made or 0) >= SHADERS_AT_WORK, limit >= timing.startup_longest_s
+        if not at_work and longest:         # it made shaders until less than startup_timeout_s ago
+            text = ("the runner has made its shaders, but the game was still loading after %s. It keeps them, so run "
+                    "again: the next start is quicker" % minutes(limit))
+        elif not at_work:
             text = ("rbench waited %s. Run again and look at the game's window: it shows where the start stops"
                     % minutes(limit))
-        elif limit < timing.startup_longest_s:
+        elif not longest:
             text = ("the runner was making its shaders and got no further for %s, with %s left. Run again. If it "
                     "stops there again, try another version of this runner" % (minutes(timing.startup_timeout_s), left))
         else:
@@ -692,7 +701,7 @@ class Supervisor:
                 self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s%s%s" % (
                     elapsed * timing.speed, limit * timing.speed, pressed,
                     "; the runner is still making its shaders, {:,} left".format(self.being_made)
-                    if self.being_made else ""))
+                    if (self.being_made or 0) >= SHADERS_AT_WORK else ""))
             if elapsed > limit:
                 return self._late_start(limit)
         if self.next_nudge is not None and now >= self.next_nudge and self.phase in ("world", "passes", "session"):

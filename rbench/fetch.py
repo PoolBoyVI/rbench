@@ -9,7 +9,8 @@ one hop at a time, never by the HTTP library.
 
 download() streams into <dest>\\<random>.part, hashes while it writes, and only after the size and the SHA-256
 match what the caller expects renames the file to its final name. Any failure, a cancel included, removes the
-.part file, so a failed or cancelled download leaves nothing behind.
+.part file, so a failed or cancelled download leaves nothing behind. When rbench itself ends in the
+middle of one, the app removes the .part file at its next start (remove_leftovers).
 
 A download that has begun and breaks off is taken up again a few times (RETRY_PAUSES_S): where it stopped when the
 server says that the file is still the same one (an If-Range request with its ETag or Last-Modified), else from the
@@ -403,6 +404,8 @@ class UrllibTransport:
                         self._build()
                         continue
                 reason = getattr(error, "reason", None) or error
+                if isinstance(error, http.client.InvalidURL):       # its text repeats the address with its query
+                    reason = "the server sent an address that cannot be asked for"
                 if refused:
                     raise NetworkError("could not reach %s: %s" % (host or url, CERTIFICATE_HELP % (host, host)),
                                        url) from None
@@ -512,6 +515,21 @@ class _Reporter:
             self.progress(bytes=done, total=self.total)
 
 
+_LEFTOVER = re.compile(r"^[0-9a-f]{16}\.part$")
+
+
+def remove_leftovers(folder):
+    """Remove the .part files of downloads into folder that rbench's end cut short. For the app's start, before any
+    download of its own. Windows keeps a file that another rbench process still writes."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        if _LEFTOVER.match(name):
+            remove_quietly(os.path.join(folder, name), attempts=5)
+
+
 def _wait(seconds, cancel):
     """A pause that a cancel ends at once (within 0.1 s when cancel is a function)."""
     until = time.monotonic() + seconds
@@ -525,13 +543,13 @@ def _wait(seconds, cancel):
 
 
 def _mark(response):
-    """(header, value) by which an answer names this very file: its ETag, but not a weak one, which other bytes may
-    share, else its Last-Modified. None when there is neither."""
-    for name in ("etag", "last-modified"):
-        value = response.header(name, "").strip()
-        if value and not value.startswith("W/"):
-            return name, value
-    return None
+    """(the value to ask for the rest with, {header: value} that the rest's answer must not contradict) by which an
+    answer names this very file: its ETag, but not a weak one, which other bytes may share, else its Last-Modified;
+    then a weak ETag must be the same too. None when there is neither."""
+    etag, date = response.header("etag", "").strip(), response.header("last-modified", "").strip()
+    if etag and not etag.startswith("W/"):
+        return etag, {"etag": etag}
+    return (date, {"last-modified": date, **({"etag": etag} if etag else {})}) if date else None
 
 
 def _ask(url, allowed, timeout, cancel, got, total, mark):
@@ -539,12 +557,12 @@ def _ask(url, allowed, timeout, cancel, got, total, mark):
     server has neither."""
     response = None
     if got and mark:
-        response = request(url, allowed, headers={"Range": "bytes=%d-" % got, "If-Range": mark[1]}, timeout=timeout,
+        response = request(url, allowed, headers={"Range": "bytes=%d-" % got, "If-Range": mark[0]}, timeout=timeout,
                            cancel=cancel)
         if response.status in (206, 416):
             part = CONTENT_RANGE.match(response.header("content-range", "").strip())
             if response.status == 206 and part and part.groups() == (str(got), str(total)) and \
-                    response.header(mark[0], mark[1]).strip() == mark[1]:
+                    all(response.header(name, value).strip() == value for name, value in mark[1].items()):
                 return response, True
             response.close()                            # another part, or a part of another file
             response = None
@@ -609,13 +627,14 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
                             raise SizeMismatch(url, expected_size, total, early=True)
                         if total is not None and total > limit:
                             raise SizeMismatch(url, "at most %d" % limit, total, early=True)
+                        had, got, digest = got, 0, hashlib.sha256()
                         handle.seek(0)
                         handle.truncate()
-                        got, digest = 0, hashlib.sha256()
                         mark = _mark(response) if total is not None else None
                         report = _Reporter(progress, total if total is not None else expected_size)
                         if begun:
-                            say("starting again from the beginning: the server does not offer the rest alone")
+                            say("starting again from the beginning%s" % (
+                                ": the server does not offer the rest alone" if had else ""))
                         begun = True
                     while True:
                         check_cancel(cancel)
@@ -642,8 +661,8 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
                     if not begun or isinstance(error, HttpError) and error.status not in PASSING:
                         raise
                     if tries == len(RETRY_PAUSES_S):
-                        raise NetworkError("%s. rbench tried %d times to go on with the download" % (error, tries),
-                                           url) from None
+                        raise NetworkError("%s. rbench tried %d times to go on with the download"
+                                           % (str(error).rstrip("."), tries), url) from None
                     response.close()
                     pause = RETRY_PAUSES_S[tries]
                     tries += 1

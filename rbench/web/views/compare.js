@@ -71,7 +71,8 @@
       (data.not_ranked || []).map(n => h("div", {class: "banner bad mt10"}, RB.icon("crit", 18), h("div", {class: "t"},
         h("div", null, `${n.label || RB.nameOf(n.runner)} is shown but not ranked.`),
         h("div", {class: "muted small"}, RB.notRankedWords(n))))),
-      (data.excluded || []).length ? h("details", {class: "mt10", open: true},
+      // Open while it is short: a long job that was stopped names every run it did not fly.
+      (data.excluded || []).length ? h("details", {class: "mt10", open: data.excluded.length <= 8},
         h("summary", {class: "sub small"}, `${RB.plural(data.excluded.length, "run")} left out`),
         h("div", {class: "mt8"}, data.excluded.map(e => RB.statusLine("info", leftOutName(data, e), e.reason,
           e.run ? RB.button("Open", () => RB.go("results", e.run), "ghost small") : null)))) : null);

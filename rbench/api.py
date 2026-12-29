@@ -1793,13 +1793,20 @@ class Api:
     # ------------------------------------------------------------ the app session
 
     def startup(self, background=True, cleanup=True, check_updates=True):
-        """What the app does once at its start (design 2.1, 4.5, 8.5): end a capture session a crash or a logoff
-        left behind (capture.cleanup_leftovers; only where that asks for nothing: fake and direct backends, the
-        broker's clean-up waits for the user because it needs the administrator prompt), and, unless switched
-        off or in fake mode, the runner and app update checks (never during a run). In a thread when background."""
+        """What the app does once at its start (design 2.1, 4.5, 8.5): remove what a download left when the app was
+        closed in the middle of it, end a capture session a crash or a logoff left behind (capture.cleanup_leftovers;
+        only where that asks for nothing: fake and direct backends, the broker's clean-up waits for the user because
+        it needs the administrator prompt), and, unless switched off or in fake mode, the runner and app update
+        checks (never during a run). In a thread when background, but for the first."""
         if self._started:
             return None
         self._started = True
+        if cleanup:
+            try:                                # at once: no download of this app runs yet
+                for folder in (_module("library").downloads_dir(self.cfg), _module("updates").updates_dir()):
+                    _module("fetch").remove_leftovers(folder)
+            except Exception:                   # a file that stays must not keep the app from starting
+                pass
 
         def work():
             if cleanup:

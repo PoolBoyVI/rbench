@@ -171,7 +171,7 @@
 
   PANELS.runtimes = async (ctx, box, info) => {
     const data = await act("runtimes", {action: "status"});
-    const taskSlot = slot(), tableSlot = slot(), leftSlot = slot();
+    const taskSlot = slot(), tableSlot = slot(), leftSlot = slot(), earlierSlot = slot();
     const gpu = data.gpu || {};
     const itemsOf = answer => answer.items ? Object.entries(answer.items).map(([name, item]) => Object.assign({name}, item)) : [];
     const missing = list => list.filter(item => item.needed && !item.verified);
@@ -207,6 +207,7 @@
       if (!ok) return;
       const answer = await act("runtimes", {action: "download", names: names && names.length ? names : null});
       for (const task of RB.live.tasks.values()) if (task.kind === "runtimes" && task.status === "failed") RB.dismissTask(task.id);
+      fill(earlierSlot);
       fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "runtimes", title: "Runtime download",
         onDone: () => ctx.later(300, () => RB.views.setup.reload())}));
     }, names && names.length ? "primary" : "");
@@ -219,7 +220,8 @@
       h("div", {class: "row mt6"}, download(needed.map(item => item.name)), leftSlot),
       taskSlot,
       // A download that failed says why here, also after the page was drawn again at its end.
-      RB.runningTaskPanels(ctx, ["runtimes"], {recentMs: 60000, recentOf: task => task.status === "failed"}),
+      fill(earlierSlot, RB.runningTaskPanels(ctx, ["runtimes"],
+        {recentMs: 60000, recentOf: task => task.status === "failed"})),
       tableSlot,
       h("p", {class: "note mt10"}, "Licences are shown before the download. Nothing is downloaded without your yes; Cancel stops a download. Third-party frame-generation unlockers are never downloaded.")));
   };
@@ -445,7 +447,8 @@
     };
     // A check goes on when the page is left or loaded again: it is followed on, by the job that runs now.
     const running = RB.live.job ? RB.jobRunning() && RB.live.job.id : ((RB.data.app || {}).busy || {}).job;
-    if (running && (data.runs || []).some(run => run.job === running && run.status === "running")) follow(running);
+    if (running && (data.runs || []).some(run => run.job === running
+        && ["preparing", "prepared", "running"].includes(run.status))) follow(running);
     else fill(lastSlot, lastLine(data));
     fill(box, panel(info.index, info.count, "Flight check",
       "One short flight in zone 1 checks the hook, the plugin, the save and the capture. About 3 minutes. The first flight of a new runner can take 20 minutes or more, because its shaders are built first; if that flight does not count, run the check again.",

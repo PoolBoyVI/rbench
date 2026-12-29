@@ -82,9 +82,10 @@ one against the other ([section 9](#9-comparing-runs)). Three things differ in w
   (`BENCHMARK_SCENARIO_STARTUP_TIMEOUT`): 300 seconds from a save, 1800 seconds in a new game, the value the trial
   flew with. The value is part of what the fingerprint hashes. rbench gives a runner 1200 seconds to start. The first
   start of a runner makes tens of thousands of shaders and can take longer on some PCs, so the 1200 seconds count
-  again from every line of the runner's log that shows fewer shaders left to make (the last hundred aside). A start
-  ends after 3600 seconds in any case, and in a new game after 1800, so that it is always rbench's own deadline that
-  ends one that takes too long.
+  again from every line of the runner's log that shows fewer shaders left to make than any before it (the last hundred
+  aside; when a thousand or more come in anew, the count of the fewest starts again). A start ends after 3600 seconds
+  in any case, and in a new game after 1800, so that it is always rbench's own deadline that ends one that takes too
+  long.
 
 ### What makes the flight
 
@@ -351,8 +352,9 @@ whose name is not among the strings of the runner's program is left out of its f
 the runner calls unknown in its log, and ignores, is left out of its next runs. The run in which rbench learns that
 flew under the same settings as those: it gets the same warning, is judged by the same checks and is ranked with them.
 Only when the runner takes that setting as a launch variable instead is that first run invalid, because the next runs
-have the setting and it had not. The prefix of the launch variables is read from the runner's program, never from the
-name you gave it.
+have the setting and it had not. A runner that lacks a setting is still ranked beside one that took it, and Compare
+names the setting beside the lead, because it can be one that changes the speed. The prefix of the launch variables is
+read from the runner's program, never from the name you gave it.
 
 | Preset | Conditions |
 | --- | --- |
@@ -434,8 +436,9 @@ and the flight's own events prove the flight. A run flown by a version that this
      listed "not ranked" with the fields in which they differ from it. (The fingerprint covers the zones and the warm
      lap: where only those differ, they are named and not the route.) When several groups are the largest, nobody is
      ranked. The order in which the runs were chosen does not decide who is ranked together.
-   - **caveat**: warm state, hook build, plugin build, runner rights, rbench's version, and the game's settings in
-     force when one run cannot prove them. A caveat never stops a ranking; it is named beside the lead.
+   - **caveat**: warm state, hook build, plugin build, runner rights, rbench's version, the preset's settings that one
+     runner does not know, and the game's settings in force when one run cannot prove them. A caveat never stops a
+     ranking; it is named beside the lead.
    - **information**: the runner build, the save kind, whether the graphics vendor is verified. Only shown.
 
    A field recorded in some runs and missing in older ones is a caveat ("not recorded"), never a block. One

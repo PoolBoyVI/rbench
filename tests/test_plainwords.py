@@ -273,6 +273,13 @@ class Evidence(unittest.TestCase):
                          "%USERPROFILE%\\Documents\\x.txt")
         self.assertEqual(plainwords.short_evidence(profile + "\\Documents\\x.txt"), "%USERPROFILE%\\Documents\\x.txt")
         self.assertEqual(plainwords.short_evidence("in C:\\Users\\someone only"), "in %USERPROFILE% only")
+        # A name with an apostrophe goes whole; a quotation mark behind a name is none.
+        profile = "\\".join(("C:", "Users", "some'one"))
+        for path, words in ((profile + "\\x.txt", "%USERPROFILE%\\x.txt"), ("'%s'" % profile, "'%USERPROFILE%'"),
+                            (profile + "\\AppData\\Local\\x", "%LOCALAPPDATA%\\x"),
+                            (profile + "\\AppData\\Roaming\\x", "%APPDATA%\\x"),
+                            ("'C:\\Users\\someone' or \\\\server\\x", "'%USERPROFILE%' or \\\\server\\x")):
+            self.assertEqual(plainwords.short_evidence(path), words)
         self.assertEqual(plainwords.short_evidence(None), "")
         self.assertEqual(plainwords.short_evidence("two\n lines"), "two lines")
 

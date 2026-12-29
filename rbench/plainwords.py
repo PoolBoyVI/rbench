@@ -23,10 +23,13 @@ import re
 
 EVIDENCE_CHARS = 160
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-_PROFILE_LOCAL = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\"'`:]+[\\/]+appdata[\\/]+local(?=[\\/]|\b)")
-_PROFILE_ROAMING = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/\"'`:]+[\\/]+appdata[\\/]+roaming(?=[\\/]|\b)")
-# (A profile folder's name may hold blanks; it ends at the next folder, or at the end of the word.)
-_PROFILE = re.compile(r"(?i)\b[a-z]:[\\/]+users[\\/]+(?:[^\\/\"'`:]+(?=[\\/])|[^\\/\s\"'`:]+)")
+# (A profile folder's name may hold blanks, and an apostrophe between two letters: any other is a quotation mark. It
+# ends at the next folder, or at the end of the word.)
+_USERS, _INNER = r"(?i)\b[a-z]:[\\/]+users[\\/]+", r"|(?<=\w)'(?=\w)"
+_USER = r"(?:[^\\/\"'`:]%s)+" % _INNER
+_PROFILE_LOCAL = re.compile(_USERS + _USER + r"[\\/]+appdata[\\/]+local(?=[\\/]|\b)")
+_PROFILE_ROAMING = re.compile(_USERS + _USER + r"[\\/]+appdata[\\/]+roaming(?=[\\/]|\b)")
+_PROFILE = re.compile(_USERS + r"(?:%s(?=[\\/])|(?:[^\\/\s\"'`:]%s)+)" % (_USER, _INNER))
 _RUN_FOLDER = re.compile(r"(?i)%LOCALAPPDATA%[\\/]+rbench[\\/]+runs[\\/]+[^\\/\s\"'`]+[\\/]+")
 
 NOTHING_TO_DO = "Nothing to do: the runner's log does not say it, so the result stands with this left open."

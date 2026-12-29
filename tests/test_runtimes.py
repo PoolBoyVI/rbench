@@ -301,6 +301,19 @@ class Install(InstallBase):
         self.assertEqual(self.asked_hosts(), {"api.nuget.org", "github.com", "raw.githubusercontent.com",
                                               "release-assets.githubusercontent.com"})
 
+    def test_the_page_reads_the_state_at_the_moment_it_is_written(self):
+        # Windows refuses to replace a file that is open: the installed runtime must not count as failed for it.
+        real, refused = os.replace, []
+
+        def replace(source, target):
+            if os.path.basename(target) == runtimes.STATE_FILE and len(refused) < 2:
+                refused.append(target)
+                raise PermissionError(13, "in use", target)
+            return real(source, target)
+        with mock.patch.object(os, "replace", replace):
+            result = self.install()
+        self.assertEqual((len(refused), {item["status"] for item in result.values()}), (2, {"installed"}))
+
     def test_state_file_holds_no_paths(self):
         self.install()
         with open(os.path.join(runtimes.runtimes_dir(self.cfg), "runtimes.json"), encoding="utf-8") as handle:

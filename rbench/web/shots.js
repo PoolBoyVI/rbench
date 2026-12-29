@@ -80,10 +80,11 @@
     const runs = (data.runs || []).filter(r => (r.screenshots || []).length);
     if (!runs.length) return null;
     const nameOf = r => `${RB.nameOf(r.runner)} ${r.build_label || ""}`.trim();
-    const label = r => `${nameOf(r)}, ${RB.stamp(r.id)}`;
+    const label = r => `${nameOf(r)}, ${RB.stamp(r.id)}${r.used === false ? ", left out" : ""}`;
     const byId = new Map(runs.map(r => [r.id, r]));
-    // By itself: the newest run of the two best builds, or two runs of the only build there is.
-    const newest = runs.slice().sort((a, b) => a.id < b.id ? 1 : -1);
+    // By itself: the newest run of the two best builds, or two runs of the only build there is. A run that is left out
+    // of the comparison comes last: a flight that broke off has no picture of the places behind that.
+    const newest = runs.slice().sort((a, b) => (a.used === false) - (b.used === false) || (a.id < b.id ? 1 : -1));
     const order = (data.ranking || []).map(b => `${b.runner}|${b.build}`);
     const place = r => { const i = order.indexOf(`${r.runner}|${r.build}`); return i < 0 ? 99 : i; };
     const firsts = newest.filter((r, i) => newest.findIndex(x => x.runner === r.runner && x.build === r.build) === i)

@@ -403,7 +403,8 @@ a valid flight, and runs that started a new game as long as there is a valid fli
   "all" in "valid runs out of all": a build with one good and one failed run reads "1 of 2".
 - **Lead sentence**, for example "X leads Y by 6.1 % in the mean of zones; Y's median frame time is 5.8 % longer:
   beyond the 3 % noise rule", or "no lead: ... within the noise". A build whose repeats spread more than 3 % gets a
-  warning; one valid run means its spread is not known.
+  warning; one valid run means its spread is not known. A setting of the preset that one of the runners does not know
+  is named there too: that runner flew without it.
 - **Charts.** The mean of zones per build, the frame rate per zone (grouped bars) and the repeat spread (one dot per
   run; hollow for an invalid run or one left out). Each has a legend, a tooltip and a table view.
 - **Memory.** The most video memory and RAM each build used in the measured lap. It never decides the ranking.
@@ -748,7 +749,8 @@ once" again. "Apply NVIDIA profile" in rbench helps only with a runner that has 
 
 **A download breaks off.** When the connection is gone for a moment, rbench goes on with the download by itself, up to
 five times, with a pause of 2 to 30 seconds before each, and says so in the box; Cancel works in the pause too. It goes
-on where it stopped when the server says that the file is still the same, else from the beginning.
+on where it stopped when the server says that the file is still the same, else from the beginning. If you close rbench
+in the middle of a download, what is left of it is removed at the next start.
 
 **A download fails.** The message says why: no connection, a host outside the allowed list, a size or hash mismatch
 (the file is deleted), or GitHub's limit of 60 requests an hour without an account (the message says when it resets).

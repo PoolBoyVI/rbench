@@ -1016,6 +1016,45 @@ class StartTest(unittest.TestCase):
                 outcome = self.at(supervisor, 1200.1)
                 self.assertEqual((outcome.code, outcome.detail), ("startup_timeout", self.WAITED % 20))
 
+    def test_a_number_that_only_goes_up_and_down_is_no_progress(self):
+        # A game that hangs while it makes shaders for its waiting screen, over and over.
+        def every_minute(count):
+            return tuple((60 * minute, count(minute)) for minute in range(1, 20))
+        for what, reports, words in (
+                ("two numbers in turn", every_minute(lambda minute: 100 + minute % 2), "with 101 left"),
+                ("up and down", every_minute(lambda minute: 150 + 37 * minute % 150), "with 253 left"),
+                ("a few now and then", every_minute(lambda minute: 0 if minute % 5 else 120), "rbench waited")):
+            with self.subTest(what):
+                supervisor = self.making(reports)
+                self.assertIsNone(self.at(supervisor, 1199.9))
+                self.assertIn(words, self.at(supervisor, 1200.1).detail)
+        # Fewer than ever before, or a new wave of many: that is progress.
+        supervisor = self.making(((600, 40000), (900, 39990), (1000, 40100), (1300, 39995)))
+        self.assertEqual(round(supervisor._start_limit_s()), 2100, "39995 came after 39990")
+        self.runner_says("2026-12-15T06:15:00.000000Z  INFO larp_gpu::pipeline::make: pipelines: startup queue "
+                         "drained, switching to steady")
+        self.assertIsNone(self.at(supervisor, 1400))
+        for seconds, left, limit in ((1500, 30000, 2600), (1600, 29000, 2800), (1700, 0, 2900), (1800, 900, 2900),
+                                     (1900, 100, 2900), (2000, 5000, 2900), (2100, 4900, 3300)):
+            self.shaders(left)
+            self.assertIsNone(self.at(supervisor, seconds))
+            self.assertEqual(round(supervisor._start_limit_s()), limit, (seconds, left))
+
+    def test_a_game_that_still_loads_after_the_longest_start_is_not_told_as_one_that_hangs(self):
+        supervisor = self.making(tuple((60 * minute, 1500 * (58 - minute)) for minute in range(1, 59)))
+        self.assertIsNone(self.at(supervisor, 3599.9))
+        outcome = self.at(supervisor, 3600.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "startup_timeout", "the runner has made its shaders, but the game was still loading after 60 minutes. It "
+                               "keeps them, so run again: the next start is quicker"))
+
+    def test_the_few_shaders_of_a_waiting_screen_are_not_told_as_work(self):
+        supervisor = self.making(((31, 99),))
+        self.assertTrue(self.lines[-1].endswith(" accept(s) sent"), self.lines[-1])
+        self.shaders(100)
+        self.assertIsNone(self.at(supervisor, 62))
+        self.assertTrue(self.lines[-1].endswith("; the runner is still making its shaders, 100 left"), self.lines[-1])
+
     def test_the_longest_start_ends_also_a_runner_that_gets_on(self):
         crawling = tuple((60 * minute, 90000 - minute) for minute in range(1, 60))
         supervisor = self.making(crawling)
