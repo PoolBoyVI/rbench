@@ -184,6 +184,14 @@ why and what you can do instead.
 Runners started with standard rights do not write NVIDIA's shader-heap profile. "Apply NVIDIA profile" on a runner
 build (one administrator prompt) lets the runner set it; results show whether it was set.
 
+### Play your own game
+
+**Play** on a runner's card starts it with your own game, not with a benchmark. Your runners share one main save: the
+menu goes on with it, or takes another save you have, a new game or a backup, and you can go on where you were in any
+runner. Each runner keeps its own graphics settings, or a separate save if you want one. rbench backs the save up
+before each session, and benchmarks never use it
+([Play and your saves](docs/user-guide.md#play-and-your-saves)).
+
 ### Find runners to test: the Lab testing tab
 
 The [PortWatch Lab](https://portwatch-vi.xyz/lab/) is a community tracker that collects players' test reports. The
@@ -302,7 +310,7 @@ does. While a run flies, its Live view shows what the game itself reports.
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (each runner's main save and its backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (your main save, the runners' own saves and settings, and the backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.

@@ -7,6 +7,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import functools
 import io
 import json
 import shutil
@@ -17,8 +18,8 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import (api, config, events, fetch, firstrun, hostbridge, jobs, library, lock, paths, playthrough, runone,
-                    save, tasks)
+from rbench import (api, config, events, fetch, firstrun, hostbridge, jobs, library, lock, paths, playthrough, runners,
+                    runone, save, tasks)
 
 FIXTURE_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 MANUAL_SLOT = "SARC0001~2222222222222222"
@@ -290,14 +291,17 @@ class RuleBreakingUserFolder(Base):
         return answer
 
     def fill(self, library_too=False):
-        """What such a user can have already: a save and a profile in use, a Play once folder, and a main save with a
-        backup; library_too: also a run and a runner in the default folders."""
+        """What such a user can have already: a save and a profile in use, a Play once folder, a main save with a
+        backup, and a save with a backup that alder has for itself; library_too: also a run and a runner in the default
+        folders."""
         data = self.copy_fixture_data()
         self.act("save", {"action": "use", "folder": data, "container": MANUAL_SLOT})
         self.act("profile", {"action": "use", "path": data})
         shutil.copytree(data, os.path.join(self.work, "snapshots", "play", "20261201T100000Z-alder", "data"))
         playthrough.begin(self.cfg, "alder", {"folder": data})
         self.assertTrue(playthrough.backup(self.cfg, "alder"))
+        playthrough.begin(self.cfg, playthrough.MAIN, {"folder": data})
+        self.assertTrue(playthrough.backup(self.cfg, playthrough.MAIN))
         os.makedirs(os.path.join(self.work, "play", "alder", "data", "storage"))
         if library_too:
             write_file(os.path.join(self.work, "library", "library.json"), b"{}")
@@ -329,8 +333,10 @@ class RuleBreakingUserFolder(Base):
                 self.assertEqual(paths.folder_dir(cfg, name), os.path.join(self.chosen, name))
             for what, record in save.active(cfg).items():
                 self.assertEqual(save.verify_snapshot(record), [], what)
-            self.assertTrue(playthrough.status(cfg, "alder")["newest"])
-            self.assertEqual(len(playthrough.backups(cfg, "alder")), 1)
+            found = playthrough.status(cfg, "alder")
+            for which in ("main", "own"):
+                self.assertTrue(found[which]["newest"], which)
+                self.assertEqual(len(found[which]["backups"]), 1, which)
             self.assertTrue(os.path.isdir(os.path.join(playthrough.data_dir(cfg, "alder"), "storage")),
                             "an empty folder is taken along too")
             self.assertEqual(firstrun._latest_play_folder(cfg, "alder"), os.path.join(
@@ -386,11 +392,12 @@ class RuleBreakingUserFolder(Base):
             raise OSError("the runner is not started in this test")
 
         with mock.patch.object(runone, "spawn_process", spy):
+            main = functools.partial(firstrun.start_main_play, self.cfg, "alder", None, self.emitter, self.registry)
             for start in (lambda: self.act("save", {"action": "play", "runner": "alder"}),
                           lambda: firstrun.start_play(self.cfg, "alder", None, "profile", self.emitter, self.registry),
-                          lambda: firstrun.start_main_play(self.cfg, "alder", None, self.emitter, self.registry)):
+                          main, lambda: main("own")):
                 self.registry.wait(start()["task"], 60)
-        self.assertEqual(len(given), 3, "each of the three plays came to the start of the runner")
+        self.assertEqual(len(given), 4, "each of the four plays came to the start of the runner")
         for folder in [folder for item in given for folder in item.values()]:
             self.assertEqual(paths.check_path(folder), [])
             self.assertTrue(folder.startswith(self.chosen + os.sep), folder)
@@ -533,17 +540,34 @@ class RuleBreakingUserFolder(Base):
         self.fill()
         theirs = write_file(os.path.join(self.chosen, "play", "alder", "data", "7952987A", "saves", "x"), b"kept")
         write_file(os.path.join(self.chosen, "play", "birch", "data", "7952987A", "saves", "y"))
+        shared = os.path.join(self.chosen, "play", playthrough.MAIN)
+        write_file(os.path.join(shared, "20260101T000000Z", "data", "7952987A", "saves", "z"))
+        write_file(os.path.join(shared, "main.json"), b'{"save": "20260101T000000Z"}')
         old_save = write_file(os.path.join(self.chosen, "snapshots", "saves", "own-0123456789ab", "record"))
         pressed = self.press()
-        self.assertEqual(pressed["message"], "%s already held the main save of alder, and rbench uses what was there. "
-                         "Keep the old data (snapshots and play in %s): what was not taken along is only there." % (
-                             self.chosen, self.work))
+        self.assertEqual(pressed["message"], "%s already held a main save and the save or settings of alder, and "
+                         "rbench uses what was there. Keep the old data (snapshots and play in %s): what was not taken "
+                         "along is only there." % (self.chosen, self.work))
+        self.assertEqual(playthrough.main_id(self.load()), "20260101T000000Z")
         self.assertTrue(playthrough.exists(self.load(), "birch"))
         with open(theirs, "rb") as handle:
             self.assertEqual(handle.read(), b"kept")
         self.assertTrue(os.path.isfile(old_save))
         self.assertEqual(self.states()["save"], "done")
         self.assertTrue(os.path.isdir(os.path.join(self.work, "play", "alder", "data")), "the other one is not lost")
+
+    def test_settings_that_a_cut_play_left_beside_the_main_save_go_with_their_runner(self):
+        # The chosen folder has a main save already, so the old one stays behind with all that lies beside it.
+        self.fill()
+        settings = os.path.join("7952987A", "settings.ini")
+        write_file(os.path.join(playthrough.data_dir(self.cfg, "alder"), settings), b"alder's")
+        playthrough.before_session(self.cfg, playthrough.MAIN, "alder", lambda text: None)
+        shared = os.path.join(self.chosen, "play", playthrough.MAIN)
+        write_file(os.path.join(shared, "20260101T000000Z", "data", "7952987A", "saves", "z"))
+        write_file(os.path.join(shared, "main.json"), b'{"save": "20260101T000000Z"}')
+        self.press()
+        with open(os.path.join(playthrough.data_dir(self.load(), "alder"), settings), "rb") as handle:
+            self.assertEqual(handle.read(), b"alder's")
 
     def test_what_cannot_be_read_stops_the_copy_and_is_named(self):
         self.fill(library_too=True)
@@ -1059,7 +1083,8 @@ class ProfileAndSave(Base):
         # Two saves side by side: the user has to pick one of them.
         for name in ("a", "b"):
             os.makedirs(os.path.join(empty, name, save.TITLE_ID, "saves"))
-        self.refused("not_found", "save", {"action": "import", "folder": empty})
+        error = self.refused("refused", "save", {"action": "import", "folder": empty})
+        self.assertIn("more than one save", str(error))
 
     def test_the_ready_made_save_is_fetched_as_a_task_and_used(self):
         # The owner's request: a user still in the game's opening can use a ready-made save. Fake mode "downloads"
@@ -1082,6 +1107,127 @@ class ProfileAndSave(Base):
         items = api.Api(self.cfg, registry=self.registry).readiness({}, {}, None)["items"]
         self.assertEqual([item["detail"] for item in items if item["id"] == "save"],
                          ["\"Ready-made - Open World\" (ready-made)"])
+
+
+class PlayOnASave(Base):
+    """The Play button, with the practice runner as the game."""
+
+    def setUp(self):
+        Base.setUp(self)
+        self.data = self.copy_fixture_data()
+        for runner in ("alder", "birch"):
+            write_file(self.settings(runner), ("; of %s\nlod_scale = 2\n" % runner).encode())
+
+    def settings(self, runner):
+        return os.path.join(playthrough.data_dir(self.cfg, runner), save.TITLE_ID, "settings.ini")
+
+    def play(self, runner, which="main", start=None, status="ok"):
+        answer = firstrun.start_main_play(self.cfg, runner, None, self.emitter, self.registry, which, start)
+        done = self.registry.wait(answer["task"], 120)
+        self.assertEqual(done["status"], status, done)
+        return done
+
+    def refuses(self, code, *arguments):
+        with self.assertRaises(firstrun.SetupError) as caught:
+            firstrun.start_main_play(self.cfg, "alder", None, self.emitter, self.registry, *arguments)
+        self.assertEqual(caught.exception.code, code)
+
+    def test_two_runners_take_turns_on_one_save(self):
+        for which in ("main", "own"):
+            self.refuses("not_found", which, None)
+            self.refuses("not_found", which, {"backup": "20260101T000000Z"})
+        self.refuses("invalid", "main", {"folder": self.work})
+        seen, real = [], runone.spawn_process
+        names = [runners.resolve(self.cfg, runner).var("DATA_DIR") for runner in ("alder", "birch")]
+
+        def spy(cfg, command, env, *more):
+            data = next(env[name] for name in names if name in env)
+            with open(os.path.join(data, save.TITLE_ID, "settings.ini"), "r", encoding="utf-8") as handle:
+                seen.append((data, handle.readline().strip()))
+            return real(cfg, command, env, *more)
+
+        with mock.patch.object(runone, "spawn_process", spy):
+            first = self.play("alder", start={"folder": os.path.dirname(self.data)})     # a folder around the save's
+            self.play("birch")
+        main = playthrough.data_dir(self.cfg, playthrough.MAIN)
+        self.assertEqual(seen, [(main, "; of alder"), (main, "; of birch")])
+        self.assertEqual((first["result"]["save"], first["result"]["trouble"]), ("main", None))
+        self.assertTrue(os.path.isfile(self.settings("alder")) and os.path.isfile(self.settings("birch")))
+        found = playthrough.status(self.cfg, "alder")["main"]
+        self.assertEqual((found["runner"], [item["runner"] for item in found["backups"]]), ("birch", ["alder", None]))
+        self.play("alder", "own", "new")
+        self.refuses("refused", "own", "new")
+        self.play("alder", "own")
+        self.assertEqual(playthrough.status(self.cfg, "alder")["choice"], "own")
+
+    def test_a_play_that_cannot_start_takes_no_main_saves_place(self):
+        self.play("alder", start={"folder": self.data})
+        before = playthrough.main_id(self.cfg)
+        backup = playthrough.backups(self.cfg, playthrough.MAIN)[0]["id"]
+        definition = runners.resolve(self.cfg, "alder")
+        with mock.patch.dict(self.cfg, {"fake": False, "game_exe": os.path.join(self.work, "none")}), \
+                mock.patch.object(runone, "resolve_runner", return_value=definition):
+            for which, start in (("main", "new"), ("main", {"folder": self.data}), ("own", "new"),
+                                 ("main", {"backup": backup})):
+                done = self.play("alder", which, start, status="failed")
+                self.assertIn("the game file is not set or missing", done["message"])
+        self.assertEqual(playthrough.main_id(self.cfg), before)
+        found = playthrough.status(self.cfg, "alder")
+        self.assertEqual((found["sources"]["earlier"], found["own"]), ([], None))
+        self.assertEqual([item["why"] for item in found["main"]["backups"]], ["play"])
+
+    def test_a_play_does_not_run_on_a_save_that_lost_its_place(self):
+        # Another rbench window makes another save the main save just before this play holds the lock.
+        self.play("alder", start={"folder": self.data})
+        real = runone.play_once
+
+        def late(cfg, *arguments, **words):
+            playthrough.begin(cfg, playthrough.MAIN, "new")
+            return real(cfg, *arguments, **words)
+
+        with mock.patch.object(runone, "play_once", late):
+            done = self.play("alder", status="failed")
+        self.assertIn("your main save is another one by now", done["message"])
+        self.assertTrue(os.path.isfile(self.settings("alder")))
+
+    def test_a_session_that_damages_the_save_is_said_and_a_backup_is_played_with_one_press(self):
+        real = runone.spawn_process
+
+        def spoiled(cfg, command, env, *more):
+            shutil.rmtree(os.path.join(env["LARP_DATA_DIR"], save.TITLE_ID, "saves"))
+            return real(cfg, command, env, *more)
+
+        self.play("birch", start={"folder": self.data})
+        with mock.patch.object(runone, "spawn_process", spoiled):
+            trouble = self.play("alder")["result"]["trouble"]
+        self.assertEqual(trouble["runner"], "alder")
+        self.assertIn("Downtown - Day 5", [item["title"] for item in trouble["lost"]])
+        self.assertIsNone(self.play("alder", start={"backup": trouble["backup"]})["result"]["trouble"])
+        slots = save.list_slots(playthrough.data_dir(self.cfg, playthrough.MAIN))
+        self.assertIn("Downtown - Day 5", [slot["title"] for slot in slots])
+
+    def test_the_settings_go_back_while_nothing_else_can_start(self):
+        # Also when the runner does not start, and when the play is cancelled.
+        locked, real = [], playthrough.after_session
+
+        def after(cfg, log):
+            locked.append(lock.lock_state(lock.lock_path(self.work))[0])
+            real(cfg, log)
+
+        with mock.patch.object(playthrough, "after_session", after):
+            with mock.patch.object(runone, "spawn_process", side_effect=OSError("blocked")):
+                self.play("alder", start="new", status="failed")
+            self.assertTrue(os.path.isfile(self.settings("alder")))
+            with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "600"}):
+                task = firstrun.start_main_play(self.cfg, "alder", None, self.emitter, self.registry)["task"]
+                core_support.wait_for(lambda: any(event["type"] == "runner_started"
+                                                  for event in self.emitter.replay(0)), 60)
+                self.assertFalse(os.path.isfile(self.settings("alder")))
+                self.registry.cancel_task(task)
+                self.assertEqual(self.registry.wait(task, 120)["status"], "cancelled")
+        self.assertTrue(os.path.isfile(self.settings("alder")))
+        self.assertEqual(locked, ["live", "live"])
+        self.assertFalse(core_support.lock_exists(self.work))
 
 
 class FlightAndDone(Base):

@@ -522,62 +522,254 @@
   const taskTitle = task => TASK_TITLES[task.kind] && RB.runner(task.runner)
     ? `${TASK_TITLES[task.kind]} ${RB.nameOf(task.runner)}` : RB.taskWords(task.kind);
 
-  const newestWords = newest => newest ? `${newest.title || "a save"}${newest.utc ? ", " + RB.stamp(newest.utc) : ""}` : "no save yet";
+  // ------------------------------------------------------------------ Play and its saves
 
-  // Play: the runner's main save and settings, kept from one session to the next. The first time, the user picks what
-  // the main save is made from; that is copied, never used in place.
+  const newestWords = newest => !newest ? "no save yet"
+    : `${newest.title || "a save"}${newest.utc ? ", " + RB.local(newest.utc) : ""}`;
+  const playedWith = (id, words) => id ? `, ${words} ${RB.nameOf(id)}` : "";
+  const backupWords = item => `Backup of ${RB.local(item.utc)}${item.damaged ? ", damaged" : ""}`;
+  const inIt = ({newest, backups}) => newest || !backups.length ? newestWords(newest)
+    : "No save is in it now, but it has backups";
+  const ownSave = id => `${RB.nameOf(id)}'s own save`;
+  const COPIED = "rbench makes a copy. The original stays as it is.";
+  const PICK_ONE = "Pick the folder 7952987A, the one that holds it, or one a little above.";
+  const isFolder = one => !!one.start && one.start.folder === null;
+
+  // What the Play menu offers a runner for the saves there are (GET .../playthrough), the one to go on with first:
+  // [{id, title, detail, from}]. from: what it can start from, [{words, save, start, hint}] (the body of the POST);
+  // more than one, or one with a hint, is a list to pick from. What is not possible now is not there.
+  RB.playChoices = (state, id) => {
+    const {main, own, sources} = state, name = RB.nameOf(id);
+    const to = (save, list) => list.filter(Boolean).map(item => Object.assign({save}, item));
+    const saves = [
+      ...sources.runners.map(s => ({start: {runner: s.runner}, hint: COPIED,
+                                    words: `${ownSave(s.runner)}: ${newestWords(s.newest)}`})),
+      ...sources.earlier.map(s => ({start: {earlier: s.id},
+                                    words: `Earlier main save: ${s.newest ? newestWords(s.newest) : "only its backups"}`
+                                      + playedWith(s.runner, "last played with"),
+                                    hint: "It is the main save again as you left it, with its backups."})),
+      ...sources.found.map(s => ({start: {folder: s.path}, hint: `${COPIED} It lies in ${s.path}`,
+                                  words: newestWords(s.newest) + playedWith(s.runner, "played with")
+                                    + (s.copy ? " (Play once)" : "")}))];
+    const folder = {start: {folder: null}, words: "A save from a folder"};
+    const mine = own && own.newest
+      ? {start: {runner: id}, hint: COPIED, words: `${ownSave(id)}: ${newestWords(own.newest)}`} : null;
+    // A backup of a save that a session had damaged comes after those that can be read.
+    const backups = (save, settings) => !state[save] ? [] : to(save, [false, true].flatMap(damaged =>
+      state[save].backups.filter(item => !!item.damaged === damaged).map(item => ({
+        start: {backup: item.id}, hint: `What you have now is backed up first. ${settings}`,
+        words: (!main || !own ? "" : save === "main" ? "Main save. " : `${ownSave(id)}. `) + backupWords(item)
+          + `: ${newestWords(item.newest)}` + playedWith(save === "main" && item.runner, "played with")}))));
+    const back = [...backups("main", "Each runner keeps its settings."),
+                  ...backups("own", `The settings of ${name} go back too.`)];
+    const shared = "It becomes your main save, which all runners share.";
+    const goOn = {
+      main: main && {id: "main", title: "Continue my main save", from: to("main", [{start: null}]),
+                     detail: `${inIt(main)}${playedWith(main.runner, "last played with")}. `
+                       + "All runners share it."},
+      own: own && {id: "own", title: `Continue ${ownSave(id)}`, from: to("own", [{start: null}]),
+                   detail: `${inIt(own)}. Only ${name} plays on it.`}};
+    const other = {id: "other", detail: shared, from: to("main", [main && mine, ...saves, folder]),
+                   title: main || own ? "Play another save" : saves.length ? "Play a save I have"
+                     : "Play a save from a folder"};
+    const fresh = {id: "new", title: "Start a new game", detail: shared, from: to("main", [{start: "new"}])};
+    return [
+      goOn[state.choice], state.choice === "own" ? goOn.main : goOn.own,
+      !main && mine && {id: "share", title: "Make it the main save of all runners",
+        detail: `rbench makes a copy, and you go on from there with any runner. ${ownSave(id)} stays as it is.`,
+        from: to("main", [{start: mine.start}])},
+      ...(main || own || saves.length ? [other, fresh] : [fresh, other]),
+      !own && {id: "separate", title: `Keep a separate save for ${name}`, detail: `Only ${name} plays on it.`,
+        from: to("own", [
+          main && main.newest && {start: {main: true}, words: `A copy of the main save: ${newestWords(main.newest)}`},
+          ...saves.map(item => item.start.earlier ? Object.assign({}, item, {hint: COPIED}) : item),
+          {start: "new", words: "A new game"}, folder])},
+      back.length > 0 && {id: "back", title: "Go back to a backup",
+        detail: "The save as it was before an earlier session.", from: back},
+    ].filter(Boolean);
+  };
+
+  const savesOf = id => RB.api.get(`/api/runners/${enc(id)}/playthrough`);
+  // Play, or go back. state: what the page showed of the saves; with another main save by now nothing is done. What the
+  // box of an earlier session says of the save no longer holds then.
+  const boxLines = [];
+  const actOnSave = async (id, state, body) => {
+    const answer = await RB.api.post(`/api/runners/${enc(id)}/playthrough`,
+      Object.assign({main: state.main ? state.main.id : null}, body));
+    for (const line of boxLines.splice(0)) line.remove();
+    return answer;
+  };
+
+  // What a session left worse than it found it (playthrough.trouble), in words: [title, detail].
+  RB.troubleWords = (trouble, save, id) => {
+    const whose = save === "main" ? "your main save" : ownSave(id);
+    const session = `session${trouble.runner ? ` with ${RB.nameOf(trouble.runner)}` : ""}`;
+    const named = list => list.filter(item => item.slot).map(newestWords).join("; ");
+    const lost = named(trouble.lost), damaged = named(trouble.damaged);
+    const part = [...trouble.lost, ...trouble.damaged].some(item => !item.slot);
+    const deleted = !part && !damaged;                                // the player may have done that in the game
+    const one = trouble.lost.length === 1;
+    return [
+      deleted ? `Since a ${session} ${one ? "a save is" : "saves are"} missing in ${whose}`
+        : `A ${session} left ${whose} damaged`,
+      [damaged && `Cannot be read any more: ${damaged}.`, lost && `Missing: ${lost}.`,
+       part && "A part that the game needs is missing or cannot be read.",
+       deleted && `If you deleted ${one ? "it" : "them"} in the game, all is well.`,
+       `"Go back" makes it what it was on ${RB.local(trouble.utc)}, before that session.`,
+       save === "own" && `The settings of ${RB.nameOf(id)} go back too.`,
+       "What is there now is kept as a backup."].filter(Boolean).join(" ")];
+  };
+  // done(kind, words): what came of "Go back". It is asked anew, because the line may have stood there for a while.
+  const troubleLine = (trouble, save, id, done) => {
+    const [title, detail] = RB.troubleWords(trouble, save, id);
+    return RB.statusLine("warn", title, detail, RB.action("Go back", async () => {
+      const state = await savesOf(id), now = state[save] && state[save].trouble;
+      const same = !!now && now.backup === trouble.backup;
+      if (same) await actOnSave(id, state, {action: "restore", save, backup: trouble.backup});
+      const said = same ? ["good", "Your save is as it was before that session"]
+        : ["info", "Nothing was done: the save was played or changed since. Play has \"Go back to a backup\"."];
+      RB.toast(...said);
+      await done(...said);
+    }, "small"));
+  };
+  // The end of a Play: when its session left the save worse, its box says so, with the way back. Asked anew, because a
+  // box of a while ago is drawn again with the page, and the user may have gone back since.
+  RB.playEnded = async (record, box) => {
+    const {trouble, save, runner} = (record && record.result) || {};
+    if (!trouble) return;
+    const now = (await savesOf(runner).catch(() => ({})))[save];
+    if (!now || !now.trouble || now.trouble.backup !== trouble.backup) return;
+    const line = troubleLine(now.trouble, save, runner, (kind, words) => {
+      line.remove();
+      box.append(RB.statusLine(kind, words));
+      const next = box.querySelector("button");
+      if (next) next.focus({preventScroll: true});
+    });
+    box.append(line);
+    boxLines.push(line);
+  };
+
+  // Play: a menu that asks which save to play on. The one to go on with is picked and the button has the keys, so
+  // that Play and Enter go on.
+  let asked = 0;
   async function playMain(runner, startTask) {
-    const state = await RB.api.get(`/api/runners/${enc(runner.id)}/playthrough`);
-    let start = null;
-    if (!state.exists) {
-      const from = state.sources || {runners: [], found: []};
-      const options = [["new", "A new game"],
-        ...from.found.map((item, i) => [`found:${i}`, `${newestWords(item.newest)}${item.runner ? " (played with " + RB.nameOf(item.runner) + ")" : ""}`]),
-        ...from.runners.map(id => [`runner:${id}`, `My main save from ${RB.nameOf(id)}`]),
-        ["folder", "A save from a folder"]];
-      let picked = "new", folder = null;
-      const where = h("div", {class: "muted small break mt6"});
-      const browse = RB.action("Browse", async () => {
+    let picked = null, close = null, saves = null;
+    const mine = ++asked, page = window.location.hash;
+    const list = h("div", {role: "radiogroup", "aria-label": "Which save to play on"});
+    const kept = h("p", {class: "small mt8", hidden: true});
+    const play = RB.action("Play", async () => {
+      if (picked.asks() && !await picked.browse()) return;
+      const {save, start} = picked.item();
+      const answer = await actOnSave(runner.id, saves, {action: "play", build: runner.default_build, save, start});
+      close();
+      startTask(answer, `Play: ${runner.display_name}`);
+    }, "primary");
+    const row = (choice, state, first) => {
+      const listed = choice.from.length > 1 || !!choice.from[0].hint;
+      let at = 0, folder = null, said = PICK_ONE;
+      const hint = h("div", {class: "muted small break mt6"}), more = h("div", {class: "pick-more", hidden: true});
+      const inFolder = () => isFolder(choice.from[at]);
+      const item = () => inFolder() && folder ? Object.assign({}, choice.from[at], {start: {folder}}) : choice.from[at];
+      // The folder is read when it is picked: a folder without a save is said at once and not after Play.
+      const browse = async () => {
         const path = await RB.pickFolder("data_folder");
-        if (path) { folder = path; where.textContent = path; }
-      }, "ghost small hidden");
-      const choice = RB.select("Start from", options, "new", value => {
-        picked = value;
-        browse.classList.toggle("hidden", value !== "folder");
-        where.textContent = value === "folder" ? folder || "" : value.startsWith("found:") ? from.found[Number(value.slice(6))].path : "";
-      });
-      const ok = await RB.confirm(`Play ${runner.display_name}`, "Choose the save to play on. rbench copies it once and leaves the original alone. From then on, Play continues with that copy and with the settings you make in the game.", "Play",
-        {extra: h("div", {class: "field mt10"}, h("label", null, "Start from"), h("div", {class: "row"}, choice, browse), where,
-          h("p", {class: "note mt8"}, "Benchmarks never use or change this save. rbench backs it up before each session."))});
-      if (!ok) return;
-      if (picked === "folder" && !folder) { RB.toast("warn", "No folder with a save was picked, so nothing was started"); return; }
-      start = picked === "new" ? "new" : picked === "folder" ? {folder}
-        : picked.startsWith("found:") ? {folder: from.found[Number(picked.slice(6))].path} : {runner: picked.slice(7)};
-    }
-    startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "play", build: runner.default_build, start}), `Play: ${runner.display_name}`);
+        if (!path) return false;
+        folder = null;
+        try {
+          const data = await RB.api.post("/api/setup/save", {action: "import", folder: path});
+          folder = path;
+          said = `${newestWords(data.slots[0])}, in ${path}. ${COPIED}`;
+        } catch (error) {
+          said = error.code === "not_found" ? `No save was found in ${path}. ${PICK_ONE}`
+            : asSentence(RB.errorText(error));
+        }
+        show();
+        return !!folder;
+      };
+      const button = RB.action("Browse", browse, "small mt6");
+      const show = () => {
+        button.classList.toggle("hidden", !inFolder());
+        hint.textContent = inFolder() ? said : choice.from[at].hint || "";
+      };
+      const pick = () => {
+        if (picked) picked.more.hidden = true;
+        picked = {item, browse, more, asks: () => inFolder() && !folder};
+        more.hidden = !listed && !inFolder();
+        const now = state.main, {save, start} = item();
+        const replaced = now && save === "main" && start && !start.backup && (now.newest || now.backups.length);
+        kept.hidden = !replaced;
+        kept.textContent = !replaced ? "" : `Your main save now (${newestWords(now.newest)}) stays whole as an earlier `
+          + "main save. You find it under \"Play another save\".";
+      };
+      const radio = h("input", {type: "radio", name: "play-save", onchange: pick,
+                                onkeydown: ev => { if (ev.key === "Enter") play.click(); }});
+      if (listed) {
+        more.append(RB.select(choice.title, choice.from.map((one, i) => [i, one.words]), 0,
+          value => { at = Number(value); show(); pick(); }));
+      }
+      if (choice.from.some(isFolder)) more.append(button);
+      more.append(hint);
+      show();
+      if (first) { radio.checked = true; pick(); }
+      return h("div", {class: "pick"}, h("label", null, radio, h("div", {class: "t"}, h("div", null, choice.title),
+        h("div", {class: "muted small break"}, choice.detail))), more);
+    };
+    const load = async () => {
+      const state = saves = await savesOf(runner.id);
+      picked = null;
+      fill(list, ["main", "own"].filter(save => state[save] && state[save].trouble)
+        .map(save => troubleLine(state[save].trouble, save, runner.id, async () => { await load(); play.focus(); })),
+        RB.playChoices(state, runner.id).map((choice, i) => row(choice, state, i === 0)));
+    };
+    await load();
+    // While the answer was on its way the user went on: to Play on another runner, a dialog or another page.
+    if (mine !== asked || dialogOpen() || window.location.hash !== page) return;
+    const title = `Play ${runner.display_name}`;
+    close = RB.modal(h("div", null, h("h1", null, title), list, kept,
+      h("p", {class: "note mt8"}, "Each runner keeps its own settings. rbench backs the save up before each session, "
+        + "and benchmarks never use it."),
+      h("div", {class: "row end mt12"}, RB.button("Cancel", () => close(), "ghost"), play)),
+      {narrow: true, label: title});
+    play.focus();
   }
 
   RB.playMain = playMain;
 
+  // "Main save" under More: the backups of the main save and of the runner's own, and where the saves lie.
   async function mainSave(runner) {
-    const state = await RB.api.get(`/api/runners/${enc(runner.id)}/playthrough`);
-    if (!state.exists) { RB.toast("info", `${runner.display_name} has no main save yet. Play makes one.`); return; }
+    const state = await savesOf(runner.id);
+    if (!state.main && !state.own) {
+      RB.toast("info", `There is no main save yet, and ${runner.display_name} has none of its own. Play makes one.`);
+      return;
+    }
     let close = null;
-    const rows = state.backups.map(item => h("div", {class: "row between mt8"},
-      h("div", null, h("div", null, RB.stamp(item.utc)), h("div", {class: "muted small"}, `${newestWords(item.newest)} · ${RB.bytes(item.bytes || 0)}`)),
-      RB.action("Restore", async () => {
-        const ok = await RB.confirm("Go back to this backup?", "Your save and settings become what they were then. What you have now is backed up first.", "Restore");
-        if (!ok) return;
-        await RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "restore", backup: item.id});
+    const part = save => {
+      const {newest, runner: last, backups} = state[save], main = save === "main";
+      const restored = (main
+        ? "Your main save becomes what it was then, for all runners. Each runner keeps its settings."
+        : "Your save and settings become what they were then.") + " What you have now is backed up first.";
+      const restore = item => RB.action("Restore", async () => {
+        if (!await RB.confirm("Go back to this backup?", restored, "Restore")) return;
+        await actOnSave(runner.id, state, {action: "restore", save, backup: item.id});
         RB.toast("good", "Backup restored");
         close();
-      }, "small")));
-    close = RB.modal(h("div", null, h("h1", null, `Main save: ${runner.display_name}`),
-      h("p", {class: "sub"}, `Newest save: ${newestWords(state.newest)}`),
-      h("h2", {class: "mt16"}, "Backups"),
-      rows.length ? rows : h("p", {class: "muted small"}, "None yet: rbench makes one before each session."),
-      h("div", {class: "row end mt16"}, RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`, {action: "open"}), "ghost"),
-        RB.button("Close", () => close(), "primary"))), {narrow: true, label: "Main save"});
+      }, "small");
+      return h("section", {class: "mt16"},
+        h("div", {class: "row between"}, h("h2", null, main ? "The main save of all runners" : ownSave(runner.id)),
+          RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`,
+            {action: "open", save}), "ghost small")),
+        h("p", {class: "sub"}, (newest || !backups.length ? "Newest save: " : "") + inIt(state[save])
+          + playedWith(main && last, "last played with")),
+        backups.map(item => h("div", {class: "row between mt8"},
+          h("div", null, h("div", null, backupWords(item)), h("div", {class: "muted small"},
+            newestWords(item.newest) + playedWith(main && item.runner, "played with"),
+            ` · ${RB.bytes(item.bytes || 0)}`)),
+          restore(item))),
+        backups.length ? null : h("p", {class: "muted small"}, "No backup yet: rbench makes one before each session."));
+    };
+    close = RB.modal(h("div", null, h("h1", null, "Main save"), ["main", "own"].filter(save => state[save]).map(part),
+      h("div", {class: "row end mt16"}, RB.button("Close", () => close(), "primary"))),
+      {narrow: true, label: "Main save"});
   }
 
   function runnerCard(ctx, runner, startTask) {
@@ -619,7 +811,7 @@
       RB.hold(mainButton, RB.tasksRunning().some(task => task.runner === runner.id && ADDING.includes(task.kind)));
     };
     const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
-      {title: "Continue your own game with this runner: your save and your settings are kept"}) : null;
+      {title: "Play your own game with this runner: pick the save, or go on with the last one"}) : null;
     // The open table of builds, drawn again when they have changed; the button that has the keys keeps them. Not
     // under a dialog, which gives the keys back to the button it was opened with.
     let shownBuilds = null;
@@ -722,7 +914,7 @@
           RB.render();
         }, "ghost"),
         RB.action("Remove runner", async () => {
-          const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results, and its main save and backups stay on this PC.", "Remove runner", {danger: true});
+          const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results, and your saves and their backups stay on this PC.", "Remove runner", {danger: true});
           if (!ok) return;
           RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle Bin, which can take a moment`, 15000);
           await RB.api.del(`/api/runners/${enc(runner.id)}`);
@@ -753,6 +945,7 @@
     // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
     const taskEnded = (title, record, box) => {
       const status = (record && record.status) || "ended";
+      RB.playEnded(record, box);
       const known = record && RB.runner(record.runner);
       const asked = (status === "failed" && ctx.alive && !dialogOpen() && known && record.result) || {};
       if (asked.hosts || asked.elsewhere) {                   // an update that needs the user's word
@@ -775,8 +968,9 @@
         return;
       }
       if (record && record.runner && !RB.runner(record.runner)) return;      // the user removed the runner meanwhile
-      RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
-        `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
+      const worse = record && record.result && record.result.trouble;
+      RB.toast(worse ? "warn" : status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
+        worse ? RB.troubleWords(worse, record.result.save, record.runner)[0] : `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
     };
     // The hosts that the user agreed to with the last download do not give this one: they are named and asked about.
     const otherHosts = async (runner, asked, title) => {
@@ -831,6 +1025,7 @@
     // The box of a task that ended before the page was opened says so, and nothing more comes of it.
     const running = {recentMs: 60000, title: taskTitle, onDone: (record, box) => {
       if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(taskTitle(record), record, box);
+      else RB.playEnded(record, box);
     }};
     for (const panel of RB.runningTaskPanels(ctx, TASKS, running)) tasksSlot.append(panel);
     drawn = true;

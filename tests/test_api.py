@@ -428,21 +428,37 @@ class Contract(unittest.TestCase):
 
     def case_runner_playthrough(self):
         data = self.ok("GET", "/api/runners/alder/playthrough")
-        keys(self, data, "exists", "folder", "newest", "backups", "sources")
+        keys(self, data, "main", "own", "choice", "sources")
+        keys(self, data["sources"], "runners", "earlier", "found")
         self.assertEqual(self.env.call("GET", "/api/runners/none/playthrough")[0], 404)
 
     def case_runner_playthrough_act(self):
         path = "/api/runners/alder/playthrough"
-        for bad in ({}, {"action": "erase"}, {"action": "play", "start": {"folder": "relative"}},
-                    {"action": "restore", "backup": "..\\x"}):
+        for bad in ({}, {"action": "erase", "save": "main"}, {"action": "play"}, {"action": "play", "save": "alder"},
+                    {"action": "play", "save": "main", "start": {"folder": "relative"}},
+                    {"action": "play", "save": "main", "start": {"runner": "alder", "earlier": "x"}},
+                    {"action": "restore", "save": "own", "backup": "..\\x"}):
             self.assertEqual(self.env.call("POST", path, bad)[0], 400, bad)
-        first = self.env.call("GET", path)[1]
-        if not (first.get("data") or first).get("exists"):
-            self.assertEqual(self.env.call("POST", path, {"action": "play"})[0], 404)      # nothing chosen yet
-            self.task_ends(self.ok("POST", path, {"action": "play", "start": "new"}))
-        self.assertTrue(self.ok("GET", path)["exists"])
-        self.assertNotEqual(self.env.call("POST", path, {"action": "play", "start": "new"})[0], 200)   # never replaced
-        self.assertEqual(self.task_ends(self.ok("POST", path, {"action": "play"}))["status"], "ok")
+        for which in ("main", "own"):
+            for action in ("play", "open"):                                                 # nothing chosen yet
+                self.assertEqual(self.env.call("POST", path, {"action": action, "save": which})[0], 404, which)
+            self.task_ends(self.ok("POST", path, {"action": "play", "save": which, "start": "new"}))
+            self.assertTrue(self.ok("GET", path)[which])
+            done = self.task_ends(self.ok("POST", path, {"action": "play", "save": which}))
+            self.assertEqual((done["status"], done["result"]["save"]), ("ok", which))
+            self.ok("POST", path, {"action": "open", "save": which})
+            found = self.ok("GET", path)
+            self.assertEqual(self.env.bridge.calls[-1], ("open_path", found[which]["folder"]))
+            back = found[which]["backups"][0]["id"]             # of the practice player's title profile
+            found = self.ok("POST", path, {"action": "restore", "save": which, "backup": back})
+            self.assertEqual(found["choice"], which)
+            seen = found["main"]["id"]                          # with the main save that the page showed, and another
+            self.task_ends(self.ok("POST", path, {"action": "play", "save": which, "main": seen}))
+            for other in (None, "20260101T000000Z"):
+                for body in ({"action": "play"}, {"action": "restore", "backup": back}):
+                    self.assertEqual(self.env.call("POST", path, dict(body, save=which, main=other))[0], 403)
+        self.assertEqual(self.env.call("POST", path, {"action": "play", "save": "own", "start": "new"})[0], 403,
+                         "a runner's own save is never replaced")
 
     def case_tasks_list(self):
         data = self.ok("GET", "/api/tasks")

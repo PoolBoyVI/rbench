@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-r""""Use my settings": a preset made from the graphics settings of a runner's main save (playthrough.py).
+r""""Use my settings": a preset made from the graphics settings the user plays a runner with (playthrough.py).
 
-The user sets the graphics in the runner's own menu while playing; the runner keeps them in the main save's
-settings.ini. A job with settings_from: <runner id> gives those settings to every runner it benchmarks:
+The user sets the graphics in the runner's own menu while playing; the runner keeps them in its settings.ini, one for
+each runner, whichever save it plays. A job with settings_from: <runner id> gives those settings to every runner it
+benchmarks:
 
 - rbench's own preset lies underneath: a with DLSS, b with any other upscaler. Runners differ in the defaults it
   pins, so an option the user left alone keeps the preset's value and is the same in every runner.
@@ -48,11 +49,11 @@ def read(path):
 
 
 def settings_file(cfg, runner_id):
-    return os.path.join(playthrough.data_dir(cfg, runner_id), settings_ini.TITLE_FOLDER, settings_ini.FILE_NAME)
+    return playthrough.settings_file(cfg, runner_id)
 
 
 def available(cfg):
-    """The runners whose main save has settings to use: [{"runner", "count"}]."""
+    """The runners with settings of the user's own: [{"runner", "count"}]."""
     found = []
     for runner_id in runners.runner_ids(cfg):
         try:
@@ -99,8 +100,8 @@ def _title(preset, display_name, count):
 
 
 def make(cfg, runner_id, fallback):
-    """The preset of a runner's main save, stored under its name. Returns {"name", "own": {key: value}, "kept":
-    {key: value}, "from": runner id}. Raises NoSettings."""
+    """The preset of the settings a runner is played with, stored under its name. Returns {"name", "own": {key: value},
+    "kept": {key: value}, "from": runner id}. Raises NoSettings."""
     try:
         definition = runners.resolve(cfg, runner_id, None)
         own = read(settings_file(cfg, runner_id))
@@ -115,7 +116,7 @@ def make(cfg, runner_id, fallback):
                          "set them in the runner's menu first" % definition.display_name)
     preset, kept = build(own, fallback)
     preset.update(title=_title(preset, definition.display_name, len(mine)),
-                  notes=["Made by rbench from the settings of a main save."])
+                  notes=["Made by rbench from the settings that a runner is played with."])
     presets.validate(preset, preset["name"])
     presets.store_own(cfg, preset)
     return {"name": preset["name"], "own": mine, "kept": kept, "from": runner_id}

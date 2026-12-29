@@ -161,7 +161,7 @@ def own_presets_dir(cfg):
 
 
 def play_dir(cfg):
-    """The runners' main saves (playthrough.py), one folder per runner id."""
+    """What Play keeps (playthrough.py): a folder for each runner id, and _shared for the main save of them all."""
     return folder_dir(cfg, "play")
 
 

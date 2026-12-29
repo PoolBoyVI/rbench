@@ -2223,7 +2223,7 @@ def play_env(base_env, definition, data_dir, cache_dir, host_dir, extra=None, ru
 
 
 def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, emit=None, cancel=None, out=None,
-              start=None, before=None):
+              start=None, before=None, after=None):
     """Start a runner build the normal way, not as a benchmark: no proxy, hook, plugin, capture or settings.ini
     pins, with a fresh data folder snapshots\\play\\<id>\\data (data_dir: continue in that folder). The player
     accepts the terms and sets the brightness (purpose "profile") or plays to free roam and saves (purpose "save")
@@ -2235,14 +2235,15 @@ def play_once(cfg, runner_id, build_key=None, purpose="profile", data_dir=None, 
     folder that holds 7952987A). The game always plays on a copy: neither the benchmark save's snapshot nor the
     folder named is written to. Not with data_dir (a play that continues keeps what it has).
 
-    before: called with the log function once this play holds the run lock and before the game starts (the backup of
-    a main save, playthrough.before_session); an OSError from it refuses the play.
+    before, after: called with the log function while this play holds the run lock: before the game starts (the backup
+    of the save, playthrough.before_session; an OSError from it refuses the play), and when it has ended or did not
+    start (playthrough.after_session, which never raises).
 
     Returns {"data_dir", "exit_code", "seconds", "play_id", "purpose", "runner", "build"}. Raises PlayRefused while
     a run, a job or another play holds the data root (LIVE-RUN.lock, LIVE-JOB.lock), and for wrong arguments."""
     log = Progress(out, emit)
     try:
-        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start, before)
+        return _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start, before, after)
     finally:
         log.detach()
 
@@ -2310,19 +2311,13 @@ def _add_title_profile(cfg, title, log):
             % error)
 
 
-def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None, before=None):
-    if purpose not in PLAY_PURPOSES:
-        raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
-    start_kind, start_folder = play_start(start)
-    if data_dir is not None and start_kind != "new":
-        raise PlayRefused("a play that continues in its data folder keeps what it has: start does not go with "
-                          "data_dir")
+def refuse_play(cfg, runner_id, build_key, data_dir=None):
+    """The definition of the runner to play with. PlayRefused for all that stands in the way before anything is made:
+    an unknown build, a data folder that breaks the path rules, a live run or job, no game file."""
     try:
         definition = resolve_runner(cfg, runner_id, build_key)
     except KeyError as error:
         raise PlayRefused(str(error))
-    if data_dir is not None and not os.path.isdir(data_dir):
-        raise PlayRefused("the data folder to continue in does not exist: %s" % data_dir)
     # rbench's own folders; one that the user names (rbench-cli play --data-dir) is the user's choice.
     handed = os.path.abspath(data_dir or paths.snapshots_dir(cfg))
     if paths.check_path(handed) and (data_dir is None or any(
@@ -2334,11 +2329,24 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
     if held is not None:
         raise PlayRefused("a %s is live (process %s): Play once waits until it has finished" % (
             held["what"], held["info"].get("pid", "?")))
-    fake = bool(cfg.get("fake"))
-    if not fake:
+    if not cfg.get("fake"):
         game = cfg.get("game_exe") or ""
         if not game or not os.path.isfile(game):
             raise PlayRefused("the game file is not set or missing: %r" % game)
+    return definition
+
+
+def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=None, before=None, after=None):
+    if purpose not in PLAY_PURPOSES:
+        raise PlayRefused("purpose must be %s, not %r" % (" or ".join(PLAY_PURPOSES), purpose))
+    start_kind, start_folder = play_start(start)
+    if data_dir is not None and start_kind != "new":
+        raise PlayRefused("a play that continues in its data folder keeps what it has: start does not go with "
+                          "data_dir")
+    if data_dir is not None and not os.path.isdir(data_dir):
+        raise PlayRefused("the data folder to continue in does not exist: %s" % data_dir)
+    definition = refuse_play(cfg, runner_id, build_key, data_dir)
+    fake = bool(cfg.get("fake"))
     try:
         config.ensure_data_root(cfg)
     except OSError as error:
@@ -2371,7 +2379,8 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
             try:
                 before(log)
             except OSError as error:
-                raise PlayRefused("the save could not be backed up, so the game was not started: %s" % error)
+                raise PlayRefused("the save could not be backed up and made ready, so the game was not started: %s"
+                                  % error)
         cache_dir = cache_dir_of(cfg, definition, folder)
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
@@ -2427,6 +2436,10 @@ def _play_once(log, cfg, runner_id, build_key, purpose, data_dir, cancel, start=
         if runner_log is not None:
             runner_log.close()
         winutil.close_handle(job)
-        run_lock.release()
+        try:
+            if after is not None:
+                after(log)
+        finally:
+            run_lock.release()
     return {"data_dir": data_dir, "exit_code": exit_code, "seconds": round(time.perf_counter() - started, 1),
             "play_id": play_id, "purpose": purpose, "runner": definition.name, "build": definition.build_key}

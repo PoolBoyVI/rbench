@@ -209,21 +209,56 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
   and says what it did: set, nothing to do, failed, or needs administrator rights. A runner whose command has another
   name, such as `nv-profile`, is not served by it.
-- **Play** continues your own game with this runner. The first time, you choose what it starts from: a new game, a save
-  rbench found, another runner's main save, or a save from a folder. rbench copies it and leaves the original alone;
-  later sessions continue with that copy and with the settings you made in the game. Each runner has its own main save.
-  Benchmarks never use it, and it stays when you update or remove the runner.
+- **Play** starts the runner with your own game; the menu asks which save to play on
+  ([Play and your saves](#play-and-your-saves)).
 - **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My
   settings from <runner>" as the preset on the Run page. rbench gives the same settings to every runner of that job
   and warns when a runner does not take one. Such runs are ranked only against runs with exactly the same settings. A
   few options stay as the benchmark needs them (output size, frame rate, frame generation off), and settings from the
   game's own graphics menu are not included.
-- **Main save** lists the backups and restores one. rbench makes a backup before each session and keeps
-  the last five different ones (fewer when they are together over 1 GB).
+- **Main save** lists the backups of the main save and of this runner's own save, restores one, and opens the folder a
+  save lies in.
 - **Play once** starts the build normally, for a profile or a save. You choose what it starts with: a new
   game, a copy of the benchmark save (you stand where the flights start), or a copy of a save from a folder. The game
   always plays on a copy in the play's own folder, so neither the benchmark save nor the folder you picked is changed.
 - **Open folder** opens the runner's library folder in Explorer.
+
+### Play and your saves
+
+You have one **main save**, and every runner can play on it: stop with one runner, press Play on another, and go on where
+you were. The menu of "Play" has the save picked that you last chose for this runner, so Play and then Enter goes on. It
+offers what is possible now:
+
+- **Continue my main save**, with its title, its date and the runner that played it last.
+- **Play another save**: a save that rbench found, another runner's own save, an earlier main save, or a save from a
+  folder (the folder `7952987A`, the one that holds it, or one a little above). It becomes the main save. rbench makes a
+  copy and leaves the original alone.
+- **Start a new game**, which becomes the main save.
+- **Keep a separate save** for this runner: only this runner plays on it. It starts from the main save, another save or
+  a new game. Once there is one, the menu has "Continue" for it, and the runner stays on it when the main save changes.
+  Someone who used Play in an older rbench has such a save for each runner. They go on as before, and "Make it the main
+  save of all runners" copies one for all of them. From then on the menu has the main save picked, until you choose the
+  runner's own.
+- **Go back to a backup**, of the main save or of the runner's own.
+
+When another save or a new game becomes the main save, the one before stays whole, with its backups, as an "earlier main
+save". You find it under "Play another save", and rbench never deletes it by itself.
+
+**Settings.** Each runner keeps its own settings (graphics, keys), whichever save it plays, because runners do not take
+the same ones. For that reason rbench takes only the save from a folder, not the runner's settings that lie beside it:
+set the graphics once in the runner's own menu. What you set in the game's own menu goes with the save.
+
+**Backups.** rbench makes a backup before each session and before it goes back to another backup. It keeps the last 15
+different ones of a main save (fewer when they are together over 3 GB) and the last five of a runner's own save (1 GB).
+A backup holds the saves and the game's other files (`storage\`), but not a `storage\` of more than 100 MB. That of a
+runner's own save also holds the runner's settings, and they go back with it.
+
+When a save is missing or cannot be read any more after a session, rbench says so when the game has ended and in the
+menu, and "Go back" brings back what was there before that session. A save that you deleted in the game yourself is named
+too: then there is nothing to do, and rbench does not say it again after the next session. For a save that cannot be read
+it goes on saying so, keeps the last good backup, and marks the later ones as damaged.
+
+Benchmarks never use these saves, and the saves stay when you update or remove a runner.
 
 ## Lab testing
 
@@ -246,7 +281,7 @@ Anyone can put a runner on the list, and rbench checks none of them: get only wh
   asked nothing before you press "Look up". When the list names no repository, download the runner yourself; **Add a
   downloaded copy** then picks its program.
 - **Test it** opens the steps to a report:
-  1. **Start the game.** Play starts the runner in your library with your main save, as on the Runners tab. Starting
+  1. **Start the game.** Play starts the runner in your library with your save, as on the Runners tab. Starting
      it yourself works too, also with a runner that rbench cannot add.
   2. **Record it.** The timed run (see [below](#timed-run-any-runner-played-by-hand)) with the Lab's standard
      switched on and the build's name as the label. It finds a runner of your library by itself once it has a
@@ -678,7 +713,11 @@ library\                         library.json; runners\<id>\ with builds\, hosts
                                  runtimes\; downloads\
 snapshots\saves\, profiles\      the copies of your save and your title profile; play\ for "Play once" folders
 presets\                         presets made from your own settings
-play\<runner>\                   the runner's main save (data\) and its backups (backups\)
+play\_shared\                    the main save of all runners and the earlier ones, one folder for each: the save
+                                 (data\) and its backups (backups\); main.json names the one in use. apart\ is
+                                 there only when rbench found settings beside a save and did not know whose they are
+play\<runner>\                   the runner's own settings and, when it has one, its own save (data\), with its
+                                 backups (backups\)
 vendor\vise\                     only after you downloaded VISE
 vendor\virage\                   only after "rbench-cli virage install": VIrage's flight file and its licence texts
 cache\github\                    cached GitHub answers

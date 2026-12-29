@@ -127,10 +127,11 @@
   function startCard(ctx, build, mine, redraw) {
     const tasksSlot = slot();
     const startTask = (answer, title) => {
-      tasksSlot.replaceChildren(RB.taskPanel(ctx, answer.task, {kind: "play", title}));
+      tasksSlot.replaceChildren(RB.taskPanel(ctx, answer.task, {kind: "play", title, onDone: RB.playEnded}));
       RB.toast("good", "The game starts. Come back here when you can play.");
     };
-    for (const panel of RB.runningTaskPanels(ctx, ["play"], {recentMs: 60000})) tasksSlot.append(panel);
+    const recent = {recentMs: 60000, onDone: RB.playEnded};
+    for (const panel of RB.runningTaskPanels(ctx, ["play"], recent)) tasksSlot.append(panel);
     return h("section", {class: "card"}, h("h3", null, "1. Start the game"),
       mine ? [h("p", {class: "sub"}, `Play starts ${mine.display_name} with your own save and settings, and the next step finds the game by itself. Starting it the way you always do works too.`),
               h("div", {class: "row"}, RB.action("Play", () => RB.playMain(mine, startTask), "primary"))]

@@ -1015,26 +1015,38 @@ class Api:
         return playthrough.status(self.cfg, params["id"])
 
     def runner_playthrough_act(self, params, query, body):
-        """action: play (start: what a first main save is made from), restore (backup: its id) or open."""
+        """save: main (the one all runners share) or own (this runner's). action: play (start: null goes on with it,
+        {backup: id} goes back first, and else what the save is made from: new, {main: true}, {runner: id}, {earlier:
+        id} or {folder: a full path}), restore (backup: its id) or open. main: the id of the main save that the user
+        saw, null for none; refused when it is another one by now."""
         firstrun, playthrough = _module("firstrun"), _module("playthrough")
         body = _need_dict(body)
         runner, build = firstrun._play_runner(self.cfg, {"runner": params["id"], "build": body.get("build")})
-        action = body.get("action")
+        action, which = body.get("action"), body.get("save")
+        if which not in ("main", "own"):
+            raise ApiError("invalid", "save must be main or own")
+        who = playthrough.MAIN if which == "main" else runner
+        if "main" in body and body["main"] != playthrough.main_id(self.cfg):
+            raise ApiError("refused", "Your main save is another one by now, so nothing was done. Close this and open "
+                                      "it again.")
         try:
             if action == "play":
                 start = body.get("start")
-                if start not in (None, "new") and not (isinstance(start, dict) and (
-                        isinstance(start.get("runner"), str)
+                if start not in (None, "new") and not (isinstance(start, dict) and len(start) == 1 and (
+                        start.get("main") is True
+                        or any(isinstance(start.get(key), str) for key in ("runner", "earlier", "backup"))
                         or isinstance(start.get("folder"), str) and os.path.isabs(start["folder"]))):
-                    raise ApiError("invalid", "start must be new, {runner: id} or {folder: a full path}")
-                return firstrun.start_main_play(self.cfg, runner, build, self.emitter, self.registry, start=start)
+                    raise ApiError("invalid", "start must be new, {main: true}, {runner: id}, {earlier: id}, {backup: "
+                                              "id} or {folder: a full path}")
+                return firstrun.start_main_play(self.cfg, runner, build, self.emitter, self.registry, which, start)
             if action == "restore":
                 firstrun._refuse_if_busy(self.cfg, self.registry, "Restoring a save")
-                return playthrough.restore(self.cfg, runner, body.get("backup"))
+                playthrough.restore(self.cfg, who, body.get("backup"))
+                return playthrough.status(self.cfg, runner)
             if action == "open":
-                if not playthrough.exists(self.cfg, runner):
-                    raise ApiError("not_found", "this runner has no main save yet")
-                self.bridge.open_path(playthrough.folder_of(self.cfg, runner))
+                if not playthrough.exists(self.cfg, who):
+                    raise ApiError("not_found", "there is no such save yet")
+                self.bridge.open_path(playthrough.folder_of(self.cfg, who))
                 return {}
         except playthrough.PlaythroughError as error:
             raise ApiError(error.code, str(error))
@@ -1058,7 +1070,7 @@ class Api:
         return {"cancelled": self.registry.cancel_task(params["id"]), "status": found["status"]}
 
     def own_settings(self, params, query, body):
-        """The runners whose main save has graphics settings a job can use (settings_from)."""
+        """The runners with graphics settings of the user's own that a job can use (settings_from)."""
         return {"runners": _module("mysettings").available(self.cfg)}
 
     def jobs_plan(self, params, query, body):

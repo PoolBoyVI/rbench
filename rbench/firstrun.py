@@ -68,17 +68,16 @@ PRIVATE_SDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;%s)"
 
 # In a chosen data folder: the copies that are not complete yet (_bring).
 MOVING = "rbench-moving"
-# How many folders below one of paths.FOLDER_WORDS hold things of their own (each run; each main save; each snapshot
-# and Play once folder, below its kind). The library is one thing.
+# How many folders below one of paths.FOLDER_WORDS hold things of their own (each run; what Play keeps for each runner,
+# and the main save with the earlier ones; each snapshot and Play once folder, below its kind). The library is one.
 _SEPARATE = {"runs": 1, "play": 1, "snapshots": 2, "library": 0}
 # The tasks that write into the data folders, and what a refusal says about them.
 _WRITING_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play")
 _TASK_WORDS = {"unpack": "a runner is being added", "build": "a source build is running",
                "move": "a data folder is being moved", "play": "Play is running",
                "updates": "rbench is looking for updates"}
-# What a chosen data folder held already, for the message of _bring.
-_KEPT_WORDS = (("play", "the main save of %s"), ("library", "a runner library"), ("runs", "some of the runs"),
-               ("snapshots", "some of the snapshots"))
+# What a chosen data folder held already, for the message of _brought, which says of the saves whose they are.
+_KEPT_WORDS = (("library", "a runner library"), ("runs", "some of the runs"), ("snapshots", "some of the snapshots"))
 
 _session_lock = threading.Lock()
 _session = {}                          # per data root: {"capture": last check_now answer}
@@ -592,8 +591,9 @@ def _put(source, target, separate, placed, kept):
 def _bring(cfg, path, change, along, progress=None, cancel=None):
     """The task of choose_data_dir: copy the folders of along into path, checked by their SHA-256, then switch the
     settings (change) in one write. The old folders are only read: they are in use until the switch, and stay as they
-    are after it. A cancelled or failed copy leaves nothing. What path holds already is kept. message says where the
-    data is now, what was kept, and that the old folders are still there."""
+    are after it, but for settings of a play that was cut short, which first go back to their runner. A cancelled or
+    failed copy leaves nothing. What path holds already is kept. message says where the data is now, what was kept, and
+    that the old folders are still there."""
     library, lock, save = _module("library"), _module("lock"), _module("save")
     config.ensure_data_root(cfg)
     held = lock.RunLock(cfg["work_dir"])            # no run and no play while the main saves are copied
@@ -603,6 +603,8 @@ def _bring(cfg, path, change, along, progress=None, cancel=None):
         raise SetupError("busy", "a run or a play is live: %s" % error)
     moving, placed, kept = os.path.join(path, MOVING), [], {name: [] for name in paths.FOLDER_WORDS}
     try:
+        with contextlib.suppress(OSError):
+            _module("playthrough")._settle(cfg)
         save._remove_tree(moving)                   # of a copy that was cut short
         files, size = library.copy_folders([(source, os.path.join(moving, name)) for name, source, _to in along],
                                            progress, cancel)
@@ -629,8 +631,11 @@ def _brought(path, along, kept):
         above, name = os.path.split(source)
         places.setdefault(above, {})[name] = True
     old = listed("%s in %s" % (listed(names), above) for above, names in places.items())
-    words = [text % listed(map(os.path.basename, kept[name])) if "%s" in text else text
-             for name, text in _KEPT_WORDS if kept[name]]
+    saves = [os.path.basename(folder) for folder in kept["play"]]
+    main = _module("playthrough").MAIN
+    own = [name for name in saves if name != main]
+    words = ["a main save"] * (main in saves) + (["the save or settings of %s" % listed(own)] if own else []) + [
+        text for name, text in _KEPT_WORDS if kept[name]]
     if words:
         return "%s already held %s, and rbench uses what was there. Keep the old data (%s): what was not taken along " \
             "is only there." % (path, listed(words), old)
@@ -1217,16 +1222,21 @@ def start_play(cfg, runner, build, purpose, emitter, registry, data_dir=None, af
     return {"task": registry.start_task("play", play, runner=runner), "runner": runner, "purpose": purpose}
 
 
-def start_main_play(cfg, runner, build, emitter, registry, start=None):
-    """Play on the runner's main save (playthrough.py) as a task (kind "play"): a backup first, then the game. start
-    makes the main save when the runner has none (playthrough.begin); a folder may lie above the save's."""
+def start_main_play(cfg, runner, build, emitter, registry, which="main", start=None):
+    """Play on a save that goes on from one session to the next (playthrough.py) as a task (kind "play"). which: "main",
+    the save all runners share, or "own", this runner's own. start: None goes on with it; {"backup": id} goes back to
+    that backup first; anything else makes the save first (playthrough.begin), and a folder may lie above the save's.
+    The result says what the session left worse than it found it (trouble, playthrough.trouble)."""
     playthrough = _module("playthrough")
+    who = playthrough.MAIN if which == "main" else runner
     _refuse_if_busy(cfg, registry, "Play")
-    there = playthrough.exists(cfg, runner)
-    if there and start is not None:
-        raise SetupError("refused", "this runner has a main save already; it is not replaced")
-    if not there and start is None:
-        raise SetupError("not_found", "this runner has no main save yet: choose what it starts from")
+    there = playthrough.exists(cfg, who)
+    back = start["backup"] if isinstance(start, dict) and "backup" in start else None
+    if not there and (start is None or back is not None):
+        raise SetupError("not_found", "there is no main save yet: choose what it starts from" if which == "main" else
+                         "this runner has no save of its own yet: choose what it starts from")
+    if there and which == "own" and start is not None and back is None:
+        raise SetupError("refused", "this runner has a save of its own already; it is not replaced")
     if isinstance(start, dict) and start.get("folder"):
         found = save_folder_in(str(start["folder"]))
         if found is None:
@@ -1235,14 +1245,26 @@ def start_main_play(cfg, runner, build, emitter, registry, start=None):
         start = {"folder": found}
 
     def play(progress=None, cancel=None):
-        if start is not None:
+        def say(line):
             if progress is not None:
-                progress(line="making the main save (a copy; the original is only read)")
-            playthrough.begin(cfg, runner, start)
-        result = _module("runone").play_once(
-            cfg, runner, build, data_dir=playthrough.data_dir(cfg, runner), emit=emitter, cancel=cancel,
-            out=tasks.LineWriter(progress), before=lambda log: playthrough.before_session(cfg, runner, log))
-        answer = {"play": result, "runner": runner, "build": build}
+                progress(line=line)
+
+        runone = _module("runone")
+        if start is not None:                   # what would not start takes no main save's place
+            runone.refuse_play(cfg, runner, build, os.path.join(paths.play_dir(cfg), who))
+        if back is not None:
+            say("going back to the backup")
+            playthrough.restore(cfg, who, back)
+        elif start is not None:
+            say("making the save ready")
+            playthrough.begin(cfg, who, start)
+        data = playthrough.data_dir(cfg, who)
+        result = runone.play_once(
+            cfg, runner, build, data_dir=data, emit=emitter, cancel=cancel, out=tasks.LineWriter(progress),
+            before=lambda log: playthrough.before_session(cfg, who, runner, log, data),
+            after=lambda log: playthrough.after_session(cfg, log))
+        answer = {"play": result, "runner": runner, "build": build, "save": which,
+                  "trouble": playthrough.trouble(cfg, who)}
         if cancel is not None and cancel.is_set():
             answer.update(cancelled=True, message="cancelled: the runner was closed")
         return answer
@@ -1328,7 +1350,7 @@ def _ready_made_status(cfg):
 def save_folder_in(folder, depth=3):
     """The data folder (the folder that holds 7952987A\\saves) at or just below a folder the user picked: the
     folder itself, 7952987A itself, or the one data folder found up to `depth` levels below (an unpacked download
-    often has a folder or two around it). None when there is none, or more than one."""
+    often has a folder or two around it). None when there is none. SetupError when there is more than one."""
     save = _module("save")
     folder = os.path.normpath(folder)
     if os.path.isdir(os.path.join(save.title_dir(folder), "saves")):
@@ -1353,7 +1375,9 @@ def save_folder_in(folder, depth=3):
         if found:
             break
         level = below
-    return found[0] if len(found) == 1 else None
+    if len(found) > 1:
+        raise SetupError("refused", "there is more than one save in %s. Pick the folder of one of them" % folder)
+    return found[0] if found else None
 
 
 def _latest_play_folder(cfg, runner):

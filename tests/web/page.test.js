@@ -346,7 +346,7 @@ async function started(hash, views, files) {
             headers: {get: header => (header === "X-Rbench-Start" ? world.start : "application/json")},
             json: async () => {
               const answer = name in world.answers ? world.answers[name] : {};
-              return typeof answer === "function" ? answer(JSON.parse(init.body)) : answer;
+              return typeof answer === "function" ? answer(init.body ? JSON.parse(init.body) : null) : answer;
             }};
   };
   const told = {};
@@ -1880,6 +1880,7 @@ async function pressing(tab, answers) {
                                   if (el.parentNode) el.parentNode.kids = el.parentNode.kids.filter(kid => kid !== el);
                                 },
                                 focus() { page.activeElement = el; },
+                                click() { el.heard.click[0]({currentTarget: el}); },
                                 contains: other => under(el).includes(other)});
     };
   }, scripts());
@@ -2268,6 +2269,321 @@ test("Runners: the box of a Play the page hears of late names its runner, whose 
   await world.time.tick(100);
   assert.deepStrictEqual(linesWith(world, "Play:"), ["Play: alder: running"]);
   assert.strictEqual(world.button("Update").getAttribute("aria-disabled"), null);
+});
+
+/** The answer of GET .../playthrough: nothing there, with what a test puts in. */
+const savesOf = (more, sources) => Object.assign({main: null, own: null, choice: null,
+  sources: Object.assign({runners: [], earlier: [], found: []}, sources)}, more);
+const slotOf = (title, day) => ({title, utc: `2026-12-${day}T20:00:00Z`});
+const savedOf = (title, day, more) => Object.assign(
+  {id: "M1", newest: slotOf(title, day), runner: "birch", backups: [], trouble: null}, more);
+
+test("Play: the menu begins with the save to go on with and offers only what is possible", () => {
+  const RB = load(["app.js", "views/runners.js"]);
+  const main = savedOf("The Bridge", 27, {backups: [
+    {id: "B1", utc: "2026-12-26T10:00:00Z", runner: "spruce", newest: slotOf("Free Roam", 25)}]});
+  const own = savedOf("Harbour", 18, {runner: "alder"});
+  const some = {runners: [{runner: "spruce", newest: slotOf("Old", 10)}],
+                earlier: [{id: "E1", runner: null, newest: slotOf("First", 9)}],
+                found: [{path: "C:\\x\\data", runner: "birch", copy: true, newest: slotOf("Races", 8)}]};
+  const asks = (state, id) => RB.playChoices(state, "alder").filter(one => !id || one.id === id);
+  const ids = state => asks(state).map(one => one.id).join(" ");
+  assert.strictEqual(ids(savesOf()), "new other separate");
+  assert.strictEqual(ids(savesOf({}, some)), "other new separate", "a save that is there comes before a new game");
+  assert.strictEqual(ids(savesOf({main, choice: "main"})), "main other new separate back");
+  assert.strictEqual(ids(savesOf({own, choice: "own"})), "own share other new");
+  assert.strictEqual(ids(savesOf({main, own, choice: "main"})), "main own other new back");
+  assert.strictEqual(ids(savesOf({main, own, choice: "own"})), "own main other new back");
+  const starts = (state, id) => plain(asks(state, id)[0].from.map(one => [one.save, one.start]));
+  const all = [["main", {runner: "spruce"}], ["main", {earlier: "E1"}], ["main", {folder: "C:\\x\\data"}],
+               ["main", {folder: null}]];
+  assert.deepStrictEqual(starts(savesOf({main, own, choice: "main"}, some), "other"),
+    [["main", {runner: "alder"}], ...all]);
+  assert.deepStrictEqual(starts(savesOf({own, choice: "own"}, some), "other"), all, "its own has its own line then");
+  assert.deepStrictEqual(starts(savesOf({own, choice: "own"}), "share"), [["main", {runner: "alder"}]]);
+  assert.deepStrictEqual(starts(savesOf({main, choice: "main"}), "separate"),
+    [["own", {main: true}], ["own", "new"], ["own", {folder: null}]]);
+  assert.deepStrictEqual(starts(savesOf({main, choice: "main"}), "back"), [["main", {backup: "B1"}]]);
+  const [first] = asks(savesOf({main, choice: "main"}));
+  assert.strictEqual(first.detail,
+    `The Bridge, ${RB.local(main.newest.utc)}, last played with birch. All runners share it.`);
+  const words = (state, id) => plain(asks(state, id)[0].from.map(one => one.words));
+  const at = (day, hour) => RB.local(`2026-12-${day}T${hour}:00:00Z`);
+  assert.deepStrictEqual(words(savesOf({main, choice: "main"}), "back"),
+    [`Backup of ${at(26, 10)}: Free Roam, ${at(25, 20)}, played with spruce`]);
+  assert.deepStrictEqual(words(savesOf({main, choice: "main"}, {earlier: [
+    {id: "E1", runner: "spruce", newest: slotOf("First", 19)}, {id: "E2", runner: null, newest: null}]}), "other"),
+    [`Earlier main save: First, ${at(19, 20)}, last played with spruce`, "Earlier main save: only its backups",
+     "A save from a folder"]);
+});
+
+test("Play: backups that can be read come first, those of a damaged save say so, and settings that go back too", () => {
+  const RB = load(["app.js", "views/runners.js"]);
+  const one = (id, hour, damaged) => ({id, utc: `2026-12-26T${hour}:00:00Z`, runner: null, damaged,
+                                       newest: slotOf("Free Roam", 25)});
+  const main = savedOf("The Bridge", 27, {backups: [one("B3", 12, true), one("B2", 11, false), one("B1", 10)]});
+  const own = savedOf("The Bridge", 27, {newest: null, backups: [one("A1", "09")]});
+  const from = state => RB.playChoices(state, "alder").find(item => item.id === "back").from;
+  assert.deepStrictEqual(plain(from(savesOf({main, own, choice: "main"})).map(item => [item.save, item.start.backup])),
+    [["main", "B2"], ["main", "B1"], ["main", "B3"], ["own", "A1"]]);
+  const [good, , bad, mine] = from(savesOf({main, own, choice: "main"}));
+  assert.deepStrictEqual([good, bad, mine].map(item => item.words.split(": ")[0]),
+    [`Main save. Backup of ${RB.local("2026-12-26T11:00:00Z")}`,
+     `Main save. Backup of ${RB.local("2026-12-26T12:00:00Z")}, damaged`,
+     `alder's own save. Backup of ${RB.local("2026-12-26T09:00:00Z")}`]);
+  assert.deepStrictEqual([/Each runner keeps its settings\.$/.test(good.hint),
+    /The settings of alder go back too\.$/.test(mine.hint)], [true, true]);
+  assert.match(RB.playChoices(savesOf({own, choice: "own"}), "alder")[0].detail,
+    /^No save is in it now, but it has backups\./);
+});
+
+/** The Runners tab with a runner whose Play menu is open; `state`: what rbench says of the saves. */
+async function playMenu(state) {
+  const world = await updating(), posted = [];
+  const back = () => world.under(world.document.getElementById("modalBack"));
+  world.answers["/api/runners/alder/playthrough"] = body => {
+    if (!body) return world.saves;
+    posted.push(body);
+    return body.action === "play" ? {task: "T1"} : {};
+  };
+  Object.assign(world, {saves: state, posted, menu: back,
+    inMenu: words => back().find(el => el.tag === "button" && wordsOf(el).join("") === words),
+    pick: async words => {
+      const label = back().find(el => el.tag === "label" && wordsOf(el)[0] === words);
+      label.children[0].heard.change[0]();
+      await settle();
+      return label.parentNode;
+    }});
+  await world.press("Play");
+  return world;
+}
+
+test("Play: Play and Enter go on with the save, and the keys are on the button for it", async () => {
+  const world = await playMenu(savesOf({main: savedOf("The Bridge", 27), choice: "main"}));
+  assert.strictEqual(world.document.activeElement, world.inMenu("Play"));
+  world.inMenu("Play").heard.click[0]();
+  await settle();
+  assert.deepStrictEqual(plain(world.posted),
+    [{main: "M1", action: "play", build: "v1.0.0", save: "main", start: null}]);
+  assert.deepStrictEqual([world.menu().length, linesWith(world, "Play: alder")], [0, ["Play: alder: running"]]);
+});
+
+test("Play: Enter on a choice plays it, and the menu says which main save it showed, also when none", async () => {
+  const world = await playMenu(savesOf());
+  const row = await world.pick("Start a new game");
+  world.under(row).find(el => el.tag === "input").heard.keydown[0]({key: "Enter"});
+  await settle();
+  assert.deepStrictEqual(plain(world.posted),
+    [{main: null, action: "play", build: "v1.0.0", save: "main", start: "new"}]);
+});
+
+test("Play: a menu whose answer comes late does not open over what the user went on to", async () => {
+  const world = await updating();
+  world.answers["/api/runners"] = [world.card("alder", ["v1.0.0"], null), world.card("birch", ["v1.0.0"], null)];
+  await world.openAgain();
+  const {get} = world.RB.api, open = [], waiting = {};
+  world.RB.api.get = path => !path.endsWith("/playthrough") ? get(path)
+    : new Promise(done => { waiting[path.split("/")[3]] = done; });
+  const titles = () => world.under(world.document.getElementById("modalBack")).filter(el => el.tag === "h1")
+    .flatMap(wordsOf);
+  const press = async id => {
+    const card = world.cards()[["alder", "birch"].indexOf(id)];
+    world.button("Play", card).heard.click[0]({});
+    await settle();
+  };
+  const answer = async id => { waiting[id](savesOf()); await settle(); open.push(titles().join()); };
+  await press("alder");
+  await press("birch");                                               // the newer press counts, whichever answers first
+  await answer("alder");
+  await answer("birch");
+  world.RB.closeModal();
+  await press("alder");
+  world.RB.modal(world.RB.h("div", null, world.RB.h("h1", null, "Another")));
+  await answer("alder");
+  world.RB.closeModal();
+  await press("alder");
+  world.window.location.hash = "#/settings";
+  await answer("alder");
+  assert.deepStrictEqual(open, ["", "Play birch", "Another", ""]);
+});
+
+test("Play: another save says what becomes of the main save, and a folder is looked at when it is picked", async () => {
+  const backups = [{id: "B1", utc: "2026-12-26T10:00:00Z", runner: null, newest: slotOf("Free Roam", 25)}];
+  const world = await playMenu(savesOf({main: savedOf("The Bridge", 27, {backups}), choice: "main"},
+    {earlier: [{id: "E1", runner: null, newest: slotOf("First", 9)}]}));
+  const kept = () => world.menu().filter(el => !el.hidden && el.tag === "p" && /stays whole/.test(el.textContent));
+  assert.strictEqual(kept().length, 0);
+  const row = await world.pick("Play another save");
+  assert.match(kept()[0].textContent, /The Bridge.*stays whole as an earlier main save/);
+  await world.pick("Go back to a backup");
+  assert.strictEqual(kept().length, 0, "a backup takes nothing's place");
+  await world.pick("Play another save");
+  const list = world.under(row).find(el => el.tag === "select");
+  list.value = "1";
+  list.heard.change[0]();
+  const said = () => world.under(row).filter(el => /break mt6/.test(el.attrs.class)).map(el => el.textContent);
+  const press = async words => {
+    world.inMenu(words).heard.click[0]();
+    for (let i = 0; i < 6; i++) await settle();
+  };
+  world.answers["/api/dialog/folder"] = {path: null};
+  await press("Play");                                            // no folder yet: it asks for one, and none is picked
+  assert.deepStrictEqual(world.posted, []);
+  const {post} = world.RB.api;
+  world.RB.api.post = async (path, body) => {
+    if (path === "/api/setup/save" && body.folder === "C:\\x\\none") {
+      throw Object.assign(new Error("no save"), {code: "not_found"});
+    }
+    if (path === "/api/setup/save" && body.folder === "C:\\x\\two") {
+      throw Object.assign(new Error("there is more than one save in C:\\x\\two"), {code: "refused"});
+    }
+    return post(path, body);
+  };
+  world.answers["/api/dialog/folder"] = {path: "C:\\x\\none"};
+  await press("Browse");
+  assert.match(said()[0], /^No save was found in C:\\x\\none\./);
+  world.answers["/api/dialog/folder"] = {path: "C:\\x\\two"};
+  await press("Play");                                            // no save there, so it asks again
+  assert.deepStrictEqual([said()[0], world.posted.length], ["There is more than one save in C:\\x\\two.", 0]);
+  await press("Play");
+  assert.strictEqual(world.posted.length, 0);
+  world.answers["/api/dialog/folder"] = {path: "C:\\x\\old"};
+  world.answers["/api/setup/save"] = {slots: [slotOf("Races", 8)], folder: "C:\\x\\old\\data"};
+  await press("Browse");
+  assert.match(said()[0], /^Races, .*, in C:\\x\\old\./);
+  await press("Play");
+  assert.deepStrictEqual(plain(world.posted),
+    [{main: "M1", action: "play", build: "v1.0.0", save: "main", start: {folder: "C:\\x\\old"}}]);
+});
+
+/** What GET .../playthrough says after a session of `runner` that lost a slot, and the title of its line. */
+const lostOf = (runner, backup) => ({runner, backup, utc: "2026-12-27T21:00:00Z", damaged: [],
+                                     lost: [Object.assign({slot: true}, slotOf("Free Roam", 25))]});
+const LOST = "Since a session with alder a save is missing in your main save";
+const DONE = "Your save is as it was before that session";
+
+test("Play: a session that left the save worse is said in the menu, one press goes back", async () => {
+  const bad = savesOf({main: savedOf("The Bridge", 27, {trouble: lostOf("alder", "B1")}), choice: "main"});
+  const world = await playMenu(bad);
+  const said = () => wordsOf(world.menu()[0]).filter(line => line === LOST).length;
+  assert.strictEqual(said(), 1);
+  assert.strictEqual(world.document.activeElement, world.inMenu("Play"), "it does not take the keys");
+  const {post} = world.RB.api;
+  world.RB.api.post = (path, body) => {
+    world.saves = savesOf({main: savedOf("The Bridge", 27), choice: "main"});
+    return post(path, body);
+  };
+  world.inMenu("Go back").heard.click[0]();
+  await settle();
+  assert.deepStrictEqual(plain(world.posted), [{main: "M1", action: "restore", save: "main", backup: "B1"}]);
+  assert.deepStrictEqual([said(), world.toasts], [0, ["good: " + DONE]]);
+});
+
+test("Play: a session that left the save worse is said in its box, until the save is played or put back", async () => {
+  const saves = (trouble, title) => savesOf({main: savedOf(title || "The Bridge", 27, {trouble}), choice: "main"});
+  const world = await playMenu(saves(null)), trouble = lostOf("alder", "B1");
+  world.RB.closeModal();
+  const ended = async task => {
+    world.saves = saves(trouble);
+    world.toasts.length = world.posted.length = 0;
+    world.say("task_started", {task, kind: "play", runner: "alder"});
+    await world.time.tick(100);
+    await world.ends(task, "ok", null, {runner: "alder", save: "main", trouble});
+    assert.deepStrictEqual([world.toasts, linesWith(world, LOST)], [["warn: " + LOST], [LOST]]);
+  };
+  await ended("T7");
+  await world.openAgain();                                        // the page is loaded again: it still holds
+  assert.deepStrictEqual(linesWith(world, LOST), [LOST]);
+  await world.press("Go back");
+  assert.deepStrictEqual(plain(world.posted), [{main: "M1", action: "restore", save: "main", backup: "B1"}]);
+  assert.deepStrictEqual([linesWith(world, LOST), linesWith(world, DONE)], [[], [DONE]]);
+  for (const now of [null, lostOf("birch", "B2")]) {              // gone back since, or another session played on
+    world.saves = saves(now);
+    await world.openAgain();
+    assert.deepStrictEqual([linesWith(world, "Play: alder"), linesWith(world, "session with")],
+      [["Play: alder: ok"], []]);
+  }
+  world.RB.dismissTask("T7");
+  await world.openAgain();
+  await ended("T8");
+  world.saves = saves(lostOf("birch", "B2"));                     // the box stood there meanwhile: nothing is done
+  await world.press("Go back");
+  assert.deepStrictEqual([world.posted, linesWith(world, LOST), linesWith(world, "Nothing was done").length],
+    [[], [], 1]);
+  world.RB.dismissTask("T8");
+  await world.openAgain();
+  await ended("T9");
+  await world.press("Play");                                      // and the next play takes it away
+  world.inMenu("Play").heard.click[0]();
+  await settle();
+  assert.deepStrictEqual(linesWith(world, LOST), []);
+});
+
+test("Play: what is said of a save that is damaged, of one that is missing too, and of a part that is no slot", () => {
+  const RB = load(["app.js", "views/runners.js"]);
+  const lost = lostOf("alder", "B1").lost, part = {title: "Player", utc: null, slot: false};
+  const words = (more, save, id) => RB.troubleWords(Object.assign(lostOf("alder", "B1"), {lost: []}, more), save, id);
+  const back = `"Go back" makes it what it was on ${RB.local("2026-12-27T21:00:00Z")}, before that session.`;
+  const [title, detail] = words({damaged: lost}, "own", "birch");
+  assert.strictEqual(title, "A session with alder left birch's own save damaged");
+  assert.strictEqual(detail, `Cannot be read any more: Free Roam, ${RB.local("2026-12-25T20:00:00Z")}. ${back} `
+    + "The settings of birch go back too. What is there now is kept as a backup.");
+  const both = words({damaged: lost, lost: [Object.assign({slot: true}, slotOf("Harbour", 20))]}, "main", "birch");
+  assert.strictEqual(both[0], "A session with alder left your main save damaged");
+  assert.match(both[1], /^Cannot be read any more: Free Roam, .*\. Missing: Harbour, /);
+  assert.ok(![both[1], words({lost: [part]}, "main", "birch")[1]].some(text => /all is well|settings/.test(text)));
+  assert.match(words({lost: [part]}, "main", "birch")[1], /^A part that the game needs is missing/);
+  assert.match(words({lost: [part, ...lost]}, "main", "birch")[1], /Free Roam.*A part that the game needs/);
+});
+
+test("Main save, under More: the backups of the main save and of the runner's own, each put back where it belongs",
+  async () => {
+    const kept = (id, runner) => ({backups: [
+      {id, runner, utc: "2026-12-26T10:00:00Z", bytes: 1000, newest: slotOf("Free Roam", 25)}]});
+    const world = await playMenu(savesOf({choice: "main", main: savedOf("The Bridge", 27, kept("B1", "spruce")),
+                                          own: savedOf("Harbour", 18, kept("B2", "alder"))}));
+    world.RB.closeModal();
+    const press = async (words, last) => {
+      const all = world.menu().filter(el => el.tag === "button" && wordsOf(el).join("") === words);
+      all[last ? all.length - 1 : 0].heard.click[0]();
+      for (let i = 0; i < 6; i++) await settle();
+    };
+    const [slot, saved] = [slotOf("Free Roam", 25), world.RB.local("2026-12-25T20:00:00Z")];
+    for (const [last, save, backup] of [[false, "main", "B1"], [true, "own", "B2"]]) {
+      await world.press("Main save");
+      assert.deepStrictEqual(world.menu().flatMap(wordsOf).filter((line, i, all) => line.startsWith(slot.title)
+        && all.indexOf(line) === i), [`Free Roam, ${saved}, played with spruce`, `Free Roam, ${saved}`]);
+      await press("Restore", last);                               // asked first, in a dialog over this one
+      await press("Restore", true);
+      assert.deepStrictEqual(plain(world.posted.splice(0)), [{main: "M1", action: "restore", save, backup}]);
+      assert.strictEqual(world.menu().length, 0);
+    }
+    const gone = Object.assign(kept("B2", "alder"), {newest: null});
+    world.saves = savesOf({choice: "own", own: savedOf("Harbour", 18, gone)});
+    await world.press("Main save");
+    assert.ok(world.menu().flatMap(wordsOf).includes("No save is in it now, but it has backups"));
+    world.RB.closeModal();
+    world.saves = savesOf();
+    await world.press("Main save");
+    assert.strictEqual(world.toasts.pop(),
+      "info: There is no main save yet, and alder has none of its own. Play makes one.");
+  });
+
+test("Lab testing: a Play there says too that its session left the save worse", async () => {
+  const trouble = lostOf("alder", "B1");
+  const world = await pressing("lab/test/b1", {"/api/runners": [RUNNERS[0]],
+    "/api/timed": {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60}, countdown: {default: 10}},
+    "/api/lab/builds": {builds: [{id: "b1", name: "alder", playable: true, testers: 1, wanted: 0}]},
+    "/api/runners/alder/playthrough": savesOf({main: savedOf("The Bridge", 27, {trouble}), choice: "main"})});
+  world.RB.playMain = async (runner, startTask) => startTask({task: "T1"}, `Play: ${runner.id}`);
+  await world.press("Play");
+  world.answers["/api/tasks"] = [{id: "T1", kind: "play", runner: "alder", status: "ok",
+                                  result: {runner: "alder", save: "main", trouble}}];
+  world.streams[0].send({seq: 1, type: "task_started", t: 1, data: {task: "T1", kind: "play", runner: "alder"}});
+  world.streams[0].send({seq: 2, type: "task_finished", t: 1, data: {task: "T1", status: "ok", message: null}});
+  await world.time.tick(2000);
+  await settle();
+  assert.strictEqual(linesWith(world, "a save is missing in your main save").length, 1);
 });
 
 test("Runners: no toast of a task whose runner was removed meanwhile", async () => {
