@@ -42,7 +42,7 @@ import shutil
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import fetch, fileio, paths, unpack
+from . import events, fetch, fileio, paths, unpack
 
 PINS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runtimes.json")
 SCHEMA = "rbench-runtimes-1"
@@ -295,7 +295,7 @@ def runtimes_status(cfg, pins=None, vendor=None):
         if not is_needed:
             detail = _not_needed_text(vendor)
         elif verified:
-            detail = "verified %s" % state["items"][name].get("verified_utc", "")
+            detail = "verified %s" % events.utc_words(state["items"][name].get("verified_utc", ""))
         elif installed:
             detail = "changed or not verified since it was installed: verify it, or download it again"
         else:

@@ -10,6 +10,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
+// The page shows the PC's own time. The tests have one zone, whatever the machine's is: one that is never at UTC, so
+// that a time which is still in UTC is seen, and whose clocks change.
+process.env.TZ = "Europe/Berlin";
+
 const WEB = process.env.RBENCH_WEB || path.join(__dirname, "..", "..", "rbench", "web");
 const EXAMPLES = process.env.RBENCH_EXAMPLES || path.join(__dirname, "..", "fixtures", "advanced", "examples");
 

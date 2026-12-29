@@ -120,7 +120,8 @@
     const fill = (understood, selected) => {
       // While the settings' base cannot be used, the select shows what the rows are set against instead.
       choices = A.baseChoices(data.baseProblem() ? null : data.settings.base, understood, selected);
-      RB.fill(select, choices.options.map(([value, words]) => h("option", {value}, words)));
+      RB.fill(select, choices.options.map(([value, words]) =>
+        h("option", {value, title: RB.utc(choices.bases[value].id)}, words)));
       select.value = choices.value;
     };
     const ask = async () => {

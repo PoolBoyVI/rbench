@@ -241,10 +241,11 @@ test("a timed run in the map and in Watched runs: a scene the player named, no z
   assert.deepStrictEqual(plain(X.mapMove(X.mapRows(runs, zones, [1, 2]), {run: A2, zone: 1}, "ArrowUp")),
                          {run: T1, zone: null});
   // Watched runs: the second line names the scene where a flight's names its zone.
-  assert.strictEqual(X.whenWords(runs[0], 1), "12-25 00:14 \u00b7 Beach");
-  assert.strictEqual(X.whenWords(Object.assign({}, runs[0], {scene: null}), 1), "12-25 00:14 \u00b7 timed run");
-  assert.strictEqual(X.whenWords(runs[1], 2), "12-01 10:20 \u00b7 zone 2");
-  assert.strictEqual(X.whenWords(runs[1], null), "12-01 10:20");
+  assert.strictEqual(X.whenWords(runs[0], 1), "12-25 01:14 \u00b7 Beach");
+  assert.strictEqual(X.whenWords(Object.assign({}, runs[0], {scene: null}), 1), "12-25 01:14 \u00b7 timed run");
+  assert.strictEqual(X.whenWords(runs[1], 2), "12-01 11:20 \u00b7 zone 2");
+  assert.strictEqual(X.whenWords(runs[1], null), "12-01 11:20");
+  assert.strictEqual(X.whenWords(Object.assign({}, runs[1], {cell: {created_utc: null}}), null), "-");
 });
 
 test("how a cell of the map reads: the step by the size, no colour where the conditions differ", () => {

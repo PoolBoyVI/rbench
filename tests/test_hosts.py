@@ -146,6 +146,17 @@ class HostSyncTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(folder, "xinput1_4.dll")))   # an exact copy again
         self.assertEqual(hosts.host_status(self.cfg, "alder", "shvi")["state"], "current")
 
+    def test_the_state_says_when_the_copy_was_made(self):
+        folder = os.path.join(self.work, "hosts", "alder-shvi")
+        write(os.path.join(folder, "alder.exe"), b"MZ fake runner one")
+        for made_of, state, said in ((b"MZ fake runner one", "current", "copy of 2026-12-29 13:05 UTC"),
+                                     (b"MZ fake runner two", "stale", "the installed exe has changed since the copy of "
+                                                                      "2026-12-29 13:05 UTC")):
+            record = {"copied_utc": "2026-12-29T13:05:12Z", "exe_sha256": hashlib.sha256(made_of).hexdigest()}
+            write(os.path.join(folder, hosts.RECORD_NAME), json.dumps(record).encode())
+            status = hosts.host_status(self.cfg, "alder", "shvi")
+            self.assertEqual((status["state"], status["detail"]), (state, said))
+
     def test_a_changed_host_exe_is_copied_again(self):
         hosts.sync_host(self.cfg, "alder", "shvi")
         write(os.path.join(self.work, "hosts", "alder-shvi", "alder.exe"), b"tampered")
@@ -288,7 +299,9 @@ class LibraryHostTest(unittest.TestCase):
                                          os.path.join("shader-replace", "nvidia-od", "constructed-b.bin"),
                                          os.path.join("D3D12", "D3D12Core.dll"), os.path.join("D3D12", "LICENSE.txt"),
                                          os.path.join("D3D12", "LICENSE-CODE.txt")]))
-        self.assertEqual(hosts.host_status(self.cfg, self.runner, self.key, "shvi")["state"], "current")
+        status = hosts.host_status(self.cfg, self.runner, self.key, "shvi")
+        self.assertEqual(status["state"], "current")
+        self.assertRegex(status["detail"], r"^copy of \d{4}-\d\d-\d\d \d\d:\d\d UTC$")
 
     def test_the_path_is_stable_and_a_current_host_is_not_copied(self):
         first = hosts.sync_host(self.cfg, self.runner, self.key, "shvi")

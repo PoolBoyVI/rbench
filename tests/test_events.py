@@ -16,6 +16,23 @@ import core_support
 from rbench import events
 
 
+class Times(unittest.TestCase):
+    def test_a_time_of_any_zone_is_kept_in_utc(self):
+        for text, kept in (("2026-01-31T12:00:00Z", "2026-01-31T12:00:00Z"),
+                           ("2026-01-31T00:30:00.250+01:00", "2026-01-30T23:30:00Z"),
+                           ("2026-10-25T02:10:00-05:30", "2026-10-25T07:40:00Z")):
+            self.assertEqual(events.as_utc(text), kept)
+        for nothing in (None, 5, "", "soon", "2026-01-31", "2026-01-31T12:00:00", "2026-02-30T12:00:00Z",
+                        "0001-01-01T00:00:00+01:00"):
+            self.assertIsNone(events.as_utc(nothing), nothing)
+
+    def test_a_sentence_says_a_time_in_the_one_form_that_the_window_knows(self):
+        self.assertEqual(events.utc_words("2026-01-31T12:00:59Z"), "2026-01-31 12:00 UTC")
+        self.assertEqual(events.utc_words("2026-01-31T00:30:00+01:00"), "2026-01-30 23:30 UTC")
+        for other in ("?", "", "soon"):
+            self.assertEqual(events.utc_words(other), other)
+
+
 class EmitterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = core_support.temp_dir()

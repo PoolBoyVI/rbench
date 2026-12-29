@@ -40,6 +40,23 @@ def utc_now():
     return now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000)
 
 
+def as_utc(text):
+    """A time that names its zone (2026-01-31T13:00:00+01:00) as rbench keeps times: 2026-01-31T12:00:00Z. None for
+    anything else."""
+    try:
+        found = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+        return found.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if found.tzinfo else None
+    except (AttributeError, ValueError, OverflowError):
+        return None
+
+
+def utc_words(text):
+    """A kept time as rbench's sentences say it: 2026-01-31 12:00 UTC. The window shows a time of this form as the
+    PC's own (RB.said in web/app.js), so every sentence that can come to the window has it so."""
+    kept = as_utc(text)
+    return kept[:16].replace("T", " ") + " UTC" if kept else str(text)
+
+
 class Emitter:
     """One stream of events. Thread-safe: the job thread, task threads and the API thread may all use it.
 

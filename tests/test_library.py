@@ -1347,7 +1347,8 @@ class Releases(ServerBase):
             record = library.get_runner(self.cfg, "alder")
             self.assertIsNone(record["update"]["available"])
             self.assertTrue(record["unavailable_since"])
-            self.assertIn("its builds stay usable", record["update"]["results"][0]["error"])
+            self.assertRegex(record["update"]["results"][0]["error"], r"; its builds stay usable \(unavailable since "
+                             r"\d{4}-\d\d-\d\d \d\d:\d\d UTC\)$")
 
 
 # ---------------------------------------------------------------- way 2: a release on another site

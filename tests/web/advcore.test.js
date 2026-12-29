@@ -445,7 +445,7 @@ const column = (id, type, title, unit) => ({id, title: title || id, unit: unit |
 const COLUMNS = {
   stutters: column("stutters", "number", "Stutters"), fps: column("fps", "number", "Frame rate", "fps"),
   lost: column("stutter_lost_ms", "number", "Time lost to stutters", "ms"),
-  date: column("created_utc", "time", "Date (UTC)"), runner: column("runner", "text", "Runner"),
+  date: column("created_utc", "time", "Date"), runner: column("runner", "text", "Runner"),
   preset: column("preset", "text", "Preset"), label: column("label", "text", "Label"),
   zones: column("zones", "list", "Zones flown"), warm: column("warm_lap", "bool", "Warm lap"),
   word: column("change_word", "text", "Against the base"), weather: column("cond_weather", "text", "Weather"),
@@ -458,10 +458,10 @@ test("a filter reads as its chip says it, for every condition the editor offers"
   assert.strictEqual(words("fps", "between", [40, 60], COLUMNS.fps), "Frame rate (fps) is between 40 and 60");
   assert.strictEqual(words("stutters", "eq", 0, COLUMNS.stutters), "Stutters is exactly 0");
   assert.strictEqual(words("stutters", "unknown", null, COLUMNS.stutters), "Stutters is not known");
-  assert.strictEqual(words("created_utc", "ge", "2026-12-01", COLUMNS.date), "Date (UTC) is from 2026-12-01");
-  assert.strictEqual(words("created_utc", "le", "2026-12-24", COLUMNS.date), "Date (UTC) is until 2026-12-24");
+  assert.strictEqual(words("created_utc", "ge", "2026-12-01", COLUMNS.date), "Date is from 2026-12-01");
+  assert.strictEqual(words("created_utc", "le", "2026-12-24", COLUMNS.date), "Date is until 2026-12-24");
   assert.strictEqual(words("created_utc", "between", ["2026-12-01", "2026-12-24"], COLUMNS.date),
-    "Date (UTC) is between 2026-12-01 and 2026-12-24");
+    "Date is between 2026-12-01 and 2026-12-24");
   assert.strictEqual(words("runner", "in", ["alder", "birch"], COLUMNS.runner), "Runner is alder or birch");
   assert.strictEqual(words("preset", "is_not", "b", COLUMNS.preset), "Preset is not b");
   assert.strictEqual(words("label", "contains", "night", COLUMNS.label), "Label contains night");
@@ -704,7 +704,7 @@ test("the entries of the select Base", () => {
   assert.strictEqual(first.value, "build_before");
   assert.deepStrictEqual(first.options, [
     ["build_before", "The build before (same runner)"], ["previous", "The run before (same build)"],
-    ["this_run", "This run: alder v1.1.0, 2026-12-01 10:20"], ["this_build", "This build: alder v1.1.0"]]);
+    ["this_run", "This run: alder v1.1.0, 2026-12-01 11:20"], ["this_build", "This build: alder v1.1.0"]]);
   assert.deepStrictEqual(first.bases.this_run, {kind: "run", id: selected.run});
   assert.deepStrictEqual(first.bases.this_build, {kind: "build", runner: "alder", build: "rel-v1.1.0-1a1a1a1a"});
   assert.deepStrictEqual(first.bases.build_before, {kind: "build_before"});
@@ -717,7 +717,7 @@ test("the entries of the select Base", () => {
   const chosen = plain(A.baseChoices(run, named, selected));
   assert.strictEqual(chosen.value, "run");
   assert.deepStrictEqual(chosen.options.map(entry => entry[1]).slice(2),
-    ["Run: alder v1.0.0, 2026-12-01 10:00", "This run: alder v1.1.0, 2026-12-01 10:20", "This build: alder v1.1.0"]);
+    ["Run: alder v1.0.0, 2026-12-01 11:00", "This run: alder v1.1.0, 2026-12-01 11:20", "This build: alder v1.1.0"]);
   assert.deepStrictEqual(chosen.bases.run, run);
   // the selected run is the base itself: it is not offered a second time; before the answer came, its id stands
   const own = plain(A.baseChoices({kind: "run", id: selected.run}, null, selected));
@@ -728,12 +728,12 @@ test("the entries of the select Base", () => {
   const understood = Object.assign({build_label: "v1.1.0 (release, exe 1a1a1a1a)", runs: 4}, build);
   const ofBuild = plain(A.baseChoices(build, understood, selected));
   assert.deepStrictEqual(ofBuild.options.map(entry => entry[1]).slice(2),
-    ["Build: alder v1.1.0", "This run: alder v1.1.0, 2026-12-01 10:20"]);
+    ["Build: alder v1.1.0", "This run: alder v1.1.0, 2026-12-01 11:20"]);
   assert.strictEqual(ofBuild.value, "build");
   // while the engine still reads the runs it has no label for the build yet: the build's key stands, nothing breaks
   const unread = plain(A.baseChoices(build, Object.assign({build_label: null, runs: 0}, build), selected));
   assert.deepStrictEqual(unread.options.map(entry => entry[1]).slice(2),
-    ["Build: alder rel-v1.1.0-1a1a1a1a", "This run: alder v1.1.0, 2026-12-01 10:20"]);
+    ["Build: alder rel-v1.1.0-1a1a1a1a", "This run: alder v1.1.0, 2026-12-01 11:20"]);
   assert.strictEqual(unread.value, "build");
 });
 

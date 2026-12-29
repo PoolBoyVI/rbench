@@ -19,7 +19,7 @@ import json
 import os
 import time
 
-from . import winutil
+from . import events, winutil
 
 LOCK_NAME = "LIVE-RUN.lock"
 JOB_LOCK_NAME = "LIVE-JOB.lock"
@@ -54,7 +54,7 @@ class LockHeld(LockError):
         self.path = path
         self.info = info or {}
         LockError.__init__(self, "%s is held by process %s (runner %s, since %s)" % (
-            path, self.info.get("pid", "?"), self.info.get("runner", "?"), self.info.get("utc", "?")))
+            path, self.info.get("pid", "?"), self.info.get("runner", "?"), events.utc_words(self.info.get("utc", "?"))))
 
 
 def lock_path(work_dir):

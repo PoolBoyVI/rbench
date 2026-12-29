@@ -218,7 +218,7 @@
           D.letterBox(run.label || A.LETTERS[n]), run.left_out ? null : D.key(shapeOf(id), colorOf(id)),
           info.runner ? [h("b", null, RB.nameOf(info.runner, info.runner_name)),
                          RB.buildText(info.runner, info.build_label)] : h("b", {class: "mono"}, id),
-          info.created_utc ? h("span", {class: "muted small"}, RB.stamp(info.created_utc)) : null,
+          info.created_utc ? h("span", {class: "muted small"}, RB.time(info.created_utc)) : null,
           O.tagsOf(entry).map(tagEl), run.left_out ? h("span", {class: "small"}, run.left_out) : null,
           // which run it is that has no frames to lay over the others (the engine's sentence for that state)
           ["none", "live"].includes(info.frames_state) && st.states[info.frames_state]

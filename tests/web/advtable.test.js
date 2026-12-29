@@ -15,7 +15,7 @@ const column = (id, type, level, unit, title) => (
 /** A columns answer in small: what the engine says of its columns, and which it shows at first. */
 const INFO = {
   columns: [
-    column("created_utc", "time", "run", null, "Date (UTC)"), column("runner", "text", "run", null, "Runner"),
+    column("created_utc", "time", "run", null, "Date"), column("runner", "text", "run", null, "Runner"),
     column("build_label", "text", "run"), column("label", "text", "run"), column("zones", "list", "run"),
     column("zone", "number", "zone"), column("pass", "number", "zone"), column("verdict", "text", "run"),
     column("warm_lap", "bool", "run"), column("fps", "number", "both", "fps", "Frame rate"),
@@ -297,8 +297,7 @@ test("a filter in the page's units and in the engine's", () => {
     {key: "stutters", op: "ge", value: 4});
   assert.strictEqual(own.filterWords({key: "stutters", op: "ge", value: 1}, byId("stutters")),
     "Stutters is at least 1");
-  // A day is sent as the day, whatever the field handed over: the engine cuts every stamp to the day it is asked
-  // with, so "until" takes in the whole of it and "between" both of its days (no end-of-day stamp is added).
+  // A day is kept as the day, whatever the field handed over.
   assert.strictEqual(own.kept({key: "created_utc", op: "ge", value: "2026-12-01"}, date).value, "2026-12-01");
   assert.strictEqual(own.kept({key: "created_utc", op: "le", value: "2026-12-01"}, date).value, "2026-12-01");
   assert.strictEqual(own.kept({key: "created_utc", op: "le", value: "2026-12-01T10:00:00Z"}, date).value, "2026-12-01");
@@ -306,7 +305,7 @@ test("a filter in the page's units and in the engine's", () => {
   assert.deepStrictEqual(plain(own.kept(days, date).value), ["2026-12-01", "2026-12-03"]);
   const until = {key: "created_utc", op: "le", value: "2026-12-01"};
   assert.strictEqual(own.shown(until, date).value, "2026-12-01");
-  assert.strictEqual(own.filterWords(until, date), "Date (UTC) is until 2026-12-01");
+  assert.strictEqual(own.filterWords(until, date), "Date is until 2026-12-01");
   // What was kept comes back into the editor as it was typed, and out of it as it was kept.
   const between = {key: "created_utc", op: "between", value: ["2026-12-01", "2026-12-03"]};
   for (const [filter, of] of [[until, date], [{key: "vram_mb", op: "ge", value: 7782.4}, vram], [between, date]]) {
@@ -323,6 +322,43 @@ test("a filter in the page's units and in the engine's", () => {
   assert.deepStrictEqual(plain(own.kept({key: "fps", op: "unknown", value: "12"}, byId("fps"))),
     {key: "fps", op: "unknown", value: null});
 });
+
+test("a day of a filter is the PC's own day, from its first second to its last, asked in UTC as the engine has it",
+  () => {
+    const {own} = page();
+    const asked = (op, value) => plain(own.asked({key: "created_utc", op, value}, byId("created_utc"))).value;
+    assert.strictEqual(asked("ge", "2026-12-01"), "2026-11-30T23:00:00");
+    assert.strictEqual(asked("le", "2026-12-01"), "2026-12-01T22:59:59");
+    assert.deepStrictEqual(asked("between", ["2026-07-01", "2026-07-03"]),
+      ["2026-06-30T22:00:00", "2026-07-03T21:59:59"]);
+    // The clocks change: a day of 23 hours and one of 25.
+    assert.deepStrictEqual(asked("between", ["2026-03-29", "2026-03-29"]),
+      ["2026-03-28T23:00:00", "2026-03-29T21:59:59"]);
+    assert.deepStrictEqual(asked("between", ["2026-10-25", "2026-10-25"]),
+      ["2026-10-24T22:00:00", "2026-10-25T22:59:59"]);
+    // The table and the filter say the same day of a run: the engine cuts its stamp to the length it is asked with.
+    const inDay = (stamp, day) => stamp.slice(0, 19) >= asked("ge", day) && stamp.slice(0, 19) <= asked("le", day);
+    for (const [stamp, day] of [["2026-11-30T22:59:59Z", "2026-11-30"], ["2026-11-30T23:00:00Z", "2026-12-01"],
+                                ["2026-12-01T22:59:59Z", "2026-12-01"], ["2026-12-01T23:00:00Z", "2026-12-02"]]) {
+      assert.ok(own.cellWords(byId("created_utc"), stamp).startsWith(day), stamp);
+      for (const other of ["2026-11-30", "2026-12-01", "2026-12-02"]) {
+        assert.strictEqual(inDay(stamp, other), other === day, `${stamp} on ${other}`);
+      }
+    }
+    // A file changed by hand: the day is what the chip says, and what is no day is asked as it is.
+    assert.strictEqual(asked("le", "2026-12-01T10:00:00Z"), "2026-12-01T22:59:59");
+    assert.strictEqual(asked("ge", "winter"), "winter");
+    assert.strictEqual(asked("known", null), null);
+    // West of UTC the last day of all ends in the year 10000, which would come before every run's stamp as a text.
+    const zone = process.env.TZ;
+    process.env.TZ = "America/New_York";
+    try {
+      assert.deepStrictEqual([asked("le", "9999-12-30"), asked("le", "9999-12-31")],
+        ["9999-12-31T04:59:59", "9999-12-31"]);
+    } finally {
+      process.env.TZ = zone;
+    }
+  });
 
 test("is exactly finds the figure the table shows", () => {
   const {own} = page();
@@ -376,7 +412,7 @@ test("a cell's words", () => {
   assert.strictEqual(own.cellWords(byId("vram_mb"), 7782.4), "7.6");              // MB, shown in GB
   assert.strictEqual(own.cellWords(byId("warm_lap"), true), "yes");
   assert.strictEqual(own.cellWords(byId("warm_lap"), false), "no");
-  assert.strictEqual(own.cellWords(byId("created_utc"), "2026-12-05T18:30:00Z"), "2026-12-05 18:30");
+  assert.strictEqual(own.cellWords(byId("created_utc"), "2026-12-05T18:30:00Z"), "2026-12-05 19:30");
   assert.strictEqual(own.cellWords(byId("zones"), [1, 2, 3, 4, 5, 6]), "1-6");
   assert.strictEqual(own.cellWords(byId("label"), "night flight"), "night flight");
   // What the engine does not know is a dash, whatever the column.
@@ -384,7 +420,7 @@ test("a cell's words", () => {
   // A column's full name, for the chooser and the filter editor: memory is shown in GB.
   assert.strictEqual(own.fullName(byId("fps")), "Frame rate (fps)");
   assert.strictEqual(own.fullName(byId("vram_mb")), "Video memory (game, GB)");
-  assert.strictEqual(own.fullName(byId("created_utc")), "Date (UTC)");
+  assert.strictEqual(own.fullName(byId("created_utc")), "Date");
 });
 
 test("what a cell without a figure says, from the answer the row stands in", () => {

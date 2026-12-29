@@ -437,12 +437,12 @@
       const answer = st.frames || st.candles;
       RB.fill(strip, RB.rn(run.runner, null, RB.nameOf(run.runner, run.runner_name)),
         h("span", null, RB.buildText(run.runner, run.build_label)),
-        h("span", {class: "muted small"}, (row && row.preset ? "preset " + row.preset + " \u00b7 " : "")
-          + RB.stamp(run.created_utc) + " UTC"),
+        h("span", {class: "muted small"}, row && row.preset ? "preset " + row.preset + " \u00b7 " : null,
+          RB.time(run.created_utc)),
         RB.verdictBadge(run.verdict, run.status),
         F.notesOf(answer).map(note => h("span", {class: "tag warn"}, note)), letter,
         // the sign of a change that Compare would not rank is hollow here too, as in every table of the page
-        row ? h("span", {class: "adv-selwords"}, !mark ? null
+        row ? h("span", {class: "adv-selwords", title: RB.utc(((change || {}).against || {}).created_utc)}, !mark ? null
           : h("span", {class: "adv-change" + (change.marked ? " differs" : "")}, D.changeMark(mark)),
           F.changeLine(change)) : null);
     }

@@ -22,6 +22,12 @@ a table view; the tabs and all controls can be reached with the keyboard (Tab an
 title profile, save), the latest comparison as bars, the most recent runs, and your runners with update badges.
 "New benchmark" opens the Run tab.
 
+A date or time in the window is your PC's own, written as `2026-12-29 14:05`. The names of run folders, the reports,
+exports and logs, and the command line stay in UTC, which is the same everywhere, and so do the lines of a log that a
+check quotes under "Details". Point at a time in a table to read it in UTC and find its folder. In the night the clocks
+go back one hour comes twice, and two runs an hour apart can show the same time; their UTC times differ. The two
+narrow lists of the Advanced tab leave out the year.
+
 rbench looks for a new version of itself when it starts, at most once in 24 hours. When it finds one, a line above
 every tab says so, now and at every later start, until you have installed it. "Check now" in [Settings](#settings)
 looks at any time, except during a run. With the check switched off there, a start does not look and shows no line.
@@ -88,7 +94,7 @@ wizard again on the next start.
    runner can take 20 minutes or more, because its shaders are built first, and it may not count: then run the check
    again. A failure names the step, and "Open run" shows what went wrong. The step has its tick when the last check
    counts (valid, with or without warnings). "Skip (not checked)" is allowed. The check's run is kept with the label
-   "setup check". The setup shows its times in UTC.
+   "setup check".
 9. **Done.** A summary, "Add more runners" and "Run a benchmark".
 
 ## Runners
@@ -468,7 +474,7 @@ rule.
 
 ## Results
 
-The history lists every run on this PC: date (UTC), runner, build, preset, zones, label, verdict and mean of zones,
+The history lists every run on this PC: date, runner, build, preset, zones, label, verdict and mean of zones,
 with filters for runner, preset and verdict and a label search.
 
 A run's page shows:
@@ -549,8 +555,8 @@ shows its zones.
   second or a third column. rbench sorts all rows that match, not only the rows shown.
 - **Filters.** "+ Add filter" asks for a column, a condition and a value, for example "Stutters is at least 1".
   Every filter stands as a chip that can be changed or removed. "is exactly" finds the figure as the table shows
-  it: "Frame rate (fps) is exactly 65.18" finds the row that reads 65.18. The search field finds a label, a build
-  or a runner.
+  it: "Frame rate (fps) is exactly 65.18" finds the row that reads 65.18. A day is a day of your PC's own time, and
+  "Date is until 2026-12-24" takes in all of it. The search field finds a label, a build or a runner.
 - **Filter sets.** "Filter set" holds five sets of rbench ("All runs", "All zones", "Stutters first", "Shaders
   being built in the measured lap", "Slower than the base") and up to 30 of your own: "Save set" keeps the filters,
   the kind of row, the sorting and the columns under a name. The name reads " (changed)" when the table no longer

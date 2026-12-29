@@ -47,8 +47,8 @@ import threading
 import time
 import traceback
 
-from . import (__version__, advlive, config, datadir, display, fileio, hosts, inputs, lock, memory, paths, providers,
-               route, runners, shots, streamline, supervise, virage, weather, winutil)
+from . import (__version__, advlive, config, datadir, display, events, fileio, hosts, inputs, lock, memory, paths,
+               providers, route, runners, shots, streamline, supervise, virage, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -413,7 +413,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     if state == "live":
         _check(checks, "lock", "fail", "%s: %s held by process %s (runner %s, since %s)" % (
             lock.words(info, "a run is live"), lock.LOCK_NAME, info.get("pid", "?"), info.get("runner", "?"),
-            info.get("utc", "?")))
+            events.utc_words(info.get("utc", "?"))))
     elif state == "stale":
         _check(checks, "lock", "warn", "a stale %s of process %s exists (its run %s ended without clean-up): the "
                "next run removes it, but its frame capture may still be running; bench.py stop, from an elevated "

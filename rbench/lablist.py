@@ -23,7 +23,7 @@ import time
 import unicodedata
 import urllib.parse
 
-from . import fetch, github, lab
+from . import events, fetch, github, lab
 
 HOST = "portwatch-vi.xyz"
 SITE_URL = "https://%s/lab/" % HOST
@@ -148,19 +148,6 @@ def _build(identifier, entry, vendor):
     }
 
 
-def _utc(value):
-    """The time as rbench writes times (2026-01-31T12:00:00Z), or None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        found = datetime.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        if found.tzinfo is None:
-            return None
-        return found.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except (ValueError, OverflowError):
-        return None
-
-
 def read(data, vendor=None):
     """{"updated_utc", "builds"} of the Lab's file: the builds open for testing, best score first. vendor: this PC's
     kind of graphics card ("nvidia", "amd", "intel"), whose testers' figures are given apart. ValueError when the
@@ -175,7 +162,7 @@ def read(data, vendor=None):
             if build is not None:
                 found.append(build)
     found.sort(key=lambda build: (-(build["score"] or 0), -build["testers"], build["name"].casefold(), build["id"]))
-    return {"updated_utc": _utc(data.get("updated")), "builds": found[:MAX_BUILDS]}
+    return {"updated_utc": events.as_utc(data.get("updated")), "builds": found[:MAX_BUILDS]}
 
 
 # ---------------------------------------------------------------- asking the site

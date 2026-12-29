@@ -60,6 +60,49 @@ test("figures are written as the screens write them", () => {
   assert.deepStrictEqual(plain(RB.charts.axis(100, 5)), {max: 100, step: 20, ticks: [0, 20, 40, 60, 80, 100]});
 });
 
+test("a time is the PC's own, and says the UTC time of the run's folder when it is pointed at", () => {
+  assert.strictEqual(new Date("2026-12-01T10:00:00Z").getHours(), 11, "the tests' own zone (load.js) is in use");
+  const RB = load(["app.js"]);
+  const both = text => { const el = RB.time(text); return [el.kids[0].text, el.attrs.title]; };
+  for (const [kept, own, utc] of [
+    ["2026-12-29T13:05:12Z", "2026-12-29 14:05", "2026-12-29 13:05 UTC"],
+    ["20261229T130512Z-alder-a", "2026-12-29 14:05", "2026-12-29 13:05 UTC"],             // a run's id
+    ["2026-07-01T09:00:58.800Z", "2026-07-01 11:00", "2026-07-01 09:00 UTC"],
+    ["2026-12-31T23:30:00Z", "2027-01-01 00:30", "2026-12-31 23:30 UTC"],
+    // The hour that comes twice in October, and the one that does not come in March.
+    ["2026-10-25T00:30:00Z", "2026-10-25 02:30", "2026-10-25 00:30 UTC"],
+    ["2026-10-25T01:30:00Z", "2026-10-25 02:30", "2026-10-25 01:30 UTC"],
+    ["2026-03-29T00:59:59Z", "2026-03-29 01:59", "2026-03-29 00:59 UTC"],
+    ["2026-03-29T01:00:00Z", "2026-03-29 03:00", "2026-03-29 01:00 UTC"]]) {
+    assert.deepStrictEqual(both(kept), [own, utc]);
+    assert.deepStrictEqual([RB.stamp(kept), RB.utc(kept)], [own, utc]);
+  }
+  // A time that is missing is a dash, and one that is none stays as it is: never a made-up one, never an error.
+  for (const [nothing, shown] of [[null, "-"], [undefined, "-"], ["", "-"], ["2026-02-30T10:00:00Z"],
+                                  ["2026-13-01T10:00:00Z"], ["20260101T256000Z-alder-a"], ["yesterday"], ["2026-12-29"],
+                                  ["2026-12-29T14:05:12+01:00"]]) {
+    assert.deepStrictEqual(both(nothing), [shown || nothing, undefined]);
+    assert.strictEqual(RB.utc(nothing), null);
+  }
+});
+
+test("a sentence of the engine with a time in it says the PC's own", () => {
+  const RB = load(["app.js"]);
+  // An element of load.js: its texts, a time among them as [what is shown, what it says when pointed at].
+  const read = el => el.kids.flatMap(kid => typeof kid === "string" ? kid : kid.text !== undefined ? kid.text
+    : kid.tag === "time" ? [[kid.kids[0].text, kid.attrs.title]] : read(kid));
+  const limit = "the limit is used up until 2026-12-29 23:05 UTC; try again then";
+  const own = ["the limit is used up until ", ["2026-12-30 00:05", "2026-12-29 23:05 UTC"], "; try again then"];
+  const said = text => read(RB.h("p", null, RB.said(text)));
+  assert.deepStrictEqual(said(limit), own);
+  assert.deepStrictEqual(read(RB.statusLine("warn", limit, limit)), [...own, ...own]);
+  assert.deepStrictEqual(read(RB.errorBox(new Error(limit), "No")).slice(0, 4), ["No", ...own]);
+  // What else is in a sentence stays, and so do the lines of a log, which are read beside the log.
+  for (const text of ["a run is live", "", "2026-12-29T23:05:00.123Z  INFO started", "run 20261229T230500Z-alder-a"]) {
+    assert.deepStrictEqual(said(text), [text]);
+  }
+});
+
 /** The page with a stand-in for the browser's fetch: one answer of this status, type and body. */
 function asking(status, type, body) {
   return load(["app.js"], {fetch: async () => ({
@@ -962,6 +1005,12 @@ const wordsOf = el => (typeof el === "string" ? [el] : el.textContent !== undefi
 const shows = world => wordsOf(world.main());
 /** The lines that hold a word, in order. */
 const linesWith = (world, ...some) => shows(world).filter(line => some.some(word => line.includes(word)));
+/** ... the same with a sentence as one line that has a time in it. */
+const sentencesWith = (world, ...some) => {
+  const read = el => !el.kids || !el.kids.some(kid => kid.tag === "time") ? (el.kids || []).flatMap(read)
+    : [wordsOf(el).join("")];
+  return read(world.main()).filter(line => some.some(word => line.includes(word)));
+};
 
 test("the log of the Run tab: rbench's own lines say their counts, the runner's stay as they were written",
   async () => {
@@ -974,6 +1023,8 @@ test("the log of the Run tab: rbench's own lines say their counts, the runner's 
     event(4, "stage", {text: "runner: 9 thing(s) read"});                   // told once more as the runner's own line
     event(5, "runner_log", {text: "9 thing(s) read", level: "info", line: "9 thing(s) read"});
     event(6, "error", {code: "hook_timeout", message: "1 start(s) failed; its log: ready: 0 plugin(s)"});
+    event(7, "stage", {text: "preflight [note] shvi.host: copy of 2026-12-01 10:20 UTC"});
+    event(8, "runner_log", {text: "built 2026-12-01 10:20 UTC", level: "info", line: "built 2026-12-01 10:20 UTC"});
     await world.time.tick(100);
     world.RB.go("run");
     world.RB.render();
@@ -982,6 +1033,10 @@ test("the log of the Run tab: rbench's own lines say their counts, the runner's 
       "waiting for the game: 30 s since the start, 4 accepts sent; 1 pipeline being made", "9 thing(s) read",
       "error hook_timeout: 1 start failed; its log: ready: 0 plugin(s)",
       "1 start failed; its log: ready: 0 plugin(s)"]);
+    // A time in a line of rbench's own is the PC's; the runner's line can be looked for in its log.
+    assert.deepStrictEqual(sentencesWith(world, "copy of").map(line => line.replace(/^ *[\d.]+/, "")),
+      ["preflight [note] shvi.host: copy of 2026-12-01 11:20"]);
+    assert.deepStrictEqual(linesWith(world, " UTC"), ["built 2026-12-01 10:20 UTC"]);
   });
 
 test("a task's box: rbench's own lines say their counts, those of a build's tools stay as they are", async () => {
@@ -1220,7 +1275,7 @@ test("step 5 of the setup: it does not promise that every release can be checked
     ["downloads the newest release and checks it as far as it can."]);
 });
 
-test("step 6 of the setup: it tells of the box a runner may open at its first start, and says UTC", async () => {
+test("step 6 of the setup: the box a runner may open at its first start, and when a profile was saved", async () => {
   const world = await firstStep(null, w => {
     w.window.location.hash = "#/setup/profile";
     w.answers["/api/setup"] = {steps: [{id: "profile", title: "Title profile", state: "todo", required: true}]};
@@ -1229,11 +1284,11 @@ test("step 6 of the setup: it tells of the box a runner may open at its first st
   });
   assert.strictEqual(linesWith(world, "open a box of their own at their first start").length, 1);
   assert.match(linesWith(world, "answer it there").join(), /"Apply NVIDIA profile".*run that command yourself/);
-  assert.deepStrictEqual(linesWith(world, "saved 2026"),
-    ["version v1, saved 2026-12-01 10:00 UTC", "saved 2026-12-02 11:00 UTC"]);
+  assert.deepStrictEqual(sentencesWith(world, "saved 2026"),
+    ["version v1, saved 2026-12-01 11:00", "saved 2026-12-02 12:00"]);
 });
 
-test("step 7 of the setup: the ready-made save is called so, and the slots' times are said to be UTC", async () => {
+test("step 7 of the setup: the ready-made save is called so, and the slots say when they were saved", async () => {
   const world = await firstStep(null, w => {
     w.window.location.hash = "#/setup/save";
     w.answers["/api/setup"] = {steps: [{id: "save", title: "Benchmark save", state: "done", required: true}]};
@@ -1241,7 +1296,7 @@ test("step 7 of the setup: the ready-made save is called so, and the slots' time
       ready_made: {}, slots: [{container: "one", title: "Slot", utc: "2026-12-01T10:00:00Z", folder: "x"}]};
   });
   assert.deepStrictEqual(linesWith(world, "Open World"), ["Open World, ready-made"]);
-  assert.strictEqual(linesWith(world, "Saved (UTC)").length, 1);
+  assert.deepStrictEqual(linesWith(world, "Saved", "2026"), ["Saved", "2026-12-01 11:00"]);
 });
 
 test("step 3 of the setup: the table says what the log says while the download runs, and why it failed", async () => {
@@ -1296,7 +1351,7 @@ test("step 8 of the setup: a check that does not count says the way on, and what
       w.answers["/api/setup/flight_check"] = {state, runs: [Object.assign({verdict}, run)]};
       w.answers["/api/setup/runner"] = {runners: [{id: "alder", display_name: "alder", builds: ["b"]}]};
     });
-    assert.deepStrictEqual(linesWith(world, "2026-12-01"), ["2026-12-01 10:00 UTC, alder" + more], verdict);
+    assert.deepStrictEqual(sentencesWith(world, "2026-12-01"), ["2026-12-01 11:00, alder" + more], verdict);
     assert.strictEqual(linesWith(world, "The first flight of a new runner can take 20 minutes or more").length, 1);
   }
 });
@@ -1764,7 +1819,9 @@ test("Several runs: the next x comes into sight after one was pressed, and else 
   const ids = ["r1", "r2", "r3"], stays = [];
   const world = await started("#/advanced", made => {
     Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 3, data: []}});
-    for (const id of ids) made.answers["/api/advanced/runs/" + id] = {id, runner: "alder"};
+    for (const id of ids) {
+      made.answers["/api/advanced/runs/" + id] = {id, runner: "alder", created_utc: "2026-12-31T23:30:00Z"};
+    }
     const page = made.window.document, create = page.createElement;
     page.createElement = tag => {
       const el = create(tag);
@@ -1778,6 +1835,8 @@ test("Several runs: the next x comes into sight after one was pressed, and else 
   await world.time.tick(1000);
   const crosses = () => under(world.main()).filter(el => el.attrs.class === "adv-x");
   assert.strictEqual(crosses().length, 3);
+  assert.deepStrictEqual(under(world.main()).filter(el => el.tag === "time")
+    .map(el => [wordsOf(el)[0], el.attrs.title]), Array(3).fill(["2027-01-01 00:30", "2026-12-31 23:30 UTC"]));
   crosses()[2].focus();
   // The list is drawn at once for the runs that are left, and again when the engine has answered: by then the user
   // may have moved the page on.
@@ -1871,7 +1930,8 @@ async function pressing(tab, answers) {
     const page = made.window.document, create = page.createElement;
     page.createElement = tag => {
       const el = create(tag), set = el.setAttribute, replace = el.replaceChildren;
-      if (tag === "button") Object.defineProperty(el, "textContent", {get: () => el.kids.flatMap(wordsOf).join("")});
+      if (tag === "button") Object.defineProperty(el, "textContent", {get: () => el.kids.flatMap(wordsOf).join(""),
+                                                                      set: words => { el.kids = [words]; }});
       return Object.assign(el, {scrollIntoView() { inSight.push(el); },
                                 setAttribute(name, value) {
                                   set(name, value);
@@ -2291,7 +2351,7 @@ test("Runners: the box of a Play the page hears of late names its runner, whose 
 /** The answer of GET .../playthrough: nothing there, with what a test puts in. */
 const savesOf = (more, sources) => Object.assign({main: null, own: null, choice: null,
   sources: Object.assign({runners: [], earlier: [], found: []}, sources)}, more);
-const slotOf = (title, day) => ({title, utc: `2026-12-${day}T20:00:00Z`});
+const slotOf = (title, day) => ({title, utc: `2026-12-${String(day).padStart(2, "0")}T20:00:00Z`});
 const savedOf = (title, day, more) => Object.assign(
   {id: "M1", newest: slotOf(title, day), runner: "birch", backups: [], trouble: null}, more);
 
@@ -2323,9 +2383,17 @@ test("Play: the menu begins with the save to go on with and offers only what is 
   assert.deepStrictEqual(starts(savesOf({main, choice: "main"}), "back"), [["main", {backup: "B1"}]]);
   const [first] = asks(savesOf({main, choice: "main"}));
   assert.strictEqual(first.detail,
-    `The Bridge, ${RB.local(main.newest.utc)}, last played with birch. All runners share it.`);
+    "The Bridge, 2026-12-27 21:00, last played with birch. All runners share it.");
   const words = (state, id) => plain(asks(state, id)[0].from.map(one => one.words));
-  const at = (day, hour) => RB.local(`2026-12-${day}T${hour}:00:00Z`);
+  // An entry of a list says its time in UTC when it is pointed at, a backup that of its folder.
+  const utc = (state, id) => plain(asks(state, id)[0].from.map(one => one.utc || null));
+  const [bridge, harbour, backup] = ["2026-12-27 20:00 UTC", "2026-12-18 20:00 UTC", "2026-12-26 10:00 UTC"];
+  const others = ["2026-12-10 20:00 UTC", "2026-12-09 20:00 UTC", "2026-12-08 20:00 UTC", null];
+  assert.deepStrictEqual(utc(savesOf({main, own, choice: "main"}, some), "other"), [harbour, ...others]);
+  assert.deepStrictEqual(utc(savesOf({main, choice: "main"}, some), "separate"),
+    [bridge, ...others.slice(0, 3), null, null]);
+  assert.deepStrictEqual(utc(savesOf({main, choice: "main"}), "back"), [backup]);
+  const at = (day, hour) => RB.stamp(`2026-12-${day}T${hour}:00:00Z`);
   assert.deepStrictEqual(words(savesOf({main, choice: "main"}), "back"),
     [`Backup of ${at(26, 10)}: Free Roam, ${at(25, 20)}, played with spruce`]);
   assert.deepStrictEqual(words(savesOf({main, choice: "main"}, {earlier: [
@@ -2345,9 +2413,9 @@ test("Play: backups that can be read come first, those of a damaged save say so,
     [["main", "B2"], ["main", "B1"], ["main", "B3"], ["own", "A1"]]);
   const [good, , bad, mine] = from(savesOf({main, own, choice: "main"}));
   assert.deepStrictEqual([good, bad, mine].map(item => item.words.split(": ")[0]),
-    [`Main save. Backup of ${RB.local("2026-12-26T11:00:00Z")}`,
-     `Main save. Backup of ${RB.local("2026-12-26T12:00:00Z")}, damaged`,
-     `alder's own save. Backup of ${RB.local("2026-12-26T09:00:00Z")}`]);
+    [`Main save. Backup of ${RB.stamp("2026-12-26T11:00:00Z")}`,
+     `Main save. Backup of ${RB.stamp("2026-12-26T12:00:00Z")}, damaged`,
+     `alder's own save. Backup of ${RB.stamp("2026-12-26T09:00:00Z")}`]);
   assert.deepStrictEqual([/Each runner keeps its settings\.$/.test(good.hint),
     /The settings of alder go back too\.$/.test(mine.hint)], [true, true]);
   assert.match(RB.playChoices(savesOf({own, choice: "own"}), "alder")[0].detail,
@@ -2378,6 +2446,9 @@ async function playMenu(state) {
 test("Play: Play and Enter go on with the save, and the keys are on the button for it", async () => {
   const world = await playMenu(savesOf({main: savedOf("The Bridge", 27), choice: "main"}));
   assert.strictEqual(world.document.activeElement, world.inMenu("Play"));
+  assert.deepStrictEqual(world.menu().filter(el => el.tag === "div" && / UTC$/.test(el.attrs.title || ""))
+    .map(el => [wordsOf(el).join("").split(", last")[0], el.attrs.title]),
+    [["The Bridge, 2026-12-27 21:00", "2026-12-27 20:00 UTC"]]);
   world.inMenu("Play").heard.click[0]();
   await settle();
   assert.deepStrictEqual(plain(world.posted),
@@ -2436,6 +2507,7 @@ test("Play: another save says what becomes of the main save, and a folder is loo
   assert.strictEqual(kept().length, 0, "a backup takes nothing's place");
   await world.pick("Play another save");
   const list = world.under(row).find(el => el.tag === "select");
+  assert.deepStrictEqual(list.children.map(el => el.attrs.title), ["2026-12-09 20:00 UTC", undefined]);
   list.value = "1";
   list.heard.change[0]();
   const said = () => world.under(row).filter(el => /break mt6/.test(el.attrs.class)).map(el => el.textContent);
@@ -2484,6 +2556,9 @@ test("Play: a session that left the save worse is said in the menu, one press go
   const world = await playMenu(bad);
   const said = () => wordsOf(world.menu()[0]).filter(line => line === LOST).length;
   assert.strictEqual(said(), 1);
+  assert.deepStrictEqual(world.under(world.menu()[0]).filter(el => el.tag === "time")
+    .map(el => [wordsOf(el)[0], el.attrs.title]),
+    [["2026-12-25 21:00", "2026-12-25 20:00 UTC"], ["2026-12-27 22:00", "2026-12-27 21:00 UTC"]]);
   assert.strictEqual(world.document.activeElement, world.inMenu("Play"), "it does not take the keys");
   const {post} = world.RB.api;
   world.RB.api.post = (path, body) => {
@@ -2539,11 +2614,13 @@ test("Play: a session that left the save worse is said in its box, until the sav
 test("Play: what is said of a save that is damaged, of one that is missing too, and of a part that is no slot", () => {
   const RB = load(["app.js", "views/runners.js"]);
   const lost = lostOf("alder", "B1").lost, part = {title: "Player", utc: null, slot: false};
-  const words = (more, save, id) => RB.troubleWords(Object.assign(lostOf("alder", "B1"), {lost: []}, more), save, id);
-  const back = `"Go back" makes it what it was on ${RB.local("2026-12-27T21:00:00Z")}, before that session.`;
+  // As the line shows them, each time as the PC's own.
+  const words = (more, save, id) => RB.troubleWords(Object.assign(lostOf("alder", "B1"), {lost: []}, more), save, id)
+    .map(text => wordsOf(RB.h("p", null, RB.said(text))).join(""));
+  const back = "\"Go back\" makes it what it was on 2026-12-27 22:00, before that session.";
   const [title, detail] = words({damaged: lost}, "own", "birch");
   assert.strictEqual(title, "A session with alder left birch's own save damaged");
-  assert.strictEqual(detail, `Cannot be read any more: Free Roam, ${RB.local("2026-12-25T20:00:00Z")}. ${back} `
+  assert.strictEqual(detail, `Cannot be read any more: Free Roam, 2026-12-25 21:00. ${back} `
     + "The settings of birch go back too. What is there now is kept as a backup.");
   const both = words({damaged: lost, lost: [Object.assign({slot: true}, slotOf("Harbour", 20))]}, "main", "birch");
   assert.strictEqual(both[0], "A session with alder left your main save damaged");
@@ -2565,11 +2642,14 @@ test("Main save, under More: the backups of the main save and of the runner's ow
       all[last ? all.length - 1 : 0].heard.click[0]();
       for (let i = 0; i < 6; i++) await settle();
     };
-    const [slot, saved] = [slotOf("Free Roam", 25), world.RB.local("2026-12-25T20:00:00Z")];
+    const [slot, saved] = [slotOf("Free Roam", 25), world.RB.stamp("2026-12-25T20:00:00Z")];
     for (const [last, save, backup] of [[false, "main", "B1"], [true, "own", "B2"]]) {
       await world.press("Main save");
       assert.deepStrictEqual(world.menu().flatMap(wordsOf).filter((line, i, all) => line.startsWith(slot.title)
         && all.indexOf(line) === i), [`Free Roam, ${saved}, played with spruce`, `Free Roam, ${saved}`]);
+      // Pointed at, a line says its time in UTC, as the folder of a backup has it.
+      assert.deepStrictEqual(world.menu().filter(el => / UTC$/.test(el.attrs.title || "")).map(el => el.attrs.title),
+        ["27 20:00", "26 10:00", "25 20:00", "18 20:00", "26 10:00", "25 20:00"].map(at => `2026-12-${at} UTC`));
       await press("Restore", last);                               // asked first, in a dialog over this one
       await press("Restore", true);
       assert.deepStrictEqual(plain(world.posted.splice(0)), [{main: "M1", action: "restore", save, backup}]);
@@ -2876,6 +2956,16 @@ test("Add runner: a release whose files are on another site offers one press to 
   assert.ok(!("named_by" in world.sent[1]));
 });
 
+test("Add runner: a release has the PC's own time, and a dash where the site names none", async () => {
+  const world = await releases(listed("example/alder", ["v1.1.0", {date: "2026-12-31T23:30:00Z"}],
+                                      ["v1.0.0", {date: null}]));
+  await world.lookUp("example/alder");
+  const times = world.under(world.document.getElementById("modalBack")).filter(el => el.tag === "time");
+  assert.deepStrictEqual(times.map(el => [wordsOf(el)[0], el.attrs.title]),
+    [["2027-01-01 00:30", "2026-12-31 23:30 UTC"], ["-", undefined]]);
+  assert.deepStrictEqual(world.says("Date", "UTC"), ["Date"]);
+});
+
 test("Add runner: a site that rbench cannot ask is refused with the way to a program of one's own", async () => {
   const refusal = {error: {code: "refused", message: "no such site", way: "pick"}};
   const world = await releases({"/api/github/releases": refusal},
@@ -3011,10 +3101,12 @@ test("Find on a site: a line says what the project is, in text only", async () =
   world.flip();
   await world.click("Search");
   assert.deepStrictEqual(world.rows().map(row => wordsOf(row)), [
-    ["x/alder", "in your library", "<b>For</b> Windows", "25", "2026-03-01 10:00", "18", "Look"],
-    ["x/birch", "fork", "0", "2026-03-01 10:00", "none", "Look"],
-    ["x/spruce", "copy", "archived", "0", "2026-03-01 10:00", "1", "Look"]]);
+    ["x/alder", "in your library", "<b>For</b> Windows", "25", "2026-03-01 11:00", "18", "Look"],
+    ["x/birch", "fork", "0", "2026-03-01 11:00", "none", "Look"],
+    ["x/spruce", "copy", "archived", "0", "2026-03-01 11:00", "1", "Look"]]);
   assert.deepStrictEqual(world.under(world.rows()[0]).filter(el => ["a", "img"].includes(el.tag)), []);
+  assert.deepStrictEqual(world.under(world.rows()[0]).filter(el => el.tag === "time").map(el => el.getAttribute("title")),
+    ["2026-03-01 10:00 UTC"]);
   assert.deepStrictEqual(world.field("Site").children.map(option => wordsOf(option).join("")),
     [...HUBS, "forge.example.org", "another site"], "and the sites that runners of the library come from");
   // When the runner is gone, so is its site, and the first one is picked again.
@@ -3399,7 +3491,7 @@ test("Play: what is said of the saves of a removed runner has the name it had, a
     ["My Gone", "of the run", "other"]);
   assert.strictEqual(world.RB.playChoices(savesOf({main: savedOf("The Bridge", 27, {runner: "gone-2"}),
     choice: "main"}, {runners: [{runner: "gone-2", newest: slotOf("Free Roam", 25)}]}), "alder")[1].from[0].words,
-    `My Gone's own save: Free Roam, ${world.RB.local("2026-12-25T20:00:00Z")}`);
+    `My Gone's own save: Free Roam, ${world.RB.stamp("2026-12-25T20:00:00Z")}`);
   world.say("task_started", {task: "T7", kind: "play", runner: "gone-2"});
   await world.time.tick(100);
   await world.ends("T7", "ok", null, {runner: "gone-2", save: "main", trouble});
@@ -3680,6 +3772,7 @@ test("Home names the build a runner flies with, not where the runner came from f
 
 test("Settings, Updates: what it says of the runners, and of a check that was not answered", async () => {
   const answers = {"/api/settings": {updates: {check: true}, defaults: {}, capture: {}}, "/api/runners": RUNNERS,
+                   "/api/state": {setup_done: true, fake: false, version: "0.4.0"},
                    "/api/update": {available: false, version: null, detail: "the release page did not answer"}};
   const world = await pressing("settings", answers);
   assert.deepStrictEqual(linesWith(world, "6 hours"), ["no update known; with the switch above on, rbench looks when "
@@ -3690,9 +3783,14 @@ test("Settings, Updates: what it says of the runners, and of a check that was no
   assert.deepStrictEqual(said(), ["rbench could not check for a new version",
     "the release page did not answer"]);
   assert.deepStrictEqual(world.asked, ["GET /api/update", "GET /api/state"], "the line at the top follows at once");
-  world.answers["/api/update"] = {available: false, version: "0.5.0", detail: "rbench 0.5.0 is the newest release"};
+  assert.deepStrictEqual(sentencesWith(world, "last checked"), []);
+  world.answers["/api/update"] = {available: false, version: "0.5.0", detail: "rbench 0.5.0 is the newest release",
+                                  checked_utc: "2026-12-31T23:30:00Z"};
   await world.press("Check now");
   assert.deepStrictEqual(said(), ["rbench is up to date", "rbench 0.5.0 is the newest release"]);
+  assert.deepStrictEqual(sentencesWith(world, "last checked"), ["0.4.0, last checked 2027-01-01 00:30"]);
+  assert.deepStrictEqual(world.under().filter(el => el.tag === "time").map(el => el.attrs.title),
+    ["2026-12-31 23:30 UTC"]);
 });
 
 test("the Run tab names the checks before the start for what they look at", async () => {
@@ -3748,6 +3846,21 @@ test("a job with a run that failed: the badge says so, and every run goes to Com
                          [["Finished: 2 runs not complete"], null], "without a complete run nothing is compared");
 });
 
+test("the steps of a running job: a check that failed says its time as the PC's own", async () => {
+  const world = await beside();
+  world.send("job_started", {runs: [{runner: "alder", index: 1}]});
+  world.send("run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
+  world.send("preflight", {checks: [{id: "exe", state: "ok", text: "alder.exe"},
+    {id: "lock", state: "fail", text: "a run is live: held by process 5 (runner birch, since 2026-12-29 11:26 UTC)"},
+    {id: "display", state: "fail"}]}, "R1");
+  await world.show();
+  await world.time.tick(1000);
+  assert.deepStrictEqual(sentencesWith(world, "a run is live"),
+    ["a run is live: held by process 5 (runner birch, since 2026-12-29 12:26); display"]);
+  assert.deepStrictEqual(world.under().filter(el => el.tag === "time").map(el => el.attrs.title),
+    ["2026-12-29 11:26 UTC"]);
+});
+
 test("the time left of a job is never \"about 0 min\"", async () => {
   for (const [left, wanted] of [[600, "run 1 of 1, about 10 min left"], [20, "run 1 of 1, about 1 min left"],
     [0, "run 1 of 1, taking longer than expected"]]) {
@@ -3780,11 +3893,13 @@ test("Compare names the runs that are left out, also one that was never flown", 
       not_ranked: [Object.assign({reason: "not ranked: none of its runs is usable (see excluded)"}, none)],
       lead: {text: "no lead: only one build has figures", winner: null, noise_mean_pct: null}}});
   const lines = shows(world), at = lines.indexOf("2 runs left out");
-  assert.deepStrictEqual(lines.slice(at, at + 6), ["2 runs left out",
-    "Birch v2.0.0 (release), repeat 2, 2026-12-01 10:20", excluded[0].reason, "Open",
-    "Birch v2.0.0 (release), repeat 3", excluded[1].reason]);
-  assert.ok(world.under().some(el => el.tag === "details" && "open" in el.attrs && wordsOf(el)[0] === lines[at]),
-            "it stands open");
+  assert.deepStrictEqual(lines.slice(at, at + 10), ["2 runs left out",
+    "Birch v2.0.0 (release)", ", repeat 2", ", ", "2026-12-01 11:20", excluded[0].reason, "Open",
+    "Birch v2.0.0 (release)", ", repeat 3", excluded[1].reason]);
+  const utcIn = (page, el) => page.under(el).filter(one => one.tag === "time").map(one => one.attrs.title);
+  const left = world.under().find(el => el.tag === "details" && wordsOf(el)[0] === lines[at]);
+  assert.ok("open" in left.attrs, "it stands open");
+  assert.deepStrictEqual(utcIn(world, left), ["2026-12-01 10:20 UTC"]);
   assert.strictEqual(lines.filter(line => line === "Open").length, 1, "a run that was never flown has no page");
   assert.ok(lines.includes("1 of 3"), "the repeats are counted with those that have no result");
   // In the table's row and in the red box; the page has no list that is called "excluded".
@@ -3805,6 +3920,129 @@ test("Compare names the runs that are left out, also one that was never flown", 
   const alone = await pressing("compare", {"/api/compare": {picked: [id(2)], runs: [failed], excluded: [excluded[0]],
                                                              builds: [Object.assign({}, none, {runner: "birch"})]}});
   assert.deepStrictEqual(linesWith(alone, "Comparable", "1 run left out"), ["1 run left out"]);
+  // One the answer does not tell of is named by its time, and the list to choose runs from has each run's time.
+  const other = await pressing("compare", {"/api/runs": [run(1, 1)], "/api/compare": {picked: [id(1)],
+    runs: [run(1, 1)], excluded: [excluded[0]], builds: [build]}});
+  assert.deepStrictEqual(utcIn(other, other.under().find(el => el.tag === "details")), ["2026-12-01 10:20 UTC"]);
+  await other.press("+ Add runs");
+  assert.deepStrictEqual(utcIn(other, other.document.getElementById("modalBack")), ["2026-12-01 10:10 UTC"]);
+});
+
+const TIMED = {"/api/timed": {targets: [], scenes: ["a scene"], standards: [], seconds: {default: 60},
+                              countdown: {default: 10}}};
+
+test("every tab shows a time as the PC's own, says the UTC time when it is pointed at, and writes no UTC", async () => {
+  const id = "20261231T233000Z-alder-a", at = "2026-12-31T23:30:00Z";
+  const run = {id, runner: "alder", build: "b", build_label: "v1", preset: "a", zones: [1], verdict: "valid",
+               used: true, status: "complete", fps_mean_of_zones: 60, created_utc: at, mode: "timed",
+               scene: "Beach", standard: "lab", label: "birch"};
+  const runner = {id: "alder", display_name: "alder", kind: "library", source: {kind: "github-release"},
+                  default_build: "b", builds: [{key: "b", label: "v1", added_utc: at}], unavailable_since: at};
+  const build = {runner: "alder", build: "b", label: "v1", n_valid: 1, n_used: 1, n_runs: 1, fps: 60, zones: []};
+  const slot = {container: "one", title: "Slot", utc: at, folder: "x"};
+  const answers = Object.assign({"/api/runs": [run], "/api/runners": [runner],
+    [`/api/runs/${id}`]: {summary: run},
+    "/api/compare": {picked: [id], runs: [run], builds: [build], ranking: [Object.assign({rank: 1}, build)]},
+    "/api/settings": {updates: {last_check_utc: at}, defaults: {}, capture: {}},
+    "/api/lab/builds": {updated_utc: at, builds: [{id: "b1", name: "birch", playable: true, testers: 1, wanted: 0}]},
+    "/api/setup": {steps: ["profile", "save", "flight_check"].map(step => ({id: step, title: step, state: "done"}))},
+    "/api/setup/profile": {active: {version: "v1", utc: at}, containers: [{path: "x", utc: at}], runners: []},
+    "/api/setup/save": {active: null, runners: [], ready_made: {}, slots: [slot]},
+    "/api/setup/flight_check": {state: "done", runs: [run]}, "/api/setup/runner": {runners: []}}, TIMED);
+  const times = (world, el) => world.under(el).filter(one => one.tag === "time");
+  for (const [tab, count] of [["home", 1], ["results", 1], ["compare", 2], ["settings", 1], ["lab", 1],
+                              ["lab/test/b1", 1], ["runners", 2], ["setup/profile", 2], ["setup/save", 1],
+                              ["setup/flight_check", 1]]) {
+    const world = await pressing(tab, answers);
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+    assert.deepStrictEqual(times(world).map(el => [wordsOf(el).join(""), el.attrs.title]),
+      Array(count).fill(["2027-01-01 00:30", "2026-12-31 23:30 UTC"]), tab);
+    // Nowhere else, unless in the words of a chart: a time without its UTC would be one that a sentence has.
+    const lines = shows(world);
+    assert.ok(!lines.some(line => /UTC/.test(line)), `${tab}: ${lines.filter(line => /UTC/.test(line))}`);
+    assert.strictEqual(lines.filter(line => /\d{4}-\d\d-\d\d \d\d:\d\d/.test(line)).length, count, tab);
+  }
+});
+
+test("Advanced: the table, the map, the lists beside the chart and the select Base say the PC's own time too",
+  async () => {
+    const utc = "2026-12-31 23:30 UTC", id = "20261231T233000Z-alder-a";
+    const runs = [{id, fps: 60, p50_ms: 16.4, created_utc: "2026-12-31T23:30:00Z", zones: [1]}];
+    const table = {rows: "runs", columns: ["created_utc", "fps"], sort: [], filters: [], q: ""};
+    // The two narrow lists have no room for the year.
+    for (const [name, said, title] of [["table", "2027-01-01 00:30", utc], ["map", "2027-01-01 00:30", utc],
+      ["tape", "01-01 00:30", utc], ["watch", "01-01 00:30 \u00b7 zone 1", `01-01 00:30 \u00b7 zone 1 (${utc})`]]) {
+      const at = await part(name, runs, {settings: {table, watch: [id]}, request: {}});
+      assert.deepStrictEqual(at.under(at.box).filter(el => el.attrs.title && el.attrs.title.includes(utc))
+        .map(el => [at.words(el), el.attrs.title]), [[said, title]], name);
+      assert.ok(!at.words(at.box).includes("UTC"), name);
+    }
+    // The line under the table names the selected run.
+    const at = await part("table", runs, {settings: {table}, request: {}});
+    at.world.RB.adv.data.select(id, null);
+    await at.world.time.tick(1000);
+    const selected = at.under(at.box).find(el => el.children.some(kid => at.words(kid) === "Selected"));
+    assert.deepStrictEqual(at.under(selected).filter(el => el.tag === "time").map(el => [at.words(el), el.attrs.title]),
+      [["2027-01-01 00:30", utc]]);
+    const base = {kind: "run", id};
+    const world = await started("#/advanced", made => {
+      Object.assign(made.answers, {"/api/advanced/page": {settings: {base}}, "/api/advanced/table": {total: 1, data: [],
+        base: Object.assign({runner: "alder", build_label: "v1", created_utc: "2026-12-31T23:30:00Z"}, base)}});
+    }, ["app.js", "charts.js", "advcore.js", "advdata.js", "views/advanced.js"]);
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+    const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+    assert.deepStrictEqual(under(world.main()).filter(el => el.tag === "option" && el.attrs.title)
+      .map(el => [wordsOf(el).join(""), el.attrs.title]), [["Run: alder v1, 2027-01-01 00:30", utc]]);
+  });
+
+test("the line above the chart: its run and the base are told by the PC's own time, and by UTC when pointed at",
+  async () => {
+    const run = example("run").answer, base = "2026-12-31T23:30:00Z";
+    const row = {run: run.run, cells: ["a", 6.7], change: {fps_pct: 6.7, word: "faster", marked: false, why: [],
+      against: {kind: "run", id: "20261231T233000Z-alder-a", runner: "alder", build_label: "v1", created_utc: base}}};
+    const world = await started("#/advanced", made => {
+      Object.assign(made.answers, {"/api/advanced/page": {settings: {}}, "/api/advanced/table": {total: 1,
+        columns: ["preset", "change_fps_pct"], data: [row]}, ["/api/advanced/runs/" + run.run]: run,
+        [`/api/advanced/runs/${run.run}/candles`]: () => { throw new Error("no frames here"); }});
+      const adv = made.RB.adv;                    // the card of one run alone, as the screen mounts it
+      for (const id of Object.keys(adv.panes)) if (id !== "frames") delete adv.panes[id];
+      adv.data.select(run.run, null);
+    }, scripts());
+    await world.time.tick(1000);
+    const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+    const strip = under(world.main()).find(el => el.attrs.class === "adv-selwords").parentNode;
+    assert.deepStrictEqual(under(strip).filter(el => / UTC$/.test(el.attrs.title || ""))
+      .map(el => [wordsOf(el).join(""), el.attrs.title]), [["2026-12-03 11:10", "2026-12-03 10:10 UTC"],
+        ["6.7 % faster than the base (run alder v1, 2027-01-01 00:30).", "2026-12-31 23:30 UTC"]]);
+  });
+
+test("a job that has ended, a toast and a task's box: their times are the PC's own too", async () => {
+  const world = await pressing("run", TIMED);
+  const send = (type, data, more) => world.streams[0].send(Object.assign({seq: world.RB.live.seq + 1, type, t: 1, data},
+                                                                          more));
+  const job = {job: "J20261231T233000Z", utc: "2026-12-31T23:30:00.123Z"};
+  send("job_started", {runs: [{runner: "alder", index: 1}]}, job);
+  send("run_created", {index: 1, of: 1, runner: "alder", build: "b", preset: "a", zones: [1]},
+    Object.assign({run: "20261231T233001Z-alder-a"}, job));
+  send("run_finished", {status: "complete", verdict: "valid"}, Object.assign({run: "20261231T233001Z-alder-a"}, job));
+  send("job_finished", {status: "complete"}, job);
+  await world.time.tick(1000);
+  world.RB.render();
+  for (let turn = 0; turn < 5; turn += 1) await settle();
+  const times = el => world.under(el).filter(one => one.tag === "time").map(one => [wordsOf(one)[0], one.attrs.title]);
+  assert.deepStrictEqual(sentencesWith(world, "started"), ["Job J20261231T233000Z, started 2027-01-01 00:30."]);
+  assert.deepStrictEqual(times(), Array(2).fill(["2027-01-01 00:30", "2026-12-31 23:30 UTC"]));
+
+  const limit = "the limit is used up until 2026-12-31 23:30 UTC; try again then";
+  const own = [["2027-01-01 00:30", "2026-12-31 23:30 UTC"]];
+  world.RB.toastError(new Error(limit));
+  assert.deepStrictEqual(times(world.document.getElementById("toasts")), own);
+  send("task_started", {task: "T1", kind: "updates"});
+  send("task_progress", {task: "T1", line: limit});
+  send("task_finished", {task: "T1", status: "failed", message: limit});
+  const box = world.RB.taskPanel({on() {}}, "T1");
+  assert.deepStrictEqual(times(box), [...own, ...own], "its line and its last sentence");
+  assert.ok(!wordsOf(box).some(line => /UTC/.test(line)));
 });
 
 test("Home names the build that is not ranked: another one of the same runner may be", async () => {
@@ -3833,13 +4071,15 @@ test("Compare's pictures: a run that counts is chosen before a newer one that br
       "/api/compare": {picked: runs.map(r => r.id), runs, builds: [],
         ranking: ["alder", "birch"].map((runner, at) => ({runner, build: "b", rank: at + 1}))}});
     const select = words => world.under().find(el => el.tag === "select" && el.attrs["aria-label"] === words);
-    return {picked: ["Left picture", "Right picture"].map(words => select(words).value), lines: shows(world)};
+    return {picked: ["Left picture", "Right picture"].map(words => select(words).value), lines: shows(world),
+            titles: select("Left picture").children.map(option => option.attrs.title)};
   };
   const alder = run(10, "alder", true, 25, 75), birch = run(11, "birch", true, 25, 75);
   const newer = run(12, "alder", true, 25, 75), broken = run(13, "birch", false, 25);
-  const {picked, lines} = await show(alder, birch, newer, broken);
+  const {picked, lines, titles} = await show(alder, birch, newer, broken);
+  assert.deepStrictEqual(titles, [10, 11, 12, 13].map(minute => `2026-12-01 10:${minute} UTC`));
   assert.deepStrictEqual(picked, [newer.id, birch.id], "the newest that counts, of each build");
-  assert.strictEqual(lines.filter(line => line === "birch v1, 2026-12-01 10:13, left out").length, 2, "in both lists");
+  assert.strictEqual(lines.filter(line => line === "birch v1, 2026-12-01 11:13, left out").length, 2, "in both lists");
   assert.strictEqual(lines.filter(line => /, left out$/.test(line)).length, 2, "and no other run");
   // Nothing better there: the broken one is shown, and what it lacks is explained by its name.
   assert.deepStrictEqual((await show(alder, broken)).picked, [alder.id, broken.id]);

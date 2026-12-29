@@ -426,7 +426,7 @@
     if (run.preflight) {
       const failed = run.preflight.filter(c => (c.state || c.status) === "fail");
       add(null, failed.length ? "crit" : "good", "Preflight",
-        failed.length ? failed.map(c => c.text || c.id).join("; ") : RB.plural(run.preflight.length, "check"));
+        failed.length ? RB.said(failed.map(c => c.text || c.id).join("; ")) : RB.plural(run.preflight.length, "check"));
     }
     if (run.elevation && run.elevation.state !== "not_needed") add(run.elevation.t, run.elevation.state === "declined" ? "crit" : "good", "Administrator rights", RB.words(run.elevation.state));
     if (run.capture) add(run.capture.t, "good", "Capture ready", [run.capture.backend, run.capture.presentmon ? `PresentMon ${run.capture.presentmon.version || run.capture.presentmon}` : null].filter(Boolean).join(", "));
@@ -578,7 +578,8 @@
       if (shown.run !== (run && run.id) || shown.logCount !== lines.length || shown.logLast !== last) {
         const atEnd = logBox.hidden || logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 8;
         logBox.replaceChildren(...lines.slice(-200).map(l => h("div", {class: l.level === "warning" || l.level === "error" ? "warn" : null},
-          h("span", {class: "t"}, `${RB.fmt(l.t, 1)}`.padStart(6, " ")), l.text)));
+          // the runner's own lines (they name a line of its log) stay as they were written
+          h("span", {class: "t"}, `${RB.fmt(l.t, 1)}`.padStart(6, " ")), l.line === undefined ? RB.said(l.text) : l.text)));
         logBox.hidden = !lines.length;
         noLine.hidden = !!lines.length;
         if (atEnd) logBox.scrollTop = logBox.scrollHeight;
@@ -616,7 +617,7 @@
     // Every run goes along, so that Compare names the one that failed or was stopped.
     const ids = done.map(r => r.id);
     ctx.set(
-      h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, `Job ${job.id}, started ${RB.stamp(job.utc)} UTC.`)),
+      h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, `Job ${job.id}, started `, RB.time(job.utc), ".")),
         RB.badge(job.status === "complete" && whole ? "good" : "warn",
           `Finished: ${whole ? RB.words(job.status) : RB.plural(of - complete, "run") + " not complete"}`)),
       h("section", {class: "card"}, h("div", {class: "card-h"},
@@ -630,7 +631,7 @@
           h("thead", null, h("tr", null, h("th", null, "Run"), h("th", null, "Runner"), h("th", {class: "num"}, "Mean of zones (fps)"), h("th", null, "Verdict"), h("th", null, "Checks"))),
           h("tbody", null, done.map(r => h("tr", {class: "click", tabindex: 0, onclick: () => RB.go("results", r.id),
             onkeydown: ev => { if (ev.key === "Enter") RB.go("results", r.id); }},
-            h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, r.build_label, r.display_name)),
+            h("td", {class: "mono"}, RB.time(r.id)), h("td", null, RB.rn(r.runner, r.build_label, r.display_name)),
             h("td", {class: "num"}, RB.fpsOf(r.fps, r.verdict)), h("td", null, RB.verdictBadge(r.verdict, r.status)),
             h("td", {class: "sub small"}, !r.counts ? ""
               : `${r.counts.pass || 0} passed, ${RB.plural(r.counts.warn || 0, "warning")}, `

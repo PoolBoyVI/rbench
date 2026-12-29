@@ -340,7 +340,7 @@
           h("td", null, radio), h("td", null, rel.tag, " ", i === 0 ? h("span", {class: "tag"}, "newest") : null,
             rel.prerelease ? h("span", {class: "tag warn"}, "pre-release") : null,
             (rel.in_library || []).length ? h("span", {class: "tag"}, "in library") : null),
-          h("td", {class: "sub"}, RB.stamp(rel.date)),
+          h("td", {class: "sub"}, RB.time(rel.date)),
           h("td", {class: "mono"}, rel.asset ? rel.asset.name : choices.length ? `${choices.length} builds to pick from` : "-"),
           h("td", {class: "sub small"}, rel.asset ? checksWords(rel.asset)
             : rel.elsewhere ? `files on ${rel.elsewhere.host}` : rel.reason || "-"));
@@ -348,7 +348,7 @@
       fill(list, info.description ? h("p", {class: "sub small"}, info.description) : null,
         answer.fake ? h("p", {class: "note"}, "Fake mode: constructed releases; the download is simulated.") : null,
         releases.length ? h("div", {class: releases.length > 6 ? "table-wrap tall half" : "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
-          h("th", null, "Release"), h("th", null, "Date (UTC)"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
+          h("th", null, "Release"), h("th", null, "Date"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
           : RB.statusLine("warn", "No release found", answer.note ? `${answer.note[0].toUpperCase()}${answer.note.slice(1)}.` : "This repository has no release with a Windows build."),
         releases.length ? null : sourceButton(),
         releases.length && answer.note ? h("p", {class: "note"}, answer.note) : null,
@@ -481,7 +481,7 @@
         p.archived ? h("span", {class: "tag", title: "Its owner has closed it: nothing new comes"}, "archived") : null,
         mine(p) ? h("span", {class: "tag"}, "in your library") : null),
         p.about ? h("div", {class: "sub small break"}, p.about) : null),
-      h("td", {class: "num"}, String(p.stars)), h("td", {class: "sub"}, RB.stamp(p.updated_utc)),
+      h("td", {class: "num"}, String(p.stars)), h("td", {class: "sub"}, RB.time(p.updated_utc)),
       h("td", {class: "num"}, p.releases ? String(p.releases) : h("span", {class: "tag warn"}, "none")),
       h("td", null, RB.button("Look", () => {
         go("release", Object.assign({}, prefill, {repo: p.address, wait: false}));
@@ -491,7 +491,7 @@
     const count = h("p", {class: "muted small", "aria-live": "polite"}), tbody = h("tbody");
     const above = slot(), said = slot("mt8");
     const table = h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null,
-      h("th", null, "Project"), h("th", {class: "num"}, "Stars"), h("th", null, "Changed (UTC)"),
+      h("th", null, "Project"), h("th", {class: "num"}, "Stars"), h("th", null, "Changed"),
       h("th", {class: "num"}, "Releases"), h("th", null, ""))), tbody));
     const more = RB.button("Show more", () => { if (!finding.run || !finding.run.busy) readOn(finding.list); });
     const asking = h("span", {class: "muted small"}), below = h("div", {class: "row mt12"}, more, asking);
@@ -695,7 +695,7 @@
           h("td", null, build.label || build.key, build.key === runner.default_build ? h("span", {class: "tag"}, " default") : null,
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
           h("td", {class: "sub small"}, [RB.sourceWords(build.kind, (runner.source || {}).repo), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
-          h("td", {class: "sub small"}, build.added_utc ? RB.stamp(build.added_utc) : "-"),
+          h("td", {class: "sub small"}, RB.time(build.added_utc)),
           h("td", {class: "sub small"}, nvWords(runner, build)),
           h("td", null, library ? h("div", {class: "row end nowrap"},
             build.key !== runner.default_build ? RB.action("Set default", async () => {
@@ -730,10 +730,11 @@
 
   // ------------------------------------------------------------------ Play and its saves
 
-  const newestWords = newest => !newest ? "no save yet"
-    : `${newest.title || "a save"}${newest.utc ? ", " + RB.local(newest.utc) : ""}`;
+  const newestWords = (newest, at = RB.stamp) => !newest ? "no save yet"
+    : `${newest.title || "a save"}${newest.utc ? ", " + at(newest.utc) : ""}`;
+  const utcOf = save => RB.utc(((save && save.newest) || {}).utc);           // when a line about a save is pointed at
   const playedWith = (id, words) => id ? `, ${words} ${RB.nameOf(id)}` : "";
-  const backupWords = item => `Backup of ${RB.local(item.utc)}${item.damaged ? ", damaged" : ""}`;
+  const backupWords = item => `Backup of ${RB.stamp(item.utc)}${item.damaged ? ", damaged" : ""}`;
   const inIt = ({newest, backups}) => newest || !backups.length ? newestWords(newest)
     : "No save is in it now, but it has backups";
   const ownSave = id => `${RB.nameOf(id)}'s own save`;
@@ -742,28 +743,30 @@
   const isFolder = one => !!one.start && one.start.folder === null;
 
   // What the Play menu offers a runner for the saves there are (GET .../playthrough), the one to go on with first:
-  // [{id, title, detail, from}]. from: what it can start from, [{words, save, start, hint}] (the body of the POST);
-  // more than one, or one with a hint, is a list to pick from. What is not possible now is not there.
+  // [{id, title, detail, from}]. from: what it can start from, [{words, save, start, hint, utc}] (save and start: the
+  // body of the POST; utc: what the entry says when it is pointed at); more than one, or one with a hint, is a list to
+  // pick from. What is not possible now is not there.
   RB.playChoices = (state, id) => {
     const {main, own, sources} = state, name = RB.nameOf(id);
     const to = (save, list) => list.filter(Boolean).map(item => Object.assign({save}, item));
     const saves = [
-      ...sources.runners.map(s => ({start: {runner: s.runner}, hint: COPIED,
+      ...sources.runners.map(s => ({start: {runner: s.runner}, hint: COPIED, utc: utcOf(s),
                                     words: `${ownSave(s.runner)}: ${newestWords(s.newest)}`})),
-      ...sources.earlier.map(s => ({start: {earlier: s.id},
+      ...sources.earlier.map(s => ({start: {earlier: s.id}, utc: utcOf(s),
                                     words: `Earlier main save: ${s.newest ? newestWords(s.newest) : "only its backups"}`
                                       + playedWith(s.runner, "last played with"),
                                     hint: "It is the main save again as you left it, with its backups."})),
-      ...sources.found.map(s => ({start: {folder: s.path}, hint: `${COPIED} It lies in ${s.path}`,
+      ...sources.found.map(s => ({start: {folder: s.path}, hint: `${COPIED} It lies in ${s.path}`, utc: utcOf(s),
                                   words: newestWords(s.newest) + playedWith(s.runner, "played with")
                                     + (s.copy ? " (Play once)" : "")}))];
     const folder = {start: {folder: null}, words: "A save from a folder"};
     const mine = own && own.newest
-      ? {start: {runner: id}, hint: COPIED, words: `${ownSave(id)}: ${newestWords(own.newest)}`} : null;
+      ? {start: {runner: id}, hint: COPIED, utc: utcOf(own),
+         words: `${ownSave(id)}: ${newestWords(own.newest)}`} : null;
     // A backup of a save that a session had damaged comes after those that can be read.
     const backups = (save, settings) => !state[save] ? [] : to(save, [false, true].flatMap(damaged =>
       state[save].backups.filter(item => !!item.damaged === damaged).map(item => ({
-        start: {backup: item.id}, hint: `What you have now is backed up first. ${settings}`,
+        start: {backup: item.id}, hint: `What you have now is backed up first. ${settings}`, utc: RB.utc(item.utc),
         words: (!main || !own ? "" : save === "main" ? "Main save. " : `${ownSave(id)}. `) + backupWords(item)
           + `: ${newestWords(item.newest)}` + playedWith(save === "main" && item.runner, "played with")}))));
     const back = [...backups("main", "Each runner keeps its settings."),
@@ -787,7 +790,8 @@
       ...(main || own || saves.length ? [other, fresh] : [fresh, other]),
       !own && {id: "separate", title: `Keep a separate save for ${name}`, detail: `Only ${name} plays on it.`,
         from: to("own", [
-          main && main.newest && {start: {main: true}, words: `A copy of the main save: ${newestWords(main.newest)}`},
+          main && main.newest && {start: {main: true}, utc: utcOf(main),
+                                  words: `A copy of the main save: ${newestWords(main.newest)}`},
           ...saves.map(item => item.start.earlier ? Object.assign({}, item, {hint: COPIED}) : item),
           {start: "new", words: "A new game"}, folder])},
       back.length > 0 && {id: "back", title: "Go back to a backup",
@@ -806,11 +810,13 @@
     return answer;
   };
 
-  // What a session left worse than it found it (playthrough.trouble), in words: [title, detail].
+  // What a session left worse than it found it (playthrough.trouble), in words: [title, detail]. A time in them has the
+  // form of the engine's sentences, which the line shows as the PC's own (RB.said).
   RB.troubleWords = (trouble, save, id) => {
     const whose = save === "main" ? "your main save" : ownSave(id);
     const session = `session${trouble.runner ? ` with ${RB.nameOf(trouble.runner)}` : ""}`;
-    const named = list => list.filter(item => item.slot).map(newestWords).join("; ");
+    const at = utc => RB.utc(utc) || RB.stamp(utc);
+    const named = list => list.filter(item => item.slot).map(item => newestWords(item, at)).join("; ");
     const lost = named(trouble.lost), damaged = named(trouble.damaged);
     const part = [...trouble.lost, ...trouble.damaged].some(item => !item.slot);
     const deleted = !part && !damaged;                                // the player may have done that in the game
@@ -821,7 +827,7 @@
       [damaged && `Cannot be read any more: ${damaged}.`, lost && `Missing: ${lost}.`,
        part && "A part that the game needs is missing or cannot be read.",
        deleted && `If you deleted ${one ? "it" : "them"} in the game, all is well.`,
-       `"Go back" makes it what it was on ${RB.local(trouble.utc)}, before that session.`,
+       `"Go back" makes it what it was on ${at(trouble.utc)}, before that session.`,
        save === "own" && `The settings of ${RB.nameOf(id)} go back too.`,
        "What is there now is kept as a backup."].filter(Boolean).join(" ")];
   };
@@ -910,7 +916,7 @@
       const radio = h("input", {type: "radio", name: "play-save", onchange: pick,
                                 onkeydown: ev => { if (ev.key === "Enter") play.click(); }});
       if (listed) {
-        more.append(RB.select(choice.title, choice.from.map((one, i) => [i, one.words]), 0,
+        more.append(RB.select(choice.title, choice.from.map((one, i) => [i, one.words, one.utc]), 0,
           value => { at = Number(value); show(); pick(); }));
       }
       if (choice.from.some(isFolder)) more.append(button);
@@ -918,7 +924,7 @@
       show();
       if (first) { radio.checked = true; pick(); }
       return h("div", {class: "pick"}, h("label", null, radio, h("div", {class: "t"}, h("div", null, choice.title),
-        h("div", {class: "muted small break"}, choice.detail))), more);
+        h("div", {class: "muted small break", title: utcOf(state[choice.id])}, choice.detail))), more);
     };
     const load = async () => {
       const state = saves = await savesOf(runner.id);
@@ -964,10 +970,11 @@
         h("div", {class: "row between"}, h("h2", null, main ? "The main save of all runners" : ownSave(runner.id)),
           RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/playthrough`,
             {action: "open", save}), "ghost small")),
-        h("p", {class: "sub"}, (newest || !backups.length ? "Newest save: " : "") + inIt(state[save])
-          + playedWith(main && last, "last played with")),
+        h("p", {class: "sub", title: utcOf(state[save])}, (newest || !backups.length ? "Newest save: " : "")
+          + inIt(state[save]) + playedWith(main && last, "last played with")),
         backups.map(item => h("div", {class: "row between mt8"},
-          h("div", null, h("div", null, backupWords(item)), h("div", {class: "muted small"},
+          h("div", null, h("div", {title: RB.utc(item.utc)}, backupWords(item)),
+            h("div", {class: "muted small", title: utcOf(item)},
             newestWords(item.newest) + playedWith(main && item.runner, "played with"),
             ` · ${RB.bytes(item.bytes || 0)}`)),
           restore(item))),
@@ -1044,7 +1051,7 @@
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
                          ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
                          ["NVIDIA profile", nvWords(runner, build)],
-                         now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
+                         now.unavailable_since ? ["Unavailable since", RB.time(now.unavailable_since)] : null]));
     };
     show(runner);
     return Object.assign(h("section", {class: "card rcard"},

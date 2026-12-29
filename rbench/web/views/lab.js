@@ -73,7 +73,7 @@
       h("div", {class: "row"}, mine ? test : RB.button(build.repo ? "Get it" : "Add a downloaded copy", () => get(build, redraw), "primary"), mine ? null : test));
   }
 
-  const when = data => data.updated_utc ? `The Lab's figures of ${RB.local(data.updated_utc)}, your time.` : "";
+  const when = data => data.updated_utc ? ["The Lab's figures of ", RB.time(data.updated_utc), ". "] : null;
 
   async function viewList(ctx) {
     const listSlot = slot(), noteSlot = slot("mb12"), count = h("span", {class: "muted small", "aria-live": "polite"});
@@ -99,7 +99,7 @@
       fill(listSlot, found.length ? h("div", {class: "grid g3"}, found.map(b => buildCard(b, draw)))
         : data.builds.length ? h("section", {class: "card"}, h("p", {class: "muted m0"}, shown.which === "mine" && !shown.q
           ? "None of the Lab's builds is in your library yet. Get one from the other lists." : "No build fits.")) : null,
-        data.builds.length ? h("p", {class: "note mt12"}, `${when(data)} Scores, frame rates and testers are the Lab's, reported by its players on their own PCs. They are not rbench measurements.`) : null);
+        data.builds.length ? h("p", {class: "note mt12"}, when(data), "Scores, frame rates and testers are the Lab's, reported by its players on their own PCs. They are not rbench measurements.") : null);
     };
     search.addEventListener("input", () => { shown.q = search.value.trim(); draw(); });
     const load = async refresh => {
@@ -154,7 +154,7 @@
       try { runs = await runsOf(build, mine); } catch (error) { if (ctx.alive) fill(list, RB.errorBox(error, "Your recordings could not be listed")); return; }
       if (!ctx.alive) return;
       fill(list, runs.length ? h("div", {class: "table-wrap"}, h("table", {class: "compact"}, h("tbody", null, runs.slice(0, 5).map(r => h("tr", null,
-        h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, r.scene || "-"), h("td", null, RB.verdictBadge(r.verdict, r.status)),
+        h("td", {class: "mono"}, RB.time(r.id)), h("td", null, r.scene || "-"), h("td", null, RB.verdictBadge(r.verdict, r.status)),
         h("td", {class: "num"}, RB.fpsOf(r.fps_mean_of_zones, r.verdict), " fps"),
         h("td", null, RB.button("Open the report", () => RB.go("results", r.id), "small")))))))
         : h("p", {class: "muted small"}, "Your recording appears here when it is done."));

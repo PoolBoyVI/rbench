@@ -7,7 +7,7 @@
   "schema": "rbench-advanced-table-1", "rows": "runs", "total": 2, "matched": 2, "offset": 0, "limit": 3,
   "columns": [
    {
-    "id": "created_utc", "title": "Date (UTC)", "unit": null, "type": "time", "level": "run", "group": "run",
+    "id": "created_utc", "title": "Date", "unit": null, "type": "time", "level": "run", "group": "run",
     "better": null},
    {"id": "runner", "title": "Runner", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
    {

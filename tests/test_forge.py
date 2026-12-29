@@ -211,8 +211,7 @@ class Asking(Case):
         one = {"tag_name": "v1.0.0", "assets": []}
         self.sites.json(at + "/releases?limit=30", [])
         for path, call, answers in (
-                ("/releases?limit=30", github.releases, ([dict(one, assets=["a.zip"])], [dict(one, assets=5)],
-                                                         [dict(one, published_at=5), dict(one, published_at="2026")])),
+                ("/releases?limit=30", github.releases, ([dict(one, assets=["a.zip"])], [dict(one, assets=5)])),
                 ("/releases/tags/v1", lambda repo: github.release(repo, "v1"), ({"tag_name": "v1\n"}, {"assets": [1]})),
                 ("", github.repo_info, ({"full_name": PATH, "owner": "example-owner"},)),
                 ("/git/trees/abc?recursive=true&per_page=1000&page=1", lambda repo: self.site.tree(repo, "abc"),
@@ -242,6 +241,20 @@ class Asking(Case):
             "%s/api/v1/repos/%s%s" % (SITE, PATH, rest) for rest in
             ("/releases?limit=30", "/releases?limit=30", "", "/releases/tags/v1.0.0")])
         self.assertNotIn("X-GitHub-Api-Version", self.sites.asked[0][2])
+
+    def test_a_release_is_dated_in_utc_and_the_newest_comes_first_whatever_zone_the_site_writes(self):
+        # The night the clocks go back: by its text the older of the two would come first.
+        self.sites.publish(SITE, PATH, [
+            release("v1.0.0", {"a.zip": ZIP}, published="2026-10-25T02:50:00+02:00"),
+            release("v1.1.0", {"a.zip": ZIP}, published="2026-10-25T02:10:00+01:00")])
+        self.assertEqual([(one["tag"], one["published_utc"]) for one in github.releases(REPO)],
+                         [("v1.1.0", "2026-10-25T01:10:00Z"), ("v1.0.0", "2026-10-25T00:50:00Z")])
+        # A release that names no day of its own is sorted by the day it was made.
+        kept = self.site.record({"tag_name": "v1", "assets": [], "created_at": "2026-10-25T02:50:00+02:00"})
+        self.assertEqual((kept["published_utc"], kept["created_utc"]), (None, "2026-10-25T00:50:00Z"))
+        for damaged in (5, "2026", None):       # a date that cannot be read is no date, and hides no release
+            kept = self.site.record({"tag_name": "v1", "assets": [], "published_at": damaged, "created_at": damaged})
+            self.assertEqual((kept["published_utc"], kept["created_utc"]), (None, None))
 
     def test_a_digest_the_site_names_is_no_check_and_a_size_of_nothing_is_not_known(self):
         kept = self.site.record({"tag_name": "v1", "assets": [
@@ -437,8 +450,8 @@ class Asking(Case):
         clock = mock.Mock(monotonic=lambda: self.now, time=lambda: 1767225600.0 + self.now)     # 2026-01-01 00:00 UTC
         self.now = 0.0
         for asks, says, quiet in (({}, "for now; try again later", 60),
-                                  ({"Retry-After": "600"}, "until 00:10 UTC; try again then", 600),
-                                  ({"Retry-After": "5"}, "until 00:01 UTC; try again then", 60),
+                                  ({"Retry-After": "600"}, "until 2026-01-01 00:10 UTC; try again then", 600),
+                                  ({"Retry-After": "5"}, "until 2026-01-01 00:01 UTC; try again then", 60),
                                   ({"Retry-After": "\u00b2"}, "for now; try again later", 60),
                                   ({"Retry-After": "200000"}, "for now; try again later", 3600)):
             with self.subTest(asks=asks), mock.patch.object(forge, "time", clock):

@@ -80,7 +80,8 @@ class LockTest(unittest.TestCase):
         with self.assertRaises(lock.LockHeld) as caught:
             lock.RunLock(self.work).acquire({"runner": "birch"})
         self.assertEqual(caught.exception.info["runner"], "alder")
-        self.assertIn(str(os.getpid()), str(caught.exception))
+        self.assertRegex(str(caught.exception), r"process %d \(runner alder, since \d{4}-\d\d-\d\d \d\d:\d\d UTC\)$"
+                         % os.getpid())
         self.assertEqual(lock.read_lock(self.path)["runner"], "alder")
 
     def test_stale_lock_is_removed_with_a_notice(self):

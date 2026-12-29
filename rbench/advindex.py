@@ -73,7 +73,7 @@ FRAMES_STATES = {"ready": "", "not_read": "rbench has not read this run's frames
 # zones' rows too; "zone": only a zone has it; "both": a run has the figure and each of its zones has it.
 _COLUMNS_BY_GROUP = (
     ("run", (
-        ("created_utc", "Date (UTC)", None, "time", "run", None),
+        ("created_utc", "Date", None, "time", "run", None),
         ("runner", "Runner", None, "text", "run", None),
         ("runner_name", "Runner's name", None, "text", "run", None),
         ("build", "Build key", None, "text", "run", None),
@@ -183,7 +183,7 @@ ZONE_MEMORY_COLUMNS = ("vram_mb", "ram_mb", "card_used_mb", "memory_looks")
 _FROM_START = "From the start of the game."
 _HIGHEST = "The game's highest value in the measured lap."
 EXPLAIN = {
-    "created_utc": "When the run was started.",
+    "created_utc": "When the run was started, in this PC's own time.",
     "build_label": "The runner build that was flown.",
     "label": "The label you gave the run.",
     "verdict": "What the checks say: valid, valid with warnings or invalid.",

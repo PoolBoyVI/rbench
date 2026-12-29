@@ -263,6 +263,10 @@ class Api(ServerCase):
         self.assertIn("DMCA takedown notice since 2026-01-15 00:04 UTC", str(error))
         self.assertIn("https://github.com/github/dmca/blob/master/2026/01/2026-01-14-example.md", str(error))
 
+    def test_a_block_with_a_time_of_another_zone_says_it_in_utc(self):
+        said = str(github.Blocked("example-owner/blocked", "dmca", "2026-01-14T17:04:48-07:00"))
+        self.assertTrue(said.endswith(" since 2026-01-15 00:04 UTC"), said)
+
     def test_rate_limit_says_until_when(self):
         for name in ("rate-limited", "rate-limited-429"):
             with self.subTest(name=name):
@@ -272,7 +276,7 @@ class Api(ServerCase):
                 error = caught.exception
                 self.assertEqual(error.reset_epoch, 1767225600)
                 self.assertEqual(error.reset_utc, "2026-01-01T00:00:00Z")
-                self.assertIn("until 00:00 UTC", str(error))
+                self.assertIn("used up until 2026-01-01 00:00 UTC; try again then", str(error))
                 self.assertIn("60 requests per hour", str(error))
 
     def test_secondary_rate_limit_uses_retry_after(self):

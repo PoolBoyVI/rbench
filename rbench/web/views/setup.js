@@ -285,12 +285,13 @@
     fill(box, panel(info.index, info.count, "Title profile",
       "The game asks for its terms and brightness on the first start. rbench needs a profile in which you answered them yourself.",
       active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Profile snapshot in use",
-        [`version ${active.version || "?"}`, active.utc ? `saved ${RB.stamp(active.utc)} UTC` : null,
-         (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
+        [`version ${active.version || "?"}`, active.utc ? [", saved ", RB.time(active.utc)] : null,
+         (data.active_problems || []).length ? `, ${data.active_problems.join("; ")}` : null]) : null,
       active && (active.motion_blur !== undefined || active.sharpen !== undefined) ? RB.kv([["Motion blur", RB.fmt(active.motion_blur, 0)], ["Sharpening", RB.fmt(active.sharpen, 1)]], "mt10") : null,
       (data.containers || []).length ? h("div", {class: "mt10"}, h("h3", null, "Profiles found"), data.containers.map(c =>
         RB.statusLine((c.problems || []).length ? "warn" : "info", `Settings profile${c.version ? ", version " + c.version : ""}${c.runner ? " in the " + RB.nameOf(c.runner) + " data folder" : ""}`,
-          [c.utc ? `saved ${RB.stamp(c.utc)} UTC` : null, (c.problems || []).join("; ")].filter(Boolean).join(", "),
+          [c.utc ? ["saved ", RB.time(c.utc)] : null, c.utc && (c.problems || []).length ? ", " : null,
+           (c.problems || []).join("; ")],
           RB.action("Use", async () => {
             try { await act("profile", {action: "use", path: c.path}); RB.toast("good", "Profile snapshot taken; your folder was only read"); RB.views.setup.reload(); }
             catch (error) { fill(result, RB.errorBox(error, "This profile cannot be used")); }
@@ -326,7 +327,7 @@
       radio.addEventListener("change", () => pick(s));
       const note = (s.problems || []).length ? s.problems.join("; ") : s.played_copy ? "a played-on copy of another save" : s.warning ? "brand new: do not use" : s.autosave ? "autosave: often a mission checkpoint, poor choice" : "";
       return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; pick(s); } }},
-        h("td", null, radio), h("td", null, s.title || s.container), h("td", {class: "sub"}, RB.stamp(s.utc)),
+        h("td", null, radio), h("td", null, s.title || s.container), h("td", {class: "sub"}, RB.time(s.utc)),
         h("td", {class: "sub small break"}, s.source === "play"
           ? `Play once folder${s.runner ? " of " + RB.nameOf(s.runner) : ""}${s.play_start === "benchmark" ? ", started from the benchmark save" : s.play_start === "folder" ? ", started from a folder's save" : ""}`
           : s.runner ? `${RB.nameOf(s.runner)} data` : s.folder),
@@ -334,7 +335,7 @@
     });
     if (chosen) pick(chosen);
     return h("div", null, h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Slot"),
-      h("th", null, "Saved (UTC)"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows))), warned);
+      h("th", null, "Saved"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows))), warned);
   }
 
   PANELS.save = async (ctx, box, info) => {
@@ -449,7 +450,7 @@
       const last = (status.runs || [])[0], counts = status.state === "done";
       return last ? RB.statusLine(counts ? "good" : "crit",
         `Last flight check: ${RB.words(last.status && last.status !== "complete" ? last.status : last.verdict || "done")}`,
-        `${RB.stamp(last.id || last.created_utc)} UTC, ${RB.nameOf(last.runner)}${counts ? "" : ". It does not count: open the run to see why, then run the check again."}`,
+        [RB.time(last.id || last.created_utc), `, ${RB.nameOf(last.runner)}${counts ? "" : ". It does not count: open the run to see why, then run the check again."}`],
         last.id ? RB.button("Open run", () => RB.go("results", last.id), "ghost small") : null) :
         RB.statusLine(status.state === "done" ? "good" : "info", status.state === "done" ? "Flight check passed" : "Not checked yet");
     };

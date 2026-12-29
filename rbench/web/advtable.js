@@ -87,11 +87,27 @@
   /** A text a user typed or pasted, as the settings' file takes it: a tab or a line break (two cells copied from
       a table hold one) is a blank. */
   own.plain = text => String(text === null || text === undefined ? "" : text).replace(/[\u0000-\u001f\u007f]+/g, " ");
+  /** A day of this PC as the engine's stamps have it, which are UTC: its first second (end false) or its last. The
+      clocks' change makes some days an hour shorter or longer: a day ends where the next one begins. What is no day
+      is asked as it is, and so is one whose edge is in a year that no stamp can have. */
+  const dayEdge = (day, end) => {
+    const at = new Date(String(day).slice(0, 10) + "T12:00:00");
+    if (Number.isNaN(at.getTime())) return day;
+    at.setDate(at.getDate() + (end ? 1 : 0));
+    at.setHours(0, 0, 0, 0);
+    const edge = new Date(at.getTime() - (end ? 1000 : 0)).toISOString();
+    return /^\d{4}-/.test(edge) ? edge.slice(0, 19) : day;
+  };
   /** A kept filter as the engine is asked. "is exactly" on a number is asked as the span of figures that are
       SHOWN as that number: the table shows rounded figures (65.18 fps, 7.6 GB) and the engine compares the
       unrounded ones, so the figure a user reads and types would never be found. The span is half of the last
-      decimal that is shown or typed, to both sides. */
+      decimal that is shown or typed, to both sides. A day is asked as the seconds from its start to its end. */
   own.asked = (filter, column) => {
+    if (A.kindOf(column) === "time" && !unknown(filter.value)) {
+      const value = filter.value;
+      return {key: filter.key, op: filter.op, value: Array.isArray(value)
+        ? [dayEdge(value[0], false), dayEdge(value[1], true)] : dayEdge(value, filter.op === "le")};
+    }
     if (filter.op !== "eq" || A.kindOf(column) !== "number" || !A.num(filter.value)) return copy(filter);
     const shown = own.shown(filter, column).value, typed = String(shown);
     if (typed.includes("e")) return copy(filter);
@@ -217,8 +233,7 @@
     return {key: filter.key, op: filter.op, value: Array.isArray(filter.value) ? filter.value.map(one)
       : one(filter.value)};
   };
-  /** The filter the engine gets from what the editor holds: numbers as numbers (GB as MB), a day as the day (the
-      engine cuts every stamp to the length it is asked with, so "until" a day takes in the whole day), yes or no
+  /** The filter that is kept of what the editor holds: numbers as numbers (GB as MB), a day as the day, yes or no
       as true or false. */
   own.kept = (edited, column) => {
     const kind = A.kindOf(column), key = edited.key, op = edited.op, value = edited.value;
@@ -811,7 +826,7 @@
       const build = named ? RB.buildText(named.runner, named.build_label) : "";
       RB.fill(actions, h("span", {class: "muted small"}, "Selected"), named ? RB.rn(named.runner) : null,
         build ? h("span", null, build.includes(" (") ? build.slice(0, build.indexOf(" (")) : build) : null,
-        h("span", {class: "mono muted"}, RB.stamp((named && named.created_utc) || sel.run)),
+        h("span", {class: "mono muted"}, RB.time((named && named.created_utc) || sel.run)),
         A.panes.over ? RB.button("Add to chart", () => addToChart(sel.run), "small", {"data-key": "chart"}) : null,
         A.panes.watch ? h("button", {type: "button", class: "btn small", "data-key": "watch",
                                      "aria-pressed": watched ? "true" : "false", onclick: () => toggleWatch(sel.run)},
@@ -949,7 +964,7 @@
           return td(LIVE.includes(row.status) ? RB.badge("busy", "running") : RB.verdictBadge(value, row.status));
         case "fps": return td(RB.fpsOf(value, row.verdict));
         case "job": return td(String(value), "mono");
-        default: return td(own.cellWords(column, value), column.type === "time" ? "mono" : null);
+        default: return column.type === "time" ? td(RB.time(value), "mono") : td(own.cellWords(column, value));
       }
     }
     function sortBy(column, add) {

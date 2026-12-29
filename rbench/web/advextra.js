@@ -114,9 +114,11 @@
     }
     return span;
   };
+  /** A run's time in the two narrow lists, which have no room for the year. */
+  const shortTime = row => RB.stamp(row.cell.created_utc).replace(/^\d{4}-(?=\d\d-\d\d )/, "");
   /** The second line of a watched run: its day and time, and the zone its tiny line is of; of a timed run the
       scene it recorded. */
-  X.whenWords = (row, zone) => RB.stamp(row.cell.created_utc).slice(5)
+  X.whenWords = (row, zone) => shortTime(row)
     + (A.timed(row) ? " \u00b7 " + (row.scene || "timed run") : zone === null ? "" : " \u00b7 zone " + zone);
   /** The rows of "Watched runs", the run watched last first. watch: the ids as the settings keep them, in the
       order they were added. runs: X.rowsOf of the run rows; picked: X.sparkRows. reading: the engine has not read
@@ -273,13 +275,15 @@
       }
       const selected = !!data.sel && data.sel.run === entry.id, letter = data.onChart.indexOf(entry.id);
       const when = X.whenWords(row, entry.zone), noChange = X.whyNoChange(row, readingOf(index));
+      const utc = RB.utc(row.cell.created_utc);
       return h("li", {class: selected ? "sel" : null},
         h("button", {type: "button", class: "adv-watch-row", "data-key": "row " + entry.id,
                      "aria-current": selected ? "true" : null, onclick: () => choose(entry.id, entry.zone)},
           h("span", {class: "adv-w1", title: RB.nameOf(row.runner)}, RB.rn(row.runner),
             h("span", {class: "small"}, X.version(row.runner, row.cell.build_label)),
             letter >= 0 ? D.letterBox(A.LETTERS[letter]) : null),
-          h("span", {class: "adv-w2 muted small", title: when}, when),      // cut where the list is narrow
+          // cut where the list is narrow
+          h("span", {class: "adv-w2 muted small", title: when + (utc ? " (" + utc + ")" : "")}, when),
           tinyLine(entry),
           h("span", {class: "adv-w3 num"}, fpsCell(row), h("span", {class: "muted small"}, " fps")),
           h("span", {class: "adv-w4 num"}, noChange ? D.dash(noChange) : D.changeCell(row.change, true))),
@@ -324,7 +328,7 @@
     const body = h("tbody");
     const card = h("section", {class: "card"}, cardHead(T.newest, T.newestSub),
       h("div", {class: "table-wrap"}, h("table", {class: "adv-table adv-tape"},
-        h("thead", null, h("tr", null, h("th", null, "Date (UTC)"), h("th", null, "Runner"),
+        h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Runner"),
           h("th", {class: "num"}, "fps"),
           h("th", {class: "num"}, "vs run", h("span", {class: "adv-unit"}, "before (%)")))), body)));
     let rows = [], index = null, seq = 0;
@@ -348,7 +352,7 @@
                         ev.preventDefault();
                         choose(row.run, null);
                       }},
-        h("td", null, RB.stamp(row.cell.created_utc).slice(5)),
+        h("td", null, h("time", {title: RB.utc(row.cell.created_utc)}, shortTime(row))),
         // The runner's cell takes the room the other three leave, and the style cuts a long name there with "...":
         // so the swatch and the name are plain words of the cell, not one box that cannot be cut.
         h("td", {class: "adv-who", title: RB.nameOf(row.runner)},
@@ -384,7 +388,7 @@
     const zones = RB.ZONES.map(entry => entry.zone);
     const body = h("tbody"), note = h("p", {class: "note"});
     const table = h("table", {class: "adv-table adv-map", role: "grid", "aria-label": T.mapLabel},
-      h("thead", null, h("tr", null, h("th", null, "Date (UTC)"), h("th", null, "Runner"), h("th", null, "Build"),
+      h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Runner"), h("th", null, "Build"),
         RB.ZONES.map(entry => h("th", {class: "num", title: "Zone " + entry.zone + " " + entry.name},
           entry.zone + " " + entry.name)),
         h("th", {class: "num"}, "Mean of", h("span", {class: "adv-unit"}, "zones")))), body);
@@ -442,7 +446,7 @@
       stand({run: entry.run, zone: null}, false);
       choose(entry.run, null);
     }},
-      h("td", {class: "mono"}, RB.stamp(entry.created_utc)), h("td", null, RB.rn(entry.runner)),
+      h("td", {class: "mono"}, RB.time(entry.created_utc)), h("td", null, RB.rn(entry.runner)),
       h("td", null, X.version(entry.runner, entry.build_label)),
       entry.cells.map(cell => cellOf(entry, cell.zone, cell.change, cell.flown)),
       cellOf(entry, null, entry.change, true));

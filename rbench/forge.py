@@ -21,7 +21,6 @@ rbench knows none of these sites, so their files are treated otherwise than GitH
 Standard library only.
 """
 import base64
-import datetime
 import io
 import re
 import threading
@@ -29,7 +28,7 @@ import time
 import urllib.parse
 import zipfile
 
-from . import fetch, github, unpack
+from . import events, fetch, github, unpack
 
 WAY_OUT = "Download the runner's Windows zip yourself, unpack it, and add its program with Pick program."
 QUIET_S = 60                    # a site that says 429 is left alone this long, or as long as it asks for
@@ -92,11 +91,10 @@ def _count(number):
 
 def _utc(text):
     """A time of an answer, which a site may write in a time zone of its own, as rbench writes one."""
-    try:
-        at = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return (at - at.utcoffset()).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
-    except OverflowError:
-        raise ValueError("no time: %s" % text) from None
+    found = events.as_utc(text)
+    if found is None:
+        raise ValueError("no time: %r" % (text,))
+    return found
 
 
 class Forge(github.Client):

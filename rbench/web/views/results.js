@@ -287,11 +287,11 @@
       const seen = !!had && Math.abs(RB.adv.draw.outBy(had)) < 2;
       shown = query;
       box = h("div", {class: "table-wrap tall"}, h("table", null,
-        h("thead", null, h("tr", null, h("th", null, "Date (UTC)"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"), h("th", null, "Zones"),
+        h("thead", null, h("tr", null, h("th", null, "Date"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"), h("th", null, "Zones"),
           h("th", null, "Label"), h("th", null, "Verdict"), h("th", {class: "num"}, "Mean of zones (fps)"))),
         h("tbody", null, runs.map(r => h("tr", {class: "click" + (r.id === selected ? " sel" : ""), "data-id": r.id, tabindex: 0,
           onclick: () => pick(r.id), onkeydown: ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(r.id); } }},
-          h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))), h("td", null, r.build_label || r.version || r.build || "-"),
+          h("td", {class: "mono"}, RB.time(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))), h("td", null, r.build_label || r.version || r.build || "-"),
           h("td", null, r.mode === "timed" ? "timed" : r.preset || "-"), h("td", null, r.mode === "timed" ? r.scene || "-" : RB.zoneText(r.zones) + (r.weather ? ", " + r.weather : "")), h("td", {class: "sub"}, r.label || ""),
           h("td", null, RB.verdictBadge(r.verdict, r.status)),
           h("td", {class: "num"}, RB.fpsOf(r.fps_mean_of_zones, r.verdict)))))));

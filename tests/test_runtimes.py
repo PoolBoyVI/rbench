@@ -361,6 +361,8 @@ class Install(InstallBase):
 
     def test_a_changed_file_fails_verification_and_downloads_again(self):
         self.install(["d3d12", "dlss"])
+        status = runtimes.runtimes_status(self.cfg, self.pins, "nvidia")
+        self.assertRegex(status["dlss"]["detail"], r"^verified \d{4}-\d\d-\d\d \d\d:\d\d UTC$")
         target = os.path.join(self.folder("dlss"), "nvngx_dlss.dll")
         before = os.stat(target)
         with open(target, "r+b") as handle:

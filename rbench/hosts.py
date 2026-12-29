@@ -35,7 +35,7 @@ import os
 import shutil
 import subprocess
 
-from . import config, fileio, paths, runners, winutil
+from . import config, events, fileio, paths, runners, winutil
 
 RECORD_NAME = ".rbench-host.json"
 RECORD_SCHEMA = "rbench-host-1"
@@ -275,7 +275,7 @@ def _library_status(cfg, runner_id, build_key, provider):
     elif source == "missing" and recorded.get("source") != "payload":
         result.update(state="stale", detail="the shared Direct3D 12 runtime is not installed")
     else:
-        result.update(state="current", detail="copy of %s" % record.get("copied_utc", "?"))
+        result.update(state="current", detail="copy of %s" % events.utc_words(record.get("copied_utc", "?")))
     return result
 
 
@@ -474,11 +474,11 @@ def _configured_status(cfg, runner, provider):
     installed = sha256_file(exe)
     if record.get("exe_sha256") != installed:
         result.update(state="stale", detail="the installed exe has changed since the copy of %s"
-                      % record.get("copied_utc", "?"))
+                      % events.utc_words(record.get("copied_utc", "?")))
     elif sha256_file(host_exe) != installed:
         result.update(state="stale", detail="the host's exe differs from its record")
     else:
-        result.update(state="current", detail="copy of %s" % record.get("copied_utc", "?"))
+        result.update(state="current", detail="copy of %s" % events.utc_words(record.get("copied_utc", "?")))
     return result
 
 

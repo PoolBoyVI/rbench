@@ -4,7 +4,7 @@
   "schema": "rbench-advanced-columns-1",
   "columns": [
    {
-    "id": "created_utc", "title": "Date (UTC)", "unit": null, "type": "time", "level": "run", "group": "run",
+    "id": "created_utc", "title": "Date", "unit": null, "type": "time", "level": "run", "group": "run",
     "better": null},
    {"id": "runner", "title": "Runner", "unit": null, "type": "text", "level": "run", "group": "run", "better": null},
    {
@@ -302,7 +302,7 @@
    "rows": 1000, "default_rows": 200, "filters": 30, "sort": 3, "candles": 2000, "frames": 6000, "overlay": 4,
    "steps_s": [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0]},
   "explain": {
-   "created_utc": "When the run was started.", "build_label": "The runner build that was flown.",
+   "created_utc": "When the run was started, in this PC's own time.", "build_label": "The runner build that was flown.",
    "label": "The label you gave the run.", "verdict": "What the checks say: valid, valid with warnings or invalid.",
    "repeat": "Which repeat of its job the run was.", "warm_lap": "Whether the route was flown once before measuring.",
    "practice": "A run of fake mode: nothing was measured.",

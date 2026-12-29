@@ -35,7 +35,7 @@ import time
 import urllib.parse
 from datetime import datetime, timezone
 
-from . import __version__, fetch, paths
+from . import __version__, events, fetch, paths
 
 API = "https://api.github.com"
 WEB = "https://github.com"
@@ -81,7 +81,7 @@ class NotFound(GitHubError):
 
 class Blocked(GitHubError):
     def __init__(self, what, reason=None, created_at=None, notice_url=None, status=451, site="GitHub"):
-        since = (" since %s" % _readable_utc(created_at)) if created_at else ""
+        since = (" since %s" % events.utc_words(created_at)) if created_at else ""
         cause = "a DMCA takedown notice" if (reason or "").lower() == "dmca" else (reason or "an unstated reason")
         message = "%s blocks access to %s because of %s%s" % (site, what, cause, since)
         if notice_url:
@@ -100,8 +100,8 @@ class RateLimited(GitHubError):
         self.limit = limit
         per = ("limit of %s requests per hour" % limit) if limit else "request limit"
         if self.reset_utc:
-            message = ("%s's %s for this network is used up until %s UTC; try again then"
-                       % (site, per, self.reset_utc[11:16]))
+            message = ("%s's %s for this network is used up until %s; try again then"
+                       % (site, per, events.utc_words(self.reset_utc)))
         else:
             message = "%s's %s for this network is used up for now; try again later" % (site, per)
         super().__init__(message, status)
@@ -113,14 +113,6 @@ class Unreachable(GitHubError):
 
 class ApiError(GitHubError):
     pass
-
-
-def _readable_utc(text):
-    try:
-        moment = datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        return str(text)
-    return moment.strftime("%Y-%m-%d %H:%M UTC")
 
 
 # ---------------------------------------------------------------- addresses
@@ -270,7 +262,8 @@ def asset_record(asset):
 
 def release_record(release):
     return {"id": release.get("id"), "tag": str(release.get("tag_name") or ""), "name": release.get("name") or "",
-            "published_utc": release.get("published_at"), "created_utc": release.get("created_at"),
+            "published_utc": events.as_utc(release.get("published_at")),
+            "created_utc": events.as_utc(release.get("created_at")),
             "prerelease": bool(release.get("prerelease")), "draft": bool(release.get("draft")),
             "target_commitish": release.get("target_commitish"), "html_url": release.get("html_url"),
             "body": str(release.get("body") or "")[:MAX_BODY_CHARS],

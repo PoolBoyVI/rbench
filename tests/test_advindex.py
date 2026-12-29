@@ -1366,6 +1366,10 @@ class Table(Runs):
         for name, sentence in advindex.EXPLAIN.items():
             self.assertTrue((sentence[:1].isupper() or sentence[:1].isdigit()) and sentence.endswith("."), name)
         self.assertIn("more than 2 times", advindex.EXPLAIN["stutters"])
+        # The page shows every time as the PC's own: a column that is a time says so, and nothing of UTC.
+        for name in (column["id"] for column in advindex.COLUMNS if column["type"] == "time"):
+            self.assertNotIn("UTC", titles[name] + advindex.EXPLAIN[name])
+            self.assertIn("in this PC's own time", advindex.EXPLAIN[name])
         self.assertEqual(advindex.EXPLAIN["practice"], "A run of fake mode: nothing was measured.")
         for rows in ("runs", "zones"):
             self.assertEqual(len(advindex.DEFAULT_COLUMNS[rows]), 18)

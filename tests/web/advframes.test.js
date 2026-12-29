@@ -287,7 +287,7 @@ test("the change against the base, as the line above the chart says it", () => {
                build_label: "v1.0.0 (release, exe 0a0a0a0a)", created_utc: "2026-12-01T10:00:00Z"};
   assert.strictEqual(F.changeLine({fps_pct: -4.1, word: "slower", marked: true, against: run,
                                    why: ["Compare would not rank these two together. They differ in: zones."]}),
-    "4.1 % slower than the base (run alder v1.0.0, 2026-12-01 10:00). "
+    "4.1 % slower than the base (run alder v1.0.0, 2026-12-01 11:00). "
     + "Compare would not rank these two together. They differ in: zones.");
   // The word is the engine's; a word that is no direction names the base after it.
   assert.strictEqual(F.changeLine({fps_pct: 0.6, word: "within the noise", marked: false, why: [], against: build}),

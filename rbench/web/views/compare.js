@@ -83,9 +83,9 @@
   function leftOutName(data, e) {
     const run = e.run ? (data.runs || []).find(r => r.id === e.run)
       : {runner: e.runner, build_label: e.label, repeat: e.repeat};
-    if (!run) return RB.stamp(e.run);
+    if (!run) return RB.time(e.run);
     return [`${RB.nameOf(run.runner)} ${RB.buildText(run.runner, run.build_label)}`.trim(),
-            run.repeat ? `repeat ${run.repeat}` : null, e.run ? RB.stamp(e.run) : null].filter(Boolean).join(", ");
+            run.repeat ? `, repeat ${run.repeat}` : null, e.run ? [", ", RB.time(e.run)] : null];
   }
 
   // What each build needs of the graphics card's memory and the PC's; nothing when no compared run recorded it.
@@ -151,7 +151,7 @@
                       `${RB.words(r.verdict || "not checked")}${r.used ? "" : ", not used"}`]}))};
     });
     const table = RB.charts.table(["Runner", "Run", {text: "fps", num: true}, "Verdict", "Used"],
-      groups.flatMap(g => g.runs.map(r => [RB.rn(g.runner), h("span", {class: "mono"}, RB.stamp(r.id)), {text: RB.fmt(r.fps_mean_of_zones, 2), num: true},
+      groups.flatMap(g => g.runs.map(r => [RB.rn(g.runner), h("span", {class: "mono"}, RB.time(r.id)), {text: RB.fmt(r.fps_mean_of_zones, 2), num: true},
         RB.verdictBadge(r.verdict), r.used ? "yes" : "no"])));
     const runners = [...new Set(groups.map(g => g.runner))];
     return RB.charts.card("Repeat spread", "Every run of each runner build, mean of zones; the build's figure is the median of its valid runs; hollow = invalid or left out.",
@@ -173,13 +173,13 @@
     let count = () => {};
     RB.api.get("/api/runs").then(runs => {
       fill(list, runs.length ? h("div", {class: "table-wrap"}, h("table", null,
-        h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Date (UTC)"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"),
+        h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Date"), h("th", null, "Runner"), h("th", null, "Build"), h("th", null, "Preset"),
           h("th", null, "Label"), h("th", null, "Verdict"), h("th", {class: "num"}, "fps"))),
         h("tbody", null, runs.map(r => {
           const box = h("input", {type: "checkbox", "aria-label": `${RB.nameOf(r.runner)} ${RB.stamp(r.id)}`});
           box.checked = chosen.has(r.id);
           box.addEventListener("change", () => { if (box.checked) chosen.add(r.id); else chosen.delete(r.id); count(); });
-          return h("tr", null, h("td", null, box), h("td", {class: "mono"}, RB.stamp(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))),
+          return h("tr", null, h("td", null, box), h("td", {class: "mono"}, RB.time(r.id)), h("td", null, RB.rn(r.runner, null, RB.nameOf(r.runner, r.runner_name))),
             h("td", {class: "sub"}, r.build_label || r.build || "-"), h("td", null, (r.preset || "-") + (r.weather ? ", " + r.weather : "")), h("td", {class: "sub"}, r.label || ""),
             h("td", null, RB.verdictBadge(r.verdict, r.status)), h("td", {class: "num"}, RB.fmt(r.fps_mean_of_zones, 2)));
         })))) : h("p", {class: "sub"}, "No runs yet."));
@@ -213,7 +213,7 @@
       dot.style.background = RB.colorOf(r.runner);
       return h("button", {type: "button", class: "chip", "aria-pressed": "true", title: ids.length ? "Remove from the comparison" : "Picked automatically: click to remove",
         "aria-label": `${RB.nameOf(r.runner)} ${RB.stamp(id)}: remove`, onclick: () => choose(picked.filter(x => x !== id))},
-        dot, `${RB.nameOf(r.runner)} ${r.build_label || ""}`.trim(), h("span", {class: "muted small"}, RB.stamp(id).slice(0, 16)),
+        dot, `${RB.nameOf(r.runner)} ${r.build_label || ""}`.trim(), h("span", {class: "muted small"}, RB.time(id)),
         r.verdict === "invalid" ? h("span", {class: "tag warn"}, "invalid") : null, h("span", {class: "x", "aria-hidden": "true"}, "x"));
     });
     const presetSame = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "preset");

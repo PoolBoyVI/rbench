@@ -310,7 +310,7 @@
   // column. A column without an entry gets its title (the unit in brackets) and one decimal: A.headOf.
   const head = (text, d = 0) => ({head: text, d});
   A.HEADS = {
-    created_utc: head("Date (UTC)"), runner: head("Runner"), build_label: head("Build"), preset: head("Preset"),
+    created_utc: head("Date"), runner: head("Runner"), build_label: head("Build"), preset: head("Preset"),
     zones: head("Zones"), zone: head("Zone"), verdict: head("Verdict"), label: head("Label"), repeat: head("Repeat"),
     warm_lap: head("Warm lap"), status: head("Status"), mode: head("Kind of run"), start: head("Start"),
     job: head("Job"), weather: head("Weather"), practice: head("Fake mode run"), pass: head("Pass"),

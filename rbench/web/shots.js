@@ -134,7 +134,7 @@
         chosen.spot = spotOf(list[(i + step + list.length) % list.length]);
         draw();
       };
-      const options = runs.map(r => [r.id, label(r)]);
+      const options = runs.map(r => [r.id, label(r), RB.utc(r.id)]);
       fill(box,
         h("div", {class: "row"},
           RB.select("Place", list.map(shot => [spotOf(shot), spotName(shot)]), chosen.spot, value => { chosen.spot = value; draw(); }),

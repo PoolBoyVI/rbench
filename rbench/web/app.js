@@ -88,17 +88,30 @@
     const shown = Number(Number(v).toFixed(1));
     return (shown > 0 ? "+" : "") + (shown === 0 ? "0.0" : shown.toFixed(1)) + " %";
   };
+  // Every time in the window is this PC's own: "2026-01-31 13:00". rbench keeps times in UTC: 2026-01-31T12:00:00Z,
+  // and 20260131T120000Z at the front of a run's id. A text that is no such time (31 February is none) stays as it is.
+  const KEPT_TIME = /^(\d{4})-?(\d\d)-?(\d\d)T(\d\d):?(\d\d)(?::?(\d\d)(?:\.\d+)?)?(?:Z|$)/;
+  const timeOf = text => {
+    const m = KEPT_TIME.exec(String(text || ""));
+    if (!m) return null;
+    const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6] || "00"}`, at = new Date(iso + "Z");
+    return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(iso) ? at : null;
+  };
   RB.stamp = text => {
-    const m = /^(\d{4})-?(\d{2})-?(\d{2})T(\d{2}):?(\d{2})/.exec(String(text || ""));
-    return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}` : String(text || "-");
+    const at = timeOf(text), two = n => String(n).padStart(2, "0");
+    if (!at) return String(text || "-");
+    const day = [at.getFullYear(), two(at.getMonth() + 1), two(at.getDate())].join("-");
+    return `${day} ${two(at.getHours())}:${two(at.getMinutes())}`;
   };
-  // A time rbench keeps in UTC (2026-01-31T12:00:00Z), in this PC's own time.
-  RB.local = text => {
-    const at = new Date(String(text || ""));
-    if (Number.isNaN(at.getTime())) return RB.stamp(text);
-    const two = n => String(n).padStart(2, "0");
-    return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
+  // The same time in UTC, as the folders and ids of runs have it: what a time says when it is pointed at.
+  RB.utc = text => {
+    const at = timeOf(text);
+    return at ? at.toISOString().slice(0, 16).replace("T", " ") + " UTC" : null;
   };
+  RB.time = text => h("time", {title: RB.utc(text)}, RB.stamp(text));
+  // A sentence of the engine says a time as RB.utc does (events.utc_words). On the page it is a time like any other.
+  RB.said = text => typeof text !== "string" ? text : text.split(/\b(\d{4}-\d\d-\d\d \d\d:\d\d) UTC\b/)
+    .map((part, i) => i % 2 ? RB.time(part.replace(" ", "T")) : part);
   RB.hm = seconds => {
     if (!num(seconds)) return "-";
     const m = Math.max(0, Math.round(seconds / 60));
@@ -162,8 +175,8 @@
     return RB.badge(kind, word);
   };
   RB.statusLine = (kind, title, detail, extra) => h("div", {class: "check"}, icon(kind, 16),
-    h("div", {class: "t"}, h("div", null, RB.counted(title)),
-      detail ? h("div", {class: "muted small break"}, RB.counted(detail)) : null), extra || null);
+    h("div", {class: "t"}, h("div", null, RB.said(RB.counted(title))),
+      detail ? h("div", {class: "muted small break"}, RB.said(RB.counted(detail))) : null), extra || null);
   RB.swatch = (color, cls) => h("span", {class: "sw" + (cls ? " " + cls : ""), style: {background: color || RB.NEUTRAL},
                                          "aria-hidden": "true"});
   RB.rn = (runnerId, extra, name) => h("span", {class: "rn"}, RB.swatch(RB.colorOf(runnerId)),
@@ -208,7 +221,7 @@
   };
   RB.select = (label, options, value, onChange, attrs) => {
     const el = h("select", Object.assign({"aria-label": label}, attrs || {}),
-      options.map(([v, text]) => h("option", {value: v}, text)));
+      options.map(([v, text, title]) => h("option", {value: v, title}, text)));
     el.value = value === null || value === undefined ? "" : String(value);
     if (onChange) el.addEventListener("change", () => onChange(el.value));
     return el;
@@ -313,7 +326,8 @@
 
   RB.toast = (kind, text, ms = 6000) => {
     const box = document.getElementById("toasts");
-    const el = h("div", {class: "toast", role: kind === "crit" ? "alert" : "status"}, icon(kind, 16), h("div", {class: "t break"}, text));
+    const el = h("div", {class: "toast", role: kind === "crit" ? "alert" : "status"}, icon(kind, 16),
+      h("div", {class: "t break"}, RB.said(text)));
     box.append(el);
     setTimeout(() => el.remove(), ms);
   };
@@ -335,7 +349,7 @@
     const details = errorDetails(error);
     return h("div", {class: "banner bad", role: "alert"}, icon("crit", 18), h("div", {class: "t"},
       h("div", null, title || "This did not work"),
-      h("div", {class: "muted small break"}, errorText(error)),
+      h("div", {class: "muted small break"}, RB.said(errorText(error))),
       h("div", {class: "row mt8"}, RB.button("Copy details", () => RB.copy(details, "Details copied"), "small"))));
   };
   RB.copy = async (text, done) => {
@@ -1086,7 +1100,7 @@
     }, "ghost small");
     const buttonSlot = h("div", {class: "row"}, cancel);
     const box = h("div", {class: "task", "data-task": taskId}, h("div", {class: "row between"}, status, buttonSlot), bar, log, message);
-    let finished = false, shownKind = null, shownLines = 0;
+    let finished = false, shownKind = null, shownLines = 0, shownMessage = null;
     const draw = () => {
       const task = live.tasks.get(taskId) || {id: taskId, kind: opts.kind, status: "running", progress: {}, lines: []};
       const p = task.progress || {};
@@ -1107,7 +1121,7 @@
       const lines = task.lines || [];
       if (lines.length !== shownLines) {
         // The lines of a source build are those of its tools, word by word; every other task's are rbench's own.
-        const own = task.kind === "build" ? line => line : RB.counted;
+        const own = task.kind === "build" ? line => line : line => RB.said(RB.counted(line));
         log.replaceChildren(...lines.slice(-8).map(line => h("div", null, own(line))));
         log.hidden = !lines.length;
         shownLines = lines.length;
@@ -1117,8 +1131,8 @@
         if (opts.answer) log.hidden = true;
         message.hidden = !task.message;
         message.className = "small mt8" + (task.status === "ok" ? " sub" : "");
-        const said = RB.counted(task.message);
-        if (said && message.textContent !== said) message.textContent = said;
+        if (task.message && shownMessage !== task.message) fill(message, RB.said(RB.counted(task.message)));
+        shownMessage = task.message;
         if (buttonSlot.contains(cancel)) {       // also for a box drawn after its task ended (not yet on the page)
           const hadFocus = document.activeElement === cancel;
           buttonSlot.replaceChildren(dismiss);

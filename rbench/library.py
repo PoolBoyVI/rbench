@@ -47,7 +47,7 @@ import subprocess
 import threading
 import time
 
-from . import elevate, fetch, fileio, github, inspect_exe, paths, unpack, winutil
+from . import elevate, events, fetch, fileio, github, inspect_exe, paths, unpack, winutil
 
 LIBRARY_SCHEMA = "app-library-1"
 RUNNER_SCHEMA = "app-runner-1"
@@ -1326,7 +1326,8 @@ def _mark_unavailable(cfg, runner_id, error):
 
 def _unavailable_result(runner_id, kind, error, record):
     return {"runner": runner_id, "kind": kind, "current": None, "available": None,
-            "error": "%s; its builds stay usable (unavailable since %s)" % (error, record["unavailable_since"][:10])}
+            "error": "%s; its builds stay usable (unavailable since %s)" % (
+                error, events.utc_words(record["unavailable_since"]))}
 
 
 def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by):

@@ -167,7 +167,7 @@
       // An answered check names the newest version. Without one nothing was learned: no network, or a run is on.
       : data.version ? RB.statusLine("good", "rbench is up to date", data.detail || null)
       : RB.statusLine("info", "rbench could not check for a new version", data.detail || data.error || null));
-    const checkedWords = utc => `${app ? app.version : "-"}${utc ? ", last checked " + RB.stamp(utc) : ""}`;
+    const checkedWords = utc => [app ? app.version : "-", utc ? [", last checked ", RB.time(utc)] : null];
     const checked = h("div", {class: "muted small break"}, checkedWords(updates.last_check_utc));
     return card("Updates",
       RB.switchEl("Check for rbench updates once a day (never during a run)", updates.check !== false, value => put({updates: {check: value}})),
@@ -175,7 +175,7 @@
         RB.action("Check now", async () => {
           const data = await RB.api.get("/api/update?force=1");
           // The line beside the button follows the check just made (the page's own copy is from when it opened).
-          if (data && data.checked_utc) checked.textContent = checkedWords(data.checked_utc);
+          if (data && data.checked_utc) fill(checked, checkedWords(data.checked_utc));
           showUpdate(data);
           RB.refreshState();                     // the line above every tab comes or goes with this answer
         })),
