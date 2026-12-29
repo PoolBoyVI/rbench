@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 import checks_support as cs
-from rbench import analyse, display, report
+from rbench import analyse, display, export, report
 from test_analyse import DEFAULT_ZONES, GOOD_RECORD, build_run, display_sample, window_of
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1203,9 +1203,17 @@ class LatestRepeatsTest(unittest.TestCase):
         self.assertEqual(report.latest_repeats(rows), ["7", "6", "5", "4", "2", "1"])
 
     def test_a_job_without_a_valid_run_of_a_runner_does_not_hide_its_last_result(self):
-        rows = [self.row("4", "alder", "J2", verdict="invalid"), self.row("3", "birch", "J2"),
+        # The run that failed beside birch's comes along, so that the comparison names it.
+        rows = [self.row("4", "alder", "J2", verdict="invalid", status="failed"), self.row("3", "birch", "J2"),
                 self.row("2", "alder", "J1"), self.row("1", "alder", "J1")]
-        self.assertEqual(report.latest_repeats(rows), ["3", "2", "1"])
+        self.assertEqual(report.latest_repeats(rows), ["4", "3", "2", "1"])
+        # Also of a runner that never had a valid run ...
+        self.assertEqual(report.latest_repeats(rows[:2]), ["4", "3"])
+        # ... but not once the runner has flown a valid one since, nor from a job that is not compared.
+        again = self.row("5", "alder", "J3")
+        self.assertEqual(report.latest_repeats([again] + rows), ["5", "3"])
+        alone = self.row("5", "alder", "J3", verdict="invalid", status="failed")
+        self.assertEqual(report.latest_repeats([alone] + rows), ["4", "3", "2", "1"])
 
     def test_single_runs_have_no_repeats(self):
         rows = [self.row("3", "alder"), self.row("2", "alder"), self.row("1", "birch")]
@@ -1224,6 +1232,212 @@ class LatestRepeatsTest(unittest.TestCase):
         self.assertEqual(report.latest_repeats(rows[:1]), ["3"])
         # A runner that has only flown a new game is not compared while another has flown from a save.
         self.assertEqual(report.latest_repeats([rows[0], rows[2]]), ["1"])
+
+
+class RunsWithoutAResult(Folders):
+    """A run of a compared job that failed, was stopped or was never flown is named with its reason, and counts
+    among its build's repeats."""
+
+    JOB = "J20261110T090000Z"
+    RAW = "no anchor event 1200 s after the start; the hook's log ends: waiting for the runner | ready: 1 plugin(s)"
+
+    def setUp(self):
+        super().setUp()
+        self.made = _fixture_helpers()
+        self.runs = os.path.join(self.root, "runs")
+        # The data folder is another one than the runs' own parent, and holds no job unless a test puts one there.
+        self.data = os.path.join(self.root, "data")
+        patch = mock.patch.dict(os.environ, {"RBENCH_DATA_ROOT": self.data})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def add(self, minute, build, repeat=1, code=None, detail="", status="failed", failed=("run.passes",), job=JOB,
+            **options):
+        """A run of the job: complete with figures, or ended by code before it had any."""
+        run_id = "20261110T09%02d00Z-%s-a" % (minute, build)
+        folder = os.path.join(self.runs, run_id)
+        os.makedirs(folder)
+        record = self.made.run_record(run_id, build, repeat=repeat, **options)
+        record["job"]["id"] = job
+        zones, medians = self.made.plain(40.0 if build == "alder" else 36.0, 25.0 if build == "alder" else 27.5)
+        results = self.made.results_record(run_id, zones, medians)
+        if code:
+            record.update(status=status, failure={"code": code, "detail": detail})
+            results.update(zones=[], overall={}, fps_mean_of_zones=None)
+        for name, value in (("run.json", record), ("results.json", results), ("checks.json", self.made.checks_record(
+                run_id, [(name, "run") for name in failed] if code else ()))):
+            self.made.write_json(os.path.join(folder, name), value)
+        return folder
+
+    def write_job(self, *runs, status="stopped", where=None):
+        """job.json as jobs.py writes it; runs: (build, repeat, status, folder or None)."""
+        folder = os.path.join(where or self.root, "jobs", self.JOB)
+        os.makedirs(folder)
+        self.made.write_json(os.path.join(folder, "job.json"), {
+            "schema": "rbench-jobrecord-1", "id": self.JOB, "status": status, "started_utc": "2026-11-10T09:00:00Z",
+            "runs": [{"index": index, "runner": build, "build": self.made.BUILDS[build]["key"], "repeat": repeat,
+                      "display_name": self.made.BUILDS[build]["display_name"], "status": word,
+                      "build_label": self.made.BUILDS[build]["label"],
+                      "run_id": os.path.basename(run) if run else None}
+                     for index, (build, repeat, word, run) in enumerate(runs, 1)]})
+
+    def counts(self, data):
+        return {build["runner"]: (build["n_valid"], build["n_runs"]) for build in data["builds"]}
+
+    def test_a_run_that_failed_is_named_in_plain_words(self):
+        folders = [self.add(0, "alder"), self.add(1, "birch", code="startup_timeout", detail=self.RAW),
+                   self.add(2, "alder", 2), self.add(3, "birch", 2)]
+        data = report.compare_data(folders)
+        self.assertEqual(data["excluded"], [{"run": "20261110T090100Z-birch-a", "reason":
+                                             "the run failed: the game did not reach the open world in time"}])
+        self.assertEqual(self.counts(data), {"alder": (2, 2), "birch": (1, 2)})
+        self.assertEqual([item["runner"] for item in data["ranking"]], ["alder", "birch"])
+        text = report.compare(folders)
+        self.assertIn("- Left out, run 20261110T090100Z-birch-a: the run failed: the game did not reach the open "
+                      "world in time.\n", text)
+        self.assertRegex(text, r"\| 2 \| Birch [^|]* \| 36\.00 \| 1 of 2 \|")
+        # Alone with a build that has no other run, it stays in sight too: a row without figures and the reason.
+        data = report.compare_data(folders[:2])
+        self.assertEqual((self.counts(data), len(data["excluded"])), ({"alder": (1, 1), "birch": (0, 1)}, 1))
+        for name in export.FORMATS:
+            self.assertIn("20261110T090100Z-birch-a", export.compare_export_text(folders[:2], name))
+
+    def test_what_ended_a_run(self):
+        for number, (status, code, detail, words) in enumerate((
+                ("aborted", "stop_requested", "a stop was requested by the user", "the run was stopped before its end"),
+                ("aborted", "console_closed", "the console window was closed", "the run was stopped before its end"),
+                ("aborted", "harness_gone", "the harness ended without its clean-up",
+                 "rbench ended before the run was over"),
+                ("aborted", "foreign_process", "other.exe (process 7) appeared",
+                 "the run was stopped: another runner or engine was started on the PC during the run"),
+                ("aborted", "capture_not_receiving", "Restart the PC and run again.",
+                 "the run was stopped: Restart the PC and run again"),
+                ("failed", "runner_exited", "exit code 3",
+                 "the run failed: the runner ended before the flight was over"),
+                ("failed", "prepare_failed", "The save is gone.", "the run failed: The save is gone"),
+                ("failed", "nothing_recorded", "", "the run failed: nothing_recorded"))):
+            with self.subTest(code=code):
+                data = report.compare_data([self.add(number, "alder", code=code, detail=detail, status=status)])
+                self.assertEqual([item["reason"] for item in data["excluded"]], [words])
+        # Stopped before anything was checked: the same words.
+        data = report.compare_data([self.add(20, "birch", code="user_abort", status="aborted", failed=())])
+        self.assertEqual(data["excluded"][0]["reason"], "the run was stopped before its end")
+
+    def test_the_runs_a_stopped_job_never_came_to(self):
+        first, second = self.add(0, "alder"), self.add(1, "birch")
+        third = self.add(2, "alder", 2, code="stop_requested", status="aborted")
+        self.write_job(("alder", 1, "complete", first), ("birch", 1, "complete", second),
+                       ("alder", 2, "aborted", third), ("birch", 2, "skipped", None), ("spruce", 1, "skipped", None))
+        birch, spruce = self.made.BUILDS["birch"], self.made.BUILDS["spruce"]
+        reason = "not flown: the job was stopped before it"
+        never = [{"run": None, "runner": item["runner"], "build": item["key"], "repeat": repeat, "reason": reason,
+                  "label": "%s %s" % (item["display_name"], item["label"])}
+                 for item, repeat in ((birch, 2), (spruce, 1))]
+        folders = [first, second, third]
+        data = report.compare_data(folders)
+        self.assertEqual(data["excluded"], [{"run": os.path.basename(third),
+                                             "reason": "the run was stopped before its end"}] + never)
+        self.assertEqual(self.counts(data), {"alder": (1, 2), "birch": (1, 2)})
+        text = report.compare(folders)
+        self.assertIn("- Left out, Birch v2.0.0 (release, exe 0b0b0b0b), repeat 2: %s.\n" % reason, text)
+        json.dumps(data)
+        # Without birch's own run nothing is said of birch: its runs were taken out by hand.
+        data = report.compare_data([first, third])
+        self.assertEqual([item.get("runner") for item in data["excluded"]], [None, "spruce"])
+        self.assertEqual(self.counts(data), {"alder": (1, 2)})
+        # A build that was flown since is not told of as missing.
+        later = self.add(30, "spruce", job="J20261110T093000Z")
+        self.assertEqual([item.get("runner") for item in report.compare_data(folders + [later])["excluded"]],
+                         [None, "birch"])
+
+    def test_where_the_job_is_looked_for_and_what_it_may_hold(self):
+        def told(status, word="skipped", where=None):
+            self.write_job(("alder", 1, "complete", first), ("alder", 2, word, None), status=status, where=where)
+            data = report.compare_data([first])
+            shutil.rmtree(os.path.join(where or self.root, "jobs"))
+            return [item["reason"] for item in data["excluded"]], self.counts(data)["alder"]
+
+        first = self.add(0, "alder")
+        self.assertEqual(report.compare_data([first])["excluded"], [])
+        self.assertEqual(told("stopped", where=self.data), (["not flown: the job was stopped before it"], (1, 2)),
+                         "the runs lie elsewhere than the data folder")
+        self.assertEqual(told("failed"), (["not flown: the job ended before it"], (1, 2)))
+        self.assertEqual(told("failed", "refused"), (["not flown: rbench did not start it"], (1, 2)))
+        # A run that is still to come is not left out.
+        self.assertEqual(told("running", "planned"), ([], (1, 1)))
+        # A damaged job.json, or a job id that is no plain name, says nothing and stops nothing.
+        os.makedirs(os.path.join(self.root, "jobs", self.JOB))
+        for content in ("[1", "{}", '{"runs": 7}',
+                        '{"runs": [7, {"runner": ["x"], "build": null, "status": "skipped"}]}'):
+            with open(os.path.join(self.root, "jobs", self.JOB, "job.json"), "w", encoding="utf-8") as handle:
+                handle.write(content)
+            self.assertEqual(report.compare_data([first])["excluded"], [], content)
+        for name in ("..", "a/../b", 7, None):
+            self.edit_run(first, lambda run, name=name: run["job"].update(id=name))
+            self.assertEqual(report.compare_data([first])["excluded"], [], name)
+
+
+class RouteInWords(Folders):
+    """The route's fingerprint covers the zones and the warm lap. Where only those differ, they are named."""
+
+    def folder(self, minute, build, fingerprint, zones=(1, 2), warm=True):
+        made = _fixture_helpers()
+        run_id = "20261111T09%02d00Z-%s-a" % (minute, build)
+        folder = os.path.join(self.root, run_id)
+        os.makedirs(folder)
+        record = made.run_record(run_id, build, warm=warm)
+        record["route"].update(fingerprint=fingerprint * 16, zones=list(zones))
+        results = made.results_record(run_id, *made.plain(40.0, 25.0))
+        results["zones"] = [zone for zone in results["zones"] if zone["zone"] in zones]
+        for name, value in (("run.json", record), ("results.json", results),
+                            ("checks.json", made.checks_record(run_id))):
+            made.write_json(os.path.join(folder, name), value)
+        return folder
+
+    def test_the_hint_for_two_runs(self):
+        with_lap = self.folder(0, "alder", "a")
+        no_rank = "Compare would not rank these two together. "
+        lap = "One was flown with the warm lap, the other without it."
+        for minute, (options, fields, text) in enumerate((
+                (("b", (1, 2), False), ["route"], no_rank + lap),
+                (("c", (1,), True), ["route", "zones"], no_rank + "They differ in: zones."),
+                (("d", (1,), False), ["route", "zones"], no_rank + lap + " They also differ in: zones."),
+                # The same zones and laps on another fingerprint: that is another route.
+                (("e", (1, 2), True), ["route"], no_rank + "They differ in: route.")), 1):
+            found = report.pair_words(_key_of(with_lap), _key_of(self.folder(minute, "birch", *options)))
+            self.assertEqual(found, {"together": False, "fields": fields, "text": text})
+        # Another weather stands in the route's own name: it is told as before.
+        key = _key_of(with_lap)
+        other = dict(key, route="virage-reference, rain (fingerprint 0)", **{"warm state": "none"})
+        self.assertEqual(report.pair_words(key, other)["text"], no_rank + "They differ in: route.")
+
+    def test_a_comparison(self):
+        alder, birch = self.folder(0, "alder", "a"), self.folder(1, "birch", "b", warm=False)
+        spruce, short = self.folder(2, "spruce", "a"), self.folder(3, "birch", "c", (1,))
+        data = report.compare_data([alder, birch])
+        self.assertEqual(data["lead"]["text"],
+                         "no lead: the builds were not made under the same conditions (the warm lap differs)")
+        self.assertEqual({item["reason"] for item in data["not_ranked"]},
+                         {"not ranked: the builds differ in the warm lap, and no group of builds with equal conditions "
+                          "is the largest"})
+        self.assertEqual([item["fields"] for item in data["not_ranked"]], [["route"], ["route"]], "the rule stays")
+        # The banner's lists: the lap stands where the route stood, once.
+        self.assertEqual(data["key"]["blocking"]["different"], [["warm lap", ["yes", "no"]]])
+        self.assertEqual(data["key"]["caveat"]["different"], [])
+        data = report.compare_data([alder, birch, spruce])
+        self.assertEqual([item["reason"] for item in data["not_ranked"]], ["not ranked: the warm lap differs"])
+        data = report.compare_data([alder, short, spruce])
+        self.assertEqual([item["reason"] for item in data["not_ranked"]], ["not ranked: zones differ"])
+        self.assertEqual(data["key"]["blocking"]["different"], [["zones", ["1, 2", "1"]]])
+        # Repeats of one build.
+        data = report.compare_data([birch, short])
+        self.assertEqual([item["reason"] for item in data["excluded"]],
+                         ["its conditions differ from the other repeats of its build: the warm lap, zones"])
+        # One pair that differs in the route alone is enough to name the route.
+        other = self.folder(4, "spruce", "d")
+        data = report.compare_data([alder, birch, other])
+        self.assertIn("the builds differ in route,", data["not_ranked"][0]["reason"])
+        self.assertEqual([item[0] for item in data["key"]["blocking"]["different"]], ["route"])
 
 
 class RunHistory(Folders):
@@ -2151,7 +2365,8 @@ class LargestGroup(unittest.TestCase):
                 for values, members in by_size[1:]:
                     fields = [field for field, one, two in zip(RANKED_BY, values, by_size[0][0]) if one != two]
                     wanted += [(build, fields, "not ranked: %s differ%s" % (
-                        report._and(fields), "s" if len(fields) == 1 else "")) for build in members]
+                        report._and(fields), "s" if len(fields) == 1 and fields != ["zones"] else ""))
+                               for build in members]
             self.assertEqual([(item["build"], item["fields"], item["reason"]) for item in data["not_ranked"]], wanted,
                              number)
             self.assertEqual({run["id"] for run in data["runs"] if run["used"]},

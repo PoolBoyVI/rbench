@@ -143,8 +143,9 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
 7. **Benchmark save.** Pick a manual save made in free roam (autosaves are marked as a poor choice). No usable save?
    "Play once to make a save": play until free roam, save manually, quit, then pick the new slot. Or use the
    ready-made save, or import one from a folder.
-8. **Flight check.** One short flight of zone 1 (about 3 minutes) checks the hook, the plugin, the save and the
-   capture. A failure names the step that failed. You may skip it.
+8. **Flight check.** One short flight of zone 1 (about 3 minutes; the first flight of a new runner can take 20 minutes
+   or more) checks the hook, the plugin, the save and the capture. A failure names the step that failed. You may skip
+   it.
 9. **Done.** Add more runners, or run a benchmark.
 
 ## Add runners

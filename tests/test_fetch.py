@@ -8,13 +8,16 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
 import hashlib  # noqa: E402
+import http.server  # noqa: E402
 
 import github_fixtures as fx  # noqa: E402
 from rbench import fetch, github, runtimes  # noqa: E402
@@ -93,6 +96,9 @@ class ServerDownloads(TempMixin, unittest.TestCase):
         self.sha = hashlib.sha256(self.data).hexdigest()
         self.server.add("/files/runner.zip", 200, {}, self.data)
         self.dest = self.temp()
+        pauses = mock.patch.object(fetch, "RETRY_PAUSES_S", (0, 0))
+        pauses.start()
+        self.addCleanup(pauses.stop)
 
     def url(self, path):
         return self.server.base + path
@@ -229,6 +235,169 @@ class ServerDownloads(TempMixin, unittest.TestCase):
         with self.assertRaises(fetch.NetworkError):
             fetch.download("http://127.0.0.1:%d/x" % port, self.dest, allowed_hosts=["127.0.0.1:%d" % port], timeout=5)
         self.assertEqual(files_in(self.dest), [])
+
+
+class _Breaking(http.server.BaseHTTPRequestHandler):
+    """Sends the file of its server, or the rest of it to a Range request whose If-Range fits, and breaks off after as
+    many bytes as the server's next `cuts` entry says (None: it sends all; a negative one: this status alone)."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        server = self.server
+        server.asked.append((self.headers.get("Range"), self.headers.get("If-Range")))
+        server.change(len(server.asked))
+        cut = server.cuts.pop(0) if server.cuts else None
+        self.close_connection = True
+        if cut is not None and cut < 0:
+            self.send_error(-cut)
+            return
+        data, start = server.data, 0
+        if server.ranges and self.headers.get("Range") and (
+                server.careless or self.headers.get("If-Range") in server.marks.values()):
+            start = int(self.headers["Range"][len("bytes="):-1])
+        self.send_response(206 if start else 200)
+        if start:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, len(data) - 1, len(data)))
+        for name, value in server.marks.items():
+            self.send_header(name, value)
+        if not server.endless or not start:
+            self.send_header("Content-Length", str(len(data) - start))
+        self.end_headers()
+        try:
+            self.wfile.write(data[start:] if cut is None else data[start:start + cut])
+            while server.endless and start:
+                self.wfile.write(bytes(65536))
+        except OSError:                             # the download has had enough
+            pass
+
+
+class BrokenDownloads(TempMixin, unittest.TestCase):
+    """A download whose connection breaks off, from a local server."""
+
+    def setUp(self):
+        server = self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Breaking)
+        server.daemon_threads = True
+        server.data = os.urandom(300000)
+        server.marks = {"ETag": '"one"', "Last-Modified": "Sat, 05 Dec 2026 10:00:00 GMT"}
+        server.asked, server.cuts, server.change = [], [], lambda number: None
+        server.ranges, server.careless, server.endless = True, False, False
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+        self.dest, self.lines = self.temp(), []
+        self.pauses((0, 0, 0))
+
+    def pauses(self, seconds):
+        patched = mock.patch.object(fetch, "RETRY_PAUSES_S", seconds)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def download(self, **more):
+        def progress(line=None, **_counts):
+            if line:
+                self.lines.append(line)
+        host = "127.0.0.1:%d" % self.server.server_address[1]
+        info = fetch.download("http://%s/runner.zip" % host, self.dest, allowed_hosts=[host],
+                              **dict({"progress": progress, "timeout": 20}, **more))
+        with open(info["path"], "rb") as handle:
+            self.assertEqual(handle.read(), self.server.data)
+        self.assertEqual(info["sha256"], hashlib.sha256(self.server.data).hexdigest())
+        self.assertEqual(files_in(self.dest), [os.path.basename(info["path"])])
+        os.remove(info["path"])
+
+    def test_it_goes_on_where_it_stopped(self):
+        self.server.cuts = [200000, 50000]
+        self.download(expected_size=300000, expected_sha256=hashlib.sha256(self.server.data).hexdigest())
+        self.assertEqual(self.server.asked, [(None, None), ("bytes=200000-", '"one"'), ("bytes=250000-", '"one"')])
+        self.assertEqual(self.lines, [
+            "the connection broke off at 0.2 MB of 0.3 MB; going on in 0 s (try 1 of 3)", "going on at 0.2 MB",
+            "the connection broke off at 0.2 MB of 0.3 MB; going on in 0 s (try 2 of 3)", "going on at 0.2 MB"])
+
+    def test_the_date_names_the_file_when_there_is_no_strong_etag(self):
+        for etag in (None, 'W/"one"'):
+            with self.subTest(etag=etag):
+                self.server.asked, self.server.cuts = [], [200000]
+                self.server.marks = {"Last-Modified": "Sat, 05 Dec 2026 10:00:00 GMT"}
+                if etag:
+                    self.server.marks["ETag"] = etag
+                self.download()
+                self.assertEqual(self.server.asked[1:], [("bytes=200000-", "Sat, 05 Dec 2026 10:00:00 GMT")])
+
+    def test_it_starts_again_when_the_rest_is_not_offered_or_of_another_file(self):
+        def another(size, etag='"two"'):            # the file is replaced between the two requests
+            def change(number):
+                if number == 2:
+                    self.server.data, self.server.marks = os.urandom(size), {"ETag": etag}
+            return change
+
+        for what, change, asked in (
+                ("no name for the file", {"marks": {}}, [None, None]),
+                ("no ranges", {"ranges": False}, [None, "bytes=200000-"]),
+                ("another file", {"change": another(300000)}, [None, "bytes=200000-"]),
+                # A server that does not look at If-Range sends the rest of the other file: that is not taken.
+                ("the rest of another file", {"change": another(300000), "careless": True},
+                 [None, "bytes=200000-", None]),
+                ("the rest of a longer file", {"change": another(310000, '"one"'), "careless": True},
+                 [None, "bytes=200000-", None])):
+            with self.subTest(what):
+                before = {name: getattr(self.server, name) for name in list(change) + ["data", "marks"]}
+                for name, value in change.items():
+                    setattr(self.server, name, value)
+                self.server.asked, self.server.cuts, self.lines = [], [200000], []
+                self.download()
+                self.assertEqual([wanted for wanted, _mark in self.server.asked], asked)
+                self.assertTrue(self.lines[-1].startswith("starting again from the beginning"), self.lines)
+                for name, value in before.items():
+                    setattr(self.server, name, value)
+
+    def test_a_server_that_breaks_off_every_time_comes_to_an_end(self):
+        self.server.cuts = [1000] * 20
+        with self.assertRaises(fetch.NetworkError) as caught:
+            self.download()
+        self.assertIn("rbench tried 3 times to go on with the download", str(caught.exception))
+        self.assertEqual(len(self.server.asked), 4)
+        self.assertEqual(files_in(self.dest), [])
+
+    def test_a_rest_without_an_end_stops_at_the_limit(self):
+        self.server.cuts, self.server.endless = [200000], True
+        with self.assertRaises(fetch.SizeMismatch):
+            self.download(expected_size=300000)
+        self.assertEqual(files_in(self.dest), [])
+
+    def test_a_busy_server_is_asked_again_and_a_refusal_ends_it(self):
+        self.server.cuts = [200000, -503]
+        self.download()
+        self.assertEqual(len(self.server.asked), 3)
+        self.server.asked, self.server.cuts = [], [200000, -404]
+        with self.assertRaises(fetch.HttpError):
+            self.download()
+        self.assertEqual((len(self.server.asked), files_in(self.dest)), (2, []))
+        # A download that has not begun fails at once: nothing is there to go on with.
+        self.server.asked, self.server.cuts = [], [-503]
+        with self.assertRaises(fetch.HttpError):
+            self.download()
+        self.assertEqual(len(self.server.asked), 1)
+
+    def test_a_cancel_ends_the_pause_at_once(self):
+        self.pauses((60,))
+        for cancel in (threading.Event(), None):
+            with self.subTest(event=cancel is not None):
+                self.server.asked, self.server.cuts, asked = [], [200000], threading.Event()
+                timers = []
+
+                def progress(line=None, **_counts):
+                    if line and "going on in 60 s" in line:
+                        timers.append(threading.Timer(0.2, (cancel or asked).set))
+                        timers[0].start()
+                before = time.monotonic()
+                with self.assertRaises(fetch.Cancelled):
+                    self.download(progress=progress, cancel=cancel or asked.is_set)
+                self.assertLess(time.monotonic() - before, 20)
+                self.assertEqual((len(timers), len(self.server.asked), files_in(self.dest)), (1, 1, []))
 
 
 class RecordedChains(TempMixin, unittest.TestCase):

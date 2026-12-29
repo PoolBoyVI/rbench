@@ -12,7 +12,7 @@ from unittest import mock
 
 import checks_support as cs
 import core_support
-from rbench import inputs, lock, providers, report, runone, supervise, virage, winutil
+from rbench import inputs, lock, providers, report, route, runone, supervise, virage, winutil
 
 NEEDS_WINDOWS = "starts the practice runner, which needs Windows"
 # The start-up texts of VIrage's flight file that the constructed lines below are made of.
@@ -134,7 +134,9 @@ class OutcomeTest(unittest.TestCase):
     def test_startup_timeout(self):
         result = self.run_fake(fail="startup_timeout", speed=60)
         self.assert_failure(result, "failed", "startup_timeout", 1)
-        self.assertIn("1200 s", result["record"]["failure"]["detail"])
+        # The practice runner says early in its log that its shaders are made: the 20 minutes count from there.
+        self.assertRegex(result["record"]["failure"]["detail"], r"^rbench waited 2\d minutes\. Run again and look ")
+        self.assertIn("the game is not in the world; the hook's log ends: ", result["output"])
         self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
         self.assertEqual(result["record"]["timeline_qpc"]["first_event"], 0)
         self.assertIn("waiting for the game to reach the world", result["output"])
@@ -270,9 +272,9 @@ class OutcomeTest(unittest.TestCase):
         # The game is changed and never reaches the world.
         result = self.run_fake(fail="startup_timeout", speed=60, provider="virage")
         self.assert_failure(result, "failed", "startup_timeout", 1)
-        detail = result["record"]["failure"]["detail"]
-        self.assertTrue(detail.startswith("The flight file did not report the player in the open world within 1200 s "
-                                          "of the runner's start. Its last lines: %s " % RULES["marker"]), detail)
+        self.assertRegex(result["record"]["failure"]["detail"], r"^rbench waited 2\d minutes\. Run again and look ")
+        self.assertIn("the game is not in the world; the flight file's last lines: %s " % RULES["marker"],
+                      result["output"])
         self.assertGreater(result["record"]["timeline_qpc"]["hook_ready"], 0)
         self.assertEqual(result["record"]["timeline_qpc"]["first_event"], 0)
         self.assertIn("waiting for the game to reach the world", result["output"])
@@ -795,6 +797,7 @@ class StartTest(unittest.TestCase):
               "another version than the file knows. Leave --provider out to fly this runner from the benchmark save.")
     NOT_CHANGED = ("The flight file was loaded and the runner had the game in memory, but 120 s later the file had "
                    "not reported that the game was changed." + CAUSES)
+    WAITED = ("rbench waited %d minutes. Run again and look at the game's window: it shows where the start stops")
     NOT_CHANGED_AT_ALL = ("The flight file was loaded, but 1200 s after the runner's start it had not reported that "
                           "the game was changed." + CAUSES)
 
@@ -935,9 +938,9 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(self.at(stuck, 1.0))
         self.assertIsNone(self.at(stuck, 1199.9))
         outcome = self.at(stuck, 1200.1)
-        self.assertEqual((outcome.code, outcome.detail), (
-            "startup_timeout", "no anchor event 1200 s after the start; the hook's log ends: "
-                               + " | ".join(SHVI_READY.splitlines())))
+        self.assertEqual((outcome.code, outcome.detail), ("startup_timeout", self.WAITED % 20))
+        self.assertEqual(self.lines[-1], "the game is not in the world; the hook's log ends: "
+                                         + " | ".join(SHVI_READY.splitlines()))
         # An error event and a runner that ends are told with the phase in the old words, and no sentence is added.
         self.event("error", "camera_not_on_route")
         outcome = self.at(self.supervisor("vise"), 1.0)
@@ -948,6 +951,89 @@ class StartTest(unittest.TestCase):
         self.exit_code = 3
         self.assertEqual(gone._check_process().detail, "the runner ended by itself with exit code 3 before the hook "
                                                        "was up")
+
+    # What a first start on a laptop reported (seconds since the start, shaders still to be made).
+    FIRST_START = ((180, 83244), (360, 82903), (541, 80297), (721, 20806), (901, 17172), (1081, 15020))
+
+    def shaders(self, left):
+        """The runner's report of its frame rate, with so many shaders still to be made."""
+        self.runner_says(LinesTest.FPS % ("2026-12-15T06:15:00.000000Z", left))
+
+    def making(self, reports, **how):
+        """A flight from a save whose runner reported `reports` (FIRST_START's form) and is not in the world yet."""
+        self.forget("hook.log", "runner.log")
+        self.append("hook.log", SHVI_READY)
+        supervisor = self.supervisor("shvi", **how)
+        self.assertIsNone(self.at(supervisor, 1.0))
+        for seconds, left in reports:
+            self.shaders(left)
+            self.assertIsNone(self.at(supervisor, seconds), (seconds, left))
+        return supervisor
+
+    def test_a_runner_that_gets_on_with_its_shaders_is_not_ended_at_the_start_limit(self):
+        # Live: the run was ended at 1200 s with 15020 shaders left, and the next one flew.
+        supervisor = self.making(self.FIRST_START)
+        for seconds, left in ((1201, 9000), (1500, 4000)):
+            self.shaders(left)
+            self.assertIsNone(self.at(supervisor, seconds))
+        # The Run tab and the harness log say what the start waits for, and the limit that holds now.
+        self.assertEqual(self.events[-1], ("loading", {"seconds": 1500.0, "deadline_s": 2700, "accepts": 8,
+                                                       "pipelines": 4000}))
+        self.assertEqual(self.lines[-1], "waiting for the game to reach the world: 1500 s since the start, deadline "
+                                         "2700 s, 8 accept(s) sent; the runner is still making its shaders, 4,000 left")
+        # All made: the game itself still has to load, so its time counts from here.
+        self.runner_says("2026-12-15T06:15:00.000000Z  INFO larp_gpu::pipeline::make: pipelines: every queued one is "
+                         "made, the title gets its input made=102212 still_queued=0")
+        self.assertIsNone(self.at(supervisor, 1600.0))
+        self.assertEqual(self.events[-1][1]["pipelines"], 0)
+        self.assertTrue(self.lines[-1].endswith(" accept(s) sent"), self.lines[-1])
+        self.assertIsNone(self.at(supervisor, 2799.9))
+        self.event("anchor", "player")
+        self.assertIsNone(self.at(supervisor, 2799.95))
+        self.assertEqual(supervisor.phase, "passes")
+
+    def test_a_start_that_gets_no_further_ends_after_the_limit_and_says_so(self):
+        # The last sign of progress is the report at 1081 s; the same number again is none, nor is a higher one.
+        supervisor = self.making(self.FIRST_START + ((1500, 15020), (1900, 15021)))
+        self.assertIsNone(self.at(supervisor, 2280.9))
+        outcome = self.at(supervisor, 2281.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "startup_timeout", "the runner was making its shaders and got no further for 20 minutes, with 15,021 left. "
+                               "Run again. If it stops there again, try another version of this runner"))
+        self.assertEqual(self.lines[-1], "the game is not in the world; the hook's log ends: "
+                                         + " | ".join(SHVI_READY.splitlines()))
+        # No raw line of a log in the sentence.
+        for words in (outcome.detail, self.WAITED):
+            self.assertNotRegex(words, r"hook|log|anchor|\|")
+
+    def test_a_game_that_waits_at_a_screen_is_ended_as_before(self):
+        # It makes a shader now and then: a few going up and down are no first start that gets on.
+        few = tuple((60 * minute, minute % 3) for minute in range(1, 20))
+        for reports in ((), few, ((30, 0),)):
+            with self.subTest(reports=reports[:3]):
+                supervisor = self.making(reports)
+                self.assertIsNone(self.at(supervisor, 1199.9))
+                outcome = self.at(supervisor, 1200.1)
+                self.assertEqual((outcome.code, outcome.detail), ("startup_timeout", self.WAITED % 20))
+
+    def test_the_longest_start_ends_also_a_runner_that_gets_on(self):
+        crawling = tuple((60 * minute, 90000 - minute) for minute in range(1, 60))
+        supervisor = self.making(crawling)
+        self.assertIsNone(self.at(supervisor, 3599.9))
+        outcome = self.at(supervisor, 3600.1)
+        self.assertEqual((outcome.code, outcome.detail), (
+            "startup_timeout", "after 60 minutes the runner was still making its shaders, with 89,941 left. It keeps "
+                               "those it has made, so run again: the next start has fewer to make"))
+        # A new game: the flight file gives up by itself after 1800 s, so rbench's own end comes before.
+        self.assertEqual((runone.longest_start_s("save"), runone.longest_start_s("new_game")), (3600, 1800))
+        self.assertLessEqual(runone.longest_start_s("new_game"), route.STARTS["new_game"].startup_timeout_s)
+
+    def test_a_practice_run_counts_the_same_limits_in_its_own_seconds(self):
+        fast = supervise.Timing.for_runner(1200, 20, longest_s=1800)
+        self.assertEqual((fast.startup_timeout_s, fast.startup_longest_s), (60.0, 90.0))
+        supervisor = self.making(((30, 50000), (55, 40000)), speed=20)
+        self.assertIsNone(self.at(supervisor, 114.9))
+        self.assertIn("no further for 20 minutes, with 40,000 left", self.at(supervisor, 115.1).detail)
 
     def test_a_flight_file_that_is_never_loaded_ends_the_run_after_the_hooks_time(self):
         supervisor = self.supervisor()
@@ -1124,11 +1210,9 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(self.at(supervisor, 1.0))
         self.assertIsNone(self.at(supervisor, 1199.9))
         outcome = self.at(supervisor, 1200.1)
-        self.assertEqual((outcome.code, outcome.detail), (
-            "startup_timeout",
-            "The flight file did not report the player in the open world within 1200 s of the runner's start. Its "
-            "last lines: " + " | ".join("%s %s t=%d (constructed rest)" % (RULES["marker"], RULES["waiting"], second)
-                                        for second in (4, 6, 8))))
+        self.assertEqual((outcome.code, outcome.detail), ("startup_timeout", self.WAITED % 20))
+        self.assertEqual(self.lines[-1], "the game is not in the world; the flight file's last lines: " + " | ".join(
+            "%s %s t=%d (constructed rest)" % (RULES["marker"], RULES["waiting"], second) for second in (4, 6, 8)))
         self.assertEqual(self.pressed, [])
         # Every code this start can end with has its words in the report.
         for code in ("flight_file_not_loaded", "flight_file_refused", "game_not_changed", "startup_timeout",

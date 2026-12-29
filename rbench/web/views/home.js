@@ -6,6 +6,8 @@
   const RB = window.RB;
   const {h, slot, fill} = RB;
 
+  // Why a build is not ranked, in the engine's words but for a pointer to a list that no page has under that name.
+  RB.notRankedWords = build => String(build.reason || "").replace(" (see excluded)", "");
   // The ranking bars of a comparison (rbench-compare-1): ranked builds first, then those not ranked (outlined).
   function rankRows(data) {
     const rank = new Map((data.ranking || []).map(r => [`${r.runner}|${r.build}`, r]));
@@ -16,7 +18,7 @@
       return {runner: b.runner, name: RB.nameOf(b.runner), sub: RB.buildText(b.runner, b.label), value: b.fps, color: RB.colorOf(b.runner),
               hollow: !ranked, hollowWord: "not ranked", rank: ranked ? ranked.rank : null, build: b,
               tip: [b.label, `${RB.fmt(b.fps, 2)} fps, mean of zones (${(b.n_used || b.n_valid) === 1 ? "1 run" : `median of ${b.n_used || b.n_valid} runs`})`,
-                    ranked ? `rank ${ranked.rank}` : (missing ? missing.reason : "not ranked")]};
+                    ranked ? `rank ${ranked.rank}` : (missing ? RB.notRankedWords(missing) : "not ranked")]};
     });
     rows.sort((a, b) => (a.rank || 99) - (b.rank || 99) || b.value - a.value);
     return rows;
@@ -39,7 +41,8 @@
   function leadBanner(data) {
     const lead = data.lead;
     if (!lead || !lead.text) return null;
-    const notes = [].concat(lead.warnings || [], (data.not_ranked || []).map(r => `${RB.nameOf(r.runner)}: ${r.reason}`));
+    const notes = [].concat(lead.warnings || [],
+      (data.not_ranked || []).map(r => `${RB.nameOf(r.runner)}: ${RB.notRankedWords(r)}`));
     return h("div", {class: "banner mt16 " + (lead.winner ? "ok" : "warn")}, RB.icon(lead.winner ? "good" : "warn", 18),
       h("div", {class: "t"}, h("div", null, lead.text), notes.length ? h("div", {class: "muted small"}, notes.join(". ")) : null));
   }

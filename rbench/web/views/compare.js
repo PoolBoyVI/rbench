@@ -13,6 +13,8 @@
   const fieldText = ([field, value]) => `${field}: ${Array.isArray(value) ? value.join(" / ") : value}`;
 
   function banner(data) {
+    // Without a run that is used there are no conditions to speak of: "Comparable." would be said of nothing.
+    if (!(data.runs || []).some(r => r.used)) return null;
     const key = data.key || {};
     const blocking = (key.blocking && key.blocking.different) || [];
     const caveats = (key.caveat && key.caveat.different) || [];
@@ -55,25 +57,42 @@
             h("td", {class: "num"}, r ? (r.rank === 1 ? "leader" : RB.pct(r.delta_pct)) : "-"),
             h("td", {class: "num"}, RB.fmt(b.p50_ms, 2)), h("td", {class: "num"}, RB.fmt(b.low_1pct_fps, 1)),
             h("td", null, RB.verdictBadge(verdict)),
-            h("td", {class: "sub small"}, r ? "" : nr ? nr.reason : "not ranked"));
+            h("td", {class: "sub small"}, r ? "" : nr ? RB.notRankedWords(nr) : "not ranked"));
         })))) : RB.empty("No run to rank.", "Run a benchmark", () => RB.go("run")),
       lead && lead.text ? h("div", {class: "banner mt14 " + (lead.winner ? "ok" : "warn")}, RB.icon(lead.winner ? "good" : "warn", 18), h("div", {class: "t"},
         h("div", null, lead.text),
         // The caveats are already in the lead's own sentence: only the warnings are said below it.
         (lead.warnings || []).length ? h("div", {class: "muted small"}, lead.warnings.join(". "), ".") : null,
-        h("div", {class: "muted small"}, `Noise: ${RB.fmt(lead.noise_mean_pct, 1)} % in the mean of zones, ${RB.fmt(lead.noise_median_pct, 1)} % in the median frame time. The pooled frame rate (all frames of all zones) is in the report as information; it never decides.`))) : null,
+        // With fewer than two builds that have figures there is no noise to tell.
+        !RB.num(lead.noise_mean_pct) ? null : h("div", {class: "muted small"},
+          `Noise: ${RB.fmt(lead.noise_mean_pct, 1)} % in the mean of zones, `
+          + `${RB.fmt(lead.noise_median_pct, 1)} % in the median frame time. The pooled frame rate (all frames of all `
+          + "zones) is in the report as information; it never decides."))) : null,
       (data.not_ranked || []).map(n => h("div", {class: "banner bad mt10"}, RB.icon("crit", 18), h("div", {class: "t"},
-        h("div", null, `${n.label || RB.nameOf(n.runner)} is shown but not ranked.`), h("div", {class: "muted small"}, n.reason)))),
-      (data.excluded || []).length ? h("details", {class: "mt10"},
+        h("div", null, `${n.label || RB.nameOf(n.runner)} is shown but not ranked.`),
+        h("div", {class: "muted small"}, RB.notRankedWords(n))))),
+      (data.excluded || []).length ? h("details", {class: "mt10", open: true},
         h("summary", {class: "sub small"}, `${RB.plural(data.excluded.length, "run")} left out`),
-        h("div", {class: "mt8"}, data.excluded.map(e => RB.statusLine("info", RB.stamp(e.run), e.reason, RB.button("Open", () => RB.go("results", e.run), "ghost small"))))) : null);
+        h("div", {class: "mt8"}, data.excluded.map(e => RB.statusLine("info", leftOutName(data, e), e.reason,
+          e.run ? RB.button("Open", () => RB.go("results", e.run), "ghost small") : null)))) : null);
+  }
+
+  // Which run was left out: its runner, build and repeat, and when it was made. A run that its job never came to has
+  // no run folder and brings its names itself.
+  function leftOutName(data, e) {
+    const run = e.run ? (data.runs || []).find(r => r.id === e.run)
+      : {runner: e.runner, build_label: e.label, repeat: e.repeat};
+    if (!run) return RB.stamp(e.run);
+    return [`${RB.nameOf(run.runner)} ${RB.buildText(run.runner, run.build_label)}`.trim(),
+            run.repeat ? `repeat ${run.repeat}` : null, e.run ? RB.stamp(e.run) : null].filter(Boolean).join(", ");
   }
 
   // What each build needs of the graphics card's memory and the PC's; nothing when no compared run recorded it.
   function memoryCard(data) {
     const builds = (data.builds || []).filter(b => b.vram_mb || b.ram_mb);
     if (!builds.length) return null;
-    const missing = (data.builds || []).length - builds.length;
+    // A build none of whose runs is used has no figures of any kind: the ranking says so.
+    const missing = (data.builds || []).filter(b => b.n_used !== 0).length - builds.length;
     return h("section", {class: "card mt16"}, h("div", {class: "card-h"}, h("h2", null, "Memory"),
         h("span", {class: "sub small"}, "the most the game used in the measured lap, median of the valid runs; it never decides the ranking")),
       h("div", {class: "table-wrap"}, h("table", null,
@@ -85,7 +104,7 @@
   }
 
   function zoneChart(data) {
-    const builds = data.builds || [];
+    const builds = (data.builds || []).filter(b => (b.zones || []).length);
     const rank = new Set((data.ranking || []).map(r => `${r.runner}|${r.build}`));
     const zones = [];
     for (const b of builds) for (const z of b.zones || []) if (!zones.some(x => x.zone === z.zone)) zones.push({zone: z.zone, name: z.name});
@@ -206,7 +225,8 @@
         RB.button("+ Add runs", () => addRunsDialog(picked, choose), "ghost"),
         RB.button("Last job of each runner", () => choose([]), "ghost", {"aria-pressed": ids.length ? "false" : "true"}),
         RB.switchEl("Include invalid runs", includeInvalid, value => { includeInvalid = value; RB.render(); })),
-        !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: each runner is compared with all repeats of its last job.") : null),
+        !ids.length ? h("p", {class: "note mt8"}, "No runs chosen: each runner is compared with all repeats of its "
+          + "last job that has a valid run.") : null),
       picked.length ? [banner(data), rankingCard(data), zoneChart(data),
         h("div", {class: "grid g2e mt16"}, spreadChart(data), rankBars(data)), memoryCard(data), RB.shots.compareCard(data)]
         : h("section", {class: "card"}, RB.empty("No valid run to compare yet.", "Run a benchmark", () => RB.go("run"))));

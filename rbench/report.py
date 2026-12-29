@@ -15,12 +15,13 @@ rule from here, so that it stays in one place: summary_of, pair_words,
 pair_reading, agreeing, shared_key and capped_zones.
 """
 import hashlib
+import itertools
 import json
 import ntpath
 import os
 import re
 
-from rbench import display, fileio, gamelog, gamesettings, memory, runners, shots, streamline, weather
+from rbench import display, fileio, gamelog, gamesettings, memory, paths, runners, shots, streamline, weather
 
 REPORT_NAME = "report.md"
 
@@ -61,6 +62,10 @@ FAILURE_WORDS = {
     # and its sentence for the user stands right behind these words.
     "prepare_failed": "rbench could not prepare the run",
 }
+# What Compare says of a run that was stopped, for the codes the words above do not have.
+STOP_WORDS = dict.fromkeys(("stop_requested", "user_abort", "console_closed", "stopped"),
+                           "the run was stopped before its end")
+STOP_WORDS["harness_gone"] = "rbench ended before the run was over"
 FLAG_WORDS = {
     "not_quiet": "the PC was busy when the run began (flag not_quiet)",
     "runner_killed": "the runner did not close by itself after the flight and was ended (flag runner_killed)",
@@ -95,7 +100,7 @@ FLAG_WORDS = {
     "session_ended": "the Windows session ended during the capture (sign-out or shutdown); the run was stopped early "
                      "and the capture broker stopped PresentMon in order (flag session_ended)",
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (flag nvprofile_unset)",
-    "generic_settings_dropped": "settings the runner does not know were left out of its settings file "
+    "generic_settings_dropped": "the runner does not know some of the preset's settings, so they were not set "
                                 "(flag generic_settings_dropped)",
     "runner_elevated": "the runner ran elevated, with the app's rights (flag runner_elevated)",
     "generic_profile": "rbench does not know this runner by name, so a few checks that need a known runner's log "
@@ -137,6 +142,9 @@ CAVEAT_FIELDS = ("warm state", "frames shown", "hook build", "plugin build", "ru
                  "tool version")
 INFORMATION_FIELDS = ("runner build", "save kind", "graphics vendor verified")
 KEY_FIELDS = RANKING_FIELDS + CAVEAT_FIELDS + INFORMATION_FIELDS
+# A route's fingerprint covers the zones and the warm lap as well. A reader is told of the lap by this name, and not
+# of "route", when that is what differs (_differences).
+WARM_FIELD, WARM_LAP = "warm state", "the warm lap"
 FIELD_CLASSES = dict([(field, "blocking") for field in RANKING_FIELDS]
                      + [(field, "caveat") for field in CAVEAT_FIELDS]
                      + [(field, "information") for field in INFORMATION_FIELDS])
@@ -1252,9 +1260,21 @@ def _pass_words(passes):
     return " in passes %s and %s" % (", ".join(numbers[:-1]), numbers[-1])
 
 
+def _ending_words(run):
+    """Why a run that failed or was stopped has no result, in plain words. The detail of a known reason, which quotes
+    logs, stays on the run's own page."""
+    failure = _dict(run.get("failure"))
+    code, detail = failure.get("code"), str(failure.get("detail") or "").strip().rstrip(".")
+    if run.get("status") == "aborted" and code in STOP_WORDS:
+        return STOP_WORDS[code]
+    words = detail if detail and code == "prepare_failed" else FAILURE_WORDS.get(code) or detail or code
+    return "the run %s: %s" % ("was stopped" if run.get("status") == "aborted" else "failed",
+                               words or "no reason recorded")
+
+
 def _exclusion_reason(item, verdict):
-    """Why a run is left out of a comparison, in one line: the failed checks with their passes, else the first
-    reason of its verdict."""
+    """Why a run is left out of a comparison, in one line: what ended a run that failed or was stopped, else the
+    failed checks with their passes, else the first reason of its verdict."""
     failed = {}
     for check in _dicts(_dict(item["checks"]).get("checks")):
         if check.get("status") == "fail":
@@ -1264,6 +1284,11 @@ def _exclusion_reason(item, verdict):
                 passes.append(scope[5:])
     if verdict["verdict"] == "not_checked":
         return "not checked: checks.json is absent"
+    # The checks of such a run only say that nothing was flown. (A failed run without a failed check is told by its
+    # verdict below, as it always was.)
+    run = _dict(item["run"])
+    if run.get("status") == "aborted" or run.get("status") == "failed" and failed:
+        return _ending_words(run)
     if failed:
         return "invalid: " + "; ".join("%s failed%s" % (name, _pass_words(passes)) for name, passes in failed.items())
     return "invalid: " + (verdict["reasons"][0] if verdict["reasons"] else "no reason recorded")
@@ -1325,9 +1350,25 @@ def _apart(field, values):
 
 def shared_key(keys):
     """What runs that may be ranked together record between them: the one value of each field that decides a
-    ranking, None where no run tells it."""
+    ranking, None where no run tells it; and of the warm lap, which says more than the route it is a part of."""
     return {field: next(iter(_distinct(_told(field, key.get(field)) for key in keys)), None)
-            for field in RANKING_FIELDS}
+            for field in RANKING_FIELDS + (WARM_FIELD,)}
+
+
+def _differences(fields, keys):
+    """The blocking fields in which runs with these keys differ, by the names a reader is told. "route" goes where
+    it differs only because the zones or the warm lap do; the warm lap, no blocking field itself, takes its place."""
+    laps = False
+    seen = _distinct((key.get("route"), key.get("zones"), key.get(WARM_FIELD)) for key in keys)
+    for (route, zones, lap), (other, other_zones, other_lap) in itertools.combinations(seen, 2):
+        if route is None or other is None or route == other:
+            continue
+        other_laps = None not in (lap, other_lap) and lap != other_lap
+        other_part = other_laps or None not in (zones, other_zones) and zones != other_zones
+        if not other_part or route.split(" (fingerprint ")[0] != other.split(" (fingerprint ")[0]:
+            return list(fields)
+        laps = laps or other_laps
+    return ([WARM_LAP] if laps else []) + [field for field in fields if field != "route"] or list(fields)
 
 
 def _places(marks):
@@ -1432,8 +1473,9 @@ def _distinct(values):
     return out
 
 
-def _aggregate(runner, key, runs):
-    """A build's figures: the medians of its used repeats (7.3.8 rule 3) and their spread (rule 4)."""
+def _aggregate(runner, key, runs, not_flown=0):
+    """A build's figures: the medians of its used repeats (7.3.8 rule 3) and their spread (rule 4). not_flown: how
+    many more repeats its job had planned (_not_flown); n_runs counts them."""
     used = [entry for entry in runs if entry["used"]]
     fps_runs = [entry["fps_mean_of_zones"] for entry in used]
     zones = []
@@ -1449,7 +1491,7 @@ def _aggregate(runner, key, runs):
         "runner": runner, "build": key, "label": "%s %s" % (first["_display"], first["build_label"]),
         "runs": [entry["id"] for entry in runs], "n_valid": sum(1 for entry in used
                                                                 if entry["verdict"] in ("valid", "valid_with_warnings")),
-        "n_used": len(used), "n_runs": len(runs),
+        "n_used": len(used), "n_runs": len(runs) + not_flown,
         "fps": _median(fps_runs), "fps_runs": fps_runs, "spread_pct": _spread(fps_runs),
         "p50_ms": _median([entry["frametime_p50_ms"] for entry in used]),
         "p50_spread_pct": _spread([entry["frametime_p50_ms"] for entry in used]),
@@ -1540,7 +1582,13 @@ def pair_words(first_key, second_key):
     """Whether Compare would rank two runs together, from their comparability keys (comparability_key):
     {"together": bool, "fields": [the blocking fields that differ], "text": "" or one sentence that names them}."""
     fields = _blocking_differences(first_key, second_key)
-    text = "Compare would not rank these two together. They differ in: %s." % _and(fields) if fields else ""
+    words = _differences(fields, [first_key, second_key])
+    others = [word for word in words if word != WARM_LAP]
+    text = "Compare would not rank these two together." if fields else ""
+    if WARM_LAP in words:
+        text += " One was flown with the warm lap, the other without it."
+    if others:
+        text += " They %s in: %s." % ("also differ" if WARM_LAP in words else "differ", _and(others))
     return {"together": not fields, "fields": fields, "text": text}
 
 
@@ -1649,6 +1697,54 @@ def rank(entries, caveats=()):
     return {"ranking": ranking, "lead": lead_record, "zone_leads": zone_leads}
 
 
+def _job_record(run_dir, job_id):
+    """job.json of the job a run belongs to: beside the runs folder, or in the data folder when the runs lie
+    elsewhere. {} when there is none."""
+    if not RUN_ID.match(job_id) or ".." in job_id:
+        return {}
+    beside = os.path.dirname(os.path.dirname(os.path.abspath(str(run_dir))))
+    for root in _distinct((beside, paths.data_root())):
+        record = _load_json(os.path.join(root, "jobs", job_id, "job.json"))
+        if record is not None:
+            return record
+    return {}
+
+
+def _not_flown(entries):
+    """(items of `excluded`, {(runner, build): count}) for the runs of the compared jobs that were never flown: a job
+    that is stopped skips the rest of its runs, and those leave no run folder. They are told of a build when every
+    run it did fly in the job is compared (a few runs picked by hand are not the job), and of a build the job never
+    came to unless a later run of it is compared. The counts are of the first kind: repeats beside flown ones."""
+    chosen, records, items, counts = {entry["id"] for entry in entries}, {}, [], {}
+    for entry in entries:
+        job = _dict(_dict(entry["_item"]["run"]).get("job")).get("id")
+        if isinstance(job, str) and job not in records:
+            records[job] = (os.path.dirname(os.path.abspath(entry["_item"]["dir"])),
+                            _job_record(entry["_item"]["dir"], job))
+    for folder, record in records.values():
+        planned = _dicts(record.get("runs"))
+        for item in planned:
+            build = (item.get("runner"), item.get("build"))
+            if item.get("run_id") or item.get("status") in ("planned", "running") \
+                    or not all(isinstance(part, str) for part in build):
+                continue
+            flown = [other["run_id"] for other in planned if other.get("run_id")
+                     and (other.get("runner"), other.get("build")) == build and find_run(folder, other["run_id"])]
+            if not chosen.issuperset(flown) or not flown and any(
+                    (entry["runner"], entry["build"]) == build
+                    and entry["_created"] > str(record.get("started_utc") or "") for entry in entries):
+                continue
+            if flown:
+                counts[build] = counts.get(build, 0) + 1
+            items.append({
+                "run": None, "runner": build[0], "build": build[1], "repeat": item.get("repeat"),
+                "label": "%s %s" % (item.get("display_name") or build[0], item.get("build_label") or build[1]),
+                "reason": "not flown: " + ("rbench did not start it" if item.get("status") != "skipped" else
+                                           "the job was stopped before it" if record.get("status") == "stopped"
+                                           else "the job ended before it")})
+    return items, counts
+
+
 def _compare(run_dirs, include_invalid=False):
     """(compare_data dict, the run entries in selection order)."""
     seen, loaded = set(), []
@@ -1689,8 +1785,11 @@ def _compare(run_dirs, include_invalid=False):
                 if fields:
                     entry["used"] = False
                     excluded.append({"run": entry["id"], "reason": "its conditions differ from the other repeats of "
-                                                                   "its build: %s" % ", ".join(fields)})
-    builds = [_aggregate(runner, key, runs) for (runner, key), runs in groups.items()]
+                                     "its build: %s" % ", ".join(_differences(fields, [kept, entry["_key"]]))})
+    skipped, not_flown = _not_flown(entries)
+    excluded += skipped
+    builds = [_aggregate(runner, key, runs, not_flown.get((runner, key), 0))
+              for (runner, key), runs in groups.items()]
     usable = [build for build in builds if build["n_used"]]
     used_runs = [entry for entry in entries if entry["used"]]
 
@@ -1714,12 +1813,12 @@ def _compare(run_dirs, include_invalid=False):
             for place in kind:
                 fields = _blocking_differences(reference, keys[place])
                 if fields:
-                    leave_out(place, fields, "not ranked: %s differ%s" % (_and(fields),
-                                                                         "s" if len(fields) == 1 else ""))
+                    leave_out(place, fields, "not ranked: %s" % _differ(
+                        _differences(fields, [reference, keys[place]])))
     else:
         fields = [field for field in RANKING_FIELDS if _apart(field, [key[field] for key in keys])]
         reason = ("not ranked: the builds differ in %s, and no group of builds with equal conditions is the largest%s"
-                  % (_and(fields), _between_groups(usable, keys, rivals)))
+                  % (_and(_differences(fields, keys)), _between_groups(usable, keys, rivals)))
         for place in range(len(usable)):
             leave_out(place, fields, reason)
     for build in builds:
@@ -1731,9 +1830,9 @@ def _compare(run_dirs, include_invalid=False):
     caveats = _caveats(key, ranked, used_runs)
     result = rank(ranked, caveats)
     if not ranked and len(usable) > 1:
-        fields = not_ranked[0]["fields"] if not_ranked else []
-        result["lead"]["text"] = ("no lead: the builds were not made under the same conditions (%s %s)"
-                                  % (_and(fields), "differs" if len(fields) == 1 else "differ") if fields
+        fields = _differences(not_ranked[0]["fields"], keys) if not_ranked else []
+        result["lead"]["text"] = ("no lead: the builds were not made under the same conditions (%s)"
+                                  % _differ(fields) if fields
                                   else "no lead: no group of builds was made under the same conditions")
     if include_invalid and any(entry["verdict"] not in ("valid", "valid_with_warnings") for entry in used_runs):
         result["lead"]["warnings"].insert(0, "invalid runs are included: this is no result")
@@ -1778,6 +1877,11 @@ def _and(items):
     return "%s and %s" % (", ".join(items[:-1]), items[-1])
 
 
+def _differ(words):
+    """The differing fields with their verb: "power differs", "zones differ", "route and hook differ"."""
+    return "%s differ%s" % (_and(words), "s" if len(words) == 1 and words[0] != "zones" else "")
+
+
 def _key_summary(used_runs, ranked):
     """The key block of compare_data: each field in its class, over the runs that are used."""
     key = {"blocking": {"same": [], "different": []}, "caveat": {"same": [], "different": [], "not_recorded": []},
@@ -1803,6 +1907,13 @@ def _key_summary(used_runs, ranked):
             key[kind]["same"].append([field, recorded[0]])
         else:
             key[kind]["different"].append([field, recorded])
+    different = key["blocking"]["different"]
+    words = _differences([field for field, _values in different], [entry["_key"] for entry in used_runs])
+    key["blocking"]["different"] = [item for item in different if item[0] in words]
+    if WARM_LAP in words:
+        laps = next(item for item in key["caveat"]["different"] if item[0] == WARM_FIELD)
+        key["caveat"]["different"].remove(laps)
+        key["blocking"]["different"].insert(0, ["warm lap", ["no" if lap == "none" else "yes" for lap in laps[1]]])
     return key
 
 
@@ -1965,7 +2076,8 @@ def list_runs(runs_dir, runner=None, preset=None, verdict=None, q=None, limit=No
 def latest_repeats(rows):
     """The ids to compare when nothing is chosen, from list_runs' rows (newest first): for each runner its newest
     valid run together with that runner's other finished runs of the same job, so that every repeat counts. An invalid
-    repeat comes along: the comparison leaves it out and says so. Timed runs are a different measurement and are
+    repeat comes along: the comparison leaves it out and says so. So does an invalid run in one of these jobs of a
+    runner that has flown no valid one since. Timed runs are a different measurement and are
     taken only when there is no valid flight at all. In the same way a flight that started a new game, which is never
     ranked with flights from a save, is taken only when there is no valid flight from a save: one such run from the
     command line does not change what the window compares."""
@@ -1976,12 +2088,21 @@ def latest_repeats(rows):
     newest = {}
     for row in from_a_save or valid:
         newest.setdefault(row.get("runner"), row)
-
-    def taken(row):
-        first = newest.get(row.get("runner"))
-        return first is not None and row.get("mode") == mode and row.get("status") not in LIVE_STATUSES and (
-            row["id"] == first["id"] or bool(first.get("job")) and row.get("job") == first["job"])
-    return [row["id"] for row in rows if taken(row)]
+    jobs = {row["job"] for row in newest.values() if row.get("job")}
+    taken, passed = [], set()           # passed: the runners whose newest valid run has been met, going back in time
+    for row in rows:
+        runner = row.get("runner")
+        first = newest.get(runner)
+        if first is not None and row["id"] == first["id"]:
+            passed.add(runner)
+        if row.get("mode") != mode or row.get("status") in LIVE_STATUSES:
+            continue
+        own = first is not None and (row["id"] == first["id"]
+                                     or bool(first.get("job")) and row.get("job") == first["job"])
+        if own or row.get("job") in jobs and runner not in passed \
+                and row.get("verdict") not in ("valid", "valid_with_warnings"):
+            taken.append(row["id"])
+    return taken
 
 
 def _zone_figures(entry):
@@ -2131,7 +2252,8 @@ def _compare_markdown(data, entries):
     for item in data["not_ranked"]:
         lines.append("- %s: %s." % (item["label"], item["reason"]))
     for item in data["excluded"]:
-        lines.append("- Left out, run %s: %s." % (item["run"], item["reason"]))
+        lines.append("- Left out, %s: %s." % ("run %s" % item["run"] if item["run"] else
+                                              "%s, repeat %s" % (item["label"], item["repeat"]), item["reason"]))
     lines.extend(["", "The unit is the runner build: the repeats of a build are summed up by their median and never "
                   "ranked against each other. The metric is the mean of the zones' frame rates (each zone the same "
                   "weight).", "", NOISE_TEXT, ""])

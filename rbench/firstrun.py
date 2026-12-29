@@ -955,7 +955,8 @@ def _step_snapshot(cfg, what):
             return "done", "profile %s (motion blur %s, sharpening %s)" % (record.get("version"),
                                                                          record.get("motion_blur"),
                                                                          record.get("sharpen"))
-        return "done", "save \"%s\" (%s)" % (record.get("title") or record.get("id"), record.get("kind"))
+        return "done", "save \"%s\" (%s)" % (record.get("title") or record.get("id"),
+                                             _module("save").kind_words(record.get("kind")))
     fake = bool(cfg.get("fake"))
     if problems:
         return ("optional" if fake else "todo"), "; ".join(problems)
@@ -967,10 +968,12 @@ def _step_snapshot(cfg, what):
 
 def _step_flight(cfg):
     found = _flight_runs(cfg)
-    if found and found[0].get("status") in ("complete",):
-        return "done", "zone 1 flown (%s, verdict %s)" % (found[0].get("id"), found[0].get("verdict"))
     if found:
-        return "optional", "the last flight check ended %s; run it again or skip it" % found[0].get("status")
+        status, verdict = found[0].get("status"), found[0].get("verdict")
+        if status == "complete" and verdict in ("valid", "valid_with_warnings"):
+            return "done", "zone 1 flown (%s, verdict %s)" % (found[0].get("id"), verdict)
+        return "optional", "the last flight check does not count (%s): open its run to see why, then run it again or " \
+                           "skip it" % (verdict if status == "complete" else status)
     return "optional", "not checked: a zone-1 run with the first runner (about 3 minutes)"
 
 
@@ -1119,7 +1122,7 @@ def _act_runtimes(cfg, payload, emitter, bridge, registry):
 
         def install(progress=None, cancel=None):
             runtimes = _module("runtimes")
-            result = runtimes.install_runtimes(cfg, names, progress=progress, cancel=cancel)
+            result = runtimes.install_task(cfg, names, progress=progress, cancel=cancel)
             _write_default_preset(cfg, runtimes.gpu_vendor())
             return {"items": result}
 

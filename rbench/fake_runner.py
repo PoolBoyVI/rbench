@@ -15,7 +15,7 @@ real QueryPerformanceCounter stamps. It reads the same BENCHMARK_* environment
 as the plugin and refuses what the plugin refuses.
 
 Environment:
-  RBENCH_FAKE_PREFIX    its environment prefix (LARP, TEQUILA, ...); the harness sets it. Without it the prefix
+  RBENCH_FAKE_PREFIX    its environment prefix (LARP, JUNIPER, ...); the harness sets it. Without it the prefix
                         is the one of the <PREFIX>_DATA_DIR variable the harness set
   RBENCH_FAKE_PLAY      1: "play once" (runone.play_once): no hook and no plugin; it writes a settings profile
                         container (and, with RBENCH_FAKE_PLAY_SAVE=1, a save slot) into its data folder as a
@@ -24,7 +24,8 @@ Environment:
   RBENCH_FAKE_FAIL      one of: hook_inert, hook_timeout, startup_timeout,
                         scenario_error, exit, stall, scenario_timeout, mismatch,
                         no_session (empty: a good run); no_save: a Play once for a save
-                        quits without saving (no slot is written)
+                        quits without saving (no slot is written); unknown_key: a good run of a
+                        runner that does not know the setting display_mode, says so and ignores it
   RBENCH_FAKE_HOOK_LOG  where to write the hook's log (default: shvi.log beside
                         the DLL named by RBENCH_HOOK_DLL)
   RBENCH_FAKE_MAX_S     the process ends itself after this many real seconds
@@ -704,7 +705,12 @@ def settings_lines(data_dir, resolution):
         stage("settings       %s written with its defaults" % path)
         return {}
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        values = settings_ini.parse(handle.read())[0]
+        text = handle.read()
+    values = settings_ini.parse(text)[0]
+    if FAIL == "unknown_key" and values.pop("display_mode", None) is not None:
+        number = [line.startswith("display_mode") for line in text.splitlines()].index(True) + 1
+        log("WARN", "%s_hle::settings" % CRATE, "settings: %s line %d: unknown key `display_mode`, ignored" % (
+            path, number))
     table = settings_ini.options(PROFILE)
     values = {key: value for key, value in values.items() if key in table and value != "default"}
     shown = ", ".join("%s=%s" % (key, settings_ini.printed_value(PROFILE, key, value)) for key, value in values.items())

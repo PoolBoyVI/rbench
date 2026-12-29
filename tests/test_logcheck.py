@@ -303,7 +303,7 @@ class Profiles(unittest.TestCase):
 
     def test_the_prefix_of_a_run(self):
         self.assertEqual(logcheck.profile_prefix("larp-generic"), "LARP")
-        self.assertEqual(logcheck.profile_prefix("larp-generic", "TEQUILA"), "TEQUILA")
+        self.assertEqual(logcheck.profile_prefix("larp-generic", "JUNIPER"), "JUNIPER")
         self.assertEqual(logcheck.profile_prefix("larp-generic", cs.prefix_of("birch")), "BIRCH")
 
     def test_a_library_runner_with_the_same_prefix(self):
@@ -313,39 +313,73 @@ class Profiles(unittest.TestCase):
 
     def test_a_runner_with_its_own_prefix(self):
         alder = conditions("alder", cs.fixture_text("alder-preset-a.log"))
-        generic = conditions("tequila", cs.library_log("tequila", "a"))
+        generic = conditions("juniper", cs.library_log("juniper", "a"))
         self.assertEqual([item["id"] for item in generic], [item["id"] for item in alder])
         self.assertEqual([item["id"] for item in generic if item["status"] != "pass"], [])
         found = cs.by_id(generic)
-        self.assertIn("TEQUILA_RESOLUTION", found["conditions.output_size"]["expected"])
+        self.assertIn("JUNIPER_RESOLUTION", found["conditions.output_size"]["expected"])
 
     def test_only_the_settings_written_are_compared(self):
-        run = cs.run_record("tequila", "a")
+        run = cs.run_record("juniper", "a")
         run["settings_generic"]["dropped"] = ["manual_mip_bias"]
-        log = cs.library_log("tequila", "a").replace(", manual_mip_bias=0;", ";")
+        log = cs.library_log("juniper", "a").replace(", manual_mip_bias=0;", ";")
         out = cs.by_id(logcheck.source_conditions(logcheck.parse_log(log), "larp-generic", presets.load_preset("a"), run,
-                                                  "TEQUILA"))
+                                                  "JUNIPER"))
         self.assertEqual(out["conditions.settings"]["status"], "pass")
-        out = cs.by_id(conditions("alder", log.replace("TEQUILA_", "LARP_")))
+        out = cs.by_id(conditions("alder", log.replace("JUNIPER_", "LARP_")))
         self.assertEqual(out["conditions.settings"]["status"], "fail")
+
+    def test_a_key_the_runner_does_not_know_is_no_refusal_and_a_refused_value_is(self):
+        # The run in which rbench learns that a runner does not know a key: the file still had it, the runner said so
+        # and ignored it, and the record counts it as left out (runone._note_ignored_settings). It is judged like the
+        # next run, whose file does not have the key and whose log has no such line.
+        base = cs.library_log("juniper", "a")
+        self.assertIn(", manual_mip_bias=0;", base)
+        ignored = ("2026-12-15T06:15:00.700000Z  WARN larp_hle::settings: settings: C:\\x\\settings.ini line 9: "
+                   "unknown key `manual_mip_bias`, ignored\n")
+        value = ("2026-12-15T06:15:00.700000Z  WARN larp_hle::settings: settings: C:\\x\\settings.ini line 5: "
+                 "`reflex` does not take `off`, ignored\n")
+        after = base.replace(", manual_mip_bias=0;", ";").rstrip("\n") + "\n"
+
+        def judged(log, dropped):
+            run = cs.run_record("juniper", "a")
+            run["settings_generic"]["dropped"] = dropped
+            return cs.by_id(logcheck.source_conditions(logcheck.parse_log(log), "larp-generic",
+                                                       presets.load_preset("a"), run, "JUNIPER"))
+        first, following = judged(after + ignored, ["manual_mip_bias"]), judged(after, ["manual_mip_bias"])
+        self.assertEqual({name: item["status"] for name, item in first.items()},
+                         {name: item["status"] for name, item in following.items()})
+        found = first["conditions.no_refused_setting"]
+        self.assertEqual((found["status"], found["observed"], found["evidence"]), (
+            "pass", "it only ignored what it does not know: manual_mip_bias", " ".join(ignored.split())))
+        self.assertEqual(first["conditions.settings"]["status"], "pass")
+        # A value it does not take stays a failure, also beside such a key, and the proof is its line.
+        for log in (after + value, after + ignored + value):
+            found = judged(log, ["manual_mip_bias"])["conditions.no_refused_setting"]
+            self.assertEqual((found["status"], found["evidence"]), ("fail", " ".join(value.split())))
+        # So does a key that the record does not count as left out.
+        found = judged(after + ignored, [])
+        self.assertEqual((found["conditions.no_refused_setting"]["status"], found["conditions.settings"]["status"]),
+                         ("fail", "fail"))
+        self.assertEqual(judged("", [])["conditions.no_refused_setting"]["status"], "unknown")
 
     def test_a_variable_this_run_set_is_no_override_even_when_the_table_lacks_it(self):
         # First live flight of a generic runner: its settings line named dlss_preset as fixed by <P>_DLSS_PRESET,
         # which the harness itself had set, and the check failed because rbench's table has no such option.
-        log = cs.library_log("tequila", "a")
-        self.assertIn("(TEQUILA_RESOLUTION)", log)
-        named = log.replace("(TEQUILA_RESOLUTION)", "(TEQUILA_RESOLUTION), dlss_preset=K (TEQUILA_DLSS_PRESET)", 1)
-        out = cs.by_id(conditions("tequila", named))
+        log = cs.library_log("juniper", "a")
+        self.assertIn("(JUNIPER_RESOLUTION)", log)
+        named = log.replace("(JUNIPER_RESOLUTION)", "(JUNIPER_RESOLUTION), dlss_preset=K (JUNIPER_DLSS_PRESET)", 1)
+        out = cs.by_id(conditions("juniper", named))
         self.assertEqual(out["conditions.environment_overrides"]["status"], "pass",
                          out["conditions.environment_overrides"])
         # A variable this run did not set is still an override, and the finding names it alone.
-        foreign = log.replace("(TEQUILA_RESOLUTION)", "(TEQUILA_RESOLUTION), gamma=22 (TEQUILA_GAMMA)", 1)
-        found = cs.by_id(conditions("tequila", foreign))["conditions.environment_overrides"]
+        foreign = log.replace("(JUNIPER_RESOLUTION)", "(JUNIPER_RESOLUTION), gamma=22 (JUNIPER_GAMMA)", 1)
+        found = cs.by_id(conditions("juniper", foreign))["conditions.environment_overrides"]
         self.assertEqual(found["status"], "fail")
-        self.assertEqual(found["observed"], "gamma=22 comes from TEQUILA_GAMMA, which this run did not set")
+        self.assertEqual(found["observed"], "gamma=22 comes from JUNIPER_GAMMA, which this run did not set")
         # Another value than the preset's, and a preset variable the runner does not name, fail as before.
-        other = cs.by_id(conditions("tequila", log.replace("resolution=3840x2160 (TEQUILA_RESOLUTION)",
-                                                           "resolution=1920x1080 (TEQUILA_RESOLUTION)", 1)))
+        other = cs.by_id(conditions("juniper", log.replace("resolution=3840x2160 (JUNIPER_RESOLUTION)",
+                                                           "resolution=1920x1080 (JUNIPER_RESOLUTION)", 1)))
         self.assertEqual(other["conditions.environment_overrides"]["status"], "fail")
         self.assertIn("resolution=1920x1080, not 3840x2160", other["conditions.environment_overrides"]["observed"])
 

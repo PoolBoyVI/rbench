@@ -173,7 +173,7 @@ def source_dirs():
     return found
 
 
-TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.GENERIC, "TEQUILA", "tequila.exe", 1200, 600,
+JUNIPER = runners.RunnerDef("juniper", "Juniper", runners.GENERIC, "JUNIPER", "juniper.exe", 1200, 600,
                             "rel-v1.0.0-01234567")
 
 
@@ -221,7 +221,7 @@ class WrittenFiles(unittest.TestCase):
             preset = presets.load_preset(name)
             alder = settings_ini.runner_settings(preset, "alder")
             self.assertIn("display_mode", alder)
-            for runner in ("birch", "spruce", "larp-generic", TEQUILA, runners.get("spruce")):
+            for runner in ("birch", "spruce", "larp-generic", JUNIPER, runners.get("spruce")):
                 self.assertEqual(settings_ini.runner_settings(preset, runner), alder)
                 self.assertEqual(list(settings_ini.options(runner)), list(settings_ini.options()))
 
@@ -337,19 +337,19 @@ class KnownKeys(unittest.TestCase):
         a = presets.load_preset("a")
         self.assertNotIn("runners", a)
         a["runners"] = {"larp-generic": {"settings": {"reflex": "on"}}}
-        self.assertEqual(settings_ini.runner_settings(a, TEQUILA)["reflex"], "on")
+        self.assertEqual(settings_ini.runner_settings(a, JUNIPER)["reflex"], "on")
         self.assertEqual(settings_ini.runner_settings(a, "birch")["reflex"], "on")
-        self.assertTrue(settings_ini.render(a, TEQUILA).startswith("; rbench preset a for tequila"))
+        self.assertTrue(settings_ini.render(a, JUNIPER).startswith("; rbench preset a for juniper"))
 
     def test_keys_the_exe_does_not_know_are_dropped(self):
         a = presets.load_preset("a")
         every = settings_ini.runner_settings(a, "alder")
         known = set(every) - {"grass_lod", "manual_mip_bias"}
-        self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, known), ["grass_lod", "manual_mip_bias"])
-        self.assertEqual(settings_ini.dropped_settings(a, TEQUILA, None), [])
+        self.assertEqual(settings_ini.dropped_settings(a, JUNIPER, known), ["grass_lod", "manual_mip_bias"])
+        self.assertEqual(settings_ini.dropped_settings(a, JUNIPER, None), [])
         self.assertEqual(settings_ini.dropped_settings(a, "alder", known), ["grass_lod", "manual_mip_bias"])
         with tempfile.TemporaryDirectory() as folder:
-            exe = os.path.join(folder, "tequila.exe")
+            exe = os.path.join(folder, "juniper.exe")
             with open(exe, "wb") as handle:
                 handle.write(b"MZ\0" + b"\0".join(key.encode("ascii") for key in sorted(known))
                              + "\0upscaler_mode".encode("utf-16-le"))
@@ -357,7 +357,7 @@ class KnownKeys(unittest.TestCase):
             self.assertEqual(found, known)
             self.assertIsNone(settings_ini.known_keys_of_exe(os.path.join(folder, "absent.exe"), ["x"]))
             path = os.path.join(folder, "data", settings_ini.TITLE_FOLDER, "settings.ini")
-            result = settings_ini.write_settings(a, TEQUILA, path, found)
+            result = settings_ini.write_settings(a, JUNIPER, path, found)
             self.assertEqual(result["dropped"], ["grass_lod", "manual_mip_bias"])
             self.assertNotIn("grass_lod", result["keys"])
             written = settings_ini.read_settings(path)

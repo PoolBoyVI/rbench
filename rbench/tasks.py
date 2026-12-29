@@ -21,23 +21,26 @@ Each runs on a thread of its own; the API answers {task} at once and the page fo
 
 A task ends "cancelled" when fn raises fetch.Cancelled, raises anything after its cancel was set, or returns a dict
 with "cancelled": true; "failed" when fn raises (the message is the error's own sentence); "ok" otherwise. A task's
-failure never leaves this module: it is the task's status.
+failure never leaves this module: it is the task's status, and one line on sys.stdout, which the app keeps in
+logs\\app.log.
 
 The module-level functions use one registry per process (configure(emitter) gives it the app's event stream);
 Registry() makes a separate one (tests).
 """
 import itertools
 import secrets
+import sys
 import threading
 import time
 
-from . import events
+from . import events, plainwords
 
 KINDS = ("download", "unpack", "build", "runtimes", "snapshot", "play", "move", "nvprofile", "vise", "cleanup",
          "timed", "frames", "updates")
 STATUSES = ("running", "ok", "failed", "cancelled")
 PROGRESS_FIELDS = ("bytes", "total", "compiled", "line")
 KEEP_FINISHED = 50
+LOGGED_CHARS = 600                 # of a failed task's reason in the log
 # task_progress events with only byte counts are sent at most this often; a line or a new compile count at once.
 PROGRESS_INTERVAL_S = 0.25
 
@@ -49,6 +52,15 @@ class TaskError(Exception):
 def _is_cancel_error(error):
     """fetch.Cancelled, recognised without making this module depend on the download code."""
     return any(cls.__name__ == "Cancelled" for cls in type(error).__mro__)
+
+
+def _log_failure(kind, message):
+    """One line with the kind and the reason, the user's own folders shortened. Never raises."""
+    try:
+        if sys.stdout is not None:
+            print("task %s failed: %s" % (kind, plainwords.short_evidence(message, LOGGED_CHARS)), file=sys.stdout)
+    except Exception:                           # the log's failure is not the task's
+        pass
 
 
 def _plain(value, depth=0):
@@ -194,6 +206,8 @@ class Registry:
             task.message = message
             task.error_code = code
             task.finished_utc = events.utc_now()
+        if status == "failed":
+            _log_failure(task.kind, message)
         self._emit("task_finished", task=task.id, status=status, build=build, message=message)
         task.done.set()
 

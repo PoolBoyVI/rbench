@@ -153,7 +153,7 @@ FLAG_TEXT = {
     "nvprofile_unset": "the runner's NVIDIA driver profile was not set (see runner.nvprofile)",
     "generic_profile": "rbench does not know this runner by name, so a few checks that need a known runner's log "
                        "could not be decided",
-    "generic_settings_dropped": "settings this runner does not know were left out of its settings file",
+    "generic_settings_dropped": "this runner does not know some of the preset's settings, so they were not set",
     "capture_problems": "the frame capture reported problems when it stopped (see the frame capture's checks)",
     "capture_not_receiving": "Windows did not hand the frame data to the recorder, so the run was stopped early "
                              "(restart the PC and run again)",

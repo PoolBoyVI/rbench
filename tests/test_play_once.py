@@ -36,11 +36,11 @@ class PlayOnce(unittest.TestCase):
         emitter = events.Emitter()
         out = io.StringIO()
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()) as calls:
-            result = runone.play_once(self.cfg, "tequila", purpose="profile", emit=emitter, out=out)
+            result = runone.play_once(self.cfg, "juniper", purpose="profile", emit=emitter, out=out)
             opened = sys.modules["rbench.capture"].opened
         self.assertEqual(result["exit_code"], 0, out.getvalue())
         self.assertEqual((result["runner"], result["build"], result["purpose"]),
-                         ("tequila", "rel-v1.0.0-01234567", "profile"))
+                         ("juniper", "rel-v1.0.0-01234567", "profile"))
         data_dir = result["data_dir"]
         self.assertEqual(os.path.dirname(os.path.dirname(data_dir)), os.path.join(self.work, "snapshots", "play"))
         self.assertEqual(os.path.basename(os.path.dirname(data_dir)), result["play_id"])
@@ -56,9 +56,9 @@ class PlayOnce(unittest.TestCase):
         self.assertEqual(record["schema"], "rbench-play-1")
         self.assertEqual(record["profile"], "larp-generic")
         own = {name for name in record["env"] if not name.startswith("RBENCH_FAKE_")}
-        self.assertEqual(own, {"TEQUILA_DATA_DIR", "TEQUILA_CACHE_DIR", "TEQUILA_DLSS_PATH", "TEQUILA_STREAMLINE_DIR"})
-        self.assertEqual(record["env"]["TEQUILA_DATA_DIR"], data_dir)
-        self.assertEqual(record["env"]["RBENCH_FAKE_PREFIX"], "TEQUILA")
+        self.assertEqual(own, {"JUNIPER_DATA_DIR", "JUNIPER_CACHE_DIR", "JUNIPER_DLSS_PATH", "JUNIPER_STREAMLINE_DIR"})
+        self.assertEqual(record["env"]["JUNIPER_DATA_DIR"], data_dir)
+        self.assertEqual(record["env"]["RBENCH_FAKE_PREFIX"], "JUNIPER")
         for name in record["env"]:
             self.assertFalse(name.startswith(("BENCHMARK_", "RBENCH_PROXY", "SHVI", "VISE")), name)
         self.assertNotIn("--input-script", " ".join(record["command"]))

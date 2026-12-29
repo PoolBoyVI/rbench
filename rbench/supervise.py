@@ -9,7 +9,9 @@ press, enforces a deadline for every step, and returns an Outcome. It starts
 and ends nothing itself except through stop_runner, which closes the runner
 the polite way and ends it by force only when that fails.
 
-A scenario that waits writes nothing, so every step has its own timeout.
+A scenario that waits writes nothing, so every step has its own timeout. The one before the world counts again
+from every sign in the runner's log that it gets on with its shaders: a first start makes tens of thousands of them,
+and one that does so is not ended before Timing.startup_longest_s.
 Passes that wrote finish/flyover before a failure stay valid.
 
 What differs between the providers is asked, never tested by name. The provider's row in runners.PROVIDER_TRAITS
@@ -50,6 +52,9 @@ _BEING_MADE = re.compile(r"\((\d+) being made\)")
 # A practice runner's first line: a new Python process needs this long on a busy PC, whatever the practice speed.
 # A real run's wait is not touched (its minute is far above it).
 FIRST_LINE_FLOOR_S = 5.0
+# A report of this many shaders or more still to be made, with fewer in the next one, is a runner that gets on. A game
+# that only waits at a screen makes one now and then, and its few going up and down must not keep it waiting.
+SHADERS_AT_WORK = 100
 # The pass event phase of each step of PASS_EVENTS (design 7.3.4).
 PASS_PHASES = ("started", "teleport", "warm-up", "flight", "quarter", "half", "three_quarters", "finished")
 
@@ -63,7 +68,9 @@ class Timing:
                                           # from the flight file being in the runner when that is later, to the
                                           # file's word that it changed the game
     hook_poll_s: float = 0.25
-    startup_timeout_s: float = 300.0      # process start to the anchor event; per runner
+    startup_timeout_s: float = 300.0      # process start, or the shaders' last progress, to the anchor event; per
+                                          # runner
+    startup_longest_s: float = float(runners.STARTUP_LONGEST_S)     # process start to the anchor event in any case
     accept_first_s: float = 15.0
     accept_every_s: float = 5.0
     nudge_every_s: float = 25.0
@@ -83,8 +90,8 @@ class Timing:
     speed: float = 1.0                    # the fake runner's speed factor; 1 for a real run
 
     @classmethod
-    def for_runner(cls, startup_timeout_s, speed=1.0):
-        timing = cls(startup_timeout_s=float(startup_timeout_s))
+    def for_runner(cls, startup_timeout_s, speed=1.0, longest_s=runners.STARTUP_LONGEST_S):
+        timing = cls(startup_timeout_s=float(startup_timeout_s), startup_longest_s=float(longest_s))
         return timing.scaled(speed) if speed and speed != 1.0 else timing
 
     def scaled(self, speed):
@@ -95,7 +102,7 @@ class Timing:
             self, speed=s,
             hook_timeout_s=max(3.0, self.hook_timeout_s / s), hook_poll_s=min(self.hook_poll_s, 0.05),
             changed_timeout_s=max(2.0, self.changed_timeout_s / s),
-            startup_timeout_s=self.startup_timeout_s / s,
+            startup_timeout_s=self.startup_timeout_s / s, startup_longest_s=self.startup_longest_s / s,
             accept_first_s=self.accept_first_s / s, accept_every_s=self.accept_every_s / s,
             nudge_every_s=self.nudge_every_s / s, pass_transition_s=self.pass_transition_s / s,
             flight_margin_s=self.flight_margin_s / s, session_finish_s=self.session_finish_s / s,
@@ -220,7 +227,8 @@ class Supervisor:
         self.shown_markers = set()
         self.known_builds = set()
         self.log_partial = b""
-        self.being_made = None              # the runner's latest "(N being made)"
+        self.being_made = None              # the runner's latest "(N being made)": shaders it still has to make
+        self.progress_at = self.started     # when its log last showed that it got on with them
         self.next_wait_note = self.started + timing.wait_note_s
 
     # ------------------------------------------------------------ the loop
@@ -285,7 +293,10 @@ class Supervisor:
             heard = bool(self.watch.line(line)) or heard
             made = _BEING_MADE.search(line)
             if made:
-                self.being_made = int(made.group(1))
+                left = int(made.group(1))
+                if self.being_made is not None and self.being_made >= SHADERS_AT_WORK and left < self.being_made:
+                    self.progress_at = now
+                self.being_made = left
             if self.on_line is not None:
                 try:
                     self.on_line(line)
@@ -295,6 +306,8 @@ class Supervisor:
             if found is None:
                 continue
             index, text, repeat = found
+            if runners.LOG_MARKERS[index][0] in runners.SHADERS_MADE and index not in self.shown_markers:
+                self.being_made, self.progress_at = 0, now
             if repeat or index not in self.shown_markers:
                 self.shown_markers.add(index)
                 self.log("runner: %s%s" % (text, (" | " + line[:160]) if text.startswith("WARNING") else ""))
@@ -595,6 +608,31 @@ class Supervisor:
         whose start has nothing to accept (a 0 there would be shown as a count)."""
         return getattr(self.input, "accepts", None) if self.traits.presses_accept else None
 
+    def _start_limit_s(self):
+        """When a game that is not in the world is given up, in seconds since the start."""
+        return min(self.progress_at - self.started + self.timing.startup_timeout_s, self.timing.startup_longest_s)
+
+    def _late_start(self, limit):
+        """The end of a run whose game did not reach the world within `limit`, in words for the person who started it.
+        They stand behind "the game did not reach the open world in time" (report.FAILURE_WORDS). The last lines of
+        the log that says how far the flight code is go into the run's own log."""
+        self.log(self.watch.start_log())
+        timing = self.timing
+
+        def minutes(seconds):
+            return "%d minutes" % round(seconds * timing.speed / 60.0)
+        left = "{:,}".format(self.being_made or 0)
+        if (self.being_made or 0) < SHADERS_AT_WORK:
+            text = ("rbench waited %s. Run again and look at the game's window: it shows where the start stops"
+                    % minutes(limit))
+        elif limit < timing.startup_longest_s:
+            text = ("the runner was making its shaders and got no further for %s, with %s left. Run again. If it "
+                    "stops there again, try another version of this runner" % (minutes(timing.startup_timeout_s), left))
+        else:
+            text = ("after %s the runner was still making its shaders, with %s left. It keeps those it has made, so "
+                    "run again: the next start has fewer to make" % (minutes(limit), left))
+        return self._end("startup_timeout", text)
+
     def _look_at_the_start(self):
         """Ask the watch how far the flight code is. Returns the run's end when the watch says it failed."""
         state, code, detail = self.watch.look()
@@ -639,24 +677,24 @@ class Supervisor:
             if failed:
                 return failed
         if self.phase == "world":
+            limit = self._start_limit_s()
             if self.next_accept is not None and now >= self.next_accept:
                 self.input.accept()
                 self.next_accept = max(self.next_accept + timing.accept_every_s, now)
             if now >= self.next_wait_note:
                 self.next_wait_note = now + timing.wait_note_s
                 self._emit("loading", seconds=round(elapsed * timing.speed, 1),
-                           deadline_s=round(timing.startup_timeout_s * timing.speed),
+                           deadline_s=round(limit * timing.speed),
                            accepts=self._accepts(), pipelines=self.being_made)
                 # A start that presses nothing has no count to tell: not "0", and not "scripted".
                 pressed = ", %s accept(s) sent" % getattr(self.input, "accepts", "scripted") \
                     if self.traits.presses_accept else ""
                 self.log("waiting for the game to reach the world: %.0f s since the start, deadline %.0f s%s%s" % (
-                    elapsed * timing.speed, timing.startup_timeout_s * timing.speed, pressed,
-                    "" if self.being_made is None else
-                    "; the runner reports %d pipeline(s) being made" % self.being_made))
-            if elapsed > timing.startup_timeout_s:
-                return self._end("startup_timeout",
-                                 self.watch.startup_detail(timing.startup_timeout_s * timing.speed))
+                    elapsed * timing.speed, limit * timing.speed, pressed,
+                    "; the runner is still making its shaders, {:,} left".format(self.being_made)
+                    if self.being_made else ""))
+            if elapsed > limit:
+                return self._late_start(limit)
         if self.next_nudge is not None and now >= self.next_nudge and self.phase in ("world", "passes", "session"):
             self.input.nudge()
             self.next_nudge = max(self.next_nudge + timing.nudge_every_s, now)

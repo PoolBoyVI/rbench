@@ -61,7 +61,7 @@ SAVE_SCHEMA = "rbench-save-snapshot-1"
 PROFILE_SCHEMA = "rbench-profile-snapshot-1"
 SAVE_RECORD = "snapshot.json"
 PROFILE_RECORD = "profile.json"
-KINDS = ("own", "bundled")
+KINDS = ("own", "bundled")          # bundled: the ready-made one. It is downloaded; the word stands in kept records
 # The ready-made benchmark save (packaging/pins.json "benchmark_save"): one zip with save.json and a 7952987A folder
 # that holds one manual slot and the player record, downloaded only when the user asks for it.
 BUNDLED_HOSTS = ("github.com", "raw.githubusercontent.com")
@@ -606,6 +606,11 @@ def snapshot_save(cfg, data_folder, container):
                 "created_utc": _utc_now(), "sha256": tree_sha256(temporary), "hash_method": HASH_METHOD}
 
     return _store(cfg, "save", fill, "own")
+
+
+def kind_words(kind):
+    """The kind of a save snapshot as the pages say it."""
+    return "ready-made" if kind == "bundled" else kind
 
 
 def bundled_pin(data=None):

@@ -38,6 +38,14 @@
       + "percent. A cell that compares runs whose conditions differ has "
       + (colours === "none" ? "" : "no colour and ") + "a dashed edge.",
     mapLabel: "Zones against runs",
+    // What stands above a map in which no cell has a figure, by the base's kind.
+    mapEmpty: {
+      build_before: "No cell has a figure: each run is set against the build before it of the same runner, and none "
+        + "of these runs has an older build with a valid flight. Choose another base at the top of this page, for "
+        + "example \u201cThis run\u201d.",
+      previous: "No cell has a figure: each run is set against the run before it of the same build, and none of these "
+        + "runs has one. Choose another base at the top of this page, for example \u201cThis run\u201d.",
+    },
     // "about": the first step is the engine's word, which follows Compare's margin (a cell that shows -2.9 % can
     // be called slower). With "No colour" the steps are shades of grey: the key does not speak of colours then.
     faster: colours => "faster (% against the base; the " + (colours === "none" ? "shades" : "colours")
@@ -155,6 +163,10 @@
               cells: zones.map(zone => ({zone, flown: own.has(zone), change: own.has(zone) ? own.get(zone) : null}))};
     });
   };
+  /** The sentence above a map in which no run has anything to be set against, else null. rows: X.mapRows; base:
+      what the engine's answer says of the base. A map of timed runs alone says it in its cells. */
+  X.mapEmpty = (rows, base) => rows.some(entry => !entry.timed)
+    && !rows.some(entry => entry.change && entry.change.against) && T.mapEmpty[(base || {}).kind] || null;
   /** The words at the key's end: what the figures are, and where the colours (or, with "No colour", the shades)
       change. colours: the page's setting, "blue-orange" or "none". */
   X.keyWords = colours => T.faster(colours);
@@ -384,8 +396,8 @@
       KEY.map(([cls, text]) => h("span", {class: "adv-cell " + cls}, text)), keyWords,
       pair("differs", "+3", "conditions differ"), pair("none", "-", "nothing to set against"));
     const scroll = h("div", {class: "table-wrap adv-scroll"}, table);
-    const none = h("p", {class: "sub adv-note"}, T.noMatch);
-    let rows = [], drawn = null, seq = 0, timer = null, reading = false;
+    const none = h("p", {class: "sub adv-note"}, T.noMatch), empty = h("p", {class: "sub", hidden: true});
+    let rows = [], drawn = null, seq = 0, timer = null, reading = false, against = null;
     let at = null;                                       // the cell the keys stand on: {run, zone}
     const cells = new Map();                             // "<run> <zone>" -> its cell
     const name = where => where.run + " " + (where.zone === null ? "mean" : where.zone);
@@ -447,6 +459,8 @@
         key.hidden = scroll.hidden = !rows.length;
         note.hidden = !(matched > rows.length);
         note.textContent = matched > rows.length ? T.more(rows.length, matched) : "";
+        empty.textContent = reading ? "" : X.mapEmpty(rows, against) || "";
+        empty.hidden = !empty.textContent;
         // The keys stand where they stood, else on the selected run's row, else on the first.
         const flew = where => !!where && cells.has(name(where));
         const selected = data.sel && rows.find(entry => entry.run === data.sel.run);
@@ -460,7 +474,7 @@
         }
       }
       mark();
-      if (!key.isConnected) ctx.set(key, scroll, note, none);
+      if (!key.isConnected) ctx.set(empty, key, scroll, note, none);
     }
     async function ask() {
       const mine = ++seq, base = (request && request.base) || data.base();
@@ -471,6 +485,7 @@
       if (!ctx.alive || mine !== seq) return;
       rows = X.mapRows(runs, X.rowsOf(cellRows), zones);
       reading = !!(own.index && own.index.building);
+      against = own.base || null;
       draw(A.num(own.matched) ? own.matched : runs.length);
     }
     body.addEventListener("keydown", ev => {

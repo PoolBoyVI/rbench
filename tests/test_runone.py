@@ -1383,7 +1383,8 @@ class HarnessTest(unittest.TestCase):
 
         class EndsAtOnce(runone.supervise.Supervisor):
             def __init__(self, *arguments, flight_file=None, **more):
-                handed.append({"provider": arguments[3], "hook_log": arguments[4], "flight_file": flight_file})
+                handed.append({"provider": arguments[3], "hook_log": arguments[4], "flight_file": flight_file,
+                               "longest_s": round(arguments[6].startup_longest_s * arguments[6].speed)})
                 super().__init__(*arguments, **more)
 
             def run(self):
@@ -1407,9 +1408,10 @@ class HarnessTest(unittest.TestCase):
         flight = {"version": "9.9.9", "sha256": None, "pinned_sha256": None, "bytes": None, "commit": None,
                   "fake": True}
         # The supervisor gets the run's provider, the proxy's log as the log to watch, and the record's block of
-        # the file that flies (its version says which start-up texts to look for).
+        # the file that flies (its version says which start-up texts to look for). A new game may take 30 minutes to
+        # reach the world, a flight from a save an hour.
         self.assertEqual(handed, [{"provider": "virage", "hook_log": os.path.join(result["run_dir"], "proxy.log"),
-                                   "flight_file": flight}])
+                                   "flight_file": flight, "longest_s": 1800}])
         self.assertEqual(record["hook_pack"]["flight_file"], flight)
         # Looked at just before the start: no save was in the data folder.
         self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
@@ -1424,7 +1426,7 @@ class HarnessTest(unittest.TestCase):
 
         # A flight from a save around the same stand-in: nothing of the above is its business.
         result, record = flown()
-        self.assertEqual(handed[1], {"provider": "shvi", "flight_file": None,
+        self.assertEqual(handed[1], {"provider": "shvi", "flight_file": None, "longest_s": 3600,
                                      "hook_log": os.path.join(result["run_dir"], "shvi", "shvi.log")})
         self.assertEqual(record["save"], {"kind": "own", "start": "save", "sha256": None, "snapshot": None})
         self.assertEqual(record["input_presses"], {"accepts": 0, "nudges": 0})
@@ -1517,6 +1519,42 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(old["record"]["runner"]["host_dir"], record["runner"]["host_dir"])
         self.assertEqual(os.listdir(os.path.join(self.work, "hosts")), ["fake-alder-shvi"])
         self.assertEqual(hosts.read_record(record["runner"]["host_dir"])["starts"], 2)
+        self.assert_clean()
+
+    @unittest.skipUnless(os.name == "nt", "starts the practice runner, which needs Windows")
+    def test_the_run_that_learns_what_a_runner_ignores_counts_like_the_next_one(self):
+        # A first real use: a new runner said "unknown key `display_mode`, ignored". Its first run was invalid for
+        # that and the second, whose settings.ini left the key out, was not. Both flew under the same settings.
+        runs = [core_support.run_fake(self.work, zones="1", fail="unknown_key", stubs=False) for _ in range(2)]
+        asked, warned = [], []
+        for result in runs:
+            self.assertEqual((result["code"], result["record"]["status"]), (0, "complete"), result["output"])
+            with open(os.path.join(result["run_dir"], "data", runners.TITLE_ID, "settings.ini"),
+                      encoding="utf-8") as handle:
+                asked.append("display_mode" in handle.read())
+            with open(os.path.join(result["run_dir"], "runner.log"), encoding="utf-8") as handle:
+                warned.append("unknown key `display_mode`, ignored" in handle.read())
+        self.assertEqual((asked, warned), ([True, False], [True, False]))
+        first, second = [report.load_run(result["run_dir"]) for result in runs]
+        for loaded in (first, second):
+            block = loaded["run"]["settings_generic"]
+            self.assertEqual((block["dropped"], block["refused"], block["variables"]),
+                             (["display_mode"], ["display_mode"], {}))
+            self.assertIn("generic_settings_dropped", loaded["run"]["flags"])
+            checks = loaded["checks"]["checks"]
+            self.assertEqual([item for item in checks if item["status"] == "fail"], [])
+            self.assertIn(loaded["checks"]["verdict"], ("valid", "valid_with_warnings"))
+        self.assertEqual(cs.statuses(first["checks"]["checks"], "run"), cs.statuses(second["checks"]["checks"], "run"))
+        # The first run's proof keeps the runner's own line.
+        found = cs.by_id(first["checks"]["checks"], "run")["conditions.no_refused_setting"]
+        self.assertEqual(found["observed"], "it only ignored what it does not know: display_mode")
+        self.assertIn("unknown key `display_mode`, ignored", found["evidence"])
+        keys = [report.comparability_key(loaded["run"], loaded["results"], loaded["checks"], result["run_dir"])
+                for loaded, result in zip((first, second), runs)]
+        self.assertEqual(keys[0], keys[1])
+        both = report.compare_data([result["run_dir"] for result in runs])
+        self.assertEqual(([build["n_valid"] for build in both["builds"]], both["excluded"]), ([2], []))
+        self.assertIn("does not know 1 preset key(s) and ignored them: display_mode.", runs[0]["output"])
         self.assert_clean()
 
     def failed_new_game(self, fail, speed, code, detail):
@@ -1679,11 +1717,11 @@ class HarnessTest(unittest.TestCase):
         self.assert_clean()
 
     def test_library_runners_use_the_one_profile_and_their_prefix(self):
-        # Acceptance (WP-A): "my-alder" (prefix LARP) and "tequila" (prefix TEQUILA from the build's detection)
+        # Acceptance (WP-A): "my-alder" (prefix LARP) and "juniper" (prefix JUNIPER from the build's detection)
         # run with the profile larp-generic and their own prefix and write rbench-run-2 with the 7.3.3b blocks.
         library = core_support.stub_library_module()
         for runner, profile, prefix, build in (("my-alder", "larp-generic", "LARP", "exe-0123456789ab"),
-                                               ("tequila", "larp-generic", "TEQUILA", "rel-v1.0.0-01234567")):
+                                               ("juniper", "larp-generic", "JUNIPER", "rel-v1.0.0-01234567")):
             with self.subTest(runner=runner):
                 result = core_support.run_fake(self.work, runner=runner, zones="1", library=library, capture=True,
                                                job={"id": "J20261216T000000Z", "index": 1, "of": 1, "repeat": 1})
@@ -1920,6 +1958,45 @@ class WhatARunnerRefusedBefore(unittest.TestCase):
         self.add_run("20260105T000000Z-some-a", "settings  D:\\x\\settings.ini: every option\n",
                      refused=["display_mode"])
         self.assertEqual(runone._refused_settings(self.cfg, self.definition), {"display_mode"})
+
+    def flown(self, log, dropped=(), exe=b"", preset="a"):
+        """_note_ignored_settings after a flight that left this log: (the run's settings_generic, its flags, the
+        lines said). exe: the bytes of the runner's program."""
+        from types import SimpleNamespace
+        from rbench import presets
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        program = os.path.join(folder, "some.exe")
+        with open(program, "wb") as handle:
+            handle.write(exe)
+        if log is not None:
+            with open(os.path.join(folder, "runner.log"), "w", encoding="utf-8") as handle:
+                handle.write(log)
+        said = []
+        block = {"checked_against_exe": True, "dropped": list(dropped), "refused": [], "variables": {}}
+        run = SimpleNamespace(record={"settings_generic": block}, run_dir=folder, host={"exe": program}, flags=[],
+                              log=said.append)
+        definition = SimpleNamespace(name="some", display_name="Some", prefix="LARP")
+        runone._note_ignored_settings(run, definition, presets.load_preset(preset))
+        return block, run.flags, said
+
+    def test_a_flight_whose_runner_ignored_a_key_is_recorded_like_the_next_one(self):
+        line = "WARN larp: settings: C:\\x\\settings.ini line 4: unknown key `%s`, ignored\n"
+        block, flags, said = self.flown(line % "display_mode" + line % "reflex", dropped=["upscaler_sharpening"])
+        self.assertEqual((block["dropped"], block["refused"], block["variables"], flags),
+                         (["display_mode", "reflex", "upscaler_sharpening"], ["display_mode", "reflex"], {},
+                          ["generic_settings_dropped"]))
+        self.assertEqual(len(said), 1)
+        self.assertIn("ignored them: display_mode, reflex.", said[0])
+        # A setting that the runner takes as a variable: the next run gives it one, this run went without.
+        block, flags, said = self.flown(line % "display_mode" + line % "reflex", exe=b"..LARP_REFLEX..")
+        self.assertEqual((block["dropped"], block["refused"], flags),
+                         (["display_mode"], ["display_mode"], ["generic_settings_dropped"]))
+        for log in (line % "reflex", line % "frame_cap", "WARN larp: settings: C:\\x\\settings.ini line 4: "
+                    "`reflex` does not take `off`, ignored\n", "", None):
+            with self.subTest(log=log):
+                block, flags, said = self.flown(log, exe=b"..LARP_REFLEX..")
+                self.assertEqual((block["dropped"], block["refused"], flags, said), ([], [], [], []))
 
 
 if __name__ == "__main__":

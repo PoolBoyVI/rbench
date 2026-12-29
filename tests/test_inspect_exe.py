@@ -71,14 +71,14 @@ class ProfileTable(unittest.TestCase):
             self.skipTest("the command line needs Windows: %s" % error)
         folder = tempfile.mkdtemp(prefix="rbench-inspect-cli-")
         self.addCleanup(shutil.rmtree, folder, True)
-        good = os.path.join(folder, "tequila.exe")
+        good = os.path.join(folder, "juniper.exe")
         with open(good, "wb") as handle:
-            handle.write(pe_builder.runner_pe("TEQUILA", None))
+            handle.write(pe_builder.runner_pe("JUNIPER", None))
         out = io.StringIO()
         self.assertEqual(cli.cmd_inspect(good, out), 0)
         text = out.getvalue()
         self.assertIn("rbench can fly this runner (profile larp-generic)", text)
-        self.assertEqual(json.loads(text[:text.rindex("}") + 1])["prefix"], "TEQUILA")
+        self.assertEqual(json.loads(text[:text.rindex("}") + 1])["prefix"], "JUNIPER")
         other = os.path.join(folder, "notes.exe")
         with open(other, "wb") as handle:
             handle.write(b"not a program")
@@ -90,10 +90,10 @@ class ProfileTable(unittest.TestCase):
         self.assertEqual(cli.build_parser().parse_args(["inspect", good]).program, good)
 
     def test_other_prefix_is_generic(self):
-        found = inspect(pe_builder.runner_pe("TEQUILA", None), "tequila.exe")
+        found = inspect(pe_builder.runner_pe("JUNIPER", None), "juniper.exe")
         self.assertTrue(found["ok"], found["reason"])
         self.assertEqual(found["profile"], "larp-generic")
-        self.assertEqual(found["prefix"], "TEQUILA")
+        self.assertEqual(found["prefix"], "JUNIPER")
         self.assertNotIn("generic profile", " ".join(found["warnings"]))     # every runner has it: no warning
 
     def test_larp_with_another_build_id_and_name_is_generic(self):
@@ -454,13 +454,13 @@ class Details(unittest.TestCase):
     def test_build_id_name_unknown_run_of_capitals(self):
         # Live: a runner changed its prefix and kept writing its build id under the earlier name; the id was
         # recorded as "?:1.2.0+stable". It is named by the program's prefix now.
-        found = inspect(pe_builder.runner_pe("TEQUILA", b"SOMETHINGELSE-BUILD-ID:7;"), "tequila.exe")
-        self.assertEqual(found["build_id"], "TEQUILA:7")
+        found = inspect(pe_builder.runner_pe("JUNIPER", b"SOMETHINGELSE-BUILD-ID:7;"), "juniper.exe")
+        self.assertEqual(found["build_id"], "JUNIPER:7")
         self.assertEqual(inspect_exe.build_ids(b"SOMETHINGELSE-BUILD-ID:7;", "x", None), ["?:7"])
 
     def test_build_id_by_program_name(self):
-        found = inspect(pe_builder.runner_pe("TEQUILA", b"LIMITTEQUILA-BUILD-ID:1.2.3;"), "tequila.exe")
-        self.assertEqual(found["build_id"], "TEQUILA:1.2.3")
+        found = inspect(pe_builder.runner_pe("JUNIPER", b"LIMITJUNIPER-BUILD-ID:1.2.3;"), "juniper.exe")
+        self.assertEqual(found["build_id"], "JUNIPER:1.2.3")
 
     def test_several_build_ids_put_the_own_name_first(self):
         data = pe_builder.runner_pe("BIRCH", b"ALDER-BUILD-ID:old;", extra=[BIRCH_ID])
@@ -485,7 +485,7 @@ class Details(unittest.TestCase):
                 (pe_builder.runner_pe("LARP", None), "alder.exe", "larp-generic"),
                 (pe_builder.runner_pe("BIRCH", BIRCH_ID), "fork-of-it.exe", "larp-generic"),
                 (pe_builder.runner_pe("SPRUCE", None), "spruce.exe", "larp-generic"),
-                (pe_builder.runner_pe("TEQUILA", None), "tequila.exe", "larp-generic"),
+                (pe_builder.runner_pe("JUNIPER", None), "juniper.exe", "larp-generic"),
                 (pe_builder.runner_pe("LARP", BIRCH_ID), "runner.exe", "larp-generic")]
         for data, name, expected in rows:
             with self.subTest(exe=name):

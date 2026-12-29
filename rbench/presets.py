@@ -334,7 +334,7 @@ def _suffix_env(preset, runner, prefix=None):
 
 def runner_env(preset, runner, prefix=None):
     """The preset's variables for a runner, with full names under its own prefix: {"LARP_RESOLUTION":
-    "3840x2160", ...}, or {"TEQUILA_RESOLUTION": ...}."""
+    "3840x2160", ...}, or {"JUNIPER_RESOLUTION": ...}."""
     prefix = _prefix(runner, prefix)
     return {"%s_%s" % (prefix, name): value for name, value in _suffix_env(preset, runner, prefix).items()}
 

@@ -30,7 +30,8 @@ CLSCTX_INPROC_SERVER = 0x1
 HRESULT_CANCELLED = -2147023673                 # HRESULT_FROM_WIN32(ERROR_CANCELLED)
 # IFileOpenDialog (IModalWindow, then IFileDialog)
 SHOW, SET_FILE_TYPES, SET_FILE_TYPE_INDEX, SET_OPTIONS, GET_OPTIONS = 3, 4, 5, 9, 10
-SET_FOLDER, SET_FILE_NAME, SET_TITLE, GET_RESULT = 12, 15, 17, 20
+SET_DEFAULT_FOLDER, SET_FOLDER, SET_FILE_NAME, SET_TITLE, GET_RESULT = 11, 12, 15, 17, 20
+THIS_PC = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"        # the shell's name for "This PC", where the drives are
 # IShellItem
 ITEM_GET_DISPLAY_NAME = 5
 SIGDN_FILESYSPATH = -2147123200                 # 0x80058000
@@ -88,7 +89,9 @@ def _shell_item(path):
 
 def run_dialog(owner, title, filters=None, folders=False, folder=None, name=None, on_shown=None):
     """The Common Item Dialog on this thread (an STA with a message loop: the dialog runs its own). Returns the
-    chosen file-system path, or None when cancelled. folder/name: where it opens and the name it proposes.
+    chosen file-system path, or None when cancelled. folder/name: where it opens and the name it proposes. Without a
+    folder it opens where the user last chose something, as Windows keeps it for each program, and the first time at
+    "This PC": Windows would take the folder that rbench runs in.
     on_shown(dialog_pointer) is called just before it shows (tests)."""
     a = webview2.api()
     dialog = ctypes.c_void_p()
@@ -108,16 +111,16 @@ def run_dialog(owner, title, filters=None, folders=False, folder=None, name=None
             specs = (COMDLG_FILTERSPEC * len(filters))(*[COMDLG_FILTERSPEC(label, spec) for label, spec in filters])
             _check(_call(dialog, SET_FILE_TYPES, [wt.UINT, ctypes.c_void_p], len(filters), specs), "SetFileTypes")
             _check(_call(dialog, SET_FILE_TYPE_INDEX, [wt.UINT], 1), "SetFileTypeIndex")
-        if folder and os.path.isdir(folder):
+        there = bool(folder and os.path.isdir(folder))
+        try:
+            item = _shell_item(os.path.abspath(folder) if there else THIS_PC)
+        except OSError:
+            item = None
+        if item:
             try:
-                item = _shell_item(os.path.abspath(folder))
-            except OSError:
-                item = None
-            if item:
-                try:
-                    _call(dialog, SET_FOLDER, [ctypes.c_void_p], item)
-                finally:
-                    webview2.com_release(item)
+                _call(dialog, SET_FOLDER if there else SET_DEFAULT_FOLDER, [ctypes.c_void_p], item)
+            finally:
+                webview2.com_release(item)
         if name:
             _check(_call(dialog, SET_FILE_NAME, [wt.LPCWSTR], name), "SetFileName")
         if on_shown is not None:

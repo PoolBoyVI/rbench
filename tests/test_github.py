@@ -69,7 +69,7 @@ class ParseRepo(unittest.TestCase):
 
 class PickAsset(unittest.TestCase):
     KNOWN = {"alder": "alder-win64.zip", "birch": "birch-win64.zip", "spruce": "spruce-v2.9-windows-x64.zip",
-             "alder-rdna": "alder-rdna-win64.zip", "tequila": "tequila-win64.zip"}
+             "alder-rdna": "alder-rdna-win64.zip", "juniper": "juniper-win64.zip"}
 
     def test_the_five_known_windows_zips(self):
         for label, expected in self.KNOWN.items():

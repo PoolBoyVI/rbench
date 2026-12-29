@@ -170,7 +170,7 @@ class Ids(Base):
     def test_colours_follow_the_order(self):
         colours = []
         for index, (prefix, build_id, name) in enumerate([("BIRCH", BIRCH_ID, "birch.exe"), ("LARP", ALDER_ID, "alder.exe"),
-                                                          ("LARP", ALDER_ID, "alder.exe"), ("TEQUILA", None, "t.exe"),
+                                                          ("LARP", ALDER_ID, "alder.exe"), ("JUNIPER", None, "t.exe"),
                                                           ("SPRUCE", None, "spruce.exe")]):
             exe = self.runner_folder("runner-%d" % index, exe_name=name, prefix=prefix, build_id=build_id)
             added = library.add_picked(self.cfg, exe)

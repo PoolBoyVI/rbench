@@ -29,7 +29,8 @@ import os
 import re
 import time
 
-from . import __version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runone, stats, winutil
+from . import (__version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runners, runone, stats,
+               winutil)
 from .events import Progress
 
 MODE = "timed"
@@ -57,8 +58,7 @@ NOT_A_GAME = frozenset((
     "startmenuexperiencehost.exe", "systemsettings.exe", "dwm.exe", "lockapp.exe", "taskmgr.exe", "ctfmon.exe",
     "msedgewebview2.exe", "rbench.exe", "rbench-cli.exe", "rbench-capture.exe",
 ))
-# Everyday programs that are seldom what a timed run should record: still offered, but after everything else, so
-# that the default is the game and not the largest window on the desktop.
+# Everyday programs that are seldom what a timed run should record: still offered, but after everything else.
 DESKTOP_APPS = frozenset((
     "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "claude.exe", "code.exe", "notepad.exe",
     "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "discord.exe", "slack.exe",
@@ -121,16 +121,29 @@ def runner_name(exe_name):
 
 # ---------------------------------------------------------------- the program to record
 
+def _runner_programs(cfg):
+    """The file names, in lower case, of the programs rbench knows as runners: those of its library, and the names
+    a flight looks for on the PC before it starts."""
+    names = set(runners.FOREIGN_PROCESSES)
+    try:
+        names.update(definition.exe_name.lower() for definition in runone._all_runners(cfg))
+    except Exception:                                   # a damaged library must not take the list away
+        pass
+    return names
+
+
 def targets(cfg):
-    """The programs a timed run can record now: [{"pid", "exe", "front"}], largest window first. A program is
-    listed when it has a visible window and is not one of the shell's or rbench's own. The game that rbench's Play
-    started is rbench's child and still a game: it is listed, and first."""
+    """The programs a timed run can record now: [{"pid", "exe", "front", "everyday", "known"}], the runners rbench
+    knows first, then by the size of the window. A program is listed when it has a visible window and is not one of
+    the shell's or rbench's own. The game that rbench's Play started is rbench's child and still a game: it is
+    listed, and first."""
     if (cfg or {}).get("fake"):
-        return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True, "everyday": False}]
+        return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True, "everyday": False, "known": True}]
     areas = winutil.window_processes()
     front = winutil.foreground_pid()
     own = {os.getpid(), os.getppid()}
     played = (_play_of_ours(cfg) or {}).get("runner_pid")
+    known = _runner_programs(cfg)
     found = []
     for process in winutil.list_processes():
         pid, name = process["pid"], process["name"]
@@ -138,12 +151,15 @@ def targets(cfg):
             continue
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
-        found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid]})
-    found.sort(key=lambda item: (item["pid"] != played, item["exe"].lower() in DESKTOP_APPS, -item["area"],
-                                 item["exe"].lower(), item["pid"]))
-    # "everyday": a browser, a chat or a terminal, offered but never the program picked without being asked.
+        found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid],
+                      "known": pid == played or name.lower() in known})
+    found.sort(key=lambda item: (item["pid"] != played, not item["known"], item["exe"].lower() in DESKTOP_APPS,
+                                 -item["area"], item["exe"].lower(), item["pid"]))
+    # "known": a runner, the only kind of program the page picks without being asked: a tool of the PC's maker has a
+    # large window too. "everyday": a browser, a chat or a terminal, at the end of the list.
     return [{"pid": item["pid"], "exe": item["exe"], "front": item["front"],
-             "everyday": item["exe"].lower() in DESKTOP_APPS} for item in found[:TARGETS_LIMIT]]
+             "everyday": item["exe"].lower() in DESKTOP_APPS, "known": item["known"]}
+            for item in found[:TARGETS_LIMIT]]
 
 
 def resolve_target(cfg, process=None, pid=None):

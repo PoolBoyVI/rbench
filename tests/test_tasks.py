@@ -5,6 +5,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import io
 import threading
 import time
 import unittest
@@ -67,6 +68,30 @@ class Registry(unittest.TestCase):
         self.assertEqual((snapshot["status"], snapshot["code"]), ("failed", "refused"))
         self.assertEqual(snapshot["message"], "this release offers only an installer")
         self.assertEqual(finished(self.emitter, task_id)[0]["data"]["status"], "failed")
+
+    def test_a_failure_is_one_line_in_the_apps_log(self):
+        # Live: a download ended by itself, and no log said why. The windowed app keeps what is printed in app.log.
+        home = "C:\\Users\\someone\\AppData\\Local\\rbench\\x.part"
+
+        def work(sentence, progress=None, cancel=None):
+            if sentence is None:
+                cancel.wait(10)
+            raise OSError(sentence)
+
+        for sentence, line in (("the connection broke off:\ntimed out",
+                                "task download failed: the connection broke off: timed out\n"),
+                               ("no room for %s" % home,
+                                "task download failed: no room for %LOCALAPPDATA%\\rbench\\x.part\n"),
+                               (None, "")):                             # a cancelled task has not failed
+            with self.subTest(sentence=sentence), mock.patch.object(sys, "stdout", io.StringIO()) as log:
+                task_id = self.registry.start_task("download", work, sentence)
+                if sentence is None:
+                    self.registry.cancel_task(task_id)
+                self.registry.wait(task_id, 10)
+                self.assertEqual(log.getvalue(), line)
+        with mock.patch.object(sys, "stdout", None):                    # a program without a log
+            task_id = self.registry.start_task("download", work, "refused")
+            self.assertEqual(self.registry.wait(task_id, 10)["message"], "refused")
 
     def test_a_task_that_needs_a_choice_says_between_what(self):
         # Live: a release with two runner programs ended "failed: choose one", and nothing showed the two.

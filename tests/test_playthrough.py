@@ -134,14 +134,14 @@ class Session(unittest.TestCase):
         work = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, work)
         cfg = core_support.fake_config(work)
-        data = playthrough.begin(cfg, "tequila", "new")
+        data = playthrough.begin(cfg, "juniper", "new")
 
         def full(_log):
             raise OSError("disk full")
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()), \
                 mock.patch.object(runone, "spawn_process") as spawn:
             with self.assertRaises(runone.PlayRefused):
-                runone.play_once(cfg, "tequila", data_dir=data, before=full)
+                runone.play_once(cfg, "juniper", data_dir=data, before=full)
         spawn.assert_not_called()
         self.assertFalse(core_support.lock_exists(work))
 

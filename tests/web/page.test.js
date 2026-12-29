@@ -1210,6 +1210,69 @@ test("step 6 of the setup: why \"Play once\" did not start stays on show", async
   }
 });
 
+test("step 6 of the setup: it tells of the box a runner may open at its first start, and says UTC", async () => {
+  const world = await firstStep(null, w => {
+    w.window.location.hash = "#/setup/profile";
+    w.answers["/api/setup"] = {steps: [{id: "profile", title: "Title profile", state: "todo", required: true}]};
+    w.answers["/api/setup/profile"] = {active: {version: "v1", utc: "2026-12-01T10:00:00Z"}, active_problems: [],
+      containers: [{path: "x", utc: "2026-12-02T11:00:00Z"}], runners: []};
+  });
+  assert.strictEqual(linesWith(world, "open a box of their own at their first start").length, 1);
+  assert.deepStrictEqual(linesWith(world, "saved 2026"),
+    ["version v1, saved 2026-12-01 10:00 UTC", "saved 2026-12-02 11:00 UTC"]);
+});
+
+test("step 7 of the setup: the ready-made save is called so, and the slots' times are said to be UTC", async () => {
+  const world = await firstStep(null, w => {
+    w.window.location.hash = "#/setup/save";
+    w.answers["/api/setup"] = {steps: [{id: "save", title: "Benchmark save", state: "done", required: true}]};
+    w.answers["/api/setup/save"] = {active: {title: "Open World", kind: "bundled"}, active_problems: [], runners: [],
+      ready_made: {}, slots: [{container: "one", title: "Slot", utc: "2026-12-01T10:00:00Z", folder: "x"}]};
+  });
+  assert.deepStrictEqual(linesWith(world, "Open World"), ["Open World, ready-made"]);
+  assert.strictEqual(linesWith(world, "Saved (UTC)").length, 1);
+});
+
+test("step 3 of the setup: the table says what the log says while the download runs, and why it failed", async () => {
+  const items = done => Object.fromEntries(["one", "two"].map((name, at) =>
+    [name, {label: `Runtime ${name}`, needed: true, installed: at < done, verified: at < done}]));
+  const world = await pressing("setup/runtimes", {"/api/setup": {steps: [{id: "runtimes", title: "Runtimes"}]},
+    "/api/setup/runtimes": body => (body.action === "download" ? {task: "T1"} : {gpu: {}, items: items(0)})});
+  const say = (type, data) => world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data});
+  const states = () => linesWith(world, "not downloaded", "verified", "still to download")
+    .filter(line => !/^one: /.test(line));
+  assert.deepStrictEqual(states(), ["2 of 2 still to download", "not downloaded", "not downloaded"]);
+  world.RB.confirm = async () => true;
+  await world.press("Download");
+  say("task_started", {task: "T1", kind: "runtimes"});
+  world.answers["/api/setup/runtimes"] = {gpu: {}, items: items(1)};
+  say("task_progress", {task: "T1", line: "one: Runtime one: installed and verified"});
+  await world.time.tick(100);
+  assert.strictEqual(linesWith(world, "Runtime download: running").length, 1);
+  assert.deepStrictEqual(states(), ["1 of 2 still to download", "verified", "not downloaded"]);
+  world.answers["/api/tasks"] = [{id: "T1", kind: "runtimes", status: "failed", message: "no connection"}];
+  say("task_finished", {task: "T1", status: "failed", message: "no connection"});
+  await world.time.tick(1000);
+  assert.deepStrictEqual(linesWith(world, "Runtime download", "no connection"),
+    ["Runtime download: failed", "no connection"], "also after the page was drawn again");
+});
+
+test("step 8 of the setup: a check that does not count says the way on, and what a first flight takes", async () => {
+  const run = {id: "20261201T100000Z-alder-a", runner: "alder", status: "complete"};
+  for (const [verdict, state, more] of [["valid", "done", ""], ["valid_with_warnings", "done", ""],
+    ["invalid", "optional", ". It does not count: open the run to see why, then run the check again."],
+    ["not_checked", "optional", ". It does not count: open the run to see why, then run the check again."]]) {
+    const world = await firstStep(null, w => {
+      w.window.location.hash = "#/setup/flight_check";
+      w.answers["/api/setup"] = {steps: [{id: "flight_check", title: "Flight check", state, skip: true}]};
+      w.answers["/api/setup/flight_check"] = {state, runs: [Object.assign({verdict}, run)]};
+      w.answers["/api/setup/runner"] = {runners: [{id: "alder", display_name: "alder", builds: ["b"]}]};
+    });
+    assert.deepStrictEqual(linesWith(world, "2026-12-01"), ["2026-12-01 10:00 UTC, alder" + more], verdict);
+    assert.strictEqual(linesWith(world, "The first flight of a new runner can take 20 minutes or more").length, 1);
+  }
+});
+
 test("step 8 of the setup: a flight check that was left, or a page loaded again, is followed to its end", async () => {
   for (const reloaded of [false, true]) {
     let ended = false;
@@ -1720,35 +1783,64 @@ test("the charts' tooltips, the Run tab's steps and the Lab's cards: one is one"
   const lab = await open("lab", {"/api/lab/builds": {builds: [1, 2].map(n => (
     {id: "b" + n, name: "birch " + n, playable: true, testers: n, wanted: 0}))}});
   assert.deepStrictEqual(linesWith(lab, "tester").filter(line => /^\d/.test(line)), ["1 tester", "2 testers"]);
-  for (const [n, wanted] of [[1, ["1 check", "1 pipeline being made", "1.0 s after start, 1 accept sent"]],
-                             [2, ["2 checks", "2 pipelines being made", "1.0 s after start, 2 accepts sent"]]]) {
+  for (const [n, wanted] of [[1, ["1 check", "1.0 s after start, 1 accept sent"]],
+                             [2, ["2 checks", "1.0 s after start, 2 accepts sent"]]]) {
     const world = await started("#/home", null, ["app.js", "views/run.js"]);
     await world.time.tick(1000);
     const event = (seq, type, data, run) => world.streams[0].send({seq, type, job: "J1", run, t: seq, data});
     event(1, "job_started", {runs: [{runner: "alder", index: 1}]});
     event(2, "run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
     event(3, "preflight", {checks: Array.from({length: n}, () => ({id: "quiet", state: "ok"}))}, "R1");
-    event(4, "loading", {pipelines: n}, "R1");
+    event(4, "loading", {pipelines: 0}, "R1");
     event(5, "world_reached", {seconds: 1, accepts: n}, "R1");
     await world.time.tick(100);
     world.RB.go("run");
     world.RB.render();
     await settle();
     await world.time.tick(1000);
-    assert.deepStrictEqual(linesWith(world, "check", "pipeline", "accept").filter(line => /^\d/.test(line)), wanted);
+    assert.deepStrictEqual(linesWith(world, "check", "accept").filter(line => /^\d/.test(line)), wanted);
   }
+});
+
+test("the Run tab says that a runner still makes its shaders and how many are left, until that is over", async () => {
+  const world = await started("#/home", null, ["app.js", "views/run.js"]);
+  await world.time.tick(1000);
+  let seq = 0;
+  const event = async (type, data) => {
+    seq += 1;
+    world.streams[0].send({seq, type, job: "J1", run: "R1", t: seq, data});
+    await world.time.tick(100);
+    await settle();
+  };
+  await event("job_started", {runs: [{runner: "birch", index: 1}]});
+  await event("run_created", {index: 1, of: 1, runner: "birch", build: "a", preset: "a", zones: [1]});
+  await event("runner_started", {pid: 5});
+  world.RB.go("run");
+  world.RB.render();
+  await settle();
+  const said = () => linesWith(world, "shaders", " left", "Loading the world");
+  assert.deepStrictEqual(said(), ["Loading the world"]);
+  await event("loading", {seconds: 1230.4, deadline_s: 2281, accepts: 9, pipelines: 15020});
+  assert.deepStrictEqual(said(), ["The runner is still making its shaders", "15,020 left",
+                                  "the runner is still making its shaders, 15,020 left, 1230 s"]);
+  await event("loading", {seconds: 1260.4, deadline_s: 2461, accepts: 9, pipelines: 0});
+  assert.deepStrictEqual(said(), ["Loading the world"]);
+  // Ended while it still made them: nothing is said to go on.
+  await event("loading", {seconds: 1290.4, deadline_s: 2461, accepts: 9, pipelines: 9000});
+  await event("runner_stopped", {how: "closed", exit_code: 0});
+  assert.deepStrictEqual(said(), ["Loading the world"]);
 });
 
 /** Open a tab with every script of the page, press buttons by their words, and read what is shown. */
 async function pressing(tab, answers) {
-  const under = el => el.children.flatMap(kid => [kid].concat(under(kid)));
+  const under = el => el.children.flatMap(kid => [kid].concat(under(kid))), inSight = [];
   const world = await started("#/" + tab, made => {
     Object.assign(made.answers, answers);
     const page = made.window.document, create = page.createElement;
     page.createElement = tag => {
       const el = create(tag), set = el.setAttribute, replace = el.replaceChildren;
       if (tag === "button") Object.defineProperty(el, "textContent", {get: () => el.kids.flatMap(wordsOf).join("")});
-      return Object.assign(el, {scrollIntoView() {},
+      return Object.assign(el, {scrollIntoView() { inSight.push(el); },
                                 setAttribute(name, value) {
                                   set(name, value);
                                   if (name.startsWith("data-")) el.dataset[name.slice(5)] = String(value);
@@ -1771,6 +1863,7 @@ async function pressing(tab, answers) {
     };
   }, scripts());
   await world.time.tick(100);
+  world.inSight = inSight;                                      // what was brought into sight
   world.under = (el = world.main()) => under(el);
   world.press = async words => {
     const button = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === words);
@@ -2228,17 +2321,48 @@ test("Runners: what the dialog adds shows on the cards, and what is open there s
   world.openAddRunner("release", null, {repo: "example/alder"});
   await settle();
   const button = world.under(back).find(el => el.textContent === "Download and add");
+  button.focus();
   button.heard.click[0]({currentTarget: button});
   await settle();
   world.say("task_started", {task: "T1", kind: "download", runner: null});
+  // Its box stands below the button, under the edge of a small window. It comes into sight when the second click of a
+  // double click can no longer land on its Cancel, and the keys stay on the button.
+  await world.time.tick(500);
+  assert.strictEqual(world.inSight.length, 0);
+  await world.time.tick(200);
+  assert.deepStrictEqual(world.inSight.map(el => linesWith({main: () => el}, "Download of")),
+    [["Download of v1.1.0: running"]]);
+  assert.ok(world.window.document.activeElement === button);
   world.answers["/api/runners"] = [world.card("alder", ["v1.1.0", "v1.0.0"], null)];
   await world.ends("T1", "ok", null, {runner: "alder", build: "v1.1.0", added: true});
-  assert.ok(wordsOf(back).includes("Alder is added"), wordsOf(back).join(" | "));
+  assert.ok(wordsOf(back).includes("alder is added"), "the name as the cards write it: " + wordsOf(back).join(" | "));
   assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], ["good: Runner added"]]);
   RB.closeModal();
   await world.time.tick(100);
   assert.ok(world.cards()[0] === before, "the page is not drawn again");
   assert.deepStrictEqual(linesWith(world, "(release)"), ["v1.1.0 (release)", "v1.1.0 (release)", "v1.0.0 (release)"]);
+});
+
+test("Runners: the NVIDIA profile is what rbench did, never that none is set", async () => {
+  const world = await updating(), says = () => {
+    const [card] = world.cards(), facts = wordsOf(card);
+    const row = world.under(card).find(el => el.dataset.build === "v1.0.0");
+    return [facts[facts.indexOf("NVIDIA profile") + 1], wordsOf(row.children[3]).join(" ")];
+  };
+  await world.press("Builds");
+  assert.deepStrictEqual(says(), ["not set by rbench", "not set by rbench"], "the runner may have set it itself");
+  for (const [state, words, kind] of [["set", "set by rbench", "good"], ["nothing_to_do", "nothing to do", "good"],
+    ["needs_admin", "not set by rbench", "warn"], ["declined", "administrator prompt declined", "warn"]]) {
+    world.RB.confirm = async () => true;
+    world.answers["/api/runners/alder/builds/v1.0.0/nvprofile"] = {state, text: "What the runner said."};
+    world.answers["/api/runners"] = [Object.assign(world.card("alder", ["v1.0.0"], null),
+      {nvprofile: {"v1.0.0": {state}}})];
+    await world.press("Apply NVIDIA profile");
+    assert.strictEqual(world.toasts.pop(), `${kind}: What the runner said.`);
+    await world.openAgain();
+    await world.press("Builds");
+    assert.deepStrictEqual(says(), [words, words], state);
+  }
 });
 
 test("Runners: the open table of builds changes with them, never under a dialog, and keeps the keys", async () => {
@@ -2349,4 +2473,148 @@ test("the Run tab names the checks before the start for what they look at", asyn
   const lines = shows(world), before = detail => lines[lines.indexOf(detail) - 1];
   assert.strictEqual(before("hook pack verified"), "Hook pack", "it reads the hook pack's files, no graphics card");
   assert.strictEqual(before("the loader's file"), "Flight hook loader", "another check, another name");
+});
+
+/** The Run tab beside a job of the event stream; send(type, data, run) sends one event of it. */
+async function beside(answers) {
+  const world = await pressing("home", answers || {});
+  let seq = 0;
+  world.send = (type, data, run) => {
+    seq += 1;
+    world.streams[0].send({seq, type, job: "J1", run, t: seq, data});
+  };
+  world.show = async () => { await world.time.tick(100); world.RB.go("run"); world.RB.render(); await settle(); };
+  return world;
+}
+
+test("a job with a run that failed: the badge says so, and every run goes to Compare", async () => {
+  const ended = async (statuses, planned, job) => {
+    const world = await beside();
+    world.send("job_started", {runs: Array.from({length: planned}, (_none, n) => ({runner: "alder", index: n + 1}))});
+    statuses.forEach((status, n) => {
+      world.send("run_created", {index: n + 1, of: planned, runner: "alder", build: "a", preset: "a", zones: [1]},
+                 "R" + n);
+      world.send("run_finished", {status, counts: {pass: 3, warn: 0, fail: 0}}, "R" + n);
+    });
+    world.send("job_finished", {status: job, skipped: planned - statuses.length});
+    await world.show();
+    const badge = linesWith(world, "Finished: ");
+    let gone = null;
+    world.RB.go = (...where) => { gone = where; };
+    if (shows(world).includes("Compare these runs")) await world.press("Compare these runs");
+    return [badge, plain(gone)];
+  };
+  assert.deepStrictEqual(await ended(["complete", "complete"], 2, "complete"),
+                         [["Finished: complete"], ["compare", "R0,R1"]]);
+  assert.deepStrictEqual(await ended(["complete", "failed", "complete"], 3, "complete"),
+                         [["Finished: 1 run not complete"], ["compare", "R0,R1,R2"]]);
+  assert.deepStrictEqual(await ended(["complete", "aborted"], 4, "stopped"),
+                         [["Finished: stopped"], ["compare", "R0,R1"]]);
+  assert.deepStrictEqual(await ended(["failed", "failed"], 2, "complete"),
+                         [["Finished: 2 runs not complete"], null], "without a complete run nothing is compared");
+});
+
+test("the time left of a job is never \"about 0 min\"", async () => {
+  for (const [left, wanted] of [[600, "run 1 of 1, about 10 min left"], [20, "run 1 of 1, about 1 min left"],
+    [0, "run 1 of 1, taking longer than expected"]]) {
+    const world = await beside({"/api/jobs/current": {status: "running", estimate_left_s: left}});
+    world.send("job_started", {runs: [{runner: "alder", index: 1}]});
+    world.send("run_created", {index: 1, of: 1, runner: "alder", build: "a", preset: "a", zones: [1]}, "R1");
+    await world.show();
+    world.send("stage", {text: "a line"}, "R1");
+    await world.time.tick(100);
+    assert.deepStrictEqual(linesWith(world, "run 1 of 1"), [wanted]);
+  }
+});
+
+test("Compare names the runs that are left out, also one that was never flown", async () => {
+  const id = n => `20261201T10${n}000Z-birch-a`;
+  const run = (n, repeat, more) => Object.assign({id: id(n), runner: "birch", build: "b", repeat, verdict: "valid",
+    build_label: "v2.0.0 (release)", used: true, fps_mean_of_zones: 30}, more);
+  const failed = run(2, 2, {verdict: "invalid", used: false, fps_mean_of_zones: null});
+  const zones = [{zone: 1, name: "island-road", fps: 30, n: 1}];
+  const build = {runner: "birch", build: "b", label: "Birch v2.0.0 (release)", n_valid: 1, n_used: 1, n_runs: 3,
+                 fps: 30, zones, vram_mb: 1024, ram_mb: 2048};
+  const none = {runner: "spruce", build: "c", label: "spruce v3", n_valid: 0, n_used: 0, n_runs: 1, fps: null,
+                zones: []};
+  const excluded = [{run: id(2), reason: "the run failed: the game did not reach the open world in time"},
+                    {run: null, runner: "birch", build: "b", label: "Birch v2.0.0 (release)", repeat: 3,
+                     reason: "not flown: the job was stopped before it"}];
+  const world = await pressing("compare", {
+    "/api/runners": [{id: "birch", display_name: "Birch", builds: []}],
+    "/api/compare": {picked: [id(1), id(2)], runs: [run(1, 1), failed], excluded, builds: [build, none],
+      not_ranked: [Object.assign({reason: "not ranked: none of its runs is usable (see excluded)"}, none)],
+      lead: {text: "no lead: only one build has figures", winner: null, noise_mean_pct: null}}});
+  const lines = shows(world), at = lines.indexOf("2 runs left out");
+  assert.deepStrictEqual(lines.slice(at, at + 6), ["2 runs left out",
+    "Birch v2.0.0 (release), repeat 2, 2026-12-01 10:20", excluded[0].reason, "Open",
+    "Birch v2.0.0 (release), repeat 3", excluded[1].reason]);
+  assert.ok(world.under().some(el => el.tag === "details" && "open" in el.attrs && wordsOf(el)[0] === lines[at]),
+            "it stands open");
+  assert.strictEqual(lines.filter(line => line === "Open").length, 1, "a run that was never flown has no page");
+  assert.ok(lines.includes("1 of 3"), "the repeats are counted with those that have no result");
+  // In the table's row and in the red box; the page has no list that is called "excluded".
+  assert.deepStrictEqual(linesWith(world, "not ranked: "), Array(2).fill("not ranked: none of its runs is usable"));
+  assert.deepStrictEqual(linesWith(world, "no lead", "Noise"), ["no lead: only one build has figures"]);
+  // A build none of whose runs could be used: no word about old runs, no empty place in the zones' chart.
+  assert.deepStrictEqual(linesWith(world, "without figures", "spruce v3 (fps)"), []);
+  assert.ok(lines.includes("Birch v2.0.0 (release) (fps)"));
+  assert.ok(lines.includes("Comparable."));
+  // Nothing but such a run: nothing is called comparable.
+  const alone = await pressing("compare", {"/api/compare": {picked: [id(2)], runs: [failed], excluded: [excluded[0]],
+                                                             builds: [Object.assign({}, none, {runner: "birch"})]}});
+  assert.deepStrictEqual(linesWith(alone, "Comparable", "1 run left out"), ["1 run left out"]);
+});
+
+test("the timed run picks a runner that rbench knows, and never another program", async () => {
+  const target = (pid, exe, known, everyday = false) => ({pid, exe, front: false, everyday, known});
+  const tool = target(11, "maker-tool.exe", false), game = target(12, "birch.exe", true);
+  const own = target(13, "my-game.exe", false), chat = target(14, "chat.exe", false, true);
+  const timed = {scenes: ["a scene"], standards: [], seconds: {default: 60}, countdown: {default: 10}};
+  const card = async (targets, lab) => {
+    const world = await pressing("home", {"/api/timed": Object.assign({}, timed, {targets})});
+    world.RB.views.lab = async ctx => { ctx.set(world.RB.timedCard(ctx, lab ? {lab: "birch"} : {})); };
+    world.RB.go("lab");
+    world.RB.render();
+    await settle();
+    world.picked = () => {
+      const select = world.under().find(el => el.tag === "select" && el.attrs["aria-label"] === "Program to record");
+      const start = world.under().find(el => el.tag === "button" && wordsOf(el).join("") === "Start the countdown");
+      return [select.value, !!start.disabled, linesWith(world, "Pick your game", "No game is running")];
+    };
+    return world;
+  };
+  assert.deepStrictEqual((await card([tool, game])).picked(), ["12", false, []]);
+  assert.deepStrictEqual((await card([tool, chat])).picked(), ["", true, ["Pick your game in the list"]]);
+  assert.deepStrictEqual((await card([])).picked(), ["", true, ["No game is running"]]);
+  // Lab testing goes on looking while nothing is picked: a new program is listed, a runner is picked.
+  const world = await card([tool], true);
+  const listed = () => world.under().filter(el => el.tag === "option").map(el => wordsOf(el)[0])
+    .filter(words => /exe/.test(words));
+  world.answers["/api/timed"].targets = [tool, own];
+  await world.time.tick(4000);
+  assert.deepStrictEqual([listed(), world.picked()],
+                         [["maker-tool.exe", "my-game.exe"], ["", true, ["Pick your game in the list"]]]);
+  world.answers["/api/timed"].targets = [game, tool, own];
+  await world.time.tick(4000);
+  assert.deepStrictEqual(world.picked(), ["12", false, []]);
+  world.asked.length = 0;
+  await world.time.tick(20000);
+  assert.ok(!world.asked.includes("GET /api/timed"), "a program is picked: the card looks no more");
+});
+
+test("the map says above itself why no cell has a figure, and stops saying it when one has", async () => {
+  const runs = [{id: "r1", zones: [1]}, {id: "r2", zones: [1]}];
+  const map = await part("map", runs, {table: () => ({base: {kind: "build_before"}})});
+  const above = () => map.box.children.filter(el => !el.hidden)
+    .map(el => el.tag + " " + (el.textContent || map.words(el)).slice(0, 21));
+  assert.deepStrictEqual(above().slice(0, 2), ["p No cell has a figure:", "div slower-12-6-30+3+6+12"]);
+  runs[1].change = {word: "faster", fps_pct: 4, p50_pct: -4, low_pct: 4, marked: false, why: [],
+                    against: {kind: "build"}};
+  await map.again();
+  assert.deepStrictEqual(above().slice(0, 1), ["div slower-12-6-30+3+6+12"]);
+  // While the runs are still being read a base may come: the cells say so, and nothing is said of the whole map.
+  delete runs[1].change;
+  const reading = await part("map", runs, {table: () => ({base: {kind: "build_before"}, index: {building: true}})});
+  assert.ok(!reading.box.children.some(el => el.textContent));
 });

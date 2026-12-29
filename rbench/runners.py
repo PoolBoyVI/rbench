@@ -6,7 +6,7 @@ A runner in a run is a library entry (an ASCII id and a display name the user ch
 profile every runner of the family is flown with (design 4.2, 7.3.3). There is one profile, "larp-generic": the
 environment prefix the build's exe itself uses, the variables that must not be set, the start-up deadline, and the
 preset's settings checked against the exe's own strings. The checks, settings and expectations follow the build's
-environment prefix, never the runner's id, so "tequila" (prefix TEQUILA) gets the full set.
+environment prefix, never the runner's id, so "juniper" (prefix JUNIPER) gets the full set.
 
 Where a runner comes from (resolve): the runner library (rbench.library, its records app-runner-1 and app-build-1);
 a runner of a configuration file in the old form (bench.py --config, runners.alder.exe ...); and, with "fake": true,
@@ -49,7 +49,8 @@ FORBIDDEN_SUFFIXES = (
 @dataclass(frozen=True)
 class RunnerProfile:
     name: str                  # "larp-generic"
-    startup_timeout_s: int     # process start to the first plugin event
+    startup_timeout_s: int     # process start to the first plugin event, counted again from every sign in the
+                               # runner's log that it gets on with its shaders (supervise.Supervisor)
     accept_until_s: int        # last scripted accept (input method "script")
     forbidden_suffixes: tuple
     generic: bool = True       # results are labelled "generic profile"
@@ -57,9 +58,12 @@ class RunnerProfile:
 
 # rbench knows no runner by name: every runner of the family is flown with "larp-generic".
 # Start-up deadline from the live tests: the first start of a host describes its pipelines again while the game waits
-# at its loading screen (172 s to 233 s to the anchor with a warm cache; a cold cache can take 17 minutes).
+# at its loading screen (172 s to 233 s to the anchor with a warm cache; a cold cache can take 17 minutes, and on a
+# laptop more than 20).
 GENERIC = RunnerProfile("larp-generic", 1200, 600, FORBIDDEN_SUFFIXES)
 PROFILES = {"larp-generic": GENERIC}
+# The end of a start that still gets on with its shaders: so long after the process start, whatever the log says.
+STARTUP_LONGEST_S = 3600
 
 # The fake runners of practice mode ("fake": true) and of the tests, and the environment prefix each one uses.
 PRACTICE_RUNNERS = ("alder", "birch", "spruce")
@@ -72,7 +76,7 @@ class RunnerDef:
     name: str                  # runner id: ASCII slug [a-z0-9-]{1,24}; run folder names use it
     display_name: str          # the user's name for it (any text, shown only)
     profile: RunnerProfile
-    prefix: str                # environment prefix without the underscore ("LARP", "TEQUILA")
+    prefix: str                # environment prefix without the underscore ("LARP", "JUNIPER")
     exe_name: str
     startup_timeout_s: int
     accept_until_s: int
@@ -243,6 +247,8 @@ LOG_MARKERS = (
     ("title: ending", "runner ended its title", False),
     ("title exited with", "title exited", False),
 )
+# Those of them that say that every queued shader is made. Which of the three a runner prints first differs.
+SHADERS_MADE = ("startup queue drained", "the title gets its input", "render phases are built")
 
 
 def strip_ansi(text):
@@ -269,7 +275,7 @@ def get(name):
 
 def strip_prefixes(runner=None):
     """The prefixes of inherited variables that never reach a runner: the family's, the plugin's, this tool's, and
-    the runner's own prefix (a generic runner's TEQUILA_ is no less part of its cache identity)."""
+    the runner's own prefix (a generic runner's JUNIPER_ is no less part of its cache identity)."""
     prefixes = list(ENV_STRIP_PREFIXES)
     prefix = getattr(runner, "prefix", None)
     if prefix and prefix + "_" not in prefixes:

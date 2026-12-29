@@ -17,8 +17,8 @@ import unittest
 from unittest import mock
 
 import core_support
-from rbench import (config, events, fetch, firstrun, hostbridge, jobs, library, lock, paths, playthrough, runone, save,
-                    tasks)
+from rbench import (api, config, events, fetch, firstrun, hostbridge, jobs, library, lock, paths, playthrough, runone,
+                    save, tasks)
 
 FIXTURE_DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
 MANUAL_SLOT = "SARC0001~2222222222222222"
@@ -1076,6 +1076,12 @@ class ProfileAndSave(Base):
         active = save.active(self.cfg)["save"]
         self.assertEqual((active["kind"], active["title"]), ("bundled", "Ready-made - Open World"))
         self.assertEqual(self.act("save", {"action": "scan"})["active"]["kind"], "bundled")
+        # The word for it: it was downloaded, so nothing says "bundled".
+        self.assertEqual(firstrun._step_snapshot(self.cfg, "save"),
+                         ("done", "save \"Ready-made - Open World\" (ready-made)"))
+        items = api.Api(self.cfg, registry=self.registry).readiness({}, {}, None)["items"]
+        self.assertEqual([item["detail"] for item in items if item["id"] == "save"],
+                         ["\"Ready-made - Open World\" (ready-made)"])
 
 
 class FlightAndDone(Base):
@@ -1122,6 +1128,25 @@ class FlightAndDone(Base):
             self.assertEqual([row["id"] for row in firstrun._flight_runs(self.cfg)], ["1"])
             self.assertEqual(firstrun._step_flight(self.cfg), ("done", "zone 1 flown (1, verdict valid)"))
 
+    def test_only_a_flight_check_that_counts_is_done(self):
+        # Live: the step had its tick after a check whose result was "invalid".
+        from rbench import report
+        for status, verdict, state, words in (
+                ("complete", "valid", "done", "verdict valid"),
+                ("complete", "valid_with_warnings", "done", "verdict valid_with_warnings"),
+                ("complete", "invalid", "optional", "does not count (invalid): open its run to see why, then run it "
+                                                    "again or skip it"),
+                ("complete", "not_checked", "optional", "does not count (not_checked)"),
+                ("failed", "invalid", "optional", "does not count (failed)")):
+            # An earlier check that counted does not stand for the newest one.
+            rows = [{"id": "2", "label": firstrun.FLIGHT_LABEL, "status": status, "verdict": verdict},
+                    {"id": "1", "label": firstrun.FLIGHT_LABEL, "status": "complete", "verdict": "valid"}]
+            with self.subTest(status=status, verdict=verdict), \
+                    mock.patch.object(report, "list_runs", return_value=rows):
+                self.assertEqual(self.states()["flight_check"], state)
+                self.assertIn(words, firstrun._step_flight(self.cfg)[1])
+                self.assertEqual(self.act("flight_check")["state"], state)
+
     def test_the_flight_check_is_a_zone_one_job_labelled_setup_check(self):
         started = []
         real_start = jobs.start
@@ -1158,6 +1183,23 @@ class Runtimes(Base):
         self.assertTrue(self.act("runtimes", {"action": "cancel", "task": answer["task"]})["cancelled"])
         self.assertEqual(self.registry.wait(answer["task"], 30)["status"], "cancelled")
         self.refused("invalid", "runtimes", {"action": "download", "names": "d3d12"})
+
+    def test_a_runtime_that_could_not_be_installed_fails_the_task(self):
+        # The task ended "ok" and the reason was nowhere. What went well stays.
+        from rbench import runtimes, winutil
+        real = dict(self.cfg, fake=False)
+        starts = {"the setup": lambda: firstrun.act(real, "runtimes", {"action": "download"}, self.emitter,
+                                                    registry=self.registry),
+                  "Settings": lambda: api.Api(real, registry=self.registry).runtimes_install({}, {}, {})}
+        for name, start in starts.items():
+            for status, ends in (("failed", ("failed", "DLSS: the download broke off")), ("installed", ("ok", None))):
+                done = {"d3d12": {"status": "installed", "message": "Direct3D 12 installed and verified"},
+                        "dlss": {"status": status, "message": "DLSS: the download broke off"}}
+                with self.subTest(name, status=status), \
+                        mock.patch.object(runtimes, "install_runtimes", return_value=done), \
+                        mock.patch.object(winutil, "gpu_info", return_value={"vendor": "nvidia"}):
+                    ended = self.registry.wait(start()["task"], 30)
+                    self.assertEqual((ended["status"], ended["message"]), ends)
 
     def test_the_default_preset_follows_the_vendor(self):
         self.assertEqual(firstrun.preset_for_vendor("nvidia"), "a")

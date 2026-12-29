@@ -681,6 +681,42 @@ class WithoutWebView2(DataRoot):
 
 # ---------------------------------------------------------------- the host bridge
 
+class WhereADialogOpens(unittest.TestCase):
+    def test_a_picker_never_opens_in_the_folder_rbench_runs_in(self):
+        # Live: "Browse" for the game's file opened in rbench's own program folder. Windows does that when a program
+        # names no folder and nothing was picked with it before. The dialog's calls are recorded, none is made.
+        calls, items = [], []
+
+        def call(_dialog, index, _types, *args):
+            calls.append((index, args[-1]))
+            return host_dialogs.HRESULT_CANCELLED if index == host_dialogs.SHOW else 0
+
+        def shell_item(path):
+            items.append(path)
+            return len(items)
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        api = mock.Mock(**{"CoCreateInstance.return_value": 0})
+        with mock.patch.object(webview2, "api", return_value=api), mock.patch.object(webview2, "com_release"), \
+                mock.patch.object(host_dialogs, "_call", call), \
+                mock.patch.object(host_dialogs, "_shell_item", shell_item):
+            for folder, folders, index, place in (
+                    (None, False, host_dialogs.SET_DEFAULT_FOLDER, host_dialogs.THIS_PC),
+                    (None, True, host_dialogs.SET_DEFAULT_FOLDER, host_dialogs.THIS_PC),
+                    (os.path.join(here, "gone"), False, host_dialogs.SET_DEFAULT_FOLDER, host_dialogs.THIS_PC),
+                    (here, False, host_dialogs.SET_FOLDER, here)):
+                with self.subTest(folder=folder, folders=folders):
+                    del calls[:], items[:]
+                    self.assertIsNone(host_dialogs.run_dialog(None, "Pick", [("Programs", "*.exe")], folders=folders,
+                                                              folder=folder))
+                    self.assertEqual(items, [place])
+                    placed = [(number, value) for number, value in calls if number in (
+                        host_dialogs.SET_DEFAULT_FOLDER, host_dialogs.SET_FOLDER)]
+                    self.assertEqual(placed, [(index, 1)])
+                    self.assertLess(calls.index((index, 1)), [number for number, _value in calls].index(
+                        host_dialogs.SHOW))
+
+
 @unittest.skipUnless(WINDOWS, "Windows only")
 class Bridge(DataRoot):
     def test_it_implements_the_host_bridge(self):
@@ -764,6 +800,10 @@ class Bridge(DataRoot):
             options = wt.DWORD()
             host_dialogs._call(dialog, host_dialogs.GET_OPTIONS, [ctypes.POINTER(wt.DWORD)], ctypes.byref(options))
             seen["options"] = options.value
+            # Where a picker opens the first time: Windows knows the place by this name.
+            place = host_dialogs._shell_item(host_dialogs.THIS_PC)
+            seen["place"] = bool(place)
+            webview2.com_release(place)
             raise Stop()
 
         for folders in (False, True):
@@ -775,6 +815,7 @@ class Bridge(DataRoot):
                     host_dialogs.FOS_DONTADDTORECENT | host_dialogs.FOS_NOCHANGEDIR
                 wanted |= host_dialogs.FOS_PICKFOLDERS if folders else host_dialogs.FOS_FILEMUSTEXIST
                 self.assertEqual(seen["options"] & wanted, wanted)
+                self.assertTrue(seen["place"])
 
 
 def same_path(path):

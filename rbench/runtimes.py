@@ -20,6 +20,7 @@ card that is not NVIDIA (including when the vendor cannot be told).
 
     runtimes_status(cfg)                    -> {name: {needed, installed, verified, version, ...}}
     install_runtimes(cfg, names, progress, cancel)   (also "download again" after a failed verify)
+    install_task(cfg, names, progress, cancel)       the same as a task, which fails when a runtime fails
     verify_runtimes(cfg)                    -> {name: {installed, verified, problems, ...}}
     runtime_paths(cfg)                      -> {d3d12_dir, dlss_dir, streamline_dir} (None when not needed or absent)
 
@@ -66,6 +67,10 @@ class PinError(Exception):
 
 class RuntimeVerifyError(Exception):
     """A downloaded or installed runtime file is not the pinned one (hash or signer)."""
+
+
+class InstallError(Exception):
+    """A runtime could not be installed; str() says which and why."""
 
 
 # ---------------------------------------------------------------- pins
@@ -520,6 +525,16 @@ def _install_item(cfg, name, item, progress=None, cancel=None):
             fetch.remove_quietly(archive)
         if os.path.isdir(staging):
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def install_task(cfg, names=None, progress=None, cancel=None):
+    """install_runtimes for the window's download: when a runtime could not be installed the whole download has failed,
+    with the reasons (InstallError). The others are installed all the same."""
+    result = install_runtimes(cfg, names, progress=progress, cancel=cancel)
+    failed = [item["message"] for item in result.values() if item["status"] == "failed"]
+    if failed:
+        raise InstallError("; ".join(failed))
+    return result
 
 
 def install_runtimes(cfg, names=None, progress=None, cancel=None, force=False, pins=None, vendor=None):

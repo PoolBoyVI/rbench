@@ -327,11 +327,17 @@ def profile_prefix(profile, prefix=None):
     return prefix or DEFAULT_PREFIX
 
 
-def _written_keys(run, preset, runner):
-    """The settings the runner's file got: the preset's, without those its exe does not know (run.json
-    settings_generic.dropped, written by the harness), so the settings line is compared with what was written."""
+def _dropped_keys(run):
+    """The preset's settings that the runner does not know (run.json settings_generic.dropped, written by the
+    harness): left out of its file, or in it for the last time and ignored by the runner."""
     block = run.get("settings_generic") if isinstance(run.get("settings_generic"), dict) else {}
-    dropped = block.get("dropped") if isinstance(block.get("dropped"), list) else []
+    return block["dropped"] if isinstance(block.get("dropped"), list) else []
+
+
+def _written_keys(run, preset, runner):
+    """The settings the runner got: the preset's, without those it does not know, so that its settings line is
+    compared with what it could take."""
+    dropped = _dropped_keys(run)
     return [key for key in settings_ini.runner_settings(preset, runner) if key not in dropped]
 
 
@@ -482,8 +488,21 @@ def source_conditions(log, runner, preset, run, prefix=None):
             out.append(entry(check_id, "pass" if _same_path(found.group(1), want_path) else "fail", want_path,
                              found.group(1), log.line_at(found.start())))
 
-    absent("conditions.no_refused_setting", RX_WARN_SETTINGS, "no setting refused by the runner",
-           "the runner refused a key or a value")
+    # A key the runner does not know, and that the run's record counts as left out, is no refusal: the runner flew
+    # without it, as in its next runs, whose file has no such line. The run's flag says it in both (run.flags).
+    warned = [match.group(0) for match in log.find_all(RX_WARN_SETTINGS)]
+    refused = [text for text in warned if not settings_ini.refused_keys(text) & set(_dropped_keys(run))]
+    want = "no setting refused by the runner"
+    if refused:
+        out.append(entry("conditions.no_refused_setting", "fail", want, "the runner refused a key or a value",
+                         refused[0]))
+    elif covered:
+        ignored = ", ".join(sorted(settings_ini.refused_keys("\n".join(warned))))
+        out.append(entry("conditions.no_refused_setting", "pass", want,
+                         "it only ignored what it does not know: %s" % ignored if ignored else "no such line",
+                         warned[0] if warned else ""))
+    else:
+        out.append(entry("conditions.no_refused_setting", "unknown", want, "", nothing))
     absent("conditions.no_menu_change", RX_MENU, "no change in the runner's own menu during the run",
            "a setting was changed in the runner's menu")
 

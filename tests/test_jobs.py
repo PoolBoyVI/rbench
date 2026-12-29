@@ -257,7 +257,7 @@ class FakeJobs(unittest.TestCase):
         # Acceptance (WP-A): the job completes and events.jsonl holds the 7.3.4 sequence in order.
         emitter = events.Emitter()
         out = io.StringIO()
-        request = {"runs": [{"runner": "my-alder"}, {"runner": "tequila"}], "preset": "a", "zones": "1",
+        request = {"runs": [{"runner": "my-alder"}, {"runner": "juniper"}], "preset": "a", "zones": "1",
                    "repeats": 2, "warm": False, "order": "interleaved", "label": "two by two"}
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()):
             code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
@@ -271,7 +271,7 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(kinds[-1]["type"], "job_finished")
         self.assertEqual(kinds[-1]["data"]["status"], "complete")
         self.assertEqual([item["runner"] for item in kinds[0]["data"]["runs"]],
-                         ["my-alder", "tequila", "my-alder", "tequila"])
+                         ["my-alder", "juniper", "my-alder", "juniper"])
         runs = [event["run"] for event in kinds if event["type"] == "run_created"]
         self.assertEqual(len(runs), 4)
         self.assertEqual(kinds[-1]["data"]["runs"], runs)
@@ -417,14 +417,14 @@ class RealLibrary(unittest.TestCase):
                                              prefix=prefix, **options)
         return library.add_picked(self.cfg, exe)
 
-    def test_my_alder_and_tequila_from_the_library(self):
+    def test_my_alder_and_juniper_from_the_library(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
         import pe_builder
         from rbench import elevate, library, runners, winutil
         pe_builder.install_d3d12_runtime(library.library_dir(self.cfg))
         alder = self.add(library, pe_builder, "my-alder", "alder.exe", "LARP", extra=[b"nvprofile"])
-        tequila = self.add(library, pe_builder, "tequila", "tequila.exe", "TEQUILA",
-                           build_id=b"TEQUILA-BUILD-ID:dev;")
+        juniper = self.add(library, pe_builder, "juniper", "juniper.exe", "JUNIPER",
+                           build_id=b"JUNIPER-BUILD-ID:dev;")
         # "Apply NVIDIA profile" of the alder build, with stand-ins for WP-D's elevation: nothing is started. The
         # library calls elevate and winutil through their modules, so the stand-ins replace those functions there.
         started, closed = [], []
@@ -438,7 +438,7 @@ class RealLibrary(unittest.TestCase):
 
         emitter = events.Emitter()
         out = io.StringIO()
-        request = {"runs": [alder["runner"], tequila["runner"]], "preset": "a", "zones": "1", "repeats": 1,
+        request = {"runs": [alder["runner"], juniper["runner"]], "preset": "a", "zones": "1", "repeats": 1,
                    "warm": False}
         with core_support.stub_modules(capture=True):
             code = jobs.run_job_blocking(self.cfg, request, emitter, out=out)
@@ -446,7 +446,7 @@ class RealLibrary(unittest.TestCase):
         job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
         record = jobs.read_record(self.cfg, job_id)
         self.assertEqual([item["status"] for item in record["runs"]], ["complete", "complete"])
-        expected = ((alder, "larp-generic", "LARP", "set"), (tequila, "larp-generic", "TEQUILA", "unknown"))
+        expected = ((alder, "larp-generic", "LARP", "set"), (juniper, "larp-generic", "JUNIPER", "unknown"))
         for item, (added, profile, prefix, nvprofile) in zip(record["runs"], expected):
             with self.subTest(runner=added["runner"]):
                 run = runone.read_run(os.path.join(self.work, "runs", item["run_id"]))

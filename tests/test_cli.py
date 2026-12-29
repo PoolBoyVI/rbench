@@ -557,29 +557,29 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.assertEqual(code, 0, text)
         lines = text.splitlines()
         self.assertTrue(lines[0].startswith("runner"))
-        tequila = next(line for line in lines if line.startswith("tequila"))
-        for word in ("larp-generic (generic)", "TEQUILA", "v1.0.0 (release, exe 01234567)", "library"):
-            self.assertIn(word, tequila)
+        juniper = next(line for line in lines if line.startswith("juniper"))
+        for word in ("larp-generic (generic)", "JUNIPER", "v1.0.0 (release, exe 01234567)", "library"):
+            self.assertIn(word, juniper)
         self.assertTrue(any(line.startswith("alder ") and "fake build" in line for line in lines), text)
 
     def test_job_two_runners_two_repeats_interleaved(self):
         # Acceptance (WP-A): the job completes from rbench-cli job.
-        path = self.request(runs=[{"runner": "my-alder"}, {"runner": "tequila"}], preset="a", zones="1", repeats=2,
+        path = self.request(runs=[{"runner": "my-alder"}, {"runner": "juniper"}], preset="a", zones="1", repeats=2,
                             warm=False, order="interleaved")
         with core_support.stub_modules(capture=True, library=core_support.stub_library_module()):
             code, text = self.main("--config", self.cfg_path, "job", path)
         self.assertEqual(code, 0, text[-5000:])
         self.assertIn("plan: preset a, zones 1, 4 run(s), order interleaved", text)
         self.assertRegex(text, r"\n   1\. my-alder \(alder\.exe \(picked, exe 01234567\)\), repeat 1")
-        self.assertRegex(text, r"\n   4\. tequila \(v1\.0\.0 \(release, exe 01234567\)\), repeat 2")
+        self.assertRegex(text, r"\n   4\. juniper \(v1\.0\.0 \(release, exe 01234567\)\), repeat 2")
         self.assertRegex(text, r"job J\d{8}T\d{6}Z: 4 run\(s\), estimate")
         self.assertRegex(text, r"job J\d{8}T\d{6}Z: complete; runs: ")
         job_id = os.listdir(os.path.join(self.work, "jobs"))[0]
         with open(os.path.join(self.work, "jobs", job_id, "job.json"), "r", encoding="utf-8") as handle:
             record = json.load(handle)
         self.assertEqual([(item["runner"], item["repeat"], item["status"]) for item in record["runs"]],
-                         [("my-alder", 1, "complete"), ("tequila", 1, "complete"), ("my-alder", 2, "complete"),
-                          ("tequila", 2, "complete")])
+                         [("my-alder", 1, "complete"), ("juniper", 1, "complete"), ("my-alder", 2, "complete"),
+                          ("juniper", 2, "complete")])
         self.assertFalse(core_support.lock_exists(self.work))
 
     def test_job_plan_only_and_wrong_requests(self):

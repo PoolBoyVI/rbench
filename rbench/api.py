@@ -716,7 +716,8 @@ class Api:
                 detail = ("snapshot %s, motion blur %s, sharpening %s" % (record.get("version"),
                                                                          record.get("motion_blur"),
                                                                          record.get("sharpen"))
-                          if what == "profile" else "\"%s\" (%s)" % (record.get("title"), record.get("kind")))
+                          if what == "profile" else "\"%s\" (%s)" % (
+                              record.get("title"), _module("save").kind_words(record.get("kind"))))
                 add(what, title, "ok", detail)
             else:
                 # The setup's own verdict on the step (one source of truth: optional in fake mode there too).
@@ -1562,7 +1563,7 @@ class Api:
         if self.fake:
             return self._start("runtimes", tasks.simulated(what="runtimes %s" % ", ".join(names or ["(needed)"]),
                                                            result={"names": names or []}))
-        return self._start("runtimes", _module("runtimes").install_runtimes, self.cfg, names)
+        return self._start("runtimes", _module("runtimes").install_task, self.cfg, names)
 
     def runtimes_verify(self, params, query, body):
         return _module("runtimes").verify_runtimes(self.cfg)

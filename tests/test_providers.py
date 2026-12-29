@@ -161,8 +161,7 @@ class StartWatchTest(unittest.TestCase):
                 self.assertIsNone(watch.overdue(180.0, None, self.timing))
                 self.assertEqual(watch.overdue(180.01, 5.0, self.timing), (
                     "hook_timeout", "the hook was not ready 180 s after the start; its log: empty or missing"))
-                self.assertEqual(watch.startup_detail(1200.0),
-                                 "no anchor event 1200 s after the start; the hook's log ends: nothing")
+                self.assertEqual(watch.start_log(), "the game is not in the world; the hook's log ends: nothing")
                 write(log, waiting)
                 self.assertEqual(watch.look(), ("waiting", None, ""))
                 write(log, ready)
@@ -184,8 +183,7 @@ class StartWatchTest(unittest.TestCase):
         self.assertIsNone(watch.overdue(4.5, None, fast))
         self.assertEqual(watch.overdue(4.51, None, fast), (
             "hook_timeout", "the hook was not ready 180 s after the start; its log: two | three | four"))
-        self.assertEqual(watch.startup_detail(1200.0),
-                         "no anchor event 1200 s after the start; the hook's log ends: two | three | four")
+        self.assertEqual(watch.start_log(), "the game is not in the world; the hook's log ends: two | three | four")
 
     # ---- VIrage's flight file
 
@@ -438,12 +436,9 @@ class StartWatchTest(unittest.TestCase):
         self.assertEqual(watch.notes(), [])
         self.assertEqual(watch.tail(), " | ".join(self.said(self.RULES["waiting"], after=" t=%d constructed" % second)
                                                   for second in (3994, 3996, 3998)))
-        self.assertEqual(watch.startup_detail(1200.0),
-                         "The flight file did not report the player in the open world within 1200 s of the runner's "
-                         "start. Its last lines: " + watch.tail())
-        self.assertEqual(self.watch().startup_detail(1200.0),
-                         "The flight file did not report the player in the open world within 1200 s of the runner's "
-                         "start. Its last lines: none")
+        self.assertEqual(watch.start_log(),
+                         "the game is not in the world; the flight file's last lines: " + watch.tail())
+        self.assertEqual(self.watch().start_log(), "the game is not in the world; the flight file's last lines: none")
         # Other lines are told up to a limit, a refusal always, and a long line is cut.
         for number in range(50):
             watch.line(self.said("constructed line %d" % number))

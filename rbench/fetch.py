@@ -11,7 +11,11 @@ download() streams into <dest>\\<random>.part, hashes while it writes, and only 
 match what the caller expects renames the file to its final name. Any failure, a cancel included, removes the
 .part file, so a failed or cancelled download leaves nothing behind.
 
-Progress callbacks are called with keyword arguments that are fields of the task_progress event (bytes, total);
+A download that has begun and breaks off is taken up again a few times (RETRY_PAUSES_S): where it stopped when the
+server says that the file is still the same one (an If-Range request with its ETag or Last-Modified), else from the
+start.
+
+Progress callbacks are called with keyword arguments that are fields of the task_progress event (bytes, total, line);
 cancel is a threading.Event (or any callable returning True to stop).
 
     response = request(url, allowed_hosts)          # one answer, redirects followed under the allowlist
@@ -44,6 +48,9 @@ DEFAULT_MAX_BYTES = 1 << 32           # a download without an expected size stop
 REDIRECTS = (301, 302, 303, 307, 308)
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 PROGRESS_EVERY_S = 0.25
+RETRY_PAUSES_S = (2, 5, 10, 20, 30)   # the waits before a download that broke off is taken up again; then it fails
+PASSING = (408, 429, 500, 502, 503, 504)      # answers of a server that is only busy: worth another try
+CONTENT_RANGE = re.compile(r"bytes (\d+)-\d+/(\d+)$")
 HEX64 = re.compile(r"^[0-9A-Fa-f]{64}$")
 
 
@@ -505,6 +512,53 @@ class _Reporter:
             self.progress(bytes=done, total=self.total)
 
 
+def _wait(seconds, cancel):
+    """A pause that a cancel ends at once (within 0.1 s when cancel is a function)."""
+    until = time.monotonic() + seconds
+    while not is_cancelled(cancel) and time.monotonic() < until:
+        left = max(0.0, until - time.monotonic())
+        if hasattr(cancel, "wait"):
+            cancel.wait(left)
+        else:
+            time.sleep(min(0.1, left))
+    check_cancel(cancel)
+
+
+def _mark(response):
+    """(header, value) by which an answer names this very file: its ETag, but not a weak one, which other bytes may
+    share, else its Last-Modified. None when there is neither."""
+    for name in ("etag", "last-modified"):
+        value = response.header(name, "").strip()
+        if value and not value.startswith("W/"):
+            return name, value
+    return None
+
+
+def _ask(url, allowed, timeout, cancel, got, total, mark):
+    """(answer, whether it goes on from byte got of the same file; else it holds the whole file). HttpError when the
+    server has neither."""
+    response = None
+    if got and mark:
+        response = request(url, allowed, headers={"Range": "bytes=%d-" % got, "If-Range": mark[1]}, timeout=timeout,
+                           cancel=cancel)
+        if response.status in (206, 416):
+            part = CONTENT_RANGE.match(response.header("content-range", "").strip())
+            if response.status == 206 and part and part.groups() == (str(got), str(total)) and \
+                    response.header(mark[0], mark[1]).strip() == mark[1]:
+                return response, True
+            response.close()                            # another part, or a part of another file
+            response = None
+    response = response or request(url, allowed, timeout=timeout, cancel=cancel)
+    if response.status != 200:
+        response.close()
+        raise HttpError(url, response.status, response.reason, response.headers)
+    return response, False
+
+
+def _megabytes(count):
+    return "%.1f MB" % (count / 1e6)
+
+
 def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_hosts=(), progress=None, cancel=None,
              name=None, max_bytes=None, timeout=TIMEOUT_S):
     """Download url into dest_dir, verified.
@@ -514,6 +568,10 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
     expected_size (also against the announced length, before reading) and expected_sha256, and only then renamed to
     `name` or <sha256><suffix of the URL>. Any failure or a cancel removes the .part file and raises (HostRefused,
     HttpError, NetworkError, SizeMismatch, HashMismatch, Cancelled).
+
+    When the connection breaks off after the download has begun, the file is asked for again after each pause of
+    RETRY_PAUSES_S, and progress gets a line that says so. The pauses are counted over the whole download, so a server
+    that breaks off time after time comes to an end.
 
     Returns {path, sha256, bytes, url, final_url, chain, seconds}; addresses are recorded without their query."""
     allowed = allowed_set(allowed_hosts)
@@ -530,40 +588,69 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
     part = os.path.join(dest_dir, "%s.part" % secrets.token_hex(8))
     started = time.monotonic()
     response = None
-    finished = False
+    finished = begun = False
+    got, total, mark, tries = 0, None, None, 0
+
+    def say(line):
+        if progress is not None:
+            progress(bytes=got, total=report.total, line=line)
+
     try:
         with open(part, "xb") as handle:
-            response = request(url, allowed, timeout=timeout, cancel=cancel)
-            if response.status != 200:
-                raise HttpError(url, response.status, response.reason, response.headers)
-            announced = response.header("content-length")
-            total = int(announced) if announced and announced.strip().isdigit() else None
-            if total is not None and expected_size is not None and total != expected_size:
-                raise SizeMismatch(url, expected_size, total, early=True)
-            if total is not None and total > limit:
-                raise SizeMismatch(url, "at most %d" % limit, total, early=True)
-            report = _Reporter(progress, total if total is not None else expected_size)
-            digest = hashlib.sha256()
-            got = 0
             while True:
-                check_cancel(cancel)
                 try:
-                    block = response.read(CHUNK)
-                except (OSError, http.client.HTTPException) as error:
-                    raise NetworkError("the download from %s broke off after %d bytes: %s"
-                                       % (strip_query(response.url), got, error), url) from None
-                if not block:
+                    response, goes_on = _ask(url, allowed, timeout, cancel, got, total, mark)
+                    if goes_on:
+                        say("going on at %s" % _megabytes(got))
+                    else:
+                        announced = response.header("content-length")
+                        total = int(announced) if announced and announced.strip().isdigit() else None
+                        if total is not None and expected_size is not None and total != expected_size:
+                            raise SizeMismatch(url, expected_size, total, early=True)
+                        if total is not None and total > limit:
+                            raise SizeMismatch(url, "at most %d" % limit, total, early=True)
+                        handle.seek(0)
+                        handle.truncate()
+                        got, digest = 0, hashlib.sha256()
+                        mark = _mark(response) if total is not None else None
+                        report = _Reporter(progress, total if total is not None else expected_size)
+                        if begun:
+                            say("starting again from the beginning: the server does not offer the rest alone")
+                        begun = True
+                    while True:
+                        check_cancel(cancel)
+                        try:
+                            block = response.read(CHUNK)
+                        except (OSError, http.client.HTTPException) as error:
+                            raise NetworkError("the download from %s broke off after %d bytes: %s"
+                                               % (strip_query(response.url), got, error), url) from None
+                        if not block:
+                            break
+                        got += len(block)
+                        if got > limit:
+                            raise SizeMismatch(url, expected_size if expected_size is not None else
+                                               "at most %d" % limit, "more than %d" % limit)
+                        digest.update(block)
+                        handle.write(block)
+                        report(got)
+                    report(got, final=True)
+                    if total is not None and got != total:
+                        raise NetworkError("the download from %s ended after %d of %d bytes"
+                                           % (strip_query(url), got, total), url)
                     break
-                got += len(block)
-                if got > limit:
-                    raise SizeMismatch(url, expected_size if expected_size is not None else "at most %d" % limit,
-                                       "more than %d" % limit)
-                digest.update(block)
-                handle.write(block)
-                report(got)
-            report(got, final=True)
-        if total is not None and got != total:
-            raise NetworkError("the download from %s ended after %d of %d bytes" % (strip_query(url), got, total), url)
+                except (NetworkError, HttpError) as error:
+                    if not begun or isinstance(error, HttpError) and error.status not in PASSING:
+                        raise
+                    if tries == len(RETRY_PAUSES_S):
+                        raise NetworkError("%s. rbench tried %d times to go on with the download" % (error, tries),
+                                           url) from None
+                    response.close()
+                    pause = RETRY_PAUSES_S[tries]
+                    tries += 1
+                    say("the connection broke off at %s%s; going on in %g s (try %d of %d)" % (
+                        _megabytes(got), " of %s" % _megabytes(report.total) if report.total else "", pause, tries,
+                        len(RETRY_PAUSES_S)))
+                    _wait(pause, cancel)
         if expected_size is not None and got != expected_size:
             raise SizeMismatch(url, expected_size, got)
         sha256 = digest.hexdigest()

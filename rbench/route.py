@@ -49,8 +49,11 @@ class Start:
 # A new game is started by VIrage's flight file, which is another file in every version: its SHA-256 is hashed too,
 # and the word differs, so that an older rbench, which knows neither, still keeps such runs apart from flights from a
 # save.
-# Its wait is the 1800 s the trial of 2026-12-23 flew with: longer than any runner's start-up deadline, so that a
-# first start with cold shaders is ended by rbench's own deadline and never by the flight file giving up first.
+# Its wait is the 1800 s the trial of 2026-12-23 flew with. A first start with cold shaders is ended by rbench's own
+# deadline before that (runone.longest_start_s) and never by the flight file giving up first.
+# The 300 s from a save do not end a runner that still makes its shaders: in first starts of 715 s and of more than
+# 1200 s the flight code did not give up. Both values are hashed: with another one, no new run could be compared with
+# an old one.
 DEFAULT_START = "save"
 STARTS = {
     "save": Start(FINGERPRINT_SCHEMA, STARTUP_TIMEOUT_S, STABLE_SECONDS_WITH_SAVE, False),

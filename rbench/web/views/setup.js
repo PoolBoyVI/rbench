@@ -171,11 +171,33 @@
 
   PANELS.runtimes = async (ctx, box, info) => {
     const data = await act("runtimes", {action: "status"});
-    const taskSlot = slot();
+    const taskSlot = slot(), tableSlot = slot(), leftSlot = slot();
     const gpu = data.gpu || {};
-    const items = data.items ? Object.entries(data.items).map(([name, item]) => Object.assign({name}, item)) : [];
-    const needed = items.filter(item => item.needed && !item.verified);
-    const skipped = items.filter(item => !item.needed).length;
+    const itemsOf = answer => answer.items ? Object.entries(answer.items).map(([name, item]) => Object.assign({name}, item)) : [];
+    const missing = list => list.filter(item => item.needed && !item.verified);
+    const items = itemsOf(data), needed = missing(items);
+    const drawTable = list => {
+      const left = missing(list).length, skipped = list.filter(item => !item.needed).length;
+      fill(leftSlot, list.length ? h("span", {class: "sub small"}, left ? `${left} of ${list.filter(item => item.needed).length} still to download`
+        : skipped ? `Everything this graphics card needs is downloaded and verified (${list.length - skipped} of ${list.length}; the other${skipped === 1 ? " is" : "s are"} only for NVIDIA cards and ${skipped === 1 ? "was" : "were"} not downloaded)`
+        : "Everything needed is downloaded and verified") : null);
+      fill(tableSlot, list.length ? h("div", {class: "table-wrap mt10"}, h("table", {class: "compact"},
+        h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "State"), h("th", null, "From and licence"))),
+        h("tbody", null, list.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
+          h("td", {class: "state"}, !item.needed ? RB.badge("info", "not for this card, not downloaded") : item.verified ? RB.badge("good", "verified")
+            : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded")),
+          // The site's name is enough to read; the whole address is there on hover.
+          h("td", {class: "sub small", title: item.source || ""}, [siteOf(item.source), item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :
+        RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null));
+    };
+    drawTable(items);
+    // While a download runs, the table is read again after each line of its log: it never says less than the log.
+    let asked = 0;
+    ctx.on(batch => {
+      if (!batch.some(ev => ev.type === "task_progress" && ev.data.line && (RB.live.tasks.get(ev.data.task) || {}).kind === "runtimes")) return;
+      const turn = asked += 1;
+      act("runtimes", {action: "status"}).then(now => { if (turn === asked && ctx.alive) drawTable(itemsOf(now)); }).catch(() => {});
+    });
     const download = names => RB.action(data.fake ? "Download (simulated)" : names && names.length ? "Download" : "Download again", async () => {
       const list = items.filter(item => !names || names.includes(item.name));
       const ok = await RB.confirm("Download runtimes", "rbench downloads these files, checks each file's hash and signer and keeps them in its library.",
@@ -184,6 +206,7 @@
           data.fake ? h("p", {class: "note mt8"}, "Fake mode: the download is simulated; nothing is fetched.") : null)});
       if (!ok) return;
       const answer = await act("runtimes", {action: "download", names: names && names.length ? names : null});
+      for (const task of RB.live.tasks.values()) if (task.kind === "runtimes" && task.status === "failed") RB.dismissTask(task.id);
       fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "runtimes", title: "Runtime download",
         onDone: () => ctx.later(300, () => RB.views.setup.reload())}));
     }, names && names.length ? "primary" : "");
@@ -193,20 +216,11 @@
         `Graphics card: ${gpu.name || "not identified"}`,
         `${gpu.vendor === "nvidia" ? "Direct3D 12, DLSS and Streamline are needed" : "Direct3D 12 is needed"}; default preset ${data.preset || "-"}.${data.note ? " " + data.note + "." : ""}`),
       // The download and its progress come first; the list below is one short line per runtime.
-      h("div", {class: "row mt6"}, download(needed.map(item => item.name)),
-        items.length ? h("span", {class: "sub small"}, needed.length ? `${needed.length} of ${items.filter(item => item.needed).length} still to download`
-          : skipped ? `Everything this graphics card needs is downloaded and verified (${items.length - skipped} of ${items.length}; the other${skipped === 1 ? " is" : "s are"} only for NVIDIA cards and ${skipped === 1 ? "was" : "were"} not downloaded)`
-          : "Everything needed is downloaded and verified") : null),
+      h("div", {class: "row mt6"}, download(needed.map(item => item.name)), leftSlot),
       taskSlot,
-      RB.runningTaskPanels(ctx, ["runtimes"]),
-      items.length ? h("div", {class: "table-wrap mt10"}, h("table", {class: "compact"},
-        h("thead", null, h("tr", null, h("th", null, "Runtime"), h("th", null, "Version"), h("th", null, "State"), h("th", null, "From and licence"))),
-        h("tbody", null, items.map(item => h("tr", null, h("td", null, item.label || item.name), h("td", {class: "mono"}, item.version || "-"),
-          h("td", {class: "state"}, !item.needed ? RB.badge("info", "not for this card, not downloaded") : item.verified ? RB.badge("good", "verified")
-            : item.installed ? RB.badge("warn", "not verified") : RB.badge("todo", "not downloaded")),
-          // The site's name is enough to read; the whole address is there on hover.
-          h("td", {class: "sub small", title: item.source || ""}, [siteOf(item.source), item.license ? item.license.name : null].filter(Boolean).join(", ") || "-")))))) :
-        RB.statusLine("info", data.fake ? "Fake mode: no runtime is needed" : "No runtime list", data.fake ? "The download below is simulated; use it to try the progress and Cancel." : null),
+      // A download that failed says why here, also after the page was drawn again at its end.
+      RB.runningTaskPanels(ctx, ["runtimes"], {recentMs: 60000, recentOf: task => task.status === "failed"}),
+      tableSlot,
       h("p", {class: "note mt10"}, "Licences are shown before the download. Nothing is downloaded without your yes; Cancel stops a download. Third-party frame-generation unlockers are never downloaded.")));
   };
 
@@ -262,19 +276,20 @@
     fill(box, panel(info.index, info.count, "Title profile",
       "The game asks for its terms and brightness on the first start. rbench needs a profile in which you answered them yourself.",
       active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Profile snapshot in use",
-        [`version ${active.version || "?"}`, active.utc ? `saved ${RB.stamp(active.utc)}` : null,
+        [`version ${active.version || "?"}`, active.utc ? `saved ${RB.stamp(active.utc)} UTC` : null,
          (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
       active && (active.motion_blur !== undefined || active.sharpen !== undefined) ? RB.kv([["Motion blur", RB.fmt(active.motion_blur, 0)], ["Sharpening", RB.fmt(active.sharpen, 1)]], "mt10") : null,
       (data.containers || []).length ? h("div", {class: "mt10"}, h("h3", null, "Profiles found"), data.containers.map(c =>
         RB.statusLine((c.problems || []).length ? "warn" : "info", `Settings profile${c.version ? ", version " + c.version : ""}${c.runner ? " in the " + RB.nameOf(c.runner) + " data folder" : ""}`,
-          [c.utc ? `saved ${RB.stamp(c.utc)}` : null, (c.problems || []).join("; ")].filter(Boolean).join(", "),
+          [c.utc ? `saved ${RB.stamp(c.utc)} UTC` : null, (c.problems || []).join("; ")].filter(Boolean).join(", "),
           RB.action("Use", async () => {
             try { await act("profile", {action: "use", path: c.path}); RB.toast("good", "Profile snapshot taken; your folder was only read"); RB.views.setup.reload(); }
             catch (error) { fill(result, RB.errorBox(error, "This profile cannot be used")); }
           }, "small")))) : RB.statusLine("info", "No profile found", data.help),
       result,
       h("p", {class: "note mt10"}, "No profile yet? \"Play once\" starts a runner normally (no benchmark, no hook, a fresh data folder): accept the terms, set brightness, quit."),
-      h("div", {class: "row"}, picker, RB.action("Play once", async () => {
+      RB.statusLine("info", "Some runners open a box of their own at their first start", "For example about an NVIDIA setting they need. Read it and answer it there. If its button does not work and the box names a command, run that command yourself: the user guide says how, under Troubleshooting."),
+      h("div", {class: "row mt10"}, picker, RB.action("Play once", async () => {
         const pick = picker.pick();
         if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }
         const answer = await act("profile", {action: "play", runner: pick.runner, build: pick.build});
@@ -309,7 +324,7 @@
     });
     if (chosen) pick(chosen);
     return h("div", null, h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""), h("th", null, "Slot"),
-      h("th", null, "Saved"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows))), warned);
+      h("th", null, "Saved (UTC)"), h("th", null, "Found in"), h("th", null, "Note"), h("th", null, "Version"))), h("tbody", null, rows))), warned);
   }
 
   PANELS.save = async (ctx, box, info) => {
@@ -368,7 +383,7 @@
     fill(box, panel(info.index, info.count, "Benchmark save",
       "Every pass teleports to its zone, so any save that loads into free roam works. Pick a manual save made outside a mission. Use the same snapshot for every run you compare.",
       active ? RB.statusLine((data.active_problems || []).length ? "warn" : "good", "Save snapshot in use",
-        [active.title || active.container, active.kind ? RB.words(active.kind) : null, (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
+        [active.title || active.container, active.kind === "bundled" ? "ready-made" : active.kind ? RB.words(active.kind) : null, (data.active_problems || []).join("; ")].filter(Boolean).join(", ")) : null,
       ready.available ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "Not far into the game yet? Use the ready-made save: it loads straight into the open world."),
         h("div", {class: "muted small"}, `${ready.title ? "\"" + ready.title + "\", " : ""}${ready.bytes ? RB.bytes(ready.bytes) + ", " : ""}downloaded from the project's page on GitHub and checked before use. Everyone who uses it starts from the same place, which makes results easier to compare.`)),
@@ -421,10 +436,10 @@
       ctx.on(batch => { if (batch.some(ev => ev.job === jobId)) draw(); });
     };
     const lastLine = status => {
-      const last = (status.runs || [])[0];
-      return last ? RB.statusLine(last.verdict === "invalid" || (last.status && last.status !== "complete") ? "crit" : "good",
+      const last = (status.runs || [])[0], counts = status.state === "done";
+      return last ? RB.statusLine(counts ? "good" : "crit",
         `Last flight check: ${RB.words(last.status && last.status !== "complete" ? last.status : last.verdict || "done")}`,
-        `${RB.stamp(last.id || last.created_utc)}, ${RB.nameOf(last.runner)}`,
+        `${RB.stamp(last.id || last.created_utc)} UTC, ${RB.nameOf(last.runner)}${counts ? "" : ". It does not count: open the run to see why, then run the check again."}`,
         last.id ? RB.button("Open run", () => RB.go("results", last.id), "ghost small") : null) :
         RB.statusLine(status.state === "done" ? "good" : "info", status.state === "done" ? "Flight check passed" : "Not checked yet");
     };
@@ -433,7 +448,7 @@
     if (running && (data.runs || []).some(run => run.job === running && run.status === "running")) follow(running);
     else fill(lastSlot, lastLine(data));
     fill(box, panel(info.index, info.count, "Flight check",
-      "One short flight in zone 1 checks the hook, the plugin, the save and the capture. About 3 minutes.",
+      "One short flight in zone 1 checks the hook, the plugin, the save and the capture. About 3 minutes. The first flight of a new runner can take 20 minutes or more, because its shaders are built first; if that flight does not count, run the check again.",
       h("div", {class: "row mb10"}, picker, RB.action("Run flight check", async () => {
         const pick = picker.pick();
         if (!pick) { RB.toast("warn", "Add a runner first (step 5)"); return; }

@@ -13,7 +13,7 @@ from unittest import mock
 from rbench import presets, runners, settings_ini
 
 ALDER, BIRCH, SPRUCE = (runners.get(name) for name in runners.PRACTICE_RUNNERS)
-TEQUILA = runners.RunnerDef("tequila", "Tequila", runners.GENERIC, "TEQUILA", "tequila.exe", 1200, 600,
+JUNIPER = runners.RunnerDef("juniper", "Juniper", runners.GENERIC, "JUNIPER", "juniper.exe", 1200, 600,
                             "rel-v1.0.0-01234567")
 BLOCK = "larp-generic"
 
@@ -99,7 +99,7 @@ class LoadPresets(unittest.TestCase):
         self.assertNotIn("runners", a)
         self.assertNotIn("runners", taa1)
         self.assertEqual(taa1["expect"], dict(a["expect"], title_settings=dict(a["expect"]["title_settings"], taa="1")))
-        for runner in (ALDER, BIRCH, SPRUCE, TEQUILA):
+        for runner in (ALDER, BIRCH, SPRUCE, JUNIPER):
             self.assertEqual(presets.runner_expect(taa1, runner)["title_settings"]["taa"], "1")
 
     def test_the_presets_name_no_private_notes(self):
@@ -186,8 +186,8 @@ class Environment(unittest.TestCase):
         a = presets.load_preset("a")
         a["runners"] = {BLOCK: {"env_remove": ["DLSS_PRESET"], "env": {"FULLSCREEN": "1"}}}
         self.assertEqual(presets.runner_env(a, BIRCH), {"BIRCH_RESOLUTION": "3840x2160", "BIRCH_FULLSCREEN": "1"})
-        self.assertEqual(presets.runner_env(a, TEQUILA), {"TEQUILA_RESOLUTION": "3840x2160",
-                                                          "TEQUILA_FULLSCREEN": "1"})
+        self.assertEqual(presets.runner_env(a, JUNIPER), {"JUNIPER_RESOLUTION": "3840x2160",
+                                                          "JUNIPER_FULLSCREEN": "1"})
 
     def test_harness_and_forbidden_variables(self):
         self.assertIn("LARP_DATA_DIR", presets.harness_variables(ALDER))
@@ -229,26 +229,26 @@ class Environment(unittest.TestCase):
                 self.assertIn(text, findings[0][1])
 
     def test_a_runner_gets_the_presets_variables_with_its_own_prefix(self):
-        # Design 7.3.3: "tequila" (prefix TEQUILA) gets the preset's variables with its own prefix and every
+        # Design 7.3.3: "juniper" (prefix JUNIPER) gets the preset's variables with its own prefix and every
         # forbidden suffix.
         a = presets.load_preset("a")
         mine = runners.RunnerDef("my-alder", "alder (my fork)", runners.GENERIC, "LARP", "alder.exe",
                                  1200, 600, "exe-0123456789ab")
         self.assertEqual(presets.runner_env(a, mine), presets.runner_env(a, ALDER))
-        self.assertEqual(presets.runner_env(a, TEQUILA), {"TEQUILA_RESOLUTION": "3840x2160",
-                                                          "TEQUILA_DLSS_PRESET": "K"})
-        self.assertEqual(presets.runner_env(a, "larp-generic", "TEQUILA"), presets.runner_env(a, TEQUILA))
-        self.assertIn("TEQUILA_DATA_DIR", presets.harness_variables(TEQUILA))
-        forbidden = presets.forbidden_variables(TEQUILA)
+        self.assertEqual(presets.runner_env(a, JUNIPER), {"JUNIPER_RESOLUTION": "3840x2160",
+                                                          "JUNIPER_DLSS_PRESET": "K"})
+        self.assertEqual(presets.runner_env(a, "larp-generic", "JUNIPER"), presets.runner_env(a, JUNIPER))
+        self.assertIn("JUNIPER_DATA_DIR", presets.harness_variables(JUNIPER))
+        forbidden = presets.forbidden_variables(JUNIPER)
         for suffix in ("FRAME_RATE", "PROFILE", "FRAME_CAP", "RAIN_FIX"):
-            self.assertIn("TEQUILA_" + suffix, forbidden)
+            self.assertIn("JUNIPER_" + suffix, forbidden)
         self.assertEqual(len(forbidden), len(runners.FORBIDDEN_SUFFIXES))
-        env = dict(presets.runner_env(a, TEQUILA), TEQUILA_DATA_DIR="C:\\r\\data")
-        self.assertEqual(presets.check_environment(a, TEQUILA, env), [])
-        findings = presets.environment_findings(a, TEQUILA, dict(env, TEQUILA_REFLEX="on", TEQUILA_LOG="debug"))
+        env = dict(presets.runner_env(a, JUNIPER), JUNIPER_DATA_DIR="C:\\r\\data")
+        self.assertEqual(presets.check_environment(a, JUNIPER, env), [])
+        findings = presets.environment_findings(a, JUNIPER, dict(env, JUNIPER_REFLEX="on", JUNIPER_LOG="debug"))
         self.assertEqual(sorted(level for level, _ in findings), ["fail", "warn"])
-        self.assertEqual(presets.runner_expect(a, TEQUILA), presets.runner_expect(a, ALDER))
-        self.assertEqual(presets.forbidden_prefixes(TEQUILA)[-1], "TEQUILA_")
+        self.assertEqual(presets.runner_expect(a, JUNIPER), presets.runner_expect(a, ALDER))
+        self.assertEqual(presets.forbidden_prefixes(JUNIPER)[-1], "JUNIPER_")
         with self.assertRaises(presets.PresetError):
             presets.runner_env(a, "larp-generic")
 
@@ -266,11 +266,11 @@ class Expect(unittest.TestCase):
         self.assertEqual(presets.runner_expect(a, ALDER)["dlss_preset"], "K")
         a["runners"] = {BLOCK: {"expect": {"dlss_preset": "M"}}}
         self.assertEqual(presets.runner_expect(a, SPRUCE)["dlss_preset"], "M")
-        self.assertEqual(presets.runner_expect(a, "larp-generic", "TEQUILA")["dlss_preset"], "M")
+        self.assertEqual(presets.runner_expect(a, "larp-generic", "JUNIPER")["dlss_preset"], "M")
 
     def test_settings_of_each_runner(self):
         a = presets.load_preset("a")
-        for runner in (ALDER, BIRCH, SPRUCE, TEQUILA):
+        for runner in (ALDER, BIRCH, SPRUCE, JUNIPER):
             self.assertEqual(settings_ini.runner_settings(a, runner)["display_mode"], "borderless")
             self.assertEqual(settings_ini.runner_settings(a, runner)["upscaler_mode"], "quality")
 

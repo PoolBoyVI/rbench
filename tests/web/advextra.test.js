@@ -167,6 +167,24 @@ test("the map's cells from rows by run and zone, and a zone that was not flown",
                                           {zone: 2, flown: false, change: null}]);
 });
 
+test("a map in which nothing is set against anything says why, and what to do", () => {
+  const nothing = Array.from(twoRuns(), row => Object.assign({}, row, {change: change(null, null)}));
+  const said = base => X.mapEmpty(nothing, base);
+  assert.strictEqual(said({kind: "build_before"}), "No cell has a figure: each run is set against the build before it "
+    + "of the same runner, and none of these runs has an older build with a valid flight. Choose another base at the "
+    + "top of this page, for example \u201cThis run\u201d.");
+  assert.match(said({kind: "previous"}),
+               /against the run before it of the same build, and none of these runs has one\./);
+  assert.strictEqual(said({kind: "run"}), null);
+  assert.strictEqual(said(null), null);
+  // One run that has something to stand against is enough: the map is not empty.
+  const one = Object.assign({}, nothing[1], {change: Object.assign(change(null, null), {against: {kind: "build"}})});
+  assert.strictEqual(X.mapEmpty([nothing[0], one], {kind: "build_before"}), null);
+  // Timed runs alone, or no run at all: the cells and the line below say it.
+  assert.strictEqual(X.mapEmpty(nothing.map(row => Object.assign({}, row, {timed: true})), {kind: "previous"}), null);
+  assert.strictEqual(X.mapEmpty([], {kind: "build_before"}), null);
+});
+
 test("a run without results: its row in the side lists and its cells in the map say so", () => {
   const ids = ["created_utc", "runner", "build_label", "fps", "p50_ms"];
   const why = "This run is invalid: Compare would leave it out.";

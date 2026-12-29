@@ -196,6 +196,14 @@ class Headlines(unittest.TestCase):
         self.assertIn("longer or shorter than the list rbench was built with", words["headline"])
         self.assertIn("The result stands", words["advice"])
 
+    def test_running_again_is_advised_only_for_a_setting_the_next_run_treats_differently(self):
+        def advice(evidence):
+            return plainwords.plain({"id": "conditions.no_refused_setting", "status": "fail",
+                                     "evidence": evidence})["advice"]
+        path = "WARN larp_hle::settings: settings: C:\\x\\settings.ini line 4: "
+        self.assertTrue(advice(path + "unknown key `reflex`, ignored").startswith("Run again: rbench now knows "))
+        self.assertTrue(advice(path + "`reflex` does not take `off`, ignored").startswith("Running again does not "))
+
     def test_an_nvidia_profile_that_is_set_too_small_is_not_called_not_set(self):
         check = {"id": "runner.nvprofile", "status": "warn",
                  "expected": "the runner's NVIDIA driver profile set (the shader heap setting)"}

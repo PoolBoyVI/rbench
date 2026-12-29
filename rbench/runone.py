@@ -566,8 +566,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
                    "takes many minutes to fill and falsifies a run)" % cache)
         elif cache:
             _check(checks, "cache-" + name, "note", "the shader cache folder %s does not exist yet: the first run "
-                   "of this runner fills it (about 10 to 15 minutes at the loading screen) and is likely not to "
-                   "count; fly it once, then again for a result" % cache)
+                   "of this runner fills it (10 to 15 minutes at the loading screen, on some PCs longer) and is likely "
+                   "not to count; fly it once, then again for a result" % cache)
     return checks
 
 
@@ -651,8 +651,18 @@ def first_start_text(runner):
     if not isinstance(runner, runners.RunnerDef):
         runner = runners.PROFILES.get(runner) or runners.get(runner)
     return ("the first start of a host is slow: the runner describes its pipelines again while the game waits "
-            "at its loading screen (live tests: about 3 to 4 minutes to the world; with an empty shader cache about 12 minutes); "
-            "the start-up deadline is %d s" % runner.startup_timeout_s)
+            "at its loading screen (live tests: about 3 to 4 minutes to the world; with an empty shader cache 12 "
+            "minutes and more); rbench waits %d minutes for the world, and up to %d while the runner's log shows that "
+            "it gets on with its shaders" % (runner.startup_timeout_s // 60, runners.STARTUP_LONGEST_S // 60))
+
+
+def longest_start_s(start):
+    """How long a run may wait for the world, however well its runner gets on with the shaders. The flight file that
+    starts a new game gives up by itself after the wait the route gives it (route.STARTS; part of the fingerprint):
+    there rbench's own end comes first, with its own words."""
+    if start == runners.START_SAVE:
+        return runners.STARTUP_LONGEST_S
+    return min(runners.STARTUP_LONGEST_S, route.start_row(start).startup_timeout_s)
 
 
 def refusals(checks):
@@ -1302,6 +1312,37 @@ def _refused_settings(cfg, definition):
     return set()
 
 
+def _note_ignored_settings(run, definition, preset):
+    """After a flight: a settings key that the runner does not know was ignored by it, and is left out of its next
+    run's settings.ini (_refused_settings). Both fly under the same settings, so the run in which rbench learns it is
+    recorded as the next one will be: the key counts as left out (settings_generic) and the run gets the same flag.
+    Not so a key whose setting the runner takes as a variable: the next run has that setting and this one had not."""
+    block = run.record.get("settings_generic")
+    try:
+        with open(os.path.join(run.run_dir, "runner.log"), "r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(REFUSED_LOG_CHARS)
+    except OSError:
+        return
+    settings_ini = module("settings_ini")
+    named = settings_ini.refused_keys(text)
+    if not named or not isinstance(block, dict):
+        return
+    ignored = named & set(settings_ini.runner_settings(preset, definition)) - set(block["dropped"])
+    host = run.host or {}
+    instead = settings_ini.variables_instead(preset, definition, definition.prefix, ignored, host.get("exe"))
+    table = settings_ini.options(definition)
+    ignored = sorted(key for key in ignored if "%s_%s" % (definition.prefix, table[key].env) not in instead)
+    if not ignored:
+        return
+    block["dropped"] = sorted(block["dropped"] + ignored)
+    block["refused"] = sorted(set(block["refused"]) | set(ignored))
+    if "generic_settings_dropped" not in run.flags:
+        run.flags.append("generic_settings_dropped")
+    run.log("WARNING %s does not know %d preset key(s) and ignored them: %s. Its next runs leave them out of "
+            "settings.ini, and this run counts like those" % (
+                definition.display_name, len(ignored), ", ".join(ignored)))
+
+
 def _prepare_source(run, definition, preset, route_data, zones, warm, provider, input_method, passes, label,
                     machine, job=None, run_id=None):
     cfg, log = run.cfg, run.log
@@ -1429,8 +1470,7 @@ def _prepare_source(run, definition, preset, route_data, zones, warm, provider, 
     flight_file = _flight_file_record(run, provider, host, run_dir) if row.needs == NEEDS_FLIGHT_FILE else None
     if start != runners.START_SAVE:
         run.record["route"]["fingerprint"] = _late_fingerprint(route_data, zones, warm, start, flight_file)
-    startup = definition.startup_timeout_s
-    longest = startup + sum(90 + entry["seconds"] + 15 for entry in passes) + 60
+    longest = longest_start_s(start) + sum(90 + entry["seconds"] + 15 for entry in passes) + 60
     device = inputs.make_input(input_method, run_dir, definition, longest)
     extra = {}
     device.prepare(extra)
@@ -1702,7 +1742,8 @@ def _fly_source(run, prepared, passes):
     log("capture started for %s" % definition.exe_name)
     run.check()
 
-    run.timing = supervise.Timing.for_runner(definition.startup_timeout_s, fake_speed() if run.fake else 1.0)
+    run.timing = supervise.Timing.for_runner(definition.startup_timeout_s, fake_speed() if run.fake else 1.0,
+                                             longest_start_s(runners.traits(run.provider).start))
     _, foreign, builds = blocking_names(cfg)
     winutil.keep_awake(True)
     _start_runner(run, prepared)
@@ -2104,6 +2145,10 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
                 state.staged = False
             except Exception as error:
                 log("WARNING the provider's files could not be removed yet: %s" % error)
+        try:
+            _note_ignored_settings(state, definition, preset)
+        except Exception as error:              # a note about the settings must not lose a run that flew
+            log("WARNING the settings the runner ignored could not be noted: %s: %s" % (type(error).__name__, error))
         _finish_record(state, status, failure)
 
         # ---- 8. analyse, also a failed run, for the passes that finished

@@ -9,8 +9,11 @@
   const {h, slot, fill} = RB;
   const enc = RB.enc;
 
-  const NV_WORDS = {applied: "applied", unchanged: "already set", declined: "administrator prompt declined",
-                    failed: "failed", not_nvidia: "not an NVIDIA card", missing: "not set"};
+  // What "Apply NVIDIA profile" last did for a build (library.apply_nvprofile). rbench knows nothing of a profile that
+  // the runner or the user has set.
+  const NV_WORDS = {set: "set by rbench", needs_admin: "not set by rbench", declined: "administrator prompt declined",
+                    timeout: "not known", unknown: "not known"};
+  const nvWords = done => done ? NV_WORDS[done.state] || RB.words(done.state) : "not set by rbench";
 
   // ------------------------------------------------------------------ the Add runner dialog
 
@@ -58,6 +61,15 @@
     return input;
   }
 
+  // The box of the dialog's task, below the button that started it. In a small window that is below the edge: the box
+  // is brought into sight, and the keys stay on the button. Only after the time of a double click, whose second click
+  // must not land on the box's Cancel.
+  const showTask = (ctx, taskSlot, box) => {
+    fill(taskSlot, box);
+    taskSlot.style.scrollMarginBottom = "80px";                 // room for the lines that its log gets later
+    ctx.later(600, () => taskSlot.scrollIntoView({block: "nearest"}));
+  };
+
   function pickTab(ctx, body, done, prefill) {
     const path = h("input", {type: "text", "aria-label": "Runner program", placeholder: "full path of the runner's .exe"});
     const name = h("input", {type: "text", "aria-label": "Name", value: (prefill && prefill.name) || ""});
@@ -88,7 +100,7 @@
       const answer = await RB.api.post("/api/runners", {kind: "picked", path: path.value.trim(),
         display_name: name.value.trim() || null, shader_dir: shader.value.trim() || null,
         version: version.value.trim() || null});
-      fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner", onDone: done}));
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner", onDone: done}));
     }, "primary", {disabled: true});
     // A game that is running now: its program is found for the user, who then closes the game (rbench starts it
     // itself for a flight, with the camera route loaded).
@@ -137,7 +149,7 @@
     const startDownload = async (wanted, exe) => {
       const started = await RB.api.post("/api/runners", Object.assign({kind: "release"}, wanted, exe ? {exe} : {}));
       RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
-      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
         RB.hold(addButton, false);
         const programs = (record && record.status === "failed" && record.result && record.result.choices) || [];
         if (programs.length && taskSlot.isConnected) {
@@ -222,7 +234,7 @@
       fill(list, info.description ? h("p", {class: "sub small"}, info.description) : null,
         answer.fake ? h("p", {class: "note"}, "Fake mode: constructed releases; the download is simulated.") : null,
         releases.length ? h("div", {class: releases.length > 6 ? "table-wrap tall half" : "table-wrap"}, h("table", null, h("thead", null, h("tr", null, h("th", null, ""),
-          h("th", null, "Release"), h("th", null, "Date"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
+          h("th", null, "Release"), h("th", null, "Date (UTC)"), h("th", null, "File"), h("th", null, "Checks"))), h("tbody", null, rows)))
           : RB.statusLine("warn", "No release found", answer.note ? `${answer.note[0].toUpperCase()}${answer.note.slice(1)}.` : "This repository has no release with a Windows build."),
         releases.length ? null : sourceButton(),
         releases.length && answer.note ? h("p", {class: "note"}, answer.note) : null,
@@ -281,7 +293,7 @@
         h("h3", {class: "mt6"}, "What will run"), commandLog(plan), envList(plan))});
       if (!ok) return;
       const started = await RB.api.post("/api/runners", {kind: "source", plan});
-      fill(taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build", onDone: done}));
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build", onDone: done}));
     }, "primary", {disabled: true});
     const makePlan = async () => {
       if (!repo.value.trim()) return;
@@ -329,8 +341,7 @@
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         const result = record.result || {};
         const id = result.runner || result.id || null;
-        const shown = result.display_name || (id ? RB.nameOf(id) : null) || result.name || id;
-        const name = shown && shown === id ? id[0].toUpperCase() + id.slice(1) : shown;
+        const name = result.display_name || (id ? RB.nameOf(id) : null) || result.name || id;
         fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, result.added === false ? `${name || "This build"} was already in your library` : name ? `${name} is added` : "The runner is added"),
           h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
@@ -391,7 +402,7 @@
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
           h("td", {class: "sub small"}, [RB.sourceWords(build.kind), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
           h("td", {class: "sub small"}, build.added_utc ? RB.stamp(build.added_utc) : "-"),
-          h("td", {class: "sub small"}, state ? NV_WORDS[state.state] || RB.words(state.state) : "not set"),
+          h("td", {class: "sub small"}, nvWords(state)),
           h("td", null, library ? h("div", {class: "row end nowrap"},
             build.key !== runner.default_build ? RB.action("Set default", async () => {
               await RB.api.put(`/api/runners/${enc(runner.id)}`, {default_build: build.key});
@@ -402,7 +413,7 @@
               const ok = await RB.confirm("Apply the NVIDIA profile?", "rbench sets this build's NVIDIA driver profile (the runner's program name and its settings). Windows asks for administrator rights once.", "Apply");
               if (!ok) return;
               const answer = await RB.api.post(`/api/runners/${enc(runner.id)}/builds/${enc(build.key)}/nvprofile`);
-              RB.toast(answer.state === "applied" || answer.state === "unchanged" ? "good" : "warn", answer.text || RB.words(answer.state));
+              RB.toast(answer.state === "set" || answer.state === "nothing_to_do" ? "good" : "warn", answer.text || RB.words(answer.state));
               RB.render();
             }, "ghost small"),
             (runner.builds || []).length > 1 ? RB.action("Remove", async () => {
@@ -545,7 +556,7 @@
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
                          ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
-                         ["NVIDIA profile", nv ? NV_WORDS[nv.state] || RB.words(nv.state) : "not set"],
+                         ["NVIDIA profile", nvWords(nv)],
                          now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
     };
     show(runner);

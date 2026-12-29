@@ -389,6 +389,11 @@ test("the seven tiles say what the answer and the event stream say", () => {
     ["Hitches in this pass", "4", `longest 140${NB}ms, as the game reports it`],
     ["Video memory", "7.1 GB", `RAM 9.1${NB}GB \u00b7 all programs' video memory 8.1${NB}GB`]]);
   assert.deepStrictEqual(plain(live.tiles(flying, run)[0]).runner, "alder", "the runner stands there with its colour");
+  // Under a minute by the estimate, which the job may outlast: never "about 0 min"; and it is over before the job.
+  for (const [left, said] of [[89, `about 1${NB}min left in the job`], [20, `about 1${NB}min left in the job`],
+    [0, "the job takes longer than expected"]]) {
+    assert.strictEqual(words(Object.assign({}, flying, {estimate_left_s: left}), run)[2][2], said);
+  }
   // The warm lap: no memory is read; no shader in the game's last report; no hitch line came.
   const warm = holding([stretch(1, 20, {pass: 1, run_s: 120})], {
     pass: Object.assign({}, pass, {pass: 1, zone: 1, name: "island-road", measured: false}),

@@ -76,9 +76,10 @@ class Arguments(unittest.TestCase):
                 mock.patch.object(winutil, "window_processes", return_value=areas), \
                 mock.patch.object(winutil, "foreground_pid", return_value=11):
             found = timed.targets(cfg)
-            self.assertEqual(found, [{"pid": 12, "exe": "launcher.exe", "front": False, "everyday": False},
-                                     {"pid": 11, "exe": "game.exe", "front": True, "everyday": False},
-                                     {"pid": 17, "exe": "game.exe", "front": False, "everyday": False}])
+            self.assertEqual(found, [
+                {"pid": 12, "exe": "launcher.exe", "front": False, "everyday": False, "known": False},
+                {"pid": 11, "exe": "game.exe", "front": True, "everyday": False, "known": False},
+                {"pid": 17, "exe": "game.exe", "front": False, "everyday": False, "known": False}])
             self.assertEqual(timed.resolve_target(cfg, process="GAME.exe"), {"pid": 11, "exe": "game.exe"})
             self.assertEqual(timed.resolve_target(cfg, pid=17), {"pid": 17, "exe": "game.exe"})
             self.assertEqual(timed.resolve_target(cfg, process="game.exe", pid=17), {"pid": 17, "exe": "game.exe"})
@@ -108,7 +109,8 @@ class Arguments(unittest.TestCase):
             self.addCleanup(held.release)
             self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"], "its game has not started yet")
             held.update(runner_pid=14)
-            self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["game.exe", "other.exe"])
+            self.assertEqual([(item["exe"], item["known"]) for item in timed.targets(cfg)],
+                             [("game.exe", True), ("other.exe", False)])
             self.assertEqual(timed.prepare(cfg, pid=14, scene="Beach")["target"], {"pid": 14, "exe": "game.exe"})
             with self.assertRaises(timed.TimedRefused) as caught:
                 timed.prepare(cfg, pid=16, scene="Beach")
@@ -581,8 +583,25 @@ class TheGameComesFirst(unittest.TestCase):
                 mock.patch.object(timed.winutil, "list_processes", return_value=processes):
             found = timed.targets({})
         self.assertEqual([item["exe"] for item in found], ["game.exe", "claude.exe", "chrome.exe"])
-        # ... and are marked, so that the page never picks one of them by itself.
         self.assertEqual([item["everyday"] for item in found], [False, True, True])
+
+    def test_only_a_runner_is_known(self):
+        # Live: a tool of the PC's maker was picked as the program to record, because it was no everyday program.
+        from types import SimpleNamespace
+        processes = [{"pid": 11, "name": "MakersTool.exe", "ppid": 1}, {"pid": 12, "name": "MyRunner.exe", "ppid": 1},
+                     {"pid": 13, "name": "chrome.exe", "ppid": 1}, {"pid": 14, "name": "Birch.exe", "ppid": 1}]
+        library = mock.patch.object(timed.runone, "_all_runners",
+                                    return_value=[SimpleNamespace(exe_name="myrunner.exe")])
+        with mock.patch.object(winutil, "window_processes", return_value={11: 900, 12: 100, 13: 990, 14: 50}), \
+                mock.patch.object(winutil, "foreground_pid", return_value=11), \
+                mock.patch.object(winutil, "list_processes", return_value=processes):
+            with library:
+                self.assertEqual([(item["exe"], item["known"]) for item in timed.targets({})],
+                                 [("MyRunner.exe", True), ("Birch.exe", True), ("MakersTool.exe", False),
+                                  ("chrome.exe", False)])
+            # A library that cannot be read takes the list from nobody.
+            with mock.patch.object(timed.runone, "_all_runners", side_effect=OSError("damaged")):
+                self.assertEqual([item["exe"] for item in timed.targets({}) if item["known"]], ["Birch.exe"])
 
 
 if __name__ == "__main__":

@@ -308,25 +308,25 @@ class RunnersByPrefix(RunFolder):
 
     def test_a_runner_with_its_own_prefix(self):
         alder = self.run_of("alder")
-        tequila = self.run_of("tequila")
-        self.assertNotIn("conditions.runner", cs.by_id(tequila["checks"]))
-        self.assertEqual(self.ids(tequila), self.ids(alder))
-        self.assertEqual(self.odd(tequila), self.odd(alder))
-        found = cs.by_id(tequila["checks"])
+        juniper = self.run_of("juniper")
+        self.assertNotIn("conditions.runner", cs.by_id(juniper["checks"]))
+        self.assertEqual(self.ids(juniper), self.ids(alder))
+        self.assertEqual(self.odd(juniper), self.odd(alder))
+        found = cs.by_id(juniper["checks"])
         for check_id in ("conditions.no_ultrawide", "conditions.display_mode"):
             self.assertNotIn(check_id, found)
         # The checks that read the shared lines with the runner's own prefix pass.
         for check_id in ("conditions.output_size", "conditions.data_dir", "conditions.cache_dir",
                          "conditions.settings", "conditions.environment", "conditions.dlss_model"):
             self.assertEqual(found[check_id]["status"], "pass", check_id)
-        self.assertIn("TEQUILA", json.dumps(found["conditions.data_dir"]) + json.dumps(found.get("conditions.environment")))
-        self.assertEqual(tequila["verdict"], "valid")
+        self.assertIn("JUNIPER", json.dumps(found["conditions.data_dir"]) + json.dumps(found.get("conditions.environment")))
+        self.assertEqual(juniper["verdict"], "valid")
         self.assertEqual(found["run.flags"]["status"], "pass")
 
     def test_another_prefix_in_a_runners_log_is_not_its_own(self):
         folder = self.folder()
-        log = cs.library_log("tequila", "a").replace("TEQUILA_", "LARP_")
-        cs.make_run(folder, "tequila", "a", log=log)
+        log = cs.library_log("juniper", "a").replace("JUNIPER_", "LARP_")
+        cs.make_run(folder, "juniper", "a", log=log)
         result = checks_api.run_checks(folder)
         self.assertEqual(result["verdict"], "invalid")
 

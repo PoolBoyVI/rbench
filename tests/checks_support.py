@@ -34,7 +34,7 @@ PREFIX = runners.PRACTICE_PREFIXES
 DISPLAY = "3840x2160@60"
 SESSION = "rbench_pm_frames"
 # Library runners (design 7.3.3): (environment prefix, display name).
-LIBRARY_RUNNERS = {"my-alder": ("LARP", "alder (my fork)"), "tequila": ("TEQUILA", "tequila")}
+LIBRARY_RUNNERS = {"my-alder": ("LARP", "alder (my fork)"), "juniper": ("JUNIPER", "juniper")}
 
 
 def prefix_of(runner):

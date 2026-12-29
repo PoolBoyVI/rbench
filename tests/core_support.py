@@ -7,8 +7,8 @@ The stand-ins make the harness tests independent of the real presets,
 capture and analysis modules: those have their own tests. They are put into
 sys.modules only for the duration of a test. stub_library() stands in for the
 runner library (WP-E2, design 7.3.5) with constructed records: "my-alder" (a
-picked build, prefix LARP) and "tequila" (a release of a LARP fork whose
-detection found the prefix TEQUILA), both of profile larp-generic. Every value here is
+picked build, prefix LARP) and "juniper" (a release of a LARP fork whose
+detection found the prefix JUNIPER), both of profile larp-generic. Every value here is
 made up; nothing comes from a real PC, runner or game file.
 """
 import contextlib
@@ -246,17 +246,17 @@ def library_records():
                 "exe": {"name": "alder.exe", "sha256": FAKE_EXE_SHA256, "bytes": 1024,
                         "build_id": "ALDER-BUILD-ID:dev", "prefix": "LARP"}}},
         },
-        "tequila": {
-            "runner": {"schema": "app-runner-1", "id": "tequila", "name": "Tequila (a LARP fork)",
+        "juniper": {
+            "runner": {"schema": "app-runner-1", "id": "juniper", "name": "Juniper (a LARP fork)",
                        "profile": "larp-generic",
-                       "source": {"kind": "release", "repo": "example/tequila"},
-                       "detected": {"prefix": "TEQUILA", "exe_name": "tequila.exe", "family": "larp"},
+                       "source": {"kind": "release", "repo": "example/juniper"},
+                       "detected": {"prefix": "JUNIPER", "exe_name": "juniper.exe", "family": "larp"},
                        "added_utc": "2026-12-16T00:00:00Z", "default_build": "rel-v1.0.0-01234567"},
             "builds": {"rel-v1.0.0-01234567": {
-                "schema": "app-build-1", "runner": "tequila", "key": "rel-v1.0.0-01234567",
-                "source": {"kind": "release", "repo": "example/tequila", "tag": "v1.0.0"},
-                "exe": {"name": "tequila.exe", "sha256": FAKE_EXE_SHA256, "bytes": 2048,
-                        "build_id": "TEQUILA-BUILD-ID:dev", "prefix": "TEQUILA"}}},
+                "schema": "app-build-1", "runner": "juniper", "key": "rel-v1.0.0-01234567",
+                "source": {"kind": "release", "repo": "example/juniper", "tag": "v1.0.0"},
+                "exe": {"name": "juniper.exe", "sha256": FAKE_EXE_SHA256, "bytes": 2048,
+                        "build_id": "JUNIPER-BUILD-ID:dev", "prefix": "JUNIPER"}}},
         },
     }
 

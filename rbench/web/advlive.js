@@ -286,8 +286,10 @@
     out.push({label: ended ? "Flights over" : "Flying now", unit: null, note: live.stateWords(state, null, null, run),
               value: state.state === "starting" ? "Starting" : next ? `Zone ${next.zone} next`
                 : pass && state.state !== "between" ? `Zone ${pass.zone}` : "-"});
-    const left = !ended && A.num(state.estimate_left_s)
-      ? `about ${RB.hm(state.estimate_left_s).replace(/ /g, NB)} left in the job` : null;
+    // The estimate can be over before the job is: "about 0 min" is never said of a job that goes on.
+    const left = ended || !A.num(state.estimate_left_s) ? null : state.estimate_left_s > 0
+      ? `about ${RB.hm(Math.max(60, state.estimate_left_s)).replace(/ /g, NB)} left in the job`
+      : "the job takes longer than expected";
     out.push(flying && pass && A.num(pass.elapsed_s)
       ? {label: "In this pass", unit: "s", note: left,
          value: Math.round(pass.elapsed_s) + (A.num(pass.window_s) ? ` of ${Math.round(pass.window_s)}` : "")}

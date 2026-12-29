@@ -529,7 +529,7 @@ def hook_state(provider, hook_log):
 #                    the game's image is mapped (None: no such line so far). timing is the supervisor's Timing: its
 #                    waits are in the supervisor's seconds, and times its speed they are the seconds to tell.
 #   wait_note()      what the phase waits for, for a progress line of the harness log; None to write none
-#   startup_detail(seconds)   the failure detail when the game is not in the world after so many seconds
+#   start_log()      its last lines as a line for the harness log, when the game did not reach the world in time
 #   error_sentence(name)      a sentence for the name of an error event of the flight, or None to add nothing
 #   notes()          lines for the harness log that were not handed out yet
 #   tail()           its last lines, for failure messages
@@ -567,8 +567,8 @@ class HookLogWatch:
     def wait_note(self):
         return None                             # this phase never had a progress line, and its lines stay as they are
 
-    def startup_detail(self, seconds):
-        return "no anchor event %.0f s after the start; the hook's log ends: %s" % (seconds, self.tail() or "nothing")
+    def start_log(self):
+        return "the game is not in the world; the hook's log ends: %s" % (self.tail() or "nothing")
 
     def error_sentence(self, name):
         return None
@@ -745,9 +745,8 @@ class FlightFileWatch:
             return "waiting for VIrage's flight file to change the game"
         return "waiting for the runner to load VIrage's flight file"
 
-    def startup_detail(self, seconds):
-        return ("The flight file did not report the player in the open world within %.0f s of the runner's start. "
-                "Its last lines: %s" % (seconds, self.tail() or "none"))
+    def start_log(self):
+        return "the game is not in the world; the flight file's last lines: %s" % (self.tail() or "none")
 
     def error_sentence(self, name):
         return virage.error_sentence(name, self.version)

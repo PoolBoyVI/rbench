@@ -130,7 +130,7 @@
          firsts && !cold.length ? "; " + RB.firstStartWords(firsts) : ""].join("")),
       // A runner without a shader cache: said before the start, not found out after a quarter of an hour.
       cold.length ? RB.statusLine("warn", `The first flight of ${cold.join(", ")} will probably not count`,
-        `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
+        `${cold.length === 1 ? "This runner has" : "These runners have"} no shader cache yet. The game builds its shaders first (about 10 to 15 minutes at the loading screen, included in the time above; on some PCs longer) and may still build some during the lap, which makes the run invalid. Fly once to fill the cache, then fly again for a result. With 2 or more repeats, only the first one is affected.`) : null,
       ownSettings(plan),
       (plan.differences || []).map(item => RB.statusLine("warn", item.text, item.detail)),
       (plan.problems || []).map(p => RB.statusLine("crit", p)),
@@ -296,7 +296,8 @@
       body);
     const panels = h("div", null, RB.runningTaskPanels(ctx, ["timed"], {title: task => task.runner ? `Timed run of ${task.runner}` : "Timed run", recentMs: 10 * 60 * 1000,
       recentOf: task => !opts.lab || timedFor.get(task.id) === opts.lab}));
-    let waiting = false;               // no game was running when the card was drawn
+    let looking = false, listed = "";  // listed: the programs the card was drawn with that could be a game
+    const couldBeGames = info => (info.targets || []).filter(t => !t.everyday).map(t => t.pid).join(" ");
     const draw = async () => {
       fill(body, RB.loading("Looking for running programs..."));
       let info;
@@ -312,11 +313,11 @@
         if (timedForm.lab) timedForm.seconds = Math.max(Number(timedForm.seconds), standard.default_seconds);
       }
       const targets = info.targets || [];
-      // The game is picked for the user; a browser or a chat window never is. With only such programs open, nothing
-      // is picked and the card says to start the game.
-      const games = targets.filter(t => !t.everyday);
-      waiting = !games.length;
-      if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = games.length ? games[0].pid : null;
+      // A program that rbench knows as a runner is picked for the user, any other never is: a tool of the PC's maker
+      // looks like a game from outside. Without a runner nothing is picked and the card says what to do.
+      const runner = targets.find(t => t.known);
+      listed = couldBeGames(info);
+      if (!targets.some(t => String(t.pid) === String(timedForm.pid))) timedForm.pid = runner ? runner.pid : null;
       const refresh = RB.button("Look again", () => { draw(); }, "ghost small");
       const result = slot();
       const own = h("input", {type: "text", value: timedForm.own, "aria-label": "Your own name for the scene", placeholder: "your own name for the scene", maxlength: info.scene_max_chars || 60});
@@ -363,9 +364,11 @@
         }), rule);
       }
       fill(body,
-        games.length ? null : RB.statusLine("info", "No game is running", targets.length
-          ? "Start the game, wait until you can play, then press Look again. Other open programs are listed, but none is picked for you."
-          : "Start the game, wait until you can play, then press Look again."),
+        timedForm.pid !== null ? null : targets.length
+          ? RB.statusLine("info", "Pick your game in the list", "rbench picks a program for you only when it knows it "
+            + "as a runner. Is your game not in the list? Start it, wait until you can play, then press Look again.")
+          : RB.statusLine("info", "No game is running",
+            "Start the game, wait until you can play, then press Look again."),
         h("div", {class: "grid g2e mt10"},
           h("div", {class: "field"}, h("label", null, "Program to record"),
             h("div", {class: "row"}, RB.select("Program to record", (timedForm.pid === null ? [["", "pick a program"]] : []).concat(targets.map(t => [String(t.pid), `${t.exe}${t.front ? " (in front)" : ""}`])),
@@ -385,17 +388,25 @@
     // On the Lab testing screen the game is about to be started: the card finds it by itself.
     if (opts.lab) ctx.every(4000, async () => {
       // ... but not while the page cannot reach rbench: only the event stream asks then.
-      if (!waiting || document.hidden || body.contains(document.activeElement) || RB.reconnecting()) return;
-      waiting = false;
+      if (looking || !timedForm || timedForm.pid !== null) return;
+      if (document.hidden || body.contains(document.activeElement) || RB.reconnecting()) return;
+      looking = true;
       const info = await RB.api.get("/api/timed").catch(() => null);
-      waiting = true;
-      if (ctx.alive && info && (info.targets || []).some(t => !t.everyday)) draw();
+      looking = false;
+      if (ctx.alive && info && couldBeGames(info) !== listed) draw();
     });
     return section;
   }
   RB.timedCard = timedCard;
 
   // ------------------------------------------------------------------ running
+
+  /** How many shaders the runner says it still has to make before the game can load, or 0. */
+  function shadersLeft(run) {
+    const waits = run.loading && !run.world && !run.stopped;
+    return waits && RB.num(run.loading.pipelines) ? Number(run.loading.pipelines) : 0;
+  }
+  const shadersWords = run => `${shadersLeft(run).toLocaleString("en-US")} left`;
 
   function passTitle(p) {
     return `${p.measured === false ? "Warm lap, " : ""}Pass ${p.pass}, zone ${p.zone} ${p.name || ""}`;
@@ -418,7 +429,7 @@
     if (run.loading || run.world) {
       const l = run.loading || {};
       add(run.world ? (run.loading ? run.loading.t : run.world.t) : l.t, run.world ? "good" : "busy", "Loading",
-        [RB.num(l.pipelines) ? `${RB.plural(l.pipelines, "pipeline")} being made` : null,
+        [shadersLeft(run) ? `the runner is still making its shaders, ${shadersWords(run)}` : null,
          RB.num(l.seconds) ? `${RB.fmt(l.seconds, 0)} s` : null].filter(Boolean).join(", "));
     } else items.push({t: null, kind: "todo", title: "Loading"});
     if (run.world) add(run.world.t, "good", "World reached", `${RB.fmt(run.world.seconds, 1)} s after start`
@@ -452,6 +463,9 @@
     const passes = [...run.passes.values()];
     const live = passes.filter(p => p.phase !== "finished").pop() || null;
     if (!live) {
+      if (shadersLeft(run)) {
+        return {text: "The runner is still making its shaders", detail: shadersWords(run), share: 0};
+      }
       const text = !run.world ? (run.started ? "Loading the world" : "Starting") : run.finished ? "Run finished" : run.stopped ? "Analysis" : "Between passes";
       return {text, detail: "", share: run.finished ? 1 : 0};
     }
@@ -473,6 +487,8 @@
     return el;
   }
   const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
+  // How long the job still takes, by the estimate. The estimate can be over before the job is.
+  const leftWords = s => s > 0 ? `about ${RB.hm(Math.max(60, s))} left` : "taking longer than expected";
 
   // The running job. The card is built once; each event batch (and each second while stopping) changes its text,
   // bars, timeline and log in place, so Stop and Force stop keep the keyboard focus and a screen reader its place.
@@ -541,7 +557,7 @@
       setText(zoneText, zone.text);
       setText(zoneDetail, zone.detail);
       zoneBar.set(zone.share);
-      setText(jobText, `run ${index || 1} of ${of}${RB.num(left.s) ? ", about " + RB.hm(left.s) + " left" : ""}`);
+      setText(jobText, `run ${index || 1} of ${of}${RB.num(left.s) ? ", " + leftWords(left.s) : ""}`);
       jobBar.set(doneShare);
       if (!run) {
         if (shown.timeline !== "none") { fill(timelineSlot, RB.loading("Waiting for the first run...")); shown.timeline = "none"; }
@@ -586,15 +602,20 @@
   function viewFinished(ctx, job) {
     const done = job.done;
     const complete = done.filter(r => r.status === "complete").length;
+    const of = job.planned.length || done.length;
     const result = job.result || {};
-    const ids = done.filter(r => r.status === "complete").map(r => r.id);
+    // A job that went to its end is "complete" also with a run in it that failed: the badge says that instead.
+    const whole = job.status !== "complete" || complete === of;
+    // Every run goes along, so that Compare names the one that failed or was stopped.
+    const ids = done.map(r => r.id);
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, `Job ${job.id}, started ${RB.stamp(job.utc)} UTC.`)),
-        RB.badge(job.status === "complete" ? "good" : "warn", `Finished: ${RB.words(job.status)}`)),
+        RB.badge(job.status === "complete" && whole ? "good" : "warn",
+          `Finished: ${whole ? RB.words(job.status) : RB.plural(of - complete, "run") + " not complete"}`)),
       h("section", {class: "card"}, h("div", {class: "card-h"},
-          h("h2", null, `Job finished: ${complete} of ${RB.plural(job.planned.length || done.length, "run")} complete`),
+          h("h2", null, `Job finished: ${complete} of ${RB.plural(of, "run")} complete`),
           h("div", {class: "row"}, RB.button("New benchmark", () => { sessionStorage.setItem(dismissedKey, job.id); RB.render(); }),
-            ids.length ? RB.button("Compare these runs", () => RB.go("compare", ids.join(",")), "primary") : null)),
+            complete ? RB.button("Compare these runs", () => RB.go("compare", ids.join(",")), "primary") : null)),
         result.skipped ? RB.statusLine("warn", `${RB.plural(result.skipped, "run")} skipped`,
           job.stop ? "the job was stopped" : null) : null,
         (job.errors || []).map(e => RB.statusLine("crit", RB.words(e.code || "error"), e.message)),

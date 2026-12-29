@@ -57,8 +57,8 @@ wizard again on the next start.
    runtime 1.620.2, DLSS 310.9.16 and Streamline 2.14.16; on AMD and Intel cards only the Direct3D 12 runtime, with
    the note that rbench is tested on NVIDIA and that preset b is the default. Each item names its source, its licence
    and its size. "Download" fetches them after your yes, checks each file's SHA-256 and signer, and stores them under
-   `library\runtimes\`. Cancel stops the download and leaves no partial file. This step also sets the default preset
-   (a on NVIDIA, b otherwise).
+   `library\runtimes\`. The table shows each one as verified as soon as it is there. Cancel stops the download and
+   leaves no partial file. This step also sets the default preset (a on NVIDIA, b otherwise).
 4. **Frame capture.** "Test capture" starts the capture helper (one administrator prompt) and asks it for its state:
    PresentMon 2.6.1, hash checked, signature valid. If you decline the prompt, the step says so and offers the test
    again.
@@ -68,7 +68,8 @@ wizard again on the next start.
    profile in which you answered them, so that its runs start without those screens. The step lists the profiles it
    finds (newest first), for example in the folders of earlier "Play once" starts. None? "Play once" starts the chosen
    runner build normally (no hook, no plugin, no capture) in a fresh folder; accept the terms, set the brightness,
-   quit the game, and rbench takes a copy (a snapshot). Your own folders are only read.
+   quit the game, and rbench takes a copy (a snapshot). Your own folders are only read. Some runners open a box of
+   their own at their first start, for example about an NVIDIA setting: see [Troubleshooting](#troubleshooting).
 7. **Benchmark save.** The step lists the save slots it finds, for example in the folders of earlier "Play once"
    starts, with title, date and version; autosaves are marked as a poor choice. Pick a **manual save made in free
    roam, outside a mission**: rbench snapshots the slot. No usable slot? "Play once to make a save" starts the runner
@@ -81,15 +82,18 @@ wizard again on the next start.
    every benchmark the window starts needs a save. (The command line has a first version of a flight without one:
    [Flying without a save](#flying-without-a-save).)
 8. **Flight check.** One run of zone 1 (about 3 minutes) with the runner you choose: the hook loads, the plugin is
-   ready, the game reaches the world, zone 1 is flown and the camera stays on the route. A failure names the step, and
-   "Open run" shows what went wrong. "Skip (not checked)" is allowed. The check's run is kept with the label "setup
-   check".
+   ready, the game reaches the world, zone 1 is flown and the camera stays on the route. The first flight of a new
+   runner can take 20 minutes or more, because its shaders are built first, and it may not count: then run the check
+   again. A failure names the step, and "Open run" shows what went wrong. The step has its tick when the last check
+   counts (valid, with or without warnings). "Skip (not checked)" is allowed. The check's run is kept with the label
+   "setup check". The setup shows its times in UTC.
 9. **Done.** A summary, "Add more runners" and "Run a benchmark".
 
 ## Runners
 
 One card per runner: its name and colour, where its builds come from (release, source, picked program), its current
-build and version, its profile, its cache size, an update badge, and what "Apply NVIDIA profile" last did.
+build and version, its profile, its cache size, an update badge, and what "Apply NVIDIA profile" last did ("not set by
+rbench" says only that: the runner, or you, may have set it).
 "Builds" on the card lists its builds. Every result names the exact build it was made with.
 
 ### Add a runner
@@ -179,7 +183,8 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   while the runner rebuilds it.
 - **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
-  and says what it did: set, nothing to do, failed, or needs administrator rights.
+  and says what it did: set, nothing to do, failed, or needs administrator rights. A runner whose command has another
+  name, such as `nv-profile`, is not served by it.
 - **Play** continues your own game with this runner. The first time, you choose what it starts from: a new game, a save
   rbench found, another runner's main save, or a save from a folder. rbench copies it and leaves the original alone;
   later sessions continue with that copy and with the settings you made in the game. Each runner has its own main save.
@@ -219,8 +224,9 @@ Anyone can put a runner on the list, and rbench checks none of them: get only wh
   1. **Start the game.** Play starts the runner in your library with your main save, as on the Runners tab. Starting
      it yourself works too, also with a runner that rbench cannot add.
   2. **Record it.** The timed run (see [below](#timed-run-any-runner-played-by-hand)) with the Lab's standard
-     switched on and the build's name as the label. It finds the game by itself once it has a window. If Play
-     started the game and frame generation is on, rbench says so before it records: the Lab's standard allows none.
+     switched on and the build's name as the label. It finds a runner of your library by itself once it has a
+     window; any other program you pick in the list. If Play started the game and frame generation is on, rbench
+     says so before it records: the Lab's standard allows none.
   3. **Report it.** Your recordings of this build, each with its numbers for the Lab's form, and a link that opens
      the form in your browser. You fill it in and send it yourself.
 - **Fly the camera route**, at the end of that page, opens the Run tab with this runner ticked, to compare it with
@@ -277,13 +283,18 @@ on screen. Do not touch the mouse or keyboard, and keep the game on a screen. rb
 when the run ends. While a run flies, the **Advanced** tab shows what the game itself reports, about every 5
 seconds; open it before the game is on screen and leave rbench alone after that.
 
+The first start of a runner makes its shaders before the game loads. That takes 10 to 15 minutes, on some PCs longer;
+the page says so and how many are left. rbench waits as long as the runner gets on with them, up to an hour in all. A
+start that gets no further for 20 minutes ends the run, and the run says how many shaders were left.
+
 **Stop** asks for a confirmation, then closes the runner's window, waits up to 20 seconds, stops the capture and marks
 the run aborted; the remaining runs are skipped. **Force stop** can be used 60 seconds after Stop and ends the runner
 at once. rbench also aborts a run by itself when the game or another runner is started on the PC.
 
 ### Finished
 
-Each run with its verdict, the mean of zones and links to its page; "Compare these runs" opens them in Compare.
+Each run with its verdict, the mean of zones and links to its page; "Compare these runs" opens them in Compare. A
+run that failed or was stopped goes along: Compare names it among the runs left out, with the reason.
 
 ### Timed run: any runner, played by hand
 
@@ -294,7 +305,8 @@ with every runner, also one rbench cannot fly.
 1. Start the game the way you always do, or with Play on the Runners tab, and play until you are where you want to
    measure. While a game that Play started is running, only that game can be recorded.
 2. In rbench pick the **program to record** (the programs that have a window are listed; "Look again" reads the
-   list anew), name the **scene** you are going to play (a suggestion or your own name), and choose how long to
+   list anew). A runner of your library, or the game that Play started, is picked for you; any other program you
+   pick yourself. Name the **scene** you are going to play (a suggestion or your own name), and choose how long to
    record (60 seconds unless you change it) and the countdown.
 3. Press **Start the countdown** and go back to the game. A tone marks the start of the recording and a second
    tone its end. Keep the game in front until the second tone. Cancel on the task's panel stops it.
@@ -374,9 +386,10 @@ the PC when something else was busy.
 
 ## Compare
 
-Ticked runs are compared; with none ticked, rbench takes each runner's last job with all its repeats ("Last job of
-each runner"), as Home's "Latest comparison" does. Timed runs are left out of that as long as there is a valid
-flight, and runs that started a new game as long as there is a valid flight from a save. The rules are in
+Ticked runs are compared; with none ticked, rbench takes each runner's last job that has a valid run, with all its
+repeats ("Last job of each runner"), as Home's "Latest comparison" does. A runner's run that failed in one of these
+jobs comes along, unless the runner has flown a valid one since. Timed runs are left out of that as long as there is
+a valid flight, and runs that started a new game as long as there is a valid flight from a save. The rules are in
 [how rbench measures](method.md#9-comparing-runs); in short:
 
 - **Banner.** "Comparable.", "Comparable, with caveats." or "Not comparable as a whole.", with the conditions in three
@@ -385,6 +398,9 @@ flight, and runs that started a new game as long as there is a valid flight from
 - **Ranking.** One row per runner build: rank, runner, build, the median of its valid runs' mean of zones, valid runs
   out of all, repeat spread, the difference to the leader, the median frame time and the 1 % low. Builds that cannot
   be ranked with the others are outlined and listed with the reason.
+- **Runs left out.** Each with its runner and repeat, and why: it was invalid, it failed, it was stopped, its
+  conditions differ from the build's other repeats, or its job was stopped before it was flown. They count among
+  "all" in "valid runs out of all": a build with one good and one failed run reads "1 of 2".
 - **Lead sentence**, for example "X leads Y by 6.1 % in the mean of zones; Y's median frame time is 5.8 % longer:
   beyond the 3 % noise rule", or "no lead: ... within the noise". A build whose repeats spread more than 3 % gets a
   warning; one valid run means its spread is not known.
@@ -534,8 +550,9 @@ timed run is set against none. A hollow sign marks two that Compare would not ra
 **Rows: Map** shows the table's runs as a map of zones against runs: each cell is the change of the zone's frame
 rate against the base, in percent. The colours change at about 3, 6 and 12 %. A cell that compares runs whose
 conditions differ has no colour and a dashed edge; an empty cell is a zone the run did not fly, or one of a run
-without results; `-` means there is nothing to set against. Point at either to read which it is. A timed run has no
-zones: its row is empty but for its own change under "Mean of zones".
+without results; `-` means there is nothing to set against. Point at either to read which it is. When no cell has a
+figure, a line above the map says what each run is set against and what is missing. A timed run has no zones: its
+row is empty but for its own change under "Mean of zones".
 The figure stands in every cell, so the map can be read with "No colour" too: the cells are shades of grey then,
 the key says "the shades change at about 3, 6 and 12 %", and the sentence above the map says "A cell that compares
 runs whose conditions differ has a dashed edge."
@@ -721,8 +738,21 @@ page goes on by itself. When rbench answers the old page again, the page loads i
 a dialog is open or when you have filled something in, because that would be lost: it then says "rbench was started
 again", and "Load this page again" does it.
 
+**A runner opens a box of its own at its first start**, for example about an NVIDIA setting (a "shader heap" of some
+size) that it needs. The box comes from the runner, not from rbench: read it and answer it there. If its button does
+not work and the box names a command, quit the runner and run that command yourself: on the runner's card (Runners)
+press "Open folder", open `hosts` and in it the folder of the build, where the runner's program is, type `cmd` in the
+address bar of that window, press Enter, and type the command as the box writes it. If it says that it needs
+administrator rights, do the same in a Command Prompt that you opened with "Run as administrator". Then press "Play
+once" again. "Apply NVIDIA profile" in rbench helps only with a runner that has the command `nvprofile`.
+
+**A download breaks off.** When the connection is gone for a moment, rbench goes on with the download by itself, up to
+five times, with a pause of 2 to 30 seconds before each, and says so in the box; Cancel works in the pause too. It goes
+on where it stopped when the server says that the file is still the same, else from the beginning.
+
 **A download fails.** The message says why: no connection, a host outside the allowed list, a size or hash mismatch
 (the file is deleted), or GitHub's limit of 60 requests an hour without an account (the message says when it resets).
+The reason is also in `app.log` (Settings, "Open logs"), as it is for everything else with a progress box that fails.
 
 **A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added.
 

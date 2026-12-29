@@ -51,7 +51,7 @@ class Profiles(unittest.TestCase):
                  {"prefix": "LARP", "build_id": "ALDER-BUILD-ID:dev", "exe_name": "renamed.exe"},
                  {"prefix": "BIRCH", "exe_name": "birch.exe"},
                  {"prefix": "SPRUCE", "exe_name": "anything.exe"},
-                 {"prefix": "TEQUILA", "exe_name": "tequila.exe"},
+                 {"prefix": "JUNIPER", "exe_name": "juniper.exe"},
                  {"prefix": "LARP", "exe_name": "larp.exe"}]
         for detected in cases:
             with self.subTest(detected=detected):
@@ -62,13 +62,13 @@ class Profiles(unittest.TestCase):
 
     def test_profile_of_run(self):
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
-            "name": "tequila", "profile": "larp-generic", "prefix": "TEQUILA"}}), ("larp-generic", "TEQUILA"))
+            "name": "juniper", "profile": "larp-generic", "prefix": "JUNIPER"}}), ("larp-generic", "JUNIPER"))
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
             "name": "my-alder", "profile": "alder"}}), ("larp-generic", "LARP"))
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
             "name": "my-alder", "profile": "alder", "prefix": "MINE"}}), ("larp-generic", "MINE"))
         self.assertEqual(runners.profile_of_run({"schema": "rbench-run-2", "runner": {
-            "name": "tequila", "profile": "larp-generic"}}), ("larp-generic", None))
+            "name": "juniper", "profile": "larp-generic"}}), ("larp-generic", None))
         for name, expected in (("alder", ("larp-generic", "LARP")), ("birch", ("larp-generic", "BIRCH")),
                                ("spruce", ("larp-generic", "SPRUCE")), ("other", (None, None))):
             self.assertEqual(runners.profile_of_run({"schema": "rbench-run-1", "runner": {"name": name}}), expected)
@@ -109,14 +109,14 @@ class Profiles(unittest.TestCase):
         self.assertGreater(seen, 15)
 
     def test_strip_prefixes_include_a_generic_runners_own(self):
-        tequila = runners.RunnerDef("tequila", "Tequila", runners.PROFILES["larp-generic"], "TEQUILA",
-                                    "tequila.exe", 1200, 600, "rel-v1.0.0-01234567")
+        juniper = runners.RunnerDef("juniper", "Juniper", runners.PROFILES["larp-generic"], "JUNIPER",
+                                    "juniper.exe", 1200, 600, "rel-v1.0.0-01234567")
         self.assertEqual(runners.strip_prefixes(), tuple(runners.ENV_STRIP_PREFIXES))
-        self.assertEqual(runners.strip_prefixes(tequila)[-1], "TEQUILA_")
+        self.assertEqual(runners.strip_prefixes(juniper)[-1], "JUNIPER_")
         self.assertEqual(runners.strip_prefixes(runners.get("alder")), tuple(runners.ENV_STRIP_PREFIXES))
         self.assertEqual(runners.ENV_STRIP_PREFIXES, ("LARP_", "BIRCH_", "SPRUCE_", "VICTORY_", "BENCHMARK_", "VISE_",
                                                       "VIRAGE_", "VKD3D_", "RBENCH_"))
-        self.assertEqual(tequila.var("DATA_DIR"), "TEQUILA_DATA_DIR")
+        self.assertEqual(juniper.var("DATA_DIR"), "JUNIPER_DATA_DIR")
 
     def test_inherited_variables_of_the_flight_file_never_reach_a_runner(self):
         # VIrage's flight file reads its switches from the game's environment: one left over in the user's
@@ -277,40 +277,40 @@ class Resolve(unittest.TestCase):
     def test_library_runners_by_prefix(self):
         with core_support.stub_library():
             mine = runners.resolve({}, "my-alder")
-            tequila = runners.resolve({}, "tequila")
+            juniper = runners.resolve({}, "juniper")
             self.assertEqual((mine.name, mine.display_name, mine.profile.name, mine.prefix, mine.exe_name,
                               mine.build_key, mine.kind),
                              ("my-alder", "alder (my fork)", "larp-generic", "LARP", "alder.exe",
                               "exe-0123456789ab", "library"))
             self.assertEqual((mine.startup_timeout_s, mine.accept_until_s), (1200, 600))
-            self.assertEqual((tequila.profile.name, tequila.prefix, tequila.exe_name, tequila.startup_timeout_s),
-                             ("larp-generic", "TEQUILA", "tequila.exe", 1200))
+            self.assertEqual((juniper.profile.name, juniper.prefix, juniper.exe_name, juniper.startup_timeout_s),
+                             ("larp-generic", "JUNIPER", "juniper.exe", 1200))
             self.assertEqual(runners.build_label(mine), "alder.exe (picked, exe 01234567)")
-            self.assertEqual(runners.build_label(tequila), "v1.0.0 (release, exe 01234567)")
-            self.assertEqual(runners.build_record(tequila)["kind"], "release")
-            self.assertEqual(runners.build_record(tequila)["repo"], "example/tequila")
-            self.assertEqual(runners.resolve({}, "tequila", "rel-v1.0.0-01234567").build_key, "rel-v1.0.0-01234567")
+            self.assertEqual(runners.build_label(juniper), "v1.0.0 (release, exe 01234567)")
+            self.assertEqual(runners.build_record(juniper)["kind"], "release")
+            self.assertEqual(runners.build_record(juniper)["repo"], "example/juniper")
+            self.assertEqual(runners.resolve({}, "juniper", "rel-v1.0.0-01234567").build_key, "rel-v1.0.0-01234567")
             with self.assertRaises(KeyError) as caught:
-                runners.resolve({}, "tequila", "rel-v9.9.9-01234567")
+                runners.resolve({}, "juniper", "rel-v9.9.9-01234567")
             self.assertIn("has no build rel-v9.9.9-01234567", str(caught.exception))
-            self.assertEqual(runners.runner_ids({}), ["my-alder", "tequila"])
+            self.assertEqual(runners.runner_ids({}), ["my-alder", "juniper"])
 
     def test_a_runner_record_without_a_profile_takes_the_detections(self):
         records = core_support.library_records()
-        del records["tequila"]["runner"]["profile"]
+        del records["juniper"]["runner"]["profile"]
         with core_support.stub_library(records):
-            tequila = runners.resolve({}, "tequila")
-        self.assertEqual((tequila.profile.name, tequila.prefix), ("larp-generic", "TEQUILA"))
+            juniper = runners.resolve({}, "juniper")
+        self.assertEqual((juniper.profile.name, juniper.prefix), ("larp-generic", "JUNIPER"))
 
     def test_a_runner_without_builds_or_prefix(self):
         records = core_support.library_records()
-        records["tequila"]["runner"]["default_build"] = None
+        records["juniper"]["runner"]["default_build"] = None
         records["my-alder"]["builds"]["exe-0123456789ab"]["exe"].pop("prefix")
         records["my-alder"]["runner"]["detected"].pop("prefix")
         records["my-alder"]["runner"]["profile"] = "larp-generic"
         with core_support.stub_library(records):
             with self.assertRaises(KeyError) as caught:
-                runners.resolve({}, "tequila")
+                runners.resolve({}, "juniper")
             self.assertIn("has no build yet", str(caught.exception))
             with self.assertRaises(KeyError) as caught:
                 runners.resolve({}, "my-alder")

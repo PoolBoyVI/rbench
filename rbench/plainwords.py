@@ -141,7 +141,7 @@ WORDS = {
         "warn": ("A mod was loaded during the run.", "Remove it and run again for a result that can be compared.")},
     "conditions.no_refused_setting": {
         "fail": ("The runner refused one of the settings this run gave it.",
-                 "Run again: rbench leaves a setting that this runner refused out of the next run's settings file.")},
+                 "Running again does not change that. Try another version of this runner, or another preset.")},
     "conditions.no_menu_change": {
         "fail": ("A setting was changed in the runner's own menu during the run.",
                  "Leave the runner's menu alone during a run, then run again.")},
@@ -354,6 +354,10 @@ def plain(check):
     headline, advice = own
     if check_id == "hook.pack" and str(check.get("expected") or "") == FLIGHT_FILE_WANT:
         headline, advice = FLIGHT_FILE_WORDS.get(status, own)
+    if check_id == "conditions.no_refused_setting" and status == "fail" and "unknown key" in str(
+            check.get("evidence") or ""):
+        advice = ("Run again: rbench now knows that this runner does not take that setting from its settings file, "
+                  "and allows for it.")
     if check_id == "save.kind" and status == "unknown" and "new game" in str(check.get("expected") or ""):
         headline, advice = "This run says it started a new game, but it also records a save.", LEFT_OPEN
     if check_id == "hook.boot" and status == "fail":

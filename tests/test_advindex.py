@@ -1605,6 +1605,21 @@ class Change(Runs):
         self.assertEqual(flown(None, changed), (2, 1.0, percent(112.0, 100.5), differs))
         self.assertEqual(flown(None, None), (2, 1.0, percent(112.0, 100.5), []))
 
+    def test_a_warm_lap_is_named_and_not_the_route(self):
+        """A run with the warm lap against a run, or a build, without it: the route's fingerprint differs, and the
+        lap is why. A build as the base knows of its runs' lap too."""
+        index = self.flights(("new1", 20, "J-new", 100.0, {}), ("new2", 21, "J-new", 102.0, {}))
+        route, warm = report.KEY_FIELDS.index("route"), report.KEY_FIELDS.index("warm state")
+        for run_id, lap in (("new1", "none"), ("new2", "none"), ("row", "warm lap")):
+            conditions = list(index.entries[run_id]["cond"])
+            conditions[route], conditions[warm] = "virage-reference (fingerprint %s)" % lap[:4], lap
+            index.entries[run_id]["cond"] = tuple(conditions)
+        why = ["Compare would not rank these two together. One was flown with the warm lap, the other without it."]
+        changes, base = self.against_x(index)
+        self.assertEqual((base["runs"], changes["row"]["why"]), (2, why))
+        changes, _base = self.changes(index, base={"kind": "run", "id": "new1"}, runs=["row"])
+        self.assertEqual(changes["row"]["why"], why)
+
     def test_a_build_whose_newest_job_has_no_valid_flight(self):
         """Compare goes by the newest VALID flight and takes that flight's job: so does a base build."""
         bad = {"verdict": "invalid"}

@@ -204,14 +204,14 @@ class Contract(unittest.TestCase):
         env.copy_runs()
         added, exe = env.add_runner("my-alder")
         self.runner, self.build = added["runner"], added["build"]
-        spare, _ = env.add_runner("tequila", exe_name="tequila.exe", prefix="TEQUILA",
-                                  build_id=b"TEQUILA-BUILD-ID:dev;")
+        spare, _ = env.add_runner("juniper", exe_name="juniper.exe", prefix="JUNIPER",
+                                  build_id=b"JUNIPER-BUILD-ID:dev;")
         self.spare, self.spare_build = spare["runner"], spare["build"]
         # The spare runner's record says it came from a release (constructed), so that its update is a download.
         record_path = os.path.join(env.library.runner_dir(env.cfg, self.spare), "runner.json")
         with open(record_path, encoding="utf-8") as handle:
             record = json.load(handle)
-        record["source"] = {"kind": "release", "repo": "example/tequila"}
+        record["source"] = {"kind": "release", "repo": "example/juniper"}
         with open(record_path, "w", encoding="utf-8") as handle:
             json.dump(record, handle)
         self.env, self.exe = env, exe

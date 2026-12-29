@@ -1,9 +1,9 @@
 [
  {
-  "url": "https://api.github.com/repos/example-owner/tequila/releases/100033",
-  "assets_url": "https://api.github.com/repos/example-owner/tequila/releases/100033/assets",
-  "upload_url": "https://uploads.github.com/repos/example-owner/tequila/releases/100033/assets{?name,label}",
-  "html_url": "https://github.com/example-owner/tequila/releases/tag/v0.3.0-pre",
+  "url": "https://api.github.com/repos/example-owner/juniper/releases/100033",
+  "assets_url": "https://api.github.com/repos/example-owner/juniper/releases/100033/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/juniper/releases/100033/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/juniper/releases/tag/v0.3.0-pre",
   "id": 100033,
   "author": {
    "login": "example-owner",
@@ -15,7 +15,7 @@
   "node_id": "RE_constructed100033",
   "tag_name": "v0.3.0-pre",
   "target_commitish": "main",
-  "name": "tequila v0.3.0-pre",
+  "name": "juniper v0.3.0-pre",
   "draft": false,
   "immutable": false,
   "prerelease": false,
@@ -24,7 +24,7 @@
   "published_at": "2026-12-15T21:18:16Z",
   "assets": [
    {
-    "url": "https://api.github.com/repos/example-owner/tequila/releases/assets/100034",
+    "url": "https://api.github.com/repos/example-owner/juniper/releases/assets/100034",
     "id": 100034,
     "node_id": "RA_constructed100034",
     "name": "SHA256SUMS.txt",
@@ -39,17 +39,17 @@
     "content_type": "text/plain",
     "state": "uploaded",
     "size": 249,
-    "digest": "sha256:{sha256:example-owner/tequila v0.3.0-pre SHA256SUMS.txt}",
+    "digest": "sha256:{sha256:example-owner/juniper v0.3.0-pre SHA256SUMS.txt}",
     "download_count": 0,
     "created_at": "2026-12-15T21:18:24Z",
     "updated_at": "2026-12-15T21:18:25Z",
-    "browser_download_url": "https://github.com/example-owner/tequila/releases/download/v0.3.0-pre/SHA256SUMS.txt"
+    "browser_download_url": "https://github.com/example-owner/juniper/releases/download/v0.3.0-pre/SHA256SUMS.txt"
    },
    {
-    "url": "https://api.github.com/repos/example-owner/tequila/releases/assets/100035",
+    "url": "https://api.github.com/repos/example-owner/juniper/releases/assets/100035",
     "id": 100035,
     "node_id": "RA_constructed100035",
-    "name": "tequila-win64.zip",
+    "name": "juniper-win64.zip",
     "label": "",
     "uploader": {
      "login": "example-owner",
@@ -61,22 +61,22 @@
     "content_type": "application/zip",
     "state": "uploaded",
     "size": 19087306,
-    "digest": "sha256:{sha256:example-owner/tequila v0.3.0-pre tequila-win64.zip}",
+    "digest": "sha256:{sha256:example-owner/juniper v0.3.0-pre juniper-win64.zip}",
     "download_count": 0,
     "created_at": "2026-12-15T21:18:20Z",
     "updated_at": "2026-12-15T21:18:24Z",
-    "browser_download_url": "https://github.com/example-owner/tequila/releases/download/v0.3.0-pre/tequila-win64.zip"
+    "browser_download_url": "https://github.com/example-owner/juniper/releases/download/v0.3.0-pre/juniper-win64.zip"
    }
   ],
-  "tarball_url": "https://api.github.com/repos/example-owner/tequila/tarball/v0.3.0-pre",
-  "zipball_url": "https://api.github.com/repos/example-owner/tequila/zipball/v0.3.0-pre",
-  "body": "Constructed release notes for tequila v0.3.0-pre."
+  "tarball_url": "https://api.github.com/repos/example-owner/juniper/tarball/v0.3.0-pre",
+  "zipball_url": "https://api.github.com/repos/example-owner/juniper/zipball/v0.3.0-pre",
+  "body": "Constructed release notes for juniper v0.3.0-pre."
  },
  {
-  "url": "https://api.github.com/repos/example-owner/tequila/releases/100036",
-  "assets_url": "https://api.github.com/repos/example-owner/tequila/releases/100036/assets",
-  "upload_url": "https://uploads.github.com/repos/example-owner/tequila/releases/100036/assets{?name,label}",
-  "html_url": "https://github.com/example-owner/tequila/releases/tag/v0.2.0",
+  "url": "https://api.github.com/repos/example-owner/juniper/releases/100036",
+  "assets_url": "https://api.github.com/repos/example-owner/juniper/releases/100036/assets",
+  "upload_url": "https://uploads.github.com/repos/example-owner/juniper/releases/100036/assets{?name,label}",
+  "html_url": "https://github.com/example-owner/juniper/releases/tag/v0.2.0",
   "id": 100036,
   "author": {
    "login": "example-owner",
@@ -88,7 +88,7 @@
   "node_id": "RE_constructed100036",
   "tag_name": "v0.2.0",
   "target_commitish": "main",
-  "name": "tequila v0.2.0",
+  "name": "juniper v0.2.0",
   "draft": false,
   "immutable": false,
   "prerelease": false,
@@ -97,7 +97,7 @@
   "published_at": "2026-12-12T14:28:21Z",
   "assets": [
    {
-    "url": "https://api.github.com/repos/example-owner/tequila/releases/assets/100037",
+    "url": "https://api.github.com/repos/example-owner/juniper/releases/assets/100037",
     "id": 100037,
     "node_id": "RA_constructed100037",
     "name": "SHA256SUMS.txt",
@@ -112,17 +112,17 @@
     "content_type": "text/plain; charset=utf-8",
     "state": "uploaded",
     "size": 249,
-    "digest": "sha256:{sha256:example-owner/tequila v0.2.0 SHA256SUMS.txt}",
+    "digest": "sha256:{sha256:example-owner/juniper v0.2.0 SHA256SUMS.txt}",
     "download_count": 0,
     "created_at": "2026-12-12T14:28:24Z",
     "updated_at": "2026-12-12T14:28:24Z",
-    "browser_download_url": "https://github.com/example-owner/tequila/releases/download/v0.2.0/SHA256SUMS.txt"
+    "browser_download_url": "https://github.com/example-owner/juniper/releases/download/v0.2.0/SHA256SUMS.txt"
    },
    {
-    "url": "https://api.github.com/repos/example-owner/tequila/releases/assets/100038",
+    "url": "https://api.github.com/repos/example-owner/juniper/releases/assets/100038",
     "id": 100038,
     "node_id": "RA_constructed100038",
-    "name": "tequila-win64.zip",
+    "name": "juniper-win64.zip",
     "label": "",
     "uploader": {
      "login": "example-owner",
@@ -134,15 +134,15 @@
     "content_type": "application/zip",
     "state": "uploaded",
     "size": 17976107,
-    "digest": "sha256:{sha256:example-owner/tequila v0.2.0 tequila-win64.zip}",
+    "digest": "sha256:{sha256:example-owner/juniper v0.2.0 juniper-win64.zip}",
     "download_count": 0,
     "created_at": "2026-12-12T14:28:21Z",
     "updated_at": "2026-12-12T14:28:24Z",
-    "browser_download_url": "https://github.com/example-owner/tequila/releases/download/v0.2.0/tequila-win64.zip"
+    "browser_download_url": "https://github.com/example-owner/juniper/releases/download/v0.2.0/juniper-win64.zip"
    }
   ],
-  "tarball_url": "https://api.github.com/repos/example-owner/tequila/tarball/v0.2.0",
-  "zipball_url": "https://api.github.com/repos/example-owner/tequila/zipball/v0.2.0",
-  "body": "Constructed release notes for tequila v0.2.0."
+  "tarball_url": "https://api.github.com/repos/example-owner/juniper/tarball/v0.2.0",
+  "zipball_url": "https://api.github.com/repos/example-owner/juniper/zipball/v0.2.0",
+  "body": "Constructed release notes for juniper v0.2.0."
  }
 ]
