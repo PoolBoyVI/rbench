@@ -207,7 +207,8 @@
       if (!ok) return;
       const answer = await act("runtimes", {action: "download", names: names && names.length ? names : null});
       for (const task of RB.live.tasks.values()) if (task.kind === "runtimes" && task.status === "failed") RB.dismissTask(task.id);
-      fill(earlierSlot);
+      // The box of a download that failed goes, that of one that still runs stays.
+      fill(earlierSlot, RB.runningTaskPanels(ctx, ["runtimes"]).filter(box => box.getAttribute("data-task") !== answer.task));
       fill(taskSlot, RB.taskPanel(ctx, answer.task, {kind: "runtimes", title: "Runtime download",
         onDone: () => ctx.later(300, () => RB.views.setup.reload())}));
     }, names && names.length ? "primary" : "");

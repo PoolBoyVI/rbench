@@ -2424,13 +2424,28 @@ class UpdatesAndStartup(unittest.TestCase):
         # Closed while a download waited for a network that was gone: 400 MB lay there for good.
         from rbench import library, updates
         folders = [library.downloads_dir(self.env.cfg), updates.updates_dir()]
+        now = time.time()
         for folder in folders:
             os.makedirs(folder, exist_ok=True)
-            for name in ("0123456789abcdef.part", "kept.zip"):
+            # The last one is of a download that began after the start.
+            for name, written in (("0123456789abcdef.part", now - 60), ("kept.zip", now - 60),
+                                  ("fedcba9876543210.part", now + 60)):
                 with open(os.path.join(folder, name), "wb") as handle:
                     handle.write(b"x")
+                os.utime(handle.name, (written, written))
         self.env.api.startup(background=False, check_updates=False)
-        self.assertEqual([os.listdir(folder) for folder in folders], [["kept.zip"]] * 2)
+        self.assertEqual([sorted(os.listdir(folder)) for folder in folders],
+                         [["fedcba9876543210.part", "kept.zip"]] * 2)
+
+    def test_the_window_does_not_wait_for_a_slow_folder_of_downloads(self):
+        from rbench import fetch
+        go_on = threading.Event()
+        self.addCleanup(go_on.set)
+        with mock.patch.object(fetch, "remove_leftovers", side_effect=lambda folder, before=None: go_on.wait(30)):
+            thread = self.env.api.startup(check_updates=False)
+            self.assertTrue(thread.is_alive(), "startup has answered, and the folder has not")
+            go_on.set()
+            thread.join(30)
 
     def test_startup_cleans_up_only_without_a_prompt(self):
         from rbench import capture

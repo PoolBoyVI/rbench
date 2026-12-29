@@ -629,8 +629,9 @@ class Supervisor:
         left = "{:,}".format(self.being_made or 0)
         at_work, longest = (self.being_made or 0) >= SHADERS_AT_WORK, limit >= timing.startup_longest_s
         if not at_work and longest:         # it made shaders until less than startup_timeout_s ago
-            text = ("the runner has made its shaders, but the game was still loading after %s. It keeps them, so run "
-                    "again: the next start is quicker" % minutes(limit))
+            text = ("the runner has made its shaders, but the game was not in the world after %s. It keeps them, so "
+                    "run again: the next start is quicker. If it stops there again, the game's window shows where"
+                    % minutes(limit))
         elif not at_work:
             text = ("rbench waited %s. Run again and look at the game's window: it shows where the start stops"
                     % minutes(limit))

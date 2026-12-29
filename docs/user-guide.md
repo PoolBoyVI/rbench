@@ -750,7 +750,7 @@ once" again. "Apply NVIDIA profile" in rbench helps only with a runner that has 
 **A download breaks off.** When the connection is gone for a moment, rbench goes on with the download by itself, up to
 five times, with a pause of 2 to 30 seconds before each, and says so in the box; Cancel works in the pause too. It goes
 on where it stopped when the server says that the file is still the same, else from the beginning. If you close rbench
-in the middle of a download, what is left of it is removed at the next start.
+while a runner or a new rbench is downloaded, what is left of it is removed at the next start.
 
 **A download fails.** The message says why: no connection, a host outside the allowed list, a size or hash mismatch
 (the file is deleted), or GitHub's limit of 60 requests an hour without an account (the message says when it resets).

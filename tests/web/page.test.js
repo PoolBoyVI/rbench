@@ -1262,6 +1262,16 @@ test("step 3 of the setup: the table says what the log says while the download r
   say("task_started", {task: "T2", kind: "runtimes"});
   await world.time.tick(100);
   assert.deepStrictEqual(linesWith(world, "Runtime download", "no connection"), ["Runtime download: running"]);
+  // The page is opened again, and Download pressed once more: the box of the one that runs already stays.
+  world.answers["/api/setup/runtimes"] = body => (body.action === "download" ? {task: "T3"}
+    : {gpu: {}, items: items(1)});
+  world.RB.render();
+  await world.time.tick(100);
+  for (let turn = 0; turn < 5; turn += 1) await settle();
+  await world.press("Download");
+  say("task_started", {task: "T3", kind: "runtimes"});
+  await world.time.tick(100);
+  assert.strictEqual(linesWith(world, "Runtime download: running").length, 2);
 });
 
 test("step 8 of the setup: a check that does not count says the way on, and what a first flight takes", async () => {

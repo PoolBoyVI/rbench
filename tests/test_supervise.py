@@ -1045,8 +1045,9 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(self.at(supervisor, 3599.9))
         outcome = self.at(supervisor, 3600.1)
         self.assertEqual((outcome.code, outcome.detail), (
-            "startup_timeout", "the runner has made its shaders, but the game was still loading after 60 minutes. It "
-                               "keeps them, so run again: the next start is quicker"))
+            "startup_timeout", "the runner has made its shaders, but the game was not in the world after 60 minutes. "
+                               "It keeps them, so run again: the next start is quicker. If it stops there again, the "
+                               "game's window shows where"))
 
     def test_the_few_shaders_of_a_waiting_screen_are_not_told_as_work(self):
         supervisor = self.making(((31, 99),))

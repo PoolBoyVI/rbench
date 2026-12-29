@@ -518,16 +518,21 @@ class _Reporter:
 _LEFTOVER = re.compile(r"^[0-9a-f]{16}\.part$")
 
 
-def remove_leftovers(folder):
-    """Remove the .part files of downloads into folder that rbench's end cut short. For the app's start, before any
-    download of its own. Windows keeps a file that another rbench process still writes."""
+def remove_leftovers(folder, before=None):
+    """Remove the .part files of downloads into folder that rbench's end cut short: those last written before the
+    time `before`, the app's start, so that no download of its own is among them (None: all). Windows keeps a file
+    that another rbench process still writes."""
     try:
         names = os.listdir(folder)
     except OSError:
         return
     for name in names:
-        if _LEFTOVER.match(name):
-            remove_quietly(os.path.join(folder, name), attempts=5)
+        path = os.path.join(folder, name)
+        try:
+            if _LEFTOVER.match(name) and (before is None or os.path.getmtime(path) < before):
+                remove_quietly(path, attempts=5)
+        except OSError:                             # gone meanwhile
+            pass
 
 
 def _wait(seconds, cancel):

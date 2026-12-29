@@ -1797,19 +1797,18 @@ class Api:
         closed in the middle of it, end a capture session a crash or a logoff left behind (capture.cleanup_leftovers;
         only where that asks for nothing: fake and direct backends, the broker's clean-up waits for the user because
         it needs the administrator prompt), and, unless switched off or in fake mode, the runner and app update
-        checks (never during a run). In a thread when background, but for the first."""
+        checks (never during a run). In a thread when background: the window waits for none of it."""
         if self._started:
             return None
-        self._started = True
-        if cleanup:
-            try:                                # at once: no download of this app runs yet
-                for folder in (_module("library").downloads_dir(self.cfg), _module("updates").updates_dir()):
-                    _module("fetch").remove_leftovers(folder)
-            except Exception:                   # a file that stays must not keep the app from starting
-                pass
+        self._started, now = True, time.time()
 
         def work():
             if cleanup:
+                try:
+                    for folder in (_module("library").downloads_dir(self.cfg), _module("updates").updates_dir()):
+                        _module("fetch").remove_leftovers(folder, before=now)
+                except Exception:               # a file that stays is no trouble
+                    pass
                 try:
                     capture = _module("capture")
                     backend = capture.choose_backend(self.cfg)[0]
