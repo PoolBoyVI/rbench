@@ -162,11 +162,12 @@ class LockTest(unittest.TestCase):
         self.assertFalse(os.path.exists(lock.job_lock_path(self.work)))
 
     def test_a_game_that_play_started_is_not_called_a_benchmark(self):
-        said = [lock.words(info, "a run is live") for info in (
-            None, {}, {"pid": 1, "runner": "alder"}, {"play": "profile"}, {"play": "save"}, {"play": "move"})]
+        said = [lock.words(info) for info in (
+            None, {}, {"pid": 1, "runner": "alder"}, {"play": "profile"}, {"play": "save"}, {"play": "put"},
+            {"play": "move"})]
         game = "a game that Play started is running"
-        self.assertEqual(said, ["a run is live"] * 3 + [
-            game, "a save is being put in place", "a data folder is being moved"])
+        self.assertEqual(said, ["a benchmark or a timed run is on"] * 3 + [
+            game, game, "a save is being put in place", "a data folder is being moved"])
 
     def test_no_lock(self):
         self.assertEqual(lock.lock_state(self.path), ("none", None))

@@ -119,15 +119,17 @@ def busy(work_dir):
 
 
 GAME_RUNS = "a game that Play started is running"
-# What a live LIVE-RUN.lock with "play" stands for besides a game (playthrough._Held, firstrun._bring).
-_NO_GAME = {"save": "a save is being put in place", "move": "a data folder is being moved"}
+RUN_IS_ON = "a benchmark or a timed run is on"
+# What a live LIVE-RUN.lock with "play" stands for besides a game (playthrough._Held, firstrun._bring). A game's word
+# is its purpose (runone.PLAY_PURPOSES), of which one is "save".
+_NO_GAME = {"put": "a save is being put in place", "move": "a data folder is being moved"}
 
 
-def words(info, otherwise):
+def words(info):
     """What holds the data root, for a refusal: a game that Play or "Play once" started is no benchmark. info: the live
-    lock's content; otherwise: the words for a run or a job."""
+    lock's content."""
     play = (info or {}).get("play")
-    return _NO_GAME.get(play, GAME_RUNS) if play else otherwise
+    return _NO_GAME.get(play, GAME_RUNS) if play else RUN_IS_ON
 
 
 def read_lock(path):

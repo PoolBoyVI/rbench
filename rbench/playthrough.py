@@ -335,13 +335,13 @@ class _Held:
     def __init__(self, cfg, who):
         self.cfg = cfg
         self.lock = lock.RunLock(cfg["work_dir"])
-        self.info = {"runner": who if who != MAIN else None, "play": "save"}
+        self.info = {"runner": who if who != MAIN else None, "play": "put"}
 
     def __enter__(self):
         try:
             self.lock.acquire(self.info)
         except lock.LockHeld as error:
-            raise PlaythroughError("refused", lock.words(error.info, "a run is live: %s" % error))
+            raise PlaythroughError("refused", lock.words(error.info))
         try:
             _settle(self.cfg)
         except OSError as error:

@@ -142,7 +142,8 @@ class Ids(Base):
         library.rename_runner(self.cfg, "alder", display_name="My Alder")
         library.remove_runner(self.cfg, "alder")
         self.assertEqual(library.removed_runners(self.cfg), {
-            "alder": {"name": "My Alder", "repo": "one.example.org/a/alder", "path": None, "programs": []}})
+            "alder": {"name": "My Alder", "repo": "one.example.org/a/alder", "path": None, "programs": [],
+                      "nvprofile": None}})
         with open(os.path.join(self.lib, "library.json"), encoding="utf-8") as handle:
             self.assertEqual(json.load(handle)["schema"], library.LIBRARY_SCHEMA, "the rest of the record stays")
         self.assertEqual(runner("two.example.org/a/alder"), "alder-2")
@@ -627,7 +628,7 @@ class Removal(Base):
                            lambda: library.clear_cache(self.cfg, added["runner"])):
                 with self.assertRaises(library.Busy) as caught:
                     action()
-                self.assertIn("is not possible while a benchmark is running", str(caught.exception))
+                self.assertIn("is not possible while a benchmark or a timed run is on", str(caught.exception))
         self.assertEqual(self.trash.items, [])
 
     def test_a_refusal_during_a_play_speaks_of_the_game(self):
@@ -2462,6 +2463,36 @@ class NvProfile(Base):
             with self.assertRaises(library.Busy):
                 library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
         self.assertEqual(fake.calls, [])
+
+    def test_refused_when_a_run_began_while_it_was_made_ready(self):
+        # The copy is made and checked first: that takes a while, and Start and Play do not wait for it.
+        from rbench import lock
+        fake, held, real = ChildElevation(0), lock.RunLock(self.cfg["work_dir"]), hosts.host_problem
+        self.addCleanup(held.release)
+
+        def checked(*args):
+            if held.info is None:
+                held.acquire({"runner": "alder"})
+            return real(*args)
+
+        with mock.patch.object(hosts, "host_problem", checked), mock.patch.object(elevate, "run_elevated", fake), \
+                mock.patch.object(lock, "owner_alive", return_value=True), self.assertRaises(library.Busy):
+            library.apply_nvprofile(self.cfg, self.added["runner"], self.added["build"])
+        self.assertEqual(fake.calls, [])
+
+    def test_what_is_known_comes_back_with_the_build_and_the_runner(self):
+        # NVIDIA's driver keeps the profile too: the card does not say that rbench has not set what it has.
+        runner, build = self.added["runner"], self.added["build"]
+        exe = os.path.join(self.root, "src", "alder-0.7.6", "alder.exe")
+        record = library.get_runner(self.cfg, runner)
+        library._save_runner(self.cfg, dict(record, nvprofile={build: {"state": "set", "code": 0, "utc": "x"}}))
+        library.add_picked(self.cfg, self.runner_folder("alder-2", extra=[b"nvprofile", b"2"]), runner_id=runner)
+        for remove in (lambda: library.remove_build(self.cfg, runner, build),
+                       lambda: library.remove_runner(self.cfg, runner)):
+            remove()
+            added = library.add_picked(self.cfg, exe, runner_id=runner if library.runner_ids(self.cfg) else None)
+            self.assertEqual((added["runner"], added["build"]), (runner, build))
+            self.assertEqual(library.list_runners(self.cfg)[0]["nvprofile"][build]["state"], "set")
 
 
 class NvProfileWords(unittest.TestCase):

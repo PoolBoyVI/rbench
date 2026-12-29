@@ -38,7 +38,7 @@
   function defaultForm(settings) {
     const d = (settings && settings.defaults) || {};
     const picked = {};
-    for (const r of RB.benchRunners()) picked[r.id] = {on: true, build: r.default_build || (r.builds[0] && r.builds[0].key)};
+    for (const r of RB.benchRunners()) picked[r.id] = {on: true};
     let zones = [1, 2, 3, 4, 5, 6];
     if (typeof d.zones === "string" && d.zones !== "all") zones = d.zones.split(",").map(Number).filter(Boolean);
     return {picked, preset: d.preset || "", repeats: d.repeats || 3,
@@ -46,9 +46,22 @@
             input: d.input || "keys", weather: RB.WEATHERS[0][0], screenshots: false, label: ""};
   }
 
+  // A build that was picked here and is its runner's default by now is no pick any more: the runner flies what its next
+  // update brings. It can become that while another tab is open.
+  RB.subscribe(batch => {
+    if (!form || !batch.some(ev => ev.type === "runners")) return;
+    for (const r of RB.benchRunners()) {
+      const p = form.picked[r.id];
+      if (p && p.build === r.default_build) p.chosen = false;
+    }
+  });
+
+  // The runners whose rows are on the page. Start sends these: a newer list can have come that is not drawn yet.
+  let shown = [];
+
   function request() {
     const runs = [];
-    for (const r of RB.benchRunners()) {
+    for (const r of shown) {
       const p = form.picked[r.id];
       if (p && p.on) runs.push({runner: r.id, build: p.build || null});
     }
@@ -145,9 +158,8 @@
 
   async function viewSetupState(ctx, settings) {
     if (!form) form = defaultForm(settings);
-    const runners = RB.benchRunners();
-    const planSlot = slot();
-    let timer = null, generation = 0;
+    const planSlot = slot(), rowsSlot = slot("rows");
+    let timer = null, generation = 0, shownRows = null, keys = false;
     const startButton = RB.action("Start", async () => {
       try {
         const answer = await RB.api.post("/api/jobs", request());
@@ -160,40 +172,78 @@
         if (live && live.open_on_start) RB.go("advanced", "live");
         else ctx.later(200, () => RB.render());
       } catch (error) {
+        startButton.disabled = true;        // it goes from the page until there is a new plan
         fill(planSlot, RB.errorBox(error, "The job did not start"), error.extra && error.extra.plan ? planCard(error.extra.plan, null) : null);
       }
     }, "primary full mt14");
     startButton.disabled = true;
-    const replan = () => {
+    // The new plan in the place of the last one: a list that was open in that one is open again, and the keys stay.
+    const showPlan = plan => {
+      const lists = () => [...planSlot.querySelectorAll("summary")], at = document.activeElement;
+      const open = lists().filter(el => el.parentNode.open).map(el => el.textContent), had = lists().includes(at);
+      fill(planSlot, planCard(plan, startButton));
+      for (const el of lists()) {
+        if (open.includes(el.textContent)) el.parentNode.open = true;
+        if (had && el.textContent === at.textContent) el.focus({preventScroll: true});
+      }
+    };
+    // quiet: not the user has changed something but the library. The plan stays then until the new one is there, and
+    // Start, which waits for it, gets the keys back.
+    const replan = quiet => {
       clearTimeout(timer);
+      keys = !!quiet && (keys || document.activeElement === startButton);
       startButton.disabled = true;
+      const mine = ++generation;            // from now on: a plan on its way is that of what was set before
       timer = setTimeout(async () => {
-        const mine = ++generation;
         const req = request();
         if (!req.runs.length) { fill(planSlot, RB.statusLine("info", "Tick at least one runner")); return; }
         if (!form.zones.length) { fill(planSlot, RB.statusLine("info", "Pick at least one zone")); return; }
-        fill(planSlot, RB.loading("Planning..."));
+        if (!quiet) fill(planSlot, RB.loading("Planning..."));
         try {
           const plan = await RB.api.post("/api/jobs/plan", req);
           if (mine !== generation || !ctx.alive) return;
           startButton.replaceChildren(`Start ${plan.runs.length} run${plan.runs.length === 1 ? "" : "s"}`);
           startButton.disabled = !plan.ok || RB.jobRunning();
-          fill(planSlot, planCard(plan, startButton));
+          showPlan(plan);
+          if (keys && [null, document.body].includes(document.activeElement)) startButton.focus({preventScroll: true});
+          keys = false;
         } catch (error) {
           if (mine !== generation || !ctx.alive) return;
           fill(planSlot, RB.errorBox(error, "No plan for this choice"));
         }
       }, 300);
     };
-    const runnerRows = runners.map(r => {
-      const p = form.picked[r.id] || (form.picked[r.id] = {on: false, build: r.default_build});
-      const box = h("input", {type: "checkbox", "aria-label": r.display_name || r.id});
+    const rowOf = r => {
+      const p = form.picked[r.id] || (form.picked[r.id] = {on: false}), all = r.builds || [];
+      // The runner's default build, also after an update, unless another one was picked here and is still there.
+      if (!p.chosen || !all.some(b => b.key === p.build)) {
+        Object.assign(p, {build: r.default_build || (all[0] && all[0].key), chosen: false});
+      }
+      const box = h("input", {type: "checkbox", id: `run-${r.id}`, "aria-label": r.display_name || r.id});
       box.checked = !!p.on;
       box.addEventListener("change", () => { p.on = box.checked; replan(); });
-      const builds = RB.select(`${r.display_name || r.id} build`, (r.builds || []).map(b => [b.key, `${b.label}${b.key === r.default_build ? " (default)" : ""}`]), p.build,
-        value => { p.build = value; replan(); });
+      const builds = RB.select(`${r.display_name || r.id} build`,
+        all.map(b => [b.key, `${b.label}${b.key === r.default_build ? " (default)" : ""}`]), p.build,
+        value => { Object.assign(p, {build: value, chosen: value !== r.default_build}); replan(); },
+        {id: `build-${r.id}`});
       return h("div", {class: "check"}, box, h("div", {class: "t"}, RB.rn(r.id, null, r.display_name)), builds);
-    });
+    };
+    // The runners and builds as they are now; what was set for them here stays, and so do the keys. True when they are
+    // others than before.
+    const showRows = () => {
+      const runners = RB.benchRunners();
+      const now = JSON.stringify(runners.map(r => [r.id, r.display_name, r.default_build,
+                                                   r.builds.map(b => [b.key, b.label])]));
+      if (now === shownRows) return false;
+      shownRows = now;
+      shown = runners;
+      const at = rowsSlot.contains(document.activeElement) ? document.activeElement.getAttribute("id") : null;
+      fill(rowsSlot, runners.length ? runners.map(rowOf)
+        : RB.empty("No runner to run.", "Add your first runner", () => RB.go("runners", "add", "pick")));
+      const same = at && document.getElementById(at);
+      if (same) same.focus({preventScroll: true});
+      return true;
+    };
     // Each zone is a chip with a check box drawn in it: ticked and bright when it will be flown, empty and dim when not.
     const zoneCount = h("span", {class: "muted small", "aria-live": "polite"});
     const countZones = () => {
@@ -240,13 +290,14 @@
       .concat(own.map(o => ["from:" + o.runner, `My settings from ${RB.nameOf(o.runner)}`]));
     const repeatOptions = [1, 2, 3, 4, 5, 7, 10].map(n => [String(n), String(n)]);
     if (!repeatOptions.some(o => o[0] === String(form.repeats))) repeatOptions.push([String(form.repeats), String(form.repeats)]);
+    showRows();
     ctx.set(
       h("div", {class: "head"}, h("div", null, h("h1", null, "Run"), h("div", {class: "sub"}, "One job runs at a time. Runs of several runners are interleaved so slow drift hits all of them alike.")),
         RB.badge("info", "Before start")),
       h("div", {class: "grid g2"},
         h("section", {class: "card"},
           h("h3", null, "Runners and builds"),
-          runnerRows.length ? runnerRows : RB.empty("No runner to run.", "Add your first runner", () => RB.go("runners", "add", "pick")),
+          rowsSlot,
           h("div", {class: "grid g2e mt14"},
             h("div", {class: "field"}, h("label", null, "Preset"), RB.select("Preset", presets, form.preset, value => { form.preset = value; replan(); }),
               own.length ? null : h("p", {class: "note mt6"}, "To use your own settings: press Play on the Runners page, set the graphics in the runner's menu, and quit.")),
@@ -268,6 +319,16 @@
         h("section", {class: "card"}, h("h3", null, "Before start"), planSlot)),
       timedCard(ctx));
     replan();
+    // An update that ended, a runner that was removed in another window: not under a dialog, whose end is told too, and
+    // not under a list of builds that is open (an older WebView2 cannot tell). While Start is off a new plan is asked
+    // for in any case: what was in its way can have ended, a timed run for example.
+    const listOpen = () => { try { return !!rowsSlot.querySelector("select:open"); } catch (_e) { return false; } };
+    const follow = () => {
+      if (document.getElementById("modalBack").classList.contains("open")) return;
+      if (listOpen()) ctx.later(300, follow);
+      else if (showRows() || startButton.disabled) replan(true);
+    };
+    ctx.on(batch => { if (batch.some(ev => ev.type === "runners" || ev.type === "closed")) follow(); });
   }
 
   // ------------------------------------------------------------------ the timed run
@@ -651,8 +712,7 @@
     if (only) {
       if (!form) form = defaultForm(settings);
       for (const r of RB.benchRunners()) {
-        const picked = form.picked[r.id] || (form.picked[r.id] = {build: r.default_build || (r.builds[0] && r.builds[0].key)});
-        picked.on = r.id === only;
+        (form.picked[r.id] || (form.picked[r.id] = {})).on = r.id === only;
       }
       RB.setHash("run");
     }

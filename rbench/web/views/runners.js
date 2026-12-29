@@ -25,8 +25,9 @@
   const plainPart = text => detailsAt(text) < 0 ? text : text.slice(0, detailsAt(text));
   const refusalLines = text => detailsAt(text) < 0 ? text
     : [h("div", null, plainPart(text)), h("div", {class: "mt4"}, text.slice(detailsAt(text) + 1))];
+  const withStop = text => `${text}${/[.!?]$/.test(text) ? "" : "."}`;
   // A reason that starts in lower case, as a sentence of its own.
-  const asSentence = text => `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
+  const asSentence = text => withStop(`${text[0].toUpperCase()}${text.slice(1)}`);
 
   function inspectLines(found) {
     if (!found) return null;
@@ -62,20 +63,30 @@
     return input;
   }
 
+  // What is filled in and picked in the dialog is noted when a task starts there. When it is something else at the end
+  // of the task, or the task's box is not on show, the user has gone on: what is open then stays.
+  const formOf = ctx => JSON.stringify(
+    [...ctx.body.querySelectorAll("input, select")].map(el => [el.value, el.checked]));
+  const inPlace = (ctx, box) => box.isConnected && box.form === formOf(ctx);
   // The box of the dialog's task, below the button that started it. In a small window that is below the edge: the box
   // is brought into sight, and the keys stay on the button. Only after the time of a double click, whose second click
-  // must not land on the box's Cancel.
-  const showTask = (ctx, taskSlot, box) => {
+  // must not land on the box's Cancel. what: what it adds; the box of a try that failed before goes.
+  const showTask = (ctx, taskSlot, box, what) => {
+    for (const old of [...ctx.left.children].filter(one => one.what === what)) {
+      RB.dismissTask(old.getAttribute("data-task"));
+      old.remove();
+    }
     fill(taskSlot, box);
+    Object.assign(box, {what, form: formOf(ctx)});
     taskSlot.style.scrollMarginBottom = "80px";                 // room for the lines that its log gets later
     ctx.later(600, () => taskSlot.scrollIntoView({block: "nearest"}));
   };
 
-  function pickTab(ctx, body, done, prefill) {
+  function pickTab(ctx, body, done, prefill, go) {
     const path = h("input", {type: "text", "aria-label": "Runner program", placeholder: "full path of the runner's .exe"});
     const name = h("input", {type: "text", "aria-label": "Name", value: (prefill && prefill.name) || ""});
     const shader = h("input", {type: "text", "aria-label": "Shader folder", placeholder: "found automatically"});
-    const version = versionInput();
+    const version = versionInput(), fields = [path, name, shader, version];
     const checks = slot(), taskSlot = slot();
     let found = null;
     // A program without a build id (and not in a git checkout) is named by its version: then the field is required.
@@ -101,7 +112,9 @@
       const answer = await RB.api.post("/api/runners", {kind: "picked", path: path.value.trim(),
         display_name: name.value.trim() || null, shader_dir: shader.value.trim() || null,
         version: version.value.trim() || null});
-      showTask(ctx, taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner", onDone: done}));
+      const filled = fields.map(el => el.value), back = () => go("pick", Object.assign({}, prefill, {filled}));
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner",
+        onDone: (record, box) => done(record, box, filled[0].trim().split(/[\\/]/).pop(), back)}), filled[0]);
     }, "primary", {disabled: true});
     // A game that is running now: its program is found for the user, who then closes the game (rbench starts it
     // itself for a flight, with the camera route loaded).
@@ -139,6 +152,10 @@
       h("p", {class: "note"}, "rbench copies the program and its folders into its library; the original folder is only read."),
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton),
       taskSlot);      // below the button: a progress box that appears must not move the button from under the pointer
+    if (prefill && prefill.filled) {
+      fields.forEach((el, i) => { el.value = prefill.filled[i]; });
+      inspect();
+    }
   }
 
   const REPOSITORY = "Repository address";
@@ -152,19 +169,22 @@
   // go(tab, prefill): another tab of the dialog, for a project without a usable release or a site rbench cannot ask.
   function releaseTab(ctx, body, done, prefill, go) {
     const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
+    const again = (prefill && prefill.again) || {};     // the download that the user comes back to (startDownload)
     let waits = false;                    // for a press of Look up, before a site is asked for the first time
-    const pre = RB.switchEl("Include pre-releases", false, () => { if (!waits) lookUp(); });
+    const pre = RB.switchEl("Include pre-releases", !!again.pre, () => { if (!waits) lookUp(); });
     const list = slot(), taskSlot = slot();
     // hosts: what the user agrees to with the button, for a file of another site than GitHub; its place on the page.
     let chosen = null, chosenAsset = null, answer = null, hosts = null, hostsSlot = slot();
-    let led = null;                       // {to, by}: the repository whose release text led the user to another one
+    let led = again.led || null;          // {to, by}: the repository whose release text led the user to another one
     const startDownload = async (wanted, exe) => {
       const started = await RB.api.post("/api/runners", Object.assign({kind: "release"}, wanted, exe ? {exe} : {}));
+      const from = {wanted, led, pre: pre.getAttribute("aria-checked") === "true"};
+      const what = `${wanted.repo} ${wanted.tag}`;
       RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
-      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: (record, box) => {
         RB.hold(addButton, false);
-        const asked = (record && record.status === "failed" && taskSlot.isConnected && record.result) || {};
-        const programs = asked.choices || [];
+        const result = (record && record.status === "failed" && record.result) || {};
+        const asked = inPlace(ctx, box) ? result : {}, programs = asked.choices || [];
         const askHere = asked.hosts && chosen && asked.site === RB.hostOf(answer.repo)
           && chosen.tag === asked.tag && chosenAsset === asked.asset;
         // It asked a question, answered here: no failed box on the Runners page.
@@ -173,8 +193,9 @@
         else if (askHere) {
           fill(taskSlot);
           showHosts(asked.hosts, "The file comes from another host than rbench was told before. ");
-        } else done(record);
-      }}));
+        } else done(record, box, what, () => go("release", Object.assign({}, prefill,
+          {repo: wanted.repo, wait: false, again: Object.assign({programs: result.choices}, from)})));
+      }}), what);
     };
     // The release holds several runner programs (for example one per processor family): nothing failed, the user
     // picks one and the same release is added with it. The download is kept, so it is not fetched twice.
@@ -296,10 +317,12 @@
           rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
           h("div", {class: "muted small"}, `Launchers, installers and scripts in the release are never run.${info.license_name || info.license ? " Licence: " + (info.license_name || info.license) + "." : ""}`))));
       };
+      const left = again.wanted || {};
+      const first = releases.find(rel => answer.repo === left.repo && rel.tag === left.tag) || releases[0];
       const rows = releases.map((rel, i) => {
         const radio = h("input", {type: "radio", name: "rel", "aria-label": rel.tag});
         radio.addEventListener("change", () => choose(rel));
-        if (i === 0) radio.checked = true;
+        if (rel === first) radio.checked = true;
         const choices = rel.choices || [];
         return h("tr", {class: "click", onclick: ev => { if (ev.target !== radio) { radio.checked = true; choose(rel); } }},
           h("td", null, radio), h("td", null, rel.tag, " ", i === 0 ? h("span", {class: "tag"}, "newest") : null,
@@ -318,7 +341,7 @@
         releases.length ? null : sourceButton(),
         releases.length && answer.note ? h("p", {class: "note"}, answer.note) : null,
         detail);
-      if (releases.length) choose(releases[0]);
+      if (releases.length) choose(first);
     };
     repo.addEventListener("keydown", ev => { if (ev.key === "Enter") lookUp(); });
     fill(body,
@@ -332,7 +355,8 @@
     if (prefill && prefill.repo) {
       repo.value = prefill.repo;
       waits = !!prefill.wait;
-      if (waits) fill(list, RB.statusLine("info", `This runner is on ${RB.hostOf(prefill.repo)}`,
+      if (again.programs) pickProgram(again.wanted, again.programs);
+      else if (waits) fill(list, RB.statusLine("info", `This runner is on ${RB.hostOf(prefill.repo)}`,
         `rbench asks that site when you press Look up. ${NOT_KNOWN}`));
       else lookUp();
     }
@@ -366,20 +390,23 @@
     return parts.length ? h("div", {class: "where"}, parts) : null;
   };
 
-  function sourceTab(ctx, body, done, prefill) {
+  function sourceTab(ctx, body, done, prefill, go) {
     const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
     const ref = RB.select("Version to build", [["", "newest release tag"], ["@head", "default branch (newest commit)"], ["@other", "other tag, branch or commit"]], "",
       value => { other.classList.toggle("hidden", value !== "@other"); });
-    const planSlot = slot(), taskSlot = slot();
+    const planSlot = slot(), taskSlot = slot(), fields = [repo, ref, other];
     let plan = null;
     const buildButton = RB.action("Build and add", async () => {
       if (!plan) return;
       const ok = await RB.confirm("Build this project?", noticeOf(plan), "Build and add", {extra: h("div", null,
         h("h3", {class: "mt6"}, "What will run"), commandLog(plan), envList(plan))});
       if (!ok) return;
+      const from = plan.repo, filled = fields.map(el => el.value);
       const started = await RB.api.post("/api/runners", {kind: "source", plan});
-      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build", onDone: done}));
+      const back = () => go("source", Object.assign({}, prefill, {filled}));
+      showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build",
+        onDone: (record, box) => done(record, box, from, back)}), from);
     }, "primary", {disabled: true});
     const makePlan = async () => {
       if (!repo.value.trim()) return;
@@ -410,33 +437,56 @@
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buildButton),
       taskSlot);
     if (prefill && prefill.repo) repo.value = prefill.repo;
+    if (prefill && prefill.filled) {
+      fields.forEach((el, i) => { el.value = prefill.filled[i]; });
+      other.classList.toggle("hidden", ref.value !== "@other");
+    }
   }
 
   // tab: "pick" | "release" | "source"; onAdded() after a runner was added. prefill: {repo, name} to fill in, the
-  // dialog's title, and next {text, go(id)}: what the end of the dialog offers with the runner that was added.
+  // dialog's title, and next {text, go(id), fits(id)}: what the end of the dialog offers with the runner that was
+  // added, when that is one it fits.
   RB.openAddRunner = (tab, onAdded, prefill) => {
     // The dialog's tasks follow the event stream through a context of their own, closed with the dialog.
     const ctx = {alive: true, offs: [], on(fn) { const off = RB.subscribe(batch => { if (this.alive) fn(batch); }); this.offs.push(off); return off; },
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
-    const body = h("div");
+    const body = ctx.body = h("div");
+    const leftSlot = ctx.left = slot();     // what failed when the user had gone on: it stays on every tab
     const next = (prefill && prefill.next) || null;
     const names = [["pick", "Pick program"], ["release", "Download release"], ["source", "Build from source"]];
-    const done = async record => {
+    // from: what the task was to add; back(): opens the tab again that it was started on, as it was filled in.
+    const done = async (record, box, from, back) => {
       await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
+      const here = inPlace(ctx, box);
+      if (record && record.status === "failed" && !here) {
+        RB.toast("crit", `${from} is not added: ${withStop(plainPart(record.message || "it failed"))} `
+          + "To go back to it, see the end of this window.", 10000);
+        leftSlot.append(box);
+        box.append(h("div", {class: "row mt8"}, RB.button(`Go back to ${from}`, () => {
+          RB.dismissTask(record.id);
+          box.remove();
+          back();
+          const inputs = [...body.querySelectorAll("input")];
+          (inputs.find(el => el.name === "program") || inputs[0]).focus();
+        }, "small")));
+      }
       if (record && record.status === "ok") {
-        RB.toast("good", (record.result || {}).added === false ? "Already in your library" : "Runner added");
-        // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         const result = record.result || {};
         const id = result.runner || result.id || null;
         const name = result.display_name || (id ? RB.nameOf(id) : null) || result.name || id;
-        fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
-          h("h2", null, result.added === false ? `${name || "This build"} was already in your library` : name ? `${name} is added` : "The runner is added"),
+        const said = result.added === false ? `${name || "This build"} was already in your library`
+          : name ? `${name} is added` : "The runner is added";
+        RB.toast("good", !here ? said : result.added === false ? "Already in your library" : "Runner added");
+        const onward = next && id && (!next.fits || next.fits(id));
+        // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
+        if (here) fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
+          h("h2", null, said),
           h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
             : result.unchecked ? `It is in your library. ${asSentence(result.unchecked)} You can close this window.`
             : "It is checked and in your library. You can close this window."))),
-          h("div", {class: "row end mt12"}, next && id ? null : RB.button("Add another runner", () => show(current), "ghost"),
-            RB.button(next && id ? "Close" : "Done", RB.closeModal, next && id ? "ghost" : "primary"),
-            next && id ? RB.button(next.text, () => { RB.closeModal(); next.go(id); }, "primary") : null));
+          h("div", {class: "row end mt12"}, onward ? null : RB.button("Add another runner", () => show(current), "ghost"),
+            RB.button(onward ? "Close" : "Done", RB.closeModal, onward ? "ghost" : "primary"),
+            onward ? RB.button(next.text, () => { RB.closeModal(); next.go(id); }, "primary") : null));
         if (onAdded) onAdded(record);
       }
     };
@@ -459,7 +509,7 @@
       return b;
     });
     RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, (prefill && prefill.title) || "Add runner"), RB.button("Close", RB.closeModal, "ghost", {"aria-label": "Close"})),
-      h("div", {class: "mtabs", role: "tablist", "aria-label": "How to add the runner"}, buttons), body),
+      h("div", {class: "mtabs", role: "tablist", "aria-label": "How to add the runner"}, buttons), body, leftSlot),
       {label: "Add runner", onClose: () => { ctx.alive = false; for (const off of ctx.offs) off(); }});
     show(names.some(n => n[0] === tab) ? tab : "pick");
     buttons.find(b => b.dataset.tab === (tab || "pick")).focus();

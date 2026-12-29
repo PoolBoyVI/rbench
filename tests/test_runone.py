@@ -760,7 +760,7 @@ class HarnessTest(unittest.TestCase):
         self.addCleanup(held.release)
         result = core_support.run_fake(self.work)
         self.assertEqual(result["code"], runone.EXIT_REFUSED)
-        self.assertIn("a run is live", result["output"])
+        self.assertIn("a benchmark or a timed run is on: LIVE-RUN.lock held by process ", result["output"])
         self.assertIsNone(result["run_dir"])
         self.assertEqual(lock.read_lock(lock.lock_path(self.work))["runner"], "birch")
 

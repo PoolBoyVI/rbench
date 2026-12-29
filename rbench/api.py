@@ -572,13 +572,15 @@ class Api:
         if busy is not None and busy.get("what") == "play":
             raise ApiError("busy", "%s is not possible while %s" % (what, _module("lock").GAME_RUNS))
         if busy is not None:
-            raise ApiError("busy", "%s is not possible while a benchmark runs (%s)" % (
-                what, "job %s" % busy["job"] if busy.get("job") else busy.get("what") or "a run"))
+            raise ApiError("busy", "%s is not possible while %s" % (
+                what, "a benchmark runs (job %s)" % busy["job"] if busy.get("job")
+                else _module("lock").RUN_IS_ON))
 
     def _refuse_during_tasks(self, what, besides=()):
         live = self.registry.running(kinds=[kind for kind in HEAVY_TASKS if kind not in besides])
-        if live and live[0]["kind"] == "play":
-            raise ApiError("busy", "%s is not possible while %s" % (what, _module("lock").GAME_RUNS))
+        if live and live[0]["kind"] in ("play", "timed"):
+            raise ApiError("busy", "%s is not possible while %s" % (
+                what, _module("lock").GAME_RUNS if live[0]["kind"] == "play" else "a timed run is on"))
         if live:
             raise ApiError("busy", "%s waits until the %s task %s has finished or is cancelled" % (
                 what, live[0]["kind"], live[0]["id"]))
@@ -950,6 +952,11 @@ class Api:
                 return dict(entry, kind="library")
         raise ApiError("not_found", "no runner %r in the library" % runner_id)
 
+    def _runners_changed(self, runner_id):
+        """Tell every open window of a new name, another default build or a removal. What a task adds they hear of at
+        the task's end."""
+        self.emitter("runners_changed", runner=runner_id)
+
     def runner_put(self, params, query, body):
         body = _need_dict(body)
         self._library_runner(params["id"])
@@ -961,18 +968,21 @@ class Api:
             raise ApiError("invalid", "default_build must be a build key")
         self._refuse_during_move("Changing a runner")
         _module("library").rename_runner(self.cfg, params["id"], display_name=name, default_build=default)
+        self._runners_changed(params["id"])
         return self._runner_entry(params["id"])
 
     def runner_remove_build(self, params, query, body):
         self._library_runner(params["id"])
         self._refuse_during_move("Removing a build")
         _module("library").remove_build(self.cfg, params["id"], params["key"])
+        self._runners_changed(params["id"])
         return {}
 
     def runner_remove(self, params, query, body):
         self._library_runner(params["id"])
         self._refuse_during_move("Removing a runner")
         _module("library").remove_runner(self.cfg, params["id"])
+        self._runners_changed(params["id"])
         return {}
 
     def runner_open_folder(self, params, query, body):
