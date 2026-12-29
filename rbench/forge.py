@@ -15,10 +15,13 @@ rbench knows none of these sites, so their files are treated otherwise than GitH
 - A site that says "too many requests" (429) is not asked again for a while, and a download it stops is not taken up
   again. One that sends its answers slowly is waited for only so long (Forge._in_time).
 - What a site names a release or a file is shown to the user: a name that is no short, plain text is left out (_plain).
+- projects() reads the site's own list of its projects, a page at a time, for a user who looks for a runner there. The
+  site can sort it and look for one word. It cannot leave out projects without releases: whoever shows the list does.
 
 Standard library only.
 """
 import base64
+import datetime
 import io
 import re
 import threading
@@ -36,6 +39,11 @@ MAX_NAME_CHARS = 120            # of a tag and of a file
 MAX_FILE_BYTES = unpack.MAX_BYTES       # what a zip may hold: a larger file is not downloaded
 TREE_PAGE = 1000
 MAX_TREE_PAGES = 30
+PROJECTS_PAGE = 50              # the most that such a site puts into one answer, unless it was set up otherwise
+MAX_ABOUT_CHARS = 200           # of what a project says of itself
+# How a copy says so itself: a site does not always keep it as a mirror, which its answers would name.
+COPY = re.compile(r"(?i)(\w+ )?read-only copy of |.*\bmirror of (https?://)?[\w-]+(\.[\w-]+)+/")
+SORTS = {"updated": ("updated", "desc"), "stars": ("stars", "desc"), "name": ("alpha", "asc")}     # sort, order
 VERSION = re.compile(r"^\d+\.\d+")
 
 
@@ -68,6 +76,27 @@ def _plain(name):
     """Whether what a site names a release or a file can be shown: a short text without line breaks and without
     characters that are not seen, such as one that turns the writing direction."""
     return isinstance(name, str) and 0 < len(name) <= MAX_NAME_CHARS and name.isprintable()
+
+
+def _short(text):
+    """What a project says of itself, as one short line without the characters that _plain does not take."""
+    line = " ".join("".join(char if char.isprintable() else " " for char in text[:10 * MAX_ABOUT_CHARS]).split())
+    return line if len(line) <= MAX_ABOUT_CHARS else line[:MAX_ABOUT_CHARS].rstrip() + "..."
+
+
+def _count(number):
+    if type(number) is not int or not 0 <= number < 1e9:
+        raise ValueError("no count: %r" % (number,))
+    return number
+
+
+def _utc(text):
+    """A time of an answer, which a site may write in a time zone of its own, as rbench writes one."""
+    try:
+        at = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return (at - at.utcoffset()).replace(tzinfo=None).isoformat(timespec="seconds") + "Z"
+    except OverflowError:
+        raise ValueError("no time: %s" % text) from None
 
 
 class Forge(github.Client):
@@ -215,6 +244,59 @@ class Forge(github.Client):
             return None
         tag = data.get("tag_name") if isinstance(data, dict) else None
         return tag if _plain(tag) else None
+
+    # ---- finding a project
+    def projects(self, words="", sort="updated", page=1, word=""):
+        """One page of the site's public projects: {projects: [_project's], read, total, more, word}. Of several words
+        the site is asked for one (word), and the others are looked for here: for the longest, and when nothing that it
+        finds has them all, for the second longest. A site looks into names, topics and what projects say of
+        themselves, not at who owns a project, and the longest word may be an owner's name. For a later page the caller
+        names the word of the first one. read counts what the site sent, with what is left out; total is how many the
+        site has for that word (None: it does not say), and more is whether there is another page."""
+        self.meet()
+        words = words.lower().replace(",", " ").split()             # to the site a comma means "or"
+        for asked in [word] if word else sorted(dict.fromkeys(words), key=len, reverse=True)[:2] or [""]:
+            found = self._found(asked, [other for other in words if other != asked], sort, page)
+            if found["projects"] or found["more"]:
+                break
+        return found
+
+    def _found(self, word, others, sort, page):
+        by, order = SORTS[sort]
+        asked = {"limit": PROJECTS_PAGE, "page": page, "sort": by, "order": order}
+        if word:
+            asked.update(q=word, includeDesc="true")
+        headers = {}
+        data = self.get_json("/repos/search?" + urllib.parse.urlencode(asked), "its projects", headers)
+        items = self._read(lambda: (data["data"] or [])[:PROJECTS_PAGE])
+        found = [self._read(self._project, item) for item in items
+                 if not others or self._read(self._has, item, others)]
+        total = str(headers.get("x-total-count") or "")
+        return {"site": self.name, "word": word, "projects": [project for project in found if project],
+                "read": len(items), "total": int(total) if re.fullmatch("[0-9]{1,9}", total) else None,
+                "more": bool(items) and 'rel="next"' in str(headers.get("link") or "")}
+
+    @staticmethod
+    def _has(item, words):
+        text = " ".join([item["full_name"], item["description"] or ""] + (item.get("topics") or [])).lower()
+        return all(word in text for word in words)
+
+    def _project(self, item):
+        """A project as the list shows it; None when rbench could not look it up under the name that the site gives."""
+        name = item["full_name"]
+        try:
+            repo = github.parse_repo("https://%s/%s" % (self.name, name))
+        except github.BadRepo:
+            return None
+        if not _plain(name) or github.path_of(repo) != name:
+            return None
+        about = _short(item["description"] or "")
+        return {"repo": repo, "address": github.address(repo), "name": name, "about": about,
+                "stars": _count(item["stars_count"]), "updated_utc": _utc(item["updated_at"]),
+                # A project whose page of releases is switched off offers none, whatever it had before.
+                "releases": 0 if item.get("has_releases") is False else _count(item["release_counter"]),
+                "fork": item["fork"] is True, "copy": item["mirror"] is True or bool(COPY.match(about)),
+                "archived": item["archived"] is True}
 
     # ---- the files of a commit, for a source build
     def tree(self, repo, commit, cancel=None):

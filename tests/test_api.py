@@ -42,8 +42,8 @@ DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
     ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
     ("POST", "/api/runners/check-updates"),
-    ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("POST", "/api/github/source-plan"),
-    ("GET", "/api/lab/builds"),
+    ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("GET", "/api/github/projects"),
+    ("POST", "/api/github/source-plan"), ("GET", "/api/lab/builds"),
     ("POST", "/api/runners/<id>/update"),
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
@@ -353,6 +353,40 @@ class Contract(unittest.TestCase):
         asked = {"repo": ["forge.example.org/example/runner"], "tag": ["v1.2.0"], "asset": ["runner.zip"]}
         self.assertEqual(self.ok("GET", "/api/github/file-hosts", query=asked)["hosts"][0], "forge.example.org")
         self.assertEqual(self.env.call("GET", "/api/github/file-hosts", query=dict(asked, asset=[""]))[0], 400)
+
+    def case_github_projects(self):
+        def ask(expected=200, **query):
+            code, data, _ = self.env.call("GET", "/api/github/projects",
+                                          query={key: [value] for key, value in query.items()})
+            self.assertEqual(code, expected, data)
+            return data
+        data = ask(site="https://forge.example.org/explore/repos")
+        keys(self, data, "site", "word", "projects", "read", "total", "more")
+        self.assertEqual((data["site"], data["read"], data["total"], data["more"]),
+                         ("forge.example.org", 50, 130, True))
+        for project in data["projects"]:
+            keys(self, project, "repo", "address", "name", "about", "stars", "updated_utc", "releases", "fork", "copy",
+                 "archived")
+        self.assertTrue(any(not project["releases"] for project in data["projects"]))
+        last = ask(site="forge.example.org", page="3")
+        self.assertEqual((last["read"], last["more"]), (30, False))
+        for sort, key in (("updated", "updated_utc"), ("stars", "stars"), ("name", "name")):
+            listed = [project[key] for project in ask(site="forge.example.org", sort=sort)["projects"]]
+            self.assertEqual(listed, sorted(listed, reverse=sort != "name"))
+        self.assertEqual(ask(site="forge.example.org", words="Alder")["total"], 26)
+        for query in ({}, {"site": "github.com"}, {"site": "nas.local"}, {"site": "forge.example.org", "sort": "size"},
+                      {"site": "forge.example.org", "page": "0"}, {"site": "forge.example.org", "page": "2x"}):
+            error_code(self, ask(400, **query), "invalid")
+        # Outside the fake mode the site is asked, and what is in the way reaches the page with its way out.
+        from rbench import forge, github
+        with mock.patch.dict(self.env.cfg, {"fake": False}), \
+                mock.patch.object(github, "projects", return_value={"projects": []}) as projects:
+            self.assertEqual(ask(site="forge.example.org", words="alder birch", sort="stars", page="2", word="alder"),
+                             {"projects": []})
+            projects.assert_called_once_with("forge.example.org", "alder birch", "stars", 2, "alder")
+            projects.side_effect = forge.NotForge("another kind of site")
+            error = ask(403, site="forge.example.org")["error"]
+            self.assertEqual((error["message"], error["way"]), ("another kind of site", "pick"))
 
     def case_lab_builds(self):
         data = self.ok("GET", "/api/lab/builds")
@@ -1246,9 +1280,10 @@ class JobsAndTasks(unittest.TestCase):
         self.assertEqual(self.env.api.close_question()["busy"], False)
         self.assertEqual([p for p in core_support.children_of() if p["name"].lower().startswith("python")], [])
 
-    def test_the_labs_list_is_not_asked_for_while_something_is_measured(self):
-        from rbench import lablist
+    def test_no_list_of_a_site_is_asked_for_while_something_is_measured(self):
+        from rbench import github, lablist
         with mock.patch.object(self.env.api, "cfg", dict(self.env.cfg, fake=False)), \
+                mock.patch.object(github, "projects", return_value={}) as searched, \
                 mock.patch.object(lablist, "builds", return_value={}) as asked:
             for busy, running, ask in ((None, [], True), ({"what": "play"}, [], True), ({"what": "run"}, [], False),
                                        ({"what": "move"}, [], True),
@@ -1258,6 +1293,13 @@ class JobsAndTasks(unittest.TestCase):
                     code, data, _ = self.env.call("GET", "/api/lab/builds", query={"refresh": ["1"]})
                     self.assertEqual(code, 200, data)
                     self.assertEqual(asked.call_args.kwargs, {"refresh": True, "ask": ask}, (busy, running))
+                    searched.reset_mock()
+                    code, data, _ = self.env.call("GET", "/api/github/projects", query={"site": ["forge.example.org"]})
+                    self.assertEqual((code, searched.called), (200 if ask else 409, ask), (busy, running))
+                    if not ask:
+                        error_code(self, data, "busy")
+                        self.assertEqual(data["error"]["message"], "rbench does not search a site while a benchmark "
+                                         "or a timed run is on. Try again when it has ended.")
 
     def test_a_game_that_play_started_can_be_recorded(self):
         with mock.patch.dict(os.environ, {"RBENCH_FAKE_PLAY_S": "4000"}):

@@ -69,6 +69,7 @@ ROUTES = (
     ("POST", "/api/runners/check-updates", "runners_check_updates"),
     ("GET", "/api/github/releases", "github_releases"),
     ("GET", "/api/github/file-hosts", "github_file_hosts"),
+    ("GET", "/api/github/projects", "github_projects"),
     ("POST", "/api/github/source-plan", "github_source_plan"),
     ("GET", "/api/lab/builds", "lab_builds"),
     ("POST", "/api/runners/<id>/update", "runner_update"),
@@ -420,6 +421,27 @@ def fake_releases(repo, include_pre=False):
                                         "created_utc": "2025-06-01T00:00:00Z", "pushed_utc": "2026-02-01T09:00:00Z",
                                         "stars": 0},
             "runner": None, "releases": entries, "note": None, "fake": True}
+
+
+def fake_projects(host, words="", sort="updated", page=1, _word=""):
+    """A page of the projects of a site as github.projects answers it, constructed (fake mode)."""
+    from . import forge
+    names, start = ("alder", "birch", "spruce", "rowan", "juniper"), datetime.datetime(2026, 2, 1, 9)
+    made = []
+    for i in range(130):
+        name = "example-%s/%s-%d" % ("abcdefg"[i % 7], names[i % 5], i + 1)
+        made.append({"repo": "%s/%s" % (host, name), "address": "https://%s/%s" % (host, name), "name": name,
+                     "about": "" if i % 9 == 4 else "A constructed project (fake mode).", "stars": i * 37 % 90,
+                     "updated_utc": (start - datetime.timedelta(hours=7 * i)).isoformat() + "Z",
+                     "releases": 0 if i % 3 == 1 else i % 8 + 1, "fork": i % 3 == 1, "copy": i % 11 == 3,
+                     "archived": i % 13 == 5})
+    words = words.lower().split()
+    found = [item for item in made if all(word in item["name"] + item["about"].lower() for word in words)]
+    found.sort(key=lambda item: item["name"] if sort == "name" else item[{"updated": "updated_utc"}.get(sort, sort)],
+               reverse=sort != "name")
+    part = found[(page - 1) * forge.PROJECTS_PAGE:page * forge.PROJECTS_PAGE]
+    return {"site": host, "word": " ".join(words), "projects": part, "read": len(part), "total": len(found),
+            "more": page * forge.PROJECTS_PAGE < len(found), "fake": True}
 
 
 FAKE_UPDATES = "Fake mode: rbench asks GitHub nothing, so it does not know whether there are updates."
@@ -878,6 +900,21 @@ class Api:
             return {"hosts": [github.host_of(repo) or "github.com", "files.example.net"], "fake": True}
         return _module("library").file_hosts(self.cfg, repo, tag, asset)
 
+    def github_projects(self, params, query, body):
+        """One page of the projects of a site that runs Forgejo or Gitea, for the page's "Find on a site"."""
+        github, forge = _module("github"), _module("forge")
+        host = github.parse_site(self.query_value(query, "site"))
+        words, word = (self.query_value(query, key) or "" for key in ("words", "word"))
+        sort, page = self.query_value(query, "sort", "updated"), self.query_value(query, "page", "1")
+        if sort not in forge.SORTS:
+            raise ApiError("invalid", "sort must be one of: %s" % ", ".join(forge.SORTS))
+        if not re.fullmatch("[1-9][0-9]{0,5}", page):
+            raise ApiError("invalid", "page must be a whole number from 1")
+        if self._measuring():
+            raise ApiError("busy", "rbench does not search a site while a benchmark or a timed run is on. Try again "
+                           "when it has ended.")
+        return (fake_projects if self.fake else github.projects)(host, words, sort, int(page), word)
+
     def github_source_plan(self, params, query, body):
         body = _need_dict(body)
         repo = _module("github").parse_repo(_text(body, "repo"))
@@ -886,6 +923,12 @@ class Api:
             return fake_source_plan(repo, ref)
         return _module("library").plan_source(self.cfg, repo, ref)
 
+    def _measuring(self):
+        """Whether a benchmark or a recording (a timed run) runs. Play is neither."""
+        live = self.busy()
+        return (live is not None and live.get("what") not in ("play", "move")) or bool(
+            self.registry.running(kinds=("timed",)))
+
     def lab_builds(self, params, query, body):
         """The builds the PortWatch Lab is testing (lablist.py), read from its site when the screen asks; never
         while a benchmark or a recording runs."""
@@ -893,10 +936,7 @@ class Api:
         vendor = self.gpu()["vendor"]
         if self.fake:
             return lablist.fake_builds(vendor)
-        live = self.busy()
-        measuring = (live is not None and live.get("what") not in ("play", "move")) or bool(
-            self.registry.running(kinds=("timed",)))
-        return lablist.builds(vendor, refresh=_flag(self.query_value(query, "refresh")), ask=not measuring)
+        return lablist.builds(vendor, refresh=_flag(self.query_value(query, "refresh")), ask=not self._measuring())
 
     def runner_update(self, params, query, body):
         library = _module("library")

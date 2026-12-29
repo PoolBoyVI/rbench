@@ -2889,6 +2889,330 @@ test("Add runner: a site that rbench cannot ask is refused with the way to a pro
   assert.strictEqual(named.value || named.attrs.value, "Thing", "the name by which the Lab's list knows it");
 });
 
+/** The Add runner dialog on "Find on a site". projects: {site: [what it has]}, which come 50 at a time in the order of
+ * the list; world.gets has the requests, world.words the word that each names, world.given() which of them were given
+ * up; world.lines() the projects shown, world.count() the line above them. */
+async function finder(projects, runners) {
+  const world = await releases({}), signals = [];
+  world.words = [];
+  world.given = () => signals.map(signal => signal.aborted);
+  const {get} = world.RB.api, all = () => world.under(world.window.document.getElementById("modalBack"));
+  world.trouble = null;
+  world.RB.api.get = async (path, signal) => {
+    if (!path.startsWith("/api/github/projects?")) return get(path);
+    const asked = new URLSearchParams(path.split("?")[1]), page = Number(asked.get("page"));
+    signals.push(signal);
+    world.words.push(asked.get("word"));
+    world.gets.push(["site", "words", "sort", "page"].map(key => asked.get(key)).join(" "));
+    if (world.waits) await world.waits;
+    if (world.trouble) throw world.trouble;
+    const has = projects[asked.get("site")], read = has.slice(50 * (page - 1), 50 * page);
+    return {site: asked.get("site"), word: asked.get("words").split(" ").pop(), projects: read, read: read.length,
+            total: has.length, more: has.length > 50 * page, fake: world.fake};
+  };
+  if (runners) world.RB.data.runners = runners;
+  world.field = label => all().find(el => el.attrs["aria-label"] === label);
+  world.pick = async (label, value) => {
+    const field = world.field(label);
+    field.value = value;
+    field.heard.change[0]();
+    await settle();
+  };
+  world.type = (label, text) => { const field = world.field(label); field.value = text; field.heard.input[0](); };
+  world.rows = () => all().find(el => el.tag === "tbody").children;
+  world.lines = () => world.rows().map(row => wordsOf(row.children[0].children[0].children[0]).join(""));
+  world.count = () => all().find(el => el.attrs["aria-live"] === "polite").textContent;
+  world.flip = () => { all().find(el => el.attrs.role === "switch").heard.click[0](); };
+  await world.click("Find on a site");
+  return world;
+}
+const HUBS = ["git.gtahub.st", "codefloe.com"];
+const projectOf = (name, more) => Object.assign({repo: `${HUBS[0]}/${name}`, address: `https://${HUBS[0]}/${name}`,
+  name, about: "", stars: 0, updated_utc: "2026-03-01T10:00:00Z", releases: 1, fork: false, copy: false,
+  archived: false}, more);
+/** n projects, the newest change first; every which-th one has releases. */
+const many = (n, which) => Array.from({length: n}, (_none, i) => projectOf(`x/p${String(i).padStart(3, "0")}`,
+  {updated_utc: new Date(Date.UTC(2026, 2, 1) - i * 3600000).toISOString().slice(0, 19) + "Z",
+   releases: i % which ? 0 : 2}));
+
+test("Find on a site: nothing is asked before Search, which reads on until there are 50 lines", async () => {
+  const world = await finder({[HUBS[0]]: many(230, 2), [HUBS[1]]: many(900, 30)});
+  await world.pick("Site", HUBS[1]);
+  await world.pick("Order", "stars");
+  await world.pick("Order", "updated");
+  await world.pick("Site", HUBS[0]);
+  assert.deepStrictEqual([world.gets, world.lines().length, world.in("Show more").hidden], [[], 0, true]);
+  assert.strictEqual(world.says("asks it nothing before you press Search").length, 1);
+  assert.strictEqual(world.says("rbench does not check who is behind such a site: add only what you trust.").length, 1);
+  await world.click("Search");
+  assert.deepStrictEqual(world.gets, [`${HUBS[0]}  updated 1`, `${HUBS[0]}  updated 2`]);
+  assert.strictEqual(world.count(),
+    "50 projects, from the first 100 of 230 on git.gtahub.st. 50 without a release are left out.");
+  assert.deepStrictEqual([world.lines()[0], world.lines()[49]], ["x/p000", "x/p098"]);
+  const [first] = world.rows();
+  const more = world.in("Show more");
+  more.focus();
+  await world.click("Show more");
+  assert.strictEqual(world.gets.length, 4);
+  assert.ok(world.rows()[0] === first && world.window.document.activeElement === more, "what is there stays");
+  await world.click("Show more");
+  assert.deepStrictEqual([world.count(), world.gets.length, more.hidden],
+    ["115 projects, from the 230 on git.gtahub.st. 115 without a release are left out.", 5, true]);
+  assert.ok(world.window.document.activeElement === world.rows()[114].children[4].children[0],
+    "the list has ended and the button is gone: the keys go to the last line");
+  world.flip();
+  assert.deepStrictEqual([world.count(), world.lines().length, world.gets.length],
+    ["230 projects, from the 230 on git.gtahub.st.", 230, 5], "what was read is shown, and nothing asked");
+  world.flip();
+  // A site where few have releases is asked four times at a press, and not to the end of its list.
+  await world.pick("Site", HUBS[1]);
+  assert.strictEqual(world.gets.length, 5);
+  await world.click("Search");
+  assert.deepStrictEqual([world.gets.length, world.count()],
+    [9, "7 projects, from the first 200 of 900 on codefloe.com. 193 without a release are left out."]);
+});
+
+test("Find on a site: what was read stands in the order that was chosen, each project once", async () => {
+  // The site puts capital letters first, and its list has moved on by one between the two answers.
+  const names = Array.from({length: 49}, (_none, i) => projectOf(`B/${String(i).padStart(2, "0")}`, {stars: i}));
+  const list = [projectOf("Z/last", {updated_utc: "2026-02-01T10:00:00Z"}), ...names, projectOf("B/48", {stars: 0}),
+    projectOf("a/first", {stars: 30})];
+  const world = await finder({[HUBS[0]]: list});
+  await world.pick("Order", "name");
+  await world.click("Search");
+  assert.deepStrictEqual([world.lines().slice(0, 2), world.lines()[49], world.in("Show more").hidden],
+    [["B/00", "B/01"], "Z/last", false]);
+  await world.click("Show more");
+  assert.deepStrictEqual([world.lines().length, world.lines().slice(0, 2), world.lines()[50]],
+    [51, ["a/first", "B/00"], "Z/last"]);
+  assert.strictEqual(world.count(), "51 projects, from the 52 on git.gtahub.st.");
+  await world.pick("Order", "stars");
+  assert.deepStrictEqual([world.lines().slice(0, 2), world.gets.length], [["B/48", "B/47"], 2],
+    "all of it is here: nothing is asked for, and a line stands where its own figure wants it");
+  // Of a longer list the site has the beginning in the new order, and it is asked for that.
+  list.push(...many(60, 1));
+  world.type("Words to look for", "alder");
+  await world.click("Search");
+  world.type("Words to look for", "birch");
+  await world.pick("Order", "updated");
+  assert.deepStrictEqual(world.gets.slice(2), [`${HUBS[0]} alder stars 1`, `${HUBS[0]} alder updated 1`]);
+  assert.strictEqual(world.lines()[49], "Z/last", "the oldest one stands last");
+});
+
+test("Find on a site: a line says what the project is, in text only", async () => {
+  const world = await finder({[HUBS[0]]: [
+    projectOf("x/alder", {about: "<b>For</b> Windows", stars: 25, releases: 18}),
+    projectOf("x/birch", {fork: true, releases: 0}), projectOf("x/spruce", {copy: true, archived: true})]},
+  [{id: "alder", kind: "library", source: {repo: "git.gtahub.st/x/Alder"}},
+   {id: "rowan", kind: "library", source: {repo: "forge.example.org/x/rowan"}},
+   {id: "juniper", kind: "library", source: {repo: "x/juniper"}}, {id: "picked", kind: "library"}]);
+  world.flip();
+  await world.click("Search");
+  assert.deepStrictEqual(world.rows().map(row => wordsOf(row)), [
+    ["x/alder", "in your library", "<b>For</b> Windows", "25", "2026-03-01 10:00", "18", "Look"],
+    ["x/birch", "fork", "0", "2026-03-01 10:00", "none", "Look"],
+    ["x/spruce", "copy", "archived", "0", "2026-03-01 10:00", "1", "Look"]]);
+  assert.deepStrictEqual(world.under(world.rows()[0]).filter(el => ["a", "img"].includes(el.tag)), []);
+  assert.deepStrictEqual(world.field("Site").children.map(option => wordsOf(option).join("")),
+    [...HUBS, "forge.example.org", "another site"], "and the sites that runners of the library come from");
+  // When the runner is gone, so is its site, and the first one is picked again.
+  await world.pick("Site", "forge.example.org");
+  world.RB.data.runners = [];
+  world.RB.closeModal();
+  world.openAddRunner("find");
+  await settle();
+  await world.click("Search");
+  assert.deepStrictEqual([world.field("Site").value, world.gets.pop()], [HUBS[0], `${HUBS[0]}  updated 1`]);
+});
+
+test("Find on a site: Look opens the releases of the project, and the list is there when one comes back", async () => {
+  const world = await finder({[HUBS[0]]: [projectOf("x/alder"), projectOf("x/birch")]});
+  await world.click("Search");
+  Object.assign(world.answers, listed(`${HUBS[0]}/x/alder`, ["v1.1.0"]),
+    {"/api/github/file-hosts": {hosts: [HUBS[0]]}});
+  world.gets.length = 0;
+  await world.click("Look");
+  assert.deepStrictEqual([world.address().value, world.gets[0]],
+    ["https://git.gtahub.st/x/alder", "releases?repo=https://git.gtahub.st/x/alder"]);
+  assert.ok(world.window.document.activeElement === world.address(), "the button that was pressed is gone");
+  assert.strictEqual(world.says("This file comes from git.gtahub.st itself.").length, 1);
+  assert.deepStrictEqual(["Download release", "Find on a site"].map(tab => world.in(tab).attrs["aria-selected"]),
+    ["true", "false"]);
+  world.gets.length = 0;
+  await world.click("Find on a site");
+  assert.deepStrictEqual([world.lines(), world.gets], [["x/alder", "x/birch"], []]);
+  // Opened anew the dialog has what was typed, and no list of an earlier hour.
+  world.type("Words to look for", "alder");
+  world.RB.closeModal();
+  world.openAddRunner("find");
+  await settle();
+  assert.deepStrictEqual([world.field("Words to look for").attrs.value, world.lines(), world.gets], ["alder", [], []]);
+});
+
+test("Find on a site: what is in the way stands below what was read, and another search takes its place", async () => {
+  const world = await finder({[HUBS[0]]: many(120, 1), "forge.example.org": many(900, 30)});
+  await world.click("Search");
+  world.trouble = new world.RB.ApiError(409, {error: {code: "busy", message: "it was asked too often"}}, "GET", "/x");
+  await world.click("Show more");
+  assert.deepStrictEqual([world.lines().length, world.says("read on", "too often"), world.in("Show more").hidden],
+    [50, ["The list could not be read on", "it was asked too often"], false]);
+  world.trouble = null;
+  await world.click("Show more");
+  assert.deepStrictEqual([world.lines().length, world.says("read on", "too often")], [100, []]);
+  // Another site, by its name and the Enter key; without a name nothing is asked.
+  world.gets.length = 0;
+  await world.pick("Site", "");
+  const typed = world.field("Name of the site");
+  assert.deepStrictEqual([world.window.document.activeElement === typed, typed.classes()], [true, ""]);
+  await world.click("Search");
+  assert.deepStrictEqual(world.gets, []);
+  world.type("Name of the site", " forge.example.org ");
+  world.trouble = new world.RB.ApiError(403, {error: {code: "refused", message: "another kind", way: "pick"}}, "GET",
+    "/x");
+  typed.heard.keydown[0]({key: "Enter"});
+  await settle();
+  assert.deepStrictEqual([world.lines().length, world.count(), world.says("listed", "another kind", "The list below")],
+    [100, "100 projects, from the first 100 of 120 on git.gtahub.st.", ["The projects could not be listed",
+      "another kind", "The list below is what was read before, in the order you chose."]]);
+  assert.ok(world.in("Pick a program you downloaded"));
+  world.trouble = null;
+  // Two presses are one search; a search for something else does not wait for the one before it.
+  world.gets.length = 0;
+  let tell = null;
+  world.waits = new Promise(done => { tell = done; });
+  await world.click("Search");
+  await world.click("Search");
+  assert.deepStrictEqual([world.gets, world.says("Asking")],
+    [["forge.example.org  updated 1"],
+     ["100 projects, from the first 100 of 120 on git.gtahub.st. Asking forge.example.org..."]]);
+  await world.pick("Site", HUBS[0]);
+  assert.strictEqual(typed.classes(), "hidden");
+  await world.click("Search");
+  tell();
+  await settle();
+  assert.deepStrictEqual([world.gets.length, world.lines().length, world.says("Asking")], [2, 50, []]);
+  assert.strictEqual(world.count(), "50 projects, from the first 50 of 120 on git.gtahub.st.");
+  // Nor does Show more ask twice for the same lines.
+  world.waits = new Promise(done => { tell = done; });
+  const more = world.in("Show more");
+  assert.strictEqual(more.attrs["aria-disabled"], undefined);
+  await world.click("Show more");
+  await world.click("Show more");
+  assert.deepStrictEqual([world.gets.length, more.attrs["aria-disabled"]], [3, "true"]);
+});
+
+test("Find on a site: one search at a time, and none when the dialog is closed", async () => {
+  // The browser has six connections to rbench: requests that nobody waits for would keep the whole page waiting.
+  const world = await finder({[HUBS[0]]: many(300, 1), [HUBS[1]]: many(300, 9)});
+  let tell = null;
+  const slow = () => { world.waits = new Promise(done => { tell = done; }); };
+  slow();
+  for (const words of ["a", "al", "alder"]) {
+    world.type("Words to look for", words);
+    await world.click("Search");
+  }
+  await world.pick("Order", "stars");
+  assert.deepStrictEqual([world.gets.length, world.given()], [4, [true, true, true, false]]);
+  assert.strictEqual(world.count(), "Asking git.gtahub.st...");
+  tell();
+  await settle();
+  assert.deepStrictEqual([world.gets.length, world.given().pop(), world.lines().length], [4, false, 50]);
+  slow();
+  await world.click("Show more");
+  await world.pick("Order", "name");
+  assert.deepStrictEqual(world.given().slice(4), [true, false], "Show more is given up too");
+  tell();
+  await settle();
+  // Closed while it reads on, it asks for no further part.
+  await world.pick("Site", HUBS[1]);
+  slow();
+  await world.click("Search");
+  world.RB.closeModal();
+  assert.deepStrictEqual([world.gets.length, world.given().pop()], [7, true]);
+  tell();
+  await settle();
+  assert.strictEqual(world.gets.length, 7);
+  world.openAddRunner("find");
+  await settle();
+  assert.deepStrictEqual([world.lines(), world.count()], [[], ""]);
+});
+
+test("Find on a site: what was read stays until the site has answered", async () => {
+  const list = many(120, 1).map((p, i) => Object.assign(p, {stars: i}));
+  const world = await finder({[HUBS[0]]: list});
+  await world.click("Search");
+  const first = world.lines(), [row] = world.rows();
+  // The site does not answer in the new order: what is there is put in it, and nothing is lost.
+  world.trouble = new world.RB.ApiError(409, {error: {code: "busy", message: "it was asked too often"}}, "GET", "/x");
+  await world.pick("Order", "stars");
+  assert.deepStrictEqual([world.lines(), world.count(), world.says("listed", "too often", "The list below")],
+    [[...first].reverse(), "50 projects, from the first 50 of 120 on git.gtahub.st.",
+     ["The projects could not be listed", "it was asked too often",
+      "The list below is what was read before, in the order you chose."]]);
+  assert.strictEqual(world.in("Show more").hidden, true, "more of it would not be the next ones in this order");
+  // Back in the order in which it was read the list is whole: nothing is asked, and Show more goes on.
+  await world.pick("Order", "updated");
+  assert.deepStrictEqual([world.lines(), world.gets.length, world.says("listed", "too often", "The list below")],
+    [first, 2, []]);
+  assert.ok(world.rows()[0] === row);
+  world.trouble = null;
+  await world.click("Show more");
+  assert.deepStrictEqual([world.in("Show more").hidden, world.gets[2], world.lines().length],
+    [false, `${HUBS[0]}  updated 2`, 100]);
+  // The same search again brings new lines, with what the site says now; the keys go to the first of them.
+  list.splice(0, 120, ...many(120, 1).map(p => Object.assign(p, {stars: 777})));
+  world.rows()[7].children[4].children[0].focus();
+  await world.click("Search");
+  assert.deepStrictEqual([wordsOf(world.rows()[0]).slice(0, 2), world.gets.length], [["x/p000", "777"], 4]);
+  assert.ok(world.window.document.activeElement === world.rows()[0].children[4].children[0]);
+  // Of a search that failed another order is asked for anew, whatever the list that stayed holds.
+  world.type("Words to look for", "alder");
+  world.trouble = new Error("no answer");
+  await world.click("Search");
+  await world.pick("Order", "stars");
+  await world.pick("Order", "updated");
+  assert.deepStrictEqual(world.gets.slice(4), ["updated", "stars", "updated"].map(by => `${HUBS[0]} alder ${by} 1`));
+  assert.strictEqual(world.lines().length, 50);
+});
+
+test("Find on a site: the parts of one list are asked for with one word", async () => {
+  const world = await finder({[HUBS[0]]: many(230, 2)});
+  world.type("Words to look for", "alder windows");
+  await world.click("Search");
+  await world.click("Show more");
+  assert.deepStrictEqual(world.words, ["", "windows", "windows", "windows"], "the engine names it with the first part");
+  await world.click("Search");
+  assert.deepStrictEqual(world.words.slice(4), ["", "windows"]);
+});
+
+test("a question can be given up: the browser is told, and its connection is free", async () => {
+  const told = [], stop = new AbortController();
+  const RB = load(["app.js"], {fetch: async (path, init) => {
+    told.push([path, init.signal]);
+    return {ok: true, status: 200, headers: {get: () => "application/json"}, json: async () => ({})};
+  }});
+  await RB.api.get("/api/state", stop.signal);
+  await RB.api.get("/api/state");
+  assert.ok(told[0][1] === stop.signal && told[1][1] === undefined);
+});
+
+test("Find on a site: words of its own when nothing or only a part fits", async () => {
+  const world = await finder({[HUBS[0]]: []});
+  await world.click("Search");
+  assert.strictEqual(world.count(), "git.gtahub.st lists no project.");
+  world.type("Words to look for", "alder, windows");
+  await world.click("Search");
+  assert.strictEqual(world.count(), 'git.gtahub.st finds no project for "windows".');
+  assert.deepStrictEqual(world.says("Fake mode"), []);
+  const some = await finder({[HUBS[0]]: [projectOf("x/alder", {releases: 0})]});
+  some.fake = true;
+  some.type("Words to look for", "alder windows");
+  await some.click("Search");
+  assert.strictEqual(some.count(), '0 projects with all your words, from the 1 that git.gtahub.st finds for "windows". '
+    + "1 without a release is left out.");
+  assert.deepStrictEqual(some.says("Fake mode"), ["Fake mode: a constructed list; no site was asked."]);
+});
+
 test("Lab testing: Get it fills in another site's address and asks it nothing before Look up is pressed", async () => {
   const world = await releases(listed(FORGE), {repo: FORGE, wait: true});
   assert.deepStrictEqual([world.address().value, world.gets], [FORGE, []]);

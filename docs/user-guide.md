@@ -98,7 +98,7 @@ rbench" says only that: the runner, or you, may have set it).
 
 ### Add a runner
 
-"Add runner" opens a dialog with three tabs.
+"Add runner" opens a dialog with four tabs.
 
 **Pick program.** Choose the runner's `.exe`. If the game is running, **Use a game that is running** lists the
 running programs that rbench can fly and fills the path in for you; after adding it, close the game, because rbench
@@ -143,6 +143,32 @@ it and use "Pick program". What is different from GitHub:
   site allows. rbench says so and does not go on asking. When a site needs more than a minute for an answer, rbench
   stops waiting for it.
 
+**Find on a site.** A public site that runs Forgejo or Gitea has a list of its projects, and rbench can search it. Pick
+the site: `git.gtahub.st`, `codefloe.com`, a site that one of your runners comes from, or "another site", whose name you
+type. Type words or leave them out, and press "Search"; rbench asks a site nothing before that, and it does not search
+while a benchmark or a timed run is on. "Show more" goes on. Many projects may have no releases, so one press reads on
+until at least 50 more lines are there, or until it has read four more parts of the site's list, of 50 projects each.
+rbench does not check who is behind such a site: add only what you trust. Most projects there are no runners.
+
+- **What a line says.** The project's name, what it says of itself (shortened), its stars, its last change, and how many
+  releases it has, pre-releases among them. "fork" is a project made from another one, "copy" one that the site keeps as
+  a mirror or whose description says that it is a read-only copy or a mirror of an address elsewhere, and "archived" one
+  that its owner has closed.
+- **What is left out.** The site cannot leave out projects without releases, so rbench does it, as long as "Only
+  projects with releases" is on. The line above the list says how many projects of the site were read and how many of
+  them are left out for that.
+- **Words.** They are looked for in names, descriptions and topics. A project must have all of them: the site searches
+  for the longest one, and rbench looks for the others in what the site sends. When nothing there has them all, rbench
+  asks for the second longest. A site does not look at who owns a project, but rbench does: type the owner's name
+  together with a word of the project.
+- **Order.** Newest change first, most stars first, or by name. When the site has more projects than were read, rbench
+  asks it for the beginning of its list in the new order. Some sites sort names with capital letters first; rbench does
+  not, so "Show more" can also add lines between those you see.
+- **When the site does not answer**, what was read before stays, in the order you chose, and rbench says what is in the
+  way. A new search gives up the one before it, and so does closing the dialog.
+- **Look** opens "Download release" with the project's address and lists its releases. When it has only pre-releases,
+  switch on "Include pre-releases" there. The list is still there when you come back to the tab.
+
 **Build from source.** Paste a repository address and choose a ref: the newest release tag (default), the default
 branch, or a tag, branch or commit you type; rbench resolves it to a commit first. The preflight checks git,
 rustup and cargo, the Visual Studio 2022 Build Tools, the Windows SDK's `dxc.exe` and 5 GB of free disk; a missing tool
@@ -175,7 +201,7 @@ of the supported family with one profile, `larp-generic`: the prefix the program
 family shares, and the preset's settings checked against the program's own strings. A program that does not export its
 Direct3D 12 version, does not import the controller library or has no prefix is refused: rbench says in plain words
 why and what you can do instead, and gives the technical reason after "Details:". A runner that loads the
-controller library too late for rbench's flight is refused on all three tabs: rbench cannot fly it on the camera
+controller library too late for rbench's flight is refused on every tab: rbench cannot fly it on the camera
 route, but you can still measure it with a [timed run](#timed-run-any-runner-played-by-hand) (see
 [Troubleshooting](#troubleshooting)).
 

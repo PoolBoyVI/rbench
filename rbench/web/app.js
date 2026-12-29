@@ -268,8 +268,8 @@
   RB.ApiError = ApiError;
 
   const UNREAD = "rbench's engine gave an answer that cannot be read";
-  async function call(method, path, body) {
-    const init = {method, headers: {}, credentials: "same-origin", cache: "no-store"};
+  async function call(method, path, body, signal) {
+    const init = {method, headers: {}, credentials: "same-origin", cache: "no-store", signal};
     if (method !== "GET") init.headers["X-Rbench"] = "1";
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
@@ -297,7 +297,9 @@
   // Every call of the page goes through these, with the path written out (tests/test_web_static.py checks each
   // path against api.ROUTES).
   RB.api = {
-    get: path => call("GET", path),
+    // signal: an AbortSignal, for a question whose answer may take long and may no longer be wanted. The browser has
+    // only a few connections to rbench, and one that waits for nothing keeps the other parts of the page waiting.
+    get: (path, signal) => call("GET", path, undefined, signal),
     text: path => call("GET", path),
     post: (path, body) => call("POST", path, body),
     put: (path, body) => call("PUT", path, body),

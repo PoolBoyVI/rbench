@@ -1450,6 +1450,18 @@ class OtherSites(Base):
             self.assertEqual((library.name_for(self.cfg, REPO), library.name_for(self.cfg, self.THERE)),
                              ("alder", "alder (forge.example.org)"))
 
+    def test_a_list_without_stable_releases_names_the_way_to_the_others(self):
+        self.publish(ff.release("v0.8.0-rc1", prerelease=True))
+        listed = library.list_releases(self.cfg, self.THERE)
+        self.assertEqual((listed["releases"], listed["note"]),
+                         ([], "this repository has no stable releases: switch on \"Include pre-releases\" to see "
+                              "whether it has others, or build it from source"))
+        listed = library.list_releases(self.cfg, self.THERE, include_pre=True)
+        self.assertEqual((len(listed["releases"]), listed["note"]), (1, None))
+        self.publish()
+        listed = library.list_releases(self.cfg, self.THERE, include_pre=True)
+        self.assertEqual(listed["note"], "this repository has no releases; build it from source instead")
+
     def test_the_list_says_where_the_files_of_a_release_without_files_are(self):
         link = "Get it [here](https://%s/releases/download/v1.2.0/alder-win64.zip)." % self.HUB
         self.publish(ff.release("v1.2.0", body=link), ff.release("v1.1.0", body="Soon."), self.one("v1.0.0"))

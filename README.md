@@ -168,6 +168,12 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
   the release has a checksum file. "Download and add" allows the download from these hosts and from no other. An update
   from the same hosts asks nothing new; when another host has the file, rbench asks first. When a release has no files
   and its text links to them on another site, rbench names that site and looks there only when you press the button.
+- **Find on a site.** Search such a site for projects: `git.gtahub.st`, `codefloe.com`, a site that one of your runners
+  comes from, or another one that you name. Type words or leave them out, and press "Search"; before that rbench asks
+  the site nothing. You see each project's name, what it says of itself, its stars, its last change and how many
+  releases it has. Projects without releases are left out until you switch "Only projects with releases" off. "Look"
+  opens a project's releases under Download release. Most projects on such a site are no runners, and rbench checks none
+  of them: add only what you trust.
 - **Build from source.** Paste a repository address of either kind and choose a tag, branch or commit (the newest
   release tag by default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools,
   the Windows SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
@@ -348,7 +354,7 @@ graphics driver settings) except the NVIDIA profile when you apply it.
 | Host | What for | When |
 | --- | --- | --- |
 | GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
-| The sites you add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | releases, source files and updates of these runners | when you look up, add or update such a runner; update checks at the same times as for GitHub; none during a run |
+| The sites you search or add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | a site's list of projects; releases, source files and updates of these runners | when you press Search for a site, or look up, add or update such a runner; update checks at the same times as for GitHub; no search and no update check during a run |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |

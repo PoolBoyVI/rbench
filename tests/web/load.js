@@ -46,7 +46,7 @@ function load(files, extra) {
   const window = {document, addEventListener() {}, location: {hash: "", origin: "http://127.0.0.1:1"},
                   sessionStorage: {getItem: () => null, setItem() {}, removeItem() {}}, history: {replaceState() {}},
                   navigator: {}, setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
-                  console, URLSearchParams, Map, Set, Node, EventSource: function EventSource() {},
+                  console, URLSearchParams, AbortController, Map, Set, Node, EventSource: function EventSource() {},
                   fetch: async () => { throw new Error("no network in a test"); }};
   Object.assign(window, extra || {});
   window.window = window;

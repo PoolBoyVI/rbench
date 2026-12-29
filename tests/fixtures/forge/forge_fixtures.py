@@ -9,6 +9,7 @@ nothing reaches a network. SITE and HUB run Forgejo; STORE keeps files for HUB, 
     sites = Sites().use(test)                            # until the test ends
     sites.publish(SITE, "example-owner/alder", [release("v1.0.0", {"alder-win64.zip": data})])
     sites.publish(HUB, ..., store=STORE)
+    sites.lists(SITE, "limit=50&page=1&sort=updated&order=desc", [project("o/alder")], total=1551, more=True)
     sites.hosts()                                        # the hosts that were asked, in order
 
 Standard library only.
@@ -37,6 +38,14 @@ def release(tag, files=None, prerelease=False, published="2026-03-01T10:00:00Z",
     """One release: files is {name: bytes}, published at its own address by Sites.publish."""
     return {"tag": tag, "files": dict(files or {}), "prerelease": prerelease, "published": published, "body": body,
             "number": number}
+
+
+def project(name, **more):
+    """One project of a site's list."""
+    return dict({"id": 7, "full_name": name, "name": name.split("/")[1], "owner": {"login": name.split("/")[0]},
+                 "description": "A constructed project.", "stars_count": 3, "release_counter": 2, "has_releases": True,
+                 "updated_at": "2026-03-01T10:00:00Z", "fork": False, "mirror": False, "archived": False,
+                 "private": False, "topics": [], "avatar_url": "https://forge.example.org/avatars/7"}, **more)
 
 
 class Sites(ReplayTransport):
@@ -97,6 +106,16 @@ class Sites(ReplayTransport):
             url = there
         self.add(url, 200, {"Content-Type": "application/octet-stream", "Content-Length": str(len(data)),
                             "ETag": '"constructed"'}, data)
+
+    def lists(self, host, asked, projects, total=None, more=False):
+        """One page of the list of a site's projects, for exactly these words of the request."""
+        at = "https://%s/api/v1" % host
+        self.json(at + "/version", {"version": VERSION})
+        headers = dict(JSON, **{"X-Total-Count": str(len(projects) if total is None else total)})
+        if more:
+            headers["Link"] = '<%s/repos/search?page=2>; rel="next",<%s/repos/search?page=9>; rel="last"' % (at, at)
+        self.add("%s/repos/search?%s" % (at, asked), 200, headers,
+                 json.dumps({"ok": True, "data": projects}).encode("utf-8"))
 
     def refs(self, host, repo, body):
         self.add("https://%s/%s.git/info/refs?service=git-upload-pack" % (host, repo), 200,

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The rbench contributors
-// Runners (design 4, 6): one card per runner with its builds, and the Add runner dialog with its three ways in
-// (pick a program, download a release, build from source). Adding, updating and building run as tasks with progress
-// and Cancel. A release comes from GitHub or from another site; of such a site the user reads which hosts give the file
-// and agrees to them before anything is downloaded.
+// Runners (design 4, 6): one card per runner with its builds, and the Add runner dialog with its ways in (pick a
+// program, download a release, find a project on a site and look at its releases, build from source). Adding, updating
+// and building run as tasks with progress and Cancel. A release comes from GitHub or from another site; of such a site
+// the user reads which hosts give the file and agrees to them before anything is downloaded.
 "use strict";
 (function () {
   const RB = window.RB;
@@ -338,6 +338,171 @@
     }
   }
 
+  // Find on a site: what is set there stays for the next time the dialog is opened (not over a reload). list is what a
+  // site gave, while the dialog is open; run is the search that was started last, with the list it reads for. That is
+  // another one until the site has answered: a site that does not answer takes nothing away that was read. draw shows
+  // both.
+  const LINES = 50, ASKS = 4;             // a press adds this many lines, or reads so many parts of a site's list
+  const SITES = ["git.gtahub.st", "codefloe.com"];
+  const SORTS = [["updated", "Newest change first"], ["stars", "Most stars first"], ["name", "By name"]];
+  const finding = {site: SITES[0], typed: "", words: "", sort: "updated", released: true, list: null, run: null,
+                   draw() {}};
+  const sameText = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+  const up = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  // The site sorts what it sends, by rules of its own (capital letters first, for example), and its list moves on
+  // between two answers. So what was read is put in order here, and a project that comes twice is one line.
+  const ORDER = {updated: (a, b) => up(b.updated_utc, a.updated_utc), stars: (a, b) => b.stars - a.stars,
+                 name: (a, b) => up(a.name.toLowerCase(), b.name.toLowerCase())};
+  const readSoFar = list => [...list.projects.values()].sort(ORDER[finding.sort]);
+  const linesOf = list => readSoFar(list).filter(p => !finding.released || p.releases);
+
+  // One search at a time: the one before it is given up, and so is the last one when the dialog closes.
+  const stopFinding = () => {
+    if (finding.run) finding.run.stop.abort();
+    finding.run = null;
+  };
+
+  // The next lines of a list. The site cannot leave out projects without releases, so one answer may bring few lines
+  // or none: it is asked for the next part of its list until there are enough.
+  async function readOn(list) {
+    stopFinding();
+    const run = finding.run = {list, stop: new AbortController(), busy: true, problem: null};
+    const wanted = linesOf(list).length + LINES;
+    finding.draw();
+    try {
+      for (let i = 0; i < ASKS && list.more && linesOf(list).length < wanted; i += 1) {
+        const answer = await RB.api.get(`/api/github/projects?site=${enc(list.site)}&words=${enc(list.words)}`
+          + `&sort=${list.sort}&page=${list.pages + 1}&word=${enc(list.word)}`, run.stop.signal);
+        if (finding.run !== run) return;
+        for (const p of answer.projects) {
+          const key = p.repo.toLowerCase();
+          if (!list.projects.has(key)) list.projects.set(key, p);
+        }
+        Object.assign(list, {site: answer.site, word: answer.word, total: answer.total, more: answer.more,
+                             fake: answer.fake, pages: list.pages + 1, read: list.read + answer.read});
+        finding.list = list;
+        finding.draw();
+      }
+    } catch (error) { run.problem = error; }
+    run.busy = false;
+    if (finding.run === run) finding.draw();
+  }
+
+  // What the list holds and what it leaves out, in one line.
+  function foundWords(list, lines) {
+    const {site, word, words, read, total, more} = list, left = list.projects.size - lines.length;
+    if (!read) return word ? `${site} finds no project for "${word}".` : `${site} lists no project.`;
+    const several = words.split(/[\s,]+/).filter(Boolean).length > 1;
+    const part = !more ? `the ${read}` : `the first ${read}${RB.num(total) ? ` of ${total}` : ""}`;
+    return `${RB.plural(lines.length, "project")}${several ? " with all your words" : ""}, from ${part} `
+      + `${word ? `that ${site} finds for "${word}"` : `on ${site}`}.`
+      + (left ? ` ${left} without a release ${left === 1 ? "is" : "are"} left out.` : "");
+  }
+
+  function findTab(ctx, body, _done, prefill, go) {
+    const hosts = (RB.data.runners || []).map(r => RB.hostOf((r.source || {}).repo)).filter(Boolean);
+    const sites = [...new Set(SITES.concat(hosts))].map(host => [host, host]).concat([["", "another site"]]);
+    if (!sites.some(([host]) => host === finding.site)) finding.site = SITES[0];     // its runner was removed
+    const typed = h("input", {type: "text", "aria-label": "Name of the site", placeholder: "name of the site",
+                              value: finding.typed, oninput: () => { finding.typed = typed.value; }});
+    const site = RB.select("Site", sites, finding.site, value => {
+      finding.site = value;
+      typed.classList.toggle("hidden", !!value);
+      if (!value) typed.focus();
+    });
+    typed.classList.toggle("hidden", !!finding.site);
+    const words = h("input", {type: "text", "aria-label": "Words to look for", maxlength: 100, value: finding.words,
+                              placeholder: "words to look for, or nothing for all",
+                              oninput: () => { finding.words = words.value; }});
+    const start = (at, text) => {
+      const wanted = {site: at.trim(), words: text.trim(), sort: finding.sort}, {run} = finding;
+      if (!wanted.site) { typed.focus(); return; }
+      if (run && run.busy && Object.keys(wanted).every(key => run.list[key] === wanted[key])) return;  // a double click
+      readOn(Object.assign(wanted, {word: "", projects: new Map(), pages: 0, read: 0, more: true}));
+    };
+    const search = () => start(finding.site || finding.typed, finding.words);
+    for (const input of [typed, words]) input.addEventListener("keydown", ev => { if (ev.key === "Enter") search(); });
+    const sort = RB.select("Order", SORTS, finding.sort, value => {
+      const {list, run} = finding, last = run ? run.list : list;
+      finding.sort = value;
+      if (!last) return;
+      // What was read is put in the new order at once. When there is more, the site has the beginning in that order.
+      if (list && ["site", "words"].every(key => list[key] === last[key]) && (!list.more || list.sort === value)) {
+        stopFinding();
+        finding.draw();
+      } else start(last.site, last.words);
+    });
+    const released = RB.switchEl("Only projects with releases", finding.released,
+      value => { finding.released = value; finding.draw(); });
+
+    // A line of a list stays the same one when others come before it or after it, and keeps the keys.
+    const rows = new Map();
+    let drawn = null;
+    const mine = p => (RB.data.runners || []).some(r => sameText((r.source || {}).repo, p.repo));
+    const rowOf = p => h("tr", null,
+      h("td", null, h("div", {class: "row tight"}, h("b", {class: "break"}, p.name),
+        p.fork ? h("span", {class: "tag", title: "Made from another project"}, "fork") : null,
+        p.copy ? h("span", {class: "tag", title: "A copy of a project on another site"}, "copy") : null,
+        p.archived ? h("span", {class: "tag", title: "Its owner has closed it: nothing new comes"}, "archived") : null,
+        mine(p) ? h("span", {class: "tag"}, "in your library") : null),
+        p.about ? h("div", {class: "sub small break"}, p.about) : null),
+      h("td", {class: "num"}, String(p.stars)), h("td", {class: "sub"}, RB.stamp(p.updated_utc)),
+      h("td", {class: "num"}, p.releases ? String(p.releases) : h("span", {class: "tag warn"}, "none")),
+      h("td", null, RB.button("Look", () => {
+        go("release", Object.assign({}, prefill, {repo: p.address, wait: false}));
+        const [first] = body.querySelectorAll("input");         // this button goes with the list
+        if (first) first.focus();
+      }, "small", {"aria-label": `Look at the releases of ${p.name}`})));
+    const count = h("p", {class: "muted small", "aria-live": "polite"}), tbody = h("tbody");
+    const above = slot(), said = slot("mt8");
+    const table = h("div", {class: "table-wrap"}, h("table", null, h("thead", null, h("tr", null,
+      h("th", null, "Project"), h("th", {class: "num"}, "Stars"), h("th", null, "Changed (UTC)"),
+      h("th", {class: "num"}, "Releases"), h("th", null, ""))), tbody));
+    const more = RB.button("Show more", () => { if (!finding.run || !finding.run.busy) readOn(finding.list); });
+    const asking = h("span", {class: "muted small"}), below = h("div", {class: "row mt12"}, more, asking);
+    const problemOf = (run, title, then) => (run && run.problem ? [RB.errorBox(run.problem, title),
+      run.problem.extra && run.problem.extra.way === "pick" ? h("div", {class: "row mt8"},
+        RB.button("Pick a program you downloaded", () => go("pick", prefill), "small")) : null,
+      then ? h("p", {class: "small mt8"}, then) : null] : null);
+    finding.draw = () => {
+      // anew: a search without an answer yet. What is to say of it stands above the list, which is the one before it.
+      const {list, run} = finding, anew = run && run.list !== list ? run : null;
+      const lines = list ? linesOf(list) : [], keys = document.activeElement, inside = tbody.contains(keys);
+      if (drawn !== list) rows.clear();
+      drawn = list;
+      for (const p of lines) if (!rows.has(p.repo)) rows.set(p.repo, rowOf(p));
+      fill(tbody, lines.map(p => rows.get(p.repo)));
+      table.hidden = !lines.length;
+      const busy = run && run.busy ? `Asking ${run.list.site}...` : "";
+      count.textContent = [list ? foundWords(list, lines) : "", anew ? busy : ""].filter(Boolean).join(" ");
+      more.hidden = !list || !list.more || !!anew;
+      RB.hold(more, !!busy);
+      asking.textContent = more.hidden ? "" : busy || "New lines take their place in the order you chose.";
+      fill(above, problemOf(anew, "The projects could not be listed",
+        lines.length ? "The list below is what was read before, in the order you chose." : null));
+      fill(said,
+        list && list.fake ? h("p", {class: "note"}, "Fake mode: a constructed list; no site was asked.") : null,
+        problemOf(anew ? null : run, "The list could not be read on"));
+      // The keys stay on their line. When its list is gone they go to the first one of the new list, and at the end of
+      // a list, where "Show more" goes, to the last one.
+      if (tbody.contains(keys)) keys.focus({preventScroll: true});
+      else if (lines.length && (inside || (keys === more && more.hidden))) {
+        tbody.children[inside ? 0 : lines.length - 1].querySelectorAll("button")[0].focus({preventScroll: true});
+      }
+    };
+    table.hidden = more.hidden = true;
+    fill(body,
+      h("div", {class: "field"}, h("label", null, "Site"), h("div", {class: "input-row"}, site, typed, words,
+        RB.button("Search", search, "primary")),
+        h("p", {class: "note"}, "A public site that runs Forgejo or Gitea. rbench asks it nothing before you press "
+          + "Search. Words are looked for in the names and descriptions of projects, and an owner's name is found "
+          + "only together with such a word. Most projects there are no runners.")),
+      h("div", {class: "row"}, sort, released),
+      h("p", {class: "small mt12"}, h("b", null, NOT_KNOWN)),
+      above, count, table, said, below);
+    finding.draw();
+  }
+
   const SOURCE_NOTICE = "Building runs this project's own build scripts on this PC with your rights; build only projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.";
   const noticeOf = plan => (plan && typeof plan.notice === "string" && plan.notice) || SOURCE_NOTICE;
   // A plan's commands are {step, argv, cwd, network, text} (older answers: a string or an argv list).
@@ -412,15 +577,16 @@
     if (prefill && prefill.repo) repo.value = prefill.repo;
   }
 
-  // tab: "pick" | "release" | "source"; onAdded() after a runner was added. prefill: {repo, name} to fill in, the
-  // dialog's title, and next {text, go(id)}: what the end of the dialog offers with the runner that was added.
+  // tab: "pick" | "release" | "find" | "source"; onAdded() after a runner was added. prefill: {repo, name} to fill in,
+  // the dialog's title, and next {text, go(id)}: what the end of the dialog offers with the runner that was added.
   RB.openAddRunner = (tab, onAdded, prefill) => {
     // The dialog's tasks follow the event stream through a context of their own, closed with the dialog.
     const ctx = {alive: true, offs: [], on(fn) { const off = RB.subscribe(batch => { if (this.alive) fn(batch); }); this.offs.push(off); return off; },
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
     const body = h("div");
     const next = (prefill && prefill.next) || null;
-    const names = [["pick", "Pick program"], ["release", "Download release"], ["source", "Build from source"]];
+    const names = [["pick", "Pick program"], ["release", "Download release"], ["find", "Find on a site"],
+                   ["source", "Build from source"]];
     const done = async record => {
       await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
       if (record && record.status === "ok") {
@@ -445,7 +611,8 @@
       current = id;
       for (const b of buttons) b.setAttribute("aria-selected", b.dataset.tab === id ? "true" : "false");
       for (const b of buttons) b.tabIndex = b.dataset.tab === id ? 0 : -1;
-      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, filled || prefill, show);
+      const tabs = {pick: pickTab, release: releaseTab, find: findTab, source: sourceTab};
+      tabs[id](ctx, body, done, filled || prefill, show);
     };
     const buttons = names.map(([id, text]) => {
       const b = h("button", {type: "button", role: "tab", "data-tab": id, "aria-selected": "false"}, text);
@@ -460,7 +627,12 @@
     });
     RB.modal(h("div", null, h("div", {class: "card-h flat"}, h("h1", null, (prefill && prefill.title) || "Add runner"), RB.button("Close", RB.closeModal, "ghost", {"aria-label": "Close"})),
       h("div", {class: "mtabs", role: "tablist", "aria-label": "How to add the runner"}, buttons), body),
-      {label: "Add runner", onClose: () => { ctx.alive = false; for (const off of ctx.offs) off(); }});
+      {label: "Add runner", onClose: () => {
+        ctx.alive = false;
+        for (const off of ctx.offs) off();
+        stopFinding();
+        finding.list = null;                // the next time it would no longer be what the site has
+      }});
     show(names.some(n => n[0] === tab) ? tab : "pick");
     buttons.find(b => b.dataset.tab === (tab || "pick")).focus();
   };

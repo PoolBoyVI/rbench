@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "forge"))
 
-from forge_fixtures import HUB, JSON, MISSING, QUOTA_PAGE, SITE, STORE, Sites, release  # noqa: E402
+from forge_fixtures import HUB, JSON, MISSING, QUOTA_PAGE, SITE, STORE, Sites, project, release  # noqa: E402
 from rbench import fetch, forge, github  # noqa: E402
 
 PATH = "example-owner/alder"
@@ -89,6 +89,21 @@ class Addresses(unittest.TestCase):
                 with self.assertRaises(github.BadRepo) as caught:
                     github.parse_repo("https://forge.example.org" + path)
                 self.assertIn("forge.example.org", str(caught.exception))
+
+    def test_a_site_by_its_name_or_by_any_address_on_it(self):
+        for text in ("forge.example.org", " https://Forge.Example.org/ ", "https://forge.example.org/explore/repos?q=x",
+                     "forge.example.org/example-owner/alder", "HTTP://forge.example.org", "http://forge.example.org/x"):
+            with self.subTest(text=text):
+                self.assertEqual(github.parse_site(text), SITE)
+        for text, said in (("", "type the name of a site, such as codefloe.com"), (None, "type the name of a site"),
+                           ("ftp://forge.example.org", "this is not the address of a public site: ftp://forge."),
+                           ("192.0.2.7", "without a port or a user name"), ("nas.local", "not the address of a public"),
+                           ("forge.example.org:8443", "without a port"), ("alder birch", "not the address of a public"),
+                           ("github.com", "rbench does not search GitHub"), ("https://www.github.com/x", "under Downl"),
+                           ("gist.github.com", "rbench does not search GitHub")):
+            with self.subTest(text=text), self.assertRaises(github.BadRepo) as caught:
+                github.parse_site(text)
+            self.assertIn(said, str(caught.exception))
 
     def test_where_the_files_of_a_release_without_files_are(self):
         link = "https://%s/releases/download/v1.0.0/%s"
@@ -271,6 +286,129 @@ class Asking(Case):
         self.sites.add("%s/repos/%s" % (API, PATH), 404, JSON, MISSING)
         self.assertEqual(self.refused(github.NotFound, github.latest_tag, REPO),
                          "example-owner/alder was not found on forge.example.org, or it is private")
+
+    def test_a_page_of_the_sites_projects(self):
+        self.sites.lists(SITE, "limit=50&page=1&sort=updated&order=desc", [
+            project(PATH, description="Mods\n and \u202emore", avatar_url="https://hub.example.net/x.png"),
+            project("someone/Birch.2", description=None, stars_count=0, release_counter=0, fork=True, archived=True),
+            project("copies/spruce", mirror=True, updated_at="2026-03-01T01:30:00+02:00"),
+            project("copies/rowan", description="Read-only copy of example.com/x/rowan", topics=None),
+            project("copies/juniper", description="Frozen read-only copy of example.com/x", has_releases=False),
+            project("copies/alder", description="For Windows. Mirror of example.com/x/alder (full history there)"),
+            project("copies/birch", description="Runs a mirror of the game's menu, and/or a read-only copy of it")],
+            total=1551, more=True)
+        found = github.projects("https://forge.example.org/explore")
+        self.assertEqual((found["site"], found["word"], found["read"], found["total"], found["more"]),
+                         (SITE, "", 7, 1551, True))
+        self.assertEqual(found["projects"][0], {
+            "repo": REPO, "address": "https://" + REPO, "name": PATH, "about": "Mods and more", "stars": 3,
+            "updated_utc": "2026-03-01T10:00:00Z", "releases": 2, "fork": False, "copy": False, "archived": False})
+        shown = [[one[key] for key in ("name", "about", "stars", "updated_utc", "releases", "fork", "copy", "archived")]
+                 for one in found["projects"][1:5]]
+        self.assertEqual(shown, [
+            ["someone/Birch.2", "", 0, "2026-03-01T10:00:00Z", 0, True, False, True],
+            ["copies/spruce", "A constructed project.", 3, "2026-02-28T23:30:00Z", 2, False, True, False],
+            ["copies/rowan", "Read-only copy of example.com/x/rowan", 3, "2026-03-01T10:00:00Z", 2, False, True, False],
+            # its page of releases is switched off
+            ["copies/juniper", "Frozen read-only copy of example.com/x", 3, "2026-03-01T10:00:00Z", 0, False, True,
+             False]])
+        self.assertEqual([one["copy"] for one in found["projects"][5:]], [True, False], "a copy of a project says so")
+        self.assertEqual(self.sites.hosts(), [SITE, SITE], "its kind and its list, and no picture")
+
+    def test_the_order_and_the_word_that_a_site_is_asked_for(self):
+        for sort, asked in (("updated", "sort=updated&order=desc"), ("stars", "sort=stars&order=desc"),
+                            ("name", "sort=alpha&order=asc")):
+            self.sites.lists(SITE, "limit=50&page=3&" + asked, [project(PATH)])
+            found = github.projects(SITE, " , ", sort, 3)
+            self.assertEqual((len(found["projects"]), found["total"], found["more"]), (1, 1, False))
+        # The site takes several words for one text with a space in it, and a comma for "or".
+        asked = "limit=50&page=1&sort=updated&order=desc&q=%s&includeDesc=true"
+        self.sites.lists(SITE, asked % "windows", [
+            project("example-owner/alder", description="Runs on Windows."),
+            project("example-owner/birch", description="For Windows, a fork of ALDER."),
+            project("example-owner/spruce", description="For Windows.", topics=["alder-mod"]),
+            project("example-owner/rowan", description="For Windows." + " " * 3000 + "Not alder."),
+            project("example-owner/juniper", description="For Windows.")], total=77)
+        for words in ("Alder windows", "windows,alder ", "alder  Windows alder"):
+            found = github.projects(SITE, words)
+            self.assertEqual([one["name"][14:] for one in found["projects"]], ["alder", "birch", "spruce", "rowan"])
+            self.assertEqual((found["word"], found["read"], found["total"]), ("windows", 5, 77), "what the site sent")
+        self.sites.lists(SITE, asked % "f%C3%B6hre%26q%3D", [])
+        self.assertEqual(github.projects(SITE, "F\u00f6hre&q=")["projects"], [])
+        self.sites.json(API + "/repos/search?" + asked % "alder", {"ok": True, "data": None})
+        found = github.projects(SITE, "alder")
+        self.assertEqual((found["projects"], found["read"], found["total"], found["more"]), ([], 0, None, False))
+        self.sites.lists(SITE, "limit=50&page=9&sort=updated&order=desc", [], total=1551, more=True)
+        self.assertFalse(github.projects(SITE, page=9)["more"], "a part with nothing in it is the end")
+
+    def test_a_word_that_is_an_owners_name_does_not_hide_the_project(self):
+        # The site does not look at who owns a project, and it is asked for the longest word first.
+        def lists(word, *found, page=1, **more):
+            self.sites.lists(SITE, "limit=50&page=%d&sort=updated&order=desc&q=%s&includeDesc=true" % (page, word),
+                             list(found), **more)
+
+        def words_of(text, **asked):
+            self.sites.asked.clear()
+            found = github.projects(SITE, text, **asked)
+            sent = [path.split("&q=")[1].split("&")[0] for path in self.sites.paths() if "&q=" in path]
+            return sent, found["word"], [one["name"] for one in found["projects"]]
+        lists("alder", project(PATH), project("someone/alder"), project("someone/alder-2"), total=70, more=True)
+        lists("alder", project("someone/alder-3"), page=2, total=70)
+        lists("someone", total=0)
+        lists("example-owner", project("another/rowan", description="Thanks to example-owner."), total=1)
+        both = ["alder"], "alder", ["someone/alder", "someone/alder-2"]
+        self.assertEqual(words_of("someone alder"), (["someone"] + both[0],) + both[1:])
+        self.assertEqual(words_of("alder example-owner"), (["example-owner", "alder"], "alder", [PATH]),
+                         "also when the longest word finds others")
+        self.assertEqual(words_of("someone alder", page=2, word="alder"), (["alder"], "alder", ["someone/alder-3"]))
+        # Two words are tried and no more; and a list that goes on may still have what is looked for.
+        self.assertEqual(words_of("someone example-owner at"), (["example-owner", "someone"], "someone", []))
+        lists("example-owner", project("another/rowan"), total=99, more=True)
+        self.assertEqual(words_of("alder example-owner"), (["example-owner"], "example-owner", []))
+        self.assertEqual(words_of("someone someone"), (["someone"], "someone", []), "one word, asked for once")
+
+    def test_a_project_that_rbench_could_not_look_up_is_left_out(self):
+        asked, long = "limit=50&page=1&sort=updated&order=desc", "a" * 60
+        self.sites.lists(SITE, asked, [project(name) for name in (
+            "example-owner/al\u202eder", "example-owner/alder\n", "example-owner/alder.git", "explore/repos",
+            "example-owner/a b", "../alder", "example-owner/alder/x", long + "/" + long, PATH)])
+        found = github.projects(SITE)
+        self.assertEqual(([one["name"] for one in found["projects"]], found["read"]), ([PATH], 9))
+        # Nor does a site fill the page: 50 projects at a time, and a short line of what each says of itself.
+        self.sites.lists(SITE, asked, [project("o/p%d" % number, description="word " * 9999) for number in range(300)])
+        found = github.projects(SITE)
+        self.assertEqual((len(found["projects"]), found["read"], len(found["projects"][0]["about"])), (50, 50, 202))
+        self.assertTrue(found["projects"][0]["about"].endswith("word word..."))
+
+    def test_a_list_of_projects_that_cannot_be_read_is_one_plain_sentence(self):
+        asked = "limit=50&page=1&sort=updated&order=desc"
+        self.sites.lists(SITE, asked, [])
+        for data in ([1], ["x"], 5, "text", {"a": 1}, [project(PATH, stars_count="3")],
+                     [project(PATH, stars_count=True)], [project(PATH, stars_count=10 ** 400)],
+                     [project(PATH, release_counter=-1)], [{"full_name": PATH}],
+                     [project(PATH, updated_at=5)], [project(PATH, updated_at="2026-03-01T10:00:00")],
+                     [project(PATH, updated_at="0001-01-01T00:00:00+02:00")], [project(PATH, description=5)]):
+            with self.subTest(data=str(data)[:80]):
+                self.sites.json("%s/repos/search?%s" % (API, asked), {"ok": True, "data": data})
+                self.assertEqual(self.refused(github.ApiError, github.projects, SITE),
+                                 "forge.example.org sent an answer that rbench cannot read")
+        self.sites.json("%s/repos/search?%s" % (API, asked), [])
+        self.assertIn("rbench cannot read", self.refused(github.ApiError, github.projects, SITE))
+        self.sites.add("%s/repos/search?%s" % (API, asked), 403, {}, b"")
+        self.assertIn("does not show its projects to rbench", self.refused(forge.NotForge, github.projects, SITE))
+
+    def test_only_a_site_of_this_kind_is_asked_for_its_projects(self):
+        self.sites.add(API + "/version", 200, {"Content-Type": "text/html"}, b"<html>")
+        self.assertIn("does not answer as a site that runs Forgejo or Gitea",
+                      self.refused(forge.NotForge, github.projects, SITE))
+        self.assertEqual(self.sites.paths(), [SITE + "/api/v1/version"])
+        self.sites.lists(SITE, "limit=50&page=1&sort=updated&order=desc", [])
+        self.sites.add(API + "/repos/search?limit=50&page=2&sort=updated&order=desc", 429, {"Retry-After": "90"}, b"")
+        github.projects(SITE)
+        self.sites.asked.clear()
+        for _press in range(3):
+            self.assertIn("request limit", self.refused(github.RateLimited, github.projects, SITE, "", "updated", 2))
+        self.assertEqual(len(self.sites.asked), 1, "it is left alone for as long as it asks for")
 
     def test_branches_and_tags_by_git(self):
         sha = "0123456789abcdef0123456789abcdef01234567"

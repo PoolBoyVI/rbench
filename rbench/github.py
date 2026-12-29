@@ -154,6 +154,20 @@ def _other_site(raw):
     return host, urllib.parse.urlsplit(address).path
 
 
+def parse_site(text):
+    """The host of a site from its name or from any address on it ("codefloe.com", "https://codefloe.com/explore", also
+    with http: rbench asks with https all the same); BadRepo for GitHub, and for what is no public site."""
+    raw = str(text or "").strip()
+    host = public_url_host(re.sub("(?i)^http:", "https:", raw) if "://" in raw else "https://" + raw)
+    if host is None:
+        raise BadRepo("this is not the address of a public site: %s. Type its name, such as codefloe.com, without a "
+                      "port or a user name" % raw if raw else "type the name of a site, such as codefloe.com")
+    if ("." + host).endswith((".github.com", ".githubusercontent.com")):
+        raise BadRepo("rbench does not search GitHub. Look for the project there in your browser, and paste its "
+                      "address under Download release")
+    return host
+
+
 def parse_url(text):
     """{repo, tag, ref} from what a user pastes. repo is "o/r" for https://github.com/o/r (also with .git, /releases,
     /releases/tag/<tag>, /tree/<ref>, /commit/<sha>, a query or a fragment), github.com/o/r, the SSH clone
@@ -531,8 +545,9 @@ class Client:
         """The typed error for an answer that is not a success."""
         return answer_error(status, headers, body, what, self.name)
 
-    def get_json(self, path, what):
-        """The JSON answer of GET <api><path>, from the cache when it is fresh or GitHub says 304."""
+    def get_json(self, path, what, seen=None):
+        """The JSON answer of GET <api><path>, from the cache when it is fresh or GitHub says 304. seen: a dict that
+        takes the headers of an answer that did not come from the cache."""
         url = self.api + path
         entry = self._cache_read(url)
         now = time.time()
@@ -560,6 +575,8 @@ class Client:
         finally:
             response.close()
         if status == 200:
+            if seen is not None:
+                seen.update(response.headers)
             try:
                 data = json.loads(body.decode("utf-8"))
             except (ValueError, RecursionError):
@@ -819,13 +836,21 @@ def configure(new_client):
 def site(repo):
     """The client of the site a repository is on, one for each site as long as rbench runs."""
     host = host_of(repo)
-    if host is None:
-        return client()
+    return client() if host is None else site_at(host)
+
+
+def site_at(host):
+    """The client of another site than GitHub, by its host."""
     from . import forge
     with _lock:
         if host not in _others:
             _others[host] = forge.Forge(host)
         return _others[host]
+
+
+def projects(host, words="", sort="updated", page=1, word=""):
+    """What another site than GitHub has: one page of its list of projects (forge.Forge.projects)."""
+    return site_at(parse_site(host)).projects(words, sort, page, word)
 
 
 def repo_info(repo):

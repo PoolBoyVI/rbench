@@ -1120,7 +1120,9 @@ def list_releases(cfg, repo, include_pre=False):
         entries.append(entry)
     note = None
     if not entries:
-        note = "this repository has no %sreleases; build it from source instead" % ("" if include_pre else "stable ")
+        note = "this repository has no releases; build it from source instead" if include_pre else \
+            "this repository has no stable releases: switch on \"Include pre-releases\" to see whether it has " \
+            "others, or build it from source"
     return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note}
 
 
