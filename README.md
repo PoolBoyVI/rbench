@@ -74,7 +74,8 @@ You need:
    Quality). On AMD and Intel cards rbench uses preset b (the title's own upscaler) and marks every result "graphics
    vendor not verified".
 5. **Runners**: the programs that run the title and that you want to compare, as an `.exe` you already have, or as
-   a public GitHub repository (its newest release, or built from source).
+   a public repository (its newest release, or built from source), on GitHub or on a public site that runs Forgejo or
+   Gitea, such as codefloe.com.
 6. **Only to build a runner from source:** git, rustup with cargo, the Visual Studio 2022 Build Tools (C++ x64) and
    the Windows SDK, installed by you. rbench names what is missing and never installs a toolchain itself.
 
@@ -155,15 +156,21 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
 - **Pick program.** Choose a runner `.exe` you already have. rbench inspects it without starting it (a 64-bit
   runner program of a family rbench can fly), finds its shader folder if it has one, and copies the program and its
   files into its library. Your original folder is only read.
-- **GitHub release.** Paste a repository address such as `https://github.com/<owner>/<repo>` (or `owner/repo`).
+- **Download release.** Paste a repository address such as `https://github.com/<owner>/<repo>` (or `owner/repo`).
   rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use; nothing is
   downloaded before you press "Download and add". It downloads only from GitHub's own hosts, checks the size and the
   SHA-256 that GitHub and the release publish, unpacks safely and keeps only the runner's files. Installers are never
   run. rbench looks for newer releases when it starts and when you press "Check for updates"; "Update" adds one as a
   new build and keeps the old one.
-- **Build from source.** Paste a repository address and choose a tag, branch or commit (the newest release tag by
-  default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools, the Windows
-  SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
+- **From another site.** The address may also be on a public site that runs Forgejo or Gitea, such as
+  `https://codefloe.com/<owner>/<repo>`. rbench does not check who is behind such a site: add only what you trust.
+  Before the download it names the hosts that the file comes from and what it can check: the size, and the SHA-256 when
+  the release has a checksum file. "Download and add" allows the download from these hosts and from no other. An update
+  from the same hosts asks nothing new; when another host has the file, rbench asks first. When a release has no files
+  and its text links to them on another site, rbench names that site and looks there only when you press the button.
+- **Build from source.** Paste a repository address of either kind and choose a tag, branch or commit (the newest
+  release tag by default). rbench checks your tools first (git, rustup and cargo, the Visual Studio 2022 Build Tools,
+  the Windows SDK's `dxc.exe`, 5 GB of free disk) and shows the exact commands before anything runs: `git clone`,
   `rustup toolchain install` (only when the project's toolchain is missing), `cargo fetch --locked` and
   `cargo build --release --locked --offline`. The build runs with your normal rights; Cancel stops the whole build,
   and nothing enters the library unless the build succeeded and passed the checks. A build never runs during a
@@ -183,8 +190,8 @@ The [PortWatch Lab](https://portwatch-vi.xyz/lab/) is a community tracker that c
 Lab testing tab shows the runners it is testing now, with the Lab's own figures: how far testers get, frame rate,
 number of testers, and how many more are wanted. From there:
 
-- **Get it** opens "Add runner" with the repository filled in. For a project that is not on GitHub, rbench shows its
-  address; you download it yourself and pick its program.
+- **Get it** opens "Add runner" with the repository filled in. A site other than GitHub is asked only when you press
+  "Look up" there. When the list names no repository for a project, you download it yourself and pick its program.
 - **Test it** leads through a report: start the game (Play does it), record two minutes to the Lab's standard, then
   open the numbers and the Lab's form. It also works with your own copy of a runner that rbench cannot add.
 
@@ -323,11 +330,12 @@ graphics driver settings) except the NVIDIA profile when you apply it.
 | Host | What for | When |
 | --- | --- | --- |
 | GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
+| The sites you add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | releases, source files and updates of these runners | when you look up, add or update such a runner; update checks at the same times as for GitHub; none during a run |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
 | Microsoft | the WebView2 Runtime, by Microsoft's installer | at install, only if the runtime is missing |
-| GitHub, `static.rust-lang.org`, `crates.io` | git, rustup and cargo of a source build (your own tools) | "Build from source", after your yes |
+| GitHub or the runner's own site, `static.rust-lang.org`, `crates.io` | git, rustup and cargo of a source build (your own tools) | "Build from source", after your yes |
 
 **No telemetry.** rbench sends no usage data, results or crash reports anywhere.
 

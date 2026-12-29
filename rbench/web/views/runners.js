@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 The rbench contributors
 // Runners (design 4, 6): one card per runner with its builds, and the Add runner dialog with its three ways in
-// (pick a program, a GitHub release, a build from source). Adding, updating and building run as tasks with progress
-// and Cancel.
+// (pick a program, download a release, build from source). Adding, updating and building run as tasks with progress
+// and Cancel. A release comes from GitHub or from another site; of such a site the user reads which hosts give the file
+// and agrees to them before anything is downloaded.
 "use strict";
 (function () {
   const RB = window.RB;
@@ -140,21 +141,38 @@
       taskSlot);      // below the button: a progress box that appears must not move the button from under the pointer
   }
 
-  // toSource(repo): the same repository on the Build from source tab, for a project without a usable release.
-  function releaseTab(ctx, body, done, prefill, toSource) {
-    const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
-    const pre = RB.switchEl("Include pre-releases", false, () => lookUp());
+  const REPOSITORY = "Repository address";
+  const repositoryNote = () => h("p", {class: "note"},
+    "The address of the project's page, on GitHub or on a public site that runs Forgejo or Gitea, such as codefloe.com.");
+  const inWords = names => names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names.join("");
+  const fileName = name => h("code", {class: "mono break"}, name);
+  const NOT_KNOWN = "rbench does not check who is behind such a site: add only what you trust.";
+
+  // go(tab, prefill): another tab of the dialog, for a project without a usable release or a site rbench cannot ask.
+  function releaseTab(ctx, body, done, prefill, go) {
+    const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
+    let waits = false;                    // for a press of Look up, before a site is asked for the first time
+    const pre = RB.switchEl("Include pre-releases", false, () => { if (!waits) lookUp(); });
     const list = slot(), taskSlot = slot();
-    let chosen = null, chosenAsset = null, answer = null;
+    // hosts: what the user agrees to with the button, for a file of another site than GitHub; its place on the page.
+    let chosen = null, chosenAsset = null, answer = null, hosts = null, hostsSlot = slot();
+    let led = null;                       // {to, by}: the repository whose release text led the user to another one
     const startDownload = async (wanted, exe) => {
       const started = await RB.api.post("/api/runners", Object.assign({kind: "release"}, wanted, exe ? {exe} : {}));
       RB.hold(addButton, true);          // one download at a time: the button waits until this one has ended
       showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "download", title: `Download of ${wanted.tag}`, onDone: record => {
         RB.hold(addButton, false);
-        const programs = (record && record.status === "failed" && record.result && record.result.choices) || [];
-        if (programs.length && taskSlot.isConnected) {
-          RB.dismissTask(started.task);          // it asked a question, answered here: no failed box on the Runners page
-          pickProgram(wanted, programs);
+        const asked = (record && record.status === "failed" && taskSlot.isConnected && record.result) || {};
+        const programs = asked.choices || [];
+        const askHere = asked.hosts && chosen && asked.site === RB.hostOf(answer.repo)
+          && chosen.tag === asked.tag && chosenAsset === asked.asset;
+        // It asked a question, answered here: no failed box on the Runners page.
+        if (programs.length || askHere) RB.dismissTask(started.task);
+        if (programs.length) pickProgram(wanted, programs);
+        else if (askHere) {
+          fill(taskSlot);
+          showHosts(asked.hosts, "The file comes from another host than rbench was told before. ");
         } else done(record);
       }}));
     };
@@ -175,29 +193,76 @@
     };
     const addButton = RB.action("Download and add", async () => {
       if (!chosen || !chosenAsset) return;
-      await startDownload({repo: answer.repo, tag: chosen.tag, asset: chosenAsset});
+      await startDownload(Object.assign({repo: answer.repo, tag: chosen.tag, asset: chosenAsset},
+        RB.hostOf(answer.repo) ? {hosts} : {},
+        led && led.to === answer.repo ? {named_by: led.by} : {}));
     }, "primary", {disabled: true});
-    const sourceButton = () => h("div", {class: "row mt8"}, RB.button("Build it from source instead", () => toSource(repo.value.trim()), "small"));
+    const sourceButton = () => h("div", {class: "row mt8"},
+      RB.button("Build it from source instead", () => go("source", {repo: repo.value.trim()}), "small"));
     const fileWords = file => `${file.name}${file.size ? " (" + RB.bytes(file.size) + ")" : ""}`;
     const hasChecks = file => !!(file && file.checks && [].concat(file.checks).length);
     const checksWords = file => hasChecks(file) ? [].concat(file.checks).join(", ") : "no published SHA-256";
+    // The hosts that give the file, to be read before the press that agrees to them. first: what else there is to say.
+    // What the site names the file stands by itself, so that it cannot add to what rbench says.
+    const showHosts = (names, first) => {
+      const site = RB.hostOf(answer.repo), others = names.filter(name => name !== site);
+      const file = (chosen.asset ? [chosen.asset] : chosen.choices).find(item => item.name === chosenAsset) || {};
+      hosts = names;
+      addButton.disabled = false;
+      fill(hostsSlot,
+        h("div", null, fileName(file.name), file.size ? ` (${RB.bytes(file.size)})` : null),
+        h("div", null, first || "", others.length ? `${site} sends rbench to ${inWords(others)} for this file.`
+          : `This file comes from ${site} itself.`),
+        h("div", null, hasChecks(file)
+          ? `rbench checks its size, and its SHA-256 against ${checksWords(file)} of this release.`
+          : file.size ? "rbench checks its size. The release gives no SHA-256 to check the file itself against."
+          : "The release gives neither a size nor a SHA-256, so rbench cannot check that the file is the right one."),
+        h("div", null, h("b", null, NOT_KNOWN)),
+        h("div", {class: "muted small"},
+          `Download and add allows this download from ${inWords(names)}, and from nowhere else.`));
+    };
+    const askHosts = async () => {
+      const rel = chosen, asset = chosenAsset, into = hostsSlot;
+      hosts = null;
+      addButton.disabled = true;
+      fill(into, RB.loading(`Asking ${RB.hostOf(answer.repo)} where the file is...`));
+      let found = null, problem = null;
+      try {
+        found = await RB.api.get(
+          `/api/github/file-hosts?repo=${enc(answer.repo)}&tag=${enc(rel.tag)}&asset=${enc(asset)}`);
+      } catch (error) { problem = error; }
+      if (chosen !== rel || chosenAsset !== asset || hostsSlot !== into) return;  // another one was picked meanwhile
+      if (!problem) { showHosts(found.hosts); return; }
+      fill(into, RB.errorBox(problem, "This file cannot be downloaded now"),
+        h("div", {class: "row mt8"}, RB.action("Ask again", askHosts, "small")));
+    };
     const lookUp = async () => {
       if (!repo.value.trim()) return;
-      fill(list, RB.loading("Asking GitHub..."));
+      waits = false;
+      fill(list, RB.loading("Looking up the releases..."));
       chosen = null;
       chosenAsset = null;
       addButton.disabled = true;
       try {
         answer = await RB.api.get(`/api/github/releases?repo=${enc(repo.value.trim())}${pre.getAttribute("aria-checked") === "true" ? "&pre=1" : ""}`);
-      } catch (error) { fill(list, RB.errorBox(error, "The releases could not be listed")); return; }
+      } catch (error) {
+        fill(list, RB.errorBox(error, "The releases could not be listed"),
+          error.extra && error.extra.way === "pick" ? h("div", {class: "row mt8"},
+            RB.button("Pick a program you downloaded", () => go("pick", prefill), "small")) : null);
+        return;
+      }
       const releases = answer.releases || [];
+      const site = RB.hostOf(answer.repo);
       const info = answer.repo_info || {};
       const detail = slot();
       // Several Windows builds of equal standing: the user picks one (sent as asset).
       const choiceList = rel => h("fieldset", {class: "choices mt8"}, h("legend", {class: "small"}, "This release has several Windows builds: pick the one to add"),
         rel.choices.map(file => {
           const radio = h("input", {type: "radio", name: "asset", value: file.name});
-          radio.addEventListener("change", () => { chosenAsset = file.name; addButton.disabled = false; });
+          radio.addEventListener("change", () => {
+            chosenAsset = file.name;
+            if (site) askHosts(); else addButton.disabled = false;
+          });
           return h("label", {class: "row"}, radio, h("span", {class: "mono"}, file.name),
             h("span", {class: "sub small"}, [file.size ? RB.bytes(file.size) : null, checksWords(file)].filter(Boolean).join(", ")));
         }));
@@ -207,12 +272,25 @@
         addButton.disabled = !chosenAsset;
         const choices = rel.choices || [];
         const known = rel.in_library || [];
+        const there = rel.elsewhere;
+        hostsSlot = slot();
+        if (site && chosenAsset) askHosts();
         fill(detail, h("div", {class: "banner mt12"}, RB.icon(rel.asset || choices.length ? "info" : "warn", 18), h("div", {class: "t"},
-          rel.asset ? h("div", null, hasChecks(rel.asset) ? `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`
+          site && (rel.asset || choices.length) ? null
+            : rel.asset ? h("div", null, hasChecks(rel.asset) ? `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`
             : `Download ${fileWords(rel.asset)} from github.com and keep only the runner program and its folders. The publisher gives no SHA-256 to check the file against.`)
             : choices.length ? h("div", null, "Download the build you pick from github.com, check it against the release's SHA-256 values, and keep only the runner program and its folders.")
             : h("div", null, rel.reason ? refusalLines(asSentence(rel.reason)) : "This release has no Windows build rbench can use."),
+          there ? [h("div", null, "rbench does not go there by itself.",
+            answer.runner ? " A runner from there gets a card of its own; the one you have stays." : null),
+            h("div", {class: "row mt8"}, RB.button(`Look on ${there.host}`, () => {
+              led = {to: there.repo, by: answer.repo};
+              repo.value = there.address;
+              repo.focus();                 // this button goes with the list
+              lookUp();
+            }, "primary small"))] : null,
           choices.length && !rel.asset ? choiceList(rel) : null,
+          hostsSlot,
           rel.asset || choices.length ? null : sourceButton(),
           known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
           rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
@@ -229,7 +307,8 @@
             (rel.in_library || []).length ? h("span", {class: "tag"}, "in library") : null),
           h("td", {class: "sub"}, RB.stamp(rel.date)),
           h("td", {class: "mono"}, rel.asset ? rel.asset.name : choices.length ? `${choices.length} builds to pick from` : "-"),
-          h("td", {class: "sub small"}, rel.asset ? checksWords(rel.asset) : rel.reason || "-"));
+          h("td", {class: "sub small"}, rel.asset ? checksWords(rel.asset)
+            : rel.elsewhere ? `files on ${rel.elsewhere.host}` : rel.reason || "-"));
       });
       fill(list, info.description ? h("p", {class: "sub small"}, info.description) : null,
         answer.fake ? h("p", {class: "note"}, "Fake mode: constructed releases; the download is simulated.") : null,
@@ -243,13 +322,20 @@
     };
     repo.addEventListener("keydown", ev => { if (ev.key === "Enter") lookUp(); });
     fill(body,
-      h("div", {class: "field"}, h("label", null, "GitHub repository"), h("div", {class: "input-row"}, repo, RB.action("Look up", lookUp))),
+      h("div", {class: "field"}, h("label", null, REPOSITORY),
+        h("div", {class: "input-row"}, repo, RB.action("Look up", lookUp)), repositoryNote()),
       h("div", {class: "row mb10"}, pre), list,
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), addButton),
       taskSlot);      // below the button: a second click of a double click must not land on the box's Cancel
-    // Opened for a runner that is already in the library (its Update found several builds to choose from): the
-    // repository is filled in and its releases are listed at once.
-    if (prefill && prefill.repo) { repo.value = prefill.repo; lookUp(); }
+    // Opened for a runner that is already in the library (its Update has a question): the repository is filled in and
+    // its releases are listed at once. prefill.wait: a site that was never asked before is asked when the user says so.
+    if (prefill && prefill.repo) {
+      repo.value = prefill.repo;
+      waits = !!prefill.wait;
+      if (waits) fill(list, RB.statusLine("info", `This runner is on ${RB.hostOf(prefill.repo)}`,
+        `rbench asks that site when you press Look up. ${NOT_KNOWN}`));
+      else lookUp();
+    }
   }
 
   const SOURCE_NOTICE = "Building runs this project's own build scripts on this PC with your rights; build only projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.";
@@ -281,7 +367,7 @@
   };
 
   function sourceTab(ctx, body, done, prefill) {
-    const repo = h("input", {type: "text", "aria-label": "GitHub repository", placeholder: "https://github.com/owner/name"});
+    const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
     const ref = RB.select("Version to build", [["", "newest release tag"], ["@head", "default branch (newest commit)"], ["@other", "other tag, branch or commit"]], "",
       value => { other.classList.toggle("hidden", value !== "@other"); });
@@ -318,7 +404,8 @@
       buildButton.disabled = !plan.ready;
     };
     fill(body,
-      h("div", {class: "field"}, h("label", null, "GitHub repository"), h("div", {class: "input-row"}, repo, ref, other, RB.action("Check", makePlan))),
+      h("div", {class: "field"}, h("label", null, REPOSITORY),
+        h("div", {class: "input-row"}, repo, ref, other, RB.action("Check", makePlan)), repositoryNote()),
       planSlot,
       h("div", {class: "row end mt14"}, RB.button("Cancel", RB.closeModal, "ghost"), buildButton),
       taskSlot);
@@ -333,7 +420,7 @@
                  later(ms, fn) { setTimeout(() => { if (this.alive) fn(); }, ms); }};
     const body = h("div");
     const next = (prefill && prefill.next) || null;
-    const names = [["pick", "Pick program"], ["release", "GitHub release"], ["source", "Build from source"]];
+    const names = [["pick", "Pick program"], ["release", "Download release"], ["source", "Build from source"]];
     const done = async record => {
       await RB.loadRunners().catch(() => {});       // first, so that the end box can say the runner's own name
       if (record && record.status === "ok") {
@@ -345,6 +432,7 @@
         fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, result.added === false ? `${name || "This build"} was already in your library` : name ? `${name} is added` : "The runner is added"),
           h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
+            : result.unchecked ? `It is in your library. ${asSentence(result.unchecked)} You can close this window.`
             : "It is checked and in your library. You can close this window."))),
           h("div", {class: "row end mt12"}, next && id ? null : RB.button("Add another runner", () => show(current), "ghost"),
             RB.button(next && id ? "Close" : "Done", RB.closeModal, next && id ? "ghost" : "primary"),
@@ -353,11 +441,11 @@
       }
     };
     let current = "pick";
-    const show = (id, repo) => {
+    const show = (id, filled) => {
       current = id;
       for (const b of buttons) b.setAttribute("aria-selected", b.dataset.tab === id ? "true" : "false");
       for (const b of buttons) b.tabIndex = b.dataset.tab === id ? 0 : -1;
-      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, repo ? {repo} : prefill, repo => show("source", repo));
+      ({pick: pickTab, release: releaseTab, source: sourceTab})[id](ctx, body, done, filled || prefill, show);
     };
     const buttons = names.map(([id, text]) => {
       const b = h("button", {type: "button", role: "tab", "data-tab": id, "aria-selected": "false"}, text);
@@ -381,9 +469,9 @@
 
   function updateBadge(runner) {
     const update = runner.update || {};
-    if (runner.unavailable_since) return RB.badge("warn", "no longer on GitHub");
+    if (runner.unavailable_since) return RB.badge("warn", `no longer on ${RB.siteOf((runner.source || {}).repo)}`);
     if (update.available) return RB.badge("info", `${update.available} available`);
-    // Looked for and not learned: GitHub did not answer, or the picked program is gone. That is not "up to date".
+    // Looked for and not learned: the site did not answer, or the picked program is gone. That is not "up to date".
     const found = update.results || [];
     const known = found.length > 0 && !found.some(item => item.error);
     if (update.checked_utc) return known ? RB.badge("good", "up to date") : RB.badge("warn", "updates not known");
@@ -400,7 +488,7 @@
         return h("tr", {"data-build": build.key},
           h("td", null, build.label || build.key, build.key === runner.default_build ? h("span", {class: "tag"}, " default") : null,
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
-          h("td", {class: "sub small"}, [RB.sourceWords(build.kind), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
+          h("td", {class: "sub small"}, [RB.sourceWords(build.kind, (runner.source || {}).repo), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
           h("td", {class: "sub small"}, build.added_utc ? RB.stamp(build.added_utc) : "-"),
           h("td", {class: "sub small"}, nvWords(state)),
           h("td", null, library ? h("div", {class: "row end nowrap"},
@@ -496,6 +584,7 @@
     const library = RB.isLibrary(runner);
     const source = runner.source || {};
     const kind = RB.runnerSource(runner);
+    const elsewhere = RB.hostOf(source.repo);     // on another site than GitHub: its address gets a line of its own
     const badge = slot("row"), facts = slot(), main = slot("row"), buildsBox = slot("hidden mt8");
     // The card's first button does what its badge offers, and else what fits where the runner came from. While a press
     // is under way it stays as it is, and takes no second one; what a look found meanwhile shows when the press ends.
@@ -562,8 +651,12 @@
     show(runner);
     return Object.assign(h("section", {class: "card rcard"},
       h("div", {class: "top"}, h("div", null, h("div", {class: "rn big"}, RB.swatch(runner.color || RB.colorOf(runner.id)), runner.display_name || runner.id),
-        h("div", {class: "sub small mt4"}, RB.sourceWords(kind), source.repo ? ": " : "", source.repo ? RB.githubLink(`https://github.com/${source.repo}`, source.repo) : null)),
+        h("div", {class: "sub small mt4"}, elsewhere && kind === "release" ? "release" : RB.sourceWords(kind),
+          source.repo ? ": " : "", source.repo && !elsewhere
+            ? RB.githubLink(`https://github.com/${source.repo}`, source.repo) : null)),
         badge),
+      elsewhere ? h("div", {class: "sub small"},
+        RB.addressText(source.address || source.repo, runner.display_name || runner.id, source.repo)) : null,
       facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, library ? main : null,
@@ -660,6 +753,14 @@
     // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
     const taskEnded = (title, record, box) => {
       const status = (record && record.status) || "ended";
+      const known = record && RB.runner(record.runner);
+      const asked = (status === "failed" && ctx.alive && !dialogOpen() && known && record.result) || {};
+      if (asked.hosts || asked.elsewhere) {                   // an update that needs the user's word
+        RB.dismissTask(record.id);
+        box.remove();
+        if (asked.hosts) otherHosts(known, asked, title); else filesElsewhere(known, asked.elsewhere);
+        return;
+      }
       // A release that offers several builds cannot be updated blindly: the user picks the build, in the same dialog
       // that adds a runner (the new build joins this runner, since it comes from the same repository). Not over
       // another page or another dialog: then the box says where to pick it.
@@ -676,6 +777,25 @@
       if (record && record.runner && !RB.runner(record.runner)) return;      // the user removed the runner meanwhile
       RB.toast(status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
         `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
+    };
+    // The hosts that the user agreed to with the last download do not give this one: they are named and asked about.
+    const otherHosts = async (runner, asked, title) => {
+      const before = runner.source.hosts || [], others = asked.hosts.filter(name => !before.includes(name));
+      const last = before.length ? ` The last download of ${runner.display_name} came from ${inWords(before)}.` : "";
+      const ok = await RB.confirm(`Download from ${inWords(others)}?`,
+        `The file of the newest release comes from ${inWords(others)} now.${last} ${NOT_KNOWN}`, "Download",
+        {extra: h("div", {class: "mt8"}, fileName(asked.asset), h("p", {class: "note mt8"},
+          `Download allows this download from ${inWords(asked.hosts)}, and from nowhere else.`))});
+      if (!ok) return;
+      try {
+        startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`,
+          {kind: "release", tag: asked.tag, hosts: asked.hosts}), title);
+      } catch (error) { RB.toastError(error); }
+    };
+    // The newest release has no files and says where they are: its page of the dialog offers to look there.
+    const filesElsewhere = (runner, there) => {
+      RB.toast("info", `The files of the newest release are on ${there.host}`, 8000);
+      RB.openAddRunner("release", null, {repo: runner.source.repo, title: `Update ${runner.display_name}`});
     };
     const boxed = id => [...tasksSlot.children].some(box => box.getAttribute("data-task") === id);
     const startTask = (answer, title) => {

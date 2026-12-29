@@ -31,7 +31,7 @@ body:
     id: how
     attributes:
       label: How you added it
-      options: [picked its .exe, a GitHub release, built from source]
+      options: [picked its .exe, downloaded a release, built from source]
     validations:
       required: true
   - type: textarea

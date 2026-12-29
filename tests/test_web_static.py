@@ -510,18 +510,19 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("RB.hold(stopButton", draw)
 
     def test_the_release_tab_uses_the_whole_answer(self):
-        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done, prefill, toSource) {", "\n  }\n")
+        tab = block_after(read("views/runners.js"), "function releaseTab(ctx, body, done, prefill, go) {", "\n  }\n")
         for needed in ("rel.choices", "rel.reason", "rel.note", "rel.in_library", "answer.note",
                        "asset: chosenAsset", 'type: "radio", name: "asset"'):
             self.assertIn(needed, tab)
 
     def test_the_lab_screen_shows_the_list_as_text(self):
-        # The names and addresses are other people's: no runner is named here, and only a GitHub repository or a
-        # page of the Lab becomes a link.
+        # The names and addresses are other people's: no runner is named here, and only a repository on GitHub or a
+        # page of the Lab becomes a link; one on another site is text to copy.
         source = read("views/lab.js")
         self.assertIn("Get only what you trust", source)
         self.assertIn("sends nothing", source)
-        self.assertIn("RB.githubLink(`https://github.com/${build.repo}`", source)
+        self.assertRegex(source, r"build\.repo && !RB\.hostOf\(build\.repo\)\s*"
+                                 r"\? RB\.githubLink\(`https://github\.com/\$\{build\.repo\}`")
         self.assertIn("RB.labLink(build.page", source)
         self.assertNotIn("href", source)
         app = read("app.js")

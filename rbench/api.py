@@ -68,6 +68,7 @@ ROUTES = (
     ("POST", "/api/runners", "runners_add"),
     ("POST", "/api/runners/check-updates", "runners_check_updates"),
     ("GET", "/api/github/releases", "github_releases"),
+    ("GET", "/api/github/file-hosts", "github_file_hosts"),
     ("POST", "/api/github/source-plan", "github_source_plan"),
     ("GET", "/api/lab/builds", "lab_builds"),
     ("POST", "/api/runners/<id>/update", "runner_update"),
@@ -305,7 +306,7 @@ def translate(error):
     if name == "RateLimited":
         return ApiError("busy", str(error), reset_utc=getattr(error, "reset_utc", None))
     if "GitHubError" in names or "FetchError" in names:
-        return ApiError("refused", str(error))
+        return ApiError("refused", str(error), **(getattr(error, "extra", None) or {}))
     if name == "TimedRefused":
         return ApiError(code if code in ERROR_STATUS else "refused", str(error))
     if name in ("PlayRefused", "SaveError", "VendorError", "HookPackError", "VirageError"):
@@ -328,6 +329,17 @@ def _text(body, key, required=True):
     if not isinstance(value, str) or not value.strip():
         raise ApiError("invalid", "%s must be given as text" % key)
     return value.strip()
+
+
+def _hosts(body):
+    """The hosts the user agreed to for a download from another site than GitHub (hosts), or None. Every one is the
+    plain name of a public host; the download uses no other."""
+    hosts = body.get("hosts")
+    if hosts is None:
+        return None
+    if not isinstance(hosts, list) or not all(_module("github").public_host(host) for host in hosts):
+        raise ApiError("invalid", "hosts must be a list of the names of public hosts")
+    return hosts
 
 
 def _optional_text(body, key):
@@ -373,7 +385,9 @@ def _capture_started(folder):
 # ---------------------------------------------------------------- fake mode stand-ins
 
 def fake_releases(repo, include_pre=False):
-    """GitHub's releases of a repository as list_releases answers them, constructed (fake mode)."""
+    """The releases of a repository as list_releases answers them, constructed (fake mode)."""
+    github = _module("github")
+    page = github.address(repo)
     releases = [
         {"tag": "v1.3.0-rc2", "name": "v1.3.0-rc2", "date": "2026-02-08T09:00:00Z", "prerelease": True},
         {"tag": "v1.3.0-rc1", "name": "v1.3.0-rc1", "date": "2026-02-01T09:00:00Z", "prerelease": True},
@@ -386,8 +400,8 @@ def fake_releases(repo, include_pre=False):
             continue
         entry = dict(release, asset={"name": "runner-%s-windows-x64.zip" % release["tag"], "size": 41943040,
                                      "checks": ["github-digest", "SHA256SUMS.txt"]},
-                     choices=[], reason=None, in_library=[], html_url="https://github.com/%s/releases/tag/%s"
-                     % (repo, release["tag"]), replaced=False, note=None)
+                     choices=[], reason=None, elsewhere=None, in_library=[],
+                     html_url="%s/releases/tag/%s" % (page, release["tag"]), replaced=False, note=None)
         if release["tag"] == "v1.3.0-rc2":
             # Two Windows builds of equal standing: the page lets the user pick one (sent as asset).
             entry.update(asset=None, choices=[{"name": "runner-%s-windows-x64-%s.zip" % (release["tag"], flavour),
@@ -397,10 +411,10 @@ def fake_releases(repo, include_pre=False):
             entry.update(asset=None, reason="this release has no Windows build (it offers runner-linux-x64.tar.gz "
                                             "only); build it from source instead")
         entries.append(entry)
-    owner, _, name = repo.partition("/")
+    owner, _, name = github.path_of(repo).partition("/")
     return {"repo": repo, "repo_info": {"repo": repo, "owner": owner, "name": name,
                                         "description": "constructed repository (fake mode)",
-                                        "html_url": "https://github.com/%s" % repo, "default_branch": "main",
+                                        "html_url": page, "default_branch": "main",
                                         "license": "GPL-3.0", "license_name": "GNU General Public License v3.0",
                                         "archived": False, "disabled": False, "private": False, "fork": False,
                                         "created_utc": "2025-06-01T00:00:00Z", "pushed_utc": "2026-02-01T09:00:00Z",
@@ -427,20 +441,16 @@ def app_update_checked_recently(cfg, now=None):
     return 0 <= age < UPDATE_CHECK_EVERY_S
 
 
-SOURCE_BUILD_NOTICE = ("Building runs this project's own build scripts on this PC with your rights; build only "
-                       "projects you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo "
-                       "from crates.io.")
-
-
 def fake_source_plan(repo, ref=None):
     """A source plan as library.plan_source answers it (source_build.plan: commands as [{step, argv, cwd, network,
     text}], env, notice), constructed (fake mode)."""
+    github = _module("github")
     commit = "0123456789abcdef0123456789abcdef01234567"
-    name = repo.partition("/")[2] or "runner"
+    name = github.name_of(repo) or "runner"
     package = re.sub(r"[^a-z0-9_-]", "", name.lower()) or "runner"
     flags = {"rustflags": "-C target-cpu=x86-64-v3", "lto": "fat", "codegen_units": 1}
     steps = [("clone", ["git", "clone", "--filter=blob:none", "--no-checkout",
-                        "https://github.com/%s.git" % repo, "source"], None, True),
+                        "%s.git" % github.address(repo), "source"], None, True),
              ("checkout", ["git", "-C", "source", "checkout", "--force", "--detach", commit], None, True),
              ("verify", ["git", "-C", "source", "rev-parse", "HEAD"], None, False),
              ("fetch-crates", ["cargo", "fetch", "--locked"], "source", True),
@@ -454,7 +464,7 @@ def fake_source_plan(repo, ref=None):
             "commit": commit, "package": package, "bin": package, "build_rs": "%s/build.rs" % package,
             "build_id_env": None, "toolchain": "1.90.0", "toolchain_installed": True, "crates": 250,
             "flags": flags, "flags_hash": "abc123", "key": "src-%s-abc123" % commit[:12], "runner": None,
-            "runner_exists": False, "commands": commands, "env": env, "notice": SOURCE_BUILD_NOTICE,
+            "runner_exists": False, "commands": commands, "env": env, "notice": _module("source_build").notice(repo),
             "needs": [], "preflight": [], "warnings": ["fake mode: nothing is cloned or built"], "ready": True,
             "already": False, "fake": True}
 
@@ -812,7 +822,9 @@ class Api:
                 return self._start("download", tasks.simulated(
                     what="the release %s %s" % (repo, tag or "(newest)"),
                     result={"runner": None, "build": "rel-%s-0123abcd" % (tag or "v1.2.0"), "repo": repo}))
-            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe)
+            named_by = _optional_text(body, "named_by")
+            return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe,
+                               hosts=_hosts(body), named_by=named_by and _module("github").parse_repo(named_by))
         if kind == "source":
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("repo"):
@@ -849,6 +861,16 @@ class Api:
         if self.fake:
             return fake_releases(repo, pre)
         return _module("library").list_releases(self.cfg, repo, include_pre=pre)
+
+    def github_file_hosts(self, params, query, body):
+        """The hosts that a download of a release's file would use (library.file_hosts), for a repository on another
+        site than GitHub."""
+        github = _module("github")
+        repo = github.parse_repo(self.query_value(query, "repo") or "")
+        tag, asset = (_text({key: self.query_value(query, key)}, key) for key in ("tag", "asset"))
+        if self.fake:
+            return {"hosts": [github.host_of(repo) or "github.com", "files.example.net"], "fake": True}
+        return _module("library").file_hosts(self.cfg, repo, tag, asset)
 
     def github_source_plan(self, params, query, body):
         body = _need_dict(body)
@@ -888,7 +910,7 @@ class Api:
         if kind not in ("release", "rebuild"):
             raise ApiError("invalid", "kind must be release, rebuild or picked")
         if not repo:
-            raise ApiError("refused", "this runner has no GitHub repository (it was picked from a folder): add the "
+            raise ApiError("refused", "this runner has no repository (it was picked from a folder): add the "
                            "changed program as a new build")
         if self.fake:
             return self._start("download" if kind == "release" else "build", tasks.simulated(
@@ -897,7 +919,7 @@ class Api:
         if kind == "release":
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
             return self._start("download", library.add_release, self.cfg, repo, tag=tag, runner_id=runner_id,
-                               runner=runner_id)
+                               hosts=_hosts(body), runner=runner_id)
         ref = body.get("ref") if isinstance(body.get("ref"), str) and body.get("ref") else None
         if ref is None:
             built = [build for build in library.list_builds(self.cfg, runner_id)

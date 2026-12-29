@@ -42,7 +42,8 @@ DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
     ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
     ("POST", "/api/runners/check-updates"),
-    ("GET", "/api/github/releases"), ("POST", "/api/github/source-plan"), ("GET", "/api/lab/builds"),
+    ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("POST", "/api/github/source-plan"),
+    ("GET", "/api/lab/builds"),
     ("POST", "/api/runners/<id>/update"),
     ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
@@ -343,6 +344,15 @@ class Contract(unittest.TestCase):
             keys(self, choice, "name", "size", "checks")
         self.assertTrue(any(release["reason"] and release["asset"] is None for release in with_pre["releases"]))
         self.assertEqual(self.env.call("GET", "/api/github/releases", query={"repo": ["not a repo"]})[0], 400)
+        there = self.ok("GET", "/api/github/releases", query={"repo": ["https://forge.example.org/example/runner"]})
+        self.assertEqual((there["repo"], there["repo_info"]["name"], there["releases"][0]["html_url"]),
+                         ("forge.example.org/example/runner", "runner",
+                          "https://forge.example.org/example/runner/releases/tag/v1.2.0"))
+
+    def case_github_file_hosts(self):
+        asked = {"repo": ["forge.example.org/example/runner"], "tag": ["v1.2.0"], "asset": ["runner.zip"]}
+        self.assertEqual(self.ok("GET", "/api/github/file-hosts", query=asked)["hosts"][0], "forge.example.org")
+        self.assertEqual(self.env.call("GET", "/api/github/file-hosts", query=dict(asked, asset=[""]))[0], 400)
 
     def case_lab_builds(self):
         data = self.ok("GET", "/api/lab/builds")
@@ -356,6 +366,9 @@ class Contract(unittest.TestCase):
         data = self.ok("POST", "/api/github/source-plan", {"repo": "example/runner", "ref": "v1.2.0"})
         keys(self, data, "repo", "ref", "commit", "key", "commands", "ready", "notice", "env")
         self.assertEqual(data["ref"], "v1.2.0")
+        there = self.ok("POST", "/api/github/source-plan", {"repo": "https://forge.example.org/example/runner"})
+        self.assertIn("https://forge.example.org/example/runner.git", there["commands"][0]["argv"])
+        self.assertIn("git downloads from forge.example.org", there["notice"])
         # The shape of source_build.plan: commands as {step, argv, cwd, network, text}.
         for command in data["commands"]:
             keys(self, command, "step", "argv", "cwd", "network", "text")
@@ -1025,6 +1038,12 @@ class Errors(unittest.TestCase):
         self.assertEqual((refused.status, refused.body()["error"]["plan"]), (403, {"ok": False}))
         ambiguous = api.translate(library.Ambiguous("which one", ["a.exe", "b.exe"]))
         self.assertEqual(ambiguous.body()["error"]["choices"], ["a.exe", "b.exe"])
+
+    def test_a_site_that_rbench_cannot_ask_tells_the_page_the_way_out(self):
+        from rbench import forge, github
+        self.assertEqual(api.translate(forge.NotForge("x")).body()["error"], {"code": "refused", "message": "x",
+                                                                              "way": "pick"})
+        self.assertEqual(api.translate(github.ApiError("x")).body()["error"], {"code": "refused", "message": "x"})
 
     def test_an_internal_error_is_an_answer_and_is_logged(self):
         logged = []
@@ -2048,6 +2067,54 @@ class Advanced(unittest.TestCase):
             self.assertTrue("budget_s=" in arguments or "make=False" in arguments, arguments)
         self.assertNotIn(".refresh(", inspect.getsource(api.Api._advanced_frames))
         self.assertIn("budget_s=self._advanced_budget()", inspect.getsource(api.Api.advanced_table))
+
+
+class AgreedHosts(unittest.TestCase):
+    """The hosts of a download from another site than GitHub: what the page sends is what the library gets, and a
+    question of the library reaches the page with the task's record."""
+
+    def setUp(self):
+        self.env = Env(self)
+        self.env.cfg["fake"] = False
+        added, _exe = self.env.add_runner("alder")
+        self.runner = added["runner"]
+        record = self.env.library.get_runner(self.env.cfg, self.runner)
+        record["source"] = {"kind": "github-release", "repo": "forge.example.org/example/alder"}
+        self.env.library._save_runner(self.env.cfg, record)
+        self.given = []
+
+        def add_release(cfg, repo, progress=None, cancel=None, **options):
+            self.given.append((repo, options.get("tag"), options.get("hosts"), options.get("named_by")))
+            raise forge.HostsNeeded("forge.example.org", {"tag": "v1.2.0"}, {"name": "a.zip"}, ["forge.example.org"])
+        from rbench import forge
+        patcher = mock.patch.object(self.env.library, "add_release", add_release)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_hosts_go_to_the_library_and_its_question_to_the_page(self):
+        hosts = ["forge.example.org", "files.example.com"]
+        for path, body, by in (
+                ("/api/runners", {"kind": "release", "repo": "https://forge.example.org/example/alder",
+                                  "named_by": "https://github.com/example/alder"}, "example/alder"),
+                ("/api/runners/%s/update" % self.runner, {"kind": "release"}, None)):
+            for sent in (hosts, None):
+                asked = dict(body, tag="v1.2.0", **({"hosts": sent} if sent else {}))
+                code, data, _ = self.env.call("POST", path, asked)
+                self.assertEqual(code, 200, data)
+                ended = self.env.wait_task(data["task"])
+                self.assertEqual(self.given.pop(), ("forge.example.org/example/alder", "v1.2.0", sent, by))
+                self.assertEqual((ended["status"], ended["result"]), ("failed", {
+                    "hosts": ["forge.example.org"], "tag": "v1.2.0", "asset": "a.zip", "site": "forge.example.org"}))
+
+    def test_only_names_of_public_hosts_are_taken(self):
+        for hosts in ("forge.example.org", [1], ["localhost"], ["192.0.2.7"], ["files.example.com:8443"],
+                      ["https://files.example.com"], {"a": 1}):
+            for path in ("/api/runners", "/api/runners/%s/update" % self.runner):
+                code, data, _ = self.env.call("POST", path, {
+                    "kind": "release", "repo": "forge.example.org/example/alder", "hosts": hosts})
+                self.assertEqual(code, 400, hosts)
+                error_code(self, data, "invalid")
+        self.assertEqual(self.given, [])
 
 
 class UpdatesAndStartup(unittest.TestCase):

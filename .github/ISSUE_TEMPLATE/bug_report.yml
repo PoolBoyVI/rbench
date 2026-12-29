@@ -48,7 +48,7 @@ body:
     id: runner
     attributes:
       label: Runner and build
-      description: The build label rbench shows, and how you added it (picked program, GitHub release, built from source).
+      description: The build label rbench shows, and how you added it (picked program, downloaded release, built from source).
   - type: dropdown
     id: gpu
     attributes:

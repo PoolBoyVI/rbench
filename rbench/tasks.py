@@ -192,6 +192,10 @@ class Registry:
                 choices = getattr(error, "choices", None)
                 if isinstance(choices, (list, tuple)) and choices:
                     result = {"choices": [str(item) for item in choices]}
+                # Or what it has to agree to first: the hosts of a download, or a look at another site.
+                question = getattr(error, "question", None)
+                if isinstance(question, dict):
+                    result = question
                 code = getattr(error, "code", None) if isinstance(getattr(error, "code", None), str) else None
             if not isinstance(error, Exception) and not _is_cancel_error(error):
                 message = "%s: %s" % (type(error).__name__, message)

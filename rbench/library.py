@@ -2,8 +2,9 @@
 # Copyright (C) 2026 The rbench contributors
 r"""The runner library: the runners the user added and their builds, side by side.
 
-A runner is one entry the user added (a GitHub repository or a picked program) with one or more builds: releases,
-source builds and picked programs. A benchmark picks a build; results name the exact build (design 4, 7.3.6).
+A runner is one entry the user added (a repository or a picked program) with one or more builds: releases, source
+builds and picked programs. A repository is on GitHub ("owner/name") or on another site ("host/owner/name", see
+github.py). A benchmark picks a build; results name the exact build (design 4, 7.3.6).
 
     <library>\                                   paths.library_dir(cfg): <data root>\library, movable in Settings
       library.json                               {schema app-library-1}
@@ -22,8 +23,9 @@ independent of the display name (which the user may change freely). Build keys: 
 rel-<tag>-<asset sha256[:8]> (release), src-<commit[:12]>-<flags hash[:6]> (source).
 
 The three ways to add a runner (design 4.1): add_picked (the original folder is only read), list_releases +
-add_release (GitHub release: download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's
-checksum file, unpacked safely, only the runner's files kept), plan_source + add_source (rbench.source_build). Every
+add_release (a repository's release: download from GitHub's hosts, or for another site from the hosts the user agreed
+to, and from no other; checked against GitHub's SHA-256 and the release's checksum file, unpacked safely, only the
+runner's files kept), plan_source + add_source (rbench.source_build). Every
 long action takes progress= (called with task_progress fields: bytes, total, compiled, line) and cancel= (a
 threading.Event); a cancelled or failed add leaves nothing in builds\.
 
@@ -71,9 +73,10 @@ LICENCE_FOLDERS = ("licenses", "licences", "LICENSES")
 STRAY_ITEMS = ("mods", "data", "cache", "birch.env", "xinput1_4.dll")
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 UPDATE_EVERY_S = 6 * 3600
-# A look at a runner from a release when GitHub names no newest one: whether there is an update is not known then.
-NO_NEWEST = ("GitHub names no newest release, which happens when an author publishes only pre-releases. To see those, "
-             "use Add runner, GitHub release, and switch on Include pre-releases")
+# A look at a runner from a release when its site names no newest one: whether there is an update is not known then.
+# The site's name stands before it.
+NO_NEWEST = (" names no newest release, which happens when an author publishes only pre-releases. To see those, "
+             "use Add runner, Download release, and switch on Include pre-releases")
 MAX_DISPLAY_NAME = 80
 NVPROFILE_TIMEOUT_S = 120
 # 2 has two meanings that rbench cannot tell apart: the runner's own "needs administrator rights", and the answer
@@ -115,6 +118,15 @@ class Ambiguous(LibraryError):
     def __init__(self, message, choices):
         super().__init__(message)
         self.choices = list(choices)
+
+
+class FilesElsewhere(Refused):
+    """A release without files whose text links to them on another site. question: what the page offers, one press to
+    look there."""
+
+    def __init__(self, message, there):
+        super().__init__(message)
+        self.question = {"elsewhere": there}
 
 
 class UnknownRunner(LibraryError, KeyError):
@@ -344,7 +356,7 @@ def runner_ids(cfg):
 
 
 def find_runner_by_repo(cfg, repo):
-    """The id of the runner made from this repository (owner/name, compared without case), or None."""
+    """The id of the runner made from this repository (compared without case), or None."""
     wanted = str(repo or "").casefold()
     for runner_id in runner_ids(cfg):
         try:
@@ -385,8 +397,9 @@ def build_summary(build):
 
 
 def _public_source(source):
-    """The runner's source without local paths (what the API shows)."""
-    return {key: value for key, value in (source or {}).items() if not key.startswith("original_")}
+    """The runner's source without local paths (what the API shows), with its repository's address."""
+    shown = {key: value for key, value in (source or {}).items() if not key.startswith("original_")}
+    return dict(shown, address=github.address(shown["repo"])) if shown.get("repo") else shown
 
 
 def list_runners(cfg):
@@ -478,6 +491,21 @@ def _color_for(cfg):
 def clean_display_name(text, fallback):
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or "")).strip()
     return (text or fallback)[:MAX_DISPLAY_NAME]
+
+
+def name_for(cfg, repo):
+    """The name of a repository's new runner: the repository's own. When another runner has that name already and one of
+    the two is from another site than GitHub, its site is with it, because results are told apart by the name."""
+    name = github.name_of(repo)
+    for runner_id in runner_ids(cfg):
+        try:
+            other = get_runner(cfg, runner_id)
+        except LibraryError:
+            continue
+        if str(other.get("display_name")).casefold() == name.casefold() and (
+                github.host_of(repo) or github.host_of((other.get("source") or {}).get("repo"))):
+            return "%s (%s)" % (name, github.site_name(repo))
+    return name
 
 
 def build_label(source, exe):
@@ -993,15 +1021,17 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
         remove_staging(cfg, stage)
 
 
-# ---------------------------------------------------------------- way 2: GitHub release
+# ---------------------------------------------------------------- way 2: a release
 
 def list_releases(cfg, repo, include_pre=False):
-    """A repository's releases for the GitHub release tab: {repo, repo_info, runner (the library's runner of this
+    """A repository's releases for the Download release tab: {repo, repo_info, runner (the library's runner of this
     repository or None), releases: [{tag, name, date, prerelease, asset: {name, size, checks} or None, choices,
-    reason, in_library, replaced, note}]}. replaced is True when the library has a build of that tag and GitHub
-    now publishes another file under it (design 4.5: the publisher replaced the release; adding it gives a new
-    build). GitHub's typed errors (NotFound, Blocked, RateLimited, Unreachable) pass through."""
+    reason, elsewhere, in_library, replaced, note}]}. replaced is True when the library has a build of that tag and
+    GitHub now publishes another file under it (design 4.5: the publisher replaced the release; adding it gives a new
+    build). elsewhere: where the files of a release without files are (github.elsewhere). The site's typed errors
+    (NotFound, Blocked, RateLimited, Unreachable, ...) pass through."""
     repo = github.parse_repo(repo)
+    github.site(repo).meet()
     info = github.repo_info(repo)
     releases = github.releases(repo, include_pre=include_pre)
     runner_id = find_runner_by_repo(cfg, repo)
@@ -1012,10 +1042,10 @@ def list_releases(cfg, repo, include_pre=False):
         in_library = _release_builds(cfg, runner_id)
     entries = []
     for release in releases:
-        picked = github.pick_asset(release, pattern, repo.split("/", 1)[1])
+        picked = github.pick_asset(release, pattern, github.name_of(repo))
         builds = in_library.get(release["tag"], [])
         entry = {"tag": release["tag"], "name": release.get("name"), "date": release.get("published_utc"),
-                 "prerelease": release["prerelease"], "asset": None, "choices": [], "reason": None,
+                 "prerelease": release["prerelease"], "asset": None, "choices": [], "reason": None, "elsewhere": None,
                  "in_library": [key for key, _sha in builds], "html_url": release.get("html_url"),
                  "replaced": False, "note": None}
         if isinstance(picked, dict):
@@ -1029,12 +1059,38 @@ def list_releases(cfg, repo, include_pre=False):
             entry["choices"] = [{"name": asset["name"], "size": asset.get("size"),
                                  "checks": github.checksum_sources(release, asset)} for asset in picked]
         else:
-            entry["reason"] = github.no_asset_reason(release)
+            entry["reason"], entry["elsewhere"] = _nothing_to_take(repo, release)
         entries.append(entry)
     note = None
     if not entries:
         note = "this repository has no %sreleases; build it from source instead" % ("" if include_pre else "stable ")
     return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note}
+
+
+def _nothing_to_take(repo, release):
+    """(why nothing of this release can be added, where its files are when its text says so)."""
+    there = github.elsewhere(release, repo)
+    if there is None:
+        return github.no_asset_reason(release) or "release %s has nothing to download" % release["tag"], None
+    return ("release %s has no files on %s: its text says that they are on %s"
+            % (release["tag"], github.site_name(repo), there["host"])), there
+
+
+def file_hosts(cfg, repo, tag, asset):
+    """The hosts that a download of a release's file would use, for the user to read before he agrees to them. The site
+    is asked; no byte of a file is read."""
+    repo = github.parse_repo(repo)
+    release = github.release(repo, tag)
+    return {"hosts": github.site(repo).file_hosts(release, _asset_named(release, asset))}
+
+
+def _asset_named(release, name):
+    chosen = next((item for item in release["assets"] if item["name"] == name), None)
+    if chosen is None:
+        raise Refused("release %s has no file %s" % (release["tag"], name))
+    if github.pick_asset({"assets": [chosen]}) is None:
+        raise Refused("%s is not a Windows zip of a runner; rbench never runs installers" % name)
+    return chosen
 
 
 def _release_builds(cfg, runner_id):
@@ -1047,15 +1103,15 @@ def _release_builds(cfg, runner_id):
     return found
 
 
-def replaced_text(tag, keys):
-    return ("the publisher replaced release %s after rbench added it (GitHub now serves another file under that tag): "
-            "adding it gives a new build, and %s %s stays" % (tag, "build" if len(keys) == 1 else "builds",
+def replaced_text(tag, keys, site="GitHub"):
+    return ("the publisher replaced release %s after rbench added it (%s now serves another file under that tag): "
+            "adding it gives a new build, and %s %s stays" % (tag, site, "build" if len(keys) == 1 else "builds",
                                                                ", ".join(keys)))
 
 
 def _newest_release(repo, releases):
-    """The stable release that GitHub calls the latest, as the badge names it (_check_one): an author may publish a fix
-    of an older version after it, or a page full of pre-releases. Where GitHub does not answer, its error is the
+    """The stable release that its site calls the latest, as the badge names it (_check_one): an author may publish a
+    fix of an older version after it, or a page full of pre-releases. Where the site does not answer, its error is the
     answer: the one with the newest date would be a guess."""
     stable = [release for release in releases if not release["prerelease"]]
     try:
@@ -1067,14 +1123,14 @@ def _newest_release(repo, releases):
         try:
             return there or github.release(repo, latest)
         except github.NotFound:                 # the release, not the repository
-            raise Refused("GitHub names %s as the newest release and does not find it; try again later"
-                          % latest) from None
+            raise Refused("%s names %s as the newest release and does not find it; try again later"
+                          % (github.site_name(repo), latest)) from None
     if stable:
         return stable[0]
     if not releases:
         raise Refused("This repository has no release. To build it yourself, use Add runner, Build from source.")
-    raise Refused("GitHub lists only pre-releases of this runner. To add one, use Add runner, GitHub release, and "
-                  "switch on Include pre-releases.")
+    raise Refused("%s lists only pre-releases of this runner. To add one, use Add runner, Download release, and "
+                  "switch on Include pre-releases." % github.site_name(repo))
 
 
 def _tag_commit(repo, tag):
@@ -1109,15 +1165,19 @@ def find_runner_programs(folder):
     return found
 
 
-def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, runner_id=None, exe=None):
-    """Add a GitHub release as a build: the newest stable release when tag is None, its Windows zip (asset names
+def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, runner_id=None, exe=None, hosts=None,
+                named_by=None):
+    """Add a repository's release as a build: the newest stable release when tag is None, its Windows zip (asset names
     another one). Download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's checksum
     file (a conflict refuses the file), unpacked safely, the one runner program found by its detection (exe names
     it when there are several), only the runner's files kept. Key rel-<tag>-<asset sha256[:8]>. The repository's
-    runner gets the build (a new runner when there is none). Returns {runner, build, added, label, warnings}."""
+    runner gets the build (a new runner when there is none). For another site than GitHub, hosts are those the user
+    has agreed to for this download; an update (runner_id) without them uses those of the runner's last download, and
+    forge.HostsNeeded says when that is not enough. named_by: the repository whose release text led the user here; the
+    Lab testing screen knows the runner by it too. Returns {runner, build, added, label, warnings}."""
     with activity("downloading %s" % repo):
         try:
-            return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe)
+            return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by)
         except (github.NotFound, github.Blocked) as error:
             if runner_id is not None and tag is None:
                 _mark_unavailable(cfg, runner_id, error)
@@ -1142,9 +1202,10 @@ def _unavailable_result(runner_id, kind, error, record):
             "error": "%s; its builds stay usable (unavailable since %s)" % (error, record["unavailable_since"][:10])}
 
 
-def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
+def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by):
     from . import source_build
     repo = github.parse_repo(repo)
+    site = github.site(repo)
     refuse_while_running(cfg, "Downloading a runner")
     updating = runner_id is not None        # else the user is adding: several programs are always a question
     _report(progress, line="reading the releases of %s" % repo)
@@ -1170,38 +1231,40 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
             _settle(cfg, runner_id, asked, newest=newest)
             return {"runner": runner_id, "build": builds[0]["key"], "added": False, "label": builds[0].get("label"),
                     "warnings": [], "message": "There is nothing newer. The newest release is %s, and you have a "
-                    "pre-release of a later version. To add %s too, use Add runner, GitHub release."
+                    "pre-release of a later version. To add %s too, use Add runner, Download release."
                     % (release["tag"], release["tag"])}
-    pattern = (get_runner(cfg, runner_id).get("source") or {}).get("asset_pattern") if runner_id else None
+    known = (get_runner(cfg, runner_id).get("source") or {}) if runner_id else {}
     if asset:
-        chosen = next((item for item in release["assets"] if item["name"] == asset), None)
-        if chosen is None:
-            raise Refused("release %s has no file %s" % (release["tag"], asset))
-        if github.pick_asset({"assets": [chosen]}) is None:
-            raise Refused("%s is not a Windows zip of a runner; rbench never runs installers" % asset)
+        chosen = _asset_named(release, asset)
     else:
-        chosen = github.pick_asset(release, pattern, repo.split("/", 1)[1])
+        chosen = github.pick_asset(release, known.get("asset_pattern"), github.name_of(repo))
         if chosen is None:
-            raise Refused(github.no_asset_reason(release) or "release %s has nothing to download" % release["tag"])
+            why, there = _nothing_to_take(repo, release)
+            if there:
+                raise FilesElsewhere("%s. To look there, use Add runner, Download release, with the address %s"
+                                     % (why, there["address"]), there)
+            raise Refused(why)
         if isinstance(chosen, list):
             raise Ambiguous("release %s offers several Windows builds and rbench cannot tell which one this runner "
-                            "uses: open Add runner, GitHub release, look the repository up and pick the build "
+                            "uses: open Add runner, Download release, look the repository up and pick the build "
                             "(it is added to this runner)" % release["tag"],
                             [item["name"] for item in chosen])
     _check_cancel(cancel)
+    hosts = site.download_hosts(release, chosen, hosts or (known.get("hosts") if updating else None))
     try:
-        expected = github.expected_sha256(release, chosen, cancel)
+        expected = github.expected_sha256(repo, release, chosen, cancel, hosts)
     except github.ChecksumConflict as error:
         raise Refused("the release's checksums disagree, so the file is not used: %s" % error) from None
     warnings = list(expected.get("problems") or [])
-    if not expected.get("sha256"):
-        warnings.append("GitHub and the release publish no SHA-256 for %s: it could not be checked" % chosen["name"])
+    unchecked = None if expected.get("sha256") else site.unchecked(chosen)
+    if unchecked:
+        warnings.append(unchecked)
+        if github.host_of(repo):                # before the download too: the last one may have been checked
+            _report(progress, line=unchecked)
     archive = _cached_download(cfg, expected.get("sha256"))
     if archive is None:
         _report(progress, line="downloading %s" % chosen["name"], bytes=0, total=chosen.get("size"))
-        info = fetch.download(chosen["url"], downloads_dir(cfg), expected_size=chosen.get("size"),
-                              expected_sha256=expected.get("sha256"), allowed_hosts=github.release_hosts(),
-                              progress=progress, cancel=cancel)
+        info = site.download(release, chosen, downloads_dir(cfg), expected.get("sha256"), hosts, progress, cancel)
         archive, archive_sha = info["path"], info["sha256"]
         if not archive.lower().endswith(".zip"):
             final = os.path.join(downloads_dir(cfg), "%s.zip" % archive_sha)
@@ -1247,7 +1310,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
             reasons = "; ".join("%s: %s" % (path, detection["reason"]) for path, detection in listed)
             raise Refused(inspect_exe.refusal_text(found, reasons or "it holds no .exe"))
         if len(usable) > 1:
-            raise Ambiguous("this release holds several runner programs: pick one under Add runner, GitHub release",
+            raise Ambiguous("this release holds several runner programs: pick one under Add runner, Download release",
                             [path for path, _detection in usable])
         relative, detection = usable[0]
         exe_path = os.path.join(unpacked, *relative.split("/"))
@@ -1269,7 +1332,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
                 key = "%s-%s" % (key, detection["sha256"][:6].lower())
         earlier = _release_builds(cfg, runner_id).get(release["tag"], []) if runner_id else []
         if earlier and archive_sha not in {sha for _key, sha in earlier}:
-            warnings.append(replaced_text(release["tag"], [other for other, _sha in earlier]))
+            warnings.append(replaced_text(release["tag"], [other for other, _sha in earlier], site.name))
         source = {"kind": "release", "repo": repo, "tag": release["tag"], "commit": _tag_commit(repo, release["tag"]),
                   "target_commitish": release.get("target_commitish"), "release_id": release.get("id"),
                   "published_utc": release.get("published_utc"), "prerelease": release["prerelease"],
@@ -1284,14 +1347,20 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe):
         runner_source = {"kind": "github-release", "repo": repo,
                          "channel": "pre" if release["prerelease"] else "stable",
                          "asset_pattern": github.asset_pattern(chosen["name"], release["tag"])}
+        if github.host_of(repo):
+            runner_source["hosts"] = list(hosts)        # what the next update may use without a question
+        if named_by:
+            runner_source["named_by"] = named_by
         _check_cancel(cancel)
         with _lock:
             # A new repository: another task may have added its runner meanwhile, or be building it.
             new_id = None if runner_id else source_build.runner_for_repo(cfg, repo)
-            result = commit_build(cfg, runner_id, repo.split("/", 1)[1], payload, build, runner_source, detection,
-                                  display_name=repo.split("/", 1)[1], new_id=new_id)
+            result = commit_build(cfg, runner_id, github.name_of(repo), payload, build, runner_source, detection,
+                                  display_name=name_for(cfg, repo), new_id=new_id)
         _settle(cfg, result["runner"], asked, newest=newest)
         result["warnings"] = warnings
+        if github.host_of(repo) and unchecked:  # the page says so at the end, of the dialog and of an update
+            result["unchecked"] = result["message"] = unchecked[0].upper() + unchecked[1:]
         return result
     finally:
         remove_staging(cfg, stage)
@@ -1425,6 +1494,7 @@ def _check_one(cfg, runner_id):
     source = record.get("source") or {}
     found = []
     repo = source.get("repo")
+    site = github.site_name(repo)
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
     sources = [build.get("source") or {} for build in builds]
@@ -1435,7 +1505,7 @@ def _check_one(cfg, runner_id):
             available = latest if latest and _is_new(latest, None, sources) else None
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
             if release_build and not latest:
-                found[-1]["error"] = NO_NEWEST
+                found[-1]["error"] = site + NO_NEWEST
         if repo and source_build_record:
             built = source_build_record.get("source") or {}
             ref, ref_kind = built.get("ref"), built.get("ref_kind")
@@ -1457,7 +1527,7 @@ def _check_one(cfg, runner_id):
                 wanted = ref or "HEAD"
                 available = "%s@%s" % (wanted, head[:7])
             elif not (head or newest_tag or problem) and ref_kind != "commit":      # a commit never changes
-                problem = "its %s %s is no longer on GitHub" % (ref_kind or "branch or tag", ref or "HEAD")
+                problem = "its %s %s is no longer on %s" % (ref_kind or "branch or tag", ref or "HEAD", site)
             found.append({"runner": runner_id, "kind": "rebuild", "current": "%s@%s" % (
                 ref or "source", str(built.get("commit") or "")[:7]), "available": available})
             if available:                               # what Rebuild asks for, and the commit where it is a tag
@@ -1477,7 +1547,7 @@ def _check_one(cfg, runner_id):
                         changed = None if sha in known else "exe %s" % sha[:8]
                 except OSError as error:
                     problem = "its program cannot be read (%s)" % (error.strerror or type(error).__name__)
-            elif not repo:                              # one from GitHub was asked for there
+            elif not repo:                              # one from a repository was asked for there
                 problem = "the program it was picked from is no longer there"
             found.append({"runner": runner_id, "kind": "picked-changed", "current": source.get("file_name"),
                           "available": changed,
@@ -1498,7 +1568,7 @@ def _check_one(cfg, runner_id):
 
 def _ask_now(cfg, runner_id):
     """Look for one runner's update now and keep the answer in its record: the results of _check_one. What changed in
-    the record while GitHub was asked (a new name, a new build) stays, and no build that came in meanwhile is offered;
+    the record while its site was asked (a new name, a new build) stays, and no build that came in meanwhile is offered;
     UnknownRunner when the runner is gone."""
     asked, results = _check_one(cfg, runner_id)
     with _lock:
@@ -1512,11 +1582,11 @@ def _ask_now(cfg, runner_id):
 
 def check_updates(cfg, runner_id=None, max_age_s=None):
     """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all; a rebuild that
-    is available also names its ref. Releases from the web redirect of releases/latest (no API request), source builds
-    from the refs advertisement (no API request), picked programs from their file. Never installs anything. max_age_s
-    skips runners checked more recently and answers their last result (the app's start-up check uses 6 h). Never during
-    a run (design 4.5): while a benchmark or a job is live, nothing is asked or hashed and each runner's last result is
-    answered."""
+    is available also names its ref. Releases from the web redirect of releases/latest (no API request; on another site
+    than GitHub one), source builds from the refs advertisement (no API request), picked programs from their file.
+    Never installs anything. max_age_s skips runners checked more recently and answers their last result (the app's
+    start-up check uses 6 h). Never during a run (design 4.5): while a benchmark or a job is live, nothing is asked or
+    hashed and each runner's last result is answered."""
     found = []
     live = run_live(cfg)
     for identifier in ([runner_id] if runner_id else runner_ids(cfg)):
@@ -1593,7 +1663,8 @@ def _looked_words(asked):
         words.append("No updates found%s." % (" for " + ", ".join(same) if failed else ""))
     for problem, names in failed.items():
         words.append("%s could not be checked: %s." % (", ".join(names), problem.rstrip(".")))
-    return words, len(updates), len(updates) + len(same) + len(failed.get(NO_NEWEST, []))
+    answered = sum(len(names) for problem, names in failed.items() if problem.endswith(NO_NEWEST))
+    return words, len(updates), len(updates) + len(same) + answered
 
 
 # ---------------------------------------------------------------- remove, rename, default, caches

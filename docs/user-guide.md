@@ -110,7 +110,7 @@ until you choose it. rbench copies the program and the folders it needs into
 `library\runners\<id>\builds\exe-<hash>\`. **Version** names the build in results; it is required when the program
 carries no build id. If the original program changes later, "Add new build" on the card adds it as a new build.
 
-**GitHub release.** Paste a repository address: `https://github.com/<owner>/<repo>`, with `.git`, `/releases` or
+**Download release.** Paste a repository address: `https://github.com/<owner>/<repo>`, with `.git`, `/releases` or
 `/tree/<branch>` after it, or just `owner/repo`. "Look up" lists the releases (stable by default; "Include
 pre-releases" for the others) with the Windows `.zip` rbench would use and which checksums exist. The line below the
 list names the file, its size and the licence; nothing is downloaded before you press "Download and add". When a
@@ -121,6 +121,27 @@ it asks you which one to add), and keeps the program, its shader and pipeline fo
 DLLs and its licences (never launchers, installers or scripts). The build is named `rel-<tag>-<hash>`. Refused: a
 private or missing repository, a repository blocked by a takedown (the reason and date are shown), a release with
 installers only, a checksum mismatch.
+
+*From another site.* The address may also be on a public site that runs Forgejo or Gitea, for example
+`https://codefloe.com/<owner>/<repo>`. rbench takes only an `https` address with a plain site name (no port, no user
+name, no address in numbers, no name such as `localhost` or `nas.local`), asks the site by its public interface and
+reads none of its web pages. When the site is of another kind, rbench says so; then download the zip yourself, unpack
+it and use "Pick program". What is different from GitHub:
+
+- **Which hosts.** rbench does not check who is behind such a site: add only what you trust. Such a site often keeps its
+  files on another host. rbench asks the site for that host's name and shows it to you, before anything is downloaded.
+  "Download and add" allows this download from the hosts named there and from no other. A later "Update" from the same
+  hosts asks nothing new. When another host has the file by then, rbench names it and asks.
+- **What is checked.** The size that the site names, and the SHA-256 when the release has a `SHA256SUMS.txt` or
+  `.sha256` file; the file must be in it. Without one, only the size can be checked, and rbench says so before the
+  download and at its end, also for an "Update". A file of more than 2.1 GB is not downloaded.
+- **Files that are elsewhere.** Some projects publish a release without files, whose text links to them on another
+  site. When the link leads to a repository of the same owner and name, rbench names that site and offers to look
+  there; it does not go there by itself. Two sites are two sources: a runner from there gets a card of its own, with
+  the site in its name when you have a runner of that name already.
+- **Limits.** A site may refuse downloads for a while, or for the rest of the month when a project has used up what the
+  site allows. rbench says so and does not go on asking. When a site needs more than a minute for an answer, rbench
+  stops waiting for it.
 
 **Build from source.** Paste a repository address and choose a ref: the newest release tag (default), the default
 branch, or a tag, branch or commit you type; rbench resolves it to a commit first. The preflight checks git,
@@ -137,12 +158,15 @@ cargo build --release --locked --offline -p <package> --target x86_64-pc-windows
 
 The build sets `RUSTFLAGS=-C target-cpu=x86-64-v3`, full link-time optimisation, the runner's build id
 (`<commit>-<time>`) and its own target folder, and removes inherited runner variables. git, rustup and cargo reach
-GitHub, `static.rust-lang.org` and `crates.io` themselves. The build runs with your rights in a job object; the log
-streams into the dialog and into the runner's `logs\` folder; Cancel ends the whole build. Nothing enters the library
-unless the program passes the inspection, carries the build id that was set, and its files are complete. The build is
-named `src-<commit>-<flags>`. A failure is explained in plain words: linker missing (install the Build Tools), DXC
-missing (Windows SDK), the lock file refused, a compile error at that commit, disk full, a file blocked by an
-antivirus program.
+GitHub, `static.rust-lang.org` and `crates.io` themselves. For a repository on another site, git reaches that site
+instead and is told not to follow it to another host (`-c http.followRedirects=false`). A project that has a new name
+there must be given under its new address, which rbench tells you. A project that keeps files in Git LFS, a separate
+store for large files, cannot be built from such a site: rbench does not fetch them. The build runs with your rights
+in a job object; the log streams into the dialog and into the runner's `logs\` folder; Cancel ends the whole build.
+Nothing enters the library unless the program passes the inspection, carries the build id that was set, and its files
+are complete. The build is named `src-<commit>-<flags>`. A failure is explained in plain words: linker missing (install
+the Build Tools), DXC missing (Windows SDK), the lock file refused, a compile error at that commit, disk full, a file
+blocked by an antivirus program.
 
 ### Profiles
 
@@ -158,7 +182,7 @@ route, but you can still measure it with a [timed run](#timed-run-any-runner-pla
 ### Builds and actions
 
 **Check for updates**, at the top of the tab, looks for updates of all your runners now, whenever the last look was: it
-asks GitHub for the runners that come from there, and sees whether a picked program has changed. Then one line says how
+asks GitHub, or the site that a runner comes from, and sees whether a picked program has changed. Then one line says how
 many updates there are, and which runners could not be checked and why; the badges on the cards follow. A runner that
 was built from a commit has no updates, because a commit does not change. The button installs nothing, and it does not
 look during a benchmark, a timed run or Play.
@@ -170,7 +194,7 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
 - **Update** (release) adds the newest release as a new build; the old build stays. If all you have is a pre-release
   of a later version, it adds nothing: Add runner takes the older release. Of an author who publishes only
   pre-releases rbench does not know which is the newest: the card says "updates not known", and you add one with Add
-  runner, GitHub release, "Include pre-releases". **Rebuild** (source) builds the newest commit of the branch or tag,
+  runner, Download release, "Include pre-releases". **Rebuild** (source) builds the newest commit of the branch or tag,
   or the newer release tag that rbench found, reusing the build folder. **Add new build** (picked program) adds the
   program at its original place again. A card whose badge names an update has the button for it. rbench also looks for
   updates when it starts, at most every 6 hours and never during a run, and never installs one by itself; when a
@@ -210,7 +234,7 @@ recording runs. When the site cannot be reached, the last list rbench read stays
 
 **Playable** shows the builds testers get to play with, which are the ones worth measuring; **Wants testers** those
 the Lab still asks reports for; **In my library** those you have (found by the repository, or by the name where the
-Lab gives no repository on GitHub); **All** the whole list. Each card shows the Lab's score, how far testers get, the
+Lab gives no repository); **All** the whole list. Each card shows the Lab's score, how far testers get, the
 frame rate, the number of testers, how many more are wanted, and what testers with a graphics card of your kind
 report. These are the Lab's figures from other people's PCs, not measurements of rbench. "Under review" means that
 many new accounts reported on the build and the Lab's staff are checking.
@@ -218,8 +242,9 @@ many new accounts reported on the build and the Lab's staff are checking.
 Anyone can put a runner on the list, and rbench checks none of them: get only what you trust.
 
 - **Get it** opens "Add runner" with the repository filled in: pick a release, or build it from source when the
-  project has no release for Windows. For a project that is not on GitHub the card shows its address as text;
-  download it yourself, then **Add a downloaded copy** picks its program.
+  project has no release for Windows. An address on another site than GitHub is shown as text to copy, and that site is
+  asked nothing before you press "Look up". When the list names no repository, download the runner yourself; **Add a
+  downloaded copy** then picks its program.
 - **Test it** opens the steps to a report:
   1. **Start the game.** Play starts the runner in your library with your main save, as on the Runners tab. Starting
      it yourself works too, also with a runner that rbench cannot add.
@@ -754,6 +779,8 @@ while a runner or a new rbench is downloaded, what is left of it is removed at t
 
 **A download fails.** The message says why: no connection, a host outside the allowed list, a size or hash mismatch
 (the file is deleted), or GitHub's limit of 60 requests an hour without an account (the message says when it resets).
+Another site may have limits of its own, also on what a project's visitors download in a month: try again later, or look
+whether the project names another place for its files.
 The reason is also in `app.log` (Settings, "Open logs"), as it is for everything else with a progress box that fails.
 
 **A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added.

@@ -53,8 +53,7 @@ class ParseRepo(unittest.TestCase):
                 self.assertEqual(github.parse_repo(text), expected[0])
 
     def test_refused_forms(self):
-        for text in ("", "   ", "alder", "owner-a/alder/releases", "https://gitlab.com/owner-a/alder",
-                     "https://git.example.org/owner-a/alder", "https://github.com/owner-a",
+        for text in ("", "   ", "alder", "owner-a/alder/releases", "https://github.com/owner-a",
                      "https://github.com/-bad/alder", "https://github.com/owner-a/..", "ftp://github.com/a/b",
                      "https://github.com/owner a/alder", "a" * 40 + "/alder", "Owner_9/alder"):
             with self.subTest(text=text):
@@ -63,8 +62,8 @@ class ParseRepo(unittest.TestCase):
 
     def test_bad_repo_is_a_value_error_with_plain_words(self):
         with self.assertRaises(ValueError) as caught:
-            github.parse_repo("https://gitlab.com/o/r")
-        self.assertIn("only github.com", str(caught.exception))
+            github.parse_repo("https://192.0.2.7/o/r")
+        self.assertIn("from GitHub or from a public site that runs Forgejo or Gitea", str(caught.exception))
 
 
 class PickAsset(unittest.TestCase):
@@ -119,6 +118,11 @@ class PickAsset(unittest.TestCase):
         self.assertEqual(github.asset_pattern("alder-win64.zip", "v0.7.6"), "alder\\-win64\\.zip")
         newer = fx.releases("spruce")[1]                 # an older tag form (date tag), same pattern
         self.assertEqual(github.pick_asset(newer, pattern=pattern)["name"], newer["assets"][0]["name"])
+        # A tag and a name made for it give a pattern that would take minutes to compare: it is not used.
+        pattern = github.asset_pattern("aaaaaaa-win64.zip", "a")
+        started = time.process_time()
+        github.pick_asset({"assets": [{"name": "b" * 110 + "-win64.zipp.zip"}]}, pattern=pattern)
+        self.assertLess(time.process_time() - started, 2)
 
     def test_checksum_sources(self):
         alder = github.release_record(fx.releases("alder")[0])
@@ -145,6 +149,10 @@ class Checksums(unittest.TestCase):
         self.assertIsNone(github.parse_checksums("%s\r\n" % self.A, "x.zip"))
         self.assertIsNone(github.parse_checksums("%s  other.zip" % self.A, "alder-win64.zip"))
         self.assertIsNone(github.parse_checksums("", "alder-win64.zip", bare_ok=True))
+        # A line made to be slow to read takes no longer than any other: rbench stands still meanwhile.
+        started = time.process_time()
+        self.assertIsNone(github.parse_checksums("%s x%sy" % (self.A, " " * 60000), "alder-win64.zip"))
+        self.assertLess(time.process_time() - started, 2)
         with self.assertRaises(ValueError):
             github.parse_checksums("%s  a.zip\n%s  a.zip" % (self.A, self.B), "a.zip")
 
@@ -304,9 +312,8 @@ class Api(ServerCase):
         previous = github.configure(self.client)
         self.addCleanup(github.configure, previous)
         self.assertEqual(github.repo_info("example-owner/alder")["repo"], "example-owner/alder")
-        self.assertIn(self.server.host, github.release_hosts())
-        for host in github.RELEASE_HOSTS:
-            self.assertIn(host, github.release_hosts())
+        allowed = github.site("example-owner/alder").download_hosts({}, {}, ["files.example.net"])
+        self.assertEqual(set(allowed), {self.server.host} | set(github.RELEASE_HOSTS), "GitHub's hosts, whoever asks")
 
 
 class LatestTagAndRefs(ServerCase):

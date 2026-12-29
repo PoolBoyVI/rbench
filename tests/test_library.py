@@ -23,8 +23,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
+sys.path.insert(0, os.path.join(HERE, "fixtures", "forge"))
 
-from rbench import elevate, fetch, github, hosts, inspect_exe, library, source_build, winutil  # noqa: E402
+from rbench import elevate, fetch, forge, github, hosts, inspect_exe, library, source_build, winutil  # noqa: E402
+import forge_fixtures as ff  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
@@ -325,7 +327,7 @@ class Picked(Base):
         found = library.inspect_program(self.cfg, launcher)
         self.assertTrue(found["reason"].startswith(
             "This program is a launcher, not a runner. Pick the runner's own program in the folder where it is "
-            "installed (Pick program), or add the release's main Windows zip (GitHub release). Details: not a runner "
+            "installed (Pick program), or add the release's main Windows zip (Download release). Details: not a runner "
             "rbench can fly: no D3D12SDKVersion export"), found["reason"])
         self.assertEqual(found["reason"].split(" Details: ")[1], inspect_exe.inspect(launcher)["reason"])
         with self.assertRaises(library.Refused) as caught:
@@ -651,7 +653,7 @@ def remove_recycled_entry(original):
     return False
 
 
-# ---------------------------------------------------------------- way 2: GitHub release (local stand-in)
+# ---------------------------------------------------------------- way 2: a release on GitHub (local stand-in)
 
 def pkt(line):
     data = line.encode("utf-8")
@@ -821,7 +823,7 @@ class Releases(ServerBase):
                      {"alder-win64.zip": release_zip()})
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
-        self.assertIn("only pre-releases of this runner. To add one, use Add runner, GitHub release, and switch on "
+        self.assertIn("only pre-releases of this runner. To add one, use Add runner, Download release, and switch on "
                       "Include pre-releases.", str(caught.exception))
         self.publish([], {})
         shutil.rmtree(os.path.join(self.root, "gh-cache"))
@@ -978,7 +980,7 @@ class Releases(ServerBase):
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertTrue(str(caught.exception).startswith(
-            "This file holds no runner program, only a launcher. Pick the release's main Windows zip (GitHub "
+            "This file holds no runner program, only a launcher. Pick the release's main Windows zip (Download "
             "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
             "alder-win64/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export"), caught.exception)
         self.assertTrue(self.staging_empty())
@@ -1020,14 +1022,14 @@ class Releases(ServerBase):
         other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
         text, code = self.refused_release([("update/alder-updater.exe", other), ("update/notes.txt", b"constructed")])
         self.assertTrue(text.startswith(
-            "This file holds no runner program, only an updater. Pick the release's main Windows zip (GitHub "
+            "This file holds no runner program, only an updater. Pick the release's main Windows zip (Download "
             "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
             "update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
         self.assertEqual(code, "refused")
 
     def test_a_zip_without_any_program(self):
         text, code = self.refused_release([("update/notes.txt", b"constructed")])
-        self.assertEqual(text, "This file holds no program at all. Pick the release's main Windows zip (GitHub "
+        self.assertEqual(text, "This file holds no program at all. Pick the release's main Windows zip (Download "
                          "release), or the runner's own program in the folder where it is installed (Pick program). "
                          "Details: it holds no .exe")
         self.assertEqual(code, "refused")
@@ -1269,6 +1271,185 @@ class Releases(ServerBase):
             self.assertIn("its builds stay usable", record["update"]["results"][0]["error"])
 
 
+# ---------------------------------------------------------------- way 2: a release on another site
+
+class OtherSites(Base):
+    """The same way from a site that runs Forgejo or Gitea: which hosts are used, and who agreed to them."""
+
+    THERE = "%s/%s" % (ff.SITE, REPO)
+    HUB = "%s/%s" % (ff.HUB, REPO)
+
+    def setUp(self):
+        super().setUp()
+        self.sites = ff.Sites().use(self)
+        self.files = {}
+
+    def one(self, tag, checked=True, **more):
+        data = self.files[tag] = release_zip(extra=[("alder-win64/NOTES", tag.encode())])
+        files = {"alder-win64.zip": data}
+        if checked:
+            files["SHA256SUMS.txt"] = ("%s  alder-win64.zip\n" % sha256(data)).encode()
+        return ff.release(tag, files, **more)
+
+    def publish(self, *releases, host=ff.SITE, store=ff.STORE, **more):
+        self.sites.publish(host, REPO, releases, store=store, **more)
+        self.sites.refs(host, REPO, refs_body({item["tag"]: hashlib.sha1(item["tag"].encode()).hexdigest()
+                                               for item in releases}, {"main": MAIN_COMMIT}))
+        self.sites.asked.clear()
+
+    def asked_for(self, call, *args, **options):
+        """What a refusal asks the user, as the task's record hands it to the page."""
+        with self.assertRaises(Exception) as caught:
+            call(self.cfg, *args, **options)
+        return dict(caught.exception.question, said=str(caught.exception))
+
+    def add(self, *args, **options):
+        return library.add_release(self.cfg, *args, hosts=[ff.SITE, ff.STORE], **options)
+
+    def test_nothing_is_downloaded_before_the_user_has_agreed_to_the_hosts(self):
+        self.publish(self.one("v1.0.0"))
+        asked = self.asked_for(library.add_release, "https://" + self.THERE, tag="v1.0.0", asset="alder-win64.zip")
+        self.assertEqual((asked["hosts"], asked["tag"], asked["asset"]),
+                         ([ff.SITE, ff.STORE], "v1.0.0", "alder-win64.zip"))
+        self.assertEqual(library.file_hosts(self.cfg, self.THERE, "v1.0.0", "alder-win64.zip"),
+                         {"hosts": [ff.SITE, ff.STORE]})
+        self.assertEqual(set(self.sites.hosts()), {ff.SITE})
+        self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")))
+        self.assertFalse(os.path.isdir(library.downloads_dir(self.cfg)))
+        added = self.add("https://" + self.THERE, tag="v1.0.0", asset="alder-win64.zip")
+        self.assertEqual(set(self.sites.hosts()), {ff.SITE, ff.STORE})
+        self.assertEqual((added["runner"], added["build"], added["added"], added["warnings"]),
+                         ("alder", "rel-v1.0.0-%s" % sha256(self.files["v1.0.0"])[:8], True, []))
+        self.assertNotIn("unchecked", added)
+        source = library.get_build(self.cfg, "alder", added["build"])["source"]
+        self.assertEqual((source["kind"], source["repo"], source["tag"], source["commit"], source["checked_by"]),
+                         ("release", self.THERE, "v1.0.0", hashlib.sha1(b"v1.0.0").hexdigest(), ["SHA256SUMS.txt"]))
+        [runner] = library.list_runners(self.cfg)
+        self.assertEqual((runner["display_name"], runner["source"]["repo"], runner["source"]["address"],
+                          runner["source"]["hosts"]),
+                         ("alder", self.THERE, "https://" + self.THERE, [ff.SITE, ff.STORE]))
+        self.assertTrue(self.staging_empty())
+
+    def test_a_file_without_a_checksum_is_added_and_said_to_be_unchecked(self):
+        said = "the release on forge.example.org gives no SHA-256 for alder-win64.zip: rbench can check only its size"
+        self.publish(self.one("v1.0.0", checked=False))
+        added = self.add(self.THERE)
+        self.assertEqual(added["unchecked"], "T" + said[1:])
+        self.assertIn(said, library.get_build(self.cfg, "alder", added["build"])["warnings"])
+
+    def test_an_update_says_too_that_a_file_is_unchecked(self):
+        self.publish(self.one("v1.0.0"))
+        self.assertNotIn("message", self.add(self.THERE))
+        self.publish(self.one("v1.1.0", checked=False), self.one("v1.0.0"))
+        lines = []
+        update = library.add_release(self.cfg, self.THERE, runner_id="alder",
+                                     progress=lambda **fields: lines.append(fields.get("line")))
+        said = "he release on forge.example.org gives no SHA-256 for alder-win64.zip: rbench can check only its size"
+        self.assertEqual(update["message"], "T" + said, "which ends the task's box and stands in its message")
+        self.assertLess(lines.index("t" + said), lines.index("downloading alder-win64.zip"))
+
+    def test_two_hosts_with_the_same_owner_and_name_are_two_sources(self):
+        self.publish(self.one("v1.0.0"))
+        self.publish(self.one("v1.1.0"), host=ff.HUB, store=None)
+        self.add(self.THERE)
+        added = library.add_release(self.cfg, self.HUB, hosts=[ff.HUB])
+        self.assertEqual((added["runner"], library.runner_ids(self.cfg)), ("alder-2", ["alder", "alder-2"]))
+        self.assertEqual([runner["display_name"] for runner in library.list_runners(self.cfg)],
+                         ["alder", "alder (hub.example.net)"], "results are told apart by the name")
+        library.add_release(self.cfg, self.HUB, hosts=[ff.HUB])
+        self.assertEqual(library.get_runner(self.cfg, "alder-2")["display_name"], "alder (hub.example.net)")
+        self.assertEqual([library.find_runner_by_repo(self.cfg, repo) for repo in (self.THERE.upper(), self.HUB, REPO)],
+                         ["alder", "alder-2", None])
+        self.assertEqual(library.name_for(self.cfg, REPO), "alder (GitHub)", "also when GitHub's is the later one")
+        library.rename_runner(self.cfg, "alder", display_name="mine")
+        self.assertEqual(library.name_for(self.cfg, REPO), "alder")
+
+    def test_runners_from_github_alone_are_named_as_ever(self):
+        record = {"id": "alder", "display_name": "alder", "source": {"kind": "github-release", "repo": "another/alder"}}
+        with mock.patch.object(library, "runner_ids", return_value=["alder"]), \
+                mock.patch.object(library, "get_runner", return_value=record):
+            self.assertEqual((library.name_for(self.cfg, REPO), library.name_for(self.cfg, self.THERE)),
+                             ("alder", "alder (forge.example.org)"))
+
+    def test_the_list_says_where_the_files_of_a_release_without_files_are(self):
+        link = "Get it [here](https://%s/releases/download/v1.2.0/alder-win64.zip)." % self.HUB
+        self.publish(ff.release("v1.2.0", body=link), ff.release("v1.1.0", body="Soon."), self.one("v1.0.0"))
+        listed = library.list_releases(self.cfg, self.THERE)
+        there = {"host": ff.HUB, "repo": self.HUB, "address": "https://" + self.HUB}
+        self.assertEqual([(one["tag"], one["elsewhere"], one["asset"] and one["asset"]["checks"])
+                          for one in listed["releases"]],
+                         [("v1.2.0", there, None), ("v1.1.0", None, None), ("v1.0.0", None, ["SHA256SUMS.txt"])])
+        self.assertEqual(listed["releases"][0]["reason"], "release v1.2.0 has no files on forge.example.org: its text "
+                                                          "says that they are on hub.example.net")
+        self.assertIn("this release has no files to download", listed["releases"][1]["reason"])
+        self.assertEqual((listed["repo"], listed["runner"]), (self.THERE, None))
+        # The newest release is what an update would take: it asks, and looks there only when it is told to.
+        self.add(self.THERE, tag="v1.0.0")
+        asked = self.asked_for(library.add_release, self.THERE, runner_id="alder")
+        self.assertEqual((asked["elsewhere"], asked["said"]), (
+            there, listed["releases"][0]["reason"] + ". To look there, use Add runner, Download release, with the "
+            "address https://%s" % self.HUB))
+        self.assertNotIn(ff.HUB, self.sites.hosts())
+        # What comes from there is another runner, which remembers what led to it.
+        self.publish(self.one("v1.2.0"), host=ff.HUB, store=None)
+        added = library.add_release(self.cfg, self.HUB, hosts=[ff.HUB], named_by=self.THERE)
+        self.assertEqual([(one["id"], one["source"].get("named_by")) for one in library.list_runners(self.cfg)],
+                         [("alder", None), (added["runner"], self.THERE)])
+
+    def test_a_site_of_another_kind_is_refused_before_it_is_asked_for_releases(self):
+        self.sites.add("https://%s/api/v1/version" % ff.SITE, 404, {}, b"<html>")
+        with self.assertRaises(forge.NotForge):
+            library.list_releases(self.cfg, self.THERE)
+        self.assertEqual(len(self.sites.asked), 1)
+
+    def test_an_update_from_the_same_hosts_asks_nothing(self):
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        self.publish(self.one("v1.1.0"), self.one("v1.0.0"))
+        self.assertEqual(library.check_updates(self.cfg),
+                         [{"runner": "alder", "kind": "release", "current": "v1.0.0", "available": "v1.1.0"}])
+        self.assertEqual(self.sites.paths(), ["%s/api/v1/repos/%s/releases/latest" % (ff.SITE, REPO)], "one request")
+        update = library.add_release(self.cfg, self.THERE, runner_id="alder")
+        self.assertEqual((update["build"], update["added"]), ("rel-v1.1.0-%s" % sha256(self.files["v1.1.0"])[:8], True))
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["update"]["available"])
+
+    def test_an_update_from_another_host_asks_and_remembers(self):
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        self.publish(self.one("v1.1.0"), self.one("v1.0.0"), store="new.example.com")
+        asked = self.asked_for(library.add_release, self.THERE, runner_id="alder")
+        self.assertEqual((asked["hosts"], asked["tag"]), ([ff.SITE, "new.example.com"], "v1.1.0"))
+        self.assertNotIn("new.example.com", self.sites.hosts())
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 1)
+        library.add_release(self.cfg, self.THERE, runner_id="alder", tag=asked["tag"], hosts=asked["hosts"])
+        self.assertEqual(library.get_runner(self.cfg, "alder")["source"]["hosts"], [ff.SITE, "new.example.com"])
+        # What was agreed to for an update is no agreement for what is added by hand.
+        self.assertEqual(self.asked_for(library.add_release, self.THERE, tag="v1.0.0")["hosts"],
+                         [ff.SITE, "new.example.com"])
+
+    def test_a_look_names_the_site(self):
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        at = "https://%s/api/v1/repos/%s" % (ff.SITE, REPO)
+        self.sites.add(at + "/releases/latest", 404, ff.JSON, ff.MISSING)
+        self.assertIn("alder could not be checked: forge.example.org names no newest release,",
+                      library.look_for_updates(self.cfg)["message"])
+        self.sites.add(at, 404, ff.JSON, ff.MISSING)
+        with self.assertRaises(library.LibraryError) as caught:
+            library.look_for_updates(self.cfg)
+        self.assertIn("was not found on forge.example.org, or it is private", str(caught.exception))
+        self.assertTrue(library.get_runner(self.cfg, "alder")["unavailable_since"])
+
+    def test_a_file_that_is_gone_does_not_say_that_the_repository_is(self):
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        self.publish(self.one("v1.1.0"), self.one("v1.0.0"))
+        self.sites.add("https://%s/releases/download/v1.1.0/alder-win64.zip" % self.THERE, 404, {}, b"")
+        with self.assertRaises(github.ApiError):
+            library.add_release(self.cfg, self.THERE, runner_id="alder")
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["unavailable_since"])
+
+
 # ---------------------------------------------------------------- "Check for updates" on the Runners tab
 
 class LookForUpdates(Base):
@@ -1479,7 +1660,7 @@ class LookForUpdates(Base):
         # GitHub sends such a repository's releases/latest to its list: whether there is a newer one is not known.
         self.runners(alder=None)
         why = ("GitHub names no newest release, which happens when an author publishes only pre-releases. To see "
-               "those, use Add runner, GitHub release, and switch on Include pre-releases")
+               "those, use Add runner, Download release, and switch on Include pre-releases")
         self.build("alder", "rel-a", kind="release", tag="v0.1.0-beta", prerelease=True)
         self.assertEqual(self.said(), "alder could not be checked: %s." % why, "GitHub answered: nothing failed")
         self.runners(birch="v2.0.0")

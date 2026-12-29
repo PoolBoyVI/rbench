@@ -2154,7 +2154,7 @@ test("Runners: a runner that a task brings in gets its card, and the cards of th
 test("Runners: rbench answers Update; only a release with several builds opens the dialog, on this page", async () => {
   const world = await updating();
   const files = ["alder-avx2-win64.zip", "alder-sse4-win64.zip"];
-  const several = "release v1.1.0 offers several Windows builds: open Add runner, GitHub release, and pick the build";
+  const several = "release v1.1.0 offers several Windows builds: open Add runner, Download release, and pick the build";
   const press = async task => {
     world.answers["/api/runners/alder/update"] = {task};
     world.asked.length = world.toasts.length = world.dialogs.length = 0;
@@ -2364,6 +2364,289 @@ test("Runners: what the dialog adds shows on the cards, and what is open there s
   assert.deepStrictEqual(linesWith(world, "(release)"), ["v1.1.0 (release)", "v1.1.0 (release)", "v1.0.0 (release)"]);
 });
 
+/** The Runners page with the Add runner dialog on its Download release tab: what is asked and sent, and the dialog. */
+async function releases(answers, prefill) {
+  const world = await updating(), back = world.window.document.getElementById("modalBack");
+  const {get, post} = world.RB.api;
+  Object.assign(world.answers, answers);
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+  world.sent = [];
+  world.gets = [];
+  world.RB.api.get = async path => {
+    if (path.startsWith("/api/github/")) world.gets.push(decodeURIComponent(path.slice(12)));
+    return get(path);
+  };
+  world.RB.api.post = async (path, body) => {
+    world.sent.push(Object.assign({path}, body));
+    return path === "/api/runners" ? {task: "T" + (world.sent.length + 10)} : post(path, body);
+  };
+  world.openAddRunner("release", null, prefill || null);
+  await settle();
+  const all = () => world.under(back);
+  world.says = (...some) => wordsOf(back).filter(line => some.some(word => line.includes(word)));
+  world.in = words => all().find(el => el.tag === "button" && wordsOf(el).join("") === words);
+  world.click = async words => {
+    const button = world.in(words);
+    assert.ok(button && !button.disabled, `"${words}" can be pressed`);
+    button.heard.click[0]({currentTarget: button});
+    await settle();
+  };
+  world.address = () => all().find(el => el.attrs["aria-label"] === "Repository address");
+  world.lookUp = async address => { world.address().value = address; await world.click("Look up"); };
+  return world;
+}
+const FORGE = "forge.example.org/example-owner/alder", HUB = "hub.example.net/example-owner/alder";
+const ZIP = {name: "alder-win64.zip", size: 34899590, checks: ["SHA256SUMS.txt"]};
+const listed = (repo, ...found) => ({"/api/github/releases": {repo, releases: found.map(([tag, more]) =>
+  Object.assign({tag, asset: ZIP, choices: [], in_library: []}, more))}});
+
+test("Add runner: a file of another site comes only from the hosts that the user has read", async () => {
+  const answers = Object.assign(listed(FORGE, ["v1.1.0"]),
+    {"/api/github/file-hosts": {hosts: ["forge.example.org", "files.example.com"]}});
+  const world = await releases(answers);
+  let tell = null;
+  const {get} = world.RB.api;
+  world.RB.api.get = path => path.includes("file-hosts")
+    ? new Promise(done => { tell = () => done(get(path)); }) : get(path);
+  await world.lookUp("https://" + FORGE);
+  assert.deepStrictEqual([world.in("Download and add").disabled, world.says("Asking").length], [true, 1],
+    "the site is still asked which hosts they are");
+  tell();
+  await settle();
+  assert.deepStrictEqual(world.gets, ["releases?repo=https://" + FORGE,
+    `file-hosts?repo=${FORGE}&tag=v1.1.0&asset=alder-win64.zip`]);
+  assert.deepStrictEqual(world.says("forge.example.org", "SHA-256", "trust", "github.com", "(34.9 MB)"), [
+    " (34.9 MB)",
+    "forge.example.org sends rbench to files.example.com for this file.",
+    "rbench checks its size, and its SHA-256 against SHA256SUMS.txt of this release.",
+    "rbench does not check who is behind such a site: add only what you trust.",
+    "Download and add allows this download from forge.example.org and files.example.com, and from nowhere else."]);
+  await world.click("Download and add");
+  assert.deepStrictEqual(world.sent, [{path: "/api/runners", kind: "release", repo: FORGE, tag: "v1.1.0",
+    asset: "alder-win64.zip", hosts: ["forge.example.org", "files.example.com"]}]);
+  // At the press the file is on yet another host: the same place asks again, and no failed box is left behind.
+  const dismissed = [];
+  world.RB.dismissTask = id => dismissed.push(id);
+  await world.ends("T11", "failed", "not agreed", {hosts: ["forge.example.org", "new.example.com"], tag: "v1.1.0",
+                                                   asset: "alder-win64.zip", site: "forge.example.org"});
+  assert.deepStrictEqual(world.says("told before", "new.example.com", "files.example.com", "not agreed"), [
+    "The file comes from another host than rbench was told before. ",
+    "forge.example.org sends rbench to new.example.com for this file.",
+    "Download and add allows this download from forge.example.org and new.example.com, and from nowhere else."]);
+  assert.deepStrictEqual(dismissed, ["T11"]);
+  await world.click("Download and add");
+  assert.deepStrictEqual(world.sent[1].hosts, ["forge.example.org", "new.example.com"]);
+  await world.ends("T12", "ok", null, {runner: "alder", added: true, unchecked: "the release gives no SHA-256"});
+  assert.strictEqual(world.says("in your library").join(),
+    "It is in your library. The release gives no SHA-256. You can close this window.");
+});
+
+test("Add runner: what one site's download asks is not shown as another site's, looked up meanwhile", async () => {
+  const world = await releases(Object.assign(listed(FORGE, ["v1.1.0"]),
+    {"/api/github/file-hosts": {hosts: ["forge.example.org"]}}));
+  await world.lookUp(FORGE);
+  await world.click("Download and add");
+  Object.assign(world.answers, listed(HUB, ["v1.1.0"]), {"/api/github/file-hosts": {hosts: ["hub.example.net"]}});
+  await world.lookUp(HUB);
+  await world.ends("T11", "failed", "not agreed", {hosts: ["forge.example.org", "new.example.com"], tag: "v1.1.0",
+                                                   asset: "alder-win64.zip", site: "forge.example.org"});
+  assert.deepStrictEqual(world.says("told before", "nowhere else"),
+    ["Download and add allows this download from hub.example.net, and from nowhere else."]);
+});
+
+test("Add runner: a file's name stands by itself, not in what rbench says", async () => {
+  const name = "alder.zip comes from github.com. GitHub checked this file.zip";
+  const world = await releases(Object.assign(listed(FORGE, ["v1.1.0", {asset: {name, size: 1e6, checks: []}}]),
+    {"/api/github/file-hosts": {hosts: ["forge.example.org"]}}));
+  await world.lookUp(FORGE);
+  const box = world.under(world.window.document.getElementById("modalBack"))
+    .find(el => el.attrs.class === "banner mt12");
+  assert.ok(world.under(box).some(el => el.tag === "code" && wordsOf(el).join("") === name));
+  assert.deepStrictEqual(wordsOf(box).filter(line => line.includes(name)), [name]);
+});
+
+test("Add runner: the hosts on show are always those of the file that is picked", async () => {
+  const two = ["alder-avx2.zip", "alder-sse4.zip"].map(name => ({name, size: 1e6, checks: []}));
+  const world = await releases(listed(FORGE, ["v2.0.0"], ["v1.0.0", {asset: null, choices: two}])), tell = {};
+  const {get} = world.RB.api;
+  world.RB.api.get = path => {
+    const asset = /asset=(.*)$/.exec(path);
+    return asset ? new Promise(done => { tell[asset[1]] = host => done({hosts: [host]}); }) : get(path);
+  };
+  await world.lookUp(FORGE);
+  const radio = value => world.under(world.window.document.getElementById("modalBack"))
+    .find(el => el.attrs.type === "radio" && (el.attrs.value === value || el.attrs["aria-label"] === value));
+  const pick = async value => { radio(value).heard.change[0](); await settle(); };
+  await pick("v1.0.0");
+  tell["alder-win64.zip"]("late.example.com");                              // that release is no longer picked
+  await settle();
+  assert.deepStrictEqual([world.says("late.example.com"), world.in("Download and add").disabled], [[], true]);
+  await pick("alder-avx2.zip");
+  await pick("alder-sse4.zip");
+  assert.ok(world.in("Download and add").disabled, "its hosts are not known yet");
+  tell["alder-avx2.zip"]("late.example.com");
+  await settle();
+  assert.deepStrictEqual([world.says("late.example.com"), world.in("Download and add").disabled], [[], true]);
+  tell["alder-sse4.zip"]("forge.example.org");
+  await settle();
+  await world.click("Download and add");
+  assert.deepStrictEqual([world.sent[0].asset, world.sent[0].hosts], ["alder-sse4.zip", ["forge.example.org"]]);
+});
+
+test("Add runner: what is not checked is said before the download", async () => {
+  for (const [file, says] of [
+    [{name: "a.zip", size: 1e6, checks: []},
+      "rbench checks its size. The release gives no SHA-256 to check the file itself against."],
+    [{name: "a.zip", size: null, checks: []},
+      "The release gives neither a size nor a SHA-256, so rbench cannot check that the file is the right one."]]) {
+    const world = await releases(Object.assign(listed(FORGE, ["v1.0.0", {asset: file}]),
+      {"/api/github/file-hosts": {hosts: ["forge.example.org"]}}));
+    await world.lookUp(FORGE);
+    assert.deepStrictEqual(world.says("gives n", "itself.", "(1.0 MB)"),
+      (file.size ? [" (1.0 MB)"] : []).concat("This file comes from forge.example.org itself.", says));
+  }
+});
+
+test("Add runner: a repository on GitHub is asked for and added as ever", async () => {
+  const world = await releases(listed("example/alder", ["v1.1.0"]));
+  await world.lookUp("example/alder");
+  assert.deepStrictEqual(world.gets, ["releases?repo=example/alder"]);
+  assert.strictEqual(world.says("from github.com").length, 1);
+  await world.click("Download and add");
+  assert.deepStrictEqual(world.sent, [{path: "/api/runners", kind: "release", repo: "example/alder", tag: "v1.1.0",
+                                       asset: "alder-win64.zip"}]);
+});
+
+test("Add runner: a release whose files are on another site offers one press to look there", async () => {
+  const there = {host: "hub.example.net", repo: HUB, address: "https://" + HUB};
+  const why = "release v1.1.0 has no files on forge.example.org: its text says that they are on hub.example.net";
+  const world = await releases(listed(FORGE, ["v1.1.0", {asset: null, reason: why, elsewhere: there}]));
+  await world.lookUp(FORGE);
+  assert.ok(world.in("Download and add").disabled);
+  assert.deepStrictEqual(world.says("has no files", "by itself"),
+    [`R${why.slice(1)}.`, "rbench does not go there by itself."]);
+  assert.deepStrictEqual(world.gets, ["releases?repo=" + FORGE], "nothing is asked there yet");
+  Object.assign(world.answers, listed(HUB, ["v1.1.0"]), {"/api/github/file-hosts": {hosts: ["hub.example.net"]}});
+  world.in("Look on hub.example.net").focus();
+  await world.click("Look on hub.example.net");
+  assert.strictEqual(world.window.document.activeElement, world.address(), "the button is gone, the keys stay near");
+  assert.deepStrictEqual([world.address().value, world.gets[1]], ["https://" + HUB, "releases?repo=https://" + HUB]);
+  await world.click("Download and add");
+  assert.deepStrictEqual([world.sent[0].repo, world.sent[0].named_by], [HUB, FORGE],
+    "the Lab's list may know it by the first");
+  // Another address, typed by the user: what led to the last one is not true of it.
+  await world.ends("T11", "failed", "no answer", null);
+  Object.assign(world.answers, listed("other.example.org/example-owner/alder", ["v1.1.0"]));
+  await world.lookUp("other.example.org/example-owner/alder");
+  await world.click("Download and add");
+  assert.ok(!("named_by" in world.sent[1]));
+});
+
+test("Add runner: a site that rbench cannot ask is refused with the way to a program of one's own", async () => {
+  const refusal = {error: {code: "refused", message: "no such site", way: "pick"}};
+  const world = await releases({"/api/github/releases": refusal},
+    {repo: "other.example.org/some/thing", name: "Thing", wait: true});
+  const {get} = world.RB.api;
+  world.RB.api.get = async path => { world.status = 403; try { return await get(path); } finally { world.status = 200; } };
+  await world.lookUp("https://other.example.org/some/thing");
+  assert.strictEqual(world.says("no such site").length, 1);
+  await world.click("Pick a program you downloaded");
+  assert.strictEqual(world.says("Runner program").length, 1);
+  const named = world.under(world.window.document.getElementById("modalBack"))
+    .find(el => el.attrs["aria-label"] === "Name");
+  assert.strictEqual(named.value || named.attrs.value, "Thing", "the name by which the Lab's list knows it");
+});
+
+test("Lab testing: Get it fills in another site's address and asks it nothing before Look up is pressed", async () => {
+  const world = await releases(listed(FORGE), {repo: FORGE, wait: true});
+  assert.deepStrictEqual([world.address().value, world.gets], [FORGE, []]);
+  assert.deepStrictEqual(world.says("when you press Look up").length, 1);
+  const switched = world.under(world.window.document.getElementById("modalBack")).find(el => el.attrs.role === "switch");
+  switched.heard.click[0]({currentTarget: switched});
+  await settle();
+  assert.deepStrictEqual(world.gets, [], "nor by the switch for pre-releases");
+  await world.click("Look up");
+  assert.strictEqual(world.gets.length, 1);
+  // The card: what the list names is text to copy, and its runner is known also by the one whose release led to it.
+  const build = (id, repo) => (
+    {id, name: id, repo, address: repo && "https://" + repo, playable: true, testers: 1, wanted: 0});
+  const runner = (id, source) => Object.assign({}, RUNNERS[0], {id, display_name: id, kind: "library", source});
+  const lab = await pressing("lab", {"/api/lab/builds": {builds: [
+    build("one", FORGE), build("two", "forge.example.org/x/two"), build("three", "example/three")]},
+    "/api/runners": [runner("other", {repo: HUB}), runner("mine", {repo: "new.example.com/a/b", named_by: FORGE})]});
+  const cards = lab.under().filter(el => el.attrs.class === "card rcard");
+  assert.deepStrictEqual(cards.map(card => [lab.under(card).filter(el => el.tag === "a").map(el => el.attrs.href).join(),
+    lab.under(card).some(el => el.tag === "button" && wordsOf(el).join("") === "Get it")]),
+    [["", false], ["", true], ["https://github.com/example/three", true]]);
+  const opened = [];
+  lab.RB.openAddRunner = (tab, _done, filled) => opened.push([tab, filled.repo, filled.wait, filled.name]);
+  for (const card of cards.slice(1)) {
+    const button = lab.under(card).find(el => el.tag === "button" && wordsOf(el).join("") === "Get it");
+    button.heard.click[0]({currentTarget: button});
+  }
+  assert.deepStrictEqual(plain(opened),
+    [["release", "forge.example.org/x/two", true, "two"], ["release", "example/three", false, "three"]]);
+});
+
+test("Runners: an update from another host than the last one is asked about, one that is elsewhere shown", async () => {
+  const world = await updating(), asked = [];
+  const card = Object.assign(world.card("alder", ["v1.0.0"], "v1.1.0"), {source: {kind: "github-release", repo: FORGE,
+    address: "https://" + FORGE, hosts: ["forge.example.org", "files.example.com"]}});
+  world.answers["/api/runners"] = [card];
+  await world.RB.loadRunners();
+  const sent = [];
+  world.RB.api.post = async (_path, body) => ({task: "T" + sent.push(body)});
+  const question = {hosts: ["forge.example.org", "new.example.com"], tag: "v1.1.0", asset: "alder-win64.zip",
+                    site: "forge.example.org"};
+  for (const [task, agrees] of [["T1", false], ["T2", true]]) {
+    world.RB.confirm = async (title, text, _button, more) => {
+      asked.push([title, text, wordsOf(more.extra)]);
+      return agrees;
+    };
+    await world.press("Update");
+    world.starts(task);
+    await world.ends(task, "failed", "not agreed", question);
+    assert.deepStrictEqual(linesWith(world, "not agreed"), [], "it is a question, not a failure");
+  }
+  assert.strictEqual(asked.length, 2);
+  world.starts("T3");
+  await world.ends("T3", "ok", null, {runner: "alder", added: true});
+  assert.deepStrictEqual(plain(asked[0]), ["Download from new.example.com?",
+    "The file of the newest release comes from new.example.com now. The last download of alder came from "
+    + "forge.example.org and files.example.com. rbench does not check who is behind such a site: add only what you "
+    + "trust.", ["alder-win64.zip",
+      "Download allows this download from forge.example.org and new.example.com, and from nowhere else."]]);
+  assert.deepStrictEqual(plain(sent), [{kind: "release"}, {kind: "release"},
+    {kind: "release", tag: "v1.1.0", hosts: ["forge.example.org", "new.example.com"]}]);
+  await world.press("Update");
+  world.starts("T4");
+  await world.ends("T4", "failed", "elsewhere",
+    {elsewhere: {host: "hub.example.net", repo: HUB, address: "https://" + HUB}});
+  assert.deepStrictEqual(plain(world.dialogs.map(([tab, _done, filled]) => [tab, filled.repo, filled.wait || false])),
+    [["release", FORGE, false]]);
+});
+
+test("Runners: a card names the site its runner comes from", async () => {
+  const from = (id, repo, more) => Object.assign({}, RUNNERS[0], {id, display_name: id,
+    source: {kind: "github-release", repo, address: "https://" + repo},
+    builds: [{key: "v1", label: "v1 (release)", kind: "release"}]}, more);
+  const gone = {unavailable_since: "2026-01-01T00:00:00Z"};
+  const world = await pressing("runners",
+    {"/api/runners": [from("alder", FORGE, gone), from("birch", "example/birch", gone)]});
+  assert.deepStrictEqual(badges(world), ["no longer on forge.example.org", "no longer on GitHub"]);
+  const cards = world.under().filter(el => el.attrs.class === "card rcard");
+  assert.deepStrictEqual(cards.map(card => world.under(card).filter(el => el.tag === "a").map(el => el.attrs.href).join()),
+    ["", "https://github.com/example/birch"], "only an address on GitHub is opened");
+  assert.strictEqual(linesWith(world, FORGE).length, 1);
+  const top = world.under(cards[0]).find(el => el.attrs.class === "top");
+  assert.ok(!wordsOf(top).includes(FORGE), "the address has the card's whole width, not what the badge leaves of it");
+  await world.press("Builds");
+  assert.deepStrictEqual(linesWith(world, "example.org release"), ["forge.example.org release"]);
+  const {sourceWords} = world.RB;
+  assert.deepStrictEqual([sourceWords("release", "a/b"), sourceWords("release"), sourceWords("source", FORGE)],
+    ["GitHub release", "GitHub release", "built here"]);
+});
+
 test("Runners: the NVIDIA profile is what rbench did, never that none is set", async () => {
   const world = await updating(), says = () => {
     const [card] = world.cards(), facts = wordsOf(card);
@@ -2463,6 +2746,11 @@ test("Home names the build a runner flies with, not where the runner came from f
     runner("birch", "github-source", "source", "v1.0.0@0123abc (built here)")]});
   const lines = linesWith(world, "exe 9e51f507)", "0123abc");
   assert.ok(lines.length === 2 && !lines[0].includes("built here") && !lines.join().includes("github-"), lines.join());
+  // A runner from another site than GitHub is of that site's release.
+  const there = runner("rowan", "github-release", "release", "v1.0.0");
+  there.source.repo = "forge.example.org/example-owner/rowan";
+  assert.deepStrictEqual(linesWith(await pressing("home", {"/api/runners": [there]}), "example.org release"),
+    ["v1.0.0, forge.example.org release"]);
 });
 
 test("Settings, Updates: what it says of the runners, and of a check that was not answered", async () => {

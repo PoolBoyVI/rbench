@@ -26,10 +26,14 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 - **The local web server** behind rbench's window listens on `127.0.0.1`. Anything that lets another web page or
   another local user drive it (the one-time secret, the session cookie, the `Host` and `X-Rbench` checks, the content
   security policy) is in scope.
-- **Downloads and updates**: runner releases, runtimes, VISE and VIrage's flight file are fetched over HTTPS from a
-  fixed list of hosts and checked against published or pinned SHA-256 values before use; archives are unpacked with
-  checks against path tricks, links and oversized content. A way to make rbench accept or run a file that fails
+- **Downloads and updates**: runner releases on GitHub, runtimes, VISE and VIrage's flight file are fetched over HTTPS
+  from a fixed list of hosts and checked against published or pinned SHA-256 values before use; archives are unpacked
+  with checks against path tricks, links and oversized content. A way to make rbench accept or run a file that fails
   those checks is in scope.
+- **Runners from other sites** (public sites that run Forgejo or Gitea): rbench does not know these sites and cannot say
+  whether what they offer is safe. What it must keep true: it asks only hosts with a public name, over HTTPS; a file is
+  downloaded only after you have read the hosts it comes from and agreed, and from no other host; the size that the site
+  names is checked, and the SHA-256 when the release has a checksum file.
 - **VIrage's flight file** is a program of another project that rbench loads into a runner. It is used by one kind
   of run only: a flight that starts a new game, asked for on the command line with `--provider virage`. What rbench
   must keep true about it:
@@ -78,8 +82,8 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 - Only PresentMon gets administrator rights, through the capture helper; the window, the engine, the runners and the
   build tools run with standard rights.
 - rbench asks before every download and every build, and shows where a file comes from.
-- Downloads are refused when a redirect leaves the allowed hosts, or when the size or the hash differs; partial files
-  are removed.
+- Downloads are refused when a redirect leaves the allowed hosts (GitHub's, or for another site those you agreed to),
+  or when the size or the hash differs; partial files are removed.
 - Runner releases: only Windows `.zip` files are used, never installers.
 - VIrage's flight file is loaded only in a run that asks for it, only after it was checked against the pinned
   value, and never with more rights than the runner has. The test `rbench-cli virage check` loads it with standard

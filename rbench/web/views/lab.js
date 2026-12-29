@@ -17,30 +17,34 @@
   // What the list shows; it survives a change of screen (not a reload).
   const shown = {which: "playable", q: ""};
 
-  // The runner of the library that is this build: the same repository; by its name only where one of the two names no
-  // repository on GitHub (a picked program, a project the list gives no address for), since a copy may share a name.
-  const runnerOf = build => (RB.data.runners || []).filter(RB.isLibrary).find(r => {
-    const repo = (r.source || {}).repo;
-    return repo && build.repo ? same(repo, build.repo) : same(r.display_name, build.name);
-  }) || null;
+  // The runner of the library that is this build: the same repository; else one whose files that repository named on
+  // another site; by its name only where one of the two names no repository (a picked program, a project the list gives
+  // no address for), since a copy may share a name.
+  const runnerOf = build => {
+    const runners = (RB.data.runners || []).filter(RB.isLibrary), source = r => r.source || {};
+    return runners.find(r => source(r).repo && build.repo ? same(source(r).repo, build.repo)
+      : same(r.display_name, build.name))
+      || runners.find(r => build.repo && same(source(r).named_by, build.repo)) || null;
+  };
 
   const WHICH = [["playable", "Playable", b => b.playable], ["wanted", "Wants testers", b => b.wanted > 0],
                  ["mine", "In my library", b => !!runnerOf(b)], ["all", "All", () => true]];
 
   // ------------------------------------------------------------------ getting a build
 
-  // The Add runner dialog with the build filled in; its end leads to the test. A project that is not on GitHub is
-  // downloaded by the user, who then picks the program.
+  // The Add runner dialog with the build filled in; its end leads to the test. Another site than GitHub is asked only
+  // when the user presses Look up there. A project whose address names no repository, or one that rbench cannot ask, is
+  // downloaded by the user, who then picks the program: under the build's name, which the list knows it by.
   function get(build, redraw) {
     const next = {text: "Test it now", go: () => RB.go("lab", "test", build.id)};
-    if (build.repo) RB.openAddRunner("release", redraw, {repo: build.repo, title: `Get ${build.name}`, next});
+    if (build.repo) RB.openAddRunner("release", redraw,
+      {repo: build.repo, name: build.name, wait: !!RB.hostOf(build.repo), title: `Get ${build.name}`, next});
     else RB.openAddRunner("pick", redraw, {name: build.name, title: `Add ${build.name}`, next});
   }
 
-  const address = build => build.repo ? RB.githubLink(`https://github.com/${build.repo}`, build.repo)
-    : build.address ? h("span", {class: "row nowrap top"}, h("code", {class: "mono copyable break"}, build.address),
-      RB.button("Copy", () => RB.copy(build.address, "Address copied"), "ghost small", {"aria-label": `Copy the address of ${build.name}`}))
-    : "The Lab's list names no address for it.";
+  const address = build => build.repo && !RB.hostOf(build.repo)
+    ? RB.githubLink(`https://github.com/${build.repo}`, build.repo)
+    : build.address ? RB.addressText(build.address, build.name) : "The Lab's list names no address for it.";
 
   // ------------------------------------------------------------------ the list
 

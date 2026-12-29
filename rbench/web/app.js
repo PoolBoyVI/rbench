@@ -469,11 +469,18 @@
     if (found && found.color) return found.color;
     return looseColor(id);
   };
-  const SOURCE_WORDS = {release: "GitHub release", source: "built here",
+  // A repository's text says where it is (rbench/github.py): "owner/name" on GitHub, "host/owner/name" on another site.
+  RB.hostOf = repo => {
+    const parts = String(repo || "").split("/");
+    return parts.length === 3 ? parts[0] : null;
+  };
+  RB.siteOf = repo => RB.hostOf(repo) || "GitHub";
+  const SOURCE_WORDS = {source: "built here",
                         picked: "picked program", fake: "fake runner (test mode)", configured: "configured runner",
                         library: "library"};
-  // How a runner (or build) came into the library, in words.
-  RB.sourceWords = kind => SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
+  // How a runner (or build) came into the library, in words; repo: its repository.
+  RB.sourceWords = (kind, repo) => kind === "release" ? `${RB.siteOf(repo)} release`
+    : SOURCE_WORDS[kind] || RB.words(kind || "unknown source");
   // The library's names for where a runner comes from, and those its builds have (rbench/library.py, source_build.py).
   const RUNNER_SOURCES = {"github-release": "release", "github-source": "source"};
   RB.runnerSource = runner => {
@@ -1136,6 +1143,11 @@
 
   RB.pickFile = async purpose => (await RB.api.post("/api/dialog/file", {purpose})).path;
   RB.pickFolder = async purpose => (await RB.api.post("/api/dialog/folder", {purpose})).path;
+  // An address that rbench does not open: text to copy. shown: a shorter way to write it.
+  RB.addressText = (address, of, shown) => h("span", {class: "row nowrap top"},
+    h("code", {class: "mono copyable break"}, shown || address),
+    RB.button("Copy", () => RB.copy(address, "Address copied"), "ghost small",
+      {"aria-label": `Copy the address of ${of}`}));
   // An address on GitHub, opened by the window in the default browser (the window confirms first).
   RB.githubLink = (url, text) => {
     if (typeof url !== "string" || !url.startsWith("https://github.com/")) return h("span", null, text || "");

@@ -81,14 +81,16 @@ class HostRefused(FetchError):
 
 
 class HttpError(FetchError):
-    """The server answered with a status that is not a success."""
+    """The server answered with a status that is not a success. .at is the address that gave the answer, the last one
+    of a chain of redirects."""
 
-    def __init__(self, url, status, reason="", headers=None, body=b""):
+    def __init__(self, url, status, reason="", headers=None, body=b"", at=None):
         super().__init__("the server answered %d %s for %s" % (status, reason or "", strip_query(url)), url)
         self.status = status
         self.reason = reason
         self.headers = dict(headers or {})
         self.body = body
+        self.at = at or url
 
 
 class NetworkError(FetchError):
@@ -96,6 +98,9 @@ class NetworkError(FetchError):
 
 
 class SizeMismatch(FetchError):
+    """Not as many bytes as expected. .page: the server sent a web page (download() says so)."""
+    page = False
+
     def __init__(self, url, expected, got, early=False):
         if early:
             message = "the server announces %s bytes for %s, %s were expected" % (got, strip_query(url), expected)
@@ -143,6 +148,14 @@ def strip_query(url):
     except ValueError:
         return "<unreadable address>"
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def join(url, location):
+    """The address that an answer of url sends on to; HostRefused when it cannot be read."""
+    try:
+        return urllib.parse.urljoin(url, location.strip())
+    except ValueError:
+        raise HostRefused(location, None, (), "the address cannot be read") from None
 
 
 def sha256_file(path):
@@ -242,10 +255,12 @@ class Response:
     def header(self, name, default=None):
         return self.headers.get(name.lower(), default)
 
-    def read(self, size=-1):
+    def read(self, size):
+        """The next bytes, at most size: those that have come, without waiting for so many, so that who reads can stop
+        between two of them however slowly they come. b"" at the end."""
         if self._stream is None:
             return b""
-        return self._stream.read(size)
+        return getattr(self._stream, "read1", self._stream.read)(size)
 
     def close(self):
         stream, self._stream = self._stream, None
@@ -257,10 +272,13 @@ class Response:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Hand every redirect back to the caller (urllib then raises HTTPError, which carries the answer)."""
+    """Hand every redirect back to the caller, its address unread (urllib then raises HTTPError, which carries the
+    answer)."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def http_error_302(self, req, fp, code, msg, headers):
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 def _headers_dict(message):
@@ -449,7 +467,7 @@ def request(url, allowed_hosts, headers=None, method="GET", follow=True, timeout
             if not location:
                 raise FetchError("%s answered %d without saying where to go" % (strip_query(current), response.status),
                                  current)
-            current = urllib.parse.urljoin(current, location.strip())
+            current = join(current, location)
             if response.status == 303:
                 method = "GET"
             continue
@@ -483,7 +501,8 @@ def get_bytes(url, allowed_hosts, max_bytes=1 << 20, headers=None, timeout=TIMEO
     response = request(url, allowed_hosts, headers=headers, timeout=timeout, cancel=cancel)
     try:
         if response.status != 200:
-            raise HttpError(url, response.status, response.reason, response.headers, read_capped(response, 1 << 16))
+            raise HttpError(url, response.status, response.reason, response.headers, read_capped(response, 1 << 16),
+                            response.url)
         return read_capped(response, max_bytes, cancel)
     finally:
         response.close()
@@ -574,7 +593,7 @@ def _ask(url, allowed, timeout, cancel, got, total, mark):
     response = response or request(url, allowed, timeout=timeout, cancel=cancel)
     if response.status != 200:
         response.close()
-        raise HttpError(url, response.status, response.reason, response.headers)
+        raise HttpError(url, response.status, response.reason, response.headers, at=response.url)
     return response, False
 
 
@@ -583,7 +602,7 @@ def _megabytes(count):
 
 
 def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_hosts=(), progress=None, cancel=None,
-             name=None, max_bytes=None, timeout=TIMEOUT_S):
+             name=None, max_bytes=None, timeout=TIMEOUT_S, passing=PASSING):
     """Download url into dest_dir, verified.
 
     allowed_hosts is required: the hosts the first URL and every redirect may use (design 4.1 for runner releases,
@@ -594,7 +613,7 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
 
     When the connection breaks off after the download has begun, the file is asked for again after each pause of
     RETRY_PAUSES_S, and progress gets a line that says so. The pauses are counted over the whole download, so a server
-    that breaks off time after time comes to an end.
+    that breaks off time after time comes to an end. An answer whose status is not one of `passing` ends it at once.
 
     Returns {path, sha256, bytes, url, final_url, chain, seconds}; addresses are recorded without their query."""
     allowed = allowed_set(allowed_hosts)
@@ -627,7 +646,7 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
                         say("going on at %s" % _megabytes(got))
                     else:
                         announced = response.header("content-length")
-                        total = int(announced) if announced and announced.strip().isdigit() else None
+                        total = int(announced) if announced and announced.strip().isdecimal() else None
                         if total is not None and expected_size is not None and total != expected_size:
                             raise SizeMismatch(url, expected_size, total, early=True)
                         if total is not None and total > limit:
@@ -663,7 +682,7 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
                                            % (strip_query(url), got, total), url)
                     break
                 except (NetworkError, HttpError) as error:
-                    if not begun or isinstance(error, HttpError) and error.status not in PASSING:
+                    if not begun or isinstance(error, HttpError) and error.status not in passing:
                         raise
                     if tries == len(RETRY_PAUSES_S):
                         raise NetworkError("%s. rbench tried %d times to go on with the download"
@@ -687,6 +706,9 @@ def download(url, dest_dir, expected_size=None, expected_sha256=None, allowed_ho
         return {"path": final, "sha256": sha256, "bytes": got, "url": strip_query(url),
                 "final_url": strip_query(response.url), "chain": list(response.chain),
                 "seconds": round(time.monotonic() - started, 3)}
+    except SizeMismatch as error:
+        error.page = "html" in (response.header("content-type") or "").lower()
+        raise
     finally:
         if response is not None:
             response.close()

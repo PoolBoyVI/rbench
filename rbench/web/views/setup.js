@@ -133,7 +133,7 @@
       RB.statusLine("info", "Graphics card", "Verified on NVIDIA cards. On AMD and Intel cards rbench uses preset b (the game's own upscaler) and marks results as not verified."),
       RB.statusLine("info", "Time", "Setup 10-15 minutes. One six-zone run with the warm lap takes about 19 minutes; 3 runners x 3 repeats about 3 hours."),
       h("h3", {class: "mt12"}, "Data folder"), folderSlot, errorSlot, taskSlot,
-      RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners and app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
+      RB.statusLine("info", "Your data stays here", "Nothing is sent anywhere. Downloads happen only when you ask: runners from GitHub or from the site whose address you paste, app updates from GitHub, the Direct3D 12 runtime from Microsoft (NuGet), DLSS and Streamline from NVIDIA's GitHub.")));
     fill(taskSlot, copyPanels(ctx, copied));
     if (!RB.tasksRunning().some(task => task.kind === "move")) await look();
   };
@@ -262,7 +262,7 @@
     const names = (data.runners || []).map(r => r.display_name || r.id);
     fill(box, panel(info.index, info.count, "First runner", "Add the runners you want to compare. You can add more later.",
       h("div", {class: "grid g3"}, [["pick", "Pick program", "Choose a runner .exe you already have, or a game that is running now."],
-        ["release", "GitHub release", "Paste a repository URL; rbench downloads the newest release and checks it."],
+        ["release", "Download release", "Paste the address of a runner's repository, on GitHub or on a site like codefloe.com; rbench downloads the newest release and checks it."],
         ["source", "Build from source", "Paste a repository URL; rbench builds it with your installed tools."]].map(([tab, title, text]) =>
         h("button", {type: "button", class: "card pick", onclick: () => RB.openAddRunner(tab, () => RB.views.setup.reload())},
           h("h2", null, title), h("p", {class: "sub small mt6"}, text)))),

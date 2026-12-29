@@ -231,8 +231,8 @@ TIMED_WORDS = ('You can still measure it: start the game yourself and record a t
 SETTINGS_WORDS = ("This program does not read the settings rbench gives a runner, so rbench cannot fly it on the "
                   "camera route.")
 OWN_PROGRAM_WORDS = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
-                     "release's main Windows zip (GitHub release).")
-MAIN_ZIP_WORDS = ("Pick the release's main Windows zip (GitHub release), or the runner's own program in the folder "
+                     "release's main Windows zip (Download release).")
+MAIN_ZIP_WORDS = ("Pick the release's main Windows zip (Download release), or the runner's own program in the folder "
                   "where it is installed (Pick program).")
 
 
@@ -378,7 +378,7 @@ class PlainWords(unittest.TestCase):
         self.assertIn('"%s"' % inspect_exe.TIMED_CARD, page("rbench", "web", "views", "run.js"))
         self.assertIn('["run", "Run"]', page("rbench", "web", "app.js"))
         dialog = page("rbench", "web", "views", "runners.js")
-        self.assertIn('["pick", "Pick program"], ["release", "GitHub release"]', dialog)
+        self.assertIn('["pick", "Pick program"], ["release", "Download release"]', dialog)
         # The view cuts a refusal at the same mark, to show the details in a line of their own.
         self.assertEqual(inspect_exe.DETAILS, " Details: ")
         self.assertIn('text.indexOf("%s")' % inspect_exe.DETAILS, dialog)

@@ -21,8 +21,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
+sys.path.insert(0, os.path.join(HERE, "fixtures", "forge"))
 
-from rbench import fetch, github, inspect_exe, library, source_build, winutil  # noqa: E402
+from rbench import fetch, forge, github, inspect_exe, library, source_build, winutil  # noqa: E402
+import forge_fixtures as ff  # noqa: E402
 import github_fixtures as fx  # noqa: E402
 import pe_builder  # noqa: E402
 
@@ -209,7 +211,7 @@ class Analysis(unittest.TestCase):
         self.assertIn("--locked", source_build.analyse_sources(files)["problems"][0])
 
     def test_a_source_rbench_cannot_build_in_plain_words(self):
-        instead = ("Add a release instead (GitHub release), or build it yourself and pick the program in your "
+        instead = ("Add a release instead (Download release), or build it yourself and pick the program in your "
                    "build's folder (Pick program).")
         # Live: a repository with the runner and a second program that carries the same export.
         two = dict(REPO_FILES, **{"apps/other/build.rs": BUILD_RS, "apps/other/src/main.rs": ""})
@@ -223,7 +225,7 @@ class Analysis(unittest.TestCase):
             "headline": "rbench cannot build this source by itself: it does not look like the source of a runner "
                         "rbench can fly.",
             "advice": "Check that the address is the runner's own repository. If it is, add a release instead "
-                      "(GitHub release), or build it yourself and pick the program in your build's folder (Pick "
+                      "(Download release), or build it yourself and pick the program in your build's folder (Pick "
                       "program)."})
         unlocked = {path: text for path, text in REPO_FILES.items() if path != "Cargo.lock"}
         nameless = dict(REPO_FILES, **{"apps/larp/Cargo.toml": "[workspace]\n"})
@@ -378,7 +380,7 @@ class Plans(ServerBase):
             self.plan()
         self.assertEqual(str(caught.exception), (
             "rbench cannot build this source by itself: it holds more than one program that could be the runner, "
-            "and rbench cannot tell which one is. Add a release instead (GitHub release), or build it yourself and "
+            "and rbench cannot tell which one is. Add a release instead (Download release), or build it yourself and "
             "pick the program in your build's folder (Pick program). Details: %s at v0.7.6: several build.rs export "
             "D3D12SDKVersion (apps/larp/build.rs, apps/other/build.rs): rbench cannot tell which program is the "
             "runner") % REPO)
@@ -387,6 +389,107 @@ class Plans(ServerBase):
     def test_unknown_repository(self):
         with self.assertRaises(github.NotFound):
             source_build.plan(self.cfg, "example-owner/missing", env=self.env, run_vswhere=False)
+
+
+class OtherSites(ToolsBase):
+    """A plan for a repository on a site that runs Forgejo or Gitea."""
+
+    THERE = "%s/%s" % (ff.SITE, REPO)
+
+    def setUp(self):
+        super().setUp()
+        self.sites = ff.Sites().use(self)
+        self.sites.publish(ff.SITE, REPO, [ff.release("v0.7.6")])
+        self.sites.refs(ff.SITE, REPO, refs_body({"v0.7.6": TAG_COMMIT}, {"main": MAIN_COMMIT}))
+        self.sites.tree(ff.SITE, REPO, TAG_COMMIT, REPO_FILES, page=4)
+        self.sites.asked.clear()
+
+    def plan(self):
+        return source_build.plan(self.cfg, "https://" + self.THERE, env=self.env, run_vswhere=False)
+
+    def test_the_plan_names_the_site_and_git_stays_on_it(self):
+        plan = self.plan()
+        self.assertEqual((plan["repo"], plan["ref"], plan["commit"], plan["package"], plan["build_id_env"]),
+                         (self.THERE, "v0.7.6", TAG_COMMIT, "larp", "ALDER_BUILD_ID"))
+        self.assertEqual((plan["clone_url"], plan["runner"]), ("https://%s.git" % self.THERE, "example-runner"))
+        git = [step["argv"][1:] for step in plan["commands"] if step["step"] in ("clone", "checkout", "verify")]
+        self.assertEqual([argv[:3] for argv in git], [
+            ["-c", "http.followRedirects=false", "clone"], ["-c", "http.followRedirects=false", "-C"],
+            ["-c", "http.followRedirects=false", "-C"]])
+        self.assertEqual(git[0][-2], plan["clone_url"])
+        again = source_build.commands(dict(plan, checkout_exists=True))[0]
+        self.assertEqual((again["step"], again["argv"][1:3]), ("fetch", ["-c", "http.followRedirects=false"]))
+        self.assertIn("rbench does not check who is behind forge.example.org. git downloads from forge.example.org,",
+                      plan["notice"])
+        self.assertEqual(set(self.sites.hosts()), {ff.SITE})
+        api = "%s/api/v1/repos/%s" % (ff.SITE, REPO)
+        self.assertTrue(all(path.startswith((api, "%s.git/info/refs" % self.THERE)) or path.endswith("/version")
+                            for path in self.sites.paths()), "none of its web pages: %s" % self.sites.paths())
+
+    def test_a_build_from_there_is_a_runner_of_that_repository(self):
+        self.commit, plan = TAG_COMMIT, self.plan()
+        ready = dict(source_build.preflight(self.cfg, plan["toolchain"], self.env, False), ok=True, needs=[],
+                     toolchain_installed=True)
+        replay = Replay(self)
+        with mock.patch.object(source_build, "preflight", return_value=ready), \
+                mock.patch.object(source_build, "toolchain_installed", return_value=True):
+            result = source_build.build(self.cfg, plan, execute=replay, env=self.env, run_vswhere=False)
+        self.assertEqual([step for step, *_rest in replay.calls],
+                         ["clone", "checkout", "verify", "fetch-crates", "build"])
+        self.assertEqual(replay.calls[0][1][-2], "https://%s.git" % self.THERE)
+        runner = library.get_runner(self.cfg, result["runner"])
+        self.assertEqual((runner["display_name"], runner["source"]["repo"], result["added"]),
+                         ("example-runner", self.THERE, True))
+        self.assertIsNone(library.check_updates(self.cfg, result["runner"])[0]["available"])
+
+    def test_a_project_with_a_new_name_is_planned_only_under_that(self):
+        old = "example-owner/old-name"
+        for url in list(self.sites.routes):             # the site sends every request for the old name on
+            if REPO in url:
+                self.sites.add(url.replace(REPO, old), 307, {"Location": url})
+        with self.assertRaises(github.ApiError) as caught:
+            source_build.plan(self.cfg, "%s/%s" % (ff.SITE, old), env=self.env, run_vswhere=False)
+        self.assertEqual(str(caught.exception), "this project has another name on forge.example.org now, and git does "
+                         "not find it under the old one. Its address is https://" + self.THERE)
+
+    def test_git_lfs_fetches_nothing_and_what_it_left_out_ends_the_build(self):
+        plan = self.plan()
+        self.assertEqual(source_build.build_env(self.cfg, plan, self.env)["GIT_LFS_SKIP_SMUDGE"], "1")
+        self.assertNotIn("GIT_LFS_SKIP_SMUDGE", source_build.build_env(self.cfg, dict(plan, repo=REPO), self.env))
+        pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize 5\n" % ("a" * 64)
+        self.commit, replay = TAG_COMMIT, Replay(self)
+        ready = dict(source_build.preflight(self.cfg, plan["toolchain"], self.env, False), ok=True, needs=[])
+        with mock.patch.dict(REPO_FILES, {"shaders/big.bin": pointer}), self.assertRaises(
+                source_build.SourceBuildError) as caught, \
+                mock.patch.object(source_build, "preflight", return_value=ready):
+            source_build.build(self.cfg, plan, execute=replay, env=self.env, run_vswhere=False)
+        self.assertTrue(str(caught.exception).startswith(
+            "This project keeps files in Git LFS, a separate store for large files (shaders/big.bin is one), and "
+            "rbench does not fetch those from forge.example.org. Add a release instead"), caught.exception)
+        self.assertEqual([step for step, *_rest in replay.calls], ["clone", "checkout", "verify"])
+
+    def test_a_plan_from_the_page_is_checked_as_ever(self):
+        checked = source_build.checked_plan(dict(self.plan(), clone_url="https://%s/x/y.git" % ff.HUB))
+        self.assertEqual((checked["repo"], checked["clone_url"]), (self.THERE, "https://%s.git" % self.THERE))
+
+    def test_a_site_of_another_kind_is_refused(self):
+        self.sites.add("https://%s/api/v1/version" % ff.SITE, 200, {}, b"<html>")
+        with self.assertRaises(forge.NotForge):
+            self.plan()
+
+    def test_what_git_says_is_told_of_the_site(self):
+        for repo, site in ((self.THERE, "forge.example.org"), (REPO, "GitHub")):
+            kind, text = source_build.explain_failure("clone", "fatal: could not read Username for 'https://x': "
+                                                      "terminal prompts disabled", 128, {"repo": repo})
+            self.assertEqual((kind, text), ("repo-missing", "%s says the repository does not exist or is private, so "
+                                            "its source could not be downloaded." % site))
+        for status, says in ((301, "forge.example.org sends git to another address, and rbench does not let git "
+                                   "follow. If the project has a new address, build it from there."),
+                             (429, "forge.example.org sends git nothing for now (429): it was asked too often. Try "
+                                   "again later.")):
+            self.assertEqual(source_build.explain_failure(
+                "clone", "fatal: unable to access 'https://%s.git/': The requested URL returned error: %d"
+                % (self.THERE, status), 128, {"repo": self.THERE})[1], says)
 
 
 class Replay:
@@ -404,6 +507,8 @@ class Replay:
 
     @staticmethod
     def step_of(argv):
+        if argv[1] == "-c":                             # a setting of git, for another site than GitHub
+            argv = argv[:1] + argv[3:]
         if argv[1] == "clone":
             return "clone"
         if argv[1] == "-C":
@@ -707,7 +812,7 @@ class BuildRefusals(ServerBase):
     to do, then the technical reasons. The tools are taken as found (Preflight has their tests), so that these
     builds are replayed on every system."""
 
-    INSTEAD = ("Add a release instead (GitHub release), or build it yourself and pick the program in your build's "
+    INSTEAD = ("Add a release instead (Download release), or build it yourself and pick the program in your build's "
                "folder (Pick program).")
 
     def setUp(self):
@@ -766,7 +871,7 @@ class BuildRefusals(ServerBase):
         self.assertEqual(kind, "not-a-runner")
         plain, details = text.split(" Details: ")
         self.assertEqual(plain, "This program is not a runner of a kind rbench can fly. %s" % inspect_exe.OWN_PROGRAM)
-        self.assertTrue(plain.endswith("or add the release's main Windows zip (GitHub release)."), plain)
+        self.assertTrue(plain.endswith("or add the release's main Windows zip (Download release)."), plain)
         self.assertTrue(details.startswith("the program built is not a runner rbench can fly: no D3D12SDKVersion "
                                            "export"), details)
 
@@ -848,9 +953,13 @@ class ForgedPlans(ServerBase):
                     self.assertIn("plan", str(caught.exception))
                     self.assertEqual(replay.calls, [])
                     self.assertFalse(os.path.exists(self.runner_folder()))
-        with self.assertRaises(github.BadRepo):
-            source_build.build(self.cfg, self.forged(repo="https://example.com/example-owner/example-runner"),
-                               execute=Replay(self), env=self.env, run_vswhere=False)
+        for repo in ("http://example.com/example-owner/example-runner",
+                     "https://192.0.2.7/example-owner/example-runner",
+                     "https://localhost/example-owner/example-runner", "--upload-pack=x/y/z", "--x=y.z/a/b",
+                     "ext::sh -c x"):
+            with self.subTest(repo=repo), self.assertRaises(github.BadRepo):
+                source_build.build(self.cfg, self.forged(repo=repo), execute=Replay(self), env=self.env,
+                                   run_vswhere=False)
         commit_ref = self.forged(ref=("1" if TAG_COMMIT.startswith("0") else "0") * 7, ref_kind="commit")
         with self.assertRaises(library.LibraryError) as caught:
             source_build.build(self.cfg, commit_ref, execute=Replay(self), env=self.env, run_vswhere=False)

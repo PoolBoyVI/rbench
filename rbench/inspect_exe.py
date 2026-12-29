@@ -423,8 +423,8 @@ TIMED_RUN = ('You can still measure it: start the game yourself and record a tim
              % TIMED_CARD)
 # The two ways to the runner's own program, the nearer one first: for a program that was picked, and for a zip.
 OWN_PROGRAM = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
-               "release's main Windows zip (GitHub release).")
-MAIN_ZIP = ("Pick the release's main Windows zip (GitHub release), or the runner's own program in the folder where "
+               "release's main Windows zip (Download release).")
+MAIN_ZIP = ("Pick the release's main Windows zip (Download release), or the runner's own program in the folder where "
             "it is installed (Pick program).")
 # What a program that is no runner is, told by a word in its file name: (the word, one of them, several of them).
 # No runner is known by its name here; these are the words publishers use for what comes with a runner. Where the

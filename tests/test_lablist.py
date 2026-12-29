@@ -67,12 +67,19 @@ class Read(unittest.TestCase):
             build = entry(modes={"on": on, "off": off}, testers=0, lab={}, rt="none")
             self.assertEqual(only(build)["wanted"], wanted, (on, off))
 
-    def test_an_address_is_a_github_repository_or_plain_text(self):
+    def test_an_address_is_a_repository_or_plain_text(self):
         for given, repo, address in (
-                ("https://github.com/example/alder/releases", "example/alder", "https://github.com/example/alder/releases"),
-                ("gitlab.example.org/example/alder", None, "gitlab.example.org/example/alder"),
+                ("https://github.com/example/alder/releases", "example/alder",
+                 "https://github.com/example/alder/releases"),
+                ("forge.example.org/example/alder",) * 3,
+                ("https://Forge.example.org/example/alder.git", "forge.example.org/example/alder",
+                 "https://Forge.example.org/example/alder.git"),
+                ("http://forge.example.org/example/alder", None, "http://forge.example.org/example/alder"),
+                ("https://192.0.2.7/example/alder", None, "https://192.0.2.7/example/alder"),
+                ("https://alder.local/example/alder", None, "https://alder.local/example/alder"),
                 ("rad:zconstructed@example.org", None, "rad:zconstructed@example.org"),
-                ("https://github.com.example.org/a/b", None, "https://github.com.example.org/a/b"),
+                ("https://github.com.example.org/a/b", "github.com.example.org/a/b",
+                 "https://github.com.example.org/a/b"),
                 ("example/../alder", None, "example/../alder"), ("javascript:alert(1)", None, "javascript:alert(1)"),
                 (None, None, None), (5, None, None), ("", None, None)):
             build = only(entry(repo=given))

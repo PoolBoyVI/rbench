@@ -945,7 +945,7 @@ def _step_runner(cfg):
     entries = [entry for entry in _runner_entries(cfg) if entry["builds"]]
     if entries:
         return "done", ", ".join(entry["display_name"] for entry in entries)
-    return "todo", "add a runner: pick its program, a GitHub release, or build it from source"
+    return "todo", "add a runner: pick its program, download a release, or build it from source"
 
 
 def _step_snapshot(cfg, what):

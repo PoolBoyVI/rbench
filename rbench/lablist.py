@@ -84,8 +84,9 @@ def _text(value, limit):
 
 
 def _repo(value):
-    """(the "owner/name" of a repository on GitHub or None, the address as text or None). The list writes GitHub's
-    as owner/name and other places with their host; rbench fetches from GitHub only."""
+    """(the repository as github.parse_repo writes it or None, the address as text or None). The list writes GitHub's
+    as owner/name and others with their host. Whether rbench can ask that host is not known here: nothing is asked
+    of it before the user does."""
     address = _text(value, ADDRESS_CHARS)
     if not address:
         return None, None

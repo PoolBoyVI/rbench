@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 The rbench contributors
-r"""Build a runner from its GitHub source with the user's own tools (design 4.1, way 3).
+r"""Build a runner from its repository's source with the user's own tools (design 4.1, way 3).
 
     plan(cfg, repo, ref=None)            -> what would happen, before anything is downloaded: the commit, the package,
                                             the toolchain, the missing tools and the exact commands
@@ -13,8 +13,10 @@ r"""Build a runner from its GitHub source with the user's own tools (design 4.1,
 The ref is resolved to a commit first (the newest release tag by default, else the default branch head; a typed
 tag, branch or full commit), from the git refs advertisement (no API request). The package is the one whose
 build.rs exports D3D12SDKVersion (/EXPORT:D3D12SDKVersion), read from the commit's tree before the clone (one API
-request plus the files from GitHub's raw host) and again from the checkout. The commands, run in this order and
-shown to the user before:
+request plus the files from GitHub's raw host; on another site all of it by its API) and again from the checkout. The
+commands, run in this order and shown to the user before (for another site than GitHub the clone address is on that
+site, git is told to follow no redirect away from it, and git's helper for large files, Git LFS, to fetch nothing,
+because the project says where it fetches from):
 
     git clone --filter=blob:none --no-checkout -- https://github.com/<o>/<r>.git <runner>\source
     git -C <runner>\source checkout --force --detach <commit>       (then rev-parse HEAD must be <commit>)
@@ -41,7 +43,6 @@ import shutil
 import subprocess
 import threading
 import time
-import urllib.parse
 
 from . import fetch, github, inspect_exe, library, runners, winutil
 
@@ -422,9 +423,9 @@ SOURCE_CAUSES = {
     "none": "it does not look like the source of a runner rbench can fly.",
     "incomplete": "a file that the build needs is missing or incomplete.",
 }
-INSTEAD = ("Add a release instead (GitHub release), or build it yourself and pick the program in your build's folder "
+INSTEAD = ("Add a release instead (Download release), or build it yourself and pick the program in your build's folder "
            "(Pick program).")
-RIGHT_ADDRESS = ("Check that the address is the runner's own repository. If it is, add a release instead (GitHub "
+RIGHT_ADDRESS = ("Check that the address is the runner's own repository. If it is, add a release instead (Download "
                  "release), or build it yourself and pick the program in your build's folder (Pick program).")
 
 
@@ -452,26 +453,22 @@ def _wanted(path):
 
 
 def remote_files(repo, commit, cancel=None):
-    """The files analyse_sources needs, read at the commit before any clone: the tree from the API (one request),
-    each file from GitHub's raw host. Only build.rs files with a Cargo.toml beside them are read."""
-    client = github.client()
-    tree = client.get_json("/repos/%s/git/trees/%s?recursive=1" % (repo, commit), repo)
-    paths = [entry.get("path") for entry in tree.get("tree") or [] if entry.get("type") == "blob"]
-    paths = [path for path in paths if path and _wanted(path) and not any(
+    """The files analyse_sources needs, read at the commit before any clone: the tree, then each file, as the
+    repository's site gives them (github.Client.tree and file_at). Only build.rs files with a Cargo.toml beside them
+    are read."""
+    site = github.site(repo)
+    listed = [entry.get("path") for entry in site.tree(repo, commit, cancel) if entry.get("type") == "blob"]
+    paths = [path for path in listed if path and _wanted(path) and not any(
         part in SKIP_FOLDERS for part in path.split("/")[:-1])]
     folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in paths if path.endswith("build.rs")}
     paths = [path for path in paths if not path.endswith("Cargo.toml") or (
         path.rsplit("/", 1)[0] if "/" in path else "") in folders]
-    hosts = tuple(client.web_hosts()) + ("raw.githubusercontent.com",)
     # Which crates build a program is told by the tree alone: src/main.rs is listed, never read.
-    listed = {entry.get("path") for entry in tree.get("tree") or [] if entry.get("type") == "blob"}
     files = {(folder + "/" if folder else "") + MAIN_RS: "" for folder in folders
              if (folder + "/" if folder else "") + MAIN_RS in listed}
     for path in sorted(paths):
         fetch.check_cancel(cancel)
-        url = "%s/%s/raw/%s/%s" % (client.web, repo, commit, urllib.parse.quote(path))
-        files[path] = fetch.get_bytes(url, hosts, max_bytes=MAX_REPO_FILE, timeout=client.timeout,
-                                      cancel=cancel).decode("utf-8", "replace")
+        files[path] = site.file_at(repo, commit, path, MAX_REPO_FILE, cancel).decode("utf-8", "replace")
     return files
 
 
@@ -497,6 +494,25 @@ def local_files(folder):
         path.rsplit("/", 1)[0] if "/" in path else "") in folders}
 
 
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+
+
+def left_in_lfs(folder):
+    """A file of a checkout that is only a pointer to Git LFS (see GIT_LFS_SKIP_SMUDGE in build_env), or None."""
+    for root, dirs, names in os.walk(folder):
+        dirs[:] = sorted(name for name in dirs if name not in SKIP_FOLDERS)
+        for name in sorted(names):
+            path = os.path.join(root, name)
+            try:
+                if os.path.getsize(path) < 1024:
+                    with open(path, "rb") as handle:
+                        if handle.read(len(LFS_POINTER)) == LFS_POINTER:
+                            return os.path.relpath(path, folder).replace("\\", "/")
+            except OSError:
+                continue
+    return None
+
+
 # ---------------------------------------------------------------- the plan
 
 def flags_hash(flags, toolchain, package):
@@ -520,7 +536,7 @@ def runner_for_repo(cfg, repo):
                     return name
             except (OSError, ValueError):
                 continue
-    return library.new_runner_id(cfg, repo.split("/", 1)[1])
+    return library.new_runner_id(cfg, github.name_of(repo))
 
 
 def build_env(cfg, plan, base=None):
@@ -543,6 +559,8 @@ def build_env(cfg, plan, base=None):
         "CARGO_TERM_COLOR": "never",
         "CARGO_TERM_PROGRESS_WHEN": "never",
     })
+    if github.host_of(plan["repo"]):            # else a project's .lfsconfig has git ask any address it names
+        env["GIT_LFS_SKIP_SMUDGE"] = "1"
     if plan.get("dxc"):
         env["DXC"] = plan["dxc"]
     if plan.get("build_id_env") and plan.get("build_id") and PLAN_BUILD_ID_ENV.match(plan["build_id_env"]):
@@ -552,17 +570,19 @@ def build_env(cfg, plan, base=None):
 
 def commands(plan):
     """The commands of a plan, in order: [{step, argv, cwd, network, text}]."""
-    source, git = plan["source_dir"], plan["tools"].get("git") or "git"
+    source, git = plan["source_dir"], [plan["tools"].get("git") or "git"]
+    if github.host_of(plan.get("repo")):        # the user has read this site's name, and no other
+        git += ["-c", "http.followRedirects=false"]
     rustup, cargo = plan["tools"].get("rustup") or "rustup", plan["tools"].get("cargo") or "cargo"
     steps = []
     if plan.get("checkout_exists"):
-        steps.append(("fetch", [git, "-C", source, "fetch", "--filter=blob:none", "--tags", "--force", "origin"],
+        steps.append(("fetch", git + ["-C", source, "fetch", "--filter=blob:none", "--tags", "--force", "origin"],
                       None, True))
     else:
-        steps.append(("clone", [git, "clone", "--filter=blob:none", "--no-checkout", "--", plan["clone_url"],
-                                source], None, True))
-    steps.append(("checkout", [git, "-C", source, "checkout", "--force", "--detach", plan["commit"]], None, True))
-    steps.append(("verify", [git, "-C", source, "rev-parse", "HEAD"], None, False))
+        steps.append(("clone", git + ["clone", "--filter=blob:none", "--no-checkout", "--", plan["clone_url"],
+                                      source], None, True))
+    steps.append(("checkout", git + ["-C", source, "checkout", "--force", "--detach", plan["commit"]], None, True))
+    steps.append(("verify", git + ["-C", source, "rev-parse", "HEAD"], None, False))
     if plan.get("toolchain") and not plan.get("toolchain_installed"):
         steps.append(("toolchain", [rustup, "toolchain", "install", plan["toolchain"], "--profile", "minimal",
                                     "--target", TARGET], source, True))
@@ -585,12 +605,22 @@ def env_text(plan):
     return shown
 
 
+def notice(repo):
+    """What the user reads before he agrees to a build of this repository."""
+    host = github.host_of(repo)
+    return ("Building runs this project's own build scripts on this PC with your rights; build only projects you "
+            "trust.%s git downloads from %s, rustup from static.rust-lang.org and cargo from crates.io."
+            % (" rbench does not check who is behind %s." % host if host else "", github.site_name(repo)))
+
+
 def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
     """What a source build of repo at ref would do, before anything is downloaded (POST /api/runners/source/plan):
     {schema, repo, ref, ref_kind, commit, package, bin, build_id_env, toolchain, toolchain_installed, crates, flags,
     flags_hash, key, runner, runner_exists, source_dir, target_dir, log_dir, clone_url, commands, env, needs,
     preflight, ready, warnings, already, made_epoch: the time at which the ref was read}."""
     repo, made = github.parse_repo(repo), time.time()
+    github.site(repo).meet()
+    github.site(repo).refuse_moved(repo)
     ref_name, ref_kind, commit = resolve_ref(repo, ref)
     warnings = []
     files = {}
@@ -625,13 +655,12 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
         "flags_hash": fhash, "key": key, "runner": runner_id,
         "runner_exists": os.path.isfile(os.path.join(folder, "runner.json")),
         "source_dir": source, "target_dir": os.path.join(folder, "target"), "log_dir": os.path.join(folder, "logs"),
-        "clone_url": "%s/%s.git" % (github.client().web, repo),
+        "clone_url": github.site(repo).clone_url(repo),
         "checkout_exists": os.path.isdir(os.path.join(source, ".git")), "tools": checks["tools"],
         "dxc": checks["tools"].get("dxc"), "needs": checks["needs"], "preflight": checks["items"],
         "ready": checks["ok"], "warnings": warnings, "made_epoch": made,
         "already": os.path.isdir(os.path.join(folder, "builds", key)),
-        "notice": "Building runs this project's own build scripts on this PC with your rights; build only projects "
-                  "you trust. git downloads from GitHub, rustup from static.rust-lang.org and cargo from crates.io.",
+        "notice": notice(repo),
     }
     result["commands"] = commands(result)
     result["env"] = env_text(result)
@@ -730,12 +759,18 @@ FAILURES = (
                           r"failed to compile shader"),
      "A shader of the project did not compile at this commit, so its build script stopped. This is a problem in the "
      "project or in the Windows SDK's dxc.exe; choose another tag or commit, or update the Windows SDK."),
-    ("repo-missing", re.compile(r"(?i)repository not found|repository '[^']*' not found|authentication failed"),
-     "GitHub says the repository does not exist or is private, so its source could not be downloaded."),
+    ("repo-missing", re.compile(r"(?i)repository not found|repository '[^']*' not found|authentication failed|"
+                                r"could not read username"),
+     "{site} says the repository does not exist or is private, so its source could not be downloaded."),
     ("commit-missing", re.compile(r"(?i)reference is not a tree|did not match any file\(s\) known to git|"
                                   r"not our ref|unable to read tree|couldn't find remote ref|bad object|"
                                   r"could not parse object"),
      "The commit {commit} is no longer in the repository (deleted or force-pushed). Plan the build again."),
+    ("sent-on", re.compile(r"(?i)returned error: 30[1278]"),
+     "{site} sends git to another address, and rbench does not let git follow. If the project has a new address, build "
+     "it from there."),
+    ("too-many", re.compile(r"(?i)returned error: 429"),
+     "{site} sends git nothing for now (429): it was asked too often. Try again later."),
     ("network", re.compile(r"(?i)could not resolve host|couldn't resolve host|failed to download|spurious network "
                            r"error|failed to get .{1,80} as a dependency|operation timed out|timed out|"
                            r"connection (refused|reset)|ssl connect error|unable to access 'http"),
@@ -758,7 +793,8 @@ def explain_failure(step, output, code, context=None):
             if kind == "compile":
                 match = re.search(r"^(error(\[E\d{4}\])?:[^\n]*)", text, re.M)
                 first = match.group(1).strip() if match else "error"
-            return kind, message.format(channel=_channel(context), commit=(context or {}).get("commit", "?")[:12],
+            return kind, message.format(channel=_channel(context), site=github.site_name((context or {}).get("repo")),
+                                        commit=(context or {}).get("commit", "?")[:12],
                                         what=WHAT.get(step, "files"), first=first)
     return "failed", ("%s failed (exit code %s). The log has the details."
                       % ({"clone": "Downloading the source", "fetch": "Updating the source",
@@ -827,12 +863,12 @@ def _plan_text(plan, name, pattern):
 
 def checked_plan(plan):
     """The part of a plan (from the page, POST /api/runners) that build() may use, checked; everything that reaches
-    a command line or the environment is rbench's own (design 4.1: git only from GitHub, the commands shown are the
-    commands run). The repository must parse as a GitHub one and the commit must be a full one; the clone address is
-    made here from the GitHub client's base and the repository, the flags are FLAGS, the runner is the repository's
-    (runner_for_repo at build time); the package, program, toolchain and build-id variable must look like what
-    analyse_sources reads (they are read again from the checkout before cargo runs); a plan's clone_url, flags,
-    runner, folders and tools are never used. LibraryError when a field is not one plan() makes."""
+    a command line or the environment is rbench's own (design 4.1: the commands shown are the commands run). The
+    repository must parse as one on GitHub or on another public host, and the commit must be a full one; the clone
+    address, always https, is made here from the repository by its site's client, the flags are FLAGS, the runner is
+    the repository's (runner_for_repo at build time); the package, program, toolchain and build-id variable must look
+    like what analyse_sources reads (they are read again from the checkout before cargo runs); a plan's clone_url,
+    flags, runner, folders and tools are never used. LibraryError when a field is not one plan() makes."""
     repo = github.parse_repo(plan.get("repo"))
     commit = str(plan.get("commit") or "").lower()
     if not FULL_SHA.match(commit):
@@ -854,7 +890,7 @@ def checked_plan(plan):
             "toolchain": _plan_text(plan, "toolchain", PLAN_TOOLCHAIN),
             "build_id_env": _plan_text(plan, "build_id_env", PLAN_BUILD_ID_ENV), "crates": crates,
             "warnings": [text[:MAX_WARNING] for text in warnings[:MAX_WARNINGS]], "flags": dict(FLAGS),
-            "clone_url": "%s/%s.git" % (github.client().web, repo)}
+            "clone_url": github.site(repo).clone_url(repo)}
 
 
 def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vswhere=True):
@@ -953,6 +989,12 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                     log.write("failed: %s" % message)
                     raise SourceBuildError(message, kind="commit-mismatch", log=log.path,
                                            tail=log.tail[-LOG_TAIL_LINES:], step="verify")
+        left = left_in_lfs(work["source_dir"]) if github.host_of(work["repo"]) else None
+        if left:
+            message = ("This project keeps files in Git LFS, a separate store for large files (%s is one), and rbench "
+                       "does not fetch those from %s. %s" % (left, github.site_name(work["repo"]), INSTEAD))
+            log.write("failed: %s" % message)
+            raise SourceBuildError(message, kind="lfs", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
         files = local_files(work["source_dir"])
         found = analyse_sources(files)
         if found["problems"]:
@@ -1020,7 +1062,7 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
         fetch.check_cancel(cancel)
         existing = os.path.isfile(os.path.join(folder, "runner.json"))
         result = library.commit_build(cfg, runner_id if existing else None, runner_id, payload, record,
-                                      runner_source, detection, display_name=work["repo"].split("/", 1)[1],
+                                      runner_source, detection, display_name=library.name_for(cfg, work["repo"]),
                                       new_id=None if existing else runner_id)
         try:
             os.remove(os.path.join(folder, "pending.json"))

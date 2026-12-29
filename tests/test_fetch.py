@@ -182,6 +182,11 @@ class ServerDownloads(TempMixin, unittest.TestCase):
             fetch.download(self.url("/short"), self.dest, allowed_hosts=[self.server.host], timeout=5)
         self.assertEqual(files_in(self.dest), [])
 
+    def test_a_redirect_to_an_address_that_cannot_be_read_is_refused(self):
+        self.server.add("/odd", 302, {"Location": "https://[::1/x"})
+        with self.assertRaises(fetch.HostRefused):
+            fetch.download(self.url("/odd"), self.dest, allowed_hosts=[self.server.host])
+
     def test_too_many_redirects(self):
         self.server.add("/loop", 302, {"Location": "/loop"})
         with self.assertRaises(fetch.FetchError) as caught:
@@ -196,23 +201,24 @@ class ServerDownloads(TempMixin, unittest.TestCase):
             fetch.download(self.url("/files/runner.zip"), self.dest, allowed_hosts=[self.server.host], cancel=stop)
         self.assertEqual(self.server.requests, [])
 
-        release = threading.Event()
+        release, seen = threading.Event(), []
 
         def slow(out):
-            out.write(b"z" * 65536)
+            out.write(b"z")
             out.flush()
             release.wait(5)
-            out.write(b"z" * 65536)
-        self.server.add("/slow", 200, {"Content-Length": str(2 * 65536)}, slow)
+            out.write(b"z" * 65535)
+        self.server.add("/slow", 200, {"Content-Length": "65536"}, slow)
         cancel = threading.Event()
 
         def progress(**fields):
+            seen.append(fields["bytes"])
             cancel.set()
             release.set()
         with self.assertRaises(fetch.Cancelled):
             fetch.download(self.url("/slow"), self.dest, allowed_hosts=[self.server.host], cancel=cancel,
                            progress=progress)
-        self.assertEqual(files_in(self.dest), [])
+        self.assertEqual((seen, files_in(self.dest)), ([1], []), "what has come is read without waiting for more")
 
     def test_cancel_may_be_a_callable(self):
         with self.assertRaises(fetch.Cancelled):
