@@ -138,14 +138,14 @@ def _renamed(path):
 
 
 def public(cfg, runner):
-    """What the runner's card knows of its launcher: {"name", "tag", "copy"} or None. Only the record is read: the
-    program may lie on a network drive that is off."""
+    """What the runner's card knows of its launcher: {"name", "tag", "copy": whether rbench has a copy, this one or an
+    older one} or None. The program is not asked for: it may lie on a network drive that is off."""
     try:
         record = _read(cfg, runner)
+        return {"name": re.split(r"[\\/]", record["program"])[-1], "tag": record.get("tag"),
+                "copy": bool(copies(cfg, runner))} if record else None
     except OSError:
         return None
-    return {"name": re.split(r"[\\/]", record["program"])[-1], "tag": record.get("tag"),
-            "copy": record["kind"] == COPY} if record else None
 
 
 def copies(cfg, runner):
@@ -204,17 +204,32 @@ def _holds(cfg, folder):
     return "game" if game and any(key.startswith(_inside(folder)) for key in _keys(game)) else None
 
 
-def _replaced(cfg, runner, it):
-    """Whether rbench has a copy that goes to the Recycle Bin when the runner gets another launcher. it: known()."""
-    return os.path.isdir(it["folder"]) if it and it["copy"] else not it and any(
-        not _holds(cfg, folder) for _number, folder in copies(cfg, runner))
+def _goes(cfg, runner, keep=None):
+    """What goes to the Recycle Bin when the runner gets another launcher: {"copy": whether its launcher now is one of
+    rbench's copies, which stays only when something is in it (_holds), "older": whether a copy that stayed before goes,
+    because nothing is in it any more}. keep: the number of the copy that is the launcher then."""
+    record = _read(cfg, runner)
+    own = record["folder"] if record.get("kind") == COPY else None
+    there = dict(copies(cfg, runner))
+    return {"copy": own in there and own != keep,
+            "older": any(number not in (own, keep) and not _holds(cfg, folder) for number, folder in there.items())}
 
 
-def _refuse_untold(cfg, runner, told):
-    """told: the page said that the copy goes ("copy" of look()). It did not when another window has made one ready
-    since."""
-    if not told and _replaced(cfg, runner, known(cfg, runner)):
+def _refuse_untold(cfg, runner, told, keep=None):
+    """told: which of _goes() the page spoke of. It knew of less when another window has made a launcher ready since, or
+    when what kept an older one was moved out of it."""
+    goes = _goes(cfg, runner, keep)
+    if goes["copy"] and "copy" not in told:
         raise LauncherError("This runner has got a launcher since you were asked. Press Open launcher to start it.")
+    if goes["older"] and "older" not in told:
+        raise LauncherError("What is in the folder of an older launcher has changed since you were asked. Press %s."
+                            % _again(cfg, runner))
+
+
+def _again(cfg, runner):
+    """What the user presses to be asked again: with a launcher that is there "Open launcher" starts it."""
+    it = known(cfg, runner)
+    return "\"Launcher\" under \"More\", then \"Use another\"" if it and it["there"] else "Open launcher again"
 
 
 # ---------------------------------------------------------------- what is open now
@@ -279,14 +294,14 @@ def refuse_while_open(cfg, runner):
 # ---------------------------------------------------------------- looking for one
 
 def look(cfg, runner, opening=False):
-    """What the page asks the user with: {"offer", "why", "detail", "tag", "gone", "renamed", "copy"} (design 5.2).
+    """What the page asks the user with: {"offer", "why", "detail", "tag", "gone", "renamed", "copy", "older" (_goes)}.
     opening: this is the press on "Open launcher". When rbench's copy is there without its program, nothing else is
     offered then: one press would take its settings away."""
     it = known(cfg, runner)
     gone = it["name"] if it and not it["there"] else None
     renamed = bool(opening and gone and it["copy"] and os.path.isdir(it["folder"]))
     found = {"offer": None, "why": "none", "detail": None, "tag": it["tag"]} if renamed else _search(cfg, runner)[0]
-    return dict(found, gone=gone, renamed=renamed, copy=_replaced(cfg, runner, it))
+    return dict(found, gone=gone, renamed=renamed, **_goes(cfg, runner))
 
 
 def _search(cfg, runner):
@@ -390,10 +405,10 @@ def _made_up(repo):
 
 # ---------------------------------------------------------------- making one ready
 
-def take(cfg, runner, program, source, hosts=None, told=False, progress=None, cancel=None):
+def take(cfg, runner, program, source, hosts=None, told=(), progress=None, cancel=None):
     """Make the launcher that the user agreed to this runner's: program and source are "program" and "take" of an offer
-    of look(), hosts the hosts it named, told its "copy". Returns the program's file name. A cancelled or failed one
-    leaves nothing."""
+    of look(), hosts the hosts it named, told what it said that goes (_refuse_untold). Returns the program's file name.
+    A cancelled or failed one leaves nothing."""
     with library.activity(WORK):
         _refuse_untold(cfg, runner, told)
         library._report(progress, line="looking for the launcher")
@@ -403,7 +418,7 @@ def take(cfg, runner, program, source, hosts=None, told=False, progress=None, ca
             if offer["take"] == source else None
         if chosen is None:
             raise LauncherError("rbench could not look for the launcher again: %s." % found["detail"] if found["detail"]
-                                else "What rbench found has changed since. Press Open launcher again.")
+                                else "What rbench found has changed since. Press %s." % _again(cfg, runner))
         play, name = paths.play_dir(cfg), chosen["name"]
         if paths.check_path(play):                          # as runone.refuse_play: the runner would not start either
             raise LauncherError("%s. Step 1 of the setup offers a folder that works" % paths.rule_sentence(play))
@@ -420,7 +435,8 @@ def take(cfg, runner, program, source, hosts=None, told=False, progress=None, ca
             else:
                 release, files, repo = needs
                 asset = name
-                _download(github.site(repo), release, files[name], new, hosts, offer["checked"], progress, cancel)
+                _download(github.site(repo), release, files[name], new, hosts, offer["checked"],
+                          lambda: _again(cfg, runner), progress, cancel)
             path = os.path.join(new, *unpack._parts(program))
             if not os.path.isfile(path):
                 raise LauncherError(GONE % (name, "unpacked" if offer["kind"] == "zip" else "downloaded"))
@@ -452,25 +468,25 @@ def _unpack(archive, folder, progress, cancel):
         raise LauncherError("the release's zip was refused: %s" % error) from None
 
 
-def _download(site, release, asset, folder, hosts, checked, progress, cancel):
+def _download(site, release, asset, folder, hosts, checked, again, progress, cancel):
     """Download a launcher that is a file of its own into folder, under its published name. checked: the page said that
-    it is checked against a SHA-256, so without one it is refused (forge.py does that by itself)."""
+    it is checked against a SHA-256, so without one it is refused (forge.py does that by itself). again: _again()."""
     name = asset["name"]
     try:
         allowed = site.download_hosts(release, asset, hosts)
         found = site.expected_sha256(release, asset, cancel, allowed)
         expected = found["sha256"]
         if checked and not expected:
-            raise LauncherError("%s. So %s could not be checked, and it was not downloaded. If you trust it, download "
-                                "it with your browser, then press Open launcher and \"Use the one I have\"."
-                                % ("; ".join(found["problems"]).rstrip("."), name))
+            raise LauncherError("%s. So %s could not be checked, and it was not downloaded. %s" % (
+                "; ".join(found["problems"]).rstrip("."), name, "Try again later." if found["unread"] else
+                "If you trust it, download it with your browser. Then press %s, and \"Use the one I have\"." % again()))
         library._report(progress, line="downloading %s" % name, bytes=0, total=asset.get("size"))
         path = site.download(release, asset, folder, expected, allowed, progress, cancel)["path"]
     except forge.HostsNeeded as error:
         # A refusal and no question: the page would take the task's question for that of an update.
         new = [host for host in error.question["hosts"] if host not in (hosts or ())] or error.question["hosts"]
-        raise LauncherError("%s comes from %s now, which you were not asked about. Nothing was downloaded. Press Open "
-                            "launcher again: rbench then names it." % (name, forge.in_words(new))) from None
+        raise LauncherError("%s comes from %s now, which you were not asked about. Nothing was downloaded. Press %s: "
+                            "rbench then names it." % (name, forge.in_words(new), again())) from None
     try:
         with open(path, "rb") as handle:
             data = handle.read(inspect_exe.MAX_BYTES)
@@ -492,7 +508,7 @@ def _mark_as_downloaded(path):
             handle.write("[ZoneTransfer]\nZoneId=3\n")
 
 
-def choose(cfg, runner, path, told=False):
+def choose(cfg, runner, path, told=()):
     """Make a program of the user's this runner's launcher. It stays where it is. Any program that this PC can start
     is taken, but no installer: some projects have one program for both, the launcher and the game. told: as in take."""
     path = os.path.abspath(path)
@@ -509,8 +525,8 @@ def choose(cfg, runner, path, told=False):
     if inspect_exe.installer(data, name, described=False):
         raise LauncherError("%s looks like an installer or updater, and rbench starts none. Run it yourself, then "
                             "choose the launcher that it puts on this PC." % name)
+    _refuse_untold(cfg, runner, told, number)
     if number is None:
-        _refuse_untold(cfg, runner, told)
         _write(cfg, runner, CHOSEN, path)
     else:
         before = _read(cfg, runner)
@@ -584,11 +600,13 @@ def _known(cfg, runner):
 
 
 def info(cfg, runner):
-    """{"name", "tag", "copy", "bytes": what rbench's copy takes now, "holds": what keeps it from the bin (_holds)}."""
+    """{"name", "tag", "copy", "bytes": what rbench's copy takes now, "holds": what keeps it from the bin (_holds),
+    "older": whether an older copy goes there when this launcher is removed (_goes)}."""
     it = _known(cfg, runner)
     return {"name": it["name"], "tag": it["tag"], "copy": it["copy"],
             "bytes": firstrun.folder_bytes(it["folder"]) if it["copy"] else None,
-            "holds": _holds(cfg, it["folder"]) if it["copy"] and os.path.isdir(it["folder"]) else None}
+            "holds": _holds(cfg, it["folder"]) if it["copy"] and os.path.isdir(it["folder"]) else None,
+            "older": _goes(cfg, runner)["older"]}
 
 
 def program_folder(cfg, runner):
@@ -621,12 +639,19 @@ def _tidy(cfg, runner, keep=None):
     return left
 
 
-def remove(cfg, runner, forget=True):
+def remove(cfg, runner, forget=True, told=None):
     """Remove a runner's launcher: rbench's copies go to the Recycle Bin, but for one that holds something (_holds); a
     program that the user chose stays where it is. Returns what became of the copy: "gone", "save" or "game" (it stays
     because of that) or "kept" (it could not be moved).
     The runner has no launcher then, unless its copy could not be moved. forget=False, when the runner itself is
-    removed: a launcher that is still there is its launcher again when it is added again."""
+    removed: a launcher that is still there is its launcher again when it is added again, and an older copy that stays
+    is told too. told: which of _goes() the question spoke of; None when it named what keeps a copy, whichever it is."""
+    if told is not None:
+        goes, it = _goes(cfg, runner), _read(cfg, runner)
+        if goes["older"] and "older" not in told or goes["copy"] and "copy" not in told and not _holds(
+                cfg, _folder(cfg, runner, it["folder"])):
+            raise LauncherError("This launcher, or what is in its folder, has changed since you were asked. Press "
+                                "Remove again.")
     try:
         record, left = _read(cfg, runner), _tidy(cfg, runner)
     except OSError:
@@ -638,6 +663,8 @@ def remove(cfg, runner, forget=True):
         stays = os.path.isfile(_folder(cfg, runner, record["folder"], *unpack._parts(record["program"])))
     if not stays:
         fetch.remove_quietly(_folder(cfg, runner, RECORD))
+    if here == "gone" and not forget:                       # no other launcher will take an older one along
+        here = next(iter(left.values()), "gone")
     with contextlib.suppress(OSError):
         save._remove_tree(_folder(cfg, runner, NEW))        # of one that was cut short
         if not os.listdir(_folder(cfg, runner)):            # Windows removes a junction whatever is behind it

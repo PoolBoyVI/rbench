@@ -8,11 +8,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import io
 import json
 import threading
+import time
 import unittest
 from unittest import mock
 
 import core_support
-from rbench import events, hosts, jobs, lock, runners, runone
+from rbench import events, hosts, jobs, lock, runners, runone, winutil
 
 # The order of a run's typed events (design 7.3.4); stage and runner_log come at any time.
 RUN_ORDER = ("run_created", "preflight", "elevation", "capture_ready", "runner_started", "loading", "world_reached",
@@ -419,6 +420,22 @@ class FakeJobs(unittest.TestCase):
             with self.assertRaises(jobs.Refused):
                 jobs.start(self.cfg, request, events.Emitter())
         self.assertEqual(waited[2:], [0.0, 0.0], "the window has \"Check again\"")
+
+    def test_stop_ends_the_wait_for_a_runner_that_does_not_close(self):
+        def listed():
+            if (jobs.current() or {}).get("status") != "running":
+                return []                                   # the plan finds nothing in the way
+            jobs.request_stop(self.cfg)                     # the user presses Stop while the run waits
+            return [{"pid": 4711, "ppid": 1, "name": runners.FAKE_FOREIGN_PROCESS}]
+        emitter, begun = events.Emitter(), time.monotonic()
+        with core_support.stub_modules(), mock.patch.object(runone, "CLOSING_WAIT_S", 60.0), \
+                mock.patch.object(winutil, "list_processes", side_effect=listed), \
+                mock.patch.object(winutil, "process_image", return_value=os.path.join(self.work, "x.exe")):
+            code = jobs.run_job_blocking(self.cfg, {"runs": ["alder"], "preset": "a", "zones": "1"}, emitter)
+        self.assertLess(time.monotonic() - begun, 45)
+        self.assertEqual((code, jobs.current()["status"]), (jobs.EXIT_STOPPED, "stopped"))
+        self.assertNotIn("error", [event["type"] for event in emitter.replay(0)], "a stop is no failure")
+        self.assert_clean()
 
 
 class RealLibrary(unittest.TestCase):

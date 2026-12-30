@@ -319,7 +319,8 @@ and **Remove runner**. The table that "Builds" opens has **Set default**, **Appl
   - *"Launcher" under "More"* says which one the button starts and how much room rbench's copy takes, opens its folder,
     takes another one, or removes it. rbench's copy then goes to the Recycle Bin with everything in its folder: its
     settings, and game files that it put there. When a save or the game file that rbench uses is in the folder, it
-    stays. A launcher that you chose stays where it is.
+    stays. When that is not in it any more, it goes the next time you take or remove a launcher, and rbench says so
+    first. A launcher that you chose stays where it is.
   - *Before a benchmark* close the launcher: it could update itself or start a game during the run. The list before the
     start warns you. A [timed run](#timed-run-any-runner-played-by-hand) can record a game that you started there.
 - **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My

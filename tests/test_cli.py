@@ -599,6 +599,22 @@ class JobsAndRunnersTest(unittest.TestCase):
         self.assertEqual(code, runone.EXIT_USAGE)
         self.assertIn("cannot be read", text)
 
+    def test_job_waits_for_a_runner_that_is_still_closing_and_a_plan_does_not(self):
+        """Two lines "rbench-cli job" in a script: what is planned here must not refuse what the job would wait for."""
+        waited, path = [], self.request(runs=["alder"], preset="a", zones="1")
+
+        def preflight(cfg, runner, provider, closing_s=0.0):
+            waited.append(closing_s)
+            return [{"id": "processes", "state": "fail", "detail": "running now: x.exe (process 4711)"}]
+        flown = {"what": "job", "info": {"pid": 4711}}
+        for more, busy, seconds in (((), None, runone.CLOSING_WAIT_S), (("--plan",), None, 0.0), ((), flown, 0.0)):
+            with self.subTest(more=more, busy=busy), core_support.stub_modules(), \
+                    unittest.mock.patch.object(runone, "preflight", preflight), \
+                    unittest.mock.patch.object(lock, "busy", return_value=busy):
+                code, text = self.main("--config", self.cfg_path, "job", path, *more)
+                self.assertEqual((code, waited), (runone.EXIT_REFUSED, [seconds]), text)
+                waited.clear()
+
     def test_job_refuses_the_start_that_only_run_offers(self):
         # `run` takes --provider virage; a job file that names it, or the input that presses nothing, is refused
         # with wrong arguments, with and without --plan, and nothing is started or made.

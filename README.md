@@ -114,8 +114,9 @@ The release page also holds `rbench-<version>-source.zip` and the hook pack's so
 source of what the setup installs.
 
 Uninstall from Windows Settings, Apps. The uninstaller removes the program and its capture folders and asks whether
-to keep your data in `%LOCALAPPDATA%\rbench` (results, runner builds, saves, settings); the default is to keep it. It
-never deletes a data folder you chose yourself.
+to keep your data in `%LOCALAPPDATA%\rbench` (results, runner builds, saves, settings, and the launchers rbench took
+from releases, with the game files they put beside them); the default is to keep it. It never deletes a data folder you
+chose yourself.
 
 ## First start: the setup wizard
 

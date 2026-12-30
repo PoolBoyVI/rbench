@@ -307,14 +307,15 @@ def is_foreign(cfg, pid, job=None):
     return bool(image) and inspect_exe.has_runner_mark(image)
 
 
-def _blocking_running(cfg, wait_s=0.0):
-    """The processes that must not run beside a benchmark. wait_s: while there is one, look again for so long."""
+def _blocking_running(cfg, wait_s=0.0, stopped=None):
+    """The processes that must not run beside a benchmark. wait_s: while there is one, look again for so long, or until
+    stopped() says that nobody waits any more."""
     foreign, builds = blocking_names(cfg)
     end = time.perf_counter() + wait_s
     while True:
         running = [p for p in winutil.processes_named(foreign + builds)
                    if p["name"].lower() in builds or is_foreign(cfg, p["pid"])]
-        if not running or time.perf_counter() >= end:
+        if not running or time.perf_counter() >= end or stopped is not None and stopped():
             return running
         time.sleep(0.1)
 
@@ -359,7 +360,7 @@ def _host_status(cfg, runner, provider):
     return hosts.host_status(cfg, getattr(runner, "name", runner), provider)
 
 
-def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closing_s=0.0):
+def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closing_s=0.0, stopped=None):
     """The checks a run needs, as a list of {"id", "state", "detail"} with
     state ok, warn, fail or skip. Nothing is changed. bench.py doctor prints
     the same list; a run is refused when any check fails.
@@ -370,7 +371,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closin
     folder, and whether a run goes on without the settings profile container.
     purpose "dry" (a dry run starts nothing) turns the checks that only
     matter for a live run into warnings.
-    closing_s: how long another runner that is running gets to be gone (CLOSING_WAIT_S)."""
+    closing_s: how long another runner that is running gets to be gone (CLOSING_WAIT_S). stopped: as in
+    _blocking_running."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
@@ -445,7 +447,7 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closin
 
     launchers, opened = None if fake else optional_module("launchers"), []
     try:
-        running = _blocking_running(cfg, closing_s)
+        running = _blocking_running(cfg, closing_s, stopped)
         # Launchers, and what they started: a game in a launcher's folder can have a file name that no build has.
         for program in launchers.running(cfg) if launchers is not None else ():
             if program["pid"] not in [p["pid"] for p in running]:
@@ -2095,8 +2097,10 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 
     # ---- 1. preflight: refuse with nothing changed
+    # A stop request is for a run of a job from the start of the job, and for a run by itself only from its lock on.
     checks = preflight(cfg, definition, provider, purpose="dry" if dry_run else "run",
-                       closing_s=0.0 if dry_run else CLOSING_WAIT_S)
+                       closing_s=0.0 if dry_run else CLOSING_WAIT_S,
+                       stopped=(lambda: lock.read_stop(cfg["work_dir"]) is not None) if job else None)
     for check in checks:
         if check["state"] in ("fail", "warn", "note"):
             log("preflight " + format_check(check))

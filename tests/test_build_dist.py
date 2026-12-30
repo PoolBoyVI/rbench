@@ -707,6 +707,7 @@ class InstallerScript(unittest.TestCase):
     def test_per_user_data_is_kept_by_default(self):
         self.assertIn("{localappdata}\\rbench", self.code)
         self.assertIn("MB_YESNO, IDYES) = IDNO", self.code)          # silent: keep; asked: Yes keeps
+        self.assertIn("the launchers that rbench took from releases, with the game files", self.code)
 
     def icacls_commands(self):
         access = pascal_constant(self.code, "ProtectedAccess")

@@ -1019,6 +1019,7 @@ class HarnessTest(unittest.TestCase):
         held = lock.RunLock(self.work)                  # so that the run is refused in any case
         held.acquire({"runner": "birch"})
         self.addCleanup(held.release)
+        lock.write_stop(self.work)                      # of an earlier run: this one is by itself, in no job
         with mock.patch.object(winutil, "list_processes", side_effect=listed), \
                 mock.patch.object(winutil, "process_image", return_value=os.path.join(self.work, "x.exe")):
             dry = core_support.run_fake(self.work, dry_run=True)["output"]

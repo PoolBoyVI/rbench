@@ -1118,6 +1118,9 @@
   // Why rbench's copy of a launcher stays on this PC.
   const STAYS = {save: "a save is in its folder", game: "the game file that rbench uses is in its folder",
                  kept: "its folder could not be moved"};
+  // One that stayed when another took its place, and that nothing keeps any more (`older` of the route's answers).
+  const OLDER = "older launcher that rbench took from a release goes to the Recycle Bin with everything in its folder: "
+    + "its settings, and game files that it put there.";
 
   // Open launcher: the known one starts. Without one, or to take another one (look), a dialog says what was found.
   async function openLauncher(runner, startTask, look) {
@@ -1166,11 +1169,12 @@
   function launcherDialog(runner, ask, startTask) {
     const name = runner.display_name, {offer, gone, renamed} = ask;
     const title = offer ? `Open ${name}'s launcher?` : `No launcher found for ${name}`;
+    const told = {copy: ask.copy, older: ask.older};
     const programs = offer ? offer.programs : [], several = programs.length > 1;
     let close = null, picked = programs[0];
     const choose = async () => {
       let answer;
-      try { answer = await postLauncher(runner.id, {action: "choose", copy: ask.copy}); } catch (error) {
+      try { answer = await postLauncher(runner.id, Object.assign({action: "choose"}, told)); } catch (error) {
         if (error.extra && error.extra.chosen) { close(); launcherChanged(); }          // only its start failed
         throw error;
       }
@@ -1180,8 +1184,8 @@
       await launcherChanged();
     };
     const take = async () => {
-      const started = await postLauncher(runner.id, Object.assign({action: "take", program: picked.program,
-        copy: ask.copy}, offer.take, offer.hosts ? {hosts: offer.hosts} : {}));
+      const started = await postLauncher(runner.id, Object.assign({action: "take", program: picked.program}, told,
+        offer.take, offer.hosts ? {hosts: offer.hosts} : {}));
       close();
       startTask(started, `Launcher of ${name}`);
     };
@@ -1206,6 +1210,7 @@
         + "now goes to the Recycle Bin with everything in its folder: its settings, and game files that it put there. "
         + "It stays when a save is in its folder, or the game file that rbench uses.",
         offer ? " The new one starts afresh." : null) : null,
+      ask.older ? h("p", null, offer ? "An " : "When you choose a program, an ", OLDER) : null,
       h("p", {class: "note mt12"}, "It is a program of the runner's own project, not a part of rbench, and Windows may "
         + "ask before it starts. At its first start it may ask where your game is and download more files. A game you "
         + "start there plays on the launcher's own save, not on your main save."),
@@ -1224,26 +1229,36 @@
 
   // "Launcher" under More: which one the button starts, where it lies, and the way to another one or to none.
   async function launcherInfo(runner, startTask) {
-    const waits = waiting(), {name, tag, copy, bytes, holds} = await postLauncher(runner.id, {action: "info"});
+    const waits = waiting(), {name, tag, copy, bytes} = await postLauncher(runner.id, {action: "info"});
     if (!waits()) return;
     const title = `Launcher of ${runner.display_name}`;
     let close = null;
-    const forget = async () => {
-      const {left} = await postLauncher(runner.id, {action: "remove"});
+    // What becomes of the folder, or null when rbench only forgets where the user's own program is.
+    const question = ({holds, older, bytes}) => {
+      const too = older ? ` An ${OLDER}` : "";
+      if (holds) return ["Forget the launcher?", `It stays on this PC, because ${STAYS[holds]}. `
+        + (holds === "save" ? "The menu of Play still lists the save. " : "") + "If you want to delete the folder, "
+        + `press Open folder first and do that yourself.${too}`, "Forget"];
+      if (copy) return ["Remove the launcher?", "Its folder goes to the Recycle Bin with everything in it "
+        + `(${RB.bytes(bytes)} now): its settings, and game files that it put there.${too}`, "Remove"];
+      return older ? ["Remove the launcher?", `rbench forgets it, and the program stays where it is.${too}`, "Remove"]
+        : null;
+    };
+    const remove = async () => {
+      // Asked again: "Open folder" leads there, and what kept the folder may be out of it since the dialog was opened.
+      const now = await postLauncher(runner.id, {action: "info"}), {holds, older} = now;
+      if (now.name !== name || now.copy !== copy) {                   // another window took another launcher
+        close();
+        return launcherInfo(runner, startTask);
+      }
+      const asks = question(now);
+      if (asks && !await RB.confirm(...asks, {danger: !holds || older})) return;
+      const {left} = await postLauncher(runner.id, {action: "remove", copy: copy && !holds, older});
       RB.toast(left === "kept" ? "warn" : "good",
         !copy ? "rbench has forgotten this launcher. The program stays where it is."
           : !STAYS[left] ? "Launcher removed"
           : `${left === "kept" ? "The launcher" : "rbench has forgotten this launcher. It"} stays on this PC, because `
             + `${STAYS[left]}.`);
-    };
-    const question = holds ? ["Forget the launcher?", `It stays on this PC, because ${STAYS[holds]}. `
-      + (holds === "save" ? "The menu of Play still lists the save. " : "") + "If you want to delete the folder, press "
-      + "Open folder first and do that yourself.", "Forget"]
-      : ["Remove the launcher?", "Its folder goes to the Recycle Bin with everything in it "
-        + `(${RB.bytes(bytes)} now): its settings, and game files that it put there.`, "Remove"];
-    const remove = async () => {
-      if (!copy) await forget();                                      // rbench only forgets where it is
-      else if (!await RB.confirm(...question, {act: forget, danger: !holds})) return;
       close();
       await launcherChanged();
     };
@@ -1419,8 +1434,8 @@
         }, "ghost"),
         RB.action("Remove runner", async () => {
           const launcher = runner.launcher && runner.launcher.copy
-            ? "Its launcher goes there too, with everything in its folder, unless a save or the game file that rbench "
-              + "uses is in it. " : "";
+            ? "The launcher that rbench took for it goes there too, with everything in its folder, unless a save or "
+              + "the game file that rbench uses is in it. " : "";
           const ok = await RB.confirm(`Remove ${runner.display_name}?`, `Its builds go to the Recycle Bin. ${launcher}`
             + "Runs made with it keep their results, and your saves and their backups stay on this PC.",
             "Remove runner", {danger: true});

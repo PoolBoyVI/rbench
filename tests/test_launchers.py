@@ -72,7 +72,7 @@ class Case(lib.ServerBase):
         ask = ask or self.look()
         offer = ask["offer"]
         return launchers.take(self.cfg, "alder", offer["programs"][number]["program"], offer["take"],
-                              told=ask["copy"], **more)
+                              told=[key for key in ("copy", "older") if ask[key]], **more)
 
     def folder(self, *below):
         return os.path.join(self.cfg["work_dir"], "play", "alder", "launcher", *below)
@@ -121,7 +121,8 @@ class Look(Case):
                       "checked": True, "sized": True, "take": {"build": key}, "programs": [
                           {"program": TOP + "alder-launcher.exe", "name": "alder-launcher.exe", "bytes": len(LAUNCHER),
                            "named": True}]},
-            "why": "found", "detail": None, "tag": "v0.7.6", "gone": None, "renamed": False, "copy": False})
+            "why": "found", "detail": None, "tag": "v0.7.6", "gone": None, "renamed": False, "copy": False,
+            "older": False})
         self.assertEqual(len(self.server.requests), asked)
         self.assertEqual((self.trash.items, self.started), ([], []))
 
@@ -342,6 +343,10 @@ class Take(Case):
                 self.assertEqual(self.refused("refused", launchers.take, self.cfg, "alder", program, source),
                                  "What rbench found has changed since. Press Open launcher again.")
         self.nothing_was_made()
+        self.take()                                 # from now on "Open launcher" starts it and asks nothing
+        self.assertEqual(self.refused("refused", self.take, dict(self.look(), offer={
+            "programs": [{"program": "gone.exe"}], "take": {"build": key}})),
+            "What rbench found has changed since. Press \"Launcher\" under \"More\", then \"Use another\".")
 
     def test_room_is_needed_for_the_release_and_some_to_spare(self):
         self.add(("alder-launcher.exe", LAUNCHER))
@@ -406,11 +411,20 @@ class Take(Case):
         published[0]["assets"][0]["digest"] = None              # GitHub has none for files of some years ago
         self.server.add("/api/repos/%s/releases?per_page=30" % REPO, 200, {}, published)
         self.assertIs(self.look()["offer"]["checked"], True)
-        self.assertEqual(self.refused("refused", self.take), "SHA256SUMS.txt does not list alder-launcher.exe. So "
-                         "alder-launcher.exe could not be checked, and it was not downloaded. If you trust it, "
-                         "download it with your browser, then press Open launcher and \"Use the one I have\".")
+        words = ("SHA256SUMS.txt does not list alder-launcher.exe. So alder-launcher.exe could not be checked, and it "
+                 "was not downloaded. If you trust it, download it with your browser. Then press %s, and \"Use the one "
+                 "I have\".")
+        self.assertEqual(self.refused("refused", self.take), words % "Open launcher again")
         self.assertEqual(self.asset_requests("alder-launcher.exe"), [])
         self.nothing_was_made()
+        # Nobody is sent round the check because a site did not answer for a moment.
+        with mock.patch.object(lib.fetch, "get_bytes", side_effect=lib.fetch.FetchError("constructed: timed out")):
+            self.assertEqual(self.refused("refused", self.take), "SHA256SUMS.txt could not be read: constructed: timed "
+                             "out. So alder-launcher.exe could not be checked, and it was not downloaded. Try again "
+                             "later.")
+        launchers.choose(self.cfg, "alder", pe.write_file(os.path.join(self.root, "src", "launcher.exe"), LAUNCHER))
+        self.assertEqual(self.refused("refused", self.take),
+                         words % "\"Launcher\" under \"More\", then \"Use another\"")
 
     def test_the_last_one_stays_when_the_next_cannot_be_remembered(self):
         self.add(("alder-launcher.exe", LAUNCHER))
@@ -517,6 +531,9 @@ class OtherSite(Case):
                     "downloaded. Press Open launcher again: rbench then names it." % named))
         self.assertNotIn("files2.example.net", self.sites.hosts())
         self.nothing_was_made()
+        launchers.choose(self.cfg, "alder", pe.write_file(os.path.join(self.root, "src", "launcher.exe"), LAUNCHER))
+        self.assertTrue(self.refused("refused", self.take, ask, hosts=ask["offer"]["hosts"]).endswith(
+            " Press \"Launcher\" under \"More\", then \"Use another\": rbench then names it."))
 
 
 # ---------------------------------------------------------------- the one the user has
@@ -585,7 +602,7 @@ class Choose(Case):
     def test_the_copy_it_replaces_goes_to_the_bin(self):
         self.add(("alder-launcher.exe", LAUNCHER))
         self.take()
-        launchers.choose(self.cfg, "alder", self.program("alder-launcher.exe"), told=True)
+        launchers.choose(self.cfg, "alder", self.program("alder-launcher.exe"), told=["copy"])
         self.assertEqual((self.kept()["kind"], self.trash.items), ("chosen", [self.folder("1")]))
         self.assertIs(self.look()["copy"], False)
 
@@ -734,7 +751,8 @@ class Start(Case):
         for text in ("{", "[]", ""):
             pe.write_file(self.folder("launcher.json"), text)
             self.assertIsNone(launchers.known(self.cfg, "alder"))
-        self.assertIs(self.look()["copy"], True, "its folder goes to the bin all the same, and the user is told")
+        self.assertEqual([self.look()[key] for key in ("copy", "older")], [False, True],
+                         "its folder goes to the bin all the same, and the user is told")
 
     def test_a_record_that_cannot_be_read_now_stops_neither_the_list_nor_a_benchmark(self):
         denied = PermissionError(13, "constructed")
@@ -808,7 +826,7 @@ class Remove(Case):
 
     def test_rbenchs_copy_goes_to_the_bin(self):
         self.assertEqual({key: value for key, value in launchers.info(self.cfg, "alder").items() if key != "bytes"},
-                         {"name": "alder-launcher.exe", "tag": "v0.7.6", "copy": True, "holds": None})
+                         {"name": "alder-launcher.exe", "tag": "v0.7.6", "copy": True, "holds": None, "older": False})
         self.assertGreater(launchers.info(self.cfg, "alder")["bytes"], len(LAUNCHER))
         self.assertEqual(self.remove(), "gone")
         self.assertEqual(self.trash.items, [self.folder("1")])
@@ -831,6 +849,7 @@ class Remove(Case):
                 self.assertEqual(launchers.info(self.cfg, "alder")["holds"], "save")
                 self.assertEqual(self.remove(), "save")
                 self.assertIsNone(launchers.known(self.cfg, "alder"), "it is forgotten")
+                self.assertIs(self.look()["older"], False, "it stays, whatever launcher comes next")
                 self.assertTrue(os.path.isfile(self.folder("1", "alder-win64", "alder-launcher.exe")))
                 self.assertEqual(self.trash.items, [])
                 shutil.rmtree(self.folder("1"))
@@ -851,13 +870,50 @@ class Remove(Case):
         self.assertIsNone(launchers.info(self.cfg, "alder")["holds"])
         self.cfg["game_exe"] = game
         self.assertEqual(launchers.info(self.cfg, "alder")["holds"], "game")
+        self.link(self.folder("1"), os.path.join(self.root, "short"))
+        self.cfg["game_exe"] = os.path.join(self.root, "short", "alder-win64", "game", "game.exe")
+        self.assertEqual(launchers.info(self.cfg, "alder")["holds"], "game", "picked by a way that a link shortens")
         self.take()                                             # the next one takes its place, and it stays
         self.assertEqual((self.kept()["folder"], self.trash.items), ("2", []))
-        launchers.choose(self.cfg, "alder", self.folder("1", "alder-win64", "alder-launcher.exe"), told=True)
+        launchers.choose(self.cfg, "alder", self.folder("1", "alder-win64", "alder-launcher.exe"), told=["copy"])
         self.assertEqual(self.trash.items, [self.folder("2")])
         self.assertEqual(self.remove(), "game")
         self.assertIsNone(launchers.known(self.cfg, "alder"), "it is forgotten")
         self.assertTrue(os.path.isfile(game))
+
+    def test_what_was_said_to_stay_does_not_go(self):
+        """The user moved the save out while the question was open, or another window made a launcher ready."""
+        self.put_save("1", "data")
+        self.assertEqual(launchers.info(self.cfg, "alder")["holds"], "save")
+        shutil.rmtree(self.folder("1", "data"))
+        self.assertEqual(self.refused("refused", self.remove, told=[]), "This launcher, or what is in its folder, has "
+                         "changed since you were asked. Press Remove again.")
+        self.assertEqual((launchers.known(self.cfg, "alder")["there"], self.trash.items), (True, []))
+        self.put_save("1", "data")
+        self.assertEqual(self.remove(told=[]), "save")
+
+    def test_a_copy_that_stayed_goes_later_only_when_the_user_was_told(self):
+        """It had the game file that rbench uses. Then the user picks another game file in the setup."""
+        def goes():
+            ask = self.look()
+            return ask["copy"], ask["older"], launchers.info(self.cfg, "alder")["older"]
+        self.cfg["game_exe"] = pe.write_file(self.folder("1", "game", "game.exe"), b"constructed")
+        mine = pe.write_file(os.path.join(self.root, "src", "launcher.exe"), LAUNCHER)
+        launchers.choose(self.cfg, "alder", mine, told=["copy"])
+        self.assertEqual(goes(), (False, False, False), "one that stays is not said to go")
+        ask = self.look()
+        self.cfg["game_exe"] = os.path.join(self.root, "elsewhere", "game.exe")
+        self.assertEqual(goes(), (False, True, True))
+        self.assertIs(launchers.public(self.cfg, "alder")["copy"], True, "for the question of \"Remove runner\"")
+        for call in (lambda: self.take(ask), lambda: launchers.choose(self.cfg, "alder", mine)):
+            self.assertEqual(self.refused("refused", call), "What is in the folder of an older launcher has changed "
+                             "since you were asked. Press \"Launcher\" under \"More\", then \"Use another\".")
+        self.assertIn("Press Remove again.", self.refused("refused", self.remove, told=[]))
+        self.assertEqual(self.trash.items, [])
+        launchers.choose(self.cfg, "alder", self.folder("1", "alder-win64", "alder-launcher.exe"))
+        self.assertEqual((goes(), self.trash.items), ((True, False, False), []), "it is the launcher again")
+        launchers.choose(self.cfg, "alder", mine, told=["copy"])
+        self.assertEqual(self.trash.items, [self.folder("1")])
 
     def test_a_folder_that_was_moved_away_and_linked_stays_linked(self):
         """Windows takes a junction away whatever is in the folder that it leads to."""
@@ -881,10 +937,11 @@ class Remove(Case):
 
     def test_one_that_the_user_chose_is_only_forgotten(self):
         mine = pe.write_file(os.path.join(self.root, "src", "launcher.exe"), LAUNCHER)
-        launchers.choose(self.cfg, "alder", mine, told=True)
+        launchers.choose(self.cfg, "alder", mine, told=["copy"])
         self.trash.items.clear()
         self.assertEqual(launchers.info(self.cfg, "alder"),
-                         {"name": "launcher.exe", "tag": None, "copy": False, "bytes": None, "holds": None})
+                         {"name": "launcher.exe", "tag": None, "copy": False, "bytes": None, "holds": None,
+                          "older": False})
         self.assertEqual(launchers.program_folder(self.cfg, "alder"), os.path.dirname(mine))
         self.assertEqual(self.remove(), "gone")
         self.assertEqual((os.path.isfile(mine), self.trash.items), (True, []))
@@ -919,10 +976,13 @@ class Remove(Case):
         self.assertEqual(removed(), ("save", [folder]))
         self.assertEqual(again()["name"], "alder-launcher.exe")
         self.assertEqual(launchers.start(self.cfg, "alder")["opened"], "alder-launcher.exe")
+        self.take()                                         # the one with the save stays beside the next one
+        self.assertEqual(removed(), ("save", [folder, self.folder("2")]), "the user hears of what is left")
+        self.assertIsNone(again())
 
     def test_a_removed_runner_keeps_the_launcher_that_the_user_chose(self):
         launchers.choose(self.cfg, "alder", pe.write_file(os.path.join(self.root, "src", "launcher.exe"), LAUNCHER),
-                         told=True)
+                         told=["copy"])
         self.assertEqual(library.remove_runner(self.cfg, "alder"), {"launcher": None})
         library.add_release(self.cfg, REPO)
         self.assertEqual(library.list_runners(self.cfg)[0]["launcher"]["name"], "launcher.exe")

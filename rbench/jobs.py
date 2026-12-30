@@ -561,7 +561,7 @@ def _execute(cfg, job):
                 if job["stop"] is None:
                     job["stop"] = {"by": "run", "force": False, "utc": winutil.utc_iso()}
                 break
-            if result in (2, 4):
+            if result in (2, 4) and not _stop_wanted(cfg, job):     # Stop ends the wait of a run (runone.preflight)
                 status, code = "failed", EXIT_FAILED
                 emitter.emit("error", code="run_refused", message="run %d of %d (%s) was refused; the job ends" % (
                     item["index"], total, item["runner"]))

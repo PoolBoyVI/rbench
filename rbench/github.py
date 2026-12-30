@@ -21,7 +21,7 @@ else), BadRepo (an address that is not one of a repository).
     releases("o/r")                                        -> [{tag, published_utc, prerelease, assets: [...]}, ...]
     pick_asset(release)                                    -> the Windows zip, a list when the user must choose,
                                                               or None (no_asset_reason() says why)
-    expected_sha256(release, asset)                        -> {sha256, checked_by, problems}
+    expected_sha256(release, asset)                        -> {sha256, checked_by, problems, unread}
 
 Standard library only.
 """
@@ -697,11 +697,12 @@ class Client:
 
     def expected_sha256(self, release, asset, cancel=None, hosts=None):
         """The SHA-256 a release asset must have, from GitHub's digest and the release's checksum files (read into
-        memory from the hosts that a download may use): {sha256 (None when nothing names one), checked_by, problems}.
+        memory from the hosts that a download may use): {sha256 (None when nothing names one), checked_by, problems,
+        unread: whether one of the files could not be read now}.
         ChecksumConflict when two sources disagree: then the asset must not be used."""
         expected = _sha256_of_digest(asset.get("digest"))
         checked_by = ["github-digest"] if expected else []
-        problems = []
+        problems, unread = [], False
         for other, bare_ok in checksum_assets(release, asset):
             label = other.get("name")
             try:
@@ -710,6 +711,7 @@ class Client:
                 value = parse_checksums(text, asset.get("name") or "", bare_ok=bare_ok)
             except fetch.FetchError as error:
                 problems.append("%s could not be read: %s" % (label, error))
+                unread = True
                 continue
             except ValueError as error:
                 raise ChecksumConflict("%s: %s" % (label, error)) from None
@@ -721,7 +723,7 @@ class Client:
             else:
                 expected = value
                 checked_by.append(label)
-        return {"sha256": expected, "checked_by": checked_by, "problems": problems}
+        return {"sha256": expected, "checked_by": checked_by, "problems": problems, "unread": unread}
 
     def unchecked(self, asset):
         """What a build's record says of a file that no SHA-256 was published for."""

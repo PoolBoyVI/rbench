@@ -348,6 +348,11 @@ def _hosts(body):
     return hosts
 
 
+def _told(body):
+    """Which of rbench's copies of a launcher the page has said that go to the Recycle Bin (launchers._goes)."""
+    return [key for key in ("copy", "older") if _flag(body.get(key))]
+
+
 def _optional_text(body, key):
     """The stripped text of an optional field, else None (missing, empty or not text)."""
     value = body.get(key)
@@ -1144,10 +1149,10 @@ class Api:
         """The runner's own launcher (launchers.py). action: open (it starts, or "ask" says what there is to choose
         from), look ("ask" always), take ("program" and "take" of an offer, and its hosts: a task, which starts it at
         its end), choose (the engine opens Windows' dialog, then it starts; an error with "chosen" is one of the start:
-        the runner has that launcher now), info, folder or remove. take and choose need "copy" of the answer that the
-        user was asked with. The page is told no folder of the PC and sends none."""
+        the runner has that launcher now), info, folder or remove. take, choose and remove need "copy" and "older": what
+        the user was told that goes to the Recycle Bin. The page is told no folder of the PC and sends none."""
         launchers, body, runner = _module("launchers"), _need_dict(body), params["id"]
-        action = body.get("action")
+        action, told = body.get("action"), _told(body)
         self._library_runner(runner)
         with launchers.plain_errors():
             if action in ("open", "look", "choose"):
@@ -1165,10 +1170,10 @@ class Api:
                     return {"opened": None}
                 self._refuse_launcher(action)           # a benchmark may have begun while the dialog was open
                 self._library_runner(runner)
-                launchers.choose(self.cfg, runner, path, _flag(body.get("copy")))
+                launchers.choose(self.cfg, runner, path, told)
                 self._runners_changed(runner)
                 try:
-                    return self._open_launcher(runner)
+                    return self._start_new_launcher(runner, os.path.basename(path), "chosen", self._owner())
                 except launchers.LauncherError as error:
                     raise ApiError(error.code, str(error), chosen=True) from None
             if action == "info":
@@ -1180,7 +1185,7 @@ class Api:
                 self._refuse_during_move("Removing a launcher")
                 _module("library").refuse_while_running(self.cfg, "Removing a launcher")
                 launchers.refuse_while_open(self.cfg, runner)
-                left = launchers.remove(self.cfg, runner)
+                left = launchers.remove(self.cfg, runner, told=told)
                 self._runners_changed(runner)
                 return {"left": left}
         raise ApiError("invalid", "action must be open, look, take, choose, info, folder or remove")
@@ -1198,12 +1203,20 @@ class Api:
         return launchers.start(self.cfg, runner, self._owner()) or {
             "opened": None, "ask": launchers.look(self.cfg, runner, opening=True)}
 
+    def _start_new_launcher(self, runner, name, what, owner):
+        """Start the one that was just chosen or made ready (what). It may be gone already."""
+        launchers = _module("launchers")
+        started = launchers.start(self.cfg, runner, owner)
+        if not started:
+            raise launchers.LauncherError(launchers.GONE % (name, what))
+        return started
+
     def _take_launcher(self, runner, body):
         launchers, program = _module("launchers"), _text(body, "program")
         source = {key: _text(body, key) for key in ("build", "tag") if body.get(key) is not None}
         if len(source) != 1:
             raise ApiError("invalid", "build or tag must be given")
-        hosts, told, owner = _hosts(body), _flag(body.get("copy")), self._owner()
+        hosts, told, owner = _hosts(body), _told(body), self._owner()
 
         def take(progress=None, cancel=None):
             """The result has no more than these: other keys are those of an update, which the page would act upon."""
@@ -1218,8 +1231,7 @@ class Api:
                 progress(line="starting %s" % name)
                 if self.fake:
                     return {"opened": name, "message": FAKE_LAUNCHER % name}
-                if not launchers.start(self.cfg, runner, owner):
-                    raise launchers.LauncherError(launchers.GONE % (name, "ready"))
+                self._start_new_launcher(runner, name, "ready", owner)
                 return {"opened": name, "message": "Started %s." % name}
 
         with self.lock:                                 # two presses at the same moment start one

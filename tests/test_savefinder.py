@@ -194,7 +194,7 @@ class Search(Case):
         self.make(play, "rowan", "launcher", "new", "data", title="half unpacked")
         self.make(play, "_shared", "launcher", "1", "data", title="no runner")
         ours = {title: self.make(play, *place, title=title, hours=hours) for title, hours, *place in (
-            ("deep", 4, "rowan", "launcher", "1", "rowan-win64", "runners", "rowan", "data"),
+            ("deep", 4, "rowan", "launcher", "1", "rowan-win64", "runners", "rowan", "v1.2", "user", "data"),
             ("at the top", 3, "birch", "launcher", "2"), ("one", 2, "juniper", "launcher", "1", "data"),
             ("two", 1, "juniper", "launcher", "2", "data"))}
         for _look in range(2):                  # it is not remembered: the search finds it each time

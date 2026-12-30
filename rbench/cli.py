@@ -674,7 +674,9 @@ def cmd_job(cfg, request_file, plan_only, out):
         _say(out, "wrong arguments: the job request %s cannot be read: %s" % (request_file, error))
         return runone.EXIT_USAGE
     try:
-        checked = jobs.plan(cfg, request)
+        # As jobs.run_job_blocking, which plans again: the runner of a job that ended just now may still be closing.
+        waits = not plan_only and lock.busy(cfg["work_dir"]) is None
+        checked = jobs.plan(cfg, request, closing_s=runone.CLOSING_WAIT_S if waits else 0.0)
     except jobs.UsageError as error:
         _say(out, "wrong arguments: %s" % error)
         return runone.EXIT_USAGE

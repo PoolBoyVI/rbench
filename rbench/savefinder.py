@@ -49,7 +49,7 @@ BUSY_S = 0.5                                # so often a search looks whether a 
 SEARCH_FOLDERS = 10000
 LEVELS = 4                                  # below AppData, Saved Games and Documents; "data" counts for none
 PROGRAM_LEVELS = 2                          # below the folder of a program that was picked
-COPY_LEVELS = 3                             # below rbench's copy of a launcher
+COPY_LEVELS = 5                             # below rbench's copy of a launcher: win64\runners\<name>\<version>\<user>
 WIDE = 500                                  # of one folder so many folders are looked into
 LONG = 60                                   # a place longer than this is shortened (_place)
 

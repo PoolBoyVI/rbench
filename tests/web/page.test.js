@@ -2746,7 +2746,7 @@ async function launching(known, next) {
 
 /** What rbench found (the route's `ask`), with what a test puts in; a launcher in the zip, or a file of its own. */
 const askOf = more => ({opened: null, ask: Object.assign({offer: null, why: "found", detail: null, tag: "v1.2.0",
-  gone: null, renamed: false, copy: false}, more)});
+  gone: null, renamed: false, copy: false, older: false}, more)});
 const programOf = (program, more) => Object.assign({program, name: program.split("/").pop(), bytes: 22400000,
                                                     named: true}, more);
 const inZip = (...programs) => ({kind: "zip", tag: "v1.2.0", programs, bytes: 161000000, hosts: null, checked: true,
@@ -2766,6 +2766,8 @@ const goesToTheBin = (first, last) => first + " launcher you have now goes to th
   + "that rbench uses." + last;
 const REPLACES = goesToTheBin("The", " The new one starts afresh.");
 const REPLACES_IF = goesToTheBin("If you choose a program from another folder, the", "");
+const OLDER = "older launcher that rbench took from a release goes to the Recycle Bin with everything in its folder: "
+  + "its settings, and game files that it put there.";
 const CHOOSE = "If you have its launcher on this PC, choose the program (.exe) once. From then on \"Open launcher\" "
   + "starts it where it is.";
 
@@ -2810,7 +2812,7 @@ test("Open launcher: the first press says what the release brings, and only the 
     ["Release v1.2.0 brings a program that looks like its launcher: alder.exe.", REPLACES]);
   await world.answer("Open launcher");
   assert.deepStrictEqual(plain(world.posted.pop()),
-    {action: "take", program: "alder.exe", copy: true, build: "rel-v1.2.0-1"});
+    {action: "take", program: "alder.exe", copy: true, older: false, build: "rel-v1.2.0-1"});
   assert.deepStrictEqual([world.said(), linesWith(world, "Launcher of")], [[], ["Launcher of alder: running"]]);
   // While it is made ready the button takes no press; when that is over it does, and More has the launcher.
   const held = () => ["Open launcher", "Update"].map(label => world.button(label).getAttribute("aria-disabled"));
@@ -2837,7 +2839,7 @@ test("Open launcher: of several programs the user picks one, told apart by their
   list.heard.change[0]();
   await world.answer("Open launcher");
   assert.deepStrictEqual(plain(world.posted.pop()),
-    {action: "take", program: "b/alder.exe", copy: false, build: "rel-v1.2.0-1"});
+    {action: "take", program: "b/alder.exe", copy: false, older: false, build: "rel-v1.2.0-1"});
   world.next.open = askOf({offer: ownFile({}, programOf("alder-launcher.exe"),
                                           programOf("alder-launcher-beta.exe", {bytes: 5000000}))});
   await settle();
@@ -2880,7 +2882,7 @@ test("Open launcher: a file of its own is downloaded from the hosts that were re
       await world.press("Open launcher");
       await world.answer("Download and open");
       assert.deepStrictEqual(plain(world.posted.pop()),
-        Object.assign({action: "take", program: "alder-launcher.exe", copy: false, tag: "v1.2.0"}, sent));
+        Object.assign({action: "take", program: "alder-launcher.exe", copy: false, older: false, tag: "v1.2.0"}, sent));
     }
   });
 
@@ -2906,17 +2908,23 @@ test("Open launcher: when none is found it says why, and the user can choose the
   world.next.open = askOf({why: "no-zip", copy: true});
   await world.press("Open launcher");
   assert.deepStrictEqual(world.said().slice(2, 5), [CHOOSE, REPLACES_IF, NOT_OURS]);
+  await world.answer("Cancel");
+  // One that stayed then because the game file was in it goes with the next choice, whichever launcher is known now.
+  world.next.open = askOf({why: "no-zip", copy: true, older: true});
+  await world.press("Open launcher");
+  assert.deepStrictEqual(world.said().slice(2, 6), [CHOOSE, REPLACES_IF, "When you choose a program, an " + OLDER,
+                                                    NOT_OURS]);
   // Cancel in Windows' dialog leads back to this one.
   world.next.choose = {opened: null};
   await world.answer("Choose the launcher");
-  assert.deepStrictEqual([world.said().length, world.toasts], [6, []]);
+  assert.deepStrictEqual([world.said().length, world.toasts], [7, []]);
   world.next.choose = {opened: "my-launcher.exe", again: false};
   world.known = {name: "my-launcher.exe", tag: null, copy: false};
   await world.answer("Choose the launcher");
   assert.deepStrictEqual([world.said(), world.toasts, world.button("Launcher").classList.contains("hidden")],
     [[], ["good: Started my-launcher.exe. Its window can take a moment."], false]);
-  assert.deepStrictEqual(plain(world.posted.slice(-2)), [{action: "choose", copy: true},
-                                                              {action: "choose", copy: true}]);
+  assert.deepStrictEqual(plain(world.posted.slice(-2)), [{action: "choose", copy: true, older: true},
+                                                         {action: "choose", copy: true, older: true}]);
 });
 
 test("Open launcher: one that was chosen is the runner's, also when Windows does not start it", async () => {
@@ -2951,7 +2959,8 @@ test("Open launcher: one that is gone is said first, and rbench's copy is not gi
   assert.deepStrictEqual(world.said().slice(0, 3), ["Open alder's launcher?", gone + "Its drive may be off, a" + maybe,
                                                     "Release v1.2.0 brings a launcher: alder-launcher.exe."]);
   await world.answer("Use the one I have");
-  assert.deepStrictEqual([world.said(), plain(world.posted.pop())], [[], {action: "choose", copy: false}]);
+  assert.deepStrictEqual([world.said(), plain(world.posted.pop())],
+    [[], {action: "choose", copy: false, older: false}]);
   world.next.open = askOf({gone: "alder-launcher.exe", renamed: true, copy: true});
   await world.press("Open launcher");
   assert.deepStrictEqual(world.said(), ["No launcher found for alder", gone + "A" + maybe,
@@ -2989,7 +2998,7 @@ test("Open launcher: a look that takes a while is said, and its answer does not 
   });
 
 test("Launcher, under More: which one it is, another one, and none", async () => {
-  const world = await launching(null, {look: askOf({offer: inZip(LAUNCHER), copy: true}), folder: {}});
+  const world = await launching(null, {look: askOf({offer: inZip(LAUNCHER), older: true}), folder: {}});
   const inMore = () => !world.button("Launcher").classList.contains("hidden");
   assert.strictEqual(inMore(), false, "a runner without a launcher is not nagged about it");
   const open = async (info, left) => {
@@ -3004,13 +3013,15 @@ test("Launcher, under More: which one it is, another one, and none", async () =>
   const save = "A game you start there plays on the launcher's own save. To go on with that save here, quit the game, "
     + "press Play and pick it there.";
   const buttons = "Open folder, Use another, Remove, Close";
-  const copied = {name: "alder-launcher.exe", tag: "v1.2.0", copy: true, bytes: 161000000, holds: null};
-  await open({name: "my-launcher.exe", tag: null, copy: false, bytes: null, holds: null}, "gone");
+  const copied = {name: "alder-launcher.exe", tag: "v1.2.0", copy: true, bytes: 161000000, holds: null, older: false};
+  const mine = {name: "my-launcher.exe", tag: null, copy: false, bytes: null, holds: null, older: false};
+  await open(mine, "gone");
   assert.deepStrictEqual(world.said(), ["Launcher of alder", "Open launcher starts my-launcher.exe, which you chose on "
     + "this PC. rbench made no copy of it.", save, buttons]);
   await world.answer("Remove");
-  assert.deepStrictEqual([plain(world.posted), world.toasts, world.said(), inMore()], [[{action: "remove"}],
-    ["good: rbench has forgotten this launcher. The program stays where it is."], [], false]);
+  const forgotten = "good: rbench has forgotten this launcher. The program stays where it is.";
+  assert.deepStrictEqual([plain(world.posted), world.toasts, world.said(), inMore()],
+    [[{action: "info"}, {action: "remove", copy: false, older: false}], [forgotten], [], false]);
 
   await open(copied, "gone");
   assert.strictEqual(world.said()[1], "Open launcher starts alder-launcher.exe from release v1.2.0. It lies in a "
@@ -3018,30 +3029,47 @@ test("Launcher, under More: which one it is, another one, and none", async () =>
     + "update itself, \"Use another\" looks for one again.");
   await world.answer("Open folder");
   await world.answer("Use another");
-  assert.deepStrictEqual([plain(world.posted), world.said()[0]],
-    [[{action: "folder"}, {action: "look"}], "Open alder's launcher?"]);
+  assert.deepStrictEqual([plain(world.posted), world.said()[0], world.said()[4]],
+    [[{action: "folder"}, {action: "look"}], "Open alder's launcher?", "An " + OLDER]);
   await world.answer("Cancel");
 
   // What stands in the dialog that asks, and what came of the yes. The question lies over the dialog, below it here.
   const goes = ["Remove the launcher?", "Its folder goes to the Recycle Bin with everything in it (161.0 MB now): its "
     + "settings, and game files that it put there."], stays = "It stays on this PC, because ";
   const yourself = "If you want to delete the folder, press Open folder first and do that yourself.";
-  for (const [holds, left, asks, yes, toast] of [
-    [null, "gone", goes, "Remove", "good: Launcher removed"],
-    [null, "kept", goes, "Remove", "warn: The launcher stays on this PC, because its folder could not be moved."],
-    ["save", "save", ["Forget the launcher?", stays + "a save is in its folder. The menu of Play still lists the save. "
-      + yourself], "Forget", "good: rbench has forgotten this launcher. " + stays + "a save is in its folder."],
-    ["game", "game", ["Forget the launcher?", stays + "the game file that rbench uses is in its folder. " + yourself],
-      "Forget", "good: rbench has forgotten this launcher. " + stays + "the game file that rbench uses is in its "
-      + "folder."]]) {
-    await open(Object.assign({}, copied, {holds}), left);
+  const saved = {holds: "save"}, played = {holds: "game"}, older = {older: true};
+  const keeps = ["Forget the launcher?", stays + "a save is in its folder. The menu of Play still lists the save. "
+    + yourself], too = ([title, text]) => [title, `${text} An ${OLDER}`];
+  for (const [info, left, asks, yes, toast] of [
+    [copied, "gone", goes, "Remove", "good: Launcher removed"],
+    [copied, "kept", goes, "Remove", "warn: The launcher stays on this PC, because its folder could not be moved."],
+    [Object.assign({}, copied, saved), "save", keeps, "Forget", "good: rbench has forgotten this launcher. " + stays
+      + "a save is in its folder."],
+    [Object.assign({}, copied, played), "game", ["Forget the launcher?", stays + "the game file that rbench uses is in "
+      + "its folder. " + yourself], "Forget", "good: rbench has forgotten this launcher. " + stays + "the game file "
+      + "that rbench uses is in its folder."],
+    [Object.assign({}, copied, older), "gone", too(goes), "Remove", "good: Launcher removed"],
+    [Object.assign({}, copied, saved, older), "save", too(keeps), "Forget", "good: rbench has forgotten this launcher. "
+      + stays + "a save is in its folder."],
+    [Object.assign({}, mine, older), "gone", too(["Remove the launcher?", "rbench forgets it, and the program stays "
+      + "where it is."]), "Remove", forgotten]]) {
+    await open(Object.assign({}, info, {holds: null, older: false}), left);
+    world.next.info = info;                             // the folder has changed since the dialog was opened
     await world.answer("Remove");
-    assert.deepStrictEqual([world.said().slice(3, 5), world.posted], [asks, []], "nothing happens before the yes");
+    assert.deepStrictEqual([world.said().slice(3, 5), plain(world.posted.splice(0))], [asks, [{action: "info"}]],
+      "nothing happens before the yes");
     const question = world.back().filter(el => el.tag === "button" && wordsOf(el).join("") === yes).pop();
     question.heard.click[0]({});
     for (let i = 0; i < 6; i++) await settle();
-    assert.deepStrictEqual([plain(world.posted), world.toasts, world.said()], [[{action: "remove"}], [toast], []]);
+    assert.deepStrictEqual([plain(world.posted), world.toasts, world.said()],
+      [[{action: "remove", copy: info.copy && !info.holds, older: info.older}], [toast], []]);
   }
+  // Another window has taken another launcher: the dialog says so before anything is asked.
+  await open(mine, "gone");
+  world.next.info = copied;
+  await world.answer("Remove");
+  assert.deepStrictEqual([plain(world.posted), world.toasts, world.said().length, world.said()[1].slice(0, 41)],
+    [[{action: "info"}, {action: "info"}], [], 4, "Open launcher starts alder-launcher.exe f"]);
 });
 
 test("Remove runner says what becomes of its launcher, before and after", async () => {
@@ -3061,8 +3089,8 @@ test("Remove runner says what becomes of its launcher, before and after", async 
     assert.strictEqual(world.toasts.pop(), "good: Runner removed" + more);
   }
   const none = "Runs made with it keep their results, and your saves and their backups stay on this PC.";
-  const goes = "Its launcher goes there too, with everything in its folder, unless a save or the game file that rbench "
-    + "uses is in it";
+  const goes = "The launcher that rbench took for it goes there too, with everything in its folder, unless a save or "
+    + "the game file that rbench uses is in it";
   assert.deepStrictEqual(asked, [none, none, goes, goes, goes, goes]);
 });
 

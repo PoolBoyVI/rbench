@@ -531,7 +531,7 @@ class Contract(unittest.TestCase):
             data = self.ok("POST", path, {"action": action})
             self.assertEqual(data, {"opened": None, "ask": {
                 "offer": None, "why": "unknown", "detail": None, "tag": None, "gone": None, "renamed": False,
-                "copy": False}})
+                "copy": False, "older": False}})
         self.assertEqual(self.ok("POST", path, {"action": "choose"}), {"opened": None}, "the dialog was cancelled")
         for action in ("info", "folder"):
             self.assertEqual(self.env.call("POST", path, {"action": action})[0], 404)
@@ -2455,8 +2455,8 @@ class Launcher(unittest.TestCase):
     def take(self, **more):
         ask = self.post("look")["ask"]
         offer = ask["offer"]
-        return self.post("take", **dict({"program": offer["programs"][0]["program"], "copy": ask["copy"]},
-                                        **offer["take"], **more))["task"]
+        return self.post("take", **dict({"program": offer["programs"][0]["program"], "copy": ask["copy"],
+                                         "older": ask["older"]}, **dict(offer["take"], **more)))["task"]
 
     def test_the_first_press_asks_and_the_next_ones_start_it(self):
         self.release()
@@ -2474,10 +2474,12 @@ class Launcher(unittest.TestCase):
         [entry] = [item for item in self.env.call("GET", "/api/runners")[1] if item["id"] == self.runner]
         self.assertEqual(entry["launcher"], {"name": "rowan-launcher.exe", "tag": "v1.2.0", "copy": True})
         self.assertEqual({key: value for key, value in self.post("info").items() if key != "bytes"},
-                         {"name": "rowan-launcher.exe", "tag": "v1.2.0", "copy": True, "holds": None})
+                         {"name": "rowan-launcher.exe", "tag": "v1.2.0", "copy": True, "holds": None, "older": False})
         self.assertEqual(self.post("folder"), {})
         self.assertEqual(self.env.bridge.calls[-1], ("open_path", copy), "never the program: that would start it")
-        self.assertEqual(self.post("remove"), {"left": "gone"})
+        self.assertIn("has changed since you were asked", self.post("remove", 403)["error"]["message"])
+        self.assertEqual(self.env.trash.items, [], "the page did not say that it goes")
+        self.assertEqual(self.post("remove", copy=True), {"left": "gone"})
         self.assertEqual(self.env.trash.items, [os.path.dirname(copy)])
 
     def test_practice_mode_unpacks_and_starts_nothing(self):
@@ -2510,6 +2512,11 @@ class Launcher(unittest.TestCase):
                 "code": "elevation_declined", "chosen": True, "message": "Windows did not start my launcher.exe, "
                 "because its question was answered with no. Press Open launcher to try again."})
         self.assertEqual(self.post("open")["opened"], "my launcher.exe")
+        self.env.bridge.answer("file", self.mine)
+        with mock.patch.object(elevate, "open_program", side_effect=OSError(2, "constructed: not found")):
+            self.assertEqual(self.post("choose", 403)["error"], {
+                "code": "refused", "chosen": True, "message": "my launcher.exe was gone as soon as it was chosen. A "
+                "virus scanner may have removed it; what it found stands in its own window."})
         self.env.bridge.answer("file", pe_builder.write_file(os.path.join(self.env.root, "src", "setup.exe"), b"x"))
         self.assertNotIn("chosen", self.post("choose", 403)["error"], "this one was not taken")
 
@@ -2563,10 +2570,12 @@ class Launcher(unittest.TestCase):
     def test_what_the_user_agreed_to_goes_along(self):
         asked = []
         with mock.patch.object(self.launchers, "take", lambda *args: asked.append(args[2:6]) or "x.exe"):
-            for body in ({"tag": "v1", "hosts": ["forge.example.org"]}, {"build": "rel-1", "copy": True}):
+            for body in ({"tag": "v1", "hosts": ["forge.example.org"]}, {"build": "rel-1", "copy": True},
+                         {"build": "rel-1", "copy": False, "older": True}):
                 self.env.wait_task(self.post("take", program="x.exe", **body)["task"])
-        self.assertEqual(asked, [("x.exe", {"tag": "v1"}, ["forge.example.org"], False),
-                                 ("x.exe", {"build": "rel-1"}, None, True)])
+        self.assertEqual(asked, [("x.exe", {"tag": "v1"}, ["forge.example.org"], []),
+                                 ("x.exe", {"build": "rel-1"}, None, ["copy"]),
+                                 ("x.exe", {"build": "rel-1"}, None, ["older"])])
 
     def test_every_window_hears_of_a_change(self):
         self.env.bridge.answer("file", self.mine)
