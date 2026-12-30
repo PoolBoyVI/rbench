@@ -18,11 +18,19 @@ verified until verify_runtimes() hashes it again.
 What is needed follows the graphics vendor of winutil.gpu_info() (WP-D): DLSS and Streamline are skipped on any
 card that is not NVIDIA (including when the vendor cannot be told).
 
+A runner works only with the version of the Direct3D 12 runtime that its program asks for (D3D12SDKVersion). The pins'
+"items" are what the setup offers and every runner may use. Their "further" versions are pinned and checked the same
+way, but only a runner that asks for one makes rbench download it, when it is added (library.take_runtime): no status,
+no setup step and no "verify" speaks of them.
+
     runtimes_status(cfg)                    -> {name: {needed, installed, verified, version, ...}}
     install_runtimes(cfg, names, progress, cancel)   (also "download again" after a failed verify)
     install_task(cfg, names, progress, cancel)       the same as a task, which fails when a runtime fails
     verify_runtimes(cfg)                    -> {name: {installed, verified, problems, ...}}
     runtime_paths(cfg)                      -> {d3d12_dir, dlss_dir, streamline_dir} (None when not needed or absent)
+    further(pins)                           -> {D3D12SDKVersion: item}, the further Direct3D 12 runtimes
+    further_words(cfg, asked, sure)         what the user reads before one of them is downloaded
+    install_further(cfg, sdk, progress, cancel, agreed)      -> (its folder, its item), None: the user has to agree
 
 Before the user's yes (setup step 3, design 3.13): what to show for each item.
 
@@ -39,6 +47,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -59,6 +68,9 @@ NEVER_SOURCES = ("sdli1995/dlssg_for_sm86", "dashdogy/mfg-unlocker")
 _NEVER_WORDS = re.compile(r"(?i)fidelityfx|(?<![a-z])(?:lib)?xess(?![a-z])|amd_fidelity|ffx_")
 _HEX64 = re.compile(r"^[0-9A-Fa-f]{64}$")
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+# A further Direct3D 12 runtime. Never a preview ("1.721.0-preview"): it works only in Windows' developer mode.
+_SDK_VERSION = re.compile(r"^1\.([0-9]{3})\.[0-9]+$")
+_further_lock = threading.Lock()                # two runners that are added at once do not both download it
 
 
 class PinError(Exception):
@@ -84,13 +96,25 @@ def check_pins(pins):
     """Raise PinError unless pins follow the rules: known schema; per item a version, known vendors, either an
     archive url (with its sha256) or a base, hosts only from ALLOWED_HOSTS, its addresses HTTPS on its own hosts,
     nothing from NEVER_SOURCES and no FidelityFX or XeSS file, and files with safe relative paths, plain unique
-    names and SHA-256 values."""
+    names and SHA-256 values. A further item is another released version of the Direct3D 12 runtime, named by its
+    number, with the hosts, the signer and the licence of the first one."""
     if not isinstance(pins, dict) or pins.get("schema") != SCHEMA:
         raise PinError("runtimes.json: schema must be %s" % SCHEMA)
     items = pins.get("items")
     if not isinstance(items, dict) or not items:
         raise PinError("runtimes.json: no items")
-    for name, item in items.items():
+    more, first = pins.get("further") or {}, items.get("d3d12") or {}
+    for name, item in more.items():
+        where, version = "runtimes.json item %s" % name, _SDK_VERSION.match(str(item.get("version")))
+        if not version or name != "d3d12-%s" % version.group(1):
+            raise PinError("%s: a further item is a released Direct3D 12 runtime, d3d12-<number>" % where)
+        if str(first.get("version")).startswith("1.%s." % version.group(1)):
+            raise PinError("%s: the setup has this version already" % where)
+        if any(item.get(key) != first.get(key) for key in ("hosts", "vendors", "signer", "license")):
+            raise PinError("%s: hosts, vendors, signer and licence must be those of d3d12" % where)
+        if not isinstance(item.get("archive_bytes"), int):
+            raise PinError("%s: no archive_bytes, which the user reads before the download" % where)
+    for name, item in list(items.items()) + list(more.items()):
         where = "runtimes.json item %s" % name
         if not re.match(r"^[a-z0-9-]{1,24}$", name):
             raise PinError("%s: not a plain item name" % where)
@@ -578,3 +602,51 @@ def install_runtimes(cfg, names=None, progress=None, cancel=None, force=False, p
             result[name] = {"status": "failed", "message": "%s: %s" % (item.get("label", name), error),
                             "version": item["version"], "path": None}
     return result
+
+
+# ---------------------------------------------------------------- further Direct3D 12 runtimes
+
+def further(pins=None):
+    """{D3D12SDKVersion: item} of the further Direct3D 12 runtimes that rbench has pins for (1.621.0 is 621)."""
+    return {int(name.rsplit("-", 1)[1]): item for name, item in ((pins or load_pins()).get("further") or {}).items()}
+
+
+def further_words(cfg, asked=None, sure=False, pins=None):
+    """What the user reads before he agrees to a further Direct3D 12 runtime: which, how large, from where and under
+    which licence. asked: the version that the program asks for, None when nobody knows yet. sure: the program does not
+    bring it. None when rbench would download nothing: it has what is asked for, or has no pins for it."""
+    wanted = {"d3d12-%d" % sdk: item for sdk, item in sorted(further(pins).items()) if asked in (None, sdk)}
+    missing = [item for item in runtimes_status(cfg, {"items": wanted}, "unknown").values() if not item["verified"]]
+    if not missing:
+        return None
+    if asked is None:
+        first = ("If the program needs another version of Microsoft's Direct3D 12 runtime than the setup's and does "
+                 "not bring it, rbench downloads it too")
+    else:
+        first = "The program needs version %d of Microsoft's Direct3D 12 runtime%s rbench downloads it too" % (
+            asked, " and does not bring it." if sure else ". If it does not bring it,")
+    which = " or ".join("%s (%.1f MB)" % (item["version"], item["bytes"] / 1e6) for item in missing)
+    return "%s: version %s from %s. Licence: %s." % (first, which, " and ".join(missing[0]["hosts"]),
+                                                     missing[0]["license"]["name"])
+
+
+def install_further(cfg, sdk, progress=None, cancel=None, pins=None, agreed=True):
+    """(folder, item) of the Direct3D 12 runtime with this D3D12SDKVersion: downloaded and checked as the setup's
+    runtimes are, or the one that is there, whose files are checked again. agreed: False when the user has not read of
+    the download (further_words): then None is the answer where one is needed. InstallError says why it cannot be had;
+    a cancel raises fetch.Cancelled and leaves nothing."""
+    pins, name = pins or load_pins(), "d3d12-%d" % sdk
+    mine = {"items": {name: pins["further"][name]}}
+    while not _further_lock.acquire(timeout=0.2):
+        fetch.check_cancel(cancel)
+    try:
+        # The words go by size and time. A file that is damaged all the same is forgotten here, and they come again.
+        if not agreed and not (runtimes_status(cfg, mine, "unknown")[name]["installed"]
+                               and verify_runtimes(cfg, mine, "unknown")[name]["verified"]):
+            return None
+        result = install_runtimes(cfg, [name], progress, cancel, pins=mine, vendor="unknown")[name]
+    finally:
+        _further_lock.release()
+    if result["status"] == "failed":
+        raise InstallError(result["message"])
+    return result["path"], pins["further"][name]

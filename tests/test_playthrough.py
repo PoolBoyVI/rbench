@@ -21,6 +21,13 @@ SETTINGS = os.path.join("7952987A", "settings.ini")
 STORAGE = os.path.join("7952987A", "storage", "settings", "settings.xml")
 
 
+def setUpModule():
+    """No test here looks for saves in this PC's own folders (test_savefinder.py has folders of its own for that)."""
+    patcher = mock.patch.dict(os.environ, {"LOCALAPPDATA": "", "APPDATA": ""})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def write(folder, name, text):
     path = os.path.join(folder, name)
     os.makedirs(os.path.dirname(path), exist_ok=True)

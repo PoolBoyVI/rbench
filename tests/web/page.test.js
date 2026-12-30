@@ -1308,6 +1308,22 @@ test("step 7 of the setup: the ready-made save is called so, and the slots say w
   assert.deepStrictEqual(linesWith(world, "Saved", "2026"), ["Saved", "2026-12-01 11:00"]);
 });
 
+test("step 7 of the setup: a slot of rbench's own runners is picked before the newest of another launcher", async () => {
+  const slot = (title, source, more) => Object.assign({container: title, title, source, folder: "x",
+                                                       utc: "2026-12-01T10:00:00Z"}, more);
+  const picked = async (slots, looking) => {
+    const world = await pressing("setup/save", {"/api/setup": {steps: [{id: "save", title: "Benchmark save"}]},
+      "/api/setup/save": {active: null, runners: [], ready_made: {}, slots, looking}});
+    assert.strictEqual(linesWith(world, "still looking for saves").length, looking ? 1 : 0);
+    return world.under(world.document.getElementById("main")).filter(el => el.tag === "input" && el.checked)
+      .map(el => el.attrs["aria-label"]);
+  };
+  const [launcher, stick] = [slot("launcher", "found"), slot("stick", "chosen")];
+  assert.deepStrictEqual(await picked([launcher, stick, slot("bad", "play", {warning: "new"}), slot("mine", "play")]),
+    ["mine"]);
+  assert.deepStrictEqual(await picked([slot("auto", "found", {autosave: true}), launcher, stick], true), ["launcher"]);
+});
+
 test("step 3 of the setup: the table says what the log says while the download runs, and why it failed", async () => {
   const items = done => Object.fromEntries(["one", "two"].map((name, at) =>
     [name, {label: `Runtime ${name}`, needed: true, installed: at < done, verified: at < done}]));
@@ -2415,6 +2431,32 @@ test("Play: the menu begins with the save to go on with and offers only what is 
      "A save from a folder"]);
 });
 
+test("Play: a save that was found says in which folder it lies, and only the menu has the PC searched", async () => {
+  const found = [["Juniper Launcher", null], ["rowan\\main", null], ["a Play once folder", "birch"]]
+    .map(([where, runner]) => ({path: `C:\\x\\${where}\\data`, where, runner, copy: false, newest: slotOf("Races", 8)}));
+  const world = await updating(), asked = [];
+  const {get} = world.RB.api;
+  world.RB.api.get = path => { asked.push(path); return get(path); };
+  world.answers["/api/runners/alder/playthrough"] = savesOf({}, {found});
+  await world.press("Play");
+  const [list] = world.under(world.document.getElementById("modalBack")).filter(el => el.tag === "select");
+  const at = world.RB.stamp("2026-12-08T20:00:00Z");
+  assert.deepStrictEqual(list.children.map(el => wordsOf(el).join("")), [`Races, ${at}, in Juniper Launcher`,
+    `Races, ${at}, in rowan\\main`, `Races, ${at}, played with birch, in a Play once folder`, "A save from a folder"]);
+  // A search that is not through yet says so, in the menu and in the setup's list.
+  const says = () => world.under(world.document.getElementById("modalBack"))
+    .filter(el => el.tag === "p" && !el.hidden && /still looking for saves/.test(wordsOf(el).join(""))).length;
+  assert.strictEqual(says(), 0);
+  world.answers["/api/runners/alder/playthrough"] = savesOf({}, {found, looking: true});
+  world.RB.closeModal();
+  await world.press("Play");
+  assert.strictEqual(says(), 1);
+  world.RB.closeModal();
+  await world.press("Main save");
+  assert.deepStrictEqual(asked.filter(path => /playthrough/.test(path)).map(path => path.split("/").pop()),
+    ["playthrough?look=1", "playthrough?look=1", "playthrough?look=0"]);
+});
+
 test("Play: backups that can be read come first, those of a damaged save say so, and settings that go back too", () => {
   const RB = load(["app.js", "views/runners.js"]);
   const one = (id, hour, damaged) => ({id, utc: `2026-12-26T${hour}:00:00Z`, runner: null, damaged,
@@ -2483,7 +2525,7 @@ test("Play: a menu whose answer comes late does not open over what the user went
   world.answers["/api/runners"] = [world.card("alder", ["v1.0.0"], null), world.card("birch", ["v1.0.0"], null)];
   await world.openAgain();
   const {get} = world.RB.api, open = [], waiting = {};
-  world.RB.api.get = path => !path.endsWith("/playthrough") ? get(path)
+  world.RB.api.get = path => !/\/playthrough(\?|$)/.test(path) ? get(path)
     : new Promise(done => { waiting[path.split("/")[3]] = done; });
   const titles = () => world.under(world.document.getElementById("modalBack")).filter(el => el.tag === "h1")
     .flatMap(wordsOf);
@@ -2758,6 +2800,40 @@ test("Runners: a task goes on when the dialog it was started in is closed", asyn
   assert.ok(world.cards()[0] === before, "the card is the same one");
 });
 
+test("Runners: a newer release with the file of a build is no update, and the page says why", async () => {
+  const world = await updating(), {RB} = world, back = world.window.document.getElementById("modalBack");
+  const text = "v1.1.0 has the same file as v1.0.0", said = `${text}, which is in your library: nothing was added.`;
+  const card = world.card("alder", ["v1.0.0"], null);
+  assert.deepStrictEqual(linesWith(world, "Newest release"), []);
+  world.answers["/api/runners"] = [Object.assign(card, {update: {checked_utc: "x", kind: null, available: null,
+    results: [{kind: "release", available: null, same: "v1.1.0", text}]}})];
+  // An offer that was made before: Update finds out.
+  await world.press("Update");
+  world.starts("T1");
+  await world.ends("T1", "ok", said, {runner: "alder", build: "v1.0.0", added: false, same: said});
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], [`good: Update of alder: ok. ${said}`]]);
+  const words = wordsOf(world.cards()[0]);
+  assert.strictEqual(words[words.indexOf("Newest release") + 1], text);
+  assert.ok(!world.button("Update").classList.contains("primary"));
+  // The same release, added by hand.
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+  world.answers["/api/github/releases"] = {repo: "example/alder", releases: [
+    {tag: "v1.1.0", asset: {name: "alder-win64.zip"}, prerelease: false, note: `${text}, which is in your library`}]};
+  RB.api.post = async () => ({task: "T2"});
+  world.openAddRunner("release", null, {repo: "example/alder"});
+  await settle();
+  assert.ok(wordsOf(back).includes(`${text}, which is in your library`), wordsOf(back).join(" | "));
+  const button = world.under(back).find(el => el.textContent === "Download and add");
+  button.heard.click[0]({currentTarget: button});
+  await settle();
+  world.say("task_started", {task: "T2", kind: "download", runner: null});
+  await world.time.tick(700);
+  await world.ends("T2", "ok", said, {runner: "alder", build: "v1.0.0", added: false, same: said});
+  for (const line of ["alder was already in your library", `${said} You can close this window.`]) {
+    assert.ok(wordsOf(back).includes(line), wordsOf(back).join(" | "));
+  }
+});
+
 test("Runners: what the dialog adds shows on the cards, and what is open there stays", async () => {
   const world = await updating(), {RB} = world, back = world.window.document.getElementById("modalBack");
   Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
@@ -2850,7 +2926,8 @@ test("Add runner: a file of another site comes only from the hosts that the user
     "forge.example.org sends rbench to files.example.com for this file.",
     "rbench checks its size, and its SHA-256 against SHA256SUMS.txt of this release.",
     "rbench does not check who is behind such a site: add only what you trust.",
-    "Download and add allows this download from forge.example.org and files.example.com, and from nowhere else."]);
+    "Download and add allows the download of this file from forge.example.org and files.example.com, "
+      + "and from nowhere else."]);
   await world.click("Download and add");
   assert.deepStrictEqual(world.sent, [{path: "/api/runners", kind: "release", repo: FORGE, tag: "v1.1.0",
     asset: "alder-win64.zip", hosts: ["forge.example.org", "files.example.com"]}]);
@@ -2862,7 +2939,8 @@ test("Add runner: a file of another site comes only from the hosts that the user
   assert.deepStrictEqual(world.says("told before", "new.example.com", "files.example.com", "not agreed"), [
     "The file comes from another host than rbench was told before. ",
     "forge.example.org sends rbench to new.example.com for this file.",
-    "Download and add allows this download from forge.example.org and new.example.com, and from nowhere else."]);
+    "Download and add allows the download of this file from forge.example.org and new.example.com, "
+      + "and from nowhere else."]);
   assert.deepStrictEqual(dismissed, ["T11"]);
   await world.click("Download and add");
   assert.deepStrictEqual(world.sent[1].hosts, ["forge.example.org", "new.example.com"]);
@@ -2881,7 +2959,7 @@ test("Add runner: what one site's download asks is not shown as another site's, 
   await world.ends("T11", "failed", "not agreed", {hosts: ["forge.example.org", "new.example.com"], tag: "v1.1.0",
                                                    asset: "alder-win64.zip", site: "forge.example.org"});
   assert.deepStrictEqual(world.says("told before", "nowhere else"),
-    ["Download and add allows this download from hub.example.net, and from nowhere else."]);
+    ["Download and add allows the download of this file from hub.example.net, and from nowhere else."]);
   // It is not silent either: a message, and in the task's box the way back to where the hosts are asked about.
   assert.deepStrictEqual([world.toasts, world.says("not agreed")],
     [[`crit: ${FORGE} v1.1.0 is not added: not agreed. ${WAY_BACK}`], ["not agreed"]]);
@@ -2895,7 +2973,8 @@ test("Add runner: what one site's download asks is not shown as another site's, 
   assert.deepStrictEqual(world.gets, ["releases?repo=" + FORGE,
     `file-hosts?repo=${FORGE}&tag=v1.1.0&asset=alder-win64.zip`], "the release it was, not the newest");
   assert.deepStrictEqual(world.says("nowhere else", "not agreed"),
-    ["Download and add allows this download from forge.example.org and new.example.com, and from nowhere else."]);
+    ["Download and add allows the download of this file from forge.example.org and new.example.com, "
+      + "and from nowhere else."]);
 });
 
 test("Add runner: the box of a download that failed goes when the same release is tried again, by whatever way",
@@ -3120,6 +3199,64 @@ test("Add runner: a repository on GitHub is asked for and added as ever", async 
   assert.deepStrictEqual(world.sent, [{path: "/api/runners", kind: "release", repo: "example/alder", tag: "v1.1.0",
                                        asset: "alder-win64.zip"}]);
 });
+
+test("Add runner: another Direct3D 12 runtime that a runner may need is read of before the press", async () => {
+  const words = "The program needs version 621 of Microsoft's Direct3D 12 runtime and does not bring it. rbench "
+    + "downloads it too: version 1.621.0 (35.6 MB) from api.nuget.org. Licence: Example licence.";
+  const found = listed("example/alder", ["v1.1.0"], ["v1.0.0", {asset: null, reason: "it has no zip"}]);
+  const world = await releases({
+    "/api/runners/inspect": {ok: true, build_id: "x", suggested_name: "Alder", runtime: words},
+    "/api/github/source-plan": body => ({repo: body.repo, ready: true, notice: `Notice. ${words}`, runtime: words}),
+    "/api/github/releases": Object.assign({runtime: words}, found["/api/github/releases"])});
+  world.RB.confirm = async () => true;
+  const field = name => world.under(world.dialog).find(el => el.attrs["aria-label"] === name);
+  await world.lookUp("example/alder");
+  assert.deepStrictEqual(world.says("api.nuget.org"), [words]);
+  await world.click("Download and add");
+  assert.strictEqual(world.sent.pop().runtime, true);
+  const [, second] = world.under(world.dialog).filter(el => el.attrs.name === "rel");
+  second.heard.change[0]();
+  assert.deepStrictEqual(world.says("api.nuget.org"), [], "nothing is downloaded from this one");
+  for (const [tab, name, value, add, says] of [
+    ["Pick program", "Runner program", "C:\\x\\alder.exe", "Add runner", words],
+    ["Build from source", "Repository address", "example/alder", "Build and add", `Notice. ${words}`]]) {
+    await world.click(tab);
+    field(name).value = value;
+    await world.click("Check");
+    assert.deepStrictEqual(world.says("api.nuget.org"), [says]);
+    await world.click(add);
+    assert.strictEqual(world.sent.pop().runtime, true, tab);
+  }
+});
+
+test("Add runner: a runtime that was there at the look and is not any more is told of, and the next press agrees",
+  async () => {
+    const words = "The program needs version 621 of Microsoft's Direct3D 12 runtime. It comes from api.nuget.org.";
+    for (const [tab, name, value, look, add] of [
+      ["Pick program", "Runner program", "C:\\x\\alder.exe", "Check", "Add runner"],
+      ["Download release", "Repository address", "example/alder", "Look up", "Download and add"],
+      ["Build from source", "Repository address", "example/alder", "Check", "Build and add"]]) {
+      const world = await releases(Object.assign(listed("example/alder", ["v1.1.0"]), {
+        "/api/runners/inspect": {ok: true, build_id: "x", suggested_name: "Alder"},
+        "/api/runners/leftovers": {leftovers: []},
+        "/api/github/source-plan": body => ({repo: body.repo, ready: true, notice: "Notice."})})), read = [];
+      world.RB.confirm = async (_title, text) => { read.push(text); return true; };
+      await world.click(tab);
+      world.under(world.dialog).find(el => el.attrs["aria-label"] === name).value = value;
+      await world.click(look);
+      await world.click(add);
+      const [first] = world.sent.splice(0).slice(-1);
+      assert.ok(!("runtime" in first), tab);
+      await world.ends("T" + (tab === "Download release" ? 11 : 12), "failed", "You have not agreed to that yet.",
+        {runtime: words, again: {}});
+      await settle();
+      if (tab !== "Build from source") assert.deepStrictEqual(world.says("api.nuget.org"), [words], tab);
+      await world.click(add);
+      assert.deepStrictEqual(plain(world.sent.pop()), plain(Object.assign({}, first, {runtime: true},
+        first.plan ? {plan: Object.assign({}, first.plan, {runtime: words, notice: `Notice. ${words}`})} : {})), tab);
+      if (first.plan) assert.deepStrictEqual(read, ["Notice.", `Notice. ${words}`]);
+    }
+  });
 
 test("Add runner: a release whose files are on another site offers one press to look there", async () => {
   const there = {host: "hub.example.net", repo: HUB, address: "https://" + HUB};
@@ -3591,7 +3728,7 @@ test("Runners: an update from another host than the last one is asked about, one
     "The file of the newest release comes from new.example.com now. The last download of alder came from "
     + "forge.example.org and files.example.com. rbench does not check who is behind such a site: add only what you "
     + "trust.", ["alder-win64.zip",
-      "Download allows this download from forge.example.org and new.example.com, and from nowhere else."]]);
+      "Download allows the download of this file from forge.example.org and new.example.com, and from nowhere else."]]);
   assert.deepStrictEqual(plain(sent), [{kind: "release"}, {kind: "release"},
     {kind: "release", tag: "v1.1.0", hosts: ["forge.example.org", "new.example.com"]}]);
   await world.press("Update");
@@ -3601,6 +3738,34 @@ test("Runners: an update from another host than the last one is asked about, one
   assert.deepStrictEqual(plain(world.dialogs.map(([tab, _done, filled]) => [tab, filled.repo, filled.wait || false])),
     [["release", FORGE, false]]);
   assert.deepStrictEqual(world.toasts, ["good: Update of alder: ok"], "no toast lies on a dialog that says the same");
+});
+
+test("Runners: an update that needs another Direct3D 12 runtime asks, and starts again with the yes", async () => {
+  const world = await updating(), asked = [], sent = [];
+  world.RB.api.post = async (path, body) => ({task: "T" + sent.push([path, body])});
+  const question = {runtime: "It comes from api.nuget.org.", again: {kind: "release", tag: "v1.1.0"}};
+  for (const [task, agrees] of [["T1", false], ["T2", true]]) {
+    world.RB.confirm = async (title, text, button, more) => {
+      asked.push([title, text, button]);
+      if (agrees) await more.act();
+    };
+    await world.press("Update");
+    world.starts(task);
+    await world.ends(task, "failed", "not agreed", question);
+    assert.deepStrictEqual(linesWith(world, "not agreed"), [], "it is a question, not a failure");
+  }
+  assert.deepStrictEqual(plain(asked), Array(2).fill(
+    ["Download Microsoft's Direct3D 12 runtime too?", "It comes from api.nuget.org.", "Download"]));
+  const update = "/api/runners/alder/update";
+  assert.deepStrictEqual(plain(sent), [[update, {kind: "release"}], [update, {kind: "release"}],
+    [update, {runtime: true, kind: "release", tag: "v1.1.0"}]]);
+  assert.strictEqual(linesWith(world, "Update of alder").length, 1, "the box of the new try");
+  // The site has moved its file meanwhile: that is asked too, and the yes to the runtime still holds.
+  world.starts("T3");
+  await world.ends("T3", "failed", "not agreed", {hosts: ["new.example.com"], tag: "v1.1.0", asset: "alder.zip",
+                                                  site: "forge.example.org"});
+  assert.deepStrictEqual(plain(sent.pop()),
+    [update, {runtime: true, kind: "release", tag: "v1.1.0", hosts: ["new.example.com"]}]);
 });
 
 test("Runners: the question about another host stays when its answer is refused", async () => {
@@ -3692,6 +3857,26 @@ test("Runners: Remove runner speaks of the Recycle Bin only when it is not refus
   await world.time.tick(100);
   assert.deepStrictEqual([world.toasts[1], world.cards().length, world.RB.nameOf("alder")],
     ["good: Runner removed", 0, "My Alder"], "what is said of its saves has its name at once");
+});
+
+test("Runners: a cleared cache lies in the Recycle Bin, so no room is said to be free", async () => {
+  // Live: "4.4 GB freed", and the drive had no more room than before.
+  const world = await updating();
+  world.RB.confirm = async () => true;
+  for (const [bytes, said] of [[4.4e9, "Cache cleared: 4.4 GB. Empty the Recycle Bin to get the space back."],
+                               [0, "There was no cache to clear"]]) {
+    world.answers["/api/runners/alder/clear-cache"] = {bytes_freed: bytes};
+    await world.press("Clear cache");
+    await settle();
+    assert.strictEqual(world.toasts.pop(), "good: " + said);
+  }
+  // So does the old folder after a move of the data, which is made for the room as a rule.
+  const settings = await pressing("settings", {"/api/settings": {updates: {}, defaults: {}, capture: {}}, "/api/hook": {},
+    "/api/runners": [], "/api/setup/welcome": {}, "/api/capture": {}, "/api/vise": {}});
+  let asked = "";
+  settings.RB.confirm = async (_title, words) => { asked = words; return false; };
+  await settings.press("Move");
+  assert.ok(asked.includes("then moves the old folder to the Recycle Bin: empty that to get the space back."), asked);
 });
 
 test("Play: what is said of the saves of a removed runner has the name it had, and goes on", async () => {
@@ -4718,6 +4903,52 @@ test("a job that has ended, a toast and a task's box: their times are the PC's o
   assert.ok(!wordsOf(box).some(line => /UTC/.test(line)));
 });
 
+test("a run that failed is called failed on every page, and an invalid one invalid", async () => {
+  // Live: "invalid" on the chip of a run in Compare, "the run failed" in the list below it.
+  const run = (n, runner, status, verdict) => ({id: `20261201T10${n}000Z-${runner}-a`, runner, build: "b", repeat: 1,
+    status, verdict, build_label: "v1", preset: "a", used: verdict === "valid", fps_mean_of_zones: 30});
+  const runs = [run(1, "alder", "complete", "valid"), run(2, "alder", "failed", "invalid"),
+                run(3, "birch", "aborted", "invalid"), run(4, "birch", "failed", "invalid"),
+                run(5, "spruce", "failed", "invalid"), run(0, "spruce", "complete", "invalid"),
+                run(0, "rowan", "aborted", "invalid")];
+  const words = {alder: "valid", birch: "failed", spruce: "invalid", rowan: "aborted"};    // of a build: all its runs
+  const builds = Object.keys(words).map(runner => ({runner, build: "b", label: runner + " v1", fps: null, zones: [],
+    n_valid: runner === "alder" ? 1 : 0, n_used: runner === "alder" ? 1 : 0, n_runs: 1}));
+  const named = {"/api/runners": Object.keys(words).map(id => ({id, display_name: id, builds: []}))};
+  const world = await pressing("compare", Object.assign({
+    "/api/compare": {picked: runs.map(r => r.id), runs, builds, excluded: []}}, named));
+  const all = (cls, el) => world.under(el).filter(found => found.attrs.class === cls);
+  assert.deepStrictEqual(all("chip").map(chip => wordsOf(all("tag warn", chip)[0] || "")[0]),
+    [undefined, "failed", "aborted", "failed", "failed", "invalid", "aborted"]);
+  // The badges of a table's rows, by its first head.
+  const inRows = (page, head) => page.under().filter(el => el.tag === "table" && wordsOf(el)[0] === head)
+    .map(table => page.under(table).filter(el => el.attrs.class === "badge").map(el => wordsOf(el)[0]));
+  assert.deepStrictEqual(inRows(world, "#")[0], Object.values(words), "the builds");
+  const each = ["valid", "failed", "aborted", "failed", "failed", "invalid", "aborted"];
+  assert.deepStrictEqual(inRows(world, "Runner").filter(row => row.length), [each], "the repeats, as a table");
+  assert.deepStrictEqual(world.under().map(el => / fps, (\w+)(, not used)?$/.exec(el.attrs["aria-label"] || ""))
+    .filter(Boolean).map(found => found[1]), each, "and as points, when one is pointed at");
+  // A build that is ranked keeps its verdict, also when its only run lacks a zone.
+  const short = await pressing("compare", Object.assign({"/api/compare": {picked: [runs[0].id], excluded: [],
+    runs: [Object.assign({}, runs[0], {status: "incomplete"})], builds: builds.slice(0, 1)}}, named));
+  assert.deepStrictEqual(inRows(short, "#")[0], ["valid"]);
+  // Home and Runs, where a figure that is struck through says the same of both.
+  for (const tab of ["home", "results"]) {
+    const page = await pressing(tab, Object.assign({"/api/runs": runs}, named));
+    assert.deepStrictEqual(inRows(page, "Date"), [each], tab);
+    assert.deepStrictEqual([...new Set(page.under().filter(el => el.tag === "s").map(el => el.attrs.title))],
+      ["This run does not count: do not use this figure"], tab);
+    const filter = page.under().find(el => el.tag === "select" && el.attrs["aria-label"] === "Verdict");
+    if (tab === "results") assert.strictEqual(wordsOf(filter).pop(), "invalid or failed");
+  }
+  // The run's own page sends nobody to a warm lap that was on.
+  const id = runs[5].id, own = await pressing("results/" + id, Object.assign({"/api/runs": runs, ["/api/runs/" + id]:
+    {summary: Object.assign({warm_lap: true}, runs[5]), verdict: {verdict: "invalid", reasons: ["1 check(s) failed"]},
+     checks: {counts: {fail: 1}, issues: []}}}, named));
+  assert.deepStrictEqual(linesWith(own, "never ranked", "warm lap"),
+    ["This run is shown but never ranked. The lines above say why."]);
+});
+
 test("Home names the build that is not ranked: another one of the same runner may be", async () => {
   const build = (key, more) => Object.assign({runner: "birch", build: key, label: `birch ${key} (release)`, n_valid: 1,
                                               n_used: 1, n_runs: 1, fps: 30, zones: []}, more);
@@ -4793,6 +5024,87 @@ test("the timed run picks a runner that rbench knows, and never another program"
   world.asked.length = 0;
   await world.time.tick(20000);
   assert.ok(!world.asked.includes("GET /api/timed"), "a program is picked: the card looks no more");
+});
+
+/** What the page or the dialog says of what builds from source left behind: [title, detail]. */
+const leftLines = (world, el) => world.under(el).filter(one => one.attrs.class === "check")
+  .map(one => wordsOf(one)).filter(words => / from source left /.test(words[0])).map(words => words.slice(0, 2));
+const LEFT = {id: "spruce-2", repo: "example/spruce", name: "spruce", in_library: false, bytes: 1.4e9};
+const KEPT = "The source and what was built of it so far. rbench keeps it, because another try is faster with it.";
+
+test("Runners: what a build from source left behind can be seen and removed", async () => {
+  const mine = {id: "birch", repo: "example/birch", name: "birch", in_library: true, bytes: 3e8};
+  const world = await pressing("runners", {"/api/runners": [Object.assign({}, RUNNERS[1], {display_name: "My birch"})],
+                                           "/api/runners/leftovers": {leftovers: [mine, LEFT]}});
+  assert.deepStrictEqual(leftLines(world), [["A build of My birch from source left 300.0 MB", "example/birch. " + KEPT],
+                                            ["A build of spruce from source left 1.4 GB", "example/spruce. " + KEPT]]);
+  const back = world.window.document.getElementById("modalBack");
+  const remove = words => world.under().find(el => el.attrs["aria-label"] === `Remove what the build of ${words} left`);
+  const press = async button => { button.heard.click[0]({currentTarget: button}); await settle(); };
+  const answer = async words => press(world.under(back).find(el => el.tag === "button" && el.textContent === words));
+  const gone = () => world.asked.filter(line => line.startsWith("DELETE"));
+  await press(remove("My birch"));
+  assert.ok(wordsOf(back).includes("It goes to the Recycle Bin. The next build of this project starts from the "
+    + "beginning. The space is free when you empty the Recycle Bin."), wordsOf(back).join(" | "));
+  await answer("Cancel");
+  assert.deepStrictEqual([gone(), leftLines(world).length], [[], 2]);
+  await press(remove("spruce"));
+  assert.ok(wordsOf(back).some(line => line.startsWith("It goes to the Recycle Bin, and so does the build's log. ")));
+  world.answers["/api/runners/leftovers"] = {leftovers: [mine]};
+  await answer("Remove");
+  assert.deepStrictEqual([gone(), leftLines(world).length], [["DELETE /api/runners/spruce-2/leftover"], 1]);
+  // Another window removed the other one: this page hears of it. Then nothing is left, and nothing is said.
+  world.answers["/api/runners/leftovers"] = {leftovers: []};
+  world.streams[0].send({seq: world.RB.live.seq + 1, type: "runners_changed", t: 1, data: {runner: "birch"}});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual([leftLines(world), linesWith(world, "Left over")], [[], []]);
+});
+
+test("Runners: a list of what is left that comes late does not bring back what was removed since", async () => {
+  const world = await pressing("runners", {"/api/runners": [], "/api/runners/leftovers": {leftovers: [LEFT]}});
+  const {get} = world.RB.api, late = [];
+  world.RB.api.get = path => path.endsWith("/leftovers") ? new Promise(done => { late.push(done); }) : get(path);
+  const hears = async type => {
+    world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data: {task: "T1", status: "failed"}});
+    await world.time.tick(100);
+    await settle();
+  };
+  await hears("task_finished");
+  await hears("runners_changed");
+  late[1]({leftovers: []});
+  await settle();
+  late[0]({leftovers: [LEFT]});
+  await settle();
+  assert.deepStrictEqual([late.length, leftLines(world)], [2, []]);
+});
+
+test("Add runner: the box of a build from source that added nothing says what is left, and can remove it", async () => {
+  for (const status of ["failed", "cancelled"]) {
+    const world = await updating(), back = world.window.document.getElementById("modalBack");
+    Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+    Object.assign(world.answers, {"/api/runners/leftovers": {leftovers: [LEFT, Object.assign({}, LEFT,
+      {id: "rowan", repo: "example/rowan"})]}, "/api/github/source-plan": {repo: "example/Spruce", ready: true}});
+    const {post} = world.RB.api;
+    world.RB.api.post = (path, body) => path === "/api/runners" ? Promise.resolve({task: "T1"}) : post(path, body);
+    world.openAddRunner("source", null, {repo: "example/Spruce"});
+    await settle();
+    const press = async words => {
+      const button = world.under(back).filter(el => el.tag === "button" && el.textContent === words).pop();
+      button.heard.click[0]({currentTarget: button});
+      await settle();
+    };
+    await press("Check");
+    world.RB.confirm = async () => true;
+    await press("Build and add");
+    world.say("task_started", {task: "T1", kind: "build", runner: null});
+    await world.ends("T1", status, "The disk is full.", {});
+    const said = () => leftLines(world, world.under(back).find(el => el.attrs["data-task"] === "T1"));
+    assert.deepStrictEqual(said(), [["A build of spruce from source left 1.4 GB", "example/spruce. " + KEPT]], status);
+    await press("Remove");
+    assert.deepStrictEqual([world.asked.filter(line => line.startsWith("DELETE")), said()],
+                           [["DELETE /api/runners/spruce-2/leftover"], []]);
+  }
 });
 
 test("the map says above itself why no cell has a figure, and stops saying it when one has", async () => {

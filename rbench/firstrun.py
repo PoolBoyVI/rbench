@@ -1291,7 +1291,7 @@ def _act_profile(cfg, payload, emitter, bridge, registry):
     save = _module("save")
     if action == "scan":
         record, problems = _active(cfg, "profile")
-        found = save.find_profile_containers(cfg)
+        found = save.find_profile_containers(cfg, beside=_module("savefinder").beside_programs(cfg))
         return {"containers": found, "active": _public_snapshot(record), "active_problems": problems,
                 "help": None if found else PROFILE_HELP,
                 "runners": [entry for entry in _runner_entries(cfg) if entry["builds"]]}
@@ -1314,22 +1314,30 @@ def _act_profile(cfg, payload, emitter, bridge, registry):
 
 
 def scan_slots(cfg, folders=None):
-    """The save slots rbench can see: {slots: [...], usable, help}; folders limits the scan to these data
-    folders."""
-    save = _module("save")
-    entries = save.find_data_folders(cfg) if folders is None else [
-        {"path": folder, "runner": None, "source": "play"} for folder in folders]
-    slots = []
+    """The save slots on this PC: {slots: [...], usable, help, looking: whether more may be found in a moment}; folders
+    limits the scan to these data folders. Of the folders that are only remembered or found (savefinder) a slot is left
+    out when it is listed already: launchers keep copies and backups of one save, and the benchmark needs it once. A
+    play's copy does not count for that: it may stand where its original was, and is never suggested."""
+    save, savefinder = _module("save"), _module("savefinder")
+    entries = savefinder.folders(cfg) if folders is None else [
+        {"path": folder, "runner": None, "source": "play", "slots": save.list_slots(folder)} for folder in folders]
+    slots, listed = [], set()
     for entry in entries:
-        for slot in save.list_slots(entry["path"]):
+        for slot in entry["slots"]:
+            same = (slot["container"], slot["version"], slot["title"], slot["utc"])
+            if same in listed and entry["source"] in (savefinder.CHOSEN, savefinder.FOUND):
+                continue
             # A slot of a play that started from a save is a played-on copy of that save: listed, never suggested.
             played_copy = entry.get("play_start") in ("benchmark", "folder")
+            if not slot["problems"] and not played_copy:
+                listed.add(same)
             slots.append(dict(slot, folder=entry["path"], runner=entry.get("runner"), source=entry.get("source"),
                               play_start=entry.get("play_start"), played_copy=played_copy,
                               poor_choice=bool(slot.get("autosave") or slot.get("warning") or played_copy)))
     slots.sort(key=lambda slot: (slot.get("utc") or "", slot.get("container") or ""), reverse=True)
     usable = any(not slot["poor_choice"] and not slot.get("problems") for slot in slots)
-    return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP}
+    return {"slots": slots, "usable": usable, "help": None if usable else SAVE_HELP,
+            "looking": folders is None and savefinder.looking()}
 
 
 def _ready_made_status(cfg):
@@ -1439,6 +1447,7 @@ def _act_save(cfg, payload, emitter, bridge, registry):
         result["folder"] = found
         if not result["slots"]:
             raise SetupError("not_found", "%s holds no save slot" % found)
+        _module("savefinder").remember(cfg, found)      # every Browse for a save asks here: it is listed from now on
         return result
     if action == "use":
         folder, container = payload.get("folder"), payload.get("container")

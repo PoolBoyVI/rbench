@@ -35,7 +35,7 @@ import struct
 import time
 from datetime import datetime, timezone
 
-from . import config, hosts, runners
+from . import advtail, config, hosts, runners
 
 TITLE_ID = runners.TITLE_ID
 CONTAINER = re.compile(r"^(?P<name>[A-Za-z0-9]+)~(?P<id>[0-9A-Fa-f]{16})$")
@@ -79,6 +79,9 @@ PROFILE_HASH_METHOD = "datadir.digest: the same lines for the container's files,
 # else %LOCALAPPDATA%\<folder>\data.
 DEFAULT_DATA = {"alder": "larp", "birch": "birch", "spruce": "spruce"}
 _BUSY_RETRY_S = 10.0
+# The attributes of a file or folder that a cloud drive such as OneDrive only shows: Windows downloads it as soon as it
+# is opened or read (FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN, _RECALL_ON_DATA_ACCESS).
+ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
 
 
 class SaveError(Exception):
@@ -122,6 +125,26 @@ def versions_of(container):
     return [name for _, name in sorted(found)]
 
 
+def attributes_of(entry):
+    """The file attributes of an entry of os.scandir. They come with the list of the folder: the file or folder itself
+    is not touched, so nothing is downloaded for them. 0 where there are none (not Windows)."""
+    return getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+
+
+def _online_only(folder, name=None):
+    """Whether something in a folder, or what has this name there, is not on this disk."""
+    with os.scandir(folder) as entries:
+        return any(attributes_of(entry) & ONLINE_ONLY for entry in entries
+                   if name is None or entry.name.upper() == name.upper())
+
+
+def on_disk(saves):
+    """Whether the folder saves of a data folder, 7952987A above it and the data folder itself are on this disk.
+    Raises OSError when they are not there."""
+    title = os.path.dirname(saves)
+    return not any(_online_only(*os.path.split(path)) for path in (os.path.dirname(title), title, saves))
+
+
 def manifest_names(data):
     names = []
     at = 0
@@ -151,14 +174,24 @@ def read_header(data):
     return {"title": title, "utc": utc}
 
 
-def _read(path, limit=None):
+def _read(path):
     with open(path, "rb") as handle:
-        return handle.read() if limit is None else handle.read(limit)
+        return handle.read()
 
 
-def check_container(container):
+def _peek(path, count):
+    """The first bytes of a file, through a handle that is in nobody's way: a game may be saving there just now, and
+    with a plain one it could not delete or rename the file for that moment."""
+    try:
+        return advtail.read_shared(path, 0, count)
+    except advtail.Unreadable as error:
+        raise OSError({"gone": "it is no longer there", "locked": "another program is using it"}.get(
+            error.kind, str(error))) from None
+
+
+def check_container(container, here=False):
     """The newest version of a container, checked: {"container", "name", "id", "version", "versions", "dir",
-    "title", "utc", "problems"}. Reads only."""
+    "title", "utc", "problems"}. Reads only. here: what is not on this disk is not read but named as a problem."""
     parts = container_name(container)
     info = {"container": os.path.basename(os.path.normpath(container)), "name": parts[0] if parts else None,
             "id": parts[1] if parts else None, "version": None, "versions": [], "dir": None, "title": None,
@@ -179,9 +212,12 @@ def check_container(container):
         problems.append("%s\\%s lacks %s" % (info["container"], versions[-1], ", ".join(missing)))
         return info
     try:
-        head = _read(os.path.join(newest, "0"), 8)
-        names = manifest_names(_read(os.path.join(newest, "manifest"), 4096))
-        header = read_header(_read(os.path.join(newest, "1"), 4096))
+        if here and (_online_only(container) or _online_only(newest)):
+            problems.append("%s is not on this disk: a cloud drive such as OneDrive keeps it" % info["container"])
+            return info
+        head = _peek(os.path.join(newest, "0"), 8)
+        names = manifest_names(_peek(os.path.join(newest, "manifest"), 4096))
+        header = read_header(_peek(os.path.join(newest, "1"), 4096))
     except OSError as error:
         problems.append("%s cannot be read: %s" % (newest, error))
         return info
@@ -206,22 +242,30 @@ def title_dir(data_folder):
     return os.path.join(folder, TITLE_ID)
 
 
-def containers_in(title):
-    """Every container folder below <title>\\saves\\<user>\\<scid>\\."""
+def containers_in(title, here=False):
+    """Every container folder below <title>\\saves\\<user>\\<scid>\\; here: of those on this disk."""
     found = []
     saves = os.path.join(title, "saves")
-    for user in _subfolders(saves):
-        for scid in _subfolders(user):
-            found += [path for path in _subfolders(scid) if container_name(path)]
+    try:
+        if here and not on_disk(saves):
+            return []
+    except OSError:
+        return []
+    for user in _subfolders(saves, here):
+        for scid in _subfolders(user, here):
+            found += [path for path in _subfolders(scid, here) if container_name(path)]
     return sorted(found)
 
 
-def _subfolders(folder):
+def _subfolders(folder, here=False):
     try:
-        return [os.path.join(folder, name) for name in sorted(os.listdir(folder))
-                if os.path.isdir(os.path.join(folder, name))]
+        with os.scandir(folder) as entries:
+            # here: for a list to pick from. A symbolic link is left out, because no copy of a save follows it.
+            names = [entry.name for entry in entries
+                     if not (here and (entry.is_symlink() or attributes_of(entry) & ONLINE_ONLY))]
     except OSError:
         return []
+    return [os.path.join(folder, name) for name in sorted(names) if os.path.isdir(os.path.join(folder, name))]
 
 
 def is_autosave(name, title):
@@ -245,15 +289,16 @@ def new_save_warning(name, title):
     return None
 
 
-def list_slots(data_folder):
+def list_slots(data_folder, here=False):
     """The save slots of a data folder, newest first: [{"container", "title", "utc", "version", "autosave",
-    "path", "problems"}]. Profile and player containers are not slots. Reads only."""
+    "path", "problems"}]. Profile and player containers are not slots. Reads only. here: for a list that nobody asked
+    this folder for: nothing is read that a cloud drive would have to download first (check_container)."""
     slots = []
-    for path in containers_in(title_dir(data_folder)):
+    for path in containers_in(title_dir(data_folder), here):
         name = container_name(path)[0]
         if not SLOT.match(name):
             continue
-        info = check_container(path)
+        info = check_container(path, here)
         slots.append({"container": info["container"], "title": info["title"], "utc": info["utc"],
                       "version": info["version"], "autosave": is_autosave(name, info["title"]),
                       "warning": new_save_warning(name, info["title"]), "path": path,
@@ -404,19 +449,50 @@ def _folder_of(path):
     return None
 
 
-def find_data_folders(cfg, environ=None):
-    """The game's data folders rbench can see, each once: [{"path", "runner", "source"}], source "configured"
-    (the configuration's runners and profile_container), "play" (a "Play once" folder), "beside-exe"
-    (<exe dir>\\data) or "default" (%LOCALAPPDATA%\\<runner>\\data). Only folders that hold 7952987A."""
-    environ = os.environ if environ is None else environ
+def picked_programs(cfg):
+    """[(runner id, path)] of the programs that runners of the library were made from, those of removed runners last: a
+    game that was played before the program came here has its data beside that one and not beside rbench's copy."""
+    if not (cfg or {}).get("work_dir"):
+        return []
+    from . import library                       # large, and nothing else here needs it
     found = []
+    for runner in library.runner_ids(cfg):
+        try:
+            found.append((runner, (library.get_runner(cfg, runner).get("source") or {}).get("original_path")))
+        except library.LibraryError:
+            continue
+    found += [(runner, was.get("path")) for runner, was in library.removed_runners(cfg).items()]
+    return [(runner, path) for runner, path in found if isinstance(path, str) and os.path.isabs(path)]
+
+
+def _key(path):
+    return os.path.normcase(os.path.abspath(path))
+
+
+def beside_programs(cfg):
+    """{key of its path: {"path", "runner", "source"}} of the folder "data" beside each picked program, there or not.
+    Such a program may lie on a network drive that is off, and who asks that waits: savefinder does so in threads."""
+    found = {}
+    for runner, program in picked_programs(cfg):
+        path = os.path.normpath(os.path.join(os.path.dirname(program), "data"))
+        found.setdefault(_key(path), {"path": path, "runner": runner, "source": "beside-exe"})
+    return found
+
+
+def find_data_folders(cfg, environ=None):
+    """The game's data folders at the places where a runner that rbench knows keeps its data, each once: [{"path",
+    "runner", "source"}], source "configured" (the configuration's runners and profile_container), "play" (a "Play
+    once" folder), "beside-exe" (<exe dir>\\data) or "default" (%LOCALAPPDATA%\\<runner>\\data). Only folders that
+    hold 7952987A. savefinder.folders has others as well, and those of beside_programs."""
+    environ = os.environ if environ is None else environ
+    found, beside = [], beside_programs(cfg)
     seen = set()
 
     def add(path, runner, source):
         if not isinstance(path, str) or not path:
             return
         path = os.path.normpath(path)
-        key = os.path.normcase(os.path.abspath(path))
+        key = _key(path)
         if key in seen or not os.path.isdir(os.path.join(path, TITLE_ID)):
             return
         seen.add(key)
@@ -456,27 +532,32 @@ def find_data_folders(cfg, environ=None):
     local = environ.get("LOCALAPPDATA")
     if local:
         for runner, folder in DEFAULT_DATA.items():
-            add(os.path.join(local, folder, "data"), runner, "default")
+            path = os.path.join(local, folder, "data")
+            there = beside.get(_key(path)) or {"runner": runner, "source": "default"}
+            add(path, there["runner"], there["source"])
     return found
 
 
 def _runner_of(cfg, data_folder, environ=None):
-    key = os.path.normcase(os.path.abspath(data_folder))
+    key = _key(data_folder)
     for entry in find_data_folders(cfg, environ):
-        if os.path.normcase(os.path.abspath(entry["path"])) == key:
+        if _key(entry["path"]) == key:
             return entry["runner"], entry["source"]
-    return None, "chosen"
+    there = beside_programs(cfg).get(key) or {"runner": None, "source": "chosen"}
+    return there["runner"], there["source"]
 
 
-def find_profile_containers(cfg, environ=None):
+def find_profile_containers(cfg, environ=None, beside=()):
     """Settings profile containers in the data folders rbench sees, newest first: [{"path", "data_folder",
-    "runner", "source", "version", "utc"}]. Reads only."""
-    found = []
-    for entry in find_data_folders(cfg, environ):
-        for path in containers_in(title_dir(entry["path"])):
+    "runner", "source", "version", "utc"}]. beside: more of such folders (savefinder.beside_programs). Reads only, and
+    nothing that a cloud drive would have to download first (check_container)."""
+    found, known = [], find_data_folders(cfg, environ)
+    keys = {_key(entry["path"]) for entry in known}
+    for entry in known + [entry for entry in beside if _key(entry["path"]) not in keys]:
+        for path in containers_in(title_dir(entry["path"]), here=True):
             if container_name(path)[0] != PROFILE:
                 continue
-            info = check_container(path)
+            info = check_container(path, here=True)
             found.append({"path": path, "data_folder": entry["path"], "runner": entry["runner"],
                           "source": entry["source"], "version": info["version"], "utc": info["utc"],
                           "problems": info["problems"]})

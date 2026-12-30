@@ -24,7 +24,7 @@ import urllib.parse
 from unittest import mock
 
 import core_support
-from rbench import api, config, events, hostbridge, jobs, lock, paths, server, tasks
+from rbench import api, config, events, hostbridge, jobs, lock, paths, save, savefinder, server, tasks
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(TESTS, "fixtures", "pe"))
@@ -40,12 +40,13 @@ BIRCH_RUN = "20261102T093000Z-birch-a"
 # Design 7.3.9, row by row (method, path). api.ROUTES must be exactly this table.
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
-    ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
-    ("POST", "/api/runners/check-updates"),
+    ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("GET", "/api/runners/leftovers"),
+    ("POST", "/api/runners/inspect"), ("POST", "/api/runners"), ("POST", "/api/runners/check-updates"),
     ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("GET", "/api/github/projects"),
     ("POST", "/api/github/source-plan"), ("GET", "/api/lab/builds"),
     ("POST", "/api/runners/<id>/update"),
-    ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
+    ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"),
+    ("DELETE", "/api/runners/<id>/leftover"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
     ("GET", "/api/runners/<id>/playthrough"), ("POST", "/api/runners/<id>/playthrough"),
@@ -300,6 +301,15 @@ class Contract(unittest.TestCase):
         self.assertTrue(data["programs"])
         keys(self, data["programs"][0], "pid", "exe", "front", "path", "runner")
 
+    def case_runners_leftovers(self):
+        self.assertEqual(self.ok("GET", "/api/runners/leftovers"), {"leftovers": []})
+        folder = self.env.library.runner_dir(self.env.cfg, "spruce")
+        pe_builder.write_file(os.path.join(folder, "source", "main.rs"), b"fn main() {}")
+        self.env.library.write_json(os.path.join(folder, "pending.json"), {"repo": "example/Spruce"})
+        found = self.ok("GET", "/api/runners/leftovers")["leftovers"]
+        self.assertGreater(found[0].pop("bytes"), 12)
+        self.assertEqual(found, [{"id": "spruce", "repo": "example/Spruce", "name": "Spruce", "in_library": False}])
+
     def case_runners_inspect(self):
         data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})
         keys(self, data, "ok")
@@ -430,6 +440,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.call("DELETE", "/api/runners/%s/builds/%s" % (self.spare, self.spare_build))[0],
                          404)
 
+    def case_runner_remove_leftover(self):
+        self.assertEqual(self.ok("DELETE", "/api/runners/spruce/leftover"), {})
+        self.assertEqual(self.ok("GET", "/api/runners/leftovers"), {"leftovers": []})
+        self.assertFalse(os.path.exists(self.env.library.runner_dir(self.env.cfg, "spruce")))
+        self.assertEqual(self.env.call("DELETE", "/api/runners/spruce/leftover")[0], 404)
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s/leftover" % self.runner)[0], 404)
+
     def case_runner_remove(self):
         self.assertEqual(self.ok("DELETE", "/api/runners/%s" % self.spare), {})
         self.assertNotIn(self.spare, [item["id"] for item in self.ok("GET", "/api/runners")])
@@ -464,7 +481,17 @@ class Contract(unittest.TestCase):
     def case_runner_playthrough(self):
         data = self.ok("GET", "/api/runners/alder/playthrough")
         keys(self, data, "main", "own", "choice", "sources")
-        keys(self, data["sources"], "runners", "earlier", "found")
+        keys(self, data["sources"], "runners", "earlier", "found", "looking")
+        # Only the menu asks for the saves on this PC: to look for them can take a moment.
+        folder = os.path.join(os.environ["LOCALAPPDATA"], "Juniper Launcher", "data")
+        self.addCleanup(shutil.rmtree, folder)
+        save.write_container(os.path.join(folder, "7952987A", *save.CONSTRUCTED_USER, "SARC0001~00000000000000a1"),
+                             "v1", "The Bridge", 1798000000, b"x")
+        self.assertEqual(data["sources"]["found"], [])
+        with mock.patch.object(savefinder, "WAIT_S", 60), mock.patch.object(savefinder, "AGAIN_S", 60):
+            [found] = self.ok("GET", "/api/runners/alder/playthrough", query={"look": ["1"]})["sources"]["found"]
+        self.assertEqual(found, {"path": folder, "where": "Juniper Launcher", "runner": None, "copy": False,
+                                 "newest": {"title": "The Bridge", "utc": "2026-12-23T04:26:40Z"}})
         self.assertEqual(self.env.call("GET", "/api/runners/none/playthrough")[0], 404)
 
     def case_runner_playthrough_act(self):
@@ -706,6 +733,7 @@ class Contract(unittest.TestCase):
         data = self.ok("POST", "/api/compare", {"runs": [ALDER_RUN, BIRCH_RUN], "include_invalid": False})
         keys(self, data, "schema", "runs")
         self.assertEqual(data["schema"], "rbench-compare-1")
+        self.assertEqual([run.get("status") for run in data["runs"]], ["complete", "complete"])  # for the page's chips
         latest = self.ok("POST", "/api/compare", {})
         self.assertTrue(latest["picked"])
 
@@ -1425,6 +1453,19 @@ class JobsAndTasks(unittest.TestCase):
                 self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
                                  [("runners_changed", {"runner": added["runner"]})] if code == 200 else [])
 
+    def test_every_window_hears_how_the_removal_of_what_a_build_left_ended(self):
+        # A page that was opened during a removal does not list the folder; when that fails, it has to ask again.
+        library, folder = self.env.library, self.env.library.runner_dir(self.env.cfg, "maple")
+        pe_builder.write_file(os.path.join(folder, "source", "main.rs"), b"fn main() {}")
+        library.write_json(os.path.join(folder, "pending.json"), {"repo": "example/maple"})
+        for trash, code in ((mock.Mock(side_effect=library.LibraryError("in use")), 400), (library.trash, 200)):
+            with self.subTest(code=code), mock.patch.object(library, "trash", trash):
+                before = self.env.emitter.seq
+                answer = self.env.call("DELETE", "/api/runners/maple/leftover")
+                self.assertEqual(answer[0], code, answer)
+                self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
+                                 [("runners_changed", {"runner": "maple"})])
+
     def test_the_saves_of_a_removed_runner_are_still_there_under_its_name(self):
         from rbench import playthrough
         added, _exe = self.env.add_runner("rowan")                  # not one of the practice runners, which stay
@@ -1475,7 +1516,8 @@ class JobsAndTasks(unittest.TestCase):
                 ("PUT", "/api/runs/%s" % ALDER_RUN, {"label": "new"}, "Labelling a run"),
                 ("PUT", runner, {"display_name": "New"}, "Changing a runner"),
                 ("DELETE", "%s/builds/%s" % (runner, added["build"]), None, "Removing a build"),
-                ("DELETE", runner, None, "Removing a runner")):
+                ("DELETE", runner, None, "Removing a runner"),
+                ("DELETE", "/api/runners/maple/leftover", None, "Removing what a source build left")):
             with self.subTest(what=what):
                 code, data, _ = self.env.call(method, path, body)
                 self.assertEqual(code, 409)
@@ -2304,6 +2346,49 @@ class AgreedHosts(unittest.TestCase):
         self.assertEqual(self.given, [])
 
 
+class AgreedRuntime(unittest.TestCase):
+    """The further Direct3D 12 runtime that a runner may need: only the page's word that the user has read of it reaches
+    the library as his yes, on every way that adds a build, and the library's question reaches the page."""
+
+    def test_the_yes_goes_to_the_library_and_its_question_to_the_page(self):
+        env = Env(self)
+        env.cfg["fake"] = False
+        added, exe = env.add_runner("alder")
+        record = env.library.get_runner(env.cfg, added["runner"])
+        record["source"] = dict(record["source"], repo="example/alder")
+        env.library._save_runner(env.cfg, record)
+        given = []
+
+        def asks(name):
+            def add(*_args, **options):
+                given.append((name, options["runtime"]))
+                raise env.library.RuntimeNeeded("Words.", {"kind": name})
+            return add
+
+        for name in ("add_picked", "add_release", "add_source"):
+            patcher = mock.patch.object(env.library, name, asks(name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(env.library, "plan_source", lambda *_args: {})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        update = "/api/runners/%s/update" % added["runner"]
+        for path, body, name in (
+                ("/api/runners", {"kind": "picked", "path": exe}, "add_picked"),
+                ("/api/runners", {"kind": "release", "repo": "example/alder"}, "add_release"),
+                ("/api/runners", {"kind": "source", "plan": {"repo": "example/alder"}}, "add_source"),
+                (update, {"kind": "picked"}, "add_picked"), (update, {"kind": "release"}, "add_release"),
+                (update, {"kind": "rebuild", "ref": "main"}, "add_source")):
+            for sent, taken in ((None, False), (True, True), ("yes", False)):
+                with self.subTest(path=path, kind=body["kind"], sent=sent):
+                    code, data, _ = env.call("POST", path, dict(body, **({"runtime": sent} if sent else {})))
+                    self.assertEqual(code, 200, data)
+                    ended = env.wait_task(data["task"])
+                    self.assertEqual(given.pop(), (name, taken))
+                    self.assertEqual((ended["status"], ended["result"]),
+                                     ("failed", {"runtime": "Words.", "again": {"kind": name}}))
+
+
 class UpdatesAndStartup(unittest.TestCase):
     def setUp(self):
         self.env = Env(self)
@@ -2569,7 +2654,7 @@ class UpdatesAndStartup(unittest.TestCase):
             refs = {"tags": commits, "branches": {}} if kind == "tag" else {"tags": {}, "branches": commits}
             builds = []
 
-            def add(cfg, plan, progress=None, cancel=None):
+            def add(cfg, plan, progress=None, cancel=None, runtime=False):
                 name = plan["ref"]
                 builds.insert(0, {"source": {"kind": "source", "ref": name, "ref_kind": kind, "commit": commits[name]}})
                 return {"runner": runner}

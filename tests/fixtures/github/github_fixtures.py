@@ -6,6 +6,7 @@
   constructed_sha256(TEXT). The fixtures hold no real digests: those values are constructed.
 - ReplayTransport: a fetch transport that answers from a table of URLs (recorded or constructed chains), so the
   redirect and allowlist logic runs on real host names without a network.
+- serve_runtime(): Microsoft's NuGet with one constructed package, a further Direct3D 12 runtime, and pins for it.
 - FixtureServer: a local HTTP server on 127.0.0.1 that answers like GitHub's API, web site and download hosts;
   serve_releases() publishes releases with real files behind a redirect, like GitHub does.
 
@@ -21,13 +22,15 @@ import re
 import sys
 import threading
 import urllib.parse
+import zipfile
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from rbench import fetch, github  # noqa: E402
+from rbench import fetch, github, runtimes  # noqa: E402
 
 TOKEN = re.compile(r"\{sha256:([^}]*)\}")
 
@@ -96,6 +99,47 @@ class ReplayTransport:
         status, answer_headers, body = self.routes.get(url, (404, {}, b"not found"))
         stream = body if hasattr(body, "read") else io.BytesIO(body)
         return fetch.Response(status, answer_headers, url, stream)
+
+
+class NuGet(ReplayTransport):
+    """Answers for api.nuget.org from its table; every other address goes to the transport that was there before."""
+
+    def __init__(self):
+        super().__init__()
+        self.before = fetch.set_transport(self)
+
+    def open(self, url, headers, timeout, method="GET"):
+        if urllib.parse.urlsplit(url).hostname != "api.nuget.org":
+            return self.before.open(url, headers, timeout, method)
+        return super().open(url, headers, timeout, method)
+
+
+def serve_runtime(test, folder, core, sdk=621):
+    """While the test runs NuGet has a constructed package of the further Direct3D 12 runtime `sdk`, with core as its
+    D3D12Core.dll, and rbench's pins (written into folder) are for its files, which nobody signed. Returns (the
+    transport, {file name: bytes})."""
+    with open(runtimes.PINS_FILE, encoding="utf-8") as handle:
+        pins = json.load(handle)
+    item, files, package = pins["further"]["d3d12-%d" % sdk], {}, io.BytesIO()
+    with zipfile.ZipFile(package, "w") as archive:
+        for entry in item["files"]:
+            data = core if entry["name"] == "D3D12Core.dll" else b"constructed " + entry["name"].encode()
+            files[entry["name"]] = data
+            archive.writestr(entry["path"], data)
+            entry["sha256"] = hashlib.sha256(data).hexdigest()
+    package = package.getvalue()
+    item.update(archive_sha256=hashlib.sha256(package).hexdigest(), archive_bytes=len(package), signer=None)
+    pins["items"]["d3d12"]["signer"] = None
+    path = os.path.join(folder, "constructed-pins.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(pins, handle)
+    patcher = mock.patch.object(runtimes, "PINS_FILE", path)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    nuget = NuGet()
+    test.addCleanup(fetch.set_transport, nuget.before)
+    nuget.add(item["url"], 200, {"Content-Length": str(len(package))}, package)
+    return nuget, files
 
 
 # ---------------------------------------------------------------- local server

@@ -1343,6 +1343,30 @@ class RunsWithoutAResult(Folders):
         for name in export.FORMATS:
             self.assertIn("20261110T090100Z-birch-a", export.compare_export_text(folders[:2], name))
 
+    def test_the_page_gets_what_the_export_does_not(self):
+        # Live: the chip of a run that failed said "invalid", the list of the runs left out "the run failed"; and the
+        # save that the setup calls ready-made was "bundled" here.
+        folders = [self.add(0, "alder"), self.add(1, "birch", code="startup_timeout", detail=self.RAW),
+                   self.add(2, "birch", 2, code="stop_requested", status="aborted")]
+        for folder in folders:
+            _edit_json(os.path.join(folder, "run.json"), lambda record: record["save"].update(kind="bundled"))
+        page, data = report.compare_page(folders), report.compare_data(folders)
+        self.assertEqual([(run["verdict"], run["status"]) for run in page["runs"]],
+                         [("valid", "complete"), ("invalid", "failed"), ("invalid", "aborted")])
+        self.assertIn(["save kind", ["ready-made"]], page["key"]["information"])
+        self.assertIn(["save kind", ["bundled"]], data["key"]["information"], "the key keeps the record's word")
+        for run in page["runs"]:
+            del run["status"]
+        page["key"]["information"] = data["key"]["information"]
+        self.assertEqual(page, data, "and nothing else is another")
+        # What is read says it in words, the files for other programs keep the record's word.
+        self.assertIn("; save kind: ready-made; ", report.compare(folders))
+        self.assertIn("; save kind: ready-made; ", export.compare_export_text(folders, "md"))
+        self.assertNotIn("ready-made", export.compare_export_text(folders, "json"))
+        shown = {item["field"]: item["value"] for item in report.run_detail(folders[0])["conditions"]}
+        self.assertEqual((shown["save kind"], shown["preset"]), ("ready-made", _key_of(folders[0])["preset"]))
+        self.assertEqual(report.compare_page([])["runs"], [])
+
     def test_what_ended_a_run(self):
         for number, (status, code, detail, words) in enumerate((
                 ("aborted", "stop_requested", "a stop was requested by the user", "the run was stopped before its end"),

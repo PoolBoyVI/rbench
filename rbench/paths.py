@@ -51,8 +51,19 @@ FOLDER_WORDS = {"runs": "runs folder", "library": "library folder", "snapshots":
 
 # ---------------------------------------------------------------- roots
 
+KNOWN_FOLDERS = {"LocalAppData": "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}",
+                 "Documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
+                 "SavedGames": "{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}"}
+
+
 def _known_folder_local_appdata():
-    """%LOCALAPPDATA% from the Known Folder API (SHGetKnownFolderPath), or None where it is not available."""
+    return known_folder("LocalAppData")
+
+
+def known_folder(name):
+    """A folder of the user from the Known Folder API (SHGetKnownFolderPath), which knows where the user or OneDrive
+    moved it to; None where it is not available. name: a key of KNOWN_FOLDERS. Windows is not to look whether it is
+    there (KF_FLAG_DONT_VERIFY): Documents may lie on a network drive that does not answer."""
     if sys.platform != "win32":
         return None
     try:
@@ -63,7 +74,7 @@ def _known_folder_local_appdata():
         class GUID(ctypes.Structure):
             _fields_ = [("data1", wt.DWORD), ("data2", wt.WORD), ("data3", wt.WORD), ("data4", ctypes.c_ubyte * 8)]
 
-        value = uuid.UUID("{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}")       # FOLDERID_LocalAppData
+        value = uuid.UUID(KNOWN_FOLDERS[name])
         guid = GUID(value.fields[0], value.fields[1], value.fields[2],
                     (ctypes.c_ubyte * 8).from_buffer_copy(value.bytes[8:]))
         shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -73,7 +84,7 @@ def _known_folder_local_appdata():
         shell32.SHGetKnownFolderPath.restype = ctypes.c_long
         ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
         result = ctypes.c_wchar_p()
-        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(result)) != 0:
+        if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0x4000, None, ctypes.byref(result)) != 0:
             return None
         try:
             return result.value

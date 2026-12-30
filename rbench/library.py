@@ -29,9 +29,10 @@ runner's files kept), plan_source + add_source (rbench.source_build). Every
 long action takes progress= (called with task_progress fields: bytes, total, compiled, line) and cancel= (a
 threading.Event); a cancelled or failed add leaves nothing in builds\.
 
-Removing builds, runners, caches and moved data folders uses the Recycle Bin (least destructive), never a plain
-delete, and never anything outside the library. Errors are LibraryError subclasses whose str() is a plain sentence
-and whose .code is the API's error code (refused, busy, not_found, invalid). Standard library only.
+Removing builds, runners, caches, what a failed source build left (source_leftovers) and moved data folders uses the
+Recycle Bin (least destructive), never a plain delete, and never anything outside the library. Errors are LibraryError
+subclasses whose str() is a plain sentence and whose .code is the API's error code (refused, busy, not_found, invalid).
+Standard library only.
 """
 import contextlib
 import ctypes
@@ -47,7 +48,7 @@ import subprocess
 import threading
 import time
 
-from . import elevate, events, fetch, fileio, github, inspect_exe, paths, unpack, winutil
+from . import elevate, events, fetch, fileio, github, inspect_exe, paths, runtimes, unpack, winutil
 
 LIBRARY_SCHEMA = "app-library-1"
 RUNNER_SCHEMA = "app-runner-1"
@@ -139,6 +140,16 @@ class FilesElsewhere(Refused):
     def __init__(self, message, there):
         super().__init__(message)
         self.question = {"elsewhere": there}
+
+
+class RuntimeNeeded(Refused):
+    """A build needs a further Direct3D 12 runtime (runtimes.further) whose download the user has not agreed to: its
+    card started it without a word about that. question: what the page asks with, and what it then sends again."""
+
+    def __init__(self, words, again):
+        super().__init__("%s You have not agreed to that yet, so nothing was added. Start it again and rbench asks you"
+                         % words)
+        self.question = {"runtime": words, "again": again}
 
 
 class UnknownRunner(LibraryError, KeyError):
@@ -729,8 +740,8 @@ def build_running(cfg):
 def refuse_while_building(cfg, what, runner_id=None):
     busy = build_running(cfg)
     if busy and (runner_id is None or runner_id in busy):
-        raise Busy("%s is not possible while a source build runs (%s); cancel it or wait for it to finish"
-                   % (what, ", ".join(sorted(busy))))
+        raise Busy("%s is not possible while a source build runs, or what one left is being removed (%s); wait for it "
+                   "to finish, or cancel the build" % (what, ", ".join(sorted(busy))))
 
 
 # ---------------------------------------------------------------- the Recycle Bin
@@ -821,6 +832,49 @@ def pinned_d3d12_version():
         return None
 
 
+def runtime_problem(wanted):
+    """Why a program that asks for this version of the Direct3D 12 runtime cannot be used without a D3D12 folder of that
+    version beside it, with what to do; None when rbench has the runtime or can download it (take_runtime). One wording
+    for a picked program, a release and a build from source, which is refused with it before it is built
+    (source_build.runtime_refusal)."""
+    pinned = pinned_d3d12_version()
+    if wanted is None or pinned is None or wanted == pinned or wanted in runtimes.further():
+        return None
+    return ("the program asks for version %s of the Direct3D 12 runtime, and rbench has only %s. If a release holds "
+            "the program with its D3D12 folder, add that (Download release). If not, set the runner up with its own "
+            "launcher or installer, then add the program from that folder with Pick program: rbench uses the D3D12 "
+            "folder that lies beside it there"
+            % (wanted, " and ".join(str(sdk) for sdk in sorted([pinned, *runtimes.further()]))))
+
+
+def further_runtime(cfg, sdk, again=None, progress=None, cancel=None):
+    """(version, [(file, its name in the payload)]) of the further Direct3D 12 runtime that a program asks for with
+    this D3D12SDKVersion. When it is not here yet it is downloaded and checked. again: what the runner's card sends to
+    start the same once more, when the user has not read of that download (RuntimeNeeded asks him); None: he has."""
+    try:
+        got = runtimes.install_further(cfg, sdk, progress, cancel, agreed=again is None)
+    except runtimes.InstallError as error:
+        raise Refused(inspect_exe.with_details(
+            "Nothing was added: the program needs version %d of Microsoft's Direct3D 12 runtime, and rbench could not "
+            "download it. Try again later." % sdk, str(error))) from None
+    if got is None:
+        raise RuntimeNeeded(runtimes.further_words(cfg, sdk, sure=True), again)
+    folder, item = got
+    return item["version"], [(os.path.join(folder, entry["name"]), os.path.join(D3D12_FOLDER, entry["name"]))
+                             for entry in item["files"]]
+
+
+def take_runtime(cfg, plan, again=None, progress=None, cancel=None):
+    """What build.json says of a payload plan's runtimes. A further runtime that the program needs (plan["fetch"]) is
+    put into the payload as its D3D12 folder, as a release brings it: the same files for every runner that asks for that
+    version, and nothing else in rbench has to know of it. again: see further_runtime."""
+    if plan["fetch"] is None:
+        return {"d3d12": plan["d3d12"]}
+    version, files = further_runtime(cfg, plan["fetch"], again, progress, cancel)
+    plan["items"] += files
+    return {"d3d12": "payload", "d3d12_version": version}
+
+
 def _system_dll(name):
     root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
     return bool(root) and os.path.isfile(os.path.join(root, "System32", name))
@@ -864,7 +918,8 @@ def _git_commit(start):
 
 def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_dir=None):
     """What a build's payload is made of, from the folder of a runner program: {items: [(source, name in the
-    payload)], warnings, problems, d3d12: "payload" | "runtime"}. The original files are only read.
+    payload)], warnings, problems, d3d12: "payload" | "runtime", fetch: the D3D12SDKVersion of a further runtime that
+    the payload needs (take_runtime), or None}. The original files are only read.
 
     Copied: the program, shader-replace (beside it or two folders up, or shader_dir; newer programs start without
     one, so only one that says it needs it is refused for it), pipeline-lists, D3D12\\ (when its D3D12Core.dll is the
@@ -895,9 +950,9 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     elif (detection.get("features") or {}).get("pipeline_lists"):
         warnings.append("no pipeline-lists folder beside the program: its first start makes every pipeline anew")
 
-    wanted = detection.get("d3d12_sdk_version")
-    pinned = pinned_d3d12_version()
-    d3d12 = None
+    wanted, pinned = detection.get("d3d12_sdk_version"), pinned_d3d12_version()
+    problem = runtime_problem(wanted)
+    d3d12 = fetch = None
     shipped = os.path.join(exe_dir, D3D12_FOLDER)
     if os.path.isfile(os.path.join(shipped, D3D12_CORE)):
         version = inspect_exe.sdk_version_of_runtime(os.path.join(shipped, D3D12_CORE))
@@ -905,12 +960,13 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
             items.append((shipped, D3D12_FOLDER))
             d3d12 = "payload"
         else:
-            warnings.append("the D3D12 folder beside the program holds runtime %s, but the program asks for %s: "
-                            "rbench uses its own runtime instead" % (version, wanted))
+            warnings.append("the D3D12 folder beside the program holds runtime %s, but the program asks for %s%s"
+                            % (version, wanted, "" if problem else ": rbench uses its own runtime instead"))
     if d3d12 is None:
-        if wanted is not None and pinned is not None and wanted != pinned:
-            problems.append("the program asks for the Direct3D 12 Agility runtime %s, and rbench has only %s: no "
-                            "D3D12 runtime for its SDK version" % (wanted, pinned))
+        if problem:
+            problems.append(problem)
+        elif pinned and wanted in runtimes.further():
+            fetch = wanted
         d3d12 = "runtime"
 
     for name in sorted(os.listdir(exe_dir)):
@@ -936,7 +992,8 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
     if stray:
         warnings.append("not copied from beside the program: %s (they change what the runner does)"
                         % ", ".join(stray))
-    return {"items": items, "warnings": warnings, "problems": problems, "d3d12": d3d12, "shader_dir": shader}
+    return {"items": items, "warnings": warnings, "problems": problems, "d3d12": d3d12, "fetch": fetch,
+            "shader_dir": shader}
 
 
 def copy_payload(items, dest, cancel=None, progress=None):
@@ -995,6 +1052,7 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
     made from seed when None, or new_id when given) and write build.json and runner.json. A build that exists
     already is kept as it is (builds never change). Returns {runner, build, added}."""
     key = check_build_key(build["key"])
+    release = build.get("source") or {}         # as it was asked for: a build that is there may be of another one
     with _lock:
         ensure_library(cfg)
         record = None
@@ -1048,6 +1106,9 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                 record["detected"] = {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                       "family": detection.get("family") or "larp",
                                       "build_id": detection.get("build_id")}
+        if release.get("kind") == "release":
+            record["release_files"] = dict(record.get("release_files") or {},
+                                           **{release["tag"]: release.get("asset_sha256")})
         _save_runner(cfg, record)
         # Also of the runner whose repository led the user to this one: its card no longer offers what came from here.
         for one in (runner_id, find_runner_by_repo(cfg, record["source"].get("named_by"))):
@@ -1060,8 +1121,9 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
 
 def inspect_program(cfg, exe_path, shader_dir=None):
     """What "Pick program" shows before adding: the detection, the folders found, warnings and problems
-    (POST /api/runners/inspect). The reason of a program rbench cannot fly is the refusal as add_picked words it:
-    what is the case and what to do, then the detection's own reason as the details."""
+    (POST /api/runners/inspect); runtime: what add_picked would download too (runtimes.further_words), or None. The
+    reason of a program rbench cannot fly is the refusal as add_picked words it: what is the case and what to do, then
+    the detection's own reason as the details."""
     detection = inspect_exe.inspect(exe_path)
     result = dict(detection)
     if not detection["ok"]:
@@ -1072,6 +1134,7 @@ def inspect_program(cfg, exe_path, shader_dir=None):
     result["shader_dir"] = plan["shader_dir"]
     result["pipeline_lists"] = any(name == PIPELINE_LISTS for _source, name in plan["items"])
     result["d3d12"] = plan["d3d12"]
+    result["runtime"] = plan["fetch"] and runtimes.further_words(cfg, plan["fetch"], sure=True)
     result["git_commit"] = _git_commit(os.path.dirname(os.path.abspath(exe_path)))
     result["warnings"] = inspect_exe.named_warnings(detection, bool(result["git_commit"])) + plan["warnings"]
     result["problems"] = plan["problems"]
@@ -1117,19 +1180,21 @@ def _picked_runner(cfg, exe_path):
     return None
 
 
-def add_picked(cfg, exe_path, name=None, shader_dir=None, runner_id=None, version=None, progress=None, cancel=None):
+def add_picked(cfg, exe_path, name=None, shader_dir=None, runner_id=None, version=None, progress=None, cancel=None,
+               runtime=False):
     """Add a program the user picked: inspect it (never started), copy it and the items found beside it into
     builds\\exe-<sha12>\\payload; the original folder is only read. runner_id adds it as a new build of that runner
-    (a program that changed since it was added); the same path as an earlier pick does the same. Returns
-    {runner, build, added, label, warnings}."""
+    (a program that changed since it was added); the same path as an earlier pick does the same. runtime: the user has
+    read that a further Direct3D 12 runtime is downloaded when the program needs it (else RuntimeNeeded; add_release and
+    add_source take it too). Returns {runner, build, added, label, warnings}."""
     asked = time.time()
     with activity("adding %s" % os.path.basename(str(exe_path or ""))):
-        result = _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel)
+        result = _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel, runtime)
     _settle(cfg, result["runner"], asked, {"kind": "picked"})
     return result
 
 
-def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel):
+def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, cancel, runtime):
     exe_path = os.path.abspath(str(exe_path or ""))
     if not exe_path.lower().endswith(".exe") or not os.path.isfile(exe_path):
         raise Refused("pick a runner program (.exe): %s is not one" % exe_path)
@@ -1148,6 +1213,7 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
     if runner_id is not None and os.path.isdir(build_dir(cfg, runner_id, key)):
         return {"runner": runner_id, "build": key, "added": False, "label": get_build(cfg, runner_id, key).get("label"),
                 "warnings": []}
+    brought = take_runtime(cfg, plan, None if runtime else {"kind": "picked", "version": version}, progress, cancel)
     stage = new_staging(cfg)
     try:
         payload = os.path.join(stage, "payload")
@@ -1165,7 +1231,7 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
         build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe),
                  "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
                  "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,
-                 "runtimes": {"d3d12": plan["d3d12"]}, "warnings": warnings, "added_utc": _now()}
+                 "runtimes": brought, "warnings": warnings, "added_utc": _now()}
         stat_result = os.stat(exe_path)
         runner_source = {"kind": "picked", "file_name": detection["exe_name"], "original_path": exe_path,
                          "original_bytes": stat_result.st_size, "original_mtime_ns": stat_result.st_mtime_ns,
@@ -1185,10 +1251,11 @@ def _add_picked(cfg, exe_path, name, shader_dir, runner_id, version, progress, c
 def list_releases(cfg, repo, include_pre=False):
     """A repository's releases for the Download release tab: {repo, repo_info, runner (the library's runner of this
     repository or None), releases: [{tag, name, date, prerelease, asset: {name, size, checks} or None, choices,
-    reason, elsewhere, in_library, replaced, note}]}. replaced is True when the library has a build of that tag and
-    GitHub now publishes another file under it (design 4.5: the publisher replaced the release; adding it gives a new
-    build). elsewhere: where the files of a release without files are (github.elsewhere). The site's typed errors
-    (NotFound, Blocked, RateLimited, Unreachable, ...) pass through."""
+    reason, elsewhere, in_library, replaced, note}], runtime}. replaced is True when the library has a build of that tag
+    and GitHub now publishes another file under it (design 4.5: the publisher replaced the release; adding it gives a
+    new build). elsewhere: where the files of a release without files are (github.elsewhere). runtime: what add_release
+    may download too, or None (runtimes.further_words): which Direct3D 12 runtime the program asks for nobody knows
+    before the download. The site's typed errors (NotFound, Blocked, RateLimited, Unreachable, ...) pass through."""
     repo = github.parse_repo(repo)
     github.site(repo).meet()
     info = github.repo_info(repo)
@@ -1211,9 +1278,13 @@ def list_releases(cfg, repo, include_pre=False):
             entry["asset"] = {"name": picked["name"], "size": picked.get("size"),
                               "checks": github.checksum_sources(release, picked)}
             published = picked.get("sha256")
+            same = next((tag for tag, there in in_library.items() if tag != release["tag"]
+                         and published and published in {sha for _key, sha in there}), None)
             if builds and published and published not in {sha for _key, sha in builds}:
                 entry["replaced"] = True
-                entry["note"] = replaced_text(release["tag"], [key for key, _sha in builds])
+                entry["note"] = replaced_text(release["tag"], [key for key, _sha in builds], same=same)
+            elif same:
+                entry["note"] = same_file_text(release["tag"], same) + ", which is in your library"
         elif isinstance(picked, list):
             entry["choices"] = [{"name": asset["name"], "size": asset.get("size"),
                                  "checks": github.checksum_sources(release, asset)} for asset in picked]
@@ -1225,7 +1296,8 @@ def list_releases(cfg, repo, include_pre=False):
         note = "this repository has no releases; build it from source instead" if include_pre else \
             "this repository has no stable releases: switch on \"Include pre-releases\" to see whether it has " \
             "others, or build it from source"
-    return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note}
+    return {"repo": repo, "repo_info": info, "runner": runner_id, "releases": entries, "note": note,
+            "runtime": runtimes.further_words(cfg)}
 
 
 def _nothing_to_take(repo, release):
@@ -1264,10 +1336,16 @@ def _release_builds(cfg, runner_id):
     return found
 
 
-def replaced_text(tag, keys, site="GitHub"):
+def replaced_text(tag, keys, site="GitHub", same=None):
+    """same: the release in the library whose file is the one that is there now."""
     return ("the publisher replaced release %s after rbench added it (%s now serves another file under that tag): "
-            "adding it gives a new build, and %s %s stays" % (tag, site, "build" if len(keys) == 1 else "builds",
-                                                               ", ".join(keys)))
+            "adding it gives %s, and %s %s stays"
+            % (tag, site, "no new build, because %s" % same_file_text(tag, same) if same else "a new build",
+               "build" if len(keys) == 1 else "builds", ", ".join(keys)))
+
+
+def same_file_text(tag, other):
+    return "%s has the same file as %s" % (tag, other)
 
 
 def _newest_release(repo, releases):
@@ -1327,18 +1405,20 @@ def find_runner_programs(folder):
 
 
 def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, runner_id=None, exe=None, hosts=None,
-                named_by=None):
+                named_by=None, runtime=False):
     """Add a repository's release as a build: the newest stable release when tag is None, its Windows zip (asset names
     another one). Download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's checksum
     file (a conflict refuses the file), unpacked safely, the one runner program found by its detection (exe names
     it when there are several), only the runner's files kept. Key rel-<tag>-<asset sha256[:8]>. The repository's
-    runner gets the build (a new runner when there is none). For another site than GitHub, hosts are those the user
-    has agreed to for this download; an update (runner_id) without them uses those of the runner's last download, and
-    forge.HostsNeeded says when that is not enough. named_by: the repository whose release text led the user here; the
-    Lab testing screen knows the runner by it too. Returns {runner, build, added, label, warnings}."""
+    runner gets the build (a new runner when there is none). When the same program out of the same file is there as
+    another release, none is added: that build is the answer, and `same` in it says so. For another site than GitHub,
+    hosts are those the user has agreed to for this download; an update (runner_id) without them uses those of the
+    runner's last download, and forge.HostsNeeded says when that is not enough. named_by: the repository whose release
+    text led the user here; the Lab testing screen knows the runner by it too. Returns {runner, build, added, label,
+    warnings}."""
     with activity("downloading %s" % repo):
         try:
-            return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by)
+            return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by, runtime)
         except (github.NotFound, github.Blocked) as error:
             if runner_id is not None and tag is None:
                 _mark_unavailable(cfg, runner_id, error)
@@ -1364,7 +1444,7 @@ def _unavailable_result(runner_id, kind, error, record):
                 error, events.utc_words(record["unavailable_since"]))}
 
 
-def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by):
+def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by, runtime):
     from . import source_build
     repo = github.parse_repo(repo)
     site = github.site(repo)
@@ -1481,6 +1561,13 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts,
         if plan["problems"]:
             raise Refused("the runner in this release cannot be used: %s" % "; ".join(plan["problems"]))
         _check_cancel(cancel)
+        again = dict({"kind": "release", "tag": release["tag"]},
+                     **({"hosts": list(hosts)} if github.host_of(repo) else {}))
+        # The same program out of the same file is there (below), with the runtime it needs: none is fetched again.
+        here = plan["fetch"] and runner_id and any(
+            (one.get("exe") or {}).get("sha256") == detection["sha256"]
+            for one in _same_file(archive_sha, list_builds(cfg, runner_id)))
+        brought = None if here else take_runtime(cfg, plan, None if runtime else again, progress, cancel)
         payload = os.path.join(stage, "payload")
         _report(progress, line="keeping the runner's files")
         copy_payload(plan["items"], payload, cancel)
@@ -1505,7 +1592,7 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts,
         build = {"schema": BUILD_SCHEMA, "runner": None, "key": key, "label": build_label(source, exe_block),
                  "profile": detection["profile"], "source": source, "exe": exe_block, "payload": tree,
                  "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shader,
-                 "runtimes": {"d3d12": plan["d3d12"]}, "warnings": warnings, "added_utc": _now()}
+                 "runtimes": brought, "warnings": warnings, "added_utc": _now()}
         runner_source = {"kind": "github-release", "repo": repo,
                          "channel": "pre" if release["prerelease"] else "stable",
                          "asset_pattern": github.asset_pattern(chosen["name"], release["tag"])}
@@ -1517,11 +1604,23 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts,
         with _lock:
             # A new repository: another task may have added its runner meanwhile, or be building it.
             new_id = None if runner_id else source_build.runner_for_repo(cfg, repo, detection["sha256"])
-            result = commit_build(cfg, runner_id, github.name_of(repo), payload, build, runner_source, detection,
+            # The same program out of the same file is there, under the name of another release: that build is it.
+            there = list_builds(cfg, runner_id or new_id)
+            same = None if key in {one["key"] for one in there} else next(
+                (one for one in _same_file(archive_sha, there)
+                 if str((one.get("exe") or {}).get("sha256")).lower() == str(detection["sha256"]).lower()), None)
+            if here and not os.path.isdir(build_dir(cfg, runner_id, same["key"] if same else key)):
+                raise Refused("the build that came in this file was removed meanwhile: add the release again")
+            result = commit_build(cfg, runner_id, github.name_of(repo), payload,
+                                  dict(build, key=same["key"]) if same else build, runner_source, detection,
                                   display_name=name_for(cfg, repo, detection["sha256"]), new_id=new_id)
         _settle(cfg, result["runner"], asked, newest=newest)
-        result["warnings"] = warnings
-        if github.host_of(repo) and unchecked:  # the page says so at the end, of the dialog and of an update
+        result["warnings"] = [] if same else warnings
+        # The page says these at the end, of the dialog and of an update.
+        if same and same["source"].get("tag") != release["tag"]:
+            result["same"] = result["message"] = "%s, which is in your library: nothing was added." \
+                % same_file_text(release["tag"], same["source"].get("tag"))
+        elif github.host_of(repo) and unchecked:
             result["unchecked"] = result["message"] = unchecked[0].upper() + unchecked[1:]
         return result
     finally:
@@ -1537,12 +1636,12 @@ def plan_source(cfg, repo, ref=None):
     return source_build.plan(cfg, repo, ref)
 
 
-def add_source(cfg, plan, progress=None, cancel=None):
+def add_source(cfg, plan, progress=None, cancel=None, runtime=False):
     """Build the plan's commit with the user's own tools and add it as build src-<commit12>-<flags6>
     (rbench.source_build.build). A failure is explained in plain words; its log is kept; nothing enters builds\\."""
     from . import source_build
     asked = time.time()
-    result = source_build.build(cfg, plan, progress=progress, cancel=cancel)
+    result = source_build.build(cfg, plan, progress=progress, cancel=cancel, runtime=runtime)
     _settle(cfg, result["runner"], plan.get("made_epoch") or asked, {"kind": "source", "ref": plan.get("ref")})
     return result
 
@@ -1561,20 +1660,30 @@ def _newest_source_build(builds):
     return sources[0] if sources else None
 
 
-def _builds_there(cfg, runner_id):
-    """What an update of a runner is measured by: its builds, and the releases of a runner that its repository led the
-    user to (source.named_by). What was added from there is no update any more."""
-    repo = str((get_runner(cfg, runner_id).get("source") or {}).get("repo") or "").casefold()
-    found = list_builds(cfg, runner_id)
+def _same_file(sha256, builds):
+    """The release builds among these that came in the file with this SHA-256."""
+    return [build for build in builds if sha256 and (build.get("source") or {}).get("asset_sha256") == sha256]
+
+
+def _builds_there(cfg, record):
+    """What an update of a runner (its record) is measured by: its builds, and the releases of a runner that its
+    repository led the user to (source.named_by). What was added from there is no update any more. A release that is
+    not there and has the same file as one that is (release_files) comes as that build too, with same_as: the release
+    the build is from. It counts as long as the build is there."""
+    repo = str((record.get("source") or {}).get("repo") or "").casefold()
+    found, files = list_builds(cfg, record["id"]), list((record.get("release_files") or {}).items())
     for other in runner_ids(cfg) if repo else []:
         try:
-            named_by = (get_runner(cfg, other).get("source") or {}).get("named_by")
+            its = get_runner(cfg, other)
         except LibraryError:
             continue
-        if other != runner_id and str(named_by or "").casefold() == repo:
+        if other != record["id"] and str((its.get("source") or {}).get("named_by") or "").casefold() == repo:
             found += [build for build in list_builds(cfg, other)
                       if (build.get("source") or {}).get("kind") == "release"]
-    return found
+            files += (its.get("release_files") or {}).items()
+    tags = {(build.get("source") or {}).get("tag") for build in found}
+    return found + [dict(build, same_as=build["source"].get("tag"), source=dict(build["source"], tag=tag))
+                    for tag, sha256 in files if tag not in tags for build in _same_file(sha256, found)[:1]]
 
 
 def _held_back(tag, sources):
@@ -1616,14 +1725,17 @@ def _still_open(update, builds, came=None, newest=None):
     GitHub is not asked. An offer has ended when what it names is in the library, when it was taken, and one to rebuild
     also when no build made here is left that it could follow: came is the source of the build that was just asked for,
     the newest of its ref or of the picked program; newest is the newest release that was read with it, in the place
-    of the one an offer names, and of an answer that the look did not get. The badge is the first offer left."""
+    of the one an offer names, and of an answer that the look did not get. The badge is the first offer left. A release
+    that is no offer because it has the same file as a build stays in the entry (same, and text for the card), and is
+    one again when that build is gone."""
     sources, came = [build.get("source") or {} for build in builds], came or {}
     refs = {source.get("ref") or "HEAD" for source in sources if source.get("kind") == "source"}
     results = []
     for item in update.get("results") or []:
-        if newest and item["kind"] == "release":
+        if item["kind"] == "release" and (newest or item.get("same")):
             # The look's question is answered anew. One that failed did not get to the builds made here: that stays.
-            item = dict(item, available=newest, error=item.get("error") if refs else None)
+            item = dict(item, available=newest or item["same"], error=item.get("error") if refs else None,
+                        same=None, text=None)
         name = item.get("available")
         if name and item["kind"] == "picked-changed":
             programs = [str((build.get("exe") or {}).get("sha256")) for build in builds]
@@ -1640,6 +1752,10 @@ def _still_open(update, builds, came=None, newest=None):
             if taken or not _is_new(tag, item.get("commit") if tag == name else None, sources) \
                     or (item["kind"] == "rebuild" and not refs):
                 item = dict(item, available=None)
+                same = next((build["same_as"] for build in builds
+                             if build.get("same_as") and build["source"]["tag"] == tag), None)
+                if same and item["kind"] == "release":
+                    item.update(same=tag, text=same_file_text(tag, same))
             elif tag != name:
                 item = dict(item, available=tag, **({"ref": tag, "commit": None} if item["kind"] == "rebuild" else {}))
         results.append(item)
@@ -1660,10 +1776,37 @@ def _settle(cfg, runner_id, asked=None, came=None, newest=None):
                     came = newest = None
                 if newest or (came or {}).get("kind") == "source":
                     record["unavailable_since"] = None          # what was added came from there just now
-                record["update"] = _still_open(update, _builds_there(cfg, runner_id), came, newest)
+                record["update"] = _still_open(update, _builds_there(cfg, record), came, newest)
                 _save_runner(cfg, record)
     except Exception:
         pass
+
+
+def _learn_file(record, repo, tag, sources):
+    """Ask GitHub which file an update to its newest release would take, and keep the SHA-256 in the runner's record
+    (release_files): when a build came in the same file, the release is no update (_builds_there). That is an API
+    request, of which GitHub allows few: it is made only where there is such a build to compare with, and once for a
+    file that turns out to be another one. A file that is the same is asked for at every look, because a publisher who
+    uploaded the old one by mistake replaces it. Without an answer what is known stays, and a release of which nothing
+    is known is an update. Nothing is known any more when the file is gone from the release, or when rbench cannot tell
+    which one of several an update takes, unless the known one is there under the name that the runner's file has.
+    Another site than GitHub gives no SHA-256."""
+    files, pattern = record.get("release_files") or {}, record["source"].get("asset_pattern")
+    known = files.get(tag)
+    there = {source["asset_sha256"] for source in sources if source.get("asset_sha256")}
+    if github.host_of(repo) or not there or known and known not in there:
+        return
+    try:
+        release = github.release(repo, tag)
+        picked = github.pick_asset(release, pattern, github.name_of(repo))
+    except Exception:
+        return
+    if isinstance(picked, dict):
+        known = picked.get("sha256") or known
+    elif not any(asset.get("sha256") in (None, known) and github.asset_pattern(asset["name"], tag) == pattern
+                 for asset in release["assets"]):
+        known = None
+    record["release_files"] = dict(files, **{tag: known})
 
 
 def _check_one(cfg, runner_id):
@@ -1675,12 +1818,14 @@ def _check_one(cfg, runner_id):
     site = github.site_name(repo)
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
-    sources = [build.get("source") or {} for build in _builds_there(cfg, runner_id)]
+    sources = [build.get("source") or {} for build in _builds_there(cfg, record) if not build.get("same_as")]
     try:
         if repo and (release_build or source.get("kind") == "github-release"):
             current = (release_build.get("source") or {}).get("tag") if release_build else None
             latest = github.latest_tag(repo)
             available = latest if latest and _is_new(latest, None, sources) else None
+            if available:                               # with a file that is there it is none any more (_still_open)
+                _learn_file(record, repo, available, sources)
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
             if release_build and not latest:
                 found[-1]["error"] = site + NO_NEWEST
@@ -1690,6 +1835,7 @@ def _check_one(cfg, runner_id):
             refs = github.ls_remote(repo)
             head = refs["tags"].get(ref) or refs["branches"].get(ref) if ref not in (None, "", "HEAD") \
                 else refs.get("head")
+            sources = [build.get("source") or {} for build in _builds_there(cfg, record)]
             newest_tag = problem = None
             if ref in refs["tags"] or ref_kind == "tag":
                 try:
@@ -1752,8 +1898,9 @@ def _ask_now(cfg, runner_id):
     with _lock:
         record = get_runner(cfg, runner_id)
         record["unavailable_since"] = asked.get("unavailable_since")
+        record["release_files"] = dict(record.get("release_files") or {}, **asked.get("release_files") or {})
         record["update"] = _still_open({"checked_utc": _now(), "checked_epoch": time.time(), "results": results},
-                                       _builds_there(cfg, runner_id))
+                                       _builds_there(cfg, record))
         _save_runner(cfg, record)
     return record["update"]["results"]
 
@@ -1761,7 +1908,8 @@ def _ask_now(cfg, runner_id):
 def check_updates(cfg, runner_id=None, max_age_s=None):
     """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all; a rebuild that
     is available also names its ref. Releases from the web redirect of releases/latest (no API request; on another site
-    than GitHub one), source builds from the refs advertisement (no API request), picked programs from their file.
+    than GitHub one) and, for one that is not there, its file (_learn_file: one API request), source builds from the
+    refs advertisement (no API request), picked programs from their file.
     Never installs anything. max_age_s skips runners checked more recently and answers their last result (the app's
     start-up check uses 6 h). Never during a run (design 4.5): while a benchmark or a job is live, nothing is asked or
     hashed and each runner's last result is answered."""
@@ -1882,6 +2030,65 @@ def remove_runner(cfg, runner_id):
     return None
 
 
+# What a build from source puts into its runner's folder before there is a runner.
+SOURCE_ITEMS = {"source", "target", "logs", "pending.json", "build.lock"}
+
+
+def _leftover(cfg, runner_id):
+    """(what source_leftovers says of this folder, the paths that go when the user removes it), or None."""
+    folder = runner_dir(cfg, runner_id)
+    paths = [path for path in (source_dir(cfg, runner_id), target_dir(cfg, runner_id)) if os.path.isdir(path)]
+    if not paths:
+        return None
+    try:
+        if os.path.isfile(os.path.join(folder, "runner.json")):
+            builds = builds_dir(cfg, runner_id)
+            if any(name.startswith("src-") for name in (os.listdir(builds) if os.path.isdir(builds) else [])):
+                return None
+            repo, runner = (get_runner(cfg, runner_id).get("source") or {}).get("repo"), True
+        elif set(os.listdir(folder)) <= SOURCE_ITEMS:
+            repo, runner, paths = read_json(os.path.join(folder, "pending.json")).get("repo"), False, [folder]
+        else:
+            return None
+    except (LibraryError, OSError, ValueError):
+        return None
+    return {"id": runner_id, "repo": repo, "name": github.name_of(str(repo or "")) or runner_id,
+            "in_library": runner}, paths
+
+
+def source_leftovers(cfg):
+    """What builds from source left behind without adding anything, because they failed or were cancelled, under this
+    rbench or an earlier one: [{id, repo, name, in_library, bytes}]. It is kept, because the next try is much faster
+    with the checkout and cargo's target folder, but it can be over a gigabyte and no card shows it. Not in the list: a
+    build that runs, a runner that has a build made here (its Rebuild uses the folders), and a folder without a runner
+    that holds anything a source build does not put there."""
+    root, busy, found = runners_root(cfg), build_running(cfg), []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        left = _leftover(cfg, name) if RUNNER_ID.match(name) and name not in busy else None
+        if left:
+            found.append(dict(left[0], bytes=sum(_folder_bytes(path) for path in left[1])))
+    return found
+
+
+def remove_leftover(cfg, runner_id):
+    """Move what source_leftovers lists for this id to the Recycle Bin: the whole folder when there is no runner, else
+    only source\\ and target\\ of the runner. No build of the project can begin meanwhile."""
+    from . import source_build
+    what = "Removing what a source build left"
+    refuse_while_running(cfg, what)
+    refuse_while_building(cfg, what, check_runner_id(runner_id))
+    source_build._register(runner_id, None)
+    try:
+        with _lock:
+            left = _leftover(cfg, runner_id)
+            if left is None:
+                raise UnknownRunner("nothing of a source build is left there")
+            for path in left[1]:
+                _trash_inside(path, runners_root(cfg))
+    finally:
+        source_build._unregister(runner_id)
+
+
 def rename_runner(cfg, runner_id, display_name=None, default_build=None):
     """Change the display name (the id never changes) and/or the default build; returns runner.json."""
     with _lock:
@@ -1902,8 +2109,8 @@ def set_default_build(cfg, runner_id, key):
 
 
 def clear_cache(cfg, runner_id):
-    """Move the runner's cache\\ to the Recycle Bin (the next start of each build is slow); {bytes_freed}.
-    Refused during a run."""
+    """Move the runner's cache\\ to the Recycle Bin (the next start of each build is slow); {bytes_freed}: what the
+    drive has back once the bin is emptied, not before. Refused during a run."""
     refuse_while_running(cfg, "Clearing a cache")
     get_runner(cfg, runner_id)
     folder = cache_dir(cfg, runner_id)

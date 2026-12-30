@@ -30,8 +30,11 @@ class Roots(unittest.TestCase):
     def test_the_known_folder_is_found_on_windows(self):
         if sys.platform != "win32":
             self.skipTest("Windows only")
-        found = paths._known_folder_local_appdata()
-        self.assertTrue(found and os.path.isabs(found), found)
+        for name in paths.KNOWN_FOLDERS:
+            found = paths.known_folder(name)
+            self.assertTrue(found and os.path.isabs(found), (name, found))
+        self.assertEqual(paths.known_folder("LocalAppData"), paths._known_folder_local_appdata())
+        self.assertNotEqual(paths.known_folder("LocalAppData"), paths.known_folder("Documents"))
 
     def test_app_root_holds_the_package_presets_and_routes(self):
         root = paths.app_root()

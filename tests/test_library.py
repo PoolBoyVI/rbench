@@ -393,9 +393,9 @@ class Picked(Base):
                                          pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2))
         found = library.inspect_program(self.cfg, launcher)
         self.assertTrue(found["reason"].startswith(
-            "This program is a launcher, not a runner. Pick the runner's own program in the folder where it is "
-            "installed (Pick program), or add the release's main Windows zip (Download release). Details: not a runner "
-            "rbench can fly: no D3D12SDKVersion export"), found["reason"])
+            "This program is a launcher, not a runner. Start the launcher yourself: it may set the runner up on this "
+            "PC. Then add the runner's own program with Pick program. An older release may still hold that program. "
+            "Details: not a runner rbench can fly: no D3D12SDKVersion export"), found["reason"])
         self.assertEqual(found["reason"].split(" Details: ")[1], inspect_exe.inspect(launcher)["reason"])
         with self.assertRaises(library.Refused) as caught:
             library.add_picked(self.cfg, launcher)
@@ -408,7 +408,15 @@ class Picked(Base):
         exe = self.runner_folder("old", sdk_version=618)
         with self.assertRaises(library.Refused) as caught:
             library.add_picked(self.cfg, exe)
-        self.assertIn("no D3D12 runtime for its SDK version", str(caught.exception))
+        self.assertEqual(str(caught.exception), (
+            "this program cannot be added: the program asks for version 618 of the Direct3D 12 runtime, and rbench "
+            "has only 620 and 621. If a release holds the program with its D3D12 folder, add that (Download release). "
+            "If not, set the runner up with its own launcher or installer, then add the program from that folder with "
+            "Pick program: rbench uses the D3D12 folder that lies beside it there"))
+        self.assertIsNone(library.inspect_program(self.cfg, exe)["runtime"], "rbench cannot download it")
+        other = self.runner_folder("other", sdk_version=618, d3d12=619)
+        self.assertEqual(library.inspect_program(self.cfg, other)["warnings"], [
+            "the D3D12 folder beside the program holds runtime 619, but the program asks for 618"])
         exe = self.runner_folder("shipped", sdk_version=618, d3d12=618)
         added = library.add_picked(self.cfg, exe)
         self.assertEqual(library.get_build(self.cfg, added["runner"], added["build"])["runtimes"]["d3d12"], "payload")
@@ -777,10 +785,12 @@ def later():
 
 
 def zip_bytes(entries):
+    """The same bytes for the same entries at any time: a zip holds the time of its files, which writestr takes from
+    the clock when it gets only a name, and some tests compare the SHA-256 of a file that they made twice."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         for name, data in entries:
-            archive.writestr(name, data)
+            archive.writestr(zipfile.ZipInfo(name, (2026, 1, 2, 3, 4, 6)), data)
     return buffer.getvalue()
 
 
@@ -1060,9 +1070,8 @@ class Releases(ServerBase):
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertTrue(str(caught.exception).startswith(
-            "This file holds no runner program, only a launcher. Pick the release's main Windows zip (Download "
-            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
-            "alder-win64/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export"), caught.exception)
+            "This file holds no runner program, only a launcher. %s Details: alder-win64/launcher.exe: not a runner "
+            "rbench can fly: no D3D12SDKVersion export" % inspect_exe.ZIP_LAUNCHER), caught.exception)
         self.assertTrue(self.staging_empty())
 
     def refused_release(self, entries, **options):
@@ -1097,21 +1106,31 @@ class Releases(ServerBase):
         self.assertIn("alder/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export", details)
         self.assertEqual(code, "refused")
 
+    def test_a_release_whose_main_zip_holds_a_launcher_and_tools(self):
+        # Live: since its last versions such a release's launcher makes the runner from the game's files on the PC.
+        # The zip was the main one, and the refusal told the user to pick the main one.
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        text, code = self.refused_release([("alder/AlderLauncher.exe", other), ("alder/tools/pack.exe", other),
+                                           ("alder/tools/spruce.exe", other)])
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "This file holds a launcher, but no runner program of a kind rbench can fly. "
+                         + inspect_exe.ZIP_LAUNCHER)
+        self.assertEqual((details.count("no D3D12SDKVersion export"), code), (3, "refused"))
+
     def test_a_zip_with_an_updater_only(self):
         # Live: a release's update zip. It holds an updater and nothing else.
         other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
         text, code = self.refused_release([("update/alder-updater.exe", other), ("update/notes.txt", b"constructed")])
         self.assertTrue(text.startswith(
-            "This file holds no runner program, only an updater. Pick the release's main Windows zip (Download "
-            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
-            "update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
+            "This file holds no runner program, only an updater. Add another Windows zip of the release if it has one "
+            "(Download release), or pick the runner's own program in the folder where it is installed (Pick program). "
+            "Details: update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
         self.assertEqual(code, "refused")
 
     def test_a_zip_without_any_program(self):
         text, code = self.refused_release([("update/notes.txt", b"constructed")])
-        self.assertEqual(text, "This file holds no program at all. Pick the release's main Windows zip (Download "
-                         "release), or the runner's own program in the folder where it is installed (Pick program). "
-                         "Details: it holds no .exe")
+        self.assertEqual(text, "This file holds no program at all. %s Details: it holds no .exe"
+                         % inspect_exe.OTHER_ZIP)
         self.assertEqual(code, "refused")
 
     def test_the_details_name_the_program_the_first_sentence_is_about(self):
@@ -1322,6 +1341,187 @@ class Releases(ServerBase):
         listed = library.list_releases(self.cfg, REPO)["releases"][0]
         self.assertEqual((set(listed["in_library"]), listed["replaced"]), (both, False))
 
+    def newest(self, tag, *releases):
+        """GitHub publishes these releases, (tag, {file name: its bytes}) with the newest first, and names this one as
+        the latest. What it answered before is not remembered."""
+        shutil.rmtree(os.path.join(self.root, "gh-cache"), ignore_errors=True)
+        published = []
+        for number, (name, files) in enumerate(releases):
+            answer = release_answer(name, list(files), number=300000 + 10 * number,
+                                    published="2026-03-%02dT10:00:00Z" % (20 - number))
+            published += fx.serve_releases(self.server, REPO, [answer], files, redirect=False)
+            self.server.add(self.at(name), 200, {}, published[-1])
+        self.server.add("/api/repos/%s/releases?per_page=30" % REPO, 200, {}, published)
+        self.server.add("/%s/releases/latest" % REPO, 302, {
+            "Location": "%s/%s/releases/tag/%s" % (self.server.base, REPO, tag)})
+
+    @staticmethod
+    def at(tag):
+        return "/api/repos/%s/releases/tags/%s" % (REPO, tag)
+
+    def looked(self):
+        """What a look now finds for the card, (the offer, why there is none), and the API requests that it cost."""
+        before = len(self.server.requests)
+        [found] = library.check_updates(self.cfg, "alder")
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], found["available"], "the badge")
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["unavailable_since"])
+        return found["available"], found.get("text"), [
+            path for _method, path, _headers in self.server.requests[before:] if path.startswith("/api/")]
+
+    def tags(self):
+        """{the release a build is from: the build's key}"""
+        return {build["source"]["tag"]: build["key"] for build in library.list_builds(self.cfg, "alder")}
+
+    SAME = "v3.2.0 has the same file as v3.1.0"
+
+    def test_a_release_with_the_file_of_a_build_is_no_update(self):
+        # Live: three releases with the very same zip became three builds, and a comparison of two of them is noise.
+        zipped, other = {"alder-win64.zip": release_zip()}, release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.1.0", ("v3.1.0", zipped))
+        library.add_release(self.cfg, REPO)
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.0", zipped))
+        self.assertEqual(self.looked(), (None, self.SAME, [self.at("v3.2.0")]))
+        self.assertEqual(library.look_for_updates(self.cfg)["message"], "No updates found.")
+        listed = library.list_releases(self.cfg, REPO)["releases"]
+        self.assertEqual([(one["in_library"], one["replaced"], one["note"]) for one in listed],
+                         [([], False, self.SAME + ", which is in your library"), ([self.tags()["v3.1.0"]], False, None)])
+        # GitHub gives no answer: what is known stays.
+        shutil.rmtree(os.path.join(self.root, "gh-cache"))
+        self.server.add(self.at("v3.2.0"), 500, {}, b"")
+        self.assertEqual(self.looked()[:2], (None, self.SAME))
+        # The publisher had uploaded the old file by mistake, and puts the right one in its place.
+        self.newest("v3.2.0", ("v3.2.0", {"alder-win64.zip": other}), ("v3.1.0", zipped))
+        self.assertEqual(self.looked(), ("v3.2.0", None, [self.at("v3.2.0")]))
+        shutil.rmtree(os.path.join(self.root, "gh-cache"))
+        self.assertEqual(self.looked(), ("v3.2.0", None, []), "what is known to be an update is not asked for again")
+        self.assertTrue(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+        self.assertEqual((sorted(self.tags()), self.looked()), (["v3.1.0", "v3.2.0"], (None, None, [])))
+
+    def test_a_release_that_no_longer_has_the_known_file_is_an_update_again(self):
+        old, new, other = (release_zip(extra=[("alder-win64/NOTES", text)]) for text in (b"1", b"2", b"3"))
+        self.newest("v3.1.0", ("v3.1.0", {"alder-v3.1.0-win64.zip": old}))
+        library.add_release(self.cfg, REPO)
+        there, beside = {"alder-v3.2.0-win64.zip": old}, {"alder-v3.2.0-other-win64.zip": new}
+        for name, first, then, offered in (
+                ("two others", there, {"alder-a-win64.zip": new, "alder-b-win64.zip": other}, "v3.2.0"),
+                ("two others, one with the usual name", there, dict(beside, **{"alder-v3.2.0-win64.zip": other}),
+                 "v3.2.0"),
+                ("an installer", there, {"alder-setup.exe": b"MZ"}, "v3.2.0"), ("nothing yet", there, {}, "v3.2.0"),
+                ("one of two, and which is not known", {"alder-a-win64.zip": old},
+                 {"alder-a-win64.zip": old, "alder-b-win64.zip": new}, "v3.2.0"),
+                ("the old one still has the usual name", there, dict(there, **beside), None)):
+            with self.subTest(name):
+                self.newest("v3.2.0", ("v3.2.0", first))
+                self.assertEqual(self.looked()[:2], (None, self.SAME))
+                self.newest("v3.2.0", ("v3.2.0", then))
+                for _look in range(2):
+                    self.assertEqual(self.looked()[:2], (offered, None if offered else self.SAME))
+        # The user picks one himself, and it is the file that is there: that is the answer, also for the next look.
+        for picked, files in (("alder-a-win64.zip", {"alder-a-win64.zip": old, "alder-b-win64.zip": new}),
+                              ("alder-v3.2.0-win64.zip", dict(there, **beside))):
+            with self.subTest(picked=picked):
+                record = library.get_runner(self.cfg, "alder")
+                library._save_runner(self.cfg, dict(record, release_files={}))
+                self.newest("v3.2.0", ("v3.2.0", files))
+                self.assertEqual(self.looked()[0], "v3.2.0")
+                self.assertFalse(library.add_release(self.cfg, REPO, tag="v3.2.0", asset=picked)["added"])
+                self.assertEqual(self.looked()[:2], (None, self.SAME))
+
+    def test_a_release_that_is_there_as_another_one_counts_as_long_as_that_build_is_there(self):
+        zipped = {"alder-win64.zip": release_zip()}
+        self.newest("v3.1.0", ("v3.1.0", zipped),
+                    ("v3.0.0", {"alder-old-win64.zip": release_zip(extra=[("alder-win64/NOTES", b"old")])}))
+        for tag in ("v3.0.0", "v3.1.0"):
+            library.add_release(self.cfg, REPO, tag=tag)
+        self.newest("v3.2.0", ("v3.2.0", zipped))
+        self.assertEqual(self.looked()[:2], (None, self.SAME))
+        library.remove_build(self.cfg, "alder", self.tags()["v3.1.0"])
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], "v3.2.0", "at once")
+        self.assertEqual(self.looked(), ("v3.2.0", None, []))
+        self.assertTrue(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+
+    def test_a_release_that_is_there_by_its_file_is_no_offer_to_rebuild_either(self):
+        # A tag that is in the library in one form is no update in any (_is_new). When the publisher had uploaded the
+        # old file by mistake and replaces it, both offers come back.
+        old, new = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.1.0", ("v3.1.0", {"alder-win64.zip": old}))
+        library.add_release(self.cfg, REPO)
+        library.write_json(os.path.join(library.build_dir(self.cfg, "alder", "src-1"), "build.json"), {
+            "key": "src-1", "source": {"kind": "source", "ref": "v3.1.0", "ref_kind": "tag", "commit": TAG_COMMIT}})
+        moved = hashlib.sha1(b"constructed v3.1.0 moved").hexdigest()
+        for zipped, commit, offered in ((old, TAG_COMMIT, [None, None]), (new, TAG_COMMIT, ["v3.2.0", "v3.2.0"]),
+                                        (old, moved, [None, "v3.1.0@%s" % moved[:7]])):
+            self.newest("v3.2.0", ("v3.2.0", {"alder-win64.zip": zipped}))
+            self.server.add("/%s.git/info/refs?service=git-upload-pack" % REPO, 200,
+                            {"Content-Type": "application/x-git-upload-pack-advertisement"},
+                            refs_body({"v3.1.0": commit, "v3.2.0": MAIN_COMMIT}, {"main": MAIN_COMMIT}))
+            library._save_runner(self.cfg, dict(library.get_runner(self.cfg, "alder"), release_files={}))
+            with self.subTest(offered=offered):
+                self.assertEqual([one["available"] for one in library.check_updates(self.cfg, "alder")], offered)
+
+    def test_an_update_to_a_release_with_the_file_of_a_build_adds_nothing(self):
+        zipped = {"alder-win64.zip": release_zip()}
+        self.newest("v3.1.0", ("v3.1.0", zipped))
+        there = library.add_release(self.cfg, REPO)
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.1", zipped), ("v3.1.0", zipped))
+        # Without an answer about its file the newer release is offered, and Update says what it is.
+        for status, headers in ((500, {}), (404, {}), (403, {"X-RateLimit-Remaining": "0"})):
+            self.server.add(self.at("v3.2.0"), status, headers, b"")
+            self.assertEqual(self.looked()[:2], ("v3.2.0", None), status)
+        update = library.add_release(self.cfg, REPO, runner_id="alder")
+        self.assertEqual((update["build"], update["added"], update["warnings"]), (there["build"], False, []))
+        self.assertEqual(update["message"], self.SAME + ", which is in your library: nothing was added.")
+        self.assertEqual(list(self.tags()), ["v3.1.0"])
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["update"]["available"], "the offer has ended")
+        self.assertEqual(self.looked()[:2], (None, self.SAME), "also of the next look, which gets no answer either")
+        # The same from the Add runner dialog; and of what is there under its own name nothing else is said.
+        self.assertEqual(library.add_release(self.cfg, REPO, tag="v3.1.1")["same"],
+                         "v3.1.1 has the same file as v3.1.0, which is in your library: nothing was added.")
+        self.assertNotIn("same", library.add_release(self.cfg, REPO, tag="v3.1.0"))
+        self.assertEqual(list(self.tags()), ["v3.1.0"])
+
+    def test_another_program_of_the_same_file_is_a_build_of_its_own_under_another_release_too(self):
+        zipped = {"alder-win64.zip": release_zip(extra=[
+            ("alder-win64/alder-compat.exe", pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"compat"]))])}
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.0", zipped))
+        for tag, program, added in (("v3.1.0", "alder.exe", True), ("v3.2.0", "alder.exe", False),
+                                    ("v3.2.0", "alder-compat.exe", True), ("v3.1.0", "alder-compat.exe", False)):
+            with self.subTest(tag=tag, program=program):
+                result = library.add_release(self.cfg, REPO, tag=tag, exe=program)
+                self.assertEqual((result["added"], "same" in result), (added, not added))
+        self.assertEqual({(build["source"]["tag"], build["exe"]["name"])
+                          for build in library.list_builds(self.cfg, "alder")},
+                         {("v3.1.0", "alder.exe"), ("v3.2.0", "alder-compat.exe")})
+
+    def test_of_several_files_the_one_an_update_takes_counts(self):
+        old, new = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.1.0", ("v3.1.0", {"alder-v3.1.0-win64.zip": old}))
+        library.add_release(self.cfg, REPO)
+        for name, files, offered in (
+                ("a part has changed", {"alder-v3.2.0-win64.zip": old, "alder-v3.2.0-shaders-win64.zip": new}, None),
+                ("a part is the old file", {"alder-v3.2.0-win64.zip": new, "alder-v3.2.0-shaders-win64.zip": old},
+                 "v3.2.0"),
+                ("the user has to pick one", {"alder-a-win64.zip": old, "alder-b-win64.zip": new}, "v3.2.0"),
+                ("there is none yet", {}, "v3.2.0")):
+            with self.subTest(name):
+                record = library.get_runner(self.cfg, "alder")
+                library._save_runner(self.cfg, dict(record, release_files={}))
+                self.newest("v3.2.0", ("v3.2.0", files))
+                self.assertEqual(self.looked()[0], offered)
+
+    def test_a_release_that_was_replaced_by_the_file_of_another_one_says_both(self):
+        old, new = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.2.0", ("v3.2.0", {"alder-2-win64.zip": new}), ("v3.1.0", {"alder-1-win64.zip": old}))
+        for tag in ("v3.1.0", "v3.2.0"):
+            library.add_release(self.cfg, REPO, tag=tag)
+        self.newest("v3.2.0", ("v3.2.0", {"alder-2-win64.zip": old}), ("v3.1.0", {"alder-1-win64.zip": old}))
+        listed = library.list_releases(self.cfg, REPO)["releases"][0]
+        self.assertTrue(listed["replaced"])
+        self.assertIn("the publisher replaced release v3.2.0", listed["note"])
+        self.assertIn("adding it gives no new build, because %s, and build rel-v3.2.0-" % self.SAME, listed["note"])
+        self.assertFalse(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+        self.assertEqual(sorted(self.tags()), ["v3.1.0", "v3.2.0"])
+
     def test_a_vanished_repository_keeps_its_builds(self):
         self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         added = library.add_release(self.cfg, REPO)
@@ -1350,6 +1550,152 @@ class Releases(ServerBase):
             self.assertTrue(record["unavailable_since"])
             self.assertRegex(record["update"]["results"][0]["error"], r"; its builds stay usable \(unavailable since "
                              r"\d{4}-\d\d-\d\d \d\d:\d\d UTC\)$")
+
+
+class FurtherRuntime(ServerBase):
+    """A program that asks for another version of the Direct3D 12 runtime than the setup's and brings none: rbench
+    downloads the version it has pins for, when the user has read of that, and puts it into the build."""
+
+    SAYS = "The program needs version 621 of Microsoft's Direct3D 12 runtime and does not bring it. rbench downloads "
+    PLACES = {"D3D12/" + name: name for name in ("D3D12Core.dll", "LICENSE.txt", "LICENSE-CODE.txt")}
+
+    def setUp(self):
+        super().setUp()
+        self.nuget, self.files = fx.serve_runtime(self, self.root, pe_builder.d3d12_core_pe(621))
+        self.exe = self.runner_folder("alder", sdk_version=621)
+
+    def asks(self, call, *args, **options):
+        with self.assertRaises(library.RuntimeNeeded) as caught:
+            call(self.cfg, *args, **options)
+        question = caught.exception.question
+        self.assertTrue(question["runtime"].startswith(self.SAYS + "it too: version 1.621.0 ("), question["runtime"])
+        self.assertEqual(str(caught.exception), question["runtime"] + " You have not agreed to that yet, so nothing "
+                         "was added. Start it again and rbench asks you")
+        self.assertEqual((self.nuget.asked, self.staging_empty()), ([], True))
+        return question["again"]
+
+    def assert_brought(self, added):
+        payload = library.payload_dir(self.cfg, added["runner"], added["build"])
+        for place, name in self.PLACES.items():
+            with open(os.path.join(payload, *place.split("/")), "rb") as handle:
+                self.assertEqual(handle.read(), self.files[name])
+        self.assertEqual(sorted(os.listdir(os.path.join(payload, "D3D12"))), sorted(self.files))
+        self.assertEqual(library.get_build(self.cfg, added["runner"], added["build"])["runtimes"],
+                         {"d3d12": "payload", "d3d12_version": "1.621.0"})
+        self.assertIsNone(hosts.payload_problem(self.cfg, added["runner"], added["build"]))
+
+    def release(self, tag, data=None):
+        """A release whose program asks for 621; the D3D12 folder in it is of no use to that. Returns its zip (data)."""
+        data = data or release_zip(runner=False, extra=[("alder-win64/alder.exe", pe_builder.runner_pe(
+            "LARP", ALDER_ID + tag.encode(), sdk_version=621))])
+        shutil.rmtree(os.path.join(self.root, "gh-cache"), True)
+        self.publish([release_answer(tag, ["alder-win64.zip"])], {"alder-win64.zip": data})
+        return data
+
+    def test_a_picked_program_says_so_first_and_comes_with_the_runtime(self):
+        found = library.inspect_program(self.cfg, self.exe)
+        self.assertTrue(found["ok"])
+        self.assertTrue(found["runtime"].startswith(self.SAYS), found["runtime"])
+        self.assertEqual(self.asks(library.add_picked, self.exe, version="2"), {"kind": "picked", "version": "2"})
+        self.assertEqual(library.runner_ids(self.cfg), [])
+        lines = []
+        added = library.add_picked(self.cfg, self.exe, runtime=True,
+                                   progress=lambda **fields: lines.append(fields.get("line") or ""))
+        self.assert_brought(added)
+        self.assertTrue(any("downloading https://api.nuget.org/" in line for line in lines), lines)
+        # The next one that asks for it needs no download and no word about one, and has the same files.
+        birch = self.runner_folder("birch", sdk_version=621, build_id=BIRCH_ID, d3d12=619)
+        found = library.inspect_program(self.cfg, birch)
+        self.assertEqual((found["runtime"], found["warnings"][0]), (None, (
+            "the D3D12 folder beside the program holds runtime 619, but the program asks for 621: rbench uses its own "
+            "runtime instead")))
+        self.assert_brought(library.add_picked(self.cfg, birch))
+        self.assertEqual(len(self.nuget.asked), 1)
+        # When Windows does not confirm its signature any more, a download is needed again: that is asked first.
+        self.nuget.asked.clear()
+        spruce = self.runner_folder("spruce", sdk_version=621, build_id=BIRCH_ID.replace(b"BIRCH", b"SPRUCE"))
+        with mock.patch.object(library.runtimes, "_check_folder", return_value=["it has no valid signature"]):
+            self.asks(library.add_picked, spruce)
+        self.assertTrue(library.inspect_program(self.cfg, spruce)["runtime"].startswith(self.SAYS))
+
+    def test_a_program_that_brings_the_runtime_keeps_its_own(self):
+        exe = self.runner_folder("spruce", sdk_version=621, d3d12=621)
+        self.assertIsNone(library.inspect_program(self.cfg, exe)["runtime"])
+        added = library.add_picked(self.cfg, exe)
+        self.assertEqual(library.get_build(self.cfg, added["runner"], added["build"])["runtimes"], {"d3d12": "payload"})
+        self.assertEqual(self.nuget.asked, [])
+
+    def test_a_flight_uses_it_without_the_runtime_of_the_setup(self):
+        added = library.add_picked(self.cfg, self.exe, runtime=True)
+        record = hosts.sync_host(self.cfg, added["runner"], added["build"], "shvi")
+        self.assertEqual(record["d3d12"]["source"], "payload")
+        with open(os.path.join(record["host_dir"], "D3D12", "D3D12Core.dll"), "rb") as handle:
+            self.assertEqual(handle.read(), self.files["D3D12Core.dll"])
+
+    def test_no_network_or_another_file_than_the_pinned_one_adds_nothing(self):
+        url = next(iter(self.nuget.routes))
+        good = self.nuget.routes[url]
+        for answer, why in (((503, {}, b""), "503"), ((200, {}, b"x" * len(good[2])), "SHA-256")):
+            self.nuget.add(url, *answer)
+            with self.subTest(why=why), self.assertRaises(library.Refused) as caught:
+                library.add_picked(self.cfg, self.exe, runtime=True)
+            plain, details = str(caught.exception).split(" Details: ")
+            self.assertEqual(plain, "Nothing was added: the program needs version 621 of Microsoft's Direct3D 12 "
+                                    "runtime, and rbench could not download it. Try again later.")
+            self.assertIn(why, details)
+            self.assertEqual((library.runner_ids(self.cfg), self.staging_empty()), ([], True))
+        self.nuget.add(url, *good)
+        cancel = threading.Event()
+        with self.assertRaises(fetch.Cancelled):
+            library.add_picked(self.cfg, self.exe, runtime=True, cancel=cancel, progress=lambda **_fields: cancel.set())
+        self.assertEqual((library.runner_ids(self.cfg), self.staging_empty()), ([], True))
+        self.assert_brought(library.add_picked(self.cfg, self.exe, runtime=True))
+
+    def test_a_release_says_beforehand_what_it_may_need(self):
+        self.release("v0.7.6")
+        self.assertTrue(library.list_releases(self.cfg, REPO)["runtime"].startswith(
+            "If the program needs another version of Microsoft's Direct3D 12 runtime than the setup's and does not "
+            "bring it, rbench downloads it too: version 1.621.0 ("))
+        self.assertEqual(self.asks(library.add_release, REPO), {"kind": "release", "tag": "v0.7.6"})
+        added = library.add_release(self.cfg, REPO, runtime=True)
+        self.assert_brought(added)
+        self.assertIsNone(library.list_releases(self.cfg, REPO)["runtime"], "nothing is left to download")
+        self.assertEqual(len(self.nuget.asked), 1)
+
+    def test_an_update_asks_with_what_starts_it_again(self):
+        data = release_zip()
+        self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": data})
+        runner = library.add_release(self.cfg, REPO)["runner"]
+        self.release("v0.7.7")
+        again = self.asks(library.add_release, REPO, runner_id=runner)
+        self.assertEqual(again, {"kind": "release", "tag": "v0.7.7"})
+        self.assertEqual(len(library.list_builds(self.cfg, runner)), 1)
+        self.assert_brought(library.add_release(self.cfg, REPO, runner_id=runner, tag=again["tag"], runtime=True))
+
+    def test_a_release_with_the_file_of_a_build_asks_for_no_runtime(self):
+        data = self.release("v0.7.6")
+        there = library.add_release(self.cfg, REPO, runtime=True)
+        shutil.rmtree(os.path.join(self.lib, "runtimes", "d3d12-621"))      # only the build has it still
+        self.nuget.asked.clear()
+        for tag, same in (("v0.7.6", False), ("v0.7.7", True)):
+            self.release(tag, data)
+            for options in ({"runner_id": "alder"}, {"runtime": True}):
+                with self.subTest(tag=tag, options=options):
+                    result = library.add_release(self.cfg, REPO, **options)
+                    self.assertEqual((result["build"], result["added"], "same" in result),
+                                     (there["build"], False, same))
+        self.assertEqual(self.nuget.asked, [])
+        self.assert_brought(there)
+        # Never a build without the runtime: not even when the other one is removed while this one is made.
+        copy = library.copy_payload
+
+        def removing(*args):
+            library.remove_build(self.cfg, "alder", there["build"])
+            return copy(*args)
+
+        with mock.patch.object(library, "copy_payload", removing), self.assertRaises(library.Refused):
+            library.add_release(self.cfg, REPO, runner_id="alder")
+        self.assertEqual((library.list_builds(self.cfg, "alder"), self.staging_empty()), ([], True))
 
 
 # ---------------------------------------------------------------- way 2: a release on another site
@@ -1524,6 +1870,12 @@ class OtherSites(Base):
         self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], "v1.3.0")
         library.add_release(self.cfg, self.HUB, runner_id="alder-2")
         self.assertIsNone(offered())
+        # Also when the one that is there has the same file, so that nothing is added.
+        self.publish(ff.release("v1.4.0"), ff.release("v1.3.0"), self.one("v1.0.0"))
+        self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], "v1.4.0")
+        self.publish(ff.release("v1.4.0", {"alder-win64.zip": self.files["v1.3.0"]}), host=ff.HUB, store=None)
+        self.assertFalse(library.add_release(self.cfg, self.HUB, runner_id="alder-2")["added"])
+        self.assertIsNone(offered())
 
     def test_a_site_of_another_kind_is_refused_before_it_is_asked_for_releases(self):
         self.sites.add("https://%s/api/v1/version" % ff.SITE, 404, {}, b"<html>")
@@ -1555,6 +1907,40 @@ class OtherSites(Base):
         # What was agreed to for an update is no agreement for what is added by hand.
         self.assertEqual(self.asked_for(library.add_release, self.THERE, tag="v1.0.0")["hosts"],
                          [ff.SITE, "new.example.com"])
+
+    def test_an_update_that_needs_a_further_runtime_asks_with_the_hosts_agreed_to(self):
+        fx.serve_runtime(self, self.root, pe_builder.d3d12_core_pe(621))
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        data = release_zip(runner=False, extra=[("alder-win64/alder.exe", pe_builder.runner_pe(
+            "LARP", ALDER_ID, sdk_version=621))])
+        self.publish(ff.release("v1.1.0", {"alder-win64.zip": data}), self.one("v1.0.0"))
+        asked = self.asked_for(library.add_release, self.THERE, runner_id="alder")
+        self.assertEqual(asked["again"], {"kind": "release", "tag": "v1.1.0", "hosts": [ff.SITE, ff.STORE]})
+
+    def test_a_release_with_the_file_of_a_build_is_known_once_the_update_has_read_it(self):
+        # Such a site gives no SHA-256 in its answers: a look cannot know. With a checksum file nothing is downloaded.
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        for tag, checked in (("v1.1.0", True), ("v1.2.0", False)):
+            with self.subTest(checked=checked):
+                files = {"alder-win64.zip": self.files["v1.0.0"]}
+                if checked:
+                    files["SHA256SUMS.txt"] = ("%s  alder-win64.zip\n" % sha256(files["alder-win64.zip"])).encode()
+                self.publish(ff.release(tag, files), self.one("v1.0.0"))
+                self.assertEqual(library.check_updates(self.cfg)[0]["available"], tag)
+                self.assertEqual(self.sites.paths(), ["%s/api/v1/repos/%s/releases/latest" % (ff.SITE, REPO)])
+                self.sites.asked.clear()
+                update = library.add_release(self.cfg, self.THERE, runner_id="alder")
+                said = "%s has the same file as v1.0.0" % tag
+                self.assertEqual((update["added"], update["message"]),
+                                 (False, said + ", which is in your library: nothing was added."))
+                self.assertNotIn("unchecked", update)
+                self.assertEqual(any("releases/download/%s/alder-win64.zip" % tag in path
+                                     for path in self.sites.paths()), not checked)
+                self.assertEqual([(item["available"], item["text"]) for item in library.check_updates(self.cfg)],
+                                 [(None, said)])
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 1)
 
     def test_a_look_names_the_site(self):
         self.publish(self.one("v1.0.0"))

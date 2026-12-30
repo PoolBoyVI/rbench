@@ -38,7 +38,7 @@ import os
 import re
 import shutil
 
-from . import fileio, hosts, lock, paths, runners, save, winutil
+from . import fileio, hosts, lock, paths, runners, save, savefinder, winutil
 
 TITLE_ID = runners.TITLE_ID
 SCHEMA = "rbench-play-backup-1"
@@ -54,7 +54,7 @@ KEEP_MAIN = 15                          # and of a main save: as many for each o
 KEEP_BYTES = 1024 * 1024 * 1024         # KEEP of them together no more than this, but always KEEP_LEAST
 KEEP_LEAST = 2
 STORAGE_BYTES = 100 * 1024 * 1024       # a larger storage\ is in no backup: it would leave room for only a few
-FOUND_LIMIT = 12
+FOUND_LIMIT = 24
 _STAMP = re.compile(r"^\d{8}T\d{6}Z(-\d+)?$")
 _RUNNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -246,11 +246,13 @@ def backups(cfg, who):
     return _backups_in(folder_of(cfg, who))
 
 
-def sources(cfg, runner_id):
+def sources(cfg, runner_id, look=True):
     """Saves that a save can start from: {"runners": [{"runner", "newest"}] of the other runners with a save of their
-    own, "earlier": [{"id", "runner", "newest"}] of the earlier main saves, "found": [{"path", "runner", "newest",
-    "copy"}] of the game's data folders rbench can see}. The newest save comes first; in found those come last that
-    are no choice to offer first: what a Play once made of another save (copy), and a game that has only just begun."""
+    own, "earlier": [{"id", "runner", "newest"}] of the earlier main saves, "found": [{"path", "where", "runner",
+    "newest", "copy"}] of the data folders on this PC (savefinder.folders), "looking": whether more may be found in a
+    moment}. The newest save comes first; in found those come last that are no choice to offer first: what a Play once
+    made of another save (copy), a game that has only just begun, and what lies in a folder of backups. look: False
+    leaves found empty, for a question about other things."""
     def by_time(item):
         return (item["newest"] or {}).get("utc") or ""
 
@@ -262,16 +264,17 @@ def sources(cfg, runner_id):
         if os.path.basename(folder) != now and (newest or _backups_in(folder)):
             earlier.append({"id": os.path.basename(folder), "runner": _session(folder).get("runner"),
                             "newest": newest})
-    for entry in save.find_data_folders(cfg):
-        slots = save.list_slots(entry["path"])
+    for entry in savefinder.folders(cfg) if look else []:
+        slots = entry["slots"]
         if slots:
             copy = entry.get("play_start") in ("benchmark", "folder")
-            late = copy or all(slot["warning"] or slot["problems"] for slot in slots)
-            found.append((not late, {"path": entry["path"], "runner": entry["runner"], "copy": copy, "newest": {
-                "title": slots[0]["title"], "utc": slots[0]["utc"]}}))
+            backup = entry["source"] == savefinder.FOUND and "backup" in entry["path"].lower()
+            late = copy or backup or all(slot["warning"] or slot["problems"] for slot in slots)
+            found.append((not late, {"path": entry["path"], "where": entry["where"], "runner": entry["runner"],
+                                     "copy": copy, "newest": {"title": slots[0]["title"], "utc": slots[0]["utc"]}}))
     found.sort(key=lambda item: (item[0], by_time(item[1])), reverse=True)
     return {"runners": sorted(own, key=by_time, reverse=True), "earlier": sorted(earlier, key=by_time, reverse=True),
-            "found": [item for _good, item in found[:FOUND_LIMIT]]}
+            "found": [item for _good, item in found[:FOUND_LIMIT]], "looking": look and savefinder.looking()}
 
 
 def trouble(cfg, who):
@@ -315,15 +318,16 @@ def _described(cfg, who):
             "trouble": None if live else trouble(cfg, who)}
 
 
-def status(cfg, runner_id):
+def status(cfg, runner_id, look=True):
     """What the Play menu of a runner offers: {"main": the main save or None, "own": the runner's own save or None,
     "choice": the one to go on with ("main", "own" or None), "sources"}. The choice is the main save, except when the
-    user last chose the runner's own. To go on with it while there was no main save was no choice."""
+    user last chose the runner's own. To go on with it while there was no main save was no choice. look: whether to look
+    for saves on this PC, which can take a moment (sources)."""
     main, own = exists(cfg, MAIN), exists(cfg, runner_id)
     last = _read_json(os.path.join(folder_of(cfg, runner_id), CHOICE))
     chosen = own and (not main or last.get("save") == "own" and last.get("chosen") is True)
     return {"main": _described(cfg, MAIN) if main else None, "own": _described(cfg, runner_id) if own else None,
-            "choice": "own" if chosen else "main" if main else None, "sources": sources(cfg, runner_id)}
+            "choice": "own" if chosen else "main" if main else None, "sources": sources(cfg, runner_id, look)}
 
 
 # ---------------------------------------------------------------- changes

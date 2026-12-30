@@ -6,9 +6,10 @@ or a cancel.
 
 Installs replay constructed answers on the real host names (fetch's replay transport) with constructed files and
 pins of the same shape; nothing reaches the network. The graphics vendor is a stub of winutil.gpu_info (WP-D).
-One opt-in test downloads the real runtimes into a temporary folder: RBENCH_LIVE_RUNTIMES=1 (about 350 MB, only
-with the user's yes). Another compares every pin with a runner's own get-runtimes script, read only:
-RBENCH_REAL_DATA=<folder>[;<folder>...] holding that script (any name ending in .ps1 or .txt; found by its content)."""
+Two opt-in tests download the real runtimes into a temporary folder: RBENCH_LIVE_RUNTIMES=1 (about 350 MB, and the
+further Direct3D 12 runtimes; only with the user's yes). Another compares every pin with a runner's own get-runtimes
+script, read only: RBENCH_REAL_DATA=<folder>[;<folder>...] holding that script (any name ending in .ps1 or .txt; found
+by its content)."""
 import copy
 import hashlib
 import io
@@ -29,7 +30,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 
 import github_fixtures as fx  # noqa: E402
-from rbench import fetch, github, runtimes, winutil  # noqa: E402
+from rbench import fetch, github, inspect_exe, runtimes, winutil  # noqa: E402
 
 # Design 3.6-3.8 and 7.3.12 abbreviate the pins as first and last hex digits; the full values are in
 # rbench/runtimes.json (a pin file of tests/publishable-allow.txt). (item, file path): (first, last).
@@ -97,6 +98,31 @@ class RealPins(unittest.TestCase):
             value = self.items[name]["archive_sha256"].upper()
             self.assertTrue(value.startswith(first.upper()) and value.endswith(last.upper()), name)
         self.assertNotIn("archive_sha256", self.items["dlss"])
+
+    def test_the_further_direct3d_12_runtime(self):
+        # Read from the package on NuGet, whose size and SHA-512 are those of NuGet's catalogue. Its two licence texts
+        # are those of the setup's version, byte for byte.
+        self.assertEqual(list(self.pins["further"]), ["d3d12-621"])
+        item = self.pins["further"]["d3d12-621"]
+        self.assertEqual((item["version"], item["hosts"], item["signer"], item["archive_bytes"]),
+                         ("1.621.0", ["api.nuget.org"], "Microsoft Corporation", 35577910))
+        self.assertEqual(item["url"], "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/"
+                                      "microsoft.direct3d.d3d12.1.621.0.nupkg")
+        for value, (first, last) in ((item["archive_sha256"], ("560FB6B1", "F0141")),
+                                     (item["files"][0]["sha256"], ("156098A8", "048DF"))):
+            self.assertTrue(value.startswith(first) and value.endswith(last), value)
+        core, *licences = self.items["d3d12"]["files"]
+        self.assertEqual(({key: item["files"][0][key] for key in ("path", "name")}, item["files"][1:]),
+                         ({key: core[key] for key in ("path", "name")}, licences))
+        self.assertEqual({sdk: found["version"] for sdk, found in runtimes.further(self.pins).items()},
+                         {621: "1.621.0"})
+
+    def test_the_notices_and_the_guide_name_every_version(self):
+        for name in ("NOTICE.md", os.path.join("docs", "user-guide.md")):
+            with open(os.path.join(os.path.dirname(HERE), name), encoding="utf-8") as handle:
+                text = handle.read()
+            for item in list(self.items.values()) + list(self.pins["further"].values()):
+                self.assertIn(item["version"], text, name)
 
     def test_installed_names_are_the_runners_names(self):
         names = {name: [entry["name"] for entry in item["files"]] for name, item in self.items.items()}
@@ -182,6 +208,30 @@ class CheckPins(unittest.TestCase):
             runtimes.check_pins({"schema": "other"})
 
 
+    def test_a_further_runtime_is_one_more_entry_and_as_strict_as_the_first(self):
+        def entry(version="1.622.0", **changes):
+            return dict(copy.deepcopy(self.pins["further"]["d3d12-621"]), version=version, **changes)
+
+        pins = copy.deepcopy(self.pins)
+        pins["further"]["d3d12-622"] = entry()
+        self.assertEqual(sorted(runtimes.further(runtimes.check_pins(pins))), [621, 622])
+        for name, item, why in (
+                ("d3d12-722", entry("1.722.1-preview"), "a released"), ("d3d12-622", entry("1.623.0"), "a released"),
+                ("d3d12-620", entry("1.620.3"), "the setup has"), ("dlss-622", entry(), "a released"),
+                ("d3d12-622", entry(hosts=["api.nuget.org", "github.com"]), "must be those of d3d12"),
+                ("d3d12-622", entry(signer=None), "must be those of d3d12"),
+                ("d3d12-622", entry(license={"name": "another"}), "must be those of d3d12"),
+                ("d3d12-622", entry(archive_bytes=None), "no archive_bytes"),
+                ("d3d12-622", entry(archive_sha256=None), "archive_sha256"),
+                ("d3d12-622", entry(url="https://api.nuget.example/x.nupkg"), "not an HTTPS address"),
+                ("d3d12-622", entry(files=[]), "no files")):
+            with self.subTest(name=name, why=why):
+                pins = copy.deepcopy(self.pins)
+                pins["further"][name] = item
+                with self.assertRaisesRegex(runtimes.PinError, why):
+                    runtimes.check_pins(pins)
+
+
 # ---------------------------------------------------------------- constructed runtimes
 
 def zip_bytes(entries):
@@ -198,20 +248,20 @@ class Constructed:
     through a release redirect (the chain fixtures)."""
 
     def __init__(self, folder):
-        self.files = {"d3d12": {}, "dlss": {}, "streamline": {}}
+        self.files = {"d3d12": {}, "dlss": {}, "streamline": {}, "d3d12-621": {}}
         real = runtimes.load_pins()
-        for name, item in real["items"].items():
+        for name, item in dict(real["items"], **real["further"]).items():
             for entry in item["files"]:
                 kind = "MZ" if entry["name"].endswith(".dll") else "text"
                 self.files[name][entry["path"]] = ("%s constructed %s %s\n" % (kind, name, entry["path"])).encode() * 50
-        self.nupkg = zip_bytes(dict(self.files["d3d12"], **{
+        self.nupkg, self.nupkg_621 = (zip_bytes(dict(self.files[name], **{
             "[Content_Types].xml": b"<Types/>", "microsoft.direct3d.d3d12.nuspec": b"<package/>",
-            "build/native/bin/x64/d3d12SDKLayers.dll": b"MZ not wanted"}))
+            "build/native/bin/x64/d3d12SDKLayers.dll": b"MZ not wanted"})) for name in ("d3d12", "d3d12-621"))
         self.streamline_zip = zip_bytes(dict(self.files["streamline"], **{
             "bin/x64/sl.nis.dll": b"MZ not wanted", "docs/ProgrammingGuide.md": b"not wanted",
             "../outside-but-never-read.txt": b"extract_files reads only the pinned entries"}))
         pins = copy.deepcopy(real)
-        for name, item in pins["items"].items():
+        for name, item in dict(pins["items"], **pins["further"]).items():
             item["signer"] = None
             for entry in item["files"]:
                 data = self.files[name][entry["path"]]
@@ -220,6 +270,7 @@ class Constructed:
                     entry["bytes"] = len(data)
         pins["items"]["d3d12"]["archive_sha256"] = sha(self.nupkg)
         pins["items"]["d3d12"]["archive_bytes"] = len(self.nupkg)
+        pins["further"]["d3d12-621"].update(archive_sha256=sha(self.nupkg_621), archive_bytes=len(self.nupkg_621))
         pins["items"]["streamline"]["archive_sha256"] = sha(self.streamline_zip)
         pins["items"]["streamline"]["archive_bytes"] = len(self.streamline_zip)
         self.pins_path = os.path.join(folder, "pins.json")
@@ -229,6 +280,8 @@ class Constructed:
 
     def routes(self, replay):
         replay.add_chain(fx.chain("nuget-d3d12"), self.nupkg)
+        replay.add(self.pins["further"]["d3d12-621"]["url"], 200, {"Content-Length": str(len(self.nupkg_621))},
+                   self.nupkg_621)
         replay.add_chain(fx.chain("streamline-release"), self.streamline_zip)
         base = self.pins["items"]["dlss"]["base"]
         for path, data in self.files["dlss"].items():
@@ -463,6 +516,128 @@ class Failures(InstallBase):
         self.assertEqual(self.install(["dlss"])["dlss"]["status"], "installed")
         self.assertEqual(sorted(os.listdir(self.folder("dlss"))), ["LICENSE.txt", "nvngx_dlss.dll"])
         self.assert_clean()
+
+
+class Further(InstallBase):
+    """Another version of the Direct3D 12 runtime, which only a runner that asks for it makes rbench download."""
+
+    def bring(self, **options):
+        return runtimes.install_further(self.cfg, 621, pins=self.pins, **options)
+
+    def words(self, asked=None, sure=False, pins=None):
+        return runtimes.further_words(self.cfg, asked, sure, pins or runtimes.load_pins())
+
+    def test_it_is_downloaded_once_and_checked_as_the_first_is(self):
+        lines = []
+        folder, item = self.bring(progress=lambda **fields: lines.append(fields.get("line") or ""))
+        self.assertEqual(folder, os.path.join(self.cfg["library_dir"], "runtimes", "d3d12-621", "1.621.0"))
+        self.assertEqual((item["version"], sorted(os.listdir(folder))),
+                         ("1.621.0", ["D3D12Core.dll", "LICENSE-CODE.txt", "LICENSE.txt"]))
+        with open(os.path.join(folder, "D3D12Core.dll"), "rb") as handle:
+            self.assertEqual(handle.read(), self.made.files["d3d12-621"]["build/native/bin/x64/D3D12Core.dll"])
+        self.assertIn("installed and verified", lines[-1])
+        self.assertEqual(self.asked_hosts(), {"api.nuget.org"})
+        asked = len(self.replay.asked)
+        self.assertEqual(self.bring()[0], folder)
+        self.assertEqual(len(self.replay.asked), asked, "the one that is there is taken")
+        with open(os.path.join(folder, "D3D12Core.dll"), "ab") as handle:
+            handle.write(b"changed")
+        self.bring()
+        self.assertEqual(len(self.replay.asked), asked + 1, "one that was changed is not")
+        self.assert_clean()
+
+    def test_the_setup_and_the_checks_do_not_speak_of_it(self):
+        self.install(["d3d12"])
+        self.bring()
+        for found in (runtimes.runtimes_status(self.cfg, self.pins, "amd"),
+                      runtimes.verify_runtimes(self.cfg, self.pins, "amd")):
+            self.assertEqual(sorted(found), ["d3d12", "dlss", "streamline"])
+            self.assertTrue(found["d3d12"]["verified"])
+        self.assertEqual(runtimes.runtime_paths(self.cfg, self.pins, "amd")["d3d12_dir"], self.folder("d3d12"))
+        self.assertIsNone(self.words(621, pins=self.pins), "and what was verified stays known")
+        with self.assertRaises(ValueError):
+            self.install(["d3d12-621"])
+
+    def test_what_is_wrong_with_the_download_leaves_nothing(self):
+        url = self.pins["further"]["d3d12-621"]["url"]
+        for body, words in ((b"x" * len(self.made.nupkg_621), "SHA-256"), (b"short", "bytes")):
+            self.replay.add(url, 200, {"Content-Length": str(len(body))}, body)
+            with self.subTest(words=words), self.assertRaisesRegex(runtimes.InstallError, words):
+                self.bring()
+        self.replay.add(url, 200, {}, self.made.nupkg_621)
+        signed = dict(self.pins, further={"d3d12-621": dict(self.pins["further"]["d3d12-621"], signer="Example")})
+        with mock.patch.object(fetch, "signer_of", return_value={"status": "valid", "code": 0, "signer": "Other"}), \
+                self.assertRaisesRegex(runtimes.InstallError, "is signed by Other, not by Example"):
+            runtimes.install_further(self.cfg, 621, pins=signed)
+        cancel = threading.Event()
+        with self.assertRaises(fetch.Cancelled):
+            self.bring(cancel=cancel, progress=lambda **fields: cancel.set())
+        self.assertEqual(os.listdir(os.path.join(self.cfg["library_dir"], "runtimes", "d3d12-621")), [])
+        self.assert_clean()
+
+    def test_two_runners_at_once_download_it_once(self):
+        ends, cancel = {}, threading.Event()
+        cancel.set()
+
+        def another(name, **options):
+            try:
+                ends[name] = self.bring(**options)[0]
+            except fetch.Cancelled:
+                ends[name] = "cancelled"
+
+        second = threading.Thread(target=another, args=("second",), kwargs={"agreed": False}, daemon=True)
+        third = threading.Thread(target=another, args=("third",), kwargs={"cancel": cancel}, daemon=True)
+
+        def while_the_first_runs(**_fields):
+            if second.ident is None:
+                second.start()
+                third.start()
+                third.join(30)
+                ends["then"] = dict(ends)
+
+        first = self.bring(progress=while_the_first_runs)[0]
+        second.join(30)
+        self.assertEqual(ends, {"third": "cancelled", "then": {"third": "cancelled"}, "second": first},
+                         "the second waits and is asked nothing, and a cancel ends the waiting")
+        self.assertEqual(len(self.replay.asked), 1)
+
+    def test_what_the_user_reads_before_it(self):
+        rest = ("version 1.621.0 (35.6 MB) from api.nuget.org. Licence: Microsoft DirectX Agility SDK licence "
+                "(LICENSE.txt and LICENSE-CODE.txt in the package).")
+        needs = "The program needs version 621 of Microsoft's Direct3D 12 runtime"
+        self.assertEqual(self.words(621, sure=True), needs + " and does not bring it. rbench downloads it too: " + rest)
+        self.assertEqual(self.words(621), needs + ". If it does not bring it, rbench downloads it too: " + rest)
+        self.assertEqual(self.words(), "If the program needs another version of Microsoft's Direct3D 12 runtime than "
+                                       "the setup's and does not bring it, rbench downloads it too: " + rest)
+        self.assertEqual([self.words(620), self.words(640)], [None, None], "the setup's, and one rbench cannot get")
+        pins = runtimes.load_pins()
+        pins["further"]["d3d12-622"] = dict(pins["further"]["d3d12-621"], version="1.622.0", archive_bytes=36000000)
+        self.assertIn(": version 1.621.0 (35.6 MB) or 1.622.0 (36.0 MB) from api.nuget.org. ", self.words(pins=pins))
+        folder = self.bring()[0]
+        self.assertEqual([self.words(621, pins=self.pins), self.words(pins=self.pins)], [None, None],
+                         "nothing is downloaded any more")
+        with open(os.path.join(folder, "D3D12Core.dll"), "ab") as handle:
+            handle.write(b"changed")
+        self.assertIn(needs, self.words(621, pins=self.pins), "a file that was changed is downloaded again")
+
+    def test_without_his_yes_nothing_is_downloaded(self):
+        self.assertIsNone(self.bring(agreed=False))
+        folder = self.bring()[0]
+        self.assertEqual(self.bring(agreed=False)[0], folder)
+        # Damaged, and yet of the same size and time: only its hash tells.
+        path = os.path.join(folder, "D3D12Core.dll")
+        with open(path, "rb") as handle:
+            data = handle.read()
+        stamp = os.stat(path)
+        with open(path, "wb") as handle:
+            handle.write(data[:-1] + bytes([data[-1] ^ 1]))
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertIsNone(self.words(621, pins=self.pins))
+        self.assertIsNone(self.bring(agreed=False))
+        self.assertIn("rbench downloads it too", self.words(621, pins=self.pins), "from now on it says so")
+        self.assertEqual(len(self.replay.asked), 1)
+        self.bring()
+        self.assertEqual((len(self.replay.asked), self.words(621, pins=self.pins)), (2, None))
 
 
 class Signers(InstallBase):
@@ -788,6 +963,18 @@ class LiveDownload(unittest.TestCase):
                          {"d3d12": "installed", "dlss": "installed", "streamline": "installed"}, result)
         checked = runtimes.verify_runtimes(cfg, vendor="nvidia")
         self.assertTrue(all(entry["verified"] for entry in checked.values()), checked)
+
+    def test_the_real_further_runtimes_are_what_the_pins_say(self):
+        # Also the signature of each D3D12Core.dll, which only Windows can check: python -I tests/test_runtimes.py
+        # LiveDownload.test_the_real_further_runtimes_are_what_the_pins_say (about 40 MB each, from NuGet alone).
+        folder = tempfile.mkdtemp(prefix="rbench-live-further-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.addCleanup(fetch.set_transport, fetch.set_transport(None))
+        for sdk in runtimes.further():
+            with self.subTest(sdk=sdk):
+                path, _item = runtimes.install_further({"library_dir": folder}, sdk)
+                self.assertEqual(inspect_exe.sdk_version_of_runtime(os.path.join(path, "D3D12Core.dll")), sdk)
+                self.assertIsNone(runtimes.further_words({"library_dir": folder}, sdk))
 
 
 if __name__ == "__main__":

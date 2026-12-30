@@ -8,6 +8,7 @@ r"""Build a runner from its repository's source with the user's own tools (desig
     preflight(cfg, toolchain=None)       -> git, rustup/cargo, MSVC, dxc.exe, free disk (nothing is installed)
     explain_failure(step, output, code)  -> (kind, plain sentence) for a failed command
     source_words(files)                  -> {cause, headline, advice}: a source rbench cannot build, in plain words
+    sdk_asked(files, build_rs)           -> the Direct3D 12 runtime the program will ask for, told by its source
     running(cfg)                         -> runner ids with a source build in progress
 
 The ref is resolved to a commit first (the newest release tag by default, else the default branch head; a typed
@@ -30,7 +31,12 @@ because the project says where it fetches from):
 Every command runs unelevated in a Job object, so Cancel ends the whole tree (cargo, rustc, the linker). Output is
 streamed to the progress callback (line, compiled, total) and to <runner>\logs\build-<utc>.log, which is kept. A
 failure is explained in plain words (explain_failure) and nothing enters builds\ unless the program passed the
-detection, carries the build id that was set, and its payload is complete. Standard library only.
+detection, carries the build id that was set, and its payload is complete. A program that will ask for a Direct3D 12
+runtime rbench does not have is refused before that (runtime_refusal), in the plan and again from the checkout. One that
+rbench can download (runtimes.further) is fetched before cargo runs, when the build does not bring it by itself: the
+plan's notice names it, and a build without that yes asks (library.RuntimeNeeded). What a build that added nothing
+leaves (source\, target\, logs\) stays for the next try, which is much faster with it; the user sees it on the Runners
+tab and can remove it there (library.source_leftovers). Standard library only.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -38,13 +44,14 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
 import threading
 import time
 
-from . import fetch, github, inspect_exe, library, runners, winutil
+from . import fetch, github, inspect_exe, library, runners, runtimes, winutil
 
 PLAN_SCHEMA = "app-source-plan-1"
 TARGET = "x86_64-pc-windows-msvc"
@@ -53,6 +60,7 @@ MIN_FREE_BYTES = 5 << 30
 MIN_MSVC = (14, 28)
 LOG_TAIL_LINES = 50
 MAX_REPO_FILE = 4 << 20
+MAX_LOOKED = 12                    # source files of each sort that a plan reads to learn the Direct3D 12 version
 EXPORT_MARK = "/EXPORT:D3D12SDKVersion"
 BUILD_ID_ENV = re.compile(r"rerun-if-env-changed=([A-Z][A-Z0-9_]*_BUILD_ID)\b")
 COMPILING = re.compile(r"^\s*Compiling\s+\S+")
@@ -74,6 +82,7 @@ INSTALLERS = {"git": "https://git-scm.com/download/win", "rustup": "https://rust
               "dxc": "https://developer.microsoft.com/windows/downloads/windows-sdk/"}
 CREATE_SUSPENDED = 0x00000004
 SKIP_FOLDERS = {".git", "target", "node_modules", ".github", "docs"}
+OWN_CODE = {"src", "tests", "examples", "benches"}      # a crate's folders whose .rs files do not run while it is built
 
 _lock = threading.RLock()
 _running = {}                      # runner id -> repo, builds of this process
@@ -343,15 +352,15 @@ def _toml_string(text, section, key):
 MAIN_RS = "src/main.rs"
 
 
-def _crate_folder(build_rs):
-    return build_rs.rsplit("/", 1)[0] if "/" in build_rs else ""
+def _crate_prefix(build_rs):
+    """What the paths of the crate of this build.rs begin with: its folder and a slash, or nothing at the top."""
+    return build_rs[:-len("build.rs")]
 
 
 def _builds_a_program(files, build_rs):
     """Whether the crate of this build.rs builds a program: it has src/main.rs (listed in `files`, read or not),
     or its Cargo.toml names a [[bin]]."""
-    folder = _crate_folder(build_rs)
-    prefix = folder + "/" if folder else ""
+    prefix = _crate_prefix(build_rs)
     if prefix + MAIN_RS in files:
         return True
     manifest = files.get(prefix + "Cargo.toml") or ""
@@ -447,6 +456,179 @@ def source_refusal(files, problems, repo, ref):
                                     "%s at %s: %s" % (repo, ref, "; ".join(problems)))
 
 
+# ---- which Direct3D 12 runtime the program will ask for
+# The line that makes the export build.rs names: #[no_mangle] pub static D3D12SDKVersion: u32 = 621; also with the name
+# of a constant, or in an atomic (the same bytes in the program). What stands there is what the built program exports.
+SDK_STATIC = re.compile(r"\bstatic\s+(?:mut\s+)?D3D12SDKVersion\s*:[^=;]+=([^;]+);")
+SDK_NUMBER = re.compile(r"^(\d[\d_]*?)_?(?:[iu](?:8|16|32|64|size))?$")
+SDK_ATOMIC = re.compile(r"^(?:\w+::)*Atomic\w+::new\((.*)\)$", re.S)
+SDK_NAME = re.compile(r"^(?:\w+::)*[A-Za-z_]\w*$")
+LIKELY = re.compile(r"(?i)(agility|d3d12|sdk|/main\.rs$)[^/]*$")
+RUNTIME_FILE = "d3d12core.dll"
+SDK_OLDEST = 600                   # a smaller number is hardly a version of the runtime, but another constant
+# In a build script: it may put the runtime beside the program (the two exports and a linker's d3d12.dll are none).
+RUNTIME_MARK = re.compile(r'(?i)d3d12core|agility|microsoft\.direct3d|["/\\]d3d12["/\\]|\bd3d12\w*::')
+RUNTIME_CRATE = re.compile(r'(?im)^name\s*=\s*"[^"]*agility')
+OWN_PACKAGE = re.compile(r'(?m)^name = "([^"]+)"\r?\nversion = .*\n(?!source)')    # in Cargo.lock: the project's own
+COMMENT = re.compile(r"(^|\s)(?://[^\n]*|/\*.*?\*/)", re.M | re.S)
+TESTS = re.compile(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{.*", re.S)
+
+
+def _code(text):
+    """Rust text without its comments (an address in a string keeps its //) and the tests at its end: what gets into
+    the program."""
+    return TESTS.sub("", COMMENT.sub(r"\1", text))
+
+
+def _module(path):
+    """The name by which other Rust files know a file: its own, its folder's for a mod.rs, its crate's for a lib.rs."""
+    parts = path[:-len(".rs")].split("/")
+    above = {"mod": 2, "lib": 3}.get(parts[-1], 1)
+    return parts[-above if len(parts) >= above else -1].replace("-", "_")
+
+
+def _crate_of(path):
+    """What the paths of the crate of this Rust file begin with (_crate_prefix): all before its src folder, else the
+    file's own folder."""
+    before, src, _rest = ("/" + path).rpartition("/src/")
+    return ((before if src else ("/" + path).rpartition("/")[0]) + "/")[1:]
+
+
+def _constant(text, path, files, depth=0):
+    """The number that the text of a Rust constant stands for in the file path, or None: the number itself, or the name
+    of a constant of the same file, else of the module that it or the file's `use` names. Every module on the way must
+    be in the project: a crate from elsewhere can have a name in it that a file here has too."""
+    text = re.sub(r"\s+as\s+\w+$", "", text.strip())
+    atomic = SDK_ATOMIC.match(text)
+    text = atomic.group(1).strip() if atomic else text
+    if SDK_NUMBER.match(text):
+        return int(SDK_NUMBER.match(text).group(1).replace("_", ""))
+    if depth > 3 or not SDK_NAME.match(text):
+        return None
+    *modules, name = text.split("::")
+    defined = re.compile(r"\bconst\s+%s\s*:[^=;]+=([^;]+);" % name)
+    code, places = _code(files[path]), [path]
+    if set(modules) - {"self"} or not defined.search(code):
+        for used in [] if modules else re.findall(r"\buse\s+([^;]+);", code):
+            last = re.search(r"(\w+)::(?:\{[^{}]*)?\b%s\b" % name, used)       # use first::last::{OTHER, name};
+            modules += [re.search(r"\w+", used).group(), last.group(1)] if last else []
+        modules = [module for module in modules if module not in ("crate", "self", "super")]
+        rust = {other: _module(other) for other in files if other.endswith(".rs")}
+        places = [other for other in rust if modules and rust[other] == modules[-1]]
+        if not set(modules) <= set(rust.values()):
+            return None
+    values = {_constant(value, other, files, depth + 1) for other in places
+              for value in defined.findall(_code(files[other]))}
+    return values.pop() if len(values) == 1 else None
+
+
+def sdk_asked(files, build_rs):
+    """(number, file) of the Direct3D 12 runtime that the program of this build.rs will ask for: the line of its source
+    that makes the export. None when it cannot be told for sure: no such line, two that differ, a value that is worked
+    out or is no version, or a line in src/bin/, which may be another program's. The runner's own crate counts first: a
+    library beside it may have the line for its own tests. A crate that builds a program has it for that program."""
+    own = _crate_prefix(build_rs)
+    rust = [path for path in sorted(files) if path.endswith(".rs")]
+    for group in ([path for path in rust if path.startswith(own + "src/")],
+                  [path for path in rust if not (OWN_CODE - {"src"}) & set(path.split("/")[:-1]) and (
+                      _crate_of(path) == own or not _builds_a_program(files, _crate_of(path) + "build.rs"))]):
+        found = [(None if "/src/bin/" in "/" + path else _constant(value, path, files), path) for path in group
+                 if "D3D12SDKVersion" in files[path] for value in SDK_STATIC.findall(_code(files[path]))]
+        if found:
+            number = found[0][0]
+            return found[0] if {other for other, _path in found} == {number} and (number or 0) >= SDK_OLDEST else None
+    return None
+
+
+def _called(paths, files):
+    """The crates and modules that these Rust files name (the first word of a::b), as far as files has their text."""
+    return {name for path in paths for name in re.findall(r"(?<![\w:])(\w+)::", _code(files.get(path) or ""))}
+
+
+def _scripts(paths, files):
+    """Those of the paths that run while cargo builds: the .rs files outside the folders of a crate's own code, those
+    that a build.rs of files names, and the crates of the project that one of these calls."""
+    named = {posixpath.normpath(_crate_prefix(path) + name) for path, text in files.items()
+             if path.split("/")[-1] == "build.rs" for name in re.findall(r'"([^"\n]+\.rs)"', text)}
+    rust = [path for path in paths if path.endswith(".rs")]
+    found = {path for path in rust if path in named or not OWN_CODE & set(path.split("/")[:-1])}
+    called = _called(found, files)
+    crates = tuple(_crate_of(path) + "src/" for path in rust if path.endswith("src/lib.rs") and _module(path) in called)
+    return [path for path in rust if path in found or path.startswith(crates)]
+
+
+def _may_bring_runtime(files):
+    """Whether the build itself may put a D3D12 folder beside the program (cargo's folder for it is a build script's to
+    write into): the project holds the runtime's file, a build script speaks of it, or a crate is named after it. A
+    script may also call a crate of the project that is not among _scripts, because its folder has another name."""
+    lock, scripts = files.get("Cargo.lock") or "", _scripts(files, files)
+    unread = _called(scripts, files) & {name.replace("-", "_") for name in OWN_PACKAGE.findall(lock)}
+    return any(path.lower().endswith(RUNTIME_FILE) for path in files) or bool(RUNTIME_CRATE.search(lock)) \
+        or bool(unread - {_module(path) for path in scripts if path.endswith("src/lib.rs")}) \
+        or any(RUNTIME_MARK.search(_code(files[path])) for path in scripts)
+
+
+def runtime_missing(files, build_rs, target_dir):
+    """(number, file) as sdk_asked tells it, when that runtime will surely not lie beside the program after the build.
+    None when the number cannot be told for sure, and when the right runtime may lie there, because
+    library.plan_payload then takes that one: a build script may put it there, or it is there from an earlier build."""
+    asked = sdk_asked(files, build_rs) if build_rs else None
+    beside = os.path.join(target_dir, TARGET, "release", library.D3D12_FOLDER, library.D3D12_CORE)
+    if not asked or _may_bring_runtime(files) or inspect_exe.sdk_version_of_runtime(beside) == asked[0]:
+        return None
+    return asked
+
+
+def runtime_refusal(files, build_rs, target_dir, repo, ref):
+    """The refusal of a source whose program would ask for a Direct3D 12 runtime that rbench does not have, as one text,
+    or None. A build takes many minutes, and library.plan_payload would only then refuse the program."""
+    asked = runtime_missing(files, build_rs, target_dir)
+    problem = library.runtime_problem(asked[0]) if asked else None
+    if not problem:
+        return None
+    return inspect_exe.with_details("rbench does not build this source, because it could not use the program: %s."
+                                    % problem, "%s at %s: D3D12SDKVersion is %d in %s" % (repo, ref, *asked))
+
+
+def _runtime_files(files, listed, build_rs, read):
+    """What else of the commit runtime_refusal needs before the clone, {path: text}: the likely files of the runner's
+    own crate up to the one with the export's line, and the file of the constant it names. Only when it is another
+    runtime than the setup's also the build scripts and the rest of the files with a likely name. {} when that is too
+    much to read one by one: the checkout is looked at anyway, before anything is built. listed: the commit's paths;
+    read(path): a file's text."""
+    rust = [path for path in listed if path.endswith(".rs") and not SKIP_FOLDERS & set(path.split("/")[:-1])]
+    own = _crate_prefix(build_rs) + "src/"
+    likely = sorted((path for path in rust if path.startswith(own)),
+                    key=lambda path: (not LIKELY.search(path), path.count("/"), path))[:MAX_LOOKED]
+    more, line = {}, None
+    for path in likely:
+        more[path] = read(path)
+        line = SDK_STATIC.search(_code(more[path]))
+        if line:
+            break
+    if not line:
+        return {}
+    if sdk_asked(dict(files, **more), build_rs) is None:
+        name = ([""] + re.findall(r"\w+", re.sub(r"\sas\s+\w+", "", line.group(1))))[-1]
+        if not name:                                    # nothing that names a number, as in a text to be filled in
+            return {}
+        words = {word for text in _code(more[path]).splitlines() if name in text for word in re.findall(r"\w+", text)}
+        for other in [other for other in rust if _module(other) in words and other not in more][:MAX_LOOKED]:
+            more[other] = read(other)
+    asked = sdk_asked(dict(files, **more), build_rs)
+    if not asked:
+        return {}
+    if asked[0] == library.pinned_d3d12_version():
+        return more
+    scripts = _scripts(rust, files)
+    if len(scripts) > 3 * MAX_LOOKED:
+        return {}
+    for other in [path for path in likely if LIKELY.search(path)] + scripts:
+        if other not in more and not files.get(other):
+            more[other] = read(other)
+    return dict(more, **{path: "" for path in listed if path.lower().endswith(RUNTIME_FILE)})
+
+
 def _wanted(path):
     name = path.split("/")[-1]
     return name in ("build.rs", "Cargo.toml") or path in ("rust-toolchain.toml", "rust-toolchain", "Cargo.lock")
@@ -463,33 +645,42 @@ def remote_files(repo, commit, cancel=None):
     folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in paths if path.endswith("build.rs")}
     paths = [path for path in paths if not path.endswith("Cargo.toml") or (
         path.rsplit("/", 1)[0] if "/" in path else "") in folders]
-    # Which crates build a program is told by the tree alone: src/main.rs is listed, never read.
+    # Which crates build a program is told by the tree alone: that src/main.rs is there.
     files = {(folder + "/" if folder else "") + MAIN_RS: "" for folder in folders
              if (folder + "/" if folder else "") + MAIN_RS in listed}
-    for path in sorted(paths):
+
+    def read(path):
         fetch.check_cancel(cancel)
-        files[path] = site.file_at(repo, commit, path, MAX_REPO_FILE, cancel).decode("utf-8", "replace")
+        return site.file_at(repo, commit, path, MAX_REPO_FILE, cancel).decode("utf-8", "replace")
+
+    for path in sorted(paths):
+        files[path] = read(path)
+    runner = _exporting(files)
+    if len(runner) == 1:
+        try:
+            files.update(_runtime_files(files, [path for path in listed if path], runner[0], read))
+        except (github.GitHubError, fetch.FetchError):
+            pass                                # the plan holds without them, and the checkout has them all
     return files
 
 
 def local_files(folder):
-    """The same files from a checkout."""
+    """The same files from a checkout, with all of its Rust source (runtime_refusal)."""
     files = {}
     for root, dirs, names in os.walk(folder):
         dirs[:] = sorted(name for name in dirs if name not in SKIP_FOLDERS)
         relative_root = os.path.relpath(root, folder).replace("\\", "/")
         for name in names:
             path = name if relative_root == "." else relative_root + "/" + name
-            if _wanted(path):
+            if name.lower() == RUNTIME_FILE:
+                files[path] = ""                                            # listed, not read
+            elif _wanted(path) or name.endswith(".rs"):
                 try:
                     with open(os.path.join(root, name), "r", encoding="utf-8", errors="replace") as handle:
                         files[path] = handle.read(MAX_REPO_FILE)
                 except OSError:
                     continue
     folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in files if path.endswith("build.rs")}
-    for crate in folders:
-        if os.path.isfile(os.path.join(folder, *(crate.split("/") if crate else []), "src", "main.rs")):
-            files[(crate + "/" if crate else "") + MAIN_RS] = ""         # listed, not read
     return {path: text for path, text in files.items() if not path.endswith("Cargo.toml") or (
         path.rsplit("/", 1)[0] if "/" in path else "") in folders}
 
@@ -605,19 +796,22 @@ def env_text(plan):
     return shown
 
 
-def notice(repo):
-    """What the user reads before he agrees to a build of this repository."""
+def notice(repo, runtime=None):
+    """What the user reads before he agrees to a build of this repository. runtime: what runtimes.further_words says of
+    the Direct3D 12 runtime that rbench may download for it."""
     host = github.host_of(repo)
     return ("Building runs this project's own build scripts on this PC with your rights; build only projects you "
-            "trust.%s git downloads from %s, rustup from static.rust-lang.org and cargo from crates.io."
-            % (" rbench does not check who is behind %s." % host if host else "", github.site_name(repo)))
+            "trust.%s git downloads from %s, rustup from static.rust-lang.org and cargo from crates.io.%s"
+            % (" rbench does not check who is behind %s." % host if host else "", github.site_name(repo),
+               " " + runtime if runtime else ""))
 
 
 def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
     """What a source build of repo at ref would do, before anything is downloaded (POST /api/runners/source/plan):
     {schema, repo, ref, ref_kind, commit, package, bin, build_id_env, toolchain, toolchain_installed, crates, flags,
     flags_hash, key, runner, runner_exists, source_dir, target_dir, log_dir, clone_url, commands, env, needs,
-    preflight, ready, warnings, already, made_epoch: the time at which the ref was read}."""
+    preflight, ready, warnings, already, notice, runtime: what the notice says of a further Direct3D 12 runtime, or
+    None, made_epoch: the time at which the ref was read}."""
     repo, made = github.parse_repo(repo), time.time()
     github.site(repo).meet()
     github.site(repo).refuse_moved(repo)
@@ -644,6 +838,12 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
     checks = preflight(cfg, found["toolchain"], env, run_vswhere)
     runner_id = runner_for_repo(cfg, repo)
     folder = os.path.join(library.runners_root(cfg), runner_id)
+    refusal = runtime_refusal(files, found["build_rs"], os.path.join(folder, "target"), repo, ref_name)
+    if refusal:
+        raise library.Refused(refusal)
+    asked = sdk_asked(files, found["build_rs"]) if found["build_rs"] else None
+    runtime = runtimes.further_words(cfg, asked and asked[0], sure=bool(
+        runtime_missing(files, found["build_rs"], os.path.join(folder, "target"))))
     source = os.path.join(folder, "source")
     fhash = flags_hash(FLAGS, found["toolchain"], found["package"])
     key = "src-%s-%s" % (commit[:12], fhash)
@@ -660,7 +860,7 @@ def plan(cfg, repo, ref=None, env=None, run_vswhere=True, cancel=None):
         "dxc": checks["tools"].get("dxc"), "needs": checks["needs"], "preflight": checks["items"],
         "ready": checks["ok"], "warnings": warnings, "made_epoch": made,
         "already": os.path.isdir(os.path.join(folder, "builds", key)),
-        "notice": notice(repo),
+        "notice": notice(repo, runtime), "runtime": runtime,
     }
     result["commands"] = commands(result)
     result["env"] = env_text(result)
@@ -829,7 +1029,7 @@ class _Log:
 def _register(runner_id, repo):
     with _lock:
         if runner_id in _running:
-            raise library.Busy("a source build of %s is already running" % runner_id)
+            raise library.Busy("a source build of %s is already running, or what one left is being removed" % runner_id)
         _running[runner_id] = repo
 
 
@@ -893,12 +1093,12 @@ def checked_plan(plan):
             "clone_url": github.site(repo).clone_url(repo)}
 
 
-def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vswhere=True):
+def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vswhere=True, runtime=False):
     """Run a plan (from plan(), confirmed by the user) and add the result as build src-<commit12>-<flags6> of the
     repository's runner. execute(argv, cwd, env, on_line, cancel) -> exit code runs one command (run_command, a
     Job object, by default; tests replay recorded outputs). A failure raises SourceBuildError with a plain sentence,
     the kept log and its last lines; Cancel raises fetch.Cancelled. Nothing enters builds\\ unless everything
-    passed."""
+    passed. runtime: the user has read the notice's words on a further Direct3D 12 runtime (library.add_picked)."""
     if not isinstance(plan, dict) or plan.get("schema") != PLAN_SCHEMA:
         raise library.LibraryError("not a source build plan (make one with plan_source first)")
     execute = execute or run_command
@@ -924,12 +1124,12 @@ def build(cfg, plan, progress=None, cancel=None, execute=None, env=None, run_vsw
     with library.activity("building %s" % repo):
         _register(runner_id, repo)
         try:
-            return _build(cfg, work, runner_id, folder, progress, cancel, execute, env)
+            return _build(cfg, work, runner_id, folder, progress, cancel, execute, env, runtime)
         finally:
             _unregister(runner_id)
 
 
-def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
+def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env, runtime):
     started = time.monotonic()
     os.makedirs(folder, exist_ok=True)
     if not os.path.isfile(os.path.join(folder, "runner.json")):
@@ -978,6 +1178,23 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
                                        step=step["step"])
             return lines
 
+        def fetched(take, wanted):
+            """take: library.further_runtime or library.take_runtime, for what is wanted. The box gets its lines and not
+            its bytes, because the box's bar counts the crates."""
+            def lines_of(line=None, **_bytes):
+                if line:
+                    log.write(line)
+                    _report(progress, line=line)
+
+            try:
+                return take(cfg, wanted, None if runtime else {"kind": "rebuild", "ref": work["ref"]}, lines_of, cancel)
+            except fetch.Cancelled:
+                log.write("cancelled by the user")
+                raise
+            except library.LibraryError as error:
+                log.write("failed: %s" % error)
+                raise
+
         for step in commands(work):
             if step["step"] in ("fetch-crates", "build", "toolchain"):
                 continue
@@ -1001,6 +1218,13 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
             message = source_refusal(files, found["problems"], work["repo"], work["ref"])
             log.write("failed: %s" % message)
             raise SourceBuildError(message, kind="not-a-runner", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        message = runtime_refusal(files, found["build_rs"], work["target_dir"], work["repo"], work["ref"])
+        if message:
+            log.write("failed: %s" % message)
+            raise SourceBuildError(message, kind="runtime", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        missing = runtime_missing(files, found["build_rs"], work["target_dir"])
+        if missing and missing[0] in runtimes.further():
+            fetched(library.further_runtime, missing[0])        # before the build: it may fail, or need the user's yes
         warnings = list(work.get("warnings") or [])
         for name in ("package", "bin", "build_id_env", "toolchain"):
             if work.get(name) and found[name] != work[name]:
@@ -1039,6 +1263,7 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
             message = "The program built cannot be used: %s." % "; ".join(payload_plan["problems"])
             log.write("failed: %s" % message)
             raise SourceBuildError(message, kind="payload", log=log.path, tail=log.tail[-LOG_TAIL_LINES:])
+        brought = fetched(library.take_runtime, payload_plan)
         fetch.check_cancel(cancel)
         stage = library.new_staging(cfg)
         payload = os.path.join(stage, "payload")
@@ -1057,7 +1282,7 @@ def _build(cfg, work, runner_id, folder, progress, cancel, execute, base_env):
         record = {"schema": library.BUILD_SCHEMA, "runner": None, "key": key, "label": library.build_label(source, exe),
                   "profile": detection["profile"], "source": source, "exe": exe, "payload": tree,
                   "payload_tree_sha256": tree["tree_sha256"], "shader_replace": shaders,
-                  "runtimes": {"d3d12": payload_plan["d3d12"]}, "warnings": warnings, "added_utc": library._now()}
+                  "runtimes": brought, "warnings": warnings, "added_utc": library._now()}
         runner_source = {"kind": "github-source", "repo": work["repo"], "ref": work["ref"]}
         fetch.check_cancel(cancel)
         existing = os.path.isfile(os.path.join(folder, "runner.json"))

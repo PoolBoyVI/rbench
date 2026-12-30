@@ -1133,8 +1133,11 @@ class Bases:
         return None
 
 
-def _verdict_words(verdict):
-    return str(verdict or "invalid").replace("_", " ")
+def _verdict_words(cells):
+    """What is wrong with a run, in the word of its badge (RB.verdictBadge): it failed, was aborted or did not end;
+    else its verdict."""
+    ended = {"failed": "failed", "aborted": "was aborted", DID_NOT_END: "did not end"}.get(cells.get("status"))
+    return ended or "is " + str(cells.get("verdict") or "invalid").replace("_", " ")
 
 
 def _why(base, entry, zone):
@@ -1146,9 +1149,9 @@ def _why(base, entry, zone):
     if not words["together"]:
         why.append(words["text"])
     if entry["run"].get("verdict") not in VALID:
-        why.append("This run is %s: Compare would leave it out." % _verdict_words(entry["run"].get("verdict")))
+        why.append("This run %s: Compare would leave it out." % _verdict_words(entry["run"]))
     if base["kind"] == "run" and base["verdict"] not in VALID:
-        why.append("The base run is %s: Compare would leave it out." % _verdict_words(base["verdict"]))
+        why.append("The base run %s: Compare would leave it out." % _verdict_words(base["run"]))
     capped = _capped_zones(entry) | base["capped"]
     if capped and (zone is None or zone in capped):     # a run row: any of its zones, or of the base's
         why.append(CAPPED)
@@ -1211,7 +1214,7 @@ def _cell(entry, zone, ident):
     """The cell of a column in a run row (zone None) or in a zone row."""
     place = _COND_PLACE.get(ident)
     if place is not None:
-        return entry["cond"][place]
+        return report.shown_condition(report.KEY_FIELDS[place], entry["cond"][place])
     level = COLUMN[ident]["level"]
     if zone is None:
         if level == "zone":

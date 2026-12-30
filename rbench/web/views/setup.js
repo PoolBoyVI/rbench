@@ -317,8 +317,10 @@
 
   function slotTable(slots, onPick) {
     // Never suggested: an autosave, a brand-new save, a broken slot, and the played-on copy of a save that a
-    // "Play once" started from (choosing it by accident would replace the benchmark save with a changed one).
-    let chosen = slots.find(s => !s.autosave && !s.warning && !s.played_copy && !(s.problems || []).length) || null;
+    // "Play once" started from (choosing it by accident would replace the benchmark save with a changed one). A slot
+    // made with a runner of rbench comes before the newest of another launcher, which may stand in a mission.
+    const good = slots.filter(s => !s.autosave && !s.warning && !s.played_copy && !(s.problems || []).length);
+    let chosen = good.find(s => !["chosen", "found"].includes(s.source)) || good[0] || null;
     const warned = h("div", {class: "mt10"});
     const pick = s => { chosen = s; fill(warned, s && s.warning ? RB.statusLine("warn", "Brand-new save", s.warning) : null); onPick(s); };
     const rows = slots.map((s, i) => {
@@ -401,6 +403,8 @@
         useReady) : null,
       readySlot,
       slots.length ? slotTable(slots, s => { chosen = s; }) : null,
+      data.looking ? h("p", {class: "small mt8"}, "rbench is still looking for saves on this PC. If yours is missing, "
+        + "open this step again in a moment.") : null,
       // Only while no benchmark save is in use: with one in use, slots that are all "do not use" are no problem.
       !data.usable && !active ? h("div", {class: "banner mt12"}, RB.icon("info", 18), h("div", {class: "t"},
         h("div", null, "No usable save? rbench needs a manual save made in free roam, outside a mission."),

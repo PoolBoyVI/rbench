@@ -64,6 +64,7 @@ ROUTES = (
     ("GET", "/api/readiness", "readiness"),
     ("GET", "/api/runners", "runners_list"),
     ("GET", "/api/runners/running", "runners_running"),
+    ("GET", "/api/runners/leftovers", "runners_leftovers"),
     ("POST", "/api/runners/inspect", "runners_inspect"),
     ("POST", "/api/runners", "runners_add"),
     ("POST", "/api/runners/check-updates", "runners_check_updates"),
@@ -75,6 +76,7 @@ ROUTES = (
     ("POST", "/api/runners/<id>/update", "runner_update"),
     ("PUT", "/api/runners/<id>", "runner_put"),
     ("DELETE", "/api/runners/<id>/builds/<key>", "runner_remove_build"),
+    ("DELETE", "/api/runners/<id>/leftover", "runner_remove_leftover"),
     ("DELETE", "/api/runners/<id>", "runner_remove"),
     ("POST", "/api/runners/<id>/open-folder", "runner_open_folder"),
     ("POST", "/api/runners/<id>/clear-cache", "runner_clear_cache"),
@@ -822,6 +824,10 @@ class Api:
                           "runner": runner})
         return {"programs": found, "fake": self.fake}
 
+    def runners_leftovers(self, params, query, body):
+        """What builds from source left behind without adding anything (library.source_leftovers), with its size."""
+        return {"leftovers": _module("library").source_leftovers(self.cfg)}
+
     def runners_inspect(self, params, query, body):
         body = _need_dict(body)
         path = _text(body, "path")
@@ -832,6 +838,8 @@ class Api:
                                                   shader else None)
 
     def runners_add(self, params, query, body):
+        """Start adding a runner. runtime in the body, here and in runner_update: true when the user has read which
+        further Direct3D 12 runtime rbench downloads for it (library.add_picked)."""
         library = _module("library")
         body = _need_dict(body)
         kind = body.get("kind")
@@ -844,7 +852,7 @@ class Api:
             if not os.path.isabs(path) or not os.path.isfile(path):
                 raise ApiError("invalid", "path must name the runner's program (.exe)")
             return self._start("unpack", library.add_picked, self.cfg, path, name=name, shader_dir=shader,
-                               version=_optional_text(body, "version"))
+                               version=_optional_text(body, "version"), runtime=body.get("runtime") is True)
         if kind == "release":
             repo = _module("github").parse_repo(_text(body, "repo"))
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
@@ -857,7 +865,8 @@ class Api:
                     result={"runner": None, "build": "rel-%s-0123abcd" % (tag or "v1.2.0"), "repo": repo}))
             named_by = _optional_text(body, "named_by")
             return self._start("download", library.add_release, self.cfg, repo, tag=tag, asset=asset, exe=exe,
-                               hosts=_hosts(body), named_by=named_by and _module("github").parse_repo(named_by))
+                               hosts=_hosts(body), named_by=named_by and _module("github").parse_repo(named_by),
+                               runtime=body.get("runtime") is True)
         if kind == "source":
             plan = body.get("plan")
             if not isinstance(plan, dict) or not plan.get("repo"):
@@ -866,7 +875,7 @@ class Api:
                 return self._start("build", tasks.simulated(what="the source build of %s" % plan.get("repo"),
                                                             compiled=True, result={"build": plan.get("key"),
                                                                                    "runner": plan.get("runner")}))
-            return self._start("build", library.add_source, self.cfg, plan)
+            return self._start("build", library.add_source, self.cfg, plan, runtime=body.get("runtime") is True)
         raise ApiError("invalid", "kind must be picked, release or source")
 
     def runners_check_updates(self, params, query, body):
@@ -949,6 +958,7 @@ class Api:
         runner_id = params["id"]
         record = self._library_runner(runner_id)
         kind = body.get("kind") or "release"
+        runtime = body.get("runtime") is True
         self._refuse_during_job("Updating a runner")
         source = record.get("source") or {}
         repo = source.get("repo")
@@ -957,7 +967,7 @@ class Api:
             if not original or not os.path.isfile(original):
                 raise ApiError("not_found", "the program this runner was picked from is no longer there")
             return self._start("unpack", library.add_picked, self.cfg, original, runner_id=runner_id,
-                               version=_optional_text(body, "version"), runner=runner_id)
+                               version=_optional_text(body, "version"), runtime=runtime, runner=runner_id)
         if kind not in ("release", "rebuild"):
             raise ApiError("invalid", "kind must be release, rebuild or picked")
         if not repo:
@@ -970,7 +980,7 @@ class Api:
         if kind == "release":
             tag = body.get("tag") if isinstance(body.get("tag"), str) and body.get("tag") else None
             return self._start("download", library.add_release, self.cfg, repo, tag=tag, runner_id=runner_id,
-                               hosts=_hosts(body), runner=runner_id)
+                               hosts=_hosts(body), runtime=runtime, runner=runner_id)
         ref = body.get("ref") if isinstance(body.get("ref"), str) and body.get("ref") else None
         if ref is None:
             built = [build for build in library.list_builds(self.cfg, runner_id)
@@ -985,7 +995,7 @@ class Api:
 
         def rebuild(progress=None, cancel=None):
             plan = library.plan_source(cfg, repo, ref)
-            return library.add_source(cfg, plan, progress=progress, cancel=cancel)
+            return library.add_source(cfg, plan, progress=progress, cancel=cancel, runtime=runtime)
 
         return self._start("build", rebuild, runner=runner_id)
 
@@ -1026,6 +1036,14 @@ class Api:
         self._refuse_during_move("Removing a runner")
         _module("library").remove_runner(self.cfg, params["id"])
         self._runners_changed(params["id"])
+        return {}
+
+    def runner_remove_leftover(self, params, query, body):
+        self._refuse_during_move("Removing what a source build left")
+        try:
+            _module("library").remove_leftover(self.cfg, params["id"])
+        finally:                    # also when it failed: a page that was opened meanwhile did not get it in its list
+            self._runners_changed(params["id"])
         return {}
 
     def runner_open_folder(self, params, query, body):
@@ -1076,7 +1094,9 @@ class Api:
         return _module("firstrun")._play_runner(self.cfg, {"runner": runner, "build": build})
 
     def runner_playthrough(self, params, query, body):
-        return _module("playthrough").status(self.cfg, self._saves_runner(params["id"])[0])
+        """look=1: also look for saves on this PC to start from (the Play menu); it can take a moment."""
+        return _module("playthrough").status(self.cfg, self._saves_runner(params["id"])[0],
+                                             _flag(self.query_value(query, "look")))
 
     def runner_playthrough_act(self, params, query, body):
         """save: main (the one all runners share) or own (this runner's). action: play (start: null goes on with it,
@@ -1106,7 +1126,7 @@ class Api:
             if action == "restore":
                 firstrun._refuse_if_busy(self.cfg, self.registry, "Restoring a save")
                 playthrough.restore(self.cfg, who, body.get("backup"))
-                return playthrough.status(self.cfg, runner)
+                return playthrough.status(self.cfg, runner, look=False)
             if action == "open":
                 if not playthrough.exists(self.cfg, who):
                     raise ApiError("not_found", "there is no such save yet")
@@ -1328,7 +1348,7 @@ class Api:
     def compare(self, params, query, body):
         body = _need_dict(body)
         picked = self._compare_dirs(body)
-        data = _module("report").compare_data([folder for _id, folder in picked],
+        data = _module("report").compare_page([folder for _id, folder in picked],
                                               include_invalid=_flag(body.get("include_invalid")))
         if isinstance(data, dict):
             data = dict(data, picked=[run_id for run_id, _folder in picked])

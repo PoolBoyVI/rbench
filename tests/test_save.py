@@ -301,7 +301,8 @@ class DataFolderTest(Case):
         self.assertEqual(found["20261220T180000Z-alder"]["play_start"], "benchmark")
         self.assertIsNone(found["20261220T190000Z-alder"]["play_start"])
         from rbench import firstrun
-        slots = firstrun.scan_slots(self.cfg)["slots"]
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": "", "APPDATA": ""}):      # not this PC's own saves
+            slots = firstrun.scan_slots(self.cfg)["slots"]
         copies = [slot for slot in slots if slot.get("played_copy")]
         self.assertTrue(copies)
         self.assertTrue(all(slot["poor_choice"] and slot["play_start"] == "benchmark" for slot in copies))

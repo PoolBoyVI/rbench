@@ -264,6 +264,124 @@ class Analysis(unittest.TestCase):
         self.assertNotIn("crates/render/Cargo.toml", files)
 
 
+NEWER = 640                                     # a Direct3D 12 runtime that rbench does not have
+AGILITY = "apps/larp/src/agility.rs"
+EXPORT = "#[unsafe(no_mangle)]\n#[used]\npub static D3D12SDKVersion: u32 = %s;\n"
+NO_RUNTIME = ("the program asks for version 640 of the Direct3D 12 runtime, and rbench has only 620 and 621. If a "
+              "release holds the program with its D3D12 folder, add that (Download release). If not, set the runner up "
+              "with its own launcher or installer, then add the program from that folder with Pick program: rbench "
+              "uses the D3D12 folder that lies beside it there")
+
+
+def with_files(**named):
+    """REPO_FILES with other source files: named by the last part of their path."""
+    places = {"agility": AGILITY, "main": "apps/larp/src/main.rs", "parts": "crates/parts/src/lib.rs",
+              "gpu": "crates/render/src/draw.rs", "script": "apps/larp/build.rs", "tests": "apps/larp/tests/gpu.rs",
+              "probe": "apps/larp/src/bin/probe.rs", "viewer": "tools/viewer/src/main.rs"}
+    return dict(REPO_FILES, **{places[name]: text for name, text in named.items()})
+
+
+class RuntimeAskedFor(unittest.TestCase):
+    """The Direct3D 12 runtime that a project's program will ask for, read from its source before a build."""
+
+    def asked(self, **named):
+        found = source_build.sdk_asked(with_files(**named), "apps/larp/build.rs")
+        return found and found[0]
+
+    def test_the_number_in_the_line_that_makes_the_export(self):
+        self.assertEqual(source_build.sdk_asked(with_files(agility=EXPORT % NEWER), "apps/larp/build.rs"),
+                         (NEWER, AGILITY))
+        for text in ("#[no_mangle] pub static D3D12SDKVersion: u32 = 640;", "    pub static mut D3D12SDKVersion : "
+                     "u32=640_u32 ;", "pub(crate) static D3D12SDKVersion: AtomicU32 = AtomicU32::new(640);",
+                     "pub static D3D12SDKVersion: std::sync::atomic::AtomicU32 =\n    std::sync::atomic::AtomicU32"
+                     "::new(640); // 1.640.2", "/// once 620\n// pub static D3D12SDKVersion: u32 = 620;\n"
+                     + EXPORT % NEWER, "const SDK: u32 = 640;\n" + EXPORT % "SDK",
+                     "const SDK: usize = 640;\n" + EXPORT % "SDK as u32"):
+            with self.subTest(text=text):
+                self.assertEqual(self.asked(main=text), NEWER)
+
+    def test_a_constant_of_another_file(self):
+        parts = "pub mod x;\npub const D3D12_SDK: u32 = 640;\n"
+        self.assertEqual(self.asked(agility=EXPORT % "parts::D3D12_SDK", parts=parts), NEWER)
+        for use in ("parts::D3D12_SDK", "crate::{gpu, parts::{x, D3D12_SDK}}"):
+            self.assertEqual(self.asked(agility="use %s;\n%s" % (use, EXPORT % "D3D12_SDK"), parts=parts), NEWER, use)
+        self.assertEqual(self.asked(agility=EXPORT % "crate::draw::SDK", gpu="pub const SDK: u32 = FIRST;\npub const "
+                                    "FIRST: u32 = 640;", parts="pub const SDK: u32 = 1;"), NEWER)
+
+    def test_what_cannot_be_told_for_sure_is_left_to_the_build(self):
+        for named in ({}, {"agility": EXPORT % "version()"}, {"agility": EXPORT % "SDK"}, {"agility": EXPORT % "SDK",
+                      "gpu": "const SDK: u32 = 640;", "parts": "const SDK: u32 = 620;"},
+                      {"agility": EXPORT % NEWER, "main": EXPORT % 620},
+                      {"agility": "// " + EXPORT.splitlines()[2] % NEWER}, {"tests": EXPORT % NEWER},
+                      {"agility": 'extern "C" { static D3D12SDKVersion: u32; }'},
+                      {"agility": EXPORT % "A", "main": "const A: u32 = B; const B: u32 = A;"},
+                      # A crate from elsewhere has the constant, and a file of the project one of the same name.
+                      {"agility": "use d3d12_rt::SDK;\n" + EXPORT % "SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": "use d3d12_rt::*;\n" + EXPORT % "SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": EXPORT % "d3d12_rt::draw::SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": EXPORT % "parts::SDK", "parts": "pub const SDK: u32 = 17;"},
+                      # The line is not the runner's: an old one, one for tests, or that of another program.
+                      {"agility": "/* The old way:\n%s*/\nd3d12_rt::export!(620);" % (EXPORT % NEWER)},
+                      {"agility": "#[cfg(test)]\nmod tests {\n%s}\n" % (EXPORT % NEWER)},
+                      {"probe": EXPORT % NEWER}, {"viewer": EXPORT % NEWER}):
+            with self.subTest(named=named):
+                self.assertIsNone(self.asked(**named))
+        # A library beside the runner has the line for its own tests: the runner's own says what counts.
+        self.assertEqual(self.asked(agility=EXPORT % NEWER, gpu=EXPORT % 620), NEWER)
+        self.assertEqual(self.asked(gpu=EXPORT % NEWER), NEWER, "the runner's own crate has none")
+
+    def refusal(self, files, target="no-such-folder"):
+        return source_build.runtime_refusal(files, "apps/larp/build.rs", target, REPO, "v0.7.6")
+
+    def test_the_refusal_says_what_to_do(self):
+        self.assertEqual(self.refusal(with_files(agility=EXPORT % NEWER)), (
+            "rbench does not build this source, because it could not use the program: %s. Details: %s at v0.7.6: "
+            "D3D12SDKVersion is 640 in %s") % (NO_RUNTIME, REPO, AGILITY))
+        self.assertIsNone(self.refusal(with_files(agility=EXPORT % 620)))
+        self.assertIsNone(self.refusal(REPO_FILES), "not told by the source")
+
+    def test_a_build_that_may_bring_the_runtime_itself_goes_on(self):
+        newer = with_files(agility=EXPORT % NEWER)
+        copies = BUILD_RS.replace("}\n", '    copy("vendor/D3D12/", out.join("D3D12"));\n}\n')
+        for more in ({"vendor/bin/x64/D3D12Core.dll": ""}, {"apps/larp/build.rs": copies},
+                     {"crates/render/build.rs": 'fn main() { fetch("Microsoft.Direct3D.D3D12"); }'},
+                     {"apps/larp/build/copy.rs": 'const FILE: &str = "D3D12Core.dll";'},
+                     {"apps/larp/build.rs": BUILD_RS + '#[path = "src/bring.rs"] mod bring;',
+                      "apps/larp/src/bring.rs": "// \nconst AGILITY: &str = env!(\"X\");"},
+                     {"Cargo.lock": REPO_FILES["Cargo.lock"] + '\n[[package]]\nname = "some-agility-sdk"\n'}):
+            with self.subTest(more=more):
+                self.assertIsNone(self.refusal(dict(newer, **more)))
+        # The build script calls a crate that does it: one of the project, or one from elsewhere with such a name.
+        calls = BUILD_RS.replace("}\n", "    %s::bring();\n}\n")
+        lock = REPO_FILES["Cargo.lock"] + '\n[[package]]\nname = "build-support"\nversion = "0.1.0"\n\n[[package]]\n' \
+            'name = "winres"\nversion = "0.1.0"\nsource = "registry+https://example.org"\n'
+        bring = 'mod %s;\npub fn bring() { copy("%s"); }'
+        for more in ({"apps/larp/build.rs": calls % "build_support",
+                      "crates/build-support/src/lib.rs": bring % ("fetch", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "build_support", "crates/build-support/src/lib.rs": "mod fetch;",
+                      "crates/build-support/src/fetch.rs": bring % ("x", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "build_support", "Cargo.lock": lock,        # its folder: support
+                      "crates/support/src/lib.rs": bring % ("fetch", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "d3d12_redist"}):
+            with self.subTest(more=more):
+                self.assertIsNone(self.refusal(dict(newer, **more)))
+        self.assertIsNotNone(self.refusal(dict(newer, **{
+            "apps/larp/build.rs": calls % "winres::new();\n    build_support", "Cargo.lock": lock,
+            "crates/build-support/src/lib.rs": bring % ("icon", "alder.ico")})), "crates that bring something else")
+        # What every such project has in its build script brings nothing.
+        plain = ("//! The D3D12 loader finds the Agility SDK's D3D12Core.dll by these.\n" + BUILD_RS
+                 + 'const LATE: &str = "cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll"; // the agility way\n')
+        self.assertIsNotNone(self.refusal(dict(newer, **{"apps/larp/build.rs": plain})))
+        # It lies beside the program from an earlier build: the next one takes it (library.plan_payload).
+        target = tempfile.mkdtemp(prefix="rb-src-target-")
+        self.addCleanup(shutil.rmtree, target, True)
+        beside = os.path.join(target, "x86_64-pc-windows-msvc", "release", "D3D12", "D3D12Core.dll")
+        pe_builder.write_file(beside, pe_builder.d3d12_core_pe(620))
+        self.assertIsNotNone(self.refusal(newer, target))
+        pe_builder.write_file(beside, pe_builder.d3d12_core_pe(NEWER))
+        self.assertIsNone(self.refusal(newer, target))
+
+
 class ServerBase(ToolsBase):
     def setUp(self):
         super().setUp()
@@ -280,6 +398,7 @@ class ServerBase(ToolsBase):
             self.serve_tree(commit, REPO_FILES)
 
     def serve_tree(self, commit, files):
+        shutil.rmtree(os.path.join(self.root, "gh-cache"), True)        # else the tree asked for before is taken
         entries = [{"path": path, "type": "blob", "mode": "100644"} for path in sorted(files)]
         entries.append({"path": "apps", "type": "tree", "mode": "040000"})
         self.server.add("/api/repos/%s/git/trees/%s?recursive=1" % (REPO, commit), 200, {},
@@ -389,6 +508,48 @@ class Plans(ServerBase):
     def test_unknown_repository(self):
         with self.assertRaises(github.NotFound):
             source_build.plan(self.cfg, "example-owner/missing", env=self.env, run_vswhere=False)
+
+    def read(self):
+        """The Rust files of the commit that the plan asked for, in order."""
+        raw = "/%s/raw/%s/" % (REPO, TAG_COMMIT)
+        return [path[len(raw):] for _method, path, _headers in self.server.requests
+                if path.startswith(raw) and path.endswith(".rs")]
+
+    def test_a_runtime_rbench_does_not_have_is_refused_before_anything_is_downloaded(self):
+        # Live: a project was built for minutes, and then rbench turned the program down for its Direct3D 12 version.
+        others = {"apps/larp/src/%s.rs" % name: "fn x() {}\n" for name in ("audio", "zone")}
+        files = dict(with_files(agility="use parts::SDK;\n" + EXPORT % "SDK", parts="pub const SDK: u32 = 640;\n"),
+                     **others)
+        self.serve_tree(TAG_COMMIT, files)
+        with self.assertRaises(library.Refused) as caught:
+            self.plan()
+        self.assertEqual(str(caught.exception), (
+            "rbench does not build this source, because it could not use the program: %s. Details: %s at v0.7.6: "
+            "D3D12SDKVersion is 640 in %s") % (NO_RUNTIME, REPO, AGILITY))
+        self.assertFalse(os.path.isdir(os.path.join(self.lib, "runners")))
+        # A runtime that rbench has: no more is read than the file that says so.
+        self.serve_tree(TAG_COMMIT, dict(files, **{AGILITY: EXPORT % 620}))
+        del self.server.requests[:]
+        self.assertTrue(self.plan()["commit"])
+        self.assertEqual(self.read(), ["apps/larp/build.rs", "desktop/src-tauri/build.rs", AGILITY])
+
+    def test_a_plan_that_is_not_sure_of_the_runtime_leaves_it_to_the_checkout(self):
+        newer = with_files(agility=EXPORT % NEWER)
+        for more in ({"vendor/D3D12/D3D12Core.dll": "MZ"},                      # the project brings it, it seems
+                     {"apps/larp/build/copy.rs": 'const FILE: &str = "D3D12Core.dll";'},
+                     {"apps/larp/build.rs": BUILD_RS + "use build_support::bring;",
+                      "crates/build-support/src/lib.rs": 'pub fn bring() { copy("D3D12Core.dll"); }'},
+                     {AGILITY: 'const LINE: &str = "pub static D3D12SDKVersion: u32 = {};";'},    # it has no number
+                     {"apps/larp/src/main.rs": EXPORT % 620},                   # which of the two is not known
+                     {"tools/%d.rs" % index: "fn main() {}" for index in range(40)}):       # too many to read
+            with self.subTest(more=sorted(more)[:2]):
+                self.serve_tree(TAG_COMMIT, dict(newer, **more))
+                self.assertEqual(self.plan()["package"], "larp")
+        # A file that cannot be read: the plan is made of the others, as before.
+        self.serve_tree(TAG_COMMIT, newer)
+        self.server.add("/%s/raw/%s/%s" % (REPO, TAG_COMMIT, AGILITY), 500, {}, b"")
+        plan = self.plan()
+        self.assertEqual((plan["package"], plan["warnings"]), ("larp", []))
 
 
 class OtherSites(ToolsBase):
@@ -782,11 +943,13 @@ class Builds(ServerBase):
 class Leaving(Replay):
     """A replay that leaves something else behind than a build that can be added: a second program that could be
     the runner in the checkout ("two"), no program ("nothing"), a runner that delay-loads its controller file
-    ("late"), or a program that is no runner ("other")."""
+    ("late"), a program that is no runner ("other"), a source that says that its program will ask for a runtime rbench
+    does not have ("asks"), or such a program, alone ("newer") or with the runtime beside it ("brings"). sdk: the
+    version of that runtime; with one that rbench can download the last three can be added."""
 
-    def __init__(self, test, what):
-        super().__init__(test)
-        self.what = what
+    def __init__(self, test, what, sdk=NEWER, **options):
+        super().__init__(test, **options)
+        self.what, self.sdk = what, sdk
 
     def __call__(self, argv, cwd, env, on_line, cancel):
         code = super().__call__(argv, cwd, env, on_line, cancel)
@@ -796,6 +959,14 @@ class Leaving(Replay):
             for name, text in (("build.rs", BUILD_RS), ("Cargo.toml", '[package]\nname = "other"\n'),
                                ("src/main.rs", "fn main() {}\n")):
                 pe_builder.write_file(os.path.join(argv[-1], "apps", "other", *name.split("/")), text)
+        elif step == "clone" and self.what == "asks":
+            pe_builder.write_file(os.path.join(argv[-1], *AGILITY.split("/")), EXPORT % self.sdk)
+        elif step == "build" and (self.what in ("newer", "brings") or self.sdk != NEWER):
+            pe_builder.write_file(program, pe_builder.runner_pe("LARP", (
+                "LIMITALDER-BUILD-ID:%s;" % env["ALDER_BUILD_ID"]).encode("ascii"), sdk_version=self.sdk))
+            if self.what == "brings":
+                pe_builder.write_file(os.path.join(os.path.dirname(program), "D3D12", "D3D12Core.dll"),
+                                      pe_builder.d3d12_core_pe(self.sdk))
         elif step == "build" and self.what == "nothing":
             os.remove(program)
         elif step == "build" and self.what == "late":
@@ -807,13 +978,8 @@ class Leaving(Replay):
         return code
 
 
-class BuildRefusals(ServerBase):
-    """A build whose result cannot be added says so as the other ways of adding a runner do: what is the case, what
-    to do, then the technical reasons. The tools are taken as found (Preflight has their tests), so that these
-    builds are replayed on every system."""
-
-    INSTEAD = ("Add a release instead (Download release), or build it yourself and pick the program in your build's "
-               "folder (Pick program).")
+class Replayed(ServerBase):
+    """The tools are taken as found (Preflight has their tests), so that these builds are replayed on every system."""
 
     def setUp(self):
         super().setUp()
@@ -825,6 +991,17 @@ class BuildRefusals(ServerBase):
             "msvc_version": "14.44.35207", "sdk_version": "10.0.26100.0"})
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def replay(self, replay, **more):
+        return source_build.build(self.cfg, self.plan_, execute=replay, env=self.env, run_vswhere=False, **more)
+
+
+class BuildRefusals(Replayed):
+    """A build whose result cannot be added says so as the other ways of adding a runner do: what is the case, what
+    to do, then the technical reasons."""
+
+    INSTEAD = ("Add a release instead (Download release), or build it yourself and pick the program in your build's "
+               "folder (Pick program).")
 
     def refused(self, what):
         with self.assertRaises(source_build.SourceBuildError) as caught:
@@ -874,6 +1051,269 @@ class BuildRefusals(ServerBase):
         self.assertTrue(plain.endswith("or add the release's main Windows zip (Download release)."), plain)
         self.assertTrue(details.startswith("the program built is not a runner rbench can fly: no D3D12SDKVersion "
                                            "export"), details)
+
+    def test_a_checkout_that_asks_for_a_runtime_rbench_does_not_have_is_not_built(self):
+        # The plan did not know it (its files could not be read, say): nothing is built for minutes in vain.
+        replay = Leaving(self, "asks")
+        with self.assertRaises(source_build.SourceBuildError) as caught:
+            self.replay(replay)
+        self.assertEqual([step for step, *_rest in replay.calls], ["clone", "checkout", "verify"])
+        self.assertEqual((caught.exception.kind, str(caught.exception)), ("runtime", (
+            "rbench does not build this source, because it could not use the program: %s. Details: %s at v0.7.6: "
+            "D3D12SDKVersion is 640 in %s") % (NO_RUNTIME, REPO, AGILITY)))
+        with open(caught.exception.log, encoding="utf-8") as handle:
+            self.assertIn("failed: %s" % caught.exception, handle.read())
+
+    def test_a_built_program_that_asks_for_a_runtime_rbench_does_not_have(self):
+        text, kind, _log = self.refused("newer")
+        self.assertEqual((kind, text), ("payload", "The program built cannot be used: %s." % NO_RUNTIME))
+
+    def test_a_build_that_puts_the_runtime_beside_its_program_is_added(self):
+        bring = BUILD_RS.replace("}\n", '    copy("D3D12Core.dll", out);\n}\n')
+        with mock.patch.dict(REPO_FILES, {AGILITY: EXPORT % NEWER, "apps/larp/build.rs": bring}):
+            result = self.replay(Leaving(self, "brings"))
+        build = library.get_build(self.cfg, result["runner"], result["build"])
+        self.assertEqual((build["exe"]["d3d12_sdk_version"], build["runtimes"]["d3d12"]), (NEWER, "payload"))
+
+    def test_a_checkout_that_holds_the_runtime_is_built(self):
+        with mock.patch.dict(REPO_FILES, {AGILITY: EXPORT % NEWER, "vendor/x64/D3D12Core.dll": "MZ"}):
+            self.assertTrue(self.replay(Leaving(self, "brings"))["added"])
+
+
+class FurtherRuntime(Replayed):
+    """A source whose program will ask for another version of the Direct3D 12 runtime than the setup's, one that rbench
+    can download: the plan says so, and rbench fetches it before cargo runs."""
+
+    WORDS = "version 1.621.0 ("
+
+    def setUp(self):
+        super().setUp()
+        self.nuget, self.files = fx.serve_runtime(self, self.root, pe_builder.d3d12_core_pe(621))
+
+    def notice_of(self, more=(), **named):
+        self.serve_tree(TAG_COMMIT, dict(with_files(**named), **dict(more)))
+        plan = self.plan()
+        self.assertEqual(plan["notice"], source_build.notice(REPO, plan["runtime"]))
+        self.assertEqual(bool(plan["runtime"]), "api.nuget.org" in plan["notice"])
+        return plan["runtime"] and plan["runtime"].split(self.WORDS)[0]
+
+    def test_the_plans_notice_names_the_download(self):
+        needs = "The program needs version 621 of Microsoft's Direct3D 12 runtime"
+        self.assertEqual(self.notice_of(agility=EXPORT % 621),
+                         needs + " and does not bring it. rbench downloads it too: ")
+        script = {"apps/larp/build/copy.rs": 'const FILE: &str = "D3D12Core.dll";'}
+        self.assertEqual(self.notice_of(more=script, agility=EXPORT % 621),
+                         needs + ". If it does not bring it, rbench downloads it too: ")
+        self.assertEqual(self.notice_of(), "If the program needs another version of Microsoft's Direct3D 12 runtime "
+                         "than the setup's and does not bring it, rbench downloads it too: ", "nothing tells")
+        self.assertIsNone(self.notice_of(agility=EXPORT % 620), "the setup has it")
+        library.further_runtime(self.cfg, 621)
+        self.assertEqual([self.notice_of(agility=EXPORT % 621), self.notice_of()], [None, None], "it is here already")
+
+    def test_the_users_yes_reaches_the_build(self):
+        for runtime in (True, False):
+            with self.subTest(runtime=runtime), mock.patch.object(library, "_settle"), \
+                    mock.patch.object(source_build, "build", return_value={"runner": "alder"}) as build:
+                library.add_source(self.cfg, {"repo": REPO, "ref": "v0.7.6"}, runtime=runtime)
+                self.assertIs(build.call_args.kwargs["runtime"], runtime)
+
+    def built(self, replay, **options):
+        """What a build with the user's yes has added."""
+        result = self.replay(replay, runtime=True, **options)
+        payload = library.payload_dir(self.cfg, result["runner"], result["build"])
+        with open(os.path.join(payload, "D3D12", "D3D12Core.dll"), "rb") as handle:
+            self.assertEqual(handle.read(), self.files["D3D12Core.dll"])
+        with open(result["log"], encoding="utf-8") as handle:
+            return library.get_build(self.cfg, result["runner"], result["build"])["runtimes"], handle.read()
+
+    def test_it_is_fetched_before_cargo_runs(self):
+        asked, reported = [], []
+        replay = Leaving(self, "asks", sdk=621)
+
+        def execute(argv, *rest):
+            asked.append((replay.step_of(argv), len(self.nuget.asked)))
+            return replay(argv, *rest)
+
+        runtimes, log = self.built(execute, progress=lambda **fields: reported.append(fields))
+        self.assertEqual(asked, [("clone", 0), ("checkout", 0), ("verify", 0), ("fetch-crates", 1), ("build", 1)])
+        self.assertEqual((runtimes, len(self.nuget.asked)), ({"d3d12": "payload", "d3d12_version": "1.621.0"}, 1))
+        self.assertIn("downloading https://api.nuget.org/", log)
+        self.assertTrue(any("downloading https://api.nuget.org/" in fields.get("line", "") for fields in reported))
+        self.assertFalse(any("bytes" in fields for fields in reported), "the bar of a build counts crates")
+
+    def test_a_source_that_does_not_tell_is_helped_after_the_build(self):
+        self.assertEqual(self.built(Leaving(self, "newer", sdk=621))[0],
+                         {"d3d12": "payload", "d3d12_version": "1.621.0"})
+
+    def test_a_source_that_asks_for_the_setups_downloads_nothing(self):
+        result = self.replay(Leaving(self, "asks", sdk=620))
+        build = library.get_build(self.cfg, result["runner"], result["build"])
+        self.assertEqual((build["runtimes"], self.nuget.asked), ({"d3d12": "runtime"}, []))
+
+    def test_a_build_that_brings_it_has_its_own(self):
+        bring = BUILD_RS.replace("}\n", '    copy("D3D12Core.dll", out);\n}\n')
+        with mock.patch.dict(REPO_FILES, {AGILITY: EXPORT % 621, "apps/larp/build.rs": bring}):
+            self.assertEqual(self.built(Leaving(self, "brings", sdk=621))[0], {"d3d12": "payload"})
+        self.assertEqual(self.nuget.asked, [])
+
+    def test_a_rebuild_asks_before_cargo_runs(self):
+        replay = Leaving(self, "asks", sdk=621)
+        with self.assertRaises(library.RuntimeNeeded) as caught:
+            self.replay(replay)
+        self.assertEqual(caught.exception.question["again"], {"kind": "rebuild", "ref": "v0.7.6"})
+        self.assertEqual([step for step, *_rest in replay.calls], ["clone", "checkout", "verify"])
+        self.assertEqual((self.nuget.asked, source_build.running(self.cfg)), ([], set()))
+
+    def test_a_download_that_fails_or_is_cancelled_ends_it_before_cargo_runs(self):
+        url = next(iter(self.nuget.routes))
+        good, cancel = self.nuget.routes[url], threading.Event()
+        for answer, error, stop in (((503, {}, b""), library.Refused, None), (good, fetch.Cancelled, cancel)):
+            self.nuget.add(url, *answer)
+            replay = Leaving(self, "asks", sdk=621)
+            with self.subTest(error=error.__name__), self.assertRaises(error):
+                self.replay(replay, runtime=True, cancel=stop, progress=lambda line=None, **_more: (
+                    stop.set() if stop and "nuget" in str(line) else None))
+            self.assertNotIn("fetch-crates", [step for step, *_rest in replay.calls])
+            self.assertEqual(library.runner_ids(self.cfg), [])
+            self.assertEqual([left["id"] for left in library.source_leftovers(self.cfg)], ["example-runner"])
+        folder = os.path.join(self.lib, "runners", "example-runner", "logs")
+        texts = []
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                texts.append(handle.read())
+        self.assertIn("failed: Nothing was added: the program needs version 621", "".join(texts))
+        self.assertTrue("".join(texts).endswith("cancelled by the user\n"))
+
+
+class Leftovers(Replayed):
+    """What a build from source leaves behind when it adds nothing: kept for the next try, but the user sees it and can
+    remove it."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin, self.recycled = os.path.join(self.root, "bin"), []
+        self.folder = os.path.join(self.lib, "runners", "example-runner")
+        self.meanwhile = lambda: None
+
+        def trash(path):
+            self.meanwhile()
+            self.recycled.append(os.path.relpath(path, self.folder))
+            shutil.move(path, os.path.join(self.bin, str(len(self.recycled))))
+            return True
+
+        os.makedirs(self.bin)
+        patcher = mock.patch.object(library, "trash", trash)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fails(self):
+        with self.assertRaises(source_build.SourceBuildError):
+            self.replay(Replay(self, fail={"build": ("cargo-build-compile-error.txt", 101)}))
+        pe_builder.write_file(os.path.join(self.folder, "target", "x86_64-pc-windows-msvc", "part.rlib"), b"part")
+
+    def left(self):
+        found = library.source_leftovers(self.cfg)
+        self.assertTrue(all(item.pop("bytes") > 0 for item in found), found)
+        return found
+
+    HERE = {"id": "example-runner", "repo": REPO, "name": "example-runner", "in_library": False}
+
+    def test_a_failed_build_is_listed_until_the_user_removes_it(self):
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+        self.fails()
+        self.assertEqual((library.list_runners(self.cfg), self.left()), ([], [self.HERE]))
+        size = sum(os.path.getsize(os.path.join(root, name)) for root, _dirs, names in os.walk(self.folder)
+                   for name in names)
+        self.assertEqual(library.source_leftovers(self.cfg)[0]["bytes"], size)
+        self.plan_ = self.plan()                                    # another try goes on with it
+        self.assertEqual((self.plan_["runner"], self.plan_["commands"][0]["step"]), ("example-runner", "fetch"))
+        library.remove_leftover(self.cfg, "example-runner")
+        self.assertEqual((self.recycled, os.listdir(os.path.join(self.lib, "runners"))), (["."], []))
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+        self.assertEqual(source_build.running(self.cfg), set())
+        with self.assertRaises(library.UnknownRunner):
+            library.remove_leftover(self.cfg, "example-runner")
+        self.plan_ = self.plan()                                    # and without it from the beginning, to the end
+        self.assertEqual((self.plan_["runner"], self.plan_["commands"][0]["step"]), ("example-runner", "clone"))
+        self.assertTrue(self.replay(Replay(self))["added"])
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+
+    def test_a_cancelled_build_is_listed_and_one_that_runs_is_left_alone(self):
+        cancel, seen = threading.Event(), []
+
+        class Looking(Replay):
+            def __call__(inner, *args):
+                seen.append(library.source_leftovers(self.cfg))
+                with self.assertRaises(library.Busy):
+                    library.remove_leftover(self.cfg, "example-runner")
+                return super().__call__(*args)
+
+        with self.assertRaises(fetch.Cancelled):
+            self.replay(Looking(self, cancel_at="build", cancel=cancel), cancel=cancel)
+        self.assertEqual((seen, self.recycled), ([[]] * 5, []))
+        self.assertEqual(self.left(), [self.HERE])
+        # And no build begins while it is being removed, nor does another window remove it.
+        busy = []
+
+        def build():
+            for action in (lambda: self.replay(Replay(self)),
+                           lambda: library.remove_leftover(self.cfg, "example-runner")):
+                with self.assertRaises(library.Busy) as caught:
+                    action()
+                busy.append(str(caught.exception))
+
+        self.meanwhile = build
+        library.remove_leftover(self.cfg, "example-runner")
+        self.meanwhile = lambda: None
+        self.assertEqual(busy, ["a source build of example-runner is already running, or what one left is being "
+                                "removed", "Removing what a source build left is not possible while a source build "
+                                "runs, or what one left is being removed (example-runner); wait for it to finish, or "
+                                "cancel the build"])
+        self.fails()
+        for module, name, says in ((library, "run_live", True), (source_build, "running", {"example-runner"})):
+            with mock.patch.object(module, name, return_value=says), self.assertRaises(library.Busy):
+                library.remove_leftover(self.cfg, "example-runner")     # a flight, a build of another rbench
+
+    def test_a_runner_with_a_build_made_here_keeps_its_folders(self):
+        self.replay(Replay(self))
+        self.commit, self.plan_ = MAIN_COMMIT, self.plan("main")
+        with self.assertRaises(source_build.SourceBuildError):
+            self.replay(Replay(self, fail={"build": ("cargo-build-compile-error.txt", 101)}))
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+        with self.assertRaises(library.UnknownRunner):
+            library.remove_leftover(self.cfg, "example-runner")
+        self.assertEqual(self.recycled, [])
+
+    def test_a_release_added_after_it_keeps_what_is_its_own(self):
+        self.fails()
+        # The release goes into the same folder (library.add_release takes runner_for_repo's id).
+        library.write_json(os.path.join(self.folder, "runner.json"), {
+            "id": "example-runner", "display_name": "Alder", "source": {"kind": "github-release", "repo": REPO}})
+        os.makedirs(os.path.join(self.folder, "builds", "rel-v0.7.6-0123abcd", "payload"))
+        self.assertEqual(self.left(), [dict(self.HERE, in_library=True)])
+        library.remove_leftover(self.cfg, "example-runner")
+        self.assertEqual(self.recycled, ["source", "target"])
+        self.assertEqual(sorted(os.listdir(self.folder)), ["builds", "logs", "pending.json", "runner.json"])
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+
+    def test_a_folder_that_is_not_plainly_a_source_builds_is_left_alone(self):
+        self.fails()
+        shutil.copytree(self.folder, os.path.join(self.lib, "runners", "Not an id"))
+        for name in ("builds", "cache", "mine.txt"):                # a runner whose record was lost, the user's file
+            path = os.path.join(self.folder, name)
+            pe_builder.write_file(os.path.join(path, "x") if "." not in name else path, b"x")
+            with self.subTest(name=name):
+                self.assertEqual(library.source_leftovers(self.cfg), [])
+                with self.assertRaises(library.UnknownRunner):
+                    library.remove_leftover(self.cfg, "example-runner")
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+        self.assertEqual(len(library.source_leftovers(self.cfg)), 1)
+        os.remove(os.path.join(self.folder, "pending.json"))        # nothing says what it is
+        self.assertEqual(library.source_leftovers(self.cfg), [])
+        for bad in ("..", "Not an id", "", None):
+            with self.assertRaises(library.UnknownRunner):
+                library.remove_leftover(self.cfg, bad)
+        self.assertEqual(self.recycled, [])
 
 
 class ForgedPlans(ServerBase):

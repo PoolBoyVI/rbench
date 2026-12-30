@@ -1155,7 +1155,7 @@ def _title_entries(run_dir, run, record, preset, runner, prefix=None):
     return out
 
 
-def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
+def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None, warm=None):
     unknown = [item for item in checks if item["status"] == "unknown"]
     if unknown:
         names = ["%s (%s)" % (item["id"], item["scope"]) if item["scope"] != "run" else item["id"] for item in unknown]
@@ -1165,7 +1165,7 @@ def _finish(run_dir, run_id, runner, preset_name, checks, title_settings=None):
     for item in checks:
         if item.get("status") != "pass":
             try:
-                item.update(plainwords.plain(item))
+                item.update(plainwords.plain(item, warm))
             except Exception:                           # words are an extra: the check stands without them
                 pass
     counts = dict((status, sum(1 for item in checks if item["status"] == status))
@@ -1267,4 +1267,5 @@ def run_checks(run_dir):
         frame_rate = (presets.runner_expect(preset, expect_as, prefix) if expect_as
                       else preset.get("expect") or {}).get("frame_rate", RESULTS_FRAME_RATE)
     checks.extend(_guarded("cap", _cap_entries, results, results_problem, frame_rate))
-    return _finish(run_dir, run_id, runner, preset_name, checks, title_settings)
+    warm = run["route"].get("warm_lap") if isinstance(run.get("route"), dict) else None
+    return _finish(run_dir, run_id, runner, preset_name, checks, title_settings, warm)

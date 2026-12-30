@@ -68,6 +68,10 @@
   // A reason that starts in lower case, as a sentence of its own.
   const asSentence = text => withStop(`${text[0].toUpperCase()}${text.slice(1)}`);
 
+  // An answer's runtime is what the page has told of another Direct3D 12 runtime that rbench downloads when the runner
+  // needs it. The press of the button then agrees to that download.
+  const readOf = answer => answer.runtime ? {runtime: true} : {};
+
   function inspectLines(found) {
     if (!found) return null;
     const lines = [];
@@ -79,6 +83,7 @@
       lines.push(RB.statusLine("good", "Build", found.build_id ? `build id ${found.build_id}` : "no build id in the program"));
       lines.push(found.shader_dir ? RB.statusLine("good", "Shader folder found", found.shader_dir) : RB.statusLine("info", "No shader folder next to the program", "This program runs without one."));
       if (!found.build_id && !found.git_commit) lines.push(RB.statusLine("warn", "No build id in the program", "The build is named by its program's hash."));
+      if (found.runtime) lines.push(RB.statusLine("info", "One more download", found.runtime));
     } else {
       lines.push(RB.statusLine("crit", "This program cannot be added", refusalLines(found.reason || (found.problems || []).join("; "))));
     }
@@ -121,6 +126,15 @@
     ctx.later(600, () => taskSlot.scrollIntoView({block: "nearest"}));
   };
 
+  // A try that failed because it needs another Direct3D 12 runtime of which the answer had not told: that one was
+  // removed or damaged since. The page tells of it now (show), and the next press agrees to it.
+  const tellOfRuntime = (ctx, record, box, answer, show) => {
+    const words = record && record.status === "failed" && (record.result || {}).runtime;
+    if (!words || !answer || answer.runtime || !inPlace(ctx, box)) return;
+    answer.runtime = words;
+    show();
+  };
+
   function pickTab(ctx, body, done, prefill, go) {
     const path = h("input", {type: "text", "aria-label": "Runner program", placeholder: "full path of the runner's .exe"});
     const name = h("input", {type: "text", "aria-label": "Name", value: (prefill && prefill.name) || ""});
@@ -148,12 +162,15 @@
     path.addEventListener("change", inspect);
     version.addEventListener("input", update);
     const addButton = RB.action("Add runner", async () => {
-      const answer = await RB.api.post("/api/runners", {kind: "picked", path: path.value.trim(),
+      const answer = await RB.api.post("/api/runners", Object.assign({kind: "picked", path: path.value.trim(),
         display_name: name.value.trim() || null, shader_dir: shader.value.trim() || null,
-        version: version.value.trim() || null});
+        version: version.value.trim() || null}, readOf(found)));
       const filled = fields.map(el => el.value), back = () => go("pick", Object.assign({}, prefill, {filled}));
       showTask(ctx, taskSlot, RB.taskPanel(ctx, answer.task, {kind: "unpack", title: "Adding the runner",
-        onDone: (record, box) => done(record, box, filled[0].trim().split(/[\\/]/).pop(), back)}), filled[0]);
+        onDone: (record, box) => {
+          tellOfRuntime(ctx, record, box, found, () => fill(checks, inspectLines(found)));
+          return done(record, box, filled[0].trim().split(/[\\/]/).pop(), back);
+        }}), filled[0]);
     }, "primary", {disabled: true});
     // A game that is running now: its program is found for the user, who then closes the game (rbench starts it
     // itself for a flight, with the camera route loaded).
@@ -211,7 +228,7 @@
     const again = (prefill && prefill.again) || {};     // the download that the user comes back to (startDownload)
     let waits = false;                    // for a press of Look up, before a site is asked for the first time
     const pre = RB.switchEl("Include pre-releases", !!again.pre, () => { if (!waits) lookUp(); });
-    const list = slot(), taskSlot = slot();
+    const list = slot(), taskSlot = slot(), runtimeSlot = slot();
     // hosts: what the user agrees to with the button, for a file of another site than GitHub; its place on the page.
     let chosen = null, chosenAsset = null, answer = null, hosts = null, hostsSlot = slot();
     let led = again.led || null;          // {to, by}: the repository whose release text led the user to another one
@@ -226,6 +243,7 @@
         const asked = inPlace(ctx, box) ? result : {}, programs = asked.choices || [];
         const askHere = asked.hosts && chosen && asked.site === RB.hostOf(answer.repo)
           && chosen.tag === asked.tag && chosenAsset === asked.asset;
+        tellOfRuntime(ctx, record, box, answer, () => fill(runtimeSlot, answer.runtime));
         // It asked a question, answered here: no failed box on the Runners page.
         if (programs.length || askHere) RB.dismissTask(started.task);
         if (programs.length) pickProgram(wanted, programs);
@@ -253,7 +271,7 @@
     };
     const addButton = RB.action("Download and add", async () => {
       if (!chosen || !chosenAsset) return;
-      await startDownload(Object.assign({repo: answer.repo, tag: chosen.tag, asset: chosenAsset},
+      await startDownload(Object.assign({repo: answer.repo, tag: chosen.tag, asset: chosenAsset}, readOf(answer),
         RB.hostOf(answer.repo) ? {hosts} : {},
         led && led.to === answer.repo ? {named_by: led.by} : {}));
     }, "primary", {disabled: true});
@@ -279,7 +297,7 @@
           : "The release gives neither a size nor a SHA-256, so rbench cannot check that the file is the right one."),
         h("div", null, h("b", null, NOT_KNOWN)),
         h("div", {class: "muted small"},
-          `Download and add allows this download from ${inWords(names)}, and from nowhere else.`));
+          `Download and add allows the download of this file from ${inWords(names)}, and from nowhere else.`));
     };
     const askHosts = async () => {
       const rel = chosen, asset = chosenAsset, into = hostsSlot;
@@ -335,6 +353,7 @@
         const there = rel.elsewhere;
         hostsSlot = slot();
         if (site && chosenAsset) askHosts();
+        fill(runtimeSlot, answer.runtime || null);
         fill(detail, h("div", {class: "banner mt12"}, RB.icon(rel.asset || choices.length ? "info" : "warn", 18), h("div", {class: "t"},
           site && (rel.asset || choices.length) ? null
             : rel.asset ? h("div", null, hasChecks(rel.asset) ? `Download ${fileWords(rel.asset)} from github.com, check it against ${checksWords(rel.asset)}, and keep only the runner program and its folders.`
@@ -351,7 +370,7 @@
             }, "primary small"))] : null,
           choices.length && !rel.asset ? choiceList(rel) : null,
           hostsSlot,
-          rel.asset || choices.length ? null : sourceButton(),
+          rel.asset || choices.length ? runtimeSlot : sourceButton(),
           known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
           rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
           h("div", {class: "muted small"}, `Launchers, installers and scripts in the release are never run.${info.license_name || info.license ? " Licence: " + (info.license_name || info.license) + "." : ""}`))));
@@ -594,6 +613,26 @@
     return parts.length ? h("div", {class: "where"}, parts) : null;
   };
 
+  // What builds from source left behind without adding anything ({id, repo, name, in_library, bytes}): no card shows
+  // it, so it has a line of its own, on the page and in the box of the build that failed. gone(): after it is removed.
+  const leftovers = () => RB.api.get("/api/runners/leftovers").then(answer => answer.leftovers || [], () => []);
+  const leftLine = (item, gone) => {
+    const name = item.in_library ? RB.nameOf(item.id) : item.name;
+    return RB.statusLine("info", `A build of ${name} from source left ${RB.bytes(item.bytes)}`,
+      `${item.repo && item.repo !== name ? `${item.repo}. ` : ""}The source and what was built of it so far. rbench `
+        + "keeps it, because another try is faster with it.",
+      RB.action("Remove", async () => {
+        if (!await RB.confirm(`Remove what the build of ${name} left?`, `It goes to the Recycle Bin${item.in_library
+          ? "" : ", and so does the build's log"}. The next build of this project starts from the beginning. The space `
+          + "is free when you empty the Recycle Bin.", "Remove", {danger: true})) return;
+        const told = setTimeout(
+          () => RB.toast("info", "It goes to the Recycle Bin, which can take a moment", 15000), 700);
+        try { await RB.api.del(`/api/runners/${enc(item.id)}/leftover`); } finally { clearTimeout(told); }
+        RB.toast("good", "Moved to the Recycle Bin");
+        await gone();
+      }, "small", {"aria-label": `Remove what the build of ${name} left`}));
+  };
+
   function sourceTab(ctx, body, done, prefill, go) {
     const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
@@ -607,10 +646,18 @@
         h("h3", {class: "mt6"}, "What will run"), commandLog(plan), envList(plan))});
       if (!ok) return;
       const from = plan.repo, filled = fields.map(el => el.value);
-      const started = await RB.api.post("/api/runners", {kind: "source", plan});
+      const started = await RB.api.post("/api/runners", Object.assign({kind: "source", plan}, readOf(plan)));
       const back = () => go("source", Object.assign({}, prefill, {filled}));
       showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build",
-        onDone: (record, box) => done(record, box, from, back)}), from);
+        onDone: (record, box) => {
+          tellOfRuntime(ctx, record, box, plan, () => { plan.notice = `${noticeOf(plan)} ${plan.runtime}`; });
+          const same = item => String(item.repo).toLowerCase() === from.toLowerCase();
+          leftovers().then(list => list.filter(same).forEach(item => {
+            const line = leftLine(item, () => line.remove());
+            box.append(line);
+          }));
+          return done(record, box, from, back);
+        }}), from);
     }, "primary", {disabled: true});
     const makePlan = async () => {
       if (!repo.value.trim()) return;
@@ -690,7 +737,8 @@
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         if (here) fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, said),
-          h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
+          h("div", {class: "sub"}, result.added === false
+            ? `${result.same || "This exact build is there already, so nothing was added."} You can close this window.`
             : result.unchecked ? `It is in your library. ${asSentence(result.unchecked)} You can close this window.`
             : "It is checked and in your library. You can close this window."))),
           nvidia,
@@ -803,7 +851,8 @@
   // What the Play menu offers a runner for the saves there are (GET .../playthrough), the one to go on with first:
   // [{id, title, detail, from}]. from: what it can start from, [{words, save, start, hint, utc}] (save and start: the
   // body of the POST; utc: what the entry says when it is pointed at); more than one, or one with a hint, is a list to
-  // pick from. What is not possible now is not there.
+  // pick from. What is not possible now is not there. A save that was found says in which folder it lies: two launchers
+  // may have one of the same name.
   RB.playChoices = (state, id) => {
     const {main, own, sources} = state, name = RB.nameOf(id);
     const to = (save, list) => list.filter(Boolean).map(item => Object.assign({save}, item));
@@ -816,7 +865,7 @@
                                     hint: "It is the main save again as you left it, with its backups."})),
       ...sources.found.map(s => ({start: {folder: s.path}, hint: `${COPIED} It lies in ${s.path}`, utc: utcOf(s),
                                   words: newestWords(s.newest) + playedWith(s.runner, "played with")
-                                    + (s.copy ? " (Play once)" : "")}))];
+                                    + (s.where ? `, in ${s.where}` : "")}))];
     const folder = {start: {folder: null}, words: "A save from a folder"};
     const mine = own && own.newest
       ? {start: {runner: id}, hint: COPIED, utc: utcOf(own),
@@ -857,7 +906,8 @@
     ].filter(Boolean);
   };
 
-  const savesOf = id => RB.api.get(`/api/runners/${enc(id)}/playthrough`);
+  // look: also for saves on this PC that one can start from. That can take a moment, so only the menu asks for it.
+  const savesOf = (id, look) => RB.api.get(`/api/runners/${enc(id)}/playthrough?look=${look ? 1 : 0}`);
   // Play, or go back. state: what the page showed of the saves; with another main save by now nothing is done. What the
   // box of an earlier session says of the save no longer holds then.
   const boxLines = [];
@@ -927,6 +977,8 @@
     const mine = ++asked, page = window.location.hash;
     const list = h("div", {role: "radiogroup", "aria-label": "Which save to play on"});
     const kept = h("p", {class: "small mt8", hidden: true});
+    const looking = h("p", {class: "small mt8", hidden: true}, "rbench is still looking for saves on this PC. If yours "
+      + "is missing, open this menu again in a moment.");
     const play = RB.action("Play", async () => {
       if (picked.asks() && !await picked.browse()) return;
       const {save, start} = picked.item();
@@ -985,8 +1037,9 @@
         h("div", {class: "muted small break", title: utcOf(state[choice.id])}, choice.detail))), more);
     };
     const load = async () => {
-      const state = saves = await savesOf(runner.id);
+      const state = saves = await savesOf(runner.id, true);
       picked = null;
+      looking.hidden = !state.sources.looking;
       fill(list, ["main", "own"].filter(save => state[save] && state[save].trouble)
         .map(save => troubleLine(state[save].trouble, save, runner.id, async () => { await load(); play.focus(); })),
         RB.playChoices(state, runner.id).map((choice, i) => row(choice, state, i === 0)));
@@ -995,7 +1048,7 @@
     // While the answer was on its way the user went on: to Play on another runner, a dialog or another page.
     if (mine !== asked || dialogOpen() || window.location.hash !== page) return;
     const title = `Play ${runner.display_name}`;
-    close = RB.modal(h("div", null, h("h1", null, title), list, kept,
+    close = RB.modal(h("div", null, h("h1", null, title), list, looking, kept,
       h("p", {class: "note mt8"}, "Each runner keeps its own settings. rbench backs the save up before each session, "
         + "and benchmarks never use it."),
       h("div", {class: "row end mt12"}, RB.button("Cancel", () => close(), "ghost"), play)),
@@ -1101,6 +1154,7 @@
     const show = now => {
       runner = now;
       const build = RB.defaultBuild(runner);
+      const same = ((now.update || {}).results || []).find(item => item.same);     // why it is no update
       fill(badge, updateBadge(now));
       if (library) { showMain(now.update); play.classList.toggle("hidden", !build); }
       showBuilds();
@@ -1108,7 +1162,7 @@
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
                          ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
-                         ["NVIDIA profile", nvWords(runner, build)],
+                         ["NVIDIA profile", nvWords(runner, build)], same ? ["Newest release", same.text] : null,
                          now.unavailable_since ? ["Unavailable since", RB.time(now.unavailable_since)] : null]));
     };
     show(runner);
@@ -1180,7 +1234,9 @@
           const ok = await RB.confirm("Clear the shader cache?", "The next run of this runner builds its pipelines again (a slower first start).", "Clear cache");
           if (!ok) return;
           const answer = await RB.api.post(`/api/runners/${enc(runner.id)}/clear-cache`);
-          RB.toast("good", `${RB.bytes(answer.bytes_freed)} freed`);
+          // It lies in the Recycle Bin (rbench cannot tell when Windows asked and deleted it for good instead).
+          RB.toast("good", answer.bytes_freed ? `Cache cleared: ${RB.bytes(answer.bytes_freed)}. Empty the Recycle Bin `
+            + "to get the space back." : "There was no cache to clear");
           await RB.loadRunners();
           RB.render();
         }, "ghost"),
@@ -1202,7 +1258,7 @@
 
   RB.views.runners = async ctx => {
     const opened = Date.now();
-    const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot();
+    const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot(), leftSlot = slot();
     let cards = null, drawn = false;                // by runner id, once they are drawn; whether the page is
     const showCards = () => {
       if (!ctx.alive) return;
@@ -1226,17 +1282,27 @@
       if (line && before && tasksSlot.contains(before)) before.remove();
       if (line) box.append(line);
     };
-    // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
-    const taskEnded = (title, record, box) => {
+    let leftAsked = 0;
+    const showLeft = async () => {
+      const mine = ++leftAsked, list = await leftovers();
+      if (mine !== leftAsked) return;                          // what was asked later knows better
+      fill(leftSlot, list.length ? h("section", {class: "card mt16"}, h("h2", null, "Left over from builds"),
+        list.map(item => leftLine(item, showLeft))) : null);
+    };
+    // A task that has ended: a toast says how. What it changed the cards show by themselves (below). agreed: what the
+    // user has said yes to already, when it was started by a question.
+    const taskEnded = (title, record, box, agreed) => {
       const status = (record && record.status) || "ended";
       RB.playEnded(record, box);
       RB.loadRunners().catch(() => {}).then(() => offerNvidia(record, box));
       const known = record && RB.runner(record.runner);
       const asked = (status === "failed" && ctx.alive && !dialogOpen() && known && record.result) || {};
-      if (asked.hosts || asked.elsewhere) {                   // an update that needs the user's word
+      if (asked.hosts || asked.elsewhere || asked.runtime) {  // an update that needs the user's word
         RB.dismissTask(record.id);
         box.remove();
-        if (asked.hosts) otherHosts(known, asked, title); else filesElsewhere(known);
+        if (asked.hosts) otherHosts(known, asked, title, agreed);
+        else if (asked.runtime) furtherRuntime(known, asked, title);
+        else filesElsewhere(known);
         return;
       }
       // A release that offers several builds cannot be updated blindly: the user picks the build, in the same dialog
@@ -1257,16 +1323,21 @@
         worse ? RB.troubleWords(worse, record.result.save, record.runner)[0] : `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
     };
     // The hosts that the user agreed to with the last download do not give this one: they are named and asked about.
-    const otherHosts = async (runner, asked, title) => {
+    const otherHosts = async (runner, asked, title, agreed) => {
       const before = runner.source.hosts || [], others = asked.hosts.filter(name => !before.includes(name));
       const last = before.length ? ` The last download of ${runner.display_name} came from ${inWords(before)}.` : "";
       await RB.confirm(`Download from ${inWords(others)}?`,
         `The file of the newest release comes from ${inWords(others)} now.${last} ${NOT_KNOWN}`, "Download",
         {extra: h("div", {class: "mt8"}, fileName(asked.asset), h("p", {class: "note mt8"},
-          `Download allows this download from ${inWords(asked.hosts)}, and from nowhere else.`)),
+          `Download allows the download of this file from ${inWords(asked.hosts)}, and from nowhere else.`)),
          act: async () => startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`,
-           {kind: "release", tag: asked.tag, hosts: asked.hosts}), title)});
+           Object.assign({kind: "release", tag: asked.tag, hosts: asked.hosts}, agreed)), title, agreed)});
     };
+    // The new build needs another Direct3D 12 runtime than the setup's, and the card's button did not say so.
+    const furtherRuntime = (runner, asked, title) => RB.confirm("Download Microsoft's Direct3D 12 runtime too?",
+      asked.runtime, "Download", {act: async () => startTask(await RB.api.post(
+        `/api/runners/${enc(runner.id)}/update`, Object.assign({runtime: true}, asked.again)), title,
+        {runtime: true})});
     // The newest release has no files and says where they are: its page of the dialog says so and offers to look there.
     const filesElsewhere = runner => RB.openAddRunner("release", null,
       {repo: runner.source.repo, title: `Update ${runner.display_name}`});
@@ -1280,11 +1351,11 @@
         }
       }
     };
-    const startTask = (answer, title) => {
+    const startTask = (answer, title, agreed) => {
       if (boxed(answer.task)) return;
       clearDone();
       tasksSlot.prepend(RB.taskPanel(ctx, answer.task,
-        {title, onDone: (record, box) => taskEnded(title, record, box)}));
+        {title, onDone: (record, box) => taskEnded(title, record, box, agreed)}));
       tasksSlot.scrollIntoView({block: "nearest"});
     };
     ctx.on(batch => {
@@ -1296,6 +1367,7 @@
         ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
       for (const task of running) startTask({task: task.id}, taskTitle(task));
       if (has("task_finished")) drawCards().catch(showCards); else if (changed) showCards();
+      if (has("task_finished") || has("runners_changed")) showLeft();
     });
     await drawCards();
     // The box says what was found; of the rest only what the cards say of updates changes: the button keeps the keys.
@@ -1309,7 +1381,8 @@
           for (const task of RB.live.tasks.values()) if (task.kind === "updates" && task.id !== answer.task) RB.dismissTask(task.id);
           fill(lookSlot, RB.taskPanel(ctx, answer.task, looking));
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
-      lookSlot, tasksSlot, cardsSlot);
+      lookSlot, tasksSlot, cardsSlot, leftSlot);
+    showLeft();
     fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: RECENT_MS}, looking))[0]);
     // The box of a task that ended before the page was opened says so, and nothing more comes of it.
     const running = {recentMs: RECENT_MS, title: taskTitle, onDone: (record, box) => {

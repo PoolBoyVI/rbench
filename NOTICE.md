@@ -90,6 +90,7 @@ Microsoft's own installer. Each part comes under its own licence, shown before t
 | Part | Version | From | Licence |
 | --- | --- | --- | --- |
 | Direct3D 12 Agility runtime (Microsoft), every graphics card | 1.620.2 | Microsoft NuGet, `api.nuget.org` (package `Microsoft.Direct3D.D3D12`) | Microsoft DirectX Agility SDK licence (`LICENSE.txt` and `LICENSE-CODE.txt` in the package) |
+| The same runtime in another version, only for a runner that needs it, when you add or update that runner | 1.621.0 | as above | as above |
 | DLSS (NVIDIA), NVIDIA cards only | 310.9.16 | NVIDIA's GitHub repository `NVIDIA/DLSS` (`github.com`, `raw.githubusercontent.com`) | NVIDIA RTX SDKs licence (`LICENSE.txt` of that repository at the pinned commit) |
 | Streamline (NVIDIA), NVIDIA cards only | 2.14.16 | NVIDIA's GitHub repository `NVIDIA-RTX/Streamline` (`github.com`, `release-assets.githubusercontent.com`) | MIT (`license.txt`), with NVIDIA's DLSS and Reflex licences and the third-party notices in the package |
 | VISE Runner Bundle, the optional second way to load the flight plugin | 0.6.2 | `letilav0/VISE` on GitHub | MIT, with the licences of the parts it bundles |

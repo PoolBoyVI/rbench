@@ -64,7 +64,8 @@ wizard again on the next start.
    the note that rbench is tested on NVIDIA and that preset b is the default. Each item names its source, its licence
    and its size. "Download" fetches them after your yes, checks each file's SHA-256 and signer, and stores them under
    `library\runtimes\`. The table shows each one as verified as soon as it is there. Cancel stops the download and
-   leaves no partial file. This step also sets the default preset (a on NVIDIA, b otherwise).
+   leaves no partial file. This step also sets the default preset (a on NVIDIA, b otherwise). A runner that was made
+   for another Direct3D 12 runtime gets that one when you add it ([Runners](#runners)).
 4. **Frame capture.** "Test capture" starts the capture helper (one administrator prompt) and asks it for its state:
    PresentMon 2.6.1, hash checked, signature valid. If you decline the prompt, the step says so and offers the test
    again.
@@ -78,17 +79,19 @@ wizard again on the next start.
    their own at their first start, for example about an NVIDIA setting: see [Troubleshooting](#troubleshooting). On an
    NVIDIA card the step offers "Apply NVIDIA profile" for the chosen build when its program has a command for it: press
    it before "Play once", so that the runner need not ask ([Builds and actions](#builds-and-actions)).
-7. **Benchmark save.** The step lists the save slots it finds, for example in the folders of earlier "Play once"
-   starts, with title, date and version; autosaves are marked as a poor choice. Pick a **manual save made in free
-   roam, outside a mission**: rbench snapshots the slot. No usable slot? "Play once to make a save" starts the runner
-   with your profile already in place: play until free roam (the opening of the game can take a while), save manually
-   in the pause menu, quit, and pick the new slot. Not far into the game yet? "Use the ready-made save" downloads one
-   small save that loads straight into the open world (from the project's page on GitHub, checked against the hash
-   rbench was built with); everyone who uses it starts from the same place. Have a save from somewhere else (another
-   PC, a backup, one a friend gave you)? "Import a save from a folder": pick the folder that holds its `7952987A`
-   folder (a folder or two around it is fine), then one of its slots; rbench keeps its own copy. There is no Skip:
-   every benchmark the window starts needs a save. (The command line has a first version of a flight without one:
-   [Flying without a save](#flying-without-a-save).)
+7. **Benchmark save.** The step lists the save slots it finds, in the folders of earlier "Play once" starts and in
+   those of other launchers ([where rbench looks](#where-rbench-looks-for-saves)), with title, date, folder and
+   version; autosaves are marked as a poor choice. Pick a **manual save made in free roam, outside a mission**: rbench
+   snapshots the slot. A slot made with a runner of rbench is picked first, because the newest one of another launcher
+   may stand in a mission. No usable slot? "Play once to make a save" starts the runner with your profile already in
+   place: play until free roam (the opening of the game can take a while), save manually in the pause menu, quit, and
+   pick the new slot. Not far into the game yet? "Use the ready-made save" downloads one small save that loads
+   straight into the open world (from the project's page on GitHub, checked against the hash rbench was built with);
+   everyone who uses it starts from the same place. Have a save from somewhere else (another PC, a backup, one a
+   friend gave you)? "Import a save from a folder": pick the folder that holds its `7952987A` folder (a folder or two
+   around it is fine), then one of its slots; rbench keeps its own copy. There is no Skip: every benchmark the window
+   starts needs a save. (The command line has a first version of a flight without one: [Flying without a
+   save](#flying-without-a-save).)
 8. **Flight check.** One run of zone 1 (about 3 minutes) with the runner you choose: the hook loads, the plugin is
    ready, the game reaches the world, zone 1 is flown and the camera stays on the route. The first flight of a new
    runner can take 20 minutes or more, because its shaders are built first, and it may not count: then run the check
@@ -117,9 +120,11 @@ starts it itself for each flight. rbench inspects the file without starting it: 
 its Direct3D 12 version, imports the game-controller library rbench's proxy stands in for, and names its
 environment-variable prefix. It looks for the runner's shader folder beside the program and two folders up, as the
 runner itself does. Newer runners have none and are added without it; a program that needs the folder is refused
-until you choose it. rbench copies the program and the folders it needs into
-`library\runners\<id>\builds\exe-<hash>\`. **Version** names the build in results; it is required when the program
-carries no build id. If the original program changes later, "Add new build" on the card adds it as a new build.
+until you choose it. A program that asks for another version of Microsoft's Direct3D 12 runtime than rbench has or can
+download (below) needs a `D3D12` folder of that version beside it; the runner's own launcher or installer puts it there.
+rbench copies the program and the folders it needs into `library\runners\<id>\builds\exe-<hash>\`. **Version** names
+the build in results; it is required when the program carries no build id. If the original program changes later, "Add
+new build" on the card adds it as a new build.
 
 **Download release.** Paste a repository address: `https://github.com/<owner>/<repo>`, with `.git`, `/releases` or
 `/tree/<branch>` after it, or just `owner/repo`. "Look up" lists the releases (stable by default; "Include
@@ -131,7 +136,11 @@ unpacks with checks against unsafe paths, finds the runner program that passes t
 it asks you which one to add), and keeps the program, its shader and pipeline folders, its Direct3D 12 folder, its
 DLLs and its licences (never launchers, installers or scripts). The build is named `rel-<tag>-<hash>`. Refused: a
 private or missing repository, a repository blocked by a takedown (the reason and date are shown), a release with
-installers only, a checksum mismatch.
+installers only, a checksum mismatch, a zip without a runner program.
+
+Some releases hold only a launcher, which sets the runner up on your PC. rbench starts no launcher: start it yourself,
+then add the program it made with "Pick program". While that game runs, "Use a game that is running" lists it when
+rbench can fly it. An older release may still hold the program itself.
 
 *From another site.* The address may also be on a public site that runs Forgejo or Gitea, for example
 `https://codefloe.com/<owner>/<repo>`. rbench takes only an `https` address with a plain site name (no port, no user
@@ -205,6 +214,25 @@ are complete. The build is named `src-<commit>-<flags>`. A failure is explained 
 the Build Tools), DXC missing (Windows SDK), the lock file refused, a compile error at that commit, disk full, a file
 blocked by an antivirus program.
 
+When the source says that its program will ask for a version of the Direct3D 12 runtime that rbench does not have and
+cannot download, rbench refuses it when you press "Check", before anything is downloaded, or at the latest before the
+build begins. When the source does not say it for sure, rbench builds the program and looks then. In both cases add a
+release that holds the program with its `D3D12` folder, or set the runner up with its own launcher or installer and add
+its program from that folder with "Pick program".
+
+A build that fails or is cancelled leaves the source and what was built of it so far in the library, because the next
+try is much faster with it. That can be more than a gigabyte. The box of the build and "Left over from builds", at the
+end of the Runners tab, say how much it is; **Remove** moves it to the Recycle Bin. What earlier versions of rbench left
+is listed there too. A runner that has a build made here keeps these folders for its next **Rebuild**.
+
+**Another Direct3D 12 runtime.** A runner works only with the version of Microsoft's Direct3D 12 runtime that it was
+made for. Setup step 3 brings 1.620.2. When a runner needs 1.621.0 and has no `D3D12` folder of that version with it,
+rbench downloads it from Microsoft's NuGet (`api.nuget.org`, 35.6 MB) while the runner is added, checks it as it checks
+the first one, and puts it into the build as its `D3D12` folder. Every runner that needs it gets the same files, and it
+is downloaded only once. You read of it first, with its size, its host and its licence: in the check of a picked
+program, below the release you choose, and in the notice before a build. "Update", "Rebuild" and "Add new build" on a
+card ask you when it turns out to be needed; if you say no, nothing is added and the builds you have stay.
+
 ### Profiles
 
 rbench knows no runner by name. It reads a runner's program, never the name you give it, and flies every runner
@@ -236,13 +264,18 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   program at its original place again. A card whose badge names an update has the button for it. rbench also looks for
   updates when it starts, at most every 6 hours and never during a run, and never installs one by itself; when a
   publisher replaces a release's file under the same tag, the next update is a new build with a warning.
+  A newer release can have the very same file as one you have. Then there is nothing new to measure: the card says "up
+  to date" and, for example, "v3.2.0 has the same file as v3.1.0", and neither Update nor "Download and add" adds a
+  second build. rbench knows this from the SHA-256 that GitHub gives; where it gets none, as from another site, the
+  card offers the release, and Update finds out. When a publisher goes back to an older file in this way, the build you
+  have of it is the newest program: press "Set default" on that build to use it.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their
   results. The saves and settings of a removed runner stay too: add it again from the same address, or pick the
   same program again, and it goes on with them. Another runner of the same name does not take them over.
 - **Clear cache** moves the runner's shader cache to the Recycle Bin; the next start of each build is slow again
-  while the runner rebuilds it.
+  while the runner rebuilds it. As with everything in the bin, the drive has the room back when you empty it.
 - **Apply NVIDIA profile** (NVIDIA cards): some runners want more of the driver's memory for shaders (the "shader
   heap") than NVIDIA gives a program by itself. Without it they can be slower or crash, and some open a box about it at
   their first start. Runners started with standard rights cannot set it. This action runs the build's own `nvprofile`
@@ -282,9 +315,9 @@ you were. The menu of "Play" has the save picked that you last chose for this ru
 offers what is possible now:
 
 - **Continue my main save**, with its title, its date and the runner that played it last.
-- **Play another save**: a save that rbench found, another runner's own save, an earlier main save, or a save from a
-  folder (the folder `7952987A`, the one that holds it, or one a little above). It becomes the main save. rbench makes a
-  copy and leaves the original alone.
+- **Play another save** ("Play a save I have" when there is none yet): a save that rbench found on this PC, another
+  runner's own save, an earlier main save, or a save from a folder (the folder `7952987A`, the one that holds it, or one
+  a little above). It becomes the main save. rbench makes a copy and leaves the original alone.
 - **Start a new game**, which becomes the main save.
 - **Keep a separate save** for this runner: only this runner plays on it. It starts from the main save, another save or
   a new game. Once there is one, the menu has "Continue" for it, and the runner stays on it when the main save changes.
@@ -311,6 +344,25 @@ too: then there is nothing to do, and rbench does not say it again after the nex
 it goes on saying so, keeps the last good backup, and marks the later ones as damaged.
 
 Benchmarks never use these saves, and the saves stay when you update or remove a runner.
+
+#### Where rbench looks for saves
+
+The menu of "Play", and step 7 of the setup, list the saves rbench finds on this PC, the newest first, each with its
+title, its date and the folder it lies in, so that you can tell two launchers apart. In the menu a game that has only
+just begun, and the backups a launcher made, come after the others. rbench looks
+
+- where its own runners and "Play once" keep their data, and in the folder `data` beside a program you picked;
+- a few levels deep in the folders where Windows programs keep what is yours: `%LOCALAPPDATA%`, `%APPDATA%`, Saved Games
+  and Documents, and in the folders of the programs you picked;
+- in the folders you once chose with "Browse" or "Import a save from a folder". rbench remembers the last eight.
+
+It only reads there. It leaves out caches, the folders of Windows and of browsers, and what OneDrive keeps online only,
+because Windows would have to download that first. It searches nothing while a benchmark or a game that "Play" started
+is running. On a PC with a slow disk the first look may not be through when the menu opens; the menu says so then, and
+has the rest when you open it again. It says so too when a folder does not answer, for example on a network drive that
+is off: the other saves are listed all the same. A save that lies somewhere else, for example on another drive: take "A
+save from a folder" once, and it is in the list from then on. The folders rbench found are kept in `save-folders.json`
+in the data folder and go nowhere else.
 
 ## Lab testing
 
@@ -475,7 +527,8 @@ rule.
 ## Results
 
 The history lists every run on this PC: date, runner, build, preset, zones, label, verdict and mean of zones,
-with filters for runner, preset and verdict and a label search.
+with filters for runner, preset and verdict and a label search. A run that failed or was aborted says so in the
+verdict's place, here and wherever runs are listed.
 
 A run's page shows:
 
@@ -760,6 +813,7 @@ moved them in Settings. Settings, Folders, shows where each of them is.
 ```
 settings.json                    your settings (rbench-settings-1)
 advanced-page.json               your settings of the Advanced page (rbench-advanced-page-1)
+save-folders.json                the folders where rbench found saves of the game, and those you chose; safe to delete
 runs\<time>-<runner>-<preset>\   one folder per run
 jobs\<job>\                      job.json and events.jsonl of each job
 library\                         library.json; runners\<id>\ with builds\, hosts\, cache\, source\, target\, logs\;
@@ -839,9 +893,9 @@ character or blocks the flight; make a new manual save in free roam (Setup, step
 version: take a new one in Setup, step 6.
 
 **A run is invalid.** Its page lists the failed checks in plain words. The most common: `clean.pipelines` (the runner
-made pipelines during the measured flight: use the warm lap), `camera.*` (a hitch or a moved character: see the save
-above), `run.display` (see [The game must be on a screen](#the-game-must-be-on-a-screen)), `run.power` (the PC ran
-on battery).
+made pipelines during the measured flight: use the warm lap, or run again if it was on), `camera.*` (a hitch or a moved
+character: see the save above), `run.display` (see [The game must be on a screen](#the-game-must-be-on-a-screen)),
+`run.power` (the PC ran on battery).
 
 **No frames were recorded.** See [The game must be on a screen](#the-game-must-be-on-a-screen).
 
@@ -882,7 +936,20 @@ Another site may have limits of its own, also on what a project's visitors downl
 whether the project names another place for its files.
 The reason is also in `app.log` (Settings, "Open logs"), as it is for everything else with a progress box that fails.
 
-**A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added.
+**A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added. What
+the build left is listed at the end of the Runners tab ("Left over from builds"), where you can remove it. Do that too
+when each new try ends at once with "Updating the source failed" or "Checking out the commit failed", which can happen
+after a Cancel: the next try then downloads the source anew.
+
+**"The program asks for version ... of the Direct3D 12 runtime".** A runner works only with the version it was made for,
+and rbench has or can download only 1.620.2 and 1.621.0. Add a release that holds the program with its `D3D12` folder
+("Download release"). If there is none, set the runner up with its own launcher or installer, then add its program from
+that folder with "Pick program": rbench uses the `D3D12` folder that lies beside the program there.
+
+**"Nothing was added: the program needs version 621 of Microsoft's Direct3D 12 runtime, and rbench could not download
+it".** Check that this PC reaches `api.nuget.org`, then add the runner again. When the details say "No space left on
+device", the drive with rbench's library is full: make room there first. A file that is not exactly the one that rbench
+knows is never used.
 
 **"This runner loads its controller file too late for rbench's flight".** rbench's flight gets into a runner through
 the game-controller library that the runner loads when it starts. This runner loads that library later, or takes its

@@ -134,7 +134,8 @@ rbench opens a setup wizard on its first start. Every step can be revisited late
 3. **Runtimes.** The runners need runtime libraries in the exact versions they were built for. rbench shows your
    graphics card and offers the Direct3D 12 Agility runtime (from Microsoft's NuGet), and on NVIDIA cards also DLSS
    and Streamline (from NVIDIA's GitHub repositories). Each item shows its source, its licence and its size; nothing
-   is downloaded until you choose Download. Every file is checked against a pinned SHA-256 and its signer.
+   is downloaded until you choose Download. Every file is checked against a pinned SHA-256 and its signer. A runner
+   that was made for another Direct3D 12 runtime gets that one, in the same way, when you add it.
 4. **Frame capture.** "Test capture" starts rbench's capture helper (one administrator prompt), which checks the
    bundled PresentMon (version, hash, Intel's signature) and stops again.
 5. **First runner.** Add at least one runner (see [Add runners](#add-runners)).
@@ -329,7 +330,7 @@ does. While a run flies, its Live view shows what the game itself reports.
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (your main save, the runners' own saves and settings, and the backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `save-folders.json` (the folders where rbench found saves of the game), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (your main save, the runners' own saves and settings, and the backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
@@ -360,7 +361,7 @@ graphics driver settings) except the NVIDIA profile when you apply it.
 | GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
 | The sites you search or add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | a site's list of projects; releases, source files and updates of these runners | when you press Search for a site, or look up, add or update such a runner; update checks at the same times as for GitHub; no search and no update check during a run |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
-| Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes |
+| Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes; another version of it when you add or update a runner that needs it, once, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |
 | Microsoft | the WebView2 Runtime, by Microsoft's installer | at install, only if the runtime is missing |
 | GitHub or the runner's own site, `static.rust-lang.org`, `crates.io` | git, rustup and cargo of a source build (your own tools) | "Build from source", after your yes |

@@ -1112,6 +1112,13 @@ class Table(Runs):
         self.assertEqual(self.keys(filters=[{"key": "build_label", "op": "contains", "value": "V1.1"}]), [B3, B2, B1])
         self.assertEqual(self.keys(filters=[{"key": "verdict", "op": "is", "value": "invalid"}]), [B1])
         self.assertEqual(self.keys(filters=[{"key": "cond_preset", "op": "contains", "value": "b ("}]), [B3])
+        # The kind of save in the setup's word: found by what the table shows.
+        place, entry = report.KEY_FIELDS.index("save kind"), self.index_.entries[B2]
+        held = entry["cond"]
+        self.addCleanup(entry.update, cond=held)
+        entry["cond"] = held[:place] + ("bundled",) + held[place + 1:]
+        self.assertEqual(self.keys(filters=[{"key": "cond_save_kind", "op": "is", "value": "ready-made"}]), [B2])
+        self.assertEqual(self.ask(columns=["cond_save_kind"], runs=[B2])["data"][0]["cells"], ["ready-made"])
         # No run of the set asked for a weather: the cell is unknown.
         self.assertEqual(self.keys(filters=[{"key": "weather", "op": "unknown"}]), list(NEWEST_FIRST))
         self.assertEqual(self.keys(filters=[{"key": "weather", "op": "known"}]), [])
@@ -1903,6 +1910,14 @@ class Change(Runs):
         changes, _base = self.changes(unchecked, base={"kind": "run", "id": A1})
         self.assertEqual((changes[A2]["why"], changes[A2]["marked"], changes[A2]["word"]),
                          (["This run is not checked: Compare would leave it out."], True, "within the noise"))
+        # A run that did not get to its end says that, as its badge does, whichever side it stands on.
+        for status, words in (("failed", "failed"), ("aborted", "was aborted"), (advindex.DID_NOT_END, "did not end"),
+                              ("incomplete", "is invalid"), ("complete", "is invalid"), (None, "is invalid")):
+            ended = self.held([self.entries[A1], variant(self.entries[A2], A2, verdict="invalid", status=status)])
+            changes, _base = self.changes(ended, base={"kind": "run", "id": A1})
+            self.assertEqual(changes[A2]["why"], ["This run %s: Compare would leave it out." % words])
+            changes, _base = self.changes(ended, base={"kind": "run", "id": A2})
+            self.assertEqual(changes[A1]["why"], ["The base run %s: Compare would leave it out." % words])
         # A run without figures has no change, and says why it would not count.
         failed = self.held([self.entries[A1], variant(self.entries[A2], A2, verdict="invalid", fps=None, p50_ms=None,
                                                       low_1pct_fps=None)])

@@ -3,8 +3,9 @@
 #
 # For maintainers: prints the values to record in packaging/pins.json for the pins that are still pending or that
 # have to be renewed (tools/fetch_pinned.py --record: the file's sha256 and size, its signer, the hosts it came
-# through), and the sha256 of the build image's Inno Setup compiler. It changes nothing: a maintainer reads the
-# log, checks the values against the publishers' own pages and writes them into the file by hand.
+# through), and the sha256 of the build image's Inno Setup compiler; and checks the further Direct3D 12 runtimes of
+# rbench/runtimes.json. It changes nothing: a maintainer reads the log, checks the values against the publishers' own
+# pages and writes them into the file by hand.
 # Runs by hand, or for a pushed commit whose message holds "[record-pins]". Actions are pinned by commit.
 name: record pins
 
@@ -78,3 +79,11 @@ jobs:
             Write-Host "sha256  $((Get-FileHash $iscc -Algorithm SHA256).Hash.ToLower())"
             Write-Host "signer  $((Get-AuthenticodeSignature $iscc).SignerCertificate.Subject)"
           } else { Write-Host 'this image has no Inno Setup 6' }
+
+      - name: The further Direct3D 12 runtimes
+        # rbench/runtimes.json: each one is downloaded from Microsoft's NuGet and checked as rbench does it for a user,
+        # its signature too, which only Windows can tell.
+        run: |
+          $env:RBENCH_LIVE_RUNTIMES = '1'
+          python -I tests/test_runtimes.py -v LiveDownload.test_the_real_further_runtimes_are_what_the_pins_say
+          if ($LASTEXITCODE) { throw 'a further runtime is not what its pins say' }

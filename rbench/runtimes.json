@@ -1,6 +1,6 @@
 {
   "schema": "rbench-runtimes-1",
-  "about": "Runtimes rbench downloads after the user's yes and never bundles. Hashes as pinned by the runners' own scripts/get-runtimes.ps1. Sizes of the GitHub files and the hashes of the DLSS and Streamline licence texts were checked against GitHub's public API; the DLSS files are plain git blobs (no Git LFS), so GitHub's /raw/ address leads to raw.githubusercontent.com. Each item may use only the hosts it lists.",
+  "about": "Runtimes rbench downloads after the user's yes and never bundles. Hashes as pinned by the runners' own scripts/get-runtimes.ps1. Sizes of the GitHub files and the hashes of the DLSS and Streamline licence texts were checked against GitHub's public API; the DLSS files are plain git blobs (no Git LFS), so GitHub's /raw/ address leads to raw.githubusercontent.com. Each item may use only the hosts it lists. further: other versions of the Direct3D 12 runtime, which rbench downloads only when a runner that asks for one is added; their hashes and sizes were read from NuGet's packages, whose size and SHA-512 are those of NuGet's catalogue. For the next version, add its entry here (d3d12-<number>).",
   "items": {
     "d3d12": {
       "label": "Microsoft Direct3D 12 Agility SDK runtime",
@@ -149,6 +149,47 @@
           "path": "bin/x64/reflex.license.txt",
           "name": "reflex.license.txt",
           "sha256": "EBF83C07FB3B2939908C3795D887AFDE3161C89A28BA391724EFC784CE1BDABE"
+        }
+      ]
+    }
+  },
+  "further": {
+    "d3d12-621": {
+      "label": "Microsoft Direct3D 12 Agility SDK runtime",
+      "version": "1.621.0",
+      "vendors": [
+        "any"
+      ],
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg",
+      "hosts": [
+        "api.nuget.org"
+      ],
+      "archive_sha256": "560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141",
+      "archive_bytes": 35577910,
+      "signer": "Microsoft Corporation",
+      "license": {
+        "name": "Microsoft DirectX Agility SDK licence (LICENSE.txt and LICENSE-CODE.txt in the package)",
+        "files": [
+          "LICENSE.txt",
+          "LICENSE-CODE.txt"
+        ],
+        "url": null
+      },
+      "files": [
+        {
+          "path": "build/native/bin/x64/D3D12Core.dll",
+          "name": "D3D12Core.dll",
+          "sha256": "156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF"
+        },
+        {
+          "path": "LICENSE.txt",
+          "name": "LICENSE.txt",
+          "sha256": "C30B054818F141F016901BBB6260069BED3BDB0EE30BBAD52F389258EC1A50AF"
+        },
+        {
+          "path": "LICENSE-CODE.txt",
+          "name": "LICENSE-CODE.txt",
+          "sha256": "903DF5512F7D02609FED0C780A9B704F5A3EEB6E4D84EBE42A29845C81899A3C"
         }
       ]
     }
