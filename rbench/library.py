@@ -418,6 +418,22 @@ def runner_ids(cfg):
                   if RUNNER_ID.match(name) and os.path.isfile(os.path.join(root, name, "runner.json")))
 
 
+def program_names(cfg):
+    """The file names, in lower case, of the programs of all builds. Every benchmark asks for them (runone.
+    blocking_names), so a library that is damaged raises nothing here: what cannot be read is left out."""
+    names = set()
+    try:
+        ids = runner_ids(cfg)
+    except Exception:
+        ids = []
+    for runner_id in ids:
+        try:
+            names.update(build["exe"]["name"].lower() for build in list_builds(cfg, runner_id))
+        except Exception:                               # takes no other runner's names away
+            continue
+    return names
+
+
 def find_runner_by_repo(cfg, repo):
     """The id of the runner made from this repository (compared without case), or None."""
     wanted = str(repo or "").casefold()

@@ -30,6 +30,7 @@ known build name) is kept. Stray prefix matches ("YLARP_DATA_DIR") are outvoted 
 the six variables. Standard library only.
 """
 import hashlib
+import mmap
 import os
 import re
 import struct
@@ -416,6 +417,17 @@ def says(path, feature):
     except OSError:
         return None
     return _has(data, feature)
+
+
+def has_runner_mark(path):
+    """Whether the program at path exports D3D12SDKVersion, as every runner does (inspect_bytes) and hardly another
+    program. Only these pages of it are read: it is asked of a program that runs, also during a flight. False when it
+    cannot be read."""
+    try:
+        with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return "D3D12SDKVersion" in PEImage(data).exports()
+    except (OSError, ValueError, struct.error):         # NotAProgram and mmap's word for an empty file are ValueErrors
+        return False
 
 
 def sdk_version_of_runtime(path):

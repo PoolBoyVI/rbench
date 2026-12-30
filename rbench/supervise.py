@@ -175,7 +175,7 @@ class Supervisor:
 
     def __init__(self, proc, run_dir, passes, provider, hook_log, input_device, timing, log,
                  foreign_names=(), build_names=(), should_abort=None, bring_to_front=True, emit=None,
-                 foreign_folder=None, frame_file_bytes=None, on_flight=None, flight_file=None, on_line=None):
+                 is_foreign=None, frame_file_bytes=None, on_flight=None, flight_file=None, on_line=None):
         self.proc = proc
         self.on_flight = on_flight                      # on_flight(pass entry, start ticks, window), or None
         self.on_line = on_line                          # on_line(text): every line of the runner's log, or None
@@ -188,9 +188,9 @@ class Supervisor:
         self.flight_look = None             # in a flight: the moment by which its first frames must be in the file
         self.asking_since = None            # when the window was first asked to the front, while it is not there
         self.next_ask = 0.0
-        # Only a foreign process whose exe lies in this folder counts (fake mode: the work folder, so that the
-        # stand-in of one test run never ends the run of another beside it).
-        self.foreign_folder = foreign_folder
+        # is_foreign(process id): whether a process with one of foreign_names is another runner, and not a child of
+        # this one or a program that only has the name (runone.is_foreign). None: each is.
+        self.is_foreign = is_foreign
         self.emit_to = emit if emit is not None else getattr(log, "event", None)
         self.passes = list(passes)
         self.provider = provider
@@ -203,8 +203,8 @@ class Supervisor:
         self.input = input_device
         self.timing = timing
         self.log = log
-        self.foreign_names = tuple(name.lower() for name in foreign_names)
-        self.build_names = tuple(name.lower() for name in build_names)
+        self.foreign_names = frozenset(name.lower() for name in foreign_names)
+        self.build_names = frozenset(name.lower() for name in build_names)
         self.should_abort = should_abort
         self.bring_to_front = bring_to_front
         self.runner_tail = Tail(os.path.join(run_dir, "runner.log"))
@@ -378,13 +378,10 @@ class Supervisor:
             processes = winutil.list_processes()
         except OSError:
             return None
-        ours = {self.proc.pid}
         for process in processes:
             name = process["name"].lower()
-            if process["pid"] in ours or process["ppid"] in ours:
-                continue
-            if name in self.foreign_names and (self.foreign_folder is None or winutil.path_is_under(
-                    winutil.process_image(process["pid"]), self.foreign_folder)):
+            if name in self.foreign_names and process["pid"] != self.proc.pid and (
+                    self.is_foreign is None or self.is_foreign(process["pid"])):
                 return self._end("foreign_process", "%s (process %d) appeared: someone started a game" % (
                     process["name"], process["pid"]), aborted=True)
             if name in self.build_names and process["pid"] not in self.known_builds:

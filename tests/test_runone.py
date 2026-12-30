@@ -3,6 +3,7 @@
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "pe"))
 
 import hashlib
 import io
@@ -15,8 +16,9 @@ from unittest import mock
 
 import checks_support as cs
 import core_support
+import pe_builder
 from rbench import (checks_api, display, firstrun, hosts, lock, paths, providers, report, route, runners, runone, save,
-                    virage)
+                    virage, winutil)
 from test_firstrun import game_pe
 
 SAVE_FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "save", "data")
@@ -931,6 +933,74 @@ class HarnessTest(unittest.TestCase):
         with core_support.stub_modules():
             checks = {check["id"]: check for check in runone.preflight(cfg, "alder", "shvi")}
         self.assertEqual(checks["profile"]["state"], "ok", checks["profile"])
+
+    def running(self, *programs):
+        """Patches Windows' list of programs: each a file name and the bytes of its file; process ids from 4711 on."""
+        images = {}
+        for pid, (name, data) in enumerate(programs, 4711):
+            images[pid] = os.path.join(self.work, "running", str(pid), name)
+            write(images[pid], data)
+        listed = [{"pid": pid, "ppid": 1, "name": os.path.basename(path)} for pid, path in images.items()]
+        for name, stand_in in (("list_processes", lambda: list(listed)), ("process_image", images.get)):
+            patch = mock.patch.object(winutil, name, side_effect=stand_in)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return listed
+
+    def test_a_runner_of_the_library_refuses_a_benchmark_beside_it(self):
+        cfg = core_support.fake_config(self.work, fake=False)
+        core_support.library_build(cfg, "rowan", "rowan.exe")
+        core_support.library_build(cfg, "rowan", "launcher.exe", "exe-ba9876543210")
+        with open(core_support.library_build(cfg, "juniper", "juniper.exe"), "w", encoding="utf-8") as handle:
+            handle.write("{")                           # a damaged record stops no run
+        runner, other = pe_builder.runner_pe("ROWAN"), pe_builder.build_pe(imports=["user32.dll"], subsystem=2)
+        listed = self.running(("Rowan.exe", runner), ("launcher.exe", other), ("spruce-two.exe", runner))
+        found = self.real_checks("shvi")["processes"]
+        self.assertEqual((found["state"], found["detail"]), (
+            "fail", "running now: Rowan.exe (process 4711). Quit the game or close that program, then start again"))
+        self.assertEqual(self.real_checks("shvi", purpose="dry")["processes"]["state"], "warn")
+        # A benchmark that another rbench flies: its game must not be closed, and "lock" says what is on.
+        held = lock.RunLock(self.work)
+        held.acquire({"runner": "rowan"})
+        checks = self.real_checks("shvi")
+        held.release()
+        self.assertEqual((checks["lock"]["state"], checks["processes"]["detail"]),
+                         ("fail", "running now: Rowan.exe (process 4711)"))
+        del listed[0]
+        self.assertEqual(self.real_checks("shvi")["processes"]["state"], "ok",
+                         "a program that only has a runner's name, and a runner that is not in the library")
+        listed.append({"pid": 4, "ppid": 1, "name": "cargo.exe"})
+        self.assertIn("running now: cargo.exe (process 4)", self.real_checks("shvi")["processes"]["detail"])
+
+    def test_a_run_waits_for_a_runner_that_is_still_closing(self):
+        # The run before this one in a job has just closed it, and a run that is refused ends the job.
+        looks = []
+
+        def listed():
+            looks.append(1)
+            return [{"pid": 4711, "ppid": 1, "name": runners.FAKE_FOREIGN_PROCESS}] if len(looks) < 4 else []
+
+        held = lock.RunLock(self.work)                  # so that the run is refused in any case
+        held.acquire({"runner": "birch"})
+        self.addCleanup(held.release)
+        with mock.patch.object(winutil, "list_processes", side_effect=listed), \
+                mock.patch.object(winutil, "process_image", return_value=os.path.join(self.work, "x.exe")):
+            dry = core_support.run_fake(self.work, dry_run=True)["output"]
+            looks.clear()
+            real = core_support.run_fake(self.work)["output"]
+        self.assertIn("preflight [WARN] processes: running now: ", dry, "which starts nothing, so it does not wait")
+        self.assertIn("preflight [FAIL] lock: ", real)
+        self.assertNotIn("processes", real)
+
+    def test_what_is_another_runner(self):
+        cfg = core_support.fake_config(self.work, fake=False)
+        self.running(("rowan.exe", pe_builder.runner_pe("ROWAN")))
+        with mock.patch.object(winutil, "in_job", side_effect=lambda job, pid: (job, pid) == (77, 4711)):
+            self.assertTrue(runone.is_foreign(cfg, 4711))
+            self.assertFalse(runone.is_foreign(cfg, 4711, 77), "the run's own runner started it")
+            self.assertFalse(runone.is_foreign(dict(cfg, fake=True), 4711, 77))
+            self.assertTrue(runone.is_foreign(dict(cfg, fake=True), 4711))
+        self.assertFalse(runone.is_foreign(cfg, 4712), "Windows does not say what it is")
 
     def real_config(self):
         """A real (not fake) configuration of the old form naming the runner alder; nothing of it exists."""

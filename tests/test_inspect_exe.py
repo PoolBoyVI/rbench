@@ -585,6 +585,20 @@ class Files(unittest.TestCase):
         self.assertFalse(found["ok"])
         self.assertIn("far smaller", found["reason"])
 
+    def test_a_program_that_runs_is_told_by_its_file(self):
+        # Asked of a program with a runner's name: a launcher.exe or game.exe of something else is no runner.
+        runner = pe_builder.runner_pe("ROWAN", None)
+        for name, data, answer in (("rowan", runner, True),
+                                   ("no-mark", pe_builder.runner_pe("ROWAN", None, sdk_version=None), False),
+                                   ("window", pe_builder.build_pe(imports=["kernel32.dll"], subsystem=2), False),
+                                   ("empty", b"", False), ("text", b"MZ, but no program", False)):
+            self.assertIs(inspect_exe.has_runner_mark(self.write(name + ".exe", data)), answer, name)
+        for length in range(0, len(runner), 37):        # a damaged file raises nothing
+            self.assertIn(inspect_exe.has_runner_mark(self.write("cut-%d.exe" % length, runner[:length])),
+                          (True, False))
+        self.assertFalse(inspect_exe.has_runner_mark(self.root))
+        self.assertFalse(inspect_exe.has_runner_mark(os.path.join(self.root, "gone.exe")))
+
     def test_runtime_version(self):
         path = self.write("D3D12Core.dll", pe_builder.d3d12_core_pe(618))
         self.assertEqual(inspect_exe.sdk_version_of_runtime(path), 618)

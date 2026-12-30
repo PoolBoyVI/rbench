@@ -60,6 +60,7 @@ kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wt.LPCWSTR]
 kernel32.CreateJobObjectW.restype = wt.HANDLE
 kernel32.SetInformationJobObject.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
 kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
+kernel32.IsProcessInJob.argtypes = [wt.HANDLE, wt.HANDLE, ctypes.POINTER(wt.BOOL)]
 advapi32.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
 advapi32.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
                                          ctypes.POINTER(wt.DWORD)]
@@ -773,6 +774,19 @@ def kill_on_close_job():
 
 def assign_to_job(job, process_handle):
     return bool(job and kernel32.AssignProcessToJobObject(job, wt.HANDLE(int(process_handle))))
+
+
+def in_job(job, pid):
+    """Whether a process is in this job object: one that was put there, or whatever that one and its children have
+    started since, also when the one in between is gone. False without a job, and when Windows does not say."""
+    handle = _open(pid, _PROCESS_QUERY_LIMITED_INFORMATION) if job else None
+    if handle is None:
+        return False
+    try:
+        inside = wt.BOOL()
+        return bool(kernel32.IsProcessInJob(handle, job, ctypes.byref(inside)) and inside.value)
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def close_handle(handle):

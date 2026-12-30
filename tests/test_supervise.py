@@ -189,6 +189,34 @@ class OutcomeTest(unittest.TestCase):
             foreign[0].kill()
             foreign[0].wait(5)
 
+    @unittest.skipUnless(os.name == "nt", NEEDS_WINDOWS)
+    def test_what_the_runner_starts_itself_does_not_end_the_flight(self):
+        # A runner that starts itself again, by a program in between that has ended: nothing but the run's job object
+        # says then whose the new one is.
+        jobs, started, make_job = [], [], winutil.kill_on_close_job
+        starts_another = ("import subprocess, sys; sys.stdin.readline() and print(subprocess.Popen([sys.argv[1], '-n', "
+                          "'40', '127.0.0.1'], stdout=subprocess.DEVNULL).pid)")
+
+        def anchored(work):
+            run_dir = core_support.latest_run_dir(work)
+            return run_dir and core_support.file_contains(os.path.join(run_dir, "harness.log"), "anchored")
+
+        def start_another(work):
+            command = [sys.executable, "-I", "-c", starts_another, core_support.foreign_exe(work)]
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                  creationflags=winutil.CREATE_NO_WINDOW) as between:
+                if core_support.wait_for(lambda: anchored(work), 60) and winutil.assign_to_job(
+                        jobs[-1], between._handle):
+                    between.stdin.write("now\n")
+                    between.stdin.flush()
+                    started.append(int(between.stdout.readline()))
+
+        with mock.patch.object(winutil, "kill_on_close_job", side_effect=lambda: jobs.append(make_job()) or jobs[-1]):
+            result = self.run_fake(zones="4,5", during=start_another)
+        self.assertEqual((len(started), result["record"]["status"], result["code"]), (1, "complete", 0),
+                         result["output"])
+        self.assertTrue(winutil.wait_pid(started[0], 10), "it ends with the run")
+
     # ---- a run that VIrage's flight file starts as a new game (provider virage): the practice runner plays the
     # proxy and the file, nothing is pressed, and the first phase ends when the file says the game is changed
 
@@ -463,6 +491,31 @@ class PieceTest(unittest.TestCase):
         proc.wait(10)
         self.assertEqual(supervise.stop_runner(proc, None, supervise.Timing(), print), {"how": "already",
                                                                                      "exit_code": 0})
+
+
+class OtherRunnersTest(unittest.TestCase):
+    def test_a_runner_that_appears_ends_the_flight_and_the_runs_own_do_not(self):
+        folder = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, folder)
+        listed, asked = [], []
+
+        def scan(*running, own=()):
+            """The end of a supervision whose looks find these, all named rowan.exe; own: what is_foreign denies."""
+            listed[:] = [{"pid": pid, "ppid": 1, "name": "Rowan.exe"} for pid in running]
+            made = supervise.Supervisor(
+                types.SimpleNamespace(pid=7, poll=lambda: None), folder, FrontTest.PASSES, "shvi", "", None,
+                supervise.Timing(), lambda text: None, foreign_names=("rowan.exe",),
+                is_foreign=None if own is None else lambda pid: asked.append(pid) or pid not in own)
+            return [made._scan_processes(made.started + seconds) for seconds in (1.1, 1.2, 2.3)][-1]
+
+        with mock.patch.object(winutil, "list_processes", side_effect=lambda: list(listed)):
+            self.assertIsNone(scan(7, 8, own=(8,)))
+            self.assertEqual(asked, [8, 8], "once in each look, and never about the runner itself")
+            ended = scan(7, 8, 9, own=(8,))
+            self.assertEqual((ended.code, ended.aborted, ended.detail),
+                             ("foreign_process", True, "Rowan.exe (process 9) appeared: someone started a game"))
+            self.assertIsNone(scan(7, own=None))
+            self.assertEqual(scan(7, 8, own=None).code, "foreign_process")
 
 
 class FrontTest(unittest.TestCase):

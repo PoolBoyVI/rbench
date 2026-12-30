@@ -47,8 +47,8 @@ import threading
 import time
 import traceback
 
-from . import (__version__, advlive, config, datadir, display, events, fileio, hosts, inputs, lock, memory, paths,
-               providers, route, runners, shots, streamline, supervise, virage, weather, winutil)
+from . import (__version__, advlive, config, datadir, display, events, fileio, hosts, inputs, inspect_exe, lock, memory,
+               paths, providers, route, runners, shots, streamline, supervise, virage, weather, winutil)
 from .events import Progress  # noqa: F401  (runone.Progress stays importable)
 
 RUN_SCHEMA = "rbench-run-2"
@@ -56,6 +56,9 @@ RUN_SCHEMA = "rbench-run-2"
 # a healthy flight drops none, a PC in the lost state drops several thousand a second.
 CAPTURE_LOSS_LOOK_S = 2.0
 CAPTURE_LOSS_STOP = 20000
+# A runner that was just closed (by the run before this one in a job, or by the user) can be in Windows' list for some
+# seconds more. A run looks again for so long before it is refused, because a refused run ends its job.
+CLOSING_WAIT_S = 10.0
 
 EXIT_CODES = {"complete": 0, "failed": 1, "incomplete": 3, "aborted": 5}
 EXIT_USAGE = 2
@@ -284,25 +287,36 @@ def _display_check(checks, cfg, live):
 
 
 def blocking_names(cfg):
-    """Process names that must not run beside a benchmark. With "fake": true
+    """Process names that must not run beside a benchmark: (runners and engines, builds). With "fake": true
     the real names are left alone: the user may be playing while tests run."""
     if cfg.get("fake"):
-        return (runners.FAKE_FOREIGN_PROCESS,), (runners.FAKE_FOREIGN_PROCESS,), ()
-    return runners.BLOCKING_PROCESSES, runners.FOREIGN_PROCESSES, runners.BUILD_PROCESSES
+        return (runners.FAKE_FOREIGN_PROCESS,), ()
+    return tuple(module("library").program_names(cfg).union(runners.FOREIGN_PROCESSES)), runners.BUILD_PROCESSES
 
 
-def foreign_folder(cfg):
-    """With "fake": true only a stand-in foreign process started from the work folder counts (another fake run's
-    stand-in, for instance of a test suite beside this one, is not this run's business); None otherwise."""
-    return cfg["work_dir"] if cfg.get("fake") else None
+def is_foreign(cfg, pid, job=None):
+    """Whether a process with a runner's name (blocking_names) is another runner. Not one of the run's own: the runner
+    and all it starts are in its job object. Nor another program that only has the name, such as a launcher.exe or
+    game.exe: its file says so. With "fake": true only a stand-in started from the work folder counts (another fake
+    run's stand-in, for instance of a test suite beside this one, is not this run's business)."""
+    if winutil.in_job(job, pid):
+        return False
+    image = winutil.process_image(pid)
+    if cfg.get("fake"):
+        return winutil.path_is_under(image, cfg["work_dir"])
+    return bool(image) and inspect_exe.has_runner_mark(image)
 
 
-def _blocking_running(cfg, names):
-    running = winutil.processes_named(names)
-    folder = foreign_folder(cfg)
-    if folder is None:
-        return running
-    return [p for p in running if winutil.path_is_under(winutil.process_image(p["pid"]), folder)]
+def _blocking_running(cfg, wait_s=0.0):
+    """The processes that must not run beside a benchmark. wait_s: while there is one, look again for so long."""
+    foreign, builds = blocking_names(cfg)
+    end = time.perf_counter() + wait_s
+    while True:
+        running = [p for p in winutil.processes_named(foreign + builds)
+                   if p["name"].lower() in builds or is_foreign(cfg, p["pid"])]
+        if not running or time.perf_counter() >= end:
+            return running
+        time.sleep(0.1)
 
 
 def resolve_runner(cfg, runner, build=None):
@@ -345,7 +359,7 @@ def _host_status(cfg, runner, provider):
     return hosts.host_status(cfg, getattr(runner, "name", runner), provider)
 
 
-def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
+def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closing_s=0.0):
     """The checks a run needs, as a list of {"id", "state", "detail"} with
     state ok, warn, fail or skip. Nothing is changed. bench.py doctor prints
     the same list; a run is refused when any check fails.
@@ -355,7 +369,8 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     runners.PROVIDER_TRAITS, never from its name: the hook pack or VIrage's flight file, the proxy, whose host
     folder, and whether a run goes on without the settings profile container.
     purpose "dry" (a dry run starts nothing) turns the checks that only
-    matter for a live run into warnings."""
+    matter for a live run into warnings.
+    closing_s: how long another runner that is running gets to be gone (CLOSING_WAIT_S)."""
     checks = []
     fake = bool(cfg.get("fake"))
     live = purpose != "dry"
@@ -428,16 +443,16 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None):
     if not fake:
         _capture_leftover_check(checks, cfg)
 
-    blocking, _, _ = blocking_names(cfg)
     try:
-        running = _blocking_running(cfg, blocking)
+        running = _blocking_running(cfg, closing_s)
     except OSError as error:
-        running = []
         _check(checks, "processes", "fail", "the process list cannot be read: %s" % error)
     else:
         if running:
-            _check(checks, "processes", hard, "running now: " + ", ".join(
-                "%s (process %d)" % (p["name"], p["pid"]) for p in running))
+            # Beside a live run it may be that run's own game, which must not be closed: "lock" says what is on.
+            _check(checks, "processes", hard, "running now: %s%s" % (
+                ", ".join("%s (process %d)" % (p["name"], p["pid"]) for p in running),
+                "" if state == "live" else ". Quit the game or close that program, then start again"))
         else:
             _check(checks, "processes", "ok", "no runner, engine or build is running")
 
@@ -1784,7 +1799,7 @@ def _fly_source(run, prepared, passes):
 
     run.timing = supervise.Timing.for_runner(definition.startup_timeout_s, fake_speed() if run.fake else 1.0,
                                              longest_start_s(runners.traits(run.provider).start))
-    _, foreign, builds = blocking_names(cfg)
+    foreign, builds = blocking_names(cfg)
     winutil.keep_awake(True)
     _start_runner(run, prepared)
     # The Advanced page's live view: a feed that is handed what this run's threads have in hand anyway (the
@@ -1812,7 +1827,7 @@ def _fly_source(run, prepared, passes):
     run.supervisor = supervise.Supervisor(
         run.proc, run.run_dir, passes, run.provider, prepared["hook_log"], prepared["device"], run.timing,
         log, foreign_names=foreign, build_names=builds, should_abort=run.should_abort,
-        bring_to_front=not run.fake, emit=emit, foreign_folder=foreign_folder(cfg),
+        bring_to_front=not run.fake, emit=emit, is_foreign=lambda pid: is_foreign(cfg, pid, run.job),
         frame_file_bytes=getattr(run.capture, "bytes_so_far", None), flight_file=prepared.get("flight_file"),
         on_line=feed.line)
     shooter = shots.Shooter(run.run_dir, log, speed=run.timing.speed, fake=run.fake,
@@ -2070,7 +2085,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
         ", FAKE runner at speed %g" % fake_speed() if cfg.get("fake") else ""))
 
     # ---- 1. preflight: refuse with nothing changed
-    checks = preflight(cfg, definition, provider, purpose="dry" if dry_run else "run")
+    checks = preflight(cfg, definition, provider, purpose="dry" if dry_run else "run",
+                       closing_s=0.0 if dry_run else CLOSING_WAIT_S)
     for check in checks:
         if check["state"] in ("fail", "warn", "note"):
             log("preflight " + format_check(check))

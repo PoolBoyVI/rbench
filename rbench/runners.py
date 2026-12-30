@@ -180,10 +180,10 @@ def traits(provider=None):
 # What the runner copies beside its exe; a host gets the same (hosts.sync_host).
 HOST_ITEMS = ("D3D12", "dlss", "streamline", "ultrawide", "pipeline-lists", "bindings.ini")
 
-# A runner or engine of this name that is not ours means the user started a game.
+# A runner or engine of this name that is not ours means the user started a game. The programs of the library come to
+# them (runone.blocking_names).
 FOREIGN_PROCESSES = ("alder.exe", "birch.exe", "spruce.exe", "larp.exe")
 BUILD_PROCESSES = ("cargo.exe", "rustc.exe")
-BLOCKING_PROCESSES = FOREIGN_PROCESSES + BUILD_PROCESSES
 # With "fake": true the real names are not looked at (the user may be playing
 # while tests run); this name stands in for "a foreign runner" in the tests.
 FAKE_FOREIGN_PROCESS = "rbench-fake-foreign.exe"

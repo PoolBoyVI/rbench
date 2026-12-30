@@ -4431,6 +4431,35 @@ test("the Run tab: what was in the way of a start is looked at again when a task
   assert.deepStrictEqual([world.start().disabled, linesWith(world, held)], [false, []]);
 });
 
+test("the Run tab: a game that is closed says nothing to rbench, so what it was in the way of can be checked again", async () => {
+  const world = await runTab(having("alder", "v1")), page = world.window.document;
+  const open = "Alder: processes: running now: alder.exe (process 4711)";
+  world.planned = body => ({ok: false, runs: body.runs, problems: [open], preflight: []});
+  world.change("Repeats per runner", {value: "5"});
+  await world.time.tick(1000);
+  world.sent.length = 0;
+  await world.press("Check again");
+  await world.time.tick(1000);
+  assert.deepStrictEqual([world.sent.length, world.start().disabled, linesWith(world, open)], [1, true, [open]]);
+  world.planned = body => ({ok: true, runs: body.runs, preflight: []});
+  await world.press("Check again");
+  await world.time.tick(1000);
+  assert.deepStrictEqual([world.start().disabled, linesWith(world, open), linesWith(world, "Check again")], [false, [], []]);
+  assert.ok(page.activeElement === world.start(), "the keys go on from the button that is gone to Start");
+  // The game was opened again after the plan: the start is refused, and Start is gone until the next plan.
+  const {post} = world.RB.api;
+  world.RB.api.post = async (path, body) => {
+    if (path === "/api/jobs") throw new Error(open);
+    return post(path, body);
+  };
+  world.start().heard.click[0]({currentTarget: world.start()});
+  await settle();
+  assert.deepStrictEqual([world.start(), linesWith(world, open)], [undefined, [open]]);
+  await world.press("Check again");
+  await world.time.tick(1000);
+  assert.strictEqual(world.start().disabled, false);
+});
+
 test("of two lists of the runners the newer one counts, in whatever order the answers come", async () => {
   const RB = load(["app.js"]), waiting = [];
   RB.api.get = () => new Promise((done, failed) => waiting.push({done, failed}));

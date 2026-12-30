@@ -29,8 +29,7 @@ import os
 import re
 import time
 
-from . import (__version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runners, runone, stats,
-               winutil)
+from . import __version__, config, display, gamelog, hosts, lab, lock, logcheck, memory, runone, stats, winutil
 from .events import Progress
 
 MODE = "timed"
@@ -121,33 +120,27 @@ def runner_name(exe_name):
 
 # ---------------------------------------------------------------- the program to record
 
-def _runner_programs(cfg):
-    """The file names, in lower case, of the programs rbench knows as runners: those of its library, and the names
-    a flight looks for on the PC before it starts."""
-    names = set(runners.FOREIGN_PROCESSES)
-    try:
-        names.update(definition.exe_name.lower() for definition in runone._all_runners(cfg))
-    except Exception:                                   # a damaged library must not take the list away
-        pass
-    return names
-
-
 def targets(cfg):
     """The programs a timed run can record now: [{"pid", "exe", "front", "everyday", "known"}], the runners rbench
     knows first, then by the size of the window. A program is listed when it has a visible window and is not one of
     the shell's or rbench's own. The game that rbench's Play started is rbench's child and still a game: it is
-    listed, and first."""
+    listed, and first. So is any other child with a runner's name (a launcher that is the game itself), but not the
+    runner of a benchmark that is on."""
     if (cfg or {}).get("fake"):
         return [{"pid": os.getpid(), "exe": FAKE_EXE, "front": True, "everyday": False, "known": True}]
     areas = winutil.window_processes()
     front = winutil.foreground_pid()
     own = {os.getpid(), os.getppid()}
-    played = (_play_of_ours(cfg) or {}).get("runner_pid")
-    known = _runner_programs(cfg)
+    live = _run_of_ours(cfg)
+    played = live.get("runner_pid") if live.get("play") else None
+    known = runone.blocking_names(cfg)[0]               # the runners that a benchmark looks for before it starts
     found = []
     for process in winutil.list_processes():
         pid, name = process["pid"], process["name"]
-        if pid not in areas or pid in own or (process.get("ppid") == os.getpid() and pid != played):
+        if pid not in areas or pid in own:
+            continue
+        if process.get("ppid") == os.getpid() and pid != played and (
+                pid == live.get("runner_pid") or name.lower() not in known):
             continue
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
@@ -422,13 +415,18 @@ def _record(run_id, label, target, scene, seconds, countdown, machine, display_s
     }
 
 
+def _run_of_ours(cfg):
+    """What the run lock says while a run or a play of this rbench is on, else {}."""
+    if not (cfg or {}).get("work_dir"):
+        return {}
+    state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
+    return info if state == "live" and info and info.get("pid") == os.getpid() else {}
+
+
 def _play_of_ours(cfg):
     """What the run lock says while a play this rbench started runs (runone.play_once), else None."""
-    if not (cfg or {}).get("work_dir"):
-        return None
-    state, info = lock.lock_state(lock.lock_path(cfg["work_dir"]))
-    info = info or {}
-    return info if state == "live" and info.get("play") and info.get("pid") == os.getpid() else None
+    info = _run_of_ours(cfg)
+    return info if info.get("play") else None
 
 
 def _game_of_our_play(cfg, target):

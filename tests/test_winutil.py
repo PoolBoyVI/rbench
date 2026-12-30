@@ -238,6 +238,26 @@ class ProcessTest(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
 
+    def test_what_a_program_of_a_job_starts_is_in_the_job(self):
+        # Also when the program in between has ended: its number can be another program's by then.
+        job = winutil.kill_on_close_job()
+        self.addCleanup(winutil.close_handle, job)      # ends what is in it
+        starts_another = ("import subprocess, sys; sys.stdin.readline(); print(subprocess.Popen([sys.executable, '-I', "
+                          "'-c', 'import time; time.sleep(60)']).pid)")
+        with subprocess.Popen([sys.executable, "-I", "-c", starts_another], stdin=subprocess.PIPE, text=True,
+                              stdout=subprocess.PIPE, creationflags=winutil.CREATE_NO_WINDOW) as between:
+            self.assertFalse(winutil.in_job(job, between.pid))
+            self.assertTrue(winutil.assign_to_job(job, between._handle))
+            self.assertTrue(winutil.in_job(job, between.pid))
+            between.stdin.write("now\n")
+            between.stdin.flush()
+            last = int(between.stdout.readline())
+            between.wait(30)
+        self.assertTrue(winutil.in_job(job, last))
+        self.assertFalse(winutil.in_job(None, last))
+        self.assertFalse(winutil.in_job(job, os.getpid()))
+        self.assertFalse(winutil.in_job(job, 0))
+
     def test_path_is_under(self):
         self.assertTrue(winutil.path_is_under(r"C:\work\hosts\runner-a\runner.exe", r"C:\Work\Hosts"))
         self.assertTrue(winutil.path_is_under(r"C:\work\hosts\a", "C:\\work\\hosts\\"))

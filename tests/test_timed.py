@@ -118,6 +118,12 @@ class Arguments(unittest.TestCase):
             self.assertIn("pick the game it started", str(caught.exception))
             held.update(play=None)              # a run of ours, not a play: nothing of it is offered
             self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"])
+            # A launcher that rbench opened can be the game itself: with a runner's name it is offered. The runner that
+            # a benchmark flies is not.
+            for name in ("game.exe", "helper.exe"):
+                core_support.library_build(cfg, "rowan", name, "exe-" + name)
+            self.assertEqual([(item["exe"], item["known"]) for item in timed.targets(cfg)],
+                             [("helper.exe", True), ("other.exe", False)])
 
 
 class Tones(unittest.TestCase):
@@ -587,21 +593,19 @@ class TheGameComesFirst(unittest.TestCase):
 
     def test_only_a_runner_is_known(self):
         # Live: a tool of the PC's maker was picked as the program to record, because it was no everyday program.
-        from types import SimpleNamespace
+        work = core_support.temp_dir()
+        self.addCleanup(core_support.remove_dir, work)
+        cfg = {"work_dir": work}
+        core_support.library_build(cfg, "rowan", "myrunner.exe")
+        core_support.library_build(cfg, "rowan", "other.exe", "exe-ba9876543210")      # the default build
         processes = [{"pid": 11, "name": "MakersTool.exe", "ppid": 1}, {"pid": 12, "name": "MyRunner.exe", "ppid": 1},
                      {"pid": 13, "name": "chrome.exe", "ppid": 1}, {"pid": 14, "name": "Birch.exe", "ppid": 1}]
-        library = mock.patch.object(timed.runone, "_all_runners",
-                                    return_value=[SimpleNamespace(exe_name="myrunner.exe")])
         with mock.patch.object(winutil, "window_processes", return_value={11: 900, 12: 100, 13: 990, 14: 50}), \
                 mock.patch.object(winutil, "foreground_pid", return_value=11), \
                 mock.patch.object(winutil, "list_processes", return_value=processes):
-            with library:
-                self.assertEqual([(item["exe"], item["known"]) for item in timed.targets({})],
-                                 [("MyRunner.exe", True), ("Birch.exe", True), ("MakersTool.exe", False),
-                                  ("chrome.exe", False)])
-            # A library that cannot be read takes the list from nobody.
-            with mock.patch.object(timed.runone, "_all_runners", side_effect=OSError("damaged")):
-                self.assertEqual([item["exe"] for item in timed.targets({}) if item["known"]], ["Birch.exe"])
+            self.assertEqual([(item["exe"], item["known"]) for item in timed.targets(cfg)],
+                             [("MyRunner.exe", True), ("Birch.exe", True), ("MakersTool.exe", False),
+                              ("chrome.exe", False)])
 
 
 if __name__ == "__main__":

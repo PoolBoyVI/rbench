@@ -21,10 +21,12 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "fixtures", "pe"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "github"))
 sys.path.insert(0, os.path.join(HERE, "fixtures", "forge"))
 
+import core_support  # noqa: E402
 from rbench import elevate, fetch, forge, github, hosts, inspect_exe, library, source_build, winutil  # noqa: E402
 import forge_fixtures as ff  # noqa: E402
 import github_fixtures as fx  # noqa: E402
@@ -575,6 +577,26 @@ class Records(Base):
         self.assertEqual(folder, os.path.join(self.lib, "runners", added["runner"]))
         self.assertEqual(library.cache_dir(self.cfg, added["runner"]), os.path.join(folder, "cache"))
         self.assertEqual(library.hosts_dir(self.cfg, added["runner"]), os.path.join(folder, "hosts"))
+
+    def test_the_names_of_all_programs_whatever_is_damaged(self):
+        self.assertEqual(library.program_names(self.cfg), set(), "no library yet")
+        added, exe = self.add()
+        newer = os.path.join(os.path.dirname(exe), "Alder-Two.exe")
+        pe_builder.write_file(newer, pe_builder.runner_pe("LARP", b"LIMITALDER-BUILD-ID:two;"))
+        library.add_picked(self.cfg, newer, runner_id=added["runner"])
+        both = {os.path.basename(exe).lower(), "alder-two.exe"}
+        self.assertEqual(library.program_names(self.cfg), both, "the default build and the one before it")
+        core_support.library_build(self.cfg, "rowan", "rowan.exe")
+        damaged = core_support.library_build(self.cfg, "rowan", "rowan.exe", "exe-ba9876543210")
+        for text in ("{", "[]", "", "\0\0"):
+            with open(damaged, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            self.assertEqual(library.program_names(self.cfg), both | {"rowan.exe"}, text)
+        for number, exe in enumerate((None, [], "rowan.exe", {}, {"name": None}, {"name": 5})):
+            library.write_json(core_support.library_build(self.cfg, "birch", "", "exe-%d" % number), {"exe": exe})
+        self.assertEqual(library.program_names(self.cfg), both | {"rowan.exe"})
+        with mock.patch.object(library.os, "listdir", side_effect=PermissionError("no")):
+            self.assertEqual(library.program_names(self.cfg), set())
 
 
 # ---------------------------------------------------------------- removal

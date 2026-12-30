@@ -289,7 +289,11 @@ def stub_library_module(records=None):
         from rbench import paths
         return os.path.join(paths.library_dir(cfg), "runners", runner_id)
 
+    def program_names(cfg):
+        return {build["exe"]["name"] for entry in records.values() for build in entry["builds"].values()}
+
     library.list_runners, library.get_runner, library.get_build = list_runners, get_runner, get_build
+    library.program_names = program_names
     library.default_build, library.runner_dir = default_build, runner_dir
     return library
 
@@ -300,6 +304,16 @@ def stub_library(records=None):
     library = stub_library_module(records)
     with mock.patch.dict(sys.modules, {"rbench.library": library}):
         yield library
+
+
+def library_build(cfg, runner_id, exe_name, key="exe-0123456789ab"):
+    """The records of a build with this program in cfg's library, as rbench.library reads them. Returns the path of its
+    build.json."""
+    from rbench import library
+    path = os.path.join(library.build_dir(cfg, runner_id, key), "build.json")
+    library.write_json(os.path.join(library.runner_dir(cfg, runner_id), "runner.json"), {"id": runner_id})
+    library.write_json(path, {"key": key, "exe": {"name": exe_name}})
+    return path
 
 
 def children_of(pid=None):
@@ -432,13 +446,16 @@ def make_profile_vendor(work_dir, manifest=True, layout="vendor", name=None):
     return container, tree
 
 
-def start_foreign(folder):
-    """A process named like a foreign runner (runners.FAKE_FOREIGN_PROCESS): a
-    copy of the system's ping, which waits about half a minute and ends."""
-    import shutil
-    import subprocess
+def foreign_exe(folder):
+    """A program named like a foreign runner (runners.FAKE_FOREIGN_PROCESS): a copy of the system's ping."""
     exe = os.path.join(folder, runners.FAKE_FOREIGN_PROCESS)
     if not os.path.isfile(exe):
         shutil.copy2(os.path.join(os.environ.get("SystemRoot", "C:\\Windows"), "System32", "PING.EXE"), exe)
-    return subprocess.Popen([exe, "-n", "40", "127.0.0.1"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, creationflags=winutil.CREATE_NO_WINDOW)
+    return exe
+
+
+def start_foreign(folder):
+    """A process of that program, which waits about half a minute and ends."""
+    return subprocess.Popen([foreign_exe(folder), "-n", "40", "127.0.0.1"], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            creationflags=winutil.CREATE_NO_WINDOW)
