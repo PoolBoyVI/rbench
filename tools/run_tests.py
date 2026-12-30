@@ -25,7 +25,7 @@ no test. The exit code is 0 when no file failed (and the total reaches --min-tes
                 variables are removed (except RBENCH_REAL_DATA, RBENCH_PRIVATE_DENYLIST,
                 RBENCH_TEST_SCRATCH and RBENCH_PUBLISHABLE_ENFORCE)
 --min-tests     fail when fewer tests ran in total (the suite's count must never go down)
---quiet         print a failed file's output only in its log (--out), not on the console
+--quiet         print a failed file's output only in its log (--out); the console names the tests that failed
 
 Standard library only; runs on Python 3.12 and later.
 """
@@ -47,6 +47,7 @@ CREATE_NO_WINDOW = 0x08000000
 
 RX_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 RX_RAN = re.compile(r"^Ran (\d+) tests? in [0-9.]+s\s*$", re.M)
+RX_FAILED = re.compile(r"^(?:FAIL|ERROR|UNEXPECTED SUCCESS): .+$", re.M)
 RX_STATUS = re.compile(r"^(OK|FAILED|NO TESTS RAN)(?: \(([^)]*)\))?\s*$", re.M)
 
 
@@ -255,10 +256,10 @@ def main(argv, out=None):
                 handle.write(text)
         if state != "ok":
             failed_files.append(name)
-            if not options["quiet"]:
-                lines = text.rstrip().splitlines()
-                for line in lines[-TAIL_LINES:]:
-                    print("    | " + line, file=out)
+            lines = RX_FAILED.findall(RX_ANSI.sub("", text)) if options["quiet"] else \
+                text.rstrip().splitlines()[-TAIL_LINES:]
+            for line in lines:
+                print("    | " + line.rstrip(), file=out)
     short = totals["ran"] < options["min_tests"]
     print("TOTAL %d files: %d tests, %d failed, %d skipped; %d file(s) failed%s%s" % (
         totals["files"], totals["ran"], totals["failed"], totals["skipped"], len(failed_files),
