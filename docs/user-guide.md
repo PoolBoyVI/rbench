@@ -106,9 +106,11 @@ starts it itself for each flight. rbench inspects the file without starting it: 
 its Direct3D 12 version, imports the game-controller library rbench's proxy stands in for, and names its
 environment-variable prefix. It looks for the runner's shader folder beside the program and two folders up, as the
 runner itself does. Newer runners have none and are added without it; a program that needs the folder is refused
-until you choose it. rbench copies the program and the folders it needs into
-`library\runners\<id>\builds\exe-<hash>\`. **Version** names the build in results; it is required when the program
-carries no build id. If the original program changes later, "Add new build" on the card adds it as a new build.
+until you choose it. A program that asks for another version of Microsoft's Direct3D 12 runtime than rbench has needs
+a `D3D12` folder of that version beside it; the runner's own launcher or installer puts it there. rbench copies the
+program and the folders it needs into `library\runners\<id>\builds\exe-<hash>\`. **Version** names the build in results;
+it is required when the program carries no build id. If the original program changes later, "Add new build" on the card
+adds it as a new build.
 
 **Download release.** Paste a repository address: `https://github.com/<owner>/<repo>`, with `.git`, `/releases` or
 `/tree/<branch>` after it, or just `owner/repo`. "Look up" lists the releases (stable by default; "Include
@@ -171,6 +173,15 @@ Nothing enters the library unless the program passes the inspection, carries the
 are complete. The build is named `src-<commit>-<flags>`. A failure is explained in plain words: linker missing (install
 the Build Tools), DXC missing (Windows SDK), the lock file refused, a compile error at that commit, disk full, a file
 blocked by an antivirus program.
+
+When the source says that its program will ask for a version of the Direct3D 12 runtime that rbench does not have,
+rbench refuses it when you press "Check", before anything is downloaded, or at the latest before the build begins. Then
+set the runner up with its own launcher or installer and add its program from that folder with "Pick program".
+
+A build that fails or is cancelled leaves the source and what was built of it so far in the library, because the next
+try is much faster with it. That can be more than a gigabyte. The box of the build and "Left over from builds", at the
+end of the Runners tab, say how much it is; **Remove** moves it to the Recycle Bin. What earlier versions of rbench left
+is listed there too. A runner that has a build made here keeps these folders for its next **Rebuild**.
 
 ### Profiles
 
@@ -836,7 +847,14 @@ Another site may have limits of its own, also on what a project's visitors downl
 whether the project names another place for its files.
 The reason is also in `app.log` (Settings, "Open logs"), as it is for everything else with a progress box that fails.
 
-**A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added.
+**A source build fails.** See the plain-words reason and the log in the runner's `logs\` folder; nothing was added. What
+the build left is listed at the end of the Runners tab ("Left over from builds"), where you can remove it. Do that too
+when each new try ends at once with "Updating the source failed" or "Checking out the commit failed", which can happen
+after a Cancel: the next try then downloads the source anew.
+
+**"The program asks for version ... of the Direct3D 12 runtime".** A runner works only with the version it was made for,
+and rbench brings one version. Set the runner up with its own launcher or installer, then add its program from that
+folder with "Pick program": rbench uses the `D3D12` folder that lies beside the program there.
 
 **"This runner loads its controller file too late for rbench's flight".** rbench's flight gets into a runner through
 the game-controller library that the runner loads when it starts. This runner loads that library later, or takes its

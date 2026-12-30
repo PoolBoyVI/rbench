@@ -3974,6 +3974,87 @@ test("the timed run picks a runner that rbench knows, and never another program"
   assert.ok(!world.asked.includes("GET /api/timed"), "a program is picked: the card looks no more");
 });
 
+/** What the page or the dialog says of what builds from source left behind: [title, detail]. */
+const leftLines = (world, el) => world.under(el).filter(one => one.attrs.class === "check")
+  .map(one => wordsOf(one)).filter(words => / from source left /.test(words[0])).map(words => words.slice(0, 2));
+const LEFT = {id: "spruce-2", repo: "example/spruce", name: "spruce", in_library: false, bytes: 1.4e9};
+const KEPT = "The source and what was built of it so far. rbench keeps it, because another try is faster with it.";
+
+test("Runners: what a build from source left behind can be seen and removed", async () => {
+  const mine = {id: "birch", repo: "example/birch", name: "birch", in_library: true, bytes: 3e8};
+  const world = await pressing("runners", {"/api/runners": [Object.assign({}, RUNNERS[1], {display_name: "My birch"})],
+                                           "/api/runners/leftovers": {leftovers: [mine, LEFT]}});
+  assert.deepStrictEqual(leftLines(world), [["A build of My birch from source left 300.0 MB", "example/birch. " + KEPT],
+                                            ["A build of spruce from source left 1.4 GB", "example/spruce. " + KEPT]]);
+  const back = world.window.document.getElementById("modalBack");
+  const remove = words => world.under().find(el => el.attrs["aria-label"] === `Remove what the build of ${words} left`);
+  const press = async button => { button.heard.click[0]({currentTarget: button}); await settle(); };
+  const answer = async words => press(world.under(back).find(el => el.tag === "button" && el.textContent === words));
+  const gone = () => world.asked.filter(line => line.startsWith("DELETE"));
+  await press(remove("My birch"));
+  assert.ok(wordsOf(back).includes("It goes to the Recycle Bin. The next build of this project starts from the "
+    + "beginning. The space is free when you empty the Recycle Bin."), wordsOf(back).join(" | "));
+  await answer("Cancel");
+  assert.deepStrictEqual([gone(), leftLines(world).length], [[], 2]);
+  await press(remove("spruce"));
+  assert.ok(wordsOf(back).some(line => line.startsWith("It goes to the Recycle Bin, and so does the build's log. ")));
+  world.answers["/api/runners/leftovers"] = {leftovers: [mine]};
+  await answer("Remove");
+  assert.deepStrictEqual([gone(), leftLines(world).length], [["DELETE /api/runners/spruce-2/leftover"], 1]);
+  // Another window removed the other one: this page hears of it. Then nothing is left, and nothing is said.
+  world.answers["/api/runners/leftovers"] = {leftovers: []};
+  world.streams[0].send({seq: world.RB.live.seq + 1, type: "runners_changed", t: 1, data: {runner: "birch"}});
+  await world.time.tick(100);
+  await settle();
+  assert.deepStrictEqual([leftLines(world), linesWith(world, "Left over")], [[], []]);
+});
+
+test("Runners: a list of what is left that comes late does not bring back what was removed since", async () => {
+  const world = await pressing("runners", {"/api/runners": [], "/api/runners/leftovers": {leftovers: [LEFT]}});
+  const {get} = world.RB.api, late = [];
+  world.RB.api.get = path => path.endsWith("/leftovers") ? new Promise(done => { late.push(done); }) : get(path);
+  const hears = async type => {
+    world.streams[0].send({seq: world.RB.live.seq + 1, type, t: 1, data: {task: "T1", status: "failed"}});
+    await world.time.tick(100);
+    await settle();
+  };
+  await hears("task_finished");
+  await hears("runners_changed");
+  late[1]({leftovers: []});
+  await settle();
+  late[0]({leftovers: [LEFT]});
+  await settle();
+  assert.deepStrictEqual([late.length, leftLines(world)], [2, []]);
+});
+
+test("Add runner: the box of a build from source that added nothing says what is left, and can remove it", async () => {
+  for (const status of ["failed", "cancelled"]) {
+    const world = await updating(), back = world.window.document.getElementById("modalBack");
+    Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+    Object.assign(world.answers, {"/api/runners/leftovers": {leftovers: [LEFT, Object.assign({}, LEFT,
+      {id: "rowan", repo: "example/rowan"})]}, "/api/github/source-plan": {repo: "example/Spruce", ready: true}});
+    const {post} = world.RB.api;
+    world.RB.api.post = (path, body) => path === "/api/runners" ? Promise.resolve({task: "T1"}) : post(path, body);
+    world.openAddRunner("source", null, {repo: "example/Spruce"});
+    await settle();
+    const press = async words => {
+      const button = world.under(back).filter(el => el.tag === "button" && el.textContent === words).pop();
+      button.heard.click[0]({currentTarget: button});
+      await settle();
+    };
+    await press("Check");
+    world.RB.confirm = async () => true;
+    await press("Build and add");
+    world.say("task_started", {task: "T1", kind: "build", runner: null});
+    await world.ends("T1", status, "The disk is full.", {});
+    const said = () => leftLines(world, world.under(back).find(el => el.attrs["data-task"] === "T1"));
+    assert.deepStrictEqual(said(), [["A build of spruce from source left 1.4 GB", "example/spruce. " + KEPT]], status);
+    await press("Remove");
+    assert.deepStrictEqual([world.asked.filter(line => line.startsWith("DELETE")), said()],
+                           [["DELETE /api/runners/spruce-2/leftover"], []]);
+  }
+});
+
 test("the map says above itself why no cell has a figure, and stops saying it when one has", async () => {
   const runs = [{id: "r1", zones: [1]}, {id: "r2", zones: [1]}];
   const map = await part("map", runs, {table: () => ({base: {kind: "build_before"}})});

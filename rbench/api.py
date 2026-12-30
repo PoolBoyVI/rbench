@@ -64,6 +64,7 @@ ROUTES = (
     ("GET", "/api/readiness", "readiness"),
     ("GET", "/api/runners", "runners_list"),
     ("GET", "/api/runners/running", "runners_running"),
+    ("GET", "/api/runners/leftovers", "runners_leftovers"),
     ("POST", "/api/runners/inspect", "runners_inspect"),
     ("POST", "/api/runners", "runners_add"),
     ("POST", "/api/runners/check-updates", "runners_check_updates"),
@@ -74,6 +75,7 @@ ROUTES = (
     ("POST", "/api/runners/<id>/update", "runner_update"),
     ("PUT", "/api/runners/<id>", "runner_put"),
     ("DELETE", "/api/runners/<id>/builds/<key>", "runner_remove_build"),
+    ("DELETE", "/api/runners/<id>/leftover", "runner_remove_leftover"),
     ("DELETE", "/api/runners/<id>", "runner_remove"),
     ("POST", "/api/runners/<id>/open-folder", "runner_open_folder"),
     ("POST", "/api/runners/<id>/clear-cache", "runner_clear_cache"),
@@ -797,6 +799,10 @@ class Api:
                           "runner": runner})
         return {"programs": found, "fake": self.fake}
 
+    def runners_leftovers(self, params, query, body):
+        """What builds from source left behind without adding anything (library.source_leftovers), with its size."""
+        return {"leftovers": _module("library").source_leftovers(self.cfg)}
+
     def runners_inspect(self, params, query, body):
         body = _need_dict(body)
         path = _text(body, "path")
@@ -982,6 +988,12 @@ class Api:
         self._library_runner(params["id"])
         self._refuse_during_move("Removing a runner")
         _module("library").remove_runner(self.cfg, params["id"])
+        self._runners_changed(params["id"])
+        return {}
+
+    def runner_remove_leftover(self, params, query, body):
+        self._refuse_during_move("Removing what a source build left")
+        _module("library").remove_leftover(self.cfg, params["id"])
         self._runners_changed(params["id"])
         return {}
 

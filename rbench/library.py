@@ -29,9 +29,10 @@ runner's files kept), plan_source + add_source (rbench.source_build). Every
 long action takes progress= (called with task_progress fields: bytes, total, compiled, line) and cancel= (a
 threading.Event); a cancelled or failed add leaves nothing in builds\.
 
-Removing builds, runners, caches and moved data folders uses the Recycle Bin (least destructive), never a plain
-delete, and never anything outside the library. Errors are LibraryError subclasses whose str() is a plain sentence
-and whose .code is the API's error code (refused, busy, not_found, invalid). Standard library only.
+Removing builds, runners, caches, what a failed source build left (source_leftovers) and moved data folders uses the
+Recycle Bin (least destructive), never a plain delete, and never anything outside the library. Errors are LibraryError
+subclasses whose str() is a plain sentence and whose .code is the API's error code (refused, busy, not_found, invalid).
+Standard library only.
 """
 import contextlib
 import ctypes
@@ -721,6 +722,18 @@ def pinned_d3d12_version():
         return None
 
 
+def runtime_problem(wanted):
+    """Why a program that asks for this version of the Direct3D 12 runtime cannot be used without a D3D12 folder of that
+    version beside it, with what to do; None when rbench has the runtime. One wording for a picked program, a release
+    and a build from source, which is refused with it before it is built (source_build.runtime_refusal)."""
+    pinned = pinned_d3d12_version()
+    if wanted is None or pinned is None or wanted == pinned:
+        return None
+    return ("the program asks for version %s of the Direct3D 12 runtime, and rbench has only %s. Set the runner up "
+            "with its own launcher or installer, then add the program from that folder with Pick program: rbench uses "
+            "the D3D12 folder that lies beside it there" % (wanted, pinned))
+
+
 def _system_dll(name):
     root = os.environ.get("SystemRoot") or os.environ.get("windir") or ""
     return bool(root) and os.path.isfile(os.path.join(root, "System32", name))
@@ -796,7 +809,7 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
         warnings.append("no pipeline-lists folder beside the program: its first start makes every pipeline anew")
 
     wanted = detection.get("d3d12_sdk_version")
-    pinned = pinned_d3d12_version()
+    problem = runtime_problem(wanted)
     d3d12 = None
     shipped = os.path.join(exe_dir, D3D12_FOLDER)
     if os.path.isfile(os.path.join(shipped, D3D12_CORE)):
@@ -805,12 +818,11 @@ def plan_payload(exe_path, detection, shader_dir=None, extra_roots=(), pipeline_
             items.append((shipped, D3D12_FOLDER))
             d3d12 = "payload"
         else:
-            warnings.append("the D3D12 folder beside the program holds runtime %s, but the program asks for %s: "
-                            "rbench uses its own runtime instead" % (version, wanted))
+            warnings.append("the D3D12 folder beside the program holds runtime %s, but the program asks for %s%s"
+                            % (version, wanted, "" if problem else ": rbench uses its own runtime instead"))
     if d3d12 is None:
-        if wanted is not None and pinned is not None and wanted != pinned:
-            problems.append("the program asks for the Direct3D 12 Agility runtime %s, and rbench has only %s: no "
-                            "D3D12 runtime for its SDK version" % (wanted, pinned))
+        if problem:
+            problems.append(problem)
         d3d12 = "runtime"
 
     for name in sorted(os.listdir(exe_dir)):
@@ -1776,6 +1788,65 @@ def remove_runner(cfg, runner_id):
         _keep_removed(cfg, record)
         _trash_inside(runner_dir(cfg, runner_id), runners_root(cfg))
     return None
+
+
+# What a build from source puts into its runner's folder before there is a runner.
+SOURCE_ITEMS = {"source", "target", "logs", "pending.json", "build.lock"}
+
+
+def _leftover(cfg, runner_id):
+    """(what source_leftovers says of this folder, the paths that go when the user removes it), or None."""
+    folder = runner_dir(cfg, runner_id)
+    paths = [path for path in (source_dir(cfg, runner_id), target_dir(cfg, runner_id)) if os.path.isdir(path)]
+    if not paths:
+        return None
+    try:
+        if os.path.isfile(os.path.join(folder, "runner.json")):
+            builds = builds_dir(cfg, runner_id)
+            if any(name.startswith("src-") for name in (os.listdir(builds) if os.path.isdir(builds) else [])):
+                return None
+            repo, runner = (get_runner(cfg, runner_id).get("source") or {}).get("repo"), True
+        elif set(os.listdir(folder)) <= SOURCE_ITEMS:
+            repo, runner, paths = read_json(os.path.join(folder, "pending.json")).get("repo"), False, [folder]
+        else:
+            return None
+    except (LibraryError, OSError, ValueError):
+        return None
+    return {"id": runner_id, "repo": repo, "name": github.name_of(str(repo or "")) or runner_id,
+            "in_library": runner}, paths
+
+
+def source_leftovers(cfg):
+    """What builds from source left behind without adding anything, because they failed or were cancelled, under this
+    rbench or an earlier one: [{id, repo, name, in_library, bytes}]. It is kept, because the next try is much faster
+    with the checkout and cargo's target folder, but it can be over a gigabyte and no card shows it. Not in the list: a
+    build that runs, a runner that has a build made here (its Rebuild uses the folders), and a folder without a runner
+    that holds anything a source build does not put there."""
+    root, busy, found = runners_root(cfg), build_running(cfg), []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        left = _leftover(cfg, name) if RUNNER_ID.match(name) and name not in busy else None
+        if left:
+            found.append(dict(left[0], bytes=sum(_folder_bytes(path) for path in left[1])))
+    return found
+
+
+def remove_leftover(cfg, runner_id):
+    """Move what source_leftovers lists for this id to the Recycle Bin: the whole folder when there is no runner, else
+    only source\\ and target\\ of the runner. No build of the project can begin meanwhile."""
+    from . import source_build
+    what = "Removing what a source build left"
+    refuse_while_running(cfg, what)
+    refuse_while_building(cfg, what, check_runner_id(runner_id))
+    source_build._register(runner_id, None)
+    try:
+        with _lock:
+            left = _leftover(cfg, runner_id)
+            if left is None:
+                raise UnknownRunner("nothing of a source build is left there")
+            for path in left[1]:
+                _trash_inside(path, runners_root(cfg))
+    finally:
+        source_build._unregister(runner_id)
 
 
 def rename_runner(cfg, runner_id, display_name=None, default_build=None):

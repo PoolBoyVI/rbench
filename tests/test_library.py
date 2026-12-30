@@ -408,7 +408,13 @@ class Picked(Base):
         exe = self.runner_folder("old", sdk_version=618)
         with self.assertRaises(library.Refused) as caught:
             library.add_picked(self.cfg, exe)
-        self.assertIn("no D3D12 runtime for its SDK version", str(caught.exception))
+        self.assertEqual(str(caught.exception), (
+            "this program cannot be added: the program asks for version 618 of the Direct3D 12 runtime, and rbench "
+            "has only 620. Set the runner up with its own launcher or installer, then add the program from that folder "
+            "with Pick program: rbench uses the D3D12 folder that lies beside it there"))
+        other = self.runner_folder("other", sdk_version=618, d3d12=619)
+        self.assertEqual(library.inspect_program(self.cfg, other)["warnings"], [
+            "the D3D12 folder beside the program holds runtime 619, but the program asks for 618"])
         exe = self.runner_folder("shipped", sdk_version=618, d3d12=618)
         added = library.add_picked(self.cfg, exe)
         self.assertEqual(library.get_build(self.cfg, added["runner"], added["build"])["runtimes"]["d3d12"], "payload")

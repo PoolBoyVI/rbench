@@ -40,12 +40,13 @@ BIRCH_RUN = "20261102T093000Z-birch-a"
 # Design 7.3.9, row by row (method, path). api.ROUTES must be exactly this table.
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
-    ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("POST", "/api/runners/inspect"), ("POST", "/api/runners"),
-    ("POST", "/api/runners/check-updates"),
+    ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("GET", "/api/runners/leftovers"),
+    ("POST", "/api/runners/inspect"), ("POST", "/api/runners"), ("POST", "/api/runners/check-updates"),
     ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("POST", "/api/github/source-plan"),
     ("GET", "/api/lab/builds"),
     ("POST", "/api/runners/<id>/update"),
-    ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"), ("DELETE", "/api/runners/<id>"),
+    ("PUT", "/api/runners/<id>"), ("DELETE", "/api/runners/<id>/builds/<key>"),
+    ("DELETE", "/api/runners/<id>/leftover"), ("DELETE", "/api/runners/<id>"),
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
     ("GET", "/api/runners/<id>/playthrough"), ("POST", "/api/runners/<id>/playthrough"),
@@ -299,6 +300,15 @@ class Contract(unittest.TestCase):
         self.assertTrue(data["programs"])
         keys(self, data["programs"][0], "pid", "exe", "front", "path", "runner")
 
+    def case_runners_leftovers(self):
+        self.assertEqual(self.ok("GET", "/api/runners/leftovers"), {"leftovers": []})
+        folder = self.env.library.runner_dir(self.env.cfg, "spruce")
+        pe_builder.write_file(os.path.join(folder, "source", "main.rs"), b"fn main() {}")
+        self.env.library.write_json(os.path.join(folder, "pending.json"), {"repo": "example/Spruce"})
+        found = self.ok("GET", "/api/runners/leftovers")["leftovers"]
+        self.assertGreater(found[0].pop("bytes"), 12)
+        self.assertEqual(found, [{"id": "spruce", "repo": "example/Spruce", "name": "Spruce", "in_library": False}])
+
     def case_runners_inspect(self):
         data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})
         keys(self, data, "ok")
@@ -394,6 +404,13 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.ok("DELETE", "/api/runners/%s/builds/%s" % (self.spare, self.spare_build)), {})
         self.assertEqual(self.env.call("DELETE", "/api/runners/%s/builds/%s" % (self.spare, self.spare_build))[0],
                          404)
+
+    def case_runner_remove_leftover(self):
+        self.assertEqual(self.ok("DELETE", "/api/runners/spruce/leftover"), {})
+        self.assertEqual(self.ok("GET", "/api/runners/leftovers"), {"leftovers": []})
+        self.assertFalse(os.path.exists(self.env.library.runner_dir(self.env.cfg, "spruce")))
+        self.assertEqual(self.env.call("DELETE", "/api/runners/spruce/leftover")[0], 404)
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s/leftover" % self.runner)[0], 404)
 
     def case_runner_remove(self):
         self.assertEqual(self.ok("DELETE", "/api/runners/%s" % self.spare), {})

@@ -390,6 +390,26 @@
     return parts.length ? h("div", {class: "where"}, parts) : null;
   };
 
+  // What builds from source left behind without adding anything ({id, repo, name, in_library, bytes}): no card shows
+  // it, so it has a line of its own, on the page and in the box of the build that failed. gone(): after it is removed.
+  const leftovers = () => RB.api.get("/api/runners/leftovers").then(answer => answer.leftovers || [], () => []);
+  const leftLine = (item, gone) => {
+    const name = item.in_library ? RB.nameOf(item.id) : item.name;
+    return RB.statusLine("info", `A build of ${name} from source left ${RB.bytes(item.bytes)}`,
+      `${item.repo && item.repo !== name ? `${item.repo}. ` : ""}The source and what was built of it so far. rbench `
+        + "keeps it, because another try is faster with it.",
+      RB.action("Remove", async () => {
+        if (!await RB.confirm(`Remove what the build of ${name} left?`, `It goes to the Recycle Bin${item.in_library
+          ? "" : ", and so does the build's log"}. The next build of this project starts from the beginning. The space `
+          + "is free when you empty the Recycle Bin.", "Remove", {danger: true})) return;
+        const told = setTimeout(
+          () => RB.toast("info", "It goes to the Recycle Bin, which can take a moment", 15000), 700);
+        try { await RB.api.del(`/api/runners/${enc(item.id)}/leftover`); } finally { clearTimeout(told); }
+        RB.toast("good", "Moved to the Recycle Bin");
+        await gone();
+      }, "small", {"aria-label": `Remove what the build of ${name} left`}));
+  };
+
   function sourceTab(ctx, body, done, prefill, go) {
     const repo = h("input", {type: "text", "aria-label": REPOSITORY, placeholder: "https://github.com/owner/name"});
     const other = h("input", {type: "text", "aria-label": "Tag, branch or commit", placeholder: "tag, branch or commit", class: "hidden"});
@@ -406,7 +426,14 @@
       const started = await RB.api.post("/api/runners", {kind: "source", plan});
       const back = () => go("source", Object.assign({}, prefill, {filled}));
       showTask(ctx, taskSlot, RB.taskPanel(ctx, started.task, {kind: "build", title: "Source build",
-        onDone: (record, box) => done(record, box, from, back)}), from);
+        onDone: (record, box) => {
+          const same = item => String(item.repo).toLowerCase() === from.toLowerCase();
+          leftovers().then(list => list.filter(same).forEach(item => {
+            const line = leftLine(item, () => line.remove());
+            box.append(line);
+          }));
+          return done(record, box, from, back);
+        }}), from);
     }, "primary", {disabled: true});
     const makePlan = async () => {
       if (!repo.value.trim()) return;
@@ -983,7 +1010,7 @@
 
   RB.views.runners = async ctx => {
     const opened = Date.now();
-    const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot();
+    const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot(), leftSlot = slot();
     let cards = null, drawn = false;                // by runner id, once they are drawn; whether the page is
     const showCards = () => {
       if (!ctx.alive) return;
@@ -997,6 +1024,13 @@
       if (cardsSlot.contains(keys)) keys.focus({preventScroll: true});
     };
     const drawCards = () => RB.loadRunners().then(showCards);
+    let leftAsked = 0;
+    const showLeft = async () => {
+      const mine = ++leftAsked, list = await leftovers();
+      if (mine !== leftAsked) return;                          // what was asked later knows better
+      fill(leftSlot, list.length ? h("section", {class: "card mt16"}, h("h2", null, "Left over from builds"),
+        list.map(item => leftLine(item, showLeft))) : null);
+    };
     // A task that has ended: a toast says how. What it changed the cards show by themselves (below).
     const taskEnded = (title, record, box) => {
       const status = (record && record.status) || "ended";
@@ -1066,6 +1100,7 @@
         ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
       for (const task of running) startTask({task: task.id}, taskTitle(task));
       if (has("task_finished")) drawCards().catch(showCards); else if (changed) showCards();
+      if (has("task_finished") || has("runners_changed")) showLeft();
     });
     await drawCards();
     // The box says what was found; of the rest only what the cards say of updates changes: the button keeps the keys.
@@ -1079,7 +1114,8 @@
           for (const task of RB.live.tasks.values()) if (task.kind === "updates" && task.id !== answer.task) RB.dismissTask(task.id);
           fill(lookSlot, RB.taskPanel(ctx, answer.task, looking));
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
-      lookSlot, tasksSlot, cardsSlot);
+      lookSlot, tasksSlot, cardsSlot, leftSlot);
+    showLeft();
     fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: RECENT_MS}, looking))[0]);
     // The box of a task that ended before the page was opened says so, and nothing more comes of it.
     const running = {recentMs: RECENT_MS, title: taskTitle, onDone: (record, box) => {
