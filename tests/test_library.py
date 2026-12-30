@@ -1338,6 +1338,138 @@ class Releases(ServerBase):
         listed = library.list_releases(self.cfg, REPO)["releases"][0]
         self.assertEqual((set(listed["in_library"]), listed["replaced"]), (both, False))
 
+    def newest(self, tag, *releases):
+        """GitHub publishes these releases, (tag, {file name: its bytes}) with the newest first, and names this one as
+        the latest. What it answered before is not remembered."""
+        shutil.rmtree(os.path.join(self.root, "gh-cache"), ignore_errors=True)
+        published = []
+        for number, (name, files) in enumerate(releases):
+            answer = release_answer(name, list(files), number=300000 + 10 * number,
+                                    published="2026-03-%02dT10:00:00Z" % (20 - number))
+            published += fx.serve_releases(self.server, REPO, [answer], files, redirect=False)
+            self.server.add(self.at(name), 200, {}, published[-1])
+        self.server.add("/api/repos/%s/releases?per_page=30" % REPO, 200, {}, published)
+        self.server.add("/%s/releases/latest" % REPO, 302, {
+            "Location": "%s/%s/releases/tag/%s" % (self.server.base, REPO, tag)})
+
+    @staticmethod
+    def at(tag):
+        return "/api/repos/%s/releases/tags/%s" % (REPO, tag)
+
+    def looked(self):
+        """What a look now finds for the card, (the offer, why there is none), and the API requests that it cost."""
+        before = len(self.server.requests)
+        [found] = library.check_updates(self.cfg, "alder")
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], found["available"], "the badge")
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["unavailable_since"])
+        return found["available"], found.get("text"), [
+            path for _method, path, _headers in self.server.requests[before:] if path.startswith("/api/")]
+
+    def tags(self):
+        """{the release a build is from: the build's key}"""
+        return {build["source"]["tag"]: build["key"] for build in library.list_builds(self.cfg, "alder")}
+
+    SAME = "v3.2.0 has the same file as v3.1.0"
+
+    def test_a_release_with_the_file_of_a_build_is_no_update(self):
+        # Live: three releases with the very same zip became three builds, and a comparison of two of them is noise.
+        zipped, other = {"alder-win64.zip": release_zip()}, release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.1.0", ("v3.1.0", zipped))
+        library.add_release(self.cfg, REPO)
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.0", zipped))
+        self.assertEqual(self.looked(), (None, self.SAME, [self.at("v3.2.0")]))
+        self.assertEqual(library.look_for_updates(self.cfg)["message"], "No updates found.")
+        listed = library.list_releases(self.cfg, REPO)["releases"]
+        self.assertEqual([(one["in_library"], one["replaced"], one["note"]) for one in listed],
+                         [([], False, self.SAME + ", which is in your library"), ([self.tags()["v3.1.0"]], False, None)])
+        # GitHub gives no answer: what is known stays.
+        shutil.rmtree(os.path.join(self.root, "gh-cache"))
+        self.server.add(self.at("v3.2.0"), 500, {}, b"")
+        self.assertEqual(self.looked()[:2], (None, self.SAME))
+        # The publisher had uploaded the old file by mistake, and puts the right one in its place.
+        self.newest("v3.2.0", ("v3.2.0", {"alder-win64.zip": other}), ("v3.1.0", zipped))
+        self.assertEqual(self.looked(), ("v3.2.0", None, [self.at("v3.2.0")]))
+        shutil.rmtree(os.path.join(self.root, "gh-cache"))
+        self.assertEqual(self.looked(), ("v3.2.0", None, []), "what is known to be an update is not asked for again")
+        self.assertTrue(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+        self.assertEqual((sorted(self.tags()), self.looked()), (["v3.1.0", "v3.2.0"], (None, None, [])))
+
+    def test_a_release_that_is_there_as_another_one_counts_as_long_as_that_build_is_there(self):
+        zipped = {"alder-win64.zip": release_zip()}
+        self.newest("v3.1.0", ("v3.1.0", zipped),
+                    ("v3.0.0", {"alder-old-win64.zip": release_zip(extra=[("alder-win64/NOTES", b"old")])}))
+        for tag in ("v3.0.0", "v3.1.0"):
+            library.add_release(self.cfg, REPO, tag=tag)
+        self.newest("v3.2.0", ("v3.2.0", zipped))
+        self.assertEqual(self.looked()[:2], (None, self.SAME))
+        library.remove_build(self.cfg, "alder", self.tags()["v3.1.0"])
+        self.assertEqual(library.get_runner(self.cfg, "alder")["update"]["available"], "v3.2.0", "at once")
+        self.assertEqual(self.looked(), ("v3.2.0", None, []))
+        self.assertTrue(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+
+    def test_an_update_to_a_release_with_the_file_of_a_build_adds_nothing(self):
+        zipped = {"alder-win64.zip": release_zip()}
+        self.newest("v3.1.0", ("v3.1.0", zipped))
+        there = library.add_release(self.cfg, REPO)
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.1", zipped), ("v3.1.0", zipped))
+        # Without an answer about its file the newer release is offered, and Update says what it is.
+        for status, headers in ((500, {}), (404, {}), (403, {"X-RateLimit-Remaining": "0"})):
+            self.server.add(self.at("v3.2.0"), status, headers, b"")
+            self.assertEqual(self.looked()[:2], ("v3.2.0", None), status)
+        update = library.add_release(self.cfg, REPO, runner_id="alder")
+        self.assertEqual((update["build"], update["added"], update["warnings"]), (there["build"], False, []))
+        self.assertEqual(update["message"], self.SAME + ", which is in your library: nothing was added.")
+        self.assertEqual(list(self.tags()), ["v3.1.0"])
+        self.assertIsNone(library.get_runner(self.cfg, "alder")["update"]["available"], "the offer has ended")
+        self.assertEqual(self.looked()[:2], (None, self.SAME), "also of the next look, which gets no answer either")
+        # The same from the Add runner dialog; and of what is there under its own name nothing else is said.
+        self.assertEqual(library.add_release(self.cfg, REPO, tag="v3.1.1")["same"],
+                         "v3.1.1 has the same file as v3.1.0, which is in your library: nothing was added.")
+        self.assertNotIn("same", library.add_release(self.cfg, REPO, tag="v3.1.0"))
+        self.assertEqual(list(self.tags()), ["v3.1.0"])
+
+    def test_another_program_of_the_same_file_is_a_build_of_its_own_under_another_release_too(self):
+        zipped = {"alder-win64.zip": release_zip(extra=[
+            ("alder-win64/alder-compat.exe", pe_builder.runner_pe("LARP", ALDER_ID, extra=[b"compat"]))])}
+        self.newest("v3.2.0", ("v3.2.0", zipped), ("v3.1.0", zipped))
+        for tag, program, added in (("v3.1.0", "alder.exe", True), ("v3.2.0", "alder.exe", False),
+                                    ("v3.2.0", "alder-compat.exe", True), ("v3.1.0", "alder-compat.exe", False)):
+            with self.subTest(tag=tag, program=program):
+                result = library.add_release(self.cfg, REPO, tag=tag, exe=program)
+                self.assertEqual((result["added"], "same" in result), (added, not added))
+        self.assertEqual({(build["source"]["tag"], build["exe"]["name"])
+                          for build in library.list_builds(self.cfg, "alder")},
+                         {("v3.1.0", "alder.exe"), ("v3.2.0", "alder-compat.exe")})
+
+    def test_of_several_files_the_one_an_update_takes_counts(self):
+        old, new = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.1.0", ("v3.1.0", {"alder-v3.1.0-win64.zip": old}))
+        library.add_release(self.cfg, REPO)
+        for name, files, offered in (
+                ("a part has changed", {"alder-v3.2.0-win64.zip": old, "alder-v3.2.0-shaders-win64.zip": new}, None),
+                ("a part is the old file", {"alder-v3.2.0-win64.zip": new, "alder-v3.2.0-shaders-win64.zip": old},
+                 "v3.2.0"),
+                ("the user has to pick one", {"alder-a-win64.zip": old, "alder-b-win64.zip": new}, "v3.2.0"),
+                ("there is none yet", {}, "v3.2.0")):
+            with self.subTest(name):
+                record = library.get_runner(self.cfg, "alder")
+                library._save_runner(self.cfg, dict(record, release_files={}))
+                self.newest("v3.2.0", ("v3.2.0", files))
+                self.assertEqual(self.looked()[0], offered)
+
+    def test_a_release_that_was_replaced_by_the_file_of_another_one_says_both(self):
+        old, new = release_zip(), release_zip(extra=[("alder-win64/NOTES", b"new")])
+        self.newest("v3.2.0", ("v3.2.0", {"alder-2-win64.zip": new}), ("v3.1.0", {"alder-1-win64.zip": old}))
+        for tag in ("v3.1.0", "v3.2.0"):
+            library.add_release(self.cfg, REPO, tag=tag)
+        self.newest("v3.2.0", ("v3.2.0", {"alder-2-win64.zip": old}), ("v3.1.0", {"alder-1-win64.zip": old}))
+        listed = library.list_releases(self.cfg, REPO)["releases"][0]
+        self.assertTrue(listed["replaced"])
+        self.assertIn("the publisher replaced release v3.2.0", listed["note"])
+        self.assertIn("adding it gives no new build, because %s, and build rel-v3.2.0-" % self.SAME, listed["note"])
+        self.assertFalse(library.add_release(self.cfg, REPO, runner_id="alder")["added"])
+        self.assertEqual(sorted(self.tags()), ["v3.1.0", "v3.2.0"])
+
     def test_a_vanished_repository_keeps_its_builds(self):
         self.publish([release_answer("v0.7.6", ["alder-win64.zip"])], {"alder-win64.zip": release_zip()})
         added = library.add_release(self.cfg, REPO)
@@ -1527,6 +1659,12 @@ class OtherSites(Base):
         self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], "v1.3.0")
         library.add_release(self.cfg, self.HUB, runner_id="alder-2")
         self.assertIsNone(offered())
+        # Also when the one that is there has the same file, so that nothing is added.
+        self.publish(ff.release("v1.4.0"), ff.release("v1.3.0"), self.one("v1.0.0"))
+        self.assertEqual(library.check_updates(self.cfg, "alder")[0]["available"], "v1.4.0")
+        self.publish(ff.release("v1.4.0", {"alder-win64.zip": self.files["v1.3.0"]}), host=ff.HUB, store=None)
+        self.assertFalse(library.add_release(self.cfg, self.HUB, runner_id="alder-2")["added"])
+        self.assertIsNone(offered())
 
     def test_a_site_of_another_kind_is_refused_before_it_is_asked_for_releases(self):
         self.sites.add("https://%s/api/v1/version" % ff.SITE, 404, {}, b"<html>")
@@ -1558,6 +1696,30 @@ class OtherSites(Base):
         # What was agreed to for an update is no agreement for what is added by hand.
         self.assertEqual(self.asked_for(library.add_release, self.THERE, tag="v1.0.0")["hosts"],
                          [ff.SITE, "new.example.com"])
+
+    def test_a_release_with_the_file_of_a_build_is_known_once_the_update_has_read_it(self):
+        # Such a site gives no SHA-256 in its answers: a look cannot know. With a checksum file nothing is downloaded.
+        self.publish(self.one("v1.0.0"))
+        self.add(self.THERE)
+        for tag, checked in (("v1.1.0", True), ("v1.2.0", False)):
+            with self.subTest(checked=checked):
+                files = {"alder-win64.zip": self.files["v1.0.0"]}
+                if checked:
+                    files["SHA256SUMS.txt"] = ("%s  alder-win64.zip\n" % sha256(files["alder-win64.zip"])).encode()
+                self.publish(ff.release(tag, files), self.one("v1.0.0"))
+                self.assertEqual(library.check_updates(self.cfg)[0]["available"], tag)
+                self.assertEqual(self.sites.paths(), ["%s/api/v1/repos/%s/releases/latest" % (ff.SITE, REPO)])
+                self.sites.asked.clear()
+                update = library.add_release(self.cfg, self.THERE, runner_id="alder")
+                said = "%s has the same file as v1.0.0" % tag
+                self.assertEqual((update["added"], update["message"]),
+                                 (False, said + ", which is in your library: nothing was added."))
+                self.assertNotIn("unchecked", update)
+                self.assertEqual(any("releases/download/%s/alder-win64.zip" % tag in path
+                                     for path in self.sites.paths()), not checked)
+                self.assertEqual([(item["available"], item["text"]) for item in library.check_updates(self.cfg)],
+                                 [(None, said)])
+        self.assertEqual(len(library.list_builds(self.cfg, "alder")), 1)
 
     def test_a_look_names_the_site(self):
         self.publish(self.one("v1.0.0"))

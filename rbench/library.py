@@ -907,6 +907,7 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
     made from seed when None, or new_id when given) and write build.json and runner.json. A build that exists
     already is kept as it is (builds never change). Returns {runner, build, added}."""
     key = check_build_key(build["key"])
+    release = build.get("source") or {}         # as it was asked for: a build that is there may be of another one
     with _lock:
         ensure_library(cfg)
         record = None
@@ -960,6 +961,9 @@ def commit_build(cfg, runner_id, seed, payload, build, runner_source, detection,
                 record["detected"] = {"prefix": detection.get("prefix"), "exe_name": detection.get("exe_name"),
                                       "family": detection.get("family") or "larp",
                                       "build_id": detection.get("build_id")}
+        if release.get("kind") == "release":
+            record["release_files"] = dict(record.get("release_files") or {},
+                                           **{release["tag"]: release.get("asset_sha256")})
         _save_runner(cfg, record)
         # Also of the runner whose repository led the user to this one: its card no longer offers what came from here.
         for one in (runner_id, find_runner_by_repo(cfg, record["source"].get("named_by"))):
@@ -1123,9 +1127,13 @@ def list_releases(cfg, repo, include_pre=False):
             entry["asset"] = {"name": picked["name"], "size": picked.get("size"),
                               "checks": github.checksum_sources(release, picked)}
             published = picked.get("sha256")
+            same = next((tag for tag, there in in_library.items() if tag != release["tag"]
+                         and published and published in {sha for _key, sha in there}), None)
             if builds and published and published not in {sha for _key, sha in builds}:
                 entry["replaced"] = True
-                entry["note"] = replaced_text(release["tag"], [key for key, _sha in builds])
+                entry["note"] = replaced_text(release["tag"], [key for key, _sha in builds], same=same)
+            elif same:
+                entry["note"] = same_file_text(release["tag"], same) + ", which is in your library"
         elif isinstance(picked, list):
             entry["choices"] = [{"name": asset["name"], "size": asset.get("size"),
                                  "checks": github.checksum_sources(release, asset)} for asset in picked]
@@ -1174,10 +1182,16 @@ def _release_builds(cfg, runner_id):
     return found
 
 
-def replaced_text(tag, keys, site="GitHub"):
+def replaced_text(tag, keys, site="GitHub", same=None):
+    """same: the release in the library whose file is the one that is there now."""
     return ("the publisher replaced release %s after rbench added it (%s now serves another file under that tag): "
-            "adding it gives a new build, and %s %s stays" % (tag, site, "build" if len(keys) == 1 else "builds",
-                                                               ", ".join(keys)))
+            "adding it gives %s, and %s %s stays"
+            % (tag, site, "no new build, because %s" % same_file_text(tag, same) if same else "a new build",
+               "build" if len(keys) == 1 else "builds", ", ".join(keys)))
+
+
+def same_file_text(tag, other):
+    return "%s has the same file as %s" % (tag, other)
 
 
 def _newest_release(repo, releases):
@@ -1242,10 +1256,12 @@ def add_release(cfg, repo, tag=None, asset=None, progress=None, cancel=None, run
     another one). Download from GitHub's hosts only, checked against GitHub's SHA-256 and the release's checksum
     file (a conflict refuses the file), unpacked safely, the one runner program found by its detection (exe names
     it when there are several), only the runner's files kept. Key rel-<tag>-<asset sha256[:8]>. The repository's
-    runner gets the build (a new runner when there is none). For another site than GitHub, hosts are those the user
-    has agreed to for this download; an update (runner_id) without them uses those of the runner's last download, and
-    forge.HostsNeeded says when that is not enough. named_by: the repository whose release text led the user here; the
-    Lab testing screen knows the runner by it too. Returns {runner, build, added, label, warnings}."""
+    runner gets the build (a new runner when there is none). When the same program out of the same file is there as
+    another release, none is added: that build is the answer, and `same` in it says so. For another site than GitHub,
+    hosts are those the user has agreed to for this download; an update (runner_id) without them uses those of the
+    runner's last download, and forge.HostsNeeded says when that is not enough. named_by: the repository whose release
+    text led the user here; the Lab testing screen knows the runner by it too. Returns {runner, build, added, label,
+    warnings}."""
     with activity("downloading %s" % repo):
         try:
             return _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts, named_by)
@@ -1426,11 +1442,21 @@ def _add_release(cfg, repo, tag, asset, progress, cancel, runner_id, exe, hosts,
         with _lock:
             # A new repository: another task may have added its runner meanwhile, or be building it.
             new_id = None if runner_id else source_build.runner_for_repo(cfg, repo, detection["sha256"])
-            result = commit_build(cfg, runner_id, github.name_of(repo), payload, build, runner_source, detection,
+            # The same program out of the same file is there, under the name of another release: that build is it.
+            there = list_builds(cfg, runner_id or new_id)
+            same = None if key in {one["key"] for one in there} else next(
+                (one for one in _same_file(archive_sha, there)
+                 if str((one.get("exe") or {}).get("sha256")).lower() == str(detection["sha256"]).lower()), None)
+            result = commit_build(cfg, runner_id, github.name_of(repo), payload,
+                                  dict(build, key=same["key"]) if same else build, runner_source, detection,
                                   display_name=name_for(cfg, repo, detection["sha256"]), new_id=new_id)
         _settle(cfg, result["runner"], asked, newest=newest)
-        result["warnings"] = warnings
-        if github.host_of(repo) and unchecked:  # the page says so at the end, of the dialog and of an update
+        result["warnings"] = [] if same else warnings
+        # The page says these at the end, of the dialog and of an update.
+        if same and same["source"].get("tag") != release["tag"]:
+            result["same"] = result["message"] = "%s, which is in your library: nothing was added." \
+                % same_file_text(release["tag"], same["source"].get("tag"))
+        elif github.host_of(repo) and unchecked:
             result["unchecked"] = result["message"] = unchecked[0].upper() + unchecked[1:]
         return result
     finally:
@@ -1470,20 +1496,30 @@ def _newest_source_build(builds):
     return sources[0] if sources else None
 
 
-def _builds_there(cfg, runner_id):
-    """What an update of a runner is measured by: its builds, and the releases of a runner that its repository led the
-    user to (source.named_by). What was added from there is no update any more."""
-    repo = str((get_runner(cfg, runner_id).get("source") or {}).get("repo") or "").casefold()
-    found = list_builds(cfg, runner_id)
+def _same_file(sha256, builds):
+    """The release builds among these that came in the file with this SHA-256."""
+    return [build for build in builds if sha256 and (build.get("source") or {}).get("asset_sha256") == sha256]
+
+
+def _builds_there(cfg, record):
+    """What an update of a runner (its record) is measured by: its builds, and the releases of a runner that its
+    repository led the user to (source.named_by). What was added from there is no update any more. A release that is
+    not there and has the same file as one that is (release_files) comes as that build too, with same_as: the release
+    the build is from. It counts as long as the build is there."""
+    repo = str((record.get("source") or {}).get("repo") or "").casefold()
+    found, files = list_builds(cfg, record["id"]), list((record.get("release_files") or {}).items())
     for other in runner_ids(cfg) if repo else []:
         try:
-            named_by = (get_runner(cfg, other).get("source") or {}).get("named_by")
+            its = get_runner(cfg, other)
         except LibraryError:
             continue
-        if other != runner_id and str(named_by or "").casefold() == repo:
+        if other != record["id"] and str((its.get("source") or {}).get("named_by") or "").casefold() == repo:
             found += [build for build in list_builds(cfg, other)
                       if (build.get("source") or {}).get("kind") == "release"]
-    return found
+            files += (its.get("release_files") or {}).items()
+    tags = {(build.get("source") or {}).get("tag") for build in found}
+    return found + [dict(build, same_as=build["source"].get("tag"), source=dict(build["source"], tag=tag))
+                    for tag, sha256 in files if tag not in tags for build in _same_file(sha256, found)[:1]]
 
 
 def _held_back(tag, sources):
@@ -1525,14 +1561,17 @@ def _still_open(update, builds, came=None, newest=None):
     GitHub is not asked. An offer has ended when what it names is in the library, when it was taken, and one to rebuild
     also when no build made here is left that it could follow: came is the source of the build that was just asked for,
     the newest of its ref or of the picked program; newest is the newest release that was read with it, in the place
-    of the one an offer names, and of an answer that the look did not get. The badge is the first offer left."""
+    of the one an offer names, and of an answer that the look did not get. The badge is the first offer left. A release
+    that is no offer because it has the same file as a build stays in the entry (same, and text for the card), and is
+    one again when that build is gone."""
     sources, came = [build.get("source") or {} for build in builds], came or {}
     refs = {source.get("ref") or "HEAD" for source in sources if source.get("kind") == "source"}
     results = []
     for item in update.get("results") or []:
-        if newest and item["kind"] == "release":
+        if item["kind"] == "release" and (newest or item.get("same")):
             # The look's question is answered anew. One that failed did not get to the builds made here: that stays.
-            item = dict(item, available=newest, error=item.get("error") if refs else None)
+            item = dict(item, available=newest or item["same"], error=item.get("error") if refs else None,
+                        same=None, text=None)
         name = item.get("available")
         if name and item["kind"] == "picked-changed":
             programs = [str((build.get("exe") or {}).get("sha256")) for build in builds]
@@ -1549,6 +1588,10 @@ def _still_open(update, builds, came=None, newest=None):
             if taken or not _is_new(tag, item.get("commit") if tag == name else None, sources) \
                     or (item["kind"] == "rebuild" and not refs):
                 item = dict(item, available=None)
+                same = next((build["same_as"] for build in builds
+                             if build.get("same_as") and build["source"]["tag"] == tag), None)
+                if same and item["kind"] == "release":
+                    item.update(same=tag, text=same_file_text(tag, same))
             elif tag != name:
                 item = dict(item, available=tag, **({"ref": tag, "commit": None} if item["kind"] == "rebuild" else {}))
         results.append(item)
@@ -1569,10 +1612,30 @@ def _settle(cfg, runner_id, asked=None, came=None, newest=None):
                     came = newest = None
                 if newest or (came or {}).get("kind") == "source":
                     record["unavailable_since"] = None          # what was added came from there just now
-                record["update"] = _still_open(update, _builds_there(cfg, runner_id), came, newest)
+                record["update"] = _still_open(update, _builds_there(cfg, record), came, newest)
                 _save_runner(cfg, record)
     except Exception:
         pass
+
+
+def _learn_file(record, repo, tag, sources):
+    """Ask GitHub which file an update to its newest release would take, and keep the SHA-256 in the runner's record
+    (release_files): when a build came in the same file, the release is no update (_builds_there). That is an API
+    request, of which GitHub allows few: it is made only where there is such a build to compare with, and once for a
+    file that turns out to be another one. A file that is the same is asked for at every look, because a publisher who
+    uploaded the old one by mistake replaces it. Without an answer what is known stays, and a release of which nothing
+    is known is an update. Another site than GitHub gives no SHA-256."""
+    files = record.get("release_files") or {}
+    there = {source["asset_sha256"] for source in sources if source.get("asset_sha256")}
+    if github.host_of(repo) or not there or files.get(tag) and files[tag] not in there:
+        return
+    try:
+        picked = github.pick_asset(github.release(repo, tag), record["source"].get("asset_pattern"),
+                                   github.name_of(repo))
+    except Exception:
+        return
+    if isinstance(picked, dict) and picked.get("sha256"):
+        record["release_files"] = dict(files, **{tag: picked["sha256"]})
 
 
 def _check_one(cfg, runner_id):
@@ -1584,12 +1647,14 @@ def _check_one(cfg, runner_id):
     site = github.site_name(repo)
     release_build = _newest_release_build(builds)
     source_build_record = _newest_source_build(builds)
-    sources = [build.get("source") or {} for build in _builds_there(cfg, runner_id)]
+    sources = [build.get("source") or {} for build in _builds_there(cfg, record) if not build.get("same_as")]
     try:
         if repo and (release_build or source.get("kind") == "github-release"):
             current = (release_build.get("source") or {}).get("tag") if release_build else None
             latest = github.latest_tag(repo)
             available = latest if latest and _is_new(latest, None, sources) else None
+            if available:                               # with a file that is there it is none any more (_still_open)
+                _learn_file(record, repo, available, sources)
             found.append({"runner": runner_id, "kind": "release", "current": current, "available": available})
             if release_build and not latest:
                 found[-1]["error"] = site + NO_NEWEST
@@ -1599,6 +1664,7 @@ def _check_one(cfg, runner_id):
             refs = github.ls_remote(repo)
             head = refs["tags"].get(ref) or refs["branches"].get(ref) if ref not in (None, "", "HEAD") \
                 else refs.get("head")
+            sources = [build.get("source") or {} for build in _builds_there(cfg, record)]
             newest_tag = problem = None
             if ref in refs["tags"] or ref_kind == "tag":
                 try:
@@ -1661,8 +1727,9 @@ def _ask_now(cfg, runner_id):
     with _lock:
         record = get_runner(cfg, runner_id)
         record["unavailable_since"] = asked.get("unavailable_since")
+        record["release_files"] = dict(record.get("release_files") or {}, **asked.get("release_files") or {})
         record["update"] = _still_open({"checked_utc": _now(), "checked_epoch": time.time(), "results": results},
-                                       _builds_there(cfg, runner_id))
+                                       _builds_there(cfg, record))
         _save_runner(cfg, record)
     return record["update"]["results"]
 
@@ -1670,7 +1737,8 @@ def _ask_now(cfg, runner_id):
 def check_updates(cfg, runner_id=None, max_age_s=None):
     """[{runner, kind: release/rebuild/picked-changed, current, available, error}] for one runner or all; a rebuild that
     is available also names its ref. Releases from the web redirect of releases/latest (no API request; on another site
-    than GitHub one), source builds from the refs advertisement (no API request), picked programs from their file.
+    than GitHub one) and, for one that is not there, its file (_learn_file: one API request), source builds from the
+    refs advertisement (no API request), picked programs from their file.
     Never installs anything. max_age_s skips runners checked more recently and answers their last result (the app's
     start-up check uses 6 h). Never during a run (design 4.5): while a benchmark or a job is live, nothing is asked or
     hashed and each runner's last result is answered."""

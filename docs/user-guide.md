@@ -214,6 +214,10 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   program at its original place again. A card whose badge names an update has the button for it. rbench also looks for
   updates when it starts, at most every 6 hours and never during a run, and never installs one by itself; when a
   publisher replaces a release's file under the same tag, the next update is a new build with a warning.
+  A newer release can have the very same file as one you have. Then there is nothing new to measure: the card says "up
+  to date" and, for example, "v3.2.0 has the same file as v3.1.0", and neither Update nor "Download and add" adds a
+  second build. rbench knows this from the SHA-256 that GitHub gives; where it gets none, as from another site, the
+  card offers the release, and Update finds out.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their

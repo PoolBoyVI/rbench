@@ -508,7 +508,8 @@
         // A clear end in the dialog itself: the form goes, so its button cannot be pressed a second time.
         if (here) fill(body, h("div", {class: "banner ok mt12", role: "status"}, RB.icon("good", 20), h("div", {class: "t"},
           h("h2", null, said),
-          h("div", {class: "sub"}, result.added === false ? "This exact build is there already, so nothing was added. You can close this window."
+          h("div", {class: "sub"}, result.added === false
+            ? `${result.same || "This exact build is there already, so nothing was added."} You can close this window.`
             : result.unchecked ? `It is in your library. ${asSentence(result.unchecked)} You can close this window.`
             : "It is checked and in your library. You can close this window."))),
           h("div", {class: "row end mt12"}, onward ? null : RB.button("Add another runner", () => show(current), "ghost"),
@@ -907,6 +908,7 @@
     const show = now => {
       runner = now;
       const build = RB.defaultBuild(runner), nv = build && runner.nvprofile ? runner.nvprofile[build.key] : null;
+      const same = ((now.update || {}).results || []).find(item => item.same);     // why it is no update
       fill(badge, updateBadge(now));
       if (library) { showMain(now.update); play.classList.toggle("hidden", !build); }
       showBuilds();
@@ -914,7 +916,7 @@
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
                          ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
-                         ["NVIDIA profile", nvWords(nv)],
+                         ["NVIDIA profile", nvWords(nv)], same ? ["Newest release", same.text] : null,
                          now.unavailable_since ? ["Unavailable since", RB.stamp(now.unavailable_since)] : null]));
     };
     show(runner);

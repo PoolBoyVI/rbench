@@ -2676,6 +2676,40 @@ test("Runners: a task goes on when the dialog it was started in is closed", asyn
   assert.ok(world.cards()[0] === before, "the card is the same one");
 });
 
+test("Runners: a newer release with the file of a build is no update, and the page says why", async () => {
+  const world = await updating(), {RB} = world, back = world.window.document.getElementById("modalBack");
+  const text = "v1.1.0 has the same file as v1.0.0", said = `${text}, which is in your library: nothing was added.`;
+  const card = world.card("alder", ["v1.0.0"], null);
+  assert.deepStrictEqual(linesWith(world, "Newest release"), []);
+  world.answers["/api/runners"] = [Object.assign(card, {update: {checked_utc: "x", kind: null, available: null,
+    results: [{kind: "release", available: null, same: "v1.1.0", text}]}})];
+  // An offer that was made before: Update finds out.
+  await world.press("Update");
+  world.starts("T1");
+  await world.ends("T1", "ok", said, {runner: "alder", build: "v1.0.0", added: false, same: said});
+  assert.deepStrictEqual([badges(world), world.toasts], [["up to date"], [`good: Update of alder: ok. ${said}`]]);
+  const words = wordsOf(world.cards()[0]);
+  assert.strictEqual(words[words.indexOf("Newest release") + 1], text);
+  assert.ok(!world.button("Update").classList.contains("primary"));
+  // The same release, added by hand.
+  Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
+  world.answers["/api/github/releases"] = {repo: "example/alder", releases: [
+    {tag: "v1.1.0", asset: {name: "alder-win64.zip"}, prerelease: false, note: `${text}, which is in your library`}]};
+  RB.api.post = async () => ({task: "T2"});
+  world.openAddRunner("release", null, {repo: "example/alder"});
+  await settle();
+  assert.ok(wordsOf(back).includes(`${text}, which is in your library`), wordsOf(back).join(" | "));
+  const button = world.under(back).find(el => el.textContent === "Download and add");
+  button.heard.click[0]({currentTarget: button});
+  await settle();
+  world.say("task_started", {task: "T2", kind: "download", runner: null});
+  await world.time.tick(700);
+  await world.ends("T2", "ok", said, {runner: "alder", build: "v1.0.0", added: false, same: said});
+  for (const line of ["alder was already in your library", `${said} You can close this window.`]) {
+    assert.ok(wordsOf(back).includes(line), wordsOf(back).join(" | "));
+  }
+});
+
 test("Runners: what the dialog adds shows on the cards, and what is open there stays", async () => {
   const world = await updating(), {RB} = world, back = world.window.document.getElementById("modalBack");
   Object.defineProperty(world.window.Node.prototype, "isConnected", {get: () => true});
