@@ -784,10 +784,12 @@ def later():
 
 
 def zip_bytes(entries):
+    """The same bytes for the same entries at any time: a zip holds the time of its files, which writestr takes from
+    the clock when it gets only a name, and some tests compare the SHA-256 of a file that they made twice."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         for name, data in entries:
-            archive.writestr(name, data)
+            archive.writestr(zipfile.ZipInfo(name, (2026, 1, 2, 3, 4, 6)), data)
     return buffer.getvalue()
 
 
