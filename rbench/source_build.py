@@ -463,14 +463,19 @@ SDK_ATOMIC = re.compile(r"^(?:\w+::)*Atomic\w+::new\((.*)\)$", re.S)
 SDK_NAME = re.compile(r"^(?:\w+::)*[A-Za-z_]\w*$")
 LIKELY = re.compile(r"(?i)(agility|d3d12|sdk|/main\.rs$)[^/]*$")
 RUNTIME_FILE = "d3d12core.dll"
+SDK_OLDEST = 600                   # a smaller number is hardly a version of the runtime, but another constant
 # In a build script: it may put the runtime beside the program (the two exports and a linker's d3d12.dll are none).
-RUNTIME_MARK = re.compile(r'(?i)d3d12core|agility|microsoft\.direct3d|["/\\]d3d12["/\\]')
+RUNTIME_MARK = re.compile(r'(?i)d3d12core|agility|microsoft\.direct3d|["/\\]d3d12["/\\]|\bd3d12\w*::')
 RUNTIME_CRATE = re.compile(r'(?im)^name\s*=\s*"[^"]*agility')
+OWN_PACKAGE = re.compile(r'(?m)^name = "([^"]+)"\r?\nversion = .*\n(?!source)')    # in Cargo.lock: the project's own
+COMMENT = re.compile(r"(^|\s)(?://[^\n]*|/\*.*?\*/)", re.M | re.S)
+TESTS = re.compile(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{.*", re.S)
 
 
 def _code(text):
-    """Rust text without its // comments (an address in a string keeps its //)."""
-    return re.sub(r"(?m)(^|\s)//.*$", r"\1", text)
+    """Rust text without its comments (an address in a string keeps its //) and the tests at its end: what gets into
+    the program."""
+    return TESTS.sub("", COMMENT.sub(r"\1", text))
 
 
 def _module(path):
@@ -480,9 +485,17 @@ def _module(path):
     return parts[-above if len(parts) >= above else -1].replace("-", "_")
 
 
+def _crate_of(path):
+    """What the paths of the crate of this Rust file begin with (_crate_prefix): all before its src folder, else the
+    file's own folder."""
+    before, src, _rest = ("/" + path).rpartition("/src/")
+    return ((before if src else ("/" + path).rpartition("/")[0]) + "/")[1:]
+
+
 def _constant(text, path, files, depth=0):
     """The number that the text of a Rust constant stands for in the file path, or None: the number itself, or the name
-    of a constant of the same file, else of the module it names, else of any file, when all of that name are equal."""
+    of a constant of the same file, else of the module that it or the file's `use` names. Every module on the way must
+    be in the project: a crate from elsewhere can have a name in it that a file here has too."""
     text = re.sub(r"\s+as\s+\w+$", "", text.strip())
     atomic = SDK_ATOMIC.match(text)
     text = atomic.group(1).strip() if atomic else text
@@ -491,10 +504,17 @@ def _constant(text, path, files, depth=0):
     if depth > 3 or not SDK_NAME.match(text):
         return None
     *modules, name = text.split("::")
-    modules = [module for module in modules if module not in ("crate", "self", "super")]
     defined = re.compile(r"\bconst\s+%s\s*:[^=;]+=([^;]+);" % name)
-    places = [path] if not modules and defined.search(_code(files[path])) else [
-        other for other in files if other.endswith(".rs") and (not modules or _module(other) == modules[-1])]
+    code, places = _code(files[path]), [path]
+    if set(modules) - {"self"} or not defined.search(code):
+        for used in [] if modules else re.findall(r"\buse\s+([^;]+);", code):
+            last = re.search(r"(\w+)::(?:\{[^{}]*)?\b%s\b" % name, used)       # use first::last::{OTHER, name};
+            modules += [re.search(r"\w+", used).group(), last.group(1)] if last else []
+        modules = [module for module in modules if module not in ("crate", "self", "super")]
+        rust = {other: _module(other) for other in files if other.endswith(".rs")}
+        places = [other for other in rust if modules and rust[other] == modules[-1]]
+        if not set(modules) <= set(rust.values()):
+            return None
     values = {_constant(value, other, files, depth + 1) for other in places
               for value in defined.findall(_code(files[other]))}
     return values.pop() if len(values) == 1 else None
@@ -502,34 +522,48 @@ def _constant(text, path, files, depth=0):
 
 def sdk_asked(files, build_rs):
     """(number, file) of the Direct3D 12 runtime that the program of this build.rs will ask for: the line of its source
-    that makes the export. None when it cannot be told for sure: no such line, two that differ, or a value that is
-    worked out. The runner's own crate counts first: a library beside it may have the line for its own tests."""
-    own = _crate_prefix(build_rs) + "src/"
+    that makes the export. None when it cannot be told for sure: no such line, two that differ, a value that is worked
+    out or is no version, or a line in src/bin/, which may be another program's. The runner's own crate counts first: a
+    library beside it may have the line for its own tests. A crate that builds a program has it for that program."""
+    own = _crate_prefix(build_rs)
     rust = [path for path in sorted(files) if path.endswith(".rs")]
-    for group in ([path for path in rust if path.startswith(own)],
-                  [path for path in rust if not (OWN_CODE - {"src"}) & set(path.split("/")[:-1])]):
-        found = [(_constant(value, path, files), path) for path in group if "D3D12SDKVersion" in files[path]
-                 for value in SDK_STATIC.findall(_code(files[path]))]
+    for group in ([path for path in rust if path.startswith(own + "src/")],
+                  [path for path in rust if not (OWN_CODE - {"src"}) & set(path.split("/")[:-1]) and (
+                      _crate_of(path) == own or not _builds_a_program(files, _crate_of(path) + "build.rs"))]):
+        found = [(None if "/src/bin/" in "/" + path else _constant(value, path, files), path) for path in group
+                 if "D3D12SDKVersion" in files[path] for value in SDK_STATIC.findall(_code(files[path]))]
         if found:
-            return found[0] if len({number for number, _path in found}) == 1 and found[0][0] is not None else None
+            number = found[0][0]
+            return found[0] if {other for other, _path in found} == {number} and (number or 0) >= SDK_OLDEST else None
     return None
 
 
+def _called(paths, files):
+    """The crates and modules that these Rust files name (the first word of a::b), as far as files has their text."""
+    return {name for path in paths for name in re.findall(r"(?<![\w:])(\w+)::", _code(files.get(path) or ""))}
+
+
 def _scripts(paths, files):
-    """Those of the paths that run while cargo builds: the .rs files outside the folders of a crate's own code, and
-    those that a build.rs of files names."""
+    """Those of the paths that run while cargo builds: the .rs files outside the folders of a crate's own code, those
+    that a build.rs of files names, and the crates of the project that one of these calls."""
     named = {posixpath.normpath(_crate_prefix(path) + name) for path, text in files.items()
              if path.split("/")[-1] == "build.rs" for name in re.findall(r'"([^"\n]+\.rs)"', text)}
-    return [path for path in paths if path.endswith(".rs") and (
-        path in named or not OWN_CODE & set(path.split("/")[:-1]))]
+    rust = [path for path in paths if path.endswith(".rs")]
+    found = {path for path in rust if path in named or not OWN_CODE & set(path.split("/")[:-1])}
+    called = _called(found, files)
+    crates = tuple(_crate_of(path) + "src/" for path in rust if path.endswith("src/lib.rs") and _module(path) in called)
+    return [path for path in rust if path in found or path.startswith(crates)]
 
 
 def _may_bring_runtime(files):
     """Whether the build itself may put a D3D12 folder beside the program (cargo's folder for it is a build script's to
-    write into): the project holds the runtime's file, a build script speaks of it, or a crate is named after it."""
-    return any(path.lower().endswith(RUNTIME_FILE) for path in files) \
-        or bool(RUNTIME_CRATE.search(files.get("Cargo.lock") or "")) \
-        or any(RUNTIME_MARK.search(_code(files[path])) for path in _scripts(files, files))
+    write into): the project holds the runtime's file, a build script speaks of it, or a crate is named after it. A
+    script may also call a crate of the project that is not among _scripts, because its folder has another name."""
+    lock, scripts = files.get("Cargo.lock") or "", _scripts(files, files)
+    unread = _called(scripts, files) & {name.replace("-", "_") for name in OWN_PACKAGE.findall(lock)}
+    return any(path.lower().endswith(RUNTIME_FILE) for path in files) or bool(RUNTIME_CRATE.search(lock)) \
+        or bool(unread - {_module(path) for path in scripts if path.endswith("src/lib.rs")}) \
+        or any(RUNTIME_MARK.search(_code(files[path])) for path in scripts)
 
 
 def runtime_refusal(files, build_rs, target_dir, repo, ref):
@@ -565,7 +599,9 @@ def _runtime_files(files, listed, build_rs, read):
     if not line:
         return {}
     if sdk_asked(dict(files, **more), build_rs) is None:
-        name = re.findall(r"\w+", re.sub(r"\sas\s+\w+", "", line.group(1)))[-1]
+        name = ([""] + re.findall(r"\w+", re.sub(r"\sas\s+\w+", "", line.group(1))))[-1]
+        if not name:                                    # nothing that names a number, as in a text to be filled in
+            return {}
         words = {word for text in _code(more[path]).splitlines() if name in text for word in re.findall(r"\w+", text)}
         for other in [other for other in rust if _module(other) in words and other not in more][:MAX_LOOKED]:
             more[other] = read(other)

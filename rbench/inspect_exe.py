@@ -422,14 +422,17 @@ NO_SETTINGS = ("This program does not read the settings rbench gives a runner, s
 TIMED_RUN = ('You can still measure it: start the game yourself and record a timed run on the Run tab, under "%s".'
              % TIMED_CARD)
 # The ways to the runner's own program, the nearer one first: for a program that was picked; for a zip, which may well
-# be the release's main one, so nobody is told to take that; and where a launcher was found: some releases hold only
-# that, and it makes the runner's program on the user's PC.
+# be the release's main one, so nobody is told to take that; and where a launcher was found, picked or in a zip: some
+# releases hold only that, and it makes the runner's program on the user's PC.
 OWN_PROGRAM = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
                "release's main Windows zip (Download release).")
 OTHER_ZIP = ("Add another Windows zip of the release if it has one (Download release), or pick the runner's own "
              "program in the folder where it is installed (Pick program).")
 RUN_LAUNCHER = ("Start the launcher yourself: it may set the runner up on this PC. Then add the runner's own program "
                 "with Pick program. An older release may still hold that program.")
+ZIP_LAUNCHER = ("Add another Windows zip of the release if it has one (Download release). If not, start the launcher "
+                "yourself: it may set the runner up on this PC. Then add the runner's own program with Pick program. "
+                "An older release may still hold that program.")
 # What a program that is no runner is, told by a word in its file name: (the word, one of them, several of them).
 # No runner is known by its name here; these are the words publishers use for what comes with a runner. Where the
 # name tells nothing, the processor the program is made for may.
@@ -519,8 +522,10 @@ def refusal_words(detections, one=False):
         return {"cause": "late", "headline": LATE, "advice": TIMED_RUN}
     if "settings" in causes:
         return {"cause": "settings", "headline": NO_SETTINGS, "advice": TIMED_RUN}
-    return {"cause": "none", "headline": _no_runner(refused, one), "advice": RUN_LAUNCHER
-            if _LAUNCHER in map(_named_kind, refused) else OWN_PROGRAM if one else OTHER_ZIP}
+    # Only a launcher that starts on this PC (a 32-bit one does) is one to start.
+    starts = any(_named_kind(found) == _LAUNCHER and found.get("machine") in ("x64", "x86") for found in refused)
+    picked, zipped = (RUN_LAUNCHER, ZIP_LAUNCHER) if starts else (OWN_PROGRAM, OTHER_ZIP)
+    return {"cause": "none", "headline": _no_runner(refused, one), "advice": picked if one else zipped}
 
 
 def with_details(plain, details):

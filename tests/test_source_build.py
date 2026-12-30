@@ -267,15 +267,17 @@ class Analysis(unittest.TestCase):
 NEWER = 640                                     # a Direct3D 12 runtime that rbench does not have
 AGILITY = "apps/larp/src/agility.rs"
 EXPORT = "#[unsafe(no_mangle)]\n#[used]\npub static D3D12SDKVersion: u32 = %s;\n"
-NO_RUNTIME = ("the program asks for version 640 of the Direct3D 12 runtime, and rbench has only 620. Set the runner up "
-              "with its own launcher or installer, then add the program from that folder with Pick program: rbench "
-              "uses the D3D12 folder that lies beside it there")
+NO_RUNTIME = ("the program asks for version 640 of the Direct3D 12 runtime, and rbench has only 620. If a release "
+              "holds the program with its D3D12 folder, add that (Download release). If not, set the runner up with "
+              "its own launcher or installer, then add the program from that folder with Pick program: rbench uses the "
+              "D3D12 folder that lies beside it there")
 
 
 def with_files(**named):
     """REPO_FILES with other source files: named by the last part of their path."""
     places = {"agility": AGILITY, "main": "apps/larp/src/main.rs", "parts": "crates/parts/src/lib.rs",
-              "gpu": "crates/render/src/draw.rs", "script": "apps/larp/build.rs", "tests": "apps/larp/tests/gpu.rs"}
+              "gpu": "crates/render/src/draw.rs", "script": "apps/larp/build.rs", "tests": "apps/larp/tests/gpu.rs",
+              "probe": "apps/larp/src/bin/probe.rs", "viewer": "tools/viewer/src/main.rs"}
     return dict(REPO_FILES, **{places[name]: text for name, text in named.items()})
 
 
@@ -301,7 +303,8 @@ class RuntimeAskedFor(unittest.TestCase):
     def test_a_constant_of_another_file(self):
         parts = "pub mod x;\npub const D3D12_SDK: u32 = 640;\n"
         self.assertEqual(self.asked(agility=EXPORT % "parts::D3D12_SDK", parts=parts), NEWER)
-        self.assertEqual(self.asked(agility="use parts::D3D12_SDK;\n" + EXPORT % "D3D12_SDK", parts=parts), NEWER)
+        for use in ("parts::D3D12_SDK", "crate::{gpu, parts::{x, D3D12_SDK}}"):
+            self.assertEqual(self.asked(agility="use %s;\n%s" % (use, EXPORT % "D3D12_SDK"), parts=parts), NEWER, use)
         self.assertEqual(self.asked(agility=EXPORT % "crate::draw::SDK", gpu="pub const SDK: u32 = FIRST;\npub const "
                                     "FIRST: u32 = 640;", parts="pub const SDK: u32 = 1;"), NEWER)
 
@@ -311,7 +314,16 @@ class RuntimeAskedFor(unittest.TestCase):
                       {"agility": EXPORT % NEWER, "main": EXPORT % 620},
                       {"agility": "// " + EXPORT.splitlines()[2] % NEWER}, {"tests": EXPORT % NEWER},
                       {"agility": 'extern "C" { static D3D12SDKVersion: u32; }'},
-                      {"agility": EXPORT % "A", "main": "const A: u32 = B; const B: u32 = A;"}):
+                      {"agility": EXPORT % "A", "main": "const A: u32 = B; const B: u32 = A;"},
+                      # A crate from elsewhere has the constant, and a file of the project one of the same name.
+                      {"agility": "use d3d12_rt::SDK;\n" + EXPORT % "SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": "use d3d12_rt::*;\n" + EXPORT % "SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": EXPORT % "d3d12_rt::draw::SDK", "gpu": "pub const SDK: u32 = 640;"},
+                      {"agility": EXPORT % "parts::SDK", "parts": "pub const SDK: u32 = 17;"},
+                      # The line is not the runner's: an old one, one for tests, or that of another program.
+                      {"agility": "/* The old way:\n%s*/\nd3d12_rt::export!(620);" % (EXPORT % NEWER)},
+                      {"agility": "#[cfg(test)]\nmod tests {\n%s}\n" % (EXPORT % NEWER)},
+                      {"probe": EXPORT % NEWER}, {"viewer": EXPORT % NEWER}):
             with self.subTest(named=named):
                 self.assertIsNone(self.asked(**named))
         # A library beside the runner has the line for its own tests: the runner's own says what counts.
@@ -339,6 +351,23 @@ class RuntimeAskedFor(unittest.TestCase):
                      {"Cargo.lock": REPO_FILES["Cargo.lock"] + '\n[[package]]\nname = "some-agility-sdk"\n'}):
             with self.subTest(more=more):
                 self.assertIsNone(self.refusal(dict(newer, **more)))
+        # The build script calls a crate that does it: one of the project, or one from elsewhere with such a name.
+        calls = BUILD_RS.replace("}\n", "    %s::bring();\n}\n")
+        lock = REPO_FILES["Cargo.lock"] + '\n[[package]]\nname = "build-support"\nversion = "0.1.0"\n\n[[package]]\n' \
+            'name = "winres"\nversion = "0.1.0"\nsource = "registry+https://example.org"\n'
+        bring = 'mod %s;\npub fn bring() { copy("%s"); }'
+        for more in ({"apps/larp/build.rs": calls % "build_support",
+                      "crates/build-support/src/lib.rs": bring % ("fetch", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "build_support", "crates/build-support/src/lib.rs": "mod fetch;",
+                      "crates/build-support/src/fetch.rs": bring % ("x", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "build_support", "Cargo.lock": lock,        # its folder: support
+                      "crates/support/src/lib.rs": bring % ("fetch", "D3D12Core.dll")},
+                     {"apps/larp/build.rs": calls % "d3d12_redist"}):
+            with self.subTest(more=more):
+                self.assertIsNone(self.refusal(dict(newer, **more)))
+        self.assertIsNotNone(self.refusal(dict(newer, **{
+            "apps/larp/build.rs": calls % "winres::new();\n    build_support", "Cargo.lock": lock,
+            "crates/build-support/src/lib.rs": bring % ("icon", "alder.ico")})), "crates that bring something else")
         # What every such project has in its build script brings nothing.
         plain = ("//! The D3D12 loader finds the Agility SDK's D3D12Core.dll by these.\n" + BUILD_RS
                  + 'const LATE: &str = "cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll"; // the agility way\n')
@@ -508,6 +537,9 @@ class Plans(ServerBase):
         newer = with_files(agility=EXPORT % NEWER)
         for more in ({"vendor/D3D12/D3D12Core.dll": "MZ"},                      # the project brings it, it seems
                      {"apps/larp/build/copy.rs": 'const FILE: &str = "D3D12Core.dll";'},
+                     {"apps/larp/build.rs": BUILD_RS + "use build_support::bring;",
+                      "crates/build-support/src/lib.rs": 'pub fn bring() { copy("D3D12Core.dll"); }'},
+                     {AGILITY: 'const LINE: &str = "pub static D3D12SDKVersion: u32 = {};";'},    # it has no number
                      {"apps/larp/src/main.rs": EXPORT % 620},                   # which of the two is not known
                      {"tools/%d.rs" % index: "fn main() {}" for index in range(40)}):       # too many to read
             with self.subTest(more=sorted(more)[:2]):
@@ -1042,6 +1074,10 @@ class BuildRefusals(Replayed):
         build = library.get_build(self.cfg, result["runner"], result["build"])
         self.assertEqual((build["exe"]["d3d12_sdk_version"], build["runtimes"]["d3d12"]), (NEWER, "payload"))
 
+    def test_a_checkout_that_holds_the_runtime_is_built(self):
+        with mock.patch.dict(REPO_FILES, {AGILITY: EXPORT % NEWER, "vendor/x64/D3D12Core.dll": "MZ"}):
+            self.assertTrue(self.replay(Leaving(self, "brings"))["added"])
+
 
 class Leftovers(Replayed):
     """What a build from source leaves behind when it adds nothing: kept for the next try, but the user sees it and can
@@ -1110,19 +1146,23 @@ class Leftovers(Replayed):
             self.replay(Looking(self, cancel_at="build", cancel=cancel), cancel=cancel)
         self.assertEqual((seen, self.recycled), ([[]] * 5, []))
         self.assertEqual(self.left(), [self.HERE])
-        # And no build begins while it is being removed.
+        # And no build begins while it is being removed, nor does another window remove it.
         busy = []
 
         def build():
-            with self.assertRaises(library.Busy) as caught:
-                self.replay(Replay(self))
-            busy.append(str(caught.exception))
+            for action in (lambda: self.replay(Replay(self)),
+                           lambda: library.remove_leftover(self.cfg, "example-runner")):
+                with self.assertRaises(library.Busy) as caught:
+                    action()
+                busy.append(str(caught.exception))
 
         self.meanwhile = build
         library.remove_leftover(self.cfg, "example-runner")
         self.meanwhile = lambda: None
         self.assertEqual(busy, ["a source build of example-runner is already running, or what one left is being "
-                                "removed"])
+                                "removed", "Removing what a source build left is not possible while a source build "
+                                "runs, or what one left is being removed (example-runner); wait for it to finish, or "
+                                "cancel the build"])
         self.fails()
         for module, name, says in ((library, "run_live", True), (source_build, "running", {"example-runner"})):
             with mock.patch.object(module, name, return_value=says), self.assertRaises(library.Busy):

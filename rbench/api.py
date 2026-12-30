@@ -993,8 +993,10 @@ class Api:
 
     def runner_remove_leftover(self, params, query, body):
         self._refuse_during_move("Removing what a source build left")
-        _module("library").remove_leftover(self.cfg, params["id"])
-        self._runners_changed(params["id"])
+        try:
+            _module("library").remove_leftover(self.cfg, params["id"])
+        finally:                    # also when it failed: a page that was opened meanwhile did not get it in its list
+            self._runners_changed(params["id"])
         return {}
 
     def runner_open_folder(self, params, query, body):

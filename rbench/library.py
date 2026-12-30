@@ -630,8 +630,8 @@ def build_running(cfg):
 def refuse_while_building(cfg, what, runner_id=None):
     busy = build_running(cfg)
     if busy and (runner_id is None or runner_id in busy):
-        raise Busy("%s is not possible while a source build runs (%s); cancel it or wait for it to finish"
-                   % (what, ", ".join(sorted(busy))))
+        raise Busy("%s is not possible while a source build runs, or what one left is being removed (%s); wait for it "
+                   "to finish, or cancel the build" % (what, ", ".join(sorted(busy))))
 
 
 # ---------------------------------------------------------------- the Recycle Bin
@@ -729,9 +729,10 @@ def runtime_problem(wanted):
     pinned = pinned_d3d12_version()
     if wanted is None or pinned is None or wanted == pinned:
         return None
-    return ("the program asks for version %s of the Direct3D 12 runtime, and rbench has only %s. Set the runner up "
-            "with its own launcher or installer, then add the program from that folder with Pick program: rbench uses "
-            "the D3D12 folder that lies beside it there" % (wanted, pinned))
+    return ("the program asks for version %s of the Direct3D 12 runtime, and rbench has only %s. If a release holds "
+            "the program with its D3D12 folder, add that (Download release). If not, set the runner up with its own "
+            "launcher or installer, then add the program from that folder with Pick program: rbench uses the D3D12 "
+            "folder that lies beside it there" % (wanted, pinned))
 
 
 def _system_dll(name):
@@ -1624,18 +1625,25 @@ def _learn_file(record, repo, tag, sources):
     request, of which GitHub allows few: it is made only where there is such a build to compare with, and once for a
     file that turns out to be another one. A file that is the same is asked for at every look, because a publisher who
     uploaded the old one by mistake replaces it. Without an answer what is known stays, and a release of which nothing
-    is known is an update. Another site than GitHub gives no SHA-256."""
-    files = record.get("release_files") or {}
+    is known is an update. Nothing is known any more when the file is gone from the release, or when rbench cannot tell
+    which one of several an update takes, unless the known one is there under the name that the runner's file has.
+    Another site than GitHub gives no SHA-256."""
+    files, pattern = record.get("release_files") or {}, record["source"].get("asset_pattern")
+    known = files.get(tag)
     there = {source["asset_sha256"] for source in sources if source.get("asset_sha256")}
-    if github.host_of(repo) or not there or files.get(tag) and files[tag] not in there:
+    if github.host_of(repo) or not there or known and known not in there:
         return
     try:
-        picked = github.pick_asset(github.release(repo, tag), record["source"].get("asset_pattern"),
-                                   github.name_of(repo))
+        release = github.release(repo, tag)
+        picked = github.pick_asset(release, pattern, github.name_of(repo))
     except Exception:
         return
-    if isinstance(picked, dict) and picked.get("sha256"):
-        record["release_files"] = dict(files, **{tag: picked["sha256"]})
+    if isinstance(picked, dict):
+        known = picked.get("sha256") or known
+    elif not any(asset.get("sha256") in (None, known) and github.asset_pattern(asset["name"], tag) == pattern
+                 for asset in release["assets"]):
+        known = None
+    record["release_files"] = dict(files, **{tag: known})
 
 
 def _check_one(cfg, runner_id):

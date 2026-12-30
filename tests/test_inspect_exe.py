@@ -236,6 +236,9 @@ OTHER_ZIP_WORDS = ("Add another Windows zip of the release if it has one (Downlo
                    "program in the folder where it is installed (Pick program).")
 LAUNCHER_WORDS = ("Start the launcher yourself: it may set the runner up on this PC. Then add the runner's own program "
                   "with Pick program. An older release may still hold that program.")
+ZIP_LAUNCHER_WORDS = ("Add another Windows zip of the release if it has one (Download release). If not, start the "
+                      "launcher yourself: it may set the runner up on this PC. Then add the runner's own program with "
+                      "Pick program. An older release may still hold that program.")
 
 
 def page(*parts):
@@ -280,7 +283,7 @@ class PlainWords(unittest.TestCase):
         def headline(*detections):
             found = self.words(*detections)
             self.assertEqual((found["cause"], found["advice"]),
-                             ("none", LAUNCHER_WORDS if self.launcher in detections else OTHER_ZIP_WORDS))
+                             ("none", ZIP_LAUNCHER_WORDS if self.launcher in detections else OTHER_ZIP_WORDS))
             return found["headline"]
 
         # Live: a release's update zip, which holds an updater and nothing else.
@@ -327,6 +330,16 @@ class PlainWords(unittest.TestCase):
         self.assertEqual(headline(self.damaged), "This file is not a program rbench can read.")
         self.assertEqual(headline(inspect_exe.inspect(os.path.join(HERE, "no-such-folder", "alder.exe"))),
                          "This file is not a program rbench can read.")
+
+    def test_only_a_launcher_that_starts_here_is_one_to_start(self):
+        made = {"arm": pe_builder.build_pe(imports=["kernel32.dll"], machine=0xAA64), "damaged": b"not a program",
+                "narrow": pe_builder.build_pe(imports=["kernel32.dll"], machine=0x14C, pe32_plus=False)}
+        for name, data in made.items():
+            with self.subTest(name):
+                found, starts = inspect(data, "alder-launcher.exe"), name == "narrow"
+                self.assertEqual(self.words(found, one=True)["advice"], LAUNCHER_WORDS if starts else OWN_PROGRAM_WORDS)
+                self.assertEqual(self.words(found, self.arm)["advice"],
+                                 ZIP_LAUNCHER_WORDS if starts else OTHER_ZIP_WORDS)
 
     def test_a_program_without_a_runners_settings(self):
         wanted = {"cause": "settings", "headline": SETTINGS_WORDS, "advice": TIMED_WORDS}

@@ -1389,6 +1389,19 @@ class JobsAndTasks(unittest.TestCase):
                 self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
                                  [("runners_changed", {"runner": added["runner"]})] if code == 200 else [])
 
+    def test_every_window_hears_how_the_removal_of_what_a_build_left_ended(self):
+        # A page that was opened during a removal does not list the folder; when that fails, it has to ask again.
+        library, folder = self.env.library, self.env.library.runner_dir(self.env.cfg, "maple")
+        pe_builder.write_file(os.path.join(folder, "source", "main.rs"), b"fn main() {}")
+        library.write_json(os.path.join(folder, "pending.json"), {"repo": "example/maple"})
+        for trash, code in ((mock.Mock(side_effect=library.LibraryError("in use")), 400), (library.trash, 200)):
+            with self.subTest(code=code), mock.patch.object(library, "trash", trash):
+                before = self.env.emitter.seq
+                answer = self.env.call("DELETE", "/api/runners/maple/leftover")
+                self.assertEqual(answer[0], code, answer)
+                self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
+                                 [("runners_changed", {"runner": "maple"})])
+
     def test_the_saves_of_a_removed_runner_are_still_there_under_its_name(self):
         from rbench import playthrough
         added, _exe = self.env.add_runner("rowan")                  # not one of the practice runners, which stay
@@ -1439,7 +1452,8 @@ class JobsAndTasks(unittest.TestCase):
                 ("PUT", "/api/runs/%s" % ALDER_RUN, {"label": "new"}, "Labelling a run"),
                 ("PUT", runner, {"display_name": "New"}, "Changing a runner"),
                 ("DELETE", "%s/builds/%s" % (runner, added["build"]), None, "Removing a build"),
-                ("DELETE", runner, None, "Removing a runner")):
+                ("DELETE", runner, None, "Removing a runner"),
+                ("DELETE", "/api/runners/maple/leftover", None, "Removing what a source build left")):
             with self.subTest(what=what):
                 code, data, _ = self.env.call(method, path, body)
                 self.assertEqual(code, 409)

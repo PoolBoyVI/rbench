@@ -175,8 +175,10 @@ the Build Tools), DXC missing (Windows SDK), the lock file refused, a compile er
 blocked by an antivirus program.
 
 When the source says that its program will ask for a version of the Direct3D 12 runtime that rbench does not have,
-rbench refuses it when you press "Check", before anything is downloaded, or at the latest before the build begins. Then
-set the runner up with its own launcher or installer and add its program from that folder with "Pick program".
+rbench refuses it when you press "Check", before anything is downloaded, or at the latest before the build begins. When
+the source does not say it for sure, rbench builds the program and looks then. In both cases add a release that holds
+the program with its `D3D12` folder, or set the runner up with its own launcher or installer and add its program from
+that folder with "Pick program".
 
 A build that fails or is cancelled leaves the source and what was built of it so far in the library, because the next
 try is much faster with it. That can be more than a gigabyte. The box of the build and "Left over from builds", at the
@@ -217,7 +219,8 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   A newer release can have the very same file as one you have. Then there is nothing new to measure: the card says "up
   to date" and, for example, "v3.2.0 has the same file as v3.1.0", and neither Update nor "Download and add" adds a
   second build. rbench knows this from the SHA-256 that GitHub gives; where it gets none, as from another site, the
-  card offers the release, and Update finds out.
+  card offers the release, and Update finds out. When a publisher goes back to an older file in this way, the build you
+  have of it is the newest program: press "Set default" on that build to use it.
 - **Set default** picks the build a run uses when you do not choose one.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their
@@ -857,8 +860,9 @@ when each new try ends at once with "Updating the source failed" or "Checking ou
 after a Cancel: the next try then downloads the source anew.
 
 **"The program asks for version ... of the Direct3D 12 runtime".** A runner works only with the version it was made for,
-and rbench brings one version. Set the runner up with its own launcher or installer, then add its program from that
-folder with "Pick program": rbench uses the `D3D12` folder that lies beside the program there.
+and rbench brings one version. Add a release that holds the program with its `D3D12` folder ("Download release"). If
+there is none, set the runner up with its own launcher or installer, then add its program from that folder with "Pick
+program": rbench uses the `D3D12` folder that lies beside the program there.
 
 **"This runner loads its controller file too late for rbench's flight".** rbench's flight gets into a runner through
 the game-controller library that the runner loads when it starts. This runner loads that library later, or takes its
