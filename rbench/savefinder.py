@@ -8,8 +8,9 @@ with another launcher or a runner rbench never saw lies in a folder nobody told 
 - the folder "data" beside each program that was picked (save.beside_programs),
 - the folders the user once chose with Browse (remember), and
 - those a search finds: a folder that holds 7952987A with saves in it, a few levels below the places where Windows
-  programs keep what belongs to a user (%LOCALAPPDATA%, %APPDATA%, Saved Games, Documents) and below the folders of the
-  programs that were picked.
+  programs keep what belongs to a user (%LOCALAPPDATA%, %APPDATA%, Saved Games, Documents), below the folders of the
+  programs that were picked and of the launchers that the user chose, and in rbench's copies of launchers
+  (launchers.py).
 
 A menu waits for it, on a PC with a slow disk too. The search goes level by level, so that the likely places come
 first, and ends after SEARCH_S or SEARCH_FOLDERS. folders() waits WAIT_S for it at most, AGAIN_S once a search has gone
@@ -20,10 +21,10 @@ Any of these folders may lie on a network drive that is off, where each question
 a thread of its own (_ask), the search begins only in those that answer (_there), and none hides what another holds.
 
 It only reads. The search never goes on through a link or a junction (only 7952987A or its saves may be one: some
-launchers share one save so, and it is listed once), never into rbench's own folders, not into caches or what belongs to
-Windows, browsers and drivers (SKIP), and it opens nothing that a cloud drive such as OneDrive would have to download
-first (save.ONLINE_ONLY). Nothing is searched while a benchmark or a game that Play started runs, and a search that is
-under way ends when one starts.
+launchers share one save so, and it is listed once), never into rbench's own folders but for those copies of launchers,
+not into caches or what belongs to Windows, browsers and drivers (SKIP), and it opens nothing that a cloud drive such as
+OneDrive would have to download first (save.ONLINE_ONLY). Nothing is searched while a benchmark or a game that Play
+started runs, and a search that is under way ends when one starts.
 
     <data root>\save-folders.json   {"schema": "rbench-save-folders-1", "chosen": [paths], "found": [paths]}, the last
                                     one first
@@ -48,6 +49,7 @@ BUSY_S = 0.5                                # so often a search looks whether a 
 SEARCH_FOLDERS = 10000
 LEVELS = 4                                  # below AppData, Saved Games and Documents; "data" counts for none
 PROGRAM_LEVELS = 2                          # below the folder of a program that was picked
+COPY_LEVELS = 3                             # below rbench's copy of a launcher
 WIDE = 500                                  # of one folder so many folders are looked into
 LONG = 60                                   # a place longer than this is shortened (_place)
 
@@ -158,14 +160,23 @@ def _saves(data_folder):
 
 def _own_folders(cfg):
     """The keys of rbench's own folders: this data folder and the usual one, what lies elsewhere, and the program."""
-    own = [cfg["work_dir"], paths.data_root(), paths.data_root({}), paths.app_root()] + [
+    own = [cfg["work_dir"], paths.data_root(), paths.data_root({}), paths.app_root(), paths.install_root()] + [
         paths.folder_dir(cfg, name) for name in paths.FOLDER_WORDS]
-    return {key for path in own for key in (_key(path), _real(path))}
+    return {key for path in own if path for key in (_key(path), _real(path))}
 
 
-def _inside(path, folders):
-    return any(key == folder or key.startswith(folder.rstrip(os.sep) + os.sep)
-               for key in (_key(path), _real(path)) for folder in folders)
+def _inside(path, folders, but=()):
+    """Whether a path, or the place that it leads to, is in one of the folders (their keys) and in none of `but`."""
+    def within(key, some):
+        return any(key == folder or key.startswith(folder.rstrip(os.sep) + os.sep) for folder in some)
+
+    return any(within(key, folders) and not within(key, but) for key in (_key(path), _real(path)))
+
+
+def _launchers(cfg):
+    """([(runner, folder)] of rbench's copies of launchers, [(runner, program)] of those that the user chose)."""
+    from . import launchers                     # large, and it needs this module
+    return launchers.folders(cfg)
 
 
 def _user_folders(cfg, environ):
@@ -200,12 +211,14 @@ def search(cfg, environ, ended=lambda: False):
     """The folders that hold 7952987A, one after the other as the search comes to them, the nearest first. ended: asked
     before each folder, True ends the search."""
     appdata, others = _user_folders(cfg, environ)
-    programs = [os.path.dirname(path) for _runner, path in save.picked_programs(cfg)]
+    copies, chosen = _launchers(cfg)
+    copies = [folder for _runner, folder in copies]
+    programs = [os.path.dirname(path) for _runner, path in save.picked_programs(cfg) + chosen]
     vendors_in = {_key(path) for top in appdata for path in (top, os.path.join(top, "Programs"))} | {
         _key(path) for path in programs if os.path.dirname(path) == path}
-    own, seen, there = _own_folders(cfg), set(), _there(appdata + others + programs)
-    level = [(path, LEVELS) for path in appdata + others if path in there] + [
-        (path, PROGRAM_LEVELS) for path in programs if path in there]
+    own, seen, there = _own_folders(cfg), set(), _there(copies + appdata + others + programs)
+    level = [(path, levels) for places, levels in ((copies, COPY_LEVELS), (appdata + others, LEVELS),
+                                                   (programs, PROGRAM_LEVELS)) for path in places if path in there]
     while level:
         below = []
         for folder, levels in level:            # grows while it is gone through: a folder "data" belongs to its parent
@@ -243,6 +256,7 @@ def _others(cfg, environ, known):
     except OSError:
         record = {CHOSEN: [], FOUND: []}
     own, listed = _own_folders(cfg), {_real(_saves(path)) for path in known}
+    copies = {key: runner for runner, folder in _launchers(cfg)[0] for key in (_key(folder), _real(folder))}
     asked = save.beside_programs(cfg)           # by the key of its path, so that each is asked once
     for kind in (CHOSEN, FOUND):
         for path in sorted(record[kind], key=len):
@@ -254,7 +268,7 @@ def _others(cfg, environ, known):
         saves = _saves(entry["path"])
         try:
             entry["path"].encode("utf-8")       # a name that is no text could not be sent to the window
-            if not save.on_disk(saves) or not os.path.isdir(saves) or _inside(saves, own):
+            if not save.on_disk(saves) or not os.path.isdir(saves) or _inside(saves, own, copies):
                 return False
             real = _real(saves)
             if real in listed:
@@ -286,7 +300,8 @@ def _others(cfg, environ, known):
 
         try:
             for path in search(cfg, environ, ended):
-                if _key(path) not in asked and read({"path": path, "runner": None, "source": FOUND}):
+                runner = next((copies[key] for key in copies if (_key(path) + os.sep).startswith(key + os.sep)), None)
+                if _key(path) not in asked and read({"path": path, "runner": runner, "source": FOUND}):
                     new += 1
                     remember(cfg, path, FOUND)
             if not busy:
@@ -332,13 +347,16 @@ def _place(path, below):
 def folders(cfg, environ=None):
     """The data folders with saves on this PC, those rbench knows first (save.find_data_folders): [{"path", "runner",
     "source", "slots", "where"}]. source is one of find_data_folders' or "chosen" (with Browse, once) or "found".
-    where: in words where it lies; the whole path when two would read the same."""
+    where: in words where it lies; the whole path when two would read the same. A found one has a runner when it lies
+    in rbench's copy of that runner's launcher."""
     environ = os.environ if environ is None else environ
     known = [dict(entry, slots=save.list_slots(entry["path"], here=True))
              for entry in save.find_data_folders(cfg, environ)]
     entries = known + _others(cfg, environ, [entry["path"] for entry in known if entry["slots"]])
     below = [path for some in _user_folders(cfg, environ) for path in some]
-    places = ["a Play once folder" if entry["source"] == "play" else _place(entry["path"], below) for entry in entries]
+    places = [("a Play once folder", None) if entry["source"] == "play" else ("its launcher", entry["runner"])
+              if entry["source"] == FOUND and entry["runner"] else (_place(entry["path"], below), None)
+              for entry in entries]
     for entry, place in zip(entries, places):
-        entry["where"] = place if entry["source"] == "play" or places.count(place) == 1 else entry["path"]
+        entry["where"] = place[0] if entry["source"] == "play" or places.count(place) == 1 else entry["path"]
     return entries

@@ -2450,6 +2450,21 @@ class MoveData(Base):
             library.copy_folders([(source, dest)])
         self.assertIn("%s is a link to another folder" % link, str(caught.exception))
 
+    @unittest.skipUnless(os.name == "nt", "a junction is Windows'")
+    def test_a_junction_is_a_link_and_is_not_copied(self):
+        """A launcher makes one to a folder of the game: a copy of what it leads to would be the whole game."""
+        import _winapi
+        source, dest = os.path.join(self.root, "from"), os.path.join(self.root, "to")
+        pe_builder.write_file(os.path.join(self.root, "game", "file"), b"12345")
+        os.makedirs(os.path.join(source, "a"))
+        link = os.path.join(source, "a", "game")
+        _winapi.CreateJunction(os.path.join(self.root, "game"), link)
+        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+        with self.assertRaises(library.LibraryError) as caught:
+            library.copy_folders([(source, dest)])
+        self.assertIn("%s is a link to another folder" % link, str(caught.exception))
+        self.assertEqual(tree(dest), [])
+
     def test_move_runs(self):
         dest = os.path.join(self.root, "newruns")
         library.move_data(self.cfg, "runs", dest)

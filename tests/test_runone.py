@@ -923,6 +923,42 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(checks["presentmon"]["state"], "warn")
             self.assertIn("RuntimeError: no ETW", checks["presentmon"]["detail"])
 
+    def test_an_open_launcher_is_a_warning_and_stops_nothing(self):
+        one = {"pid": 1, "name": "alder-launcher.exe", "runner": "alder"}
+        for running, words in (
+                ([], None), ([one, dict(one, pid=2)], "alder-launcher.exe is open. Close it: it could update itself or "
+                                                      "start a game during the run"),
+                ([one, dict(one, name="a.exe")], "a.exe and alder-launcher.exe are open. Close them: they could update "
+                                                 "themselves or start a game during the run")):
+            with core_support.stub_modules():
+                launchers = runone.optional_module("launchers")         # as the preflight gets it
+                with mock.patch.object(launchers, "running", return_value=running):
+                    checks = runone.preflight(self.real_config(), "alder", "shvi")
+            self.assertEqual([(check["state"], check["detail"]) for check in checks if check["id"] == "launcher"],
+                             [("warn", words)] if words else [])
+            order = [check["id"] for check in checks]
+            if words:
+                self.assertEqual(order[order.index("processes") + 1], "launcher")
+
+    def test_a_game_from_a_launchers_folder_is_a_runner_whatever_its_name(self):
+        self.running(("rowan-1.3.exe", pe_builder.runner_pe("ROWAN")), ("rowan-launcher.exe", pe_builder.launcher_pe()))
+        opened = [{"pid": 4711, "name": "rowan-1.3.exe", "runner": "rowan"},
+                  {"pid": 4712, "name": "rowan-launcher.exe", "runner": "rowan"}]
+        with core_support.stub_modules():
+            launchers = runone.optional_module("launchers")
+            with mock.patch.object(launchers, "running", return_value=opened):
+                checks = {check["id"]: check for check in runone.preflight(self.real_config(), "alder", "shvi")}
+        self.assertEqual((checks["processes"]["state"], checks["processes"]["detail"]), (
+            "fail", "running now: rowan-1.3.exe (process 4711). Quit the game or close that program, then start again"))
+        self.assertTrue(checks["launcher"]["detail"].startswith("rowan-launcher.exe is open. "), checks["launcher"])
+
+    def test_a_stop_that_came_before_a_run_of_a_job_had_the_lock_is_meant_for_it(self):
+        # The run waits then for the runner of the one before it. The job cleared old requests when it started.
+        for job, status in ((None, "complete"), ({"id": "J1", "index": 2, "of": 3, "repeat": 2}, "aborted")):
+            lock.write_stop(self.work)
+            run = core_support.run_fake(self.work, job=job)
+            self.assertEqual(run["record"]["status"], status, run["output"][-3000:])
+
     def test_real_preflight_needs_the_profile_container(self):
         cfg = core_support.fake_config(self.work, fake=False)
         with core_support.stub_modules():

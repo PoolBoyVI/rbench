@@ -193,6 +193,25 @@ class DataFolder(Base):
                                                  "path": os.path.join(self.root, "rbench-data")})
         self.assertIn("not possible now: a game that Play started is running", str(error))
 
+    def test_changing_the_folder_waits_for_a_launcher(self):
+        """It writes into its folder below the main saves, which is copied; one that the user chose does not."""
+        from rbench import launchers
+        choose = ("busy", "welcome", {"action": "choose_data_dir", "path": os.path.join(self.root, "rbench-data")})
+        task = self.registry.start_task("launcher", tasks.simulated(seconds=30))
+        no = "Changing the data folder is not possible now: "
+        self.assertEqual(str(self.refused(*choose)), no + "a launcher is being made ready. Try again when that is done")
+        self.registry.cancel_task(task)
+        self.registry.wait(task, 30)
+        copy = os.path.join(paths.play_dir(self.cfg), "rowan", "launcher", "1")
+        os.makedirs(copy)
+        self.cfg["fake"] = False
+        with mock.patch.object(launchers, "_processes", lambda: [(4711, os.path.join(copy, "bin", "rowan.exe"))]):
+            self.assertEqual(str(self.refused(*choose)), no + "the launcher of rowan, or a game from its folder, is "
+                                                              "open. Close it first")
+        with mock.patch.object(launchers, "running", return_value=[]) as asked:
+            self.act(*choose[1:])
+        self.assertEqual(asked.call_args.kwargs, {"chosen": False})
+
     def test_the_private_folder(self):
         folder = os.path.join(self.root, "private", "rbench-data")
         self.assertTrue(firstrun.make_private_folder(folder))

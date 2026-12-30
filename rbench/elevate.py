@@ -5,6 +5,8 @@
 - run_elevated(): start one program elevated with ShellExecuteEx "runas" (the UAC prompt, attached to the app's
   window). The capture broker and the runners' "nvprofile" step use it. A declined prompt (error 1223) raises
   ElevationDeclined, so the caller can say so in plain words.
+- open_program(): start a program that is no part of a run (a runner's launcher) as a double-click in Explorer does:
+  Windows asks what it asks then, and rbench keeps no hold on it.
 - spawn(): start a runner (or a build tool) with "standard" rights even when rbench itself runs elevated (a PC
   with UAC off, or "Run as administrator"): the child gets a SAFER "normal user" copy of the app's token, with
   the Administrators group deny-only and the integrity level lowered to Medium (CreateProcessAsUserW), as a
@@ -28,6 +30,7 @@ _SEE_MASK_NOCLOSEPROCESS = 0x00000040
 _SEE_MASK_NOASYNC = 0x00000100
 _SEE_MASK_FLAG_NO_UI = 0x00000400
 _SW_HIDE = 0
+_SW_SHOWNORMAL = 1
 _SAFER_SCOPEID_USER = 2
 _SAFER_LEVELID_NORMALUSER = 0x20000
 _SAFER_LEVEL_OPEN = 1
@@ -156,6 +159,35 @@ def run_elevated(exe, args, owner_hwnd=None):
     if not info.hProcess:
         raise OSError(0, "the elevated start returned no process", exe)
     return int(info.hProcess)
+
+
+def open_program(exe, owner_hwnd=None):
+    """Start exe as a double-click in Explorer does, in its own folder. Windows may ask before it (for administrator
+    rights that the program demands, or because it was downloaded), in front of owner_hwnd. The program gets this
+    process's environment and lives on when rbench ends: it is in no job, and nothing of it is kept here. Raises
+    ElevationDeclined when a question was answered with no, OSError with Windows' error number for anything else.
+
+    When rbench itself was started as administrator, the program would get these rights without a question: then it is
+    started with the rights of a normal user. Where account control is off, every program has them."""
+    folder = os.path.dirname(exe)
+    if winutil.is_elevated() and winutil.elevation_type() == "full":
+        env = {name: value for name, value in os.environ.items() if not name.upper().startswith("RBENCH_")}
+        spawn([exe], env, folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL).close()
+        return
+    _ole32.CoInitializeEx(None, 0x2 | 0x4)       # as in run_elevated
+    info = _SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = _SEE_MASK_NOASYNC
+    info.hwnd = owner_hwnd or None
+    info.lpFile = exe
+    info.lpDirectory = folder
+    info.nShow = _SW_SHOWNORMAL
+    ok, error = _shell_execute(info)
+    if error == ERROR_CANCELLED:
+        raise ElevationDeclined("Windows' question was answered with no")
+    if not ok:
+        raise OSError(error, ctypes.FormatError(error).strip(), exe)
 
 
 def process_id(handle):

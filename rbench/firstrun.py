@@ -72,10 +72,10 @@ MOVING = "rbench-moving"
 # and the main save with the earlier ones; each snapshot and Play once folder, below its kind). The library is one.
 _SEPARATE = {"runs": 1, "play": 1, "snapshots": 2, "library": 0}
 # The tasks that write into the data folders, and what a refusal says about them.
-_WRITING_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play")
+_WRITING_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "launcher")
 _TASK_WORDS = {"unpack": "a runner is being added", "build": "a source build is running",
                "move": "a data folder is being moved", "play": "Play is running",
-               "updates": "rbench is looking for updates"}
+               "updates": "rbench is looking for updates", "launcher": "a launcher is being made ready"}
 # What a chosen data folder held already, for the message of _brought, which says of the saves whose they are.
 _KEPT_WORDS = (("library", "a runner library"), ("runs", "some of the runs"), ("snapshots", "some of the snapshots"))
 
@@ -1061,6 +1061,10 @@ def _act_welcome(cfg, payload, emitter, bridge, registry):
     if action == "choose_data_dir":
         _refuse_if_busy(cfg, registry, "Changing the data folder")
         _refuse_while_writing(registry, "Changing the data folder", _WRITING_TASKS + ("updates",))
+        launchers = _module("launchers")
+        for program in launchers.running(cfg, chosen=False)[:1]:            # it writes into the main saves folder
+            raise SetupError("busy", "Changing the data folder is not possible now: the launcher of %s, or a game from "
+                             "its folder, is open. Close it first" % launchers.name_of(cfg, program["runner"]))
         return choose_data_dir(cfg, payload.get("path"), make_private=payload.get("make_private") is True,
                                registry=registry)
     if action == "make_private":

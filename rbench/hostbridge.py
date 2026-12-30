@@ -24,6 +24,7 @@ except ImportError:                     # pragma: no cover - every supported Pyt
 FILE_PURPOSES = {
     "runner_exe": ("Pick the runner program", [("Programs", "*.exe")]),
     "game_exe": ("Pick the game file (game_scarlett_master.exe)", [("Programs", "*.exe")]),
+    "launcher_exe": ("Choose the runner's launcher", [("Programs", "*.exe")]),          # for the engine: launchers.py
 }
 FOLDER_PURPOSES = {
     "shader_dir": "Pick the runner's shader-replace folder",
@@ -41,13 +42,14 @@ ONLY_THESE = "only GitHub addresses and the PortWatch Lab's pages are opened"
 class HostBridge(Protocol):
     """What the desktop host offers the API (design 7.3.10)."""
 
-    def pick_file(self, title, filters):            # filters: [("Programs", "*.exe")]; the path or None
-        ...
+    def pick_file(self, title, filters, folder=None):       # filters: [("Programs", "*.exe")]; the path or None
+        ...                                                 # folder: where it opens
 
     def pick_folder(self, title):                   # the path or None
         ...
 
-    def open_path(self, path):                      # Explorer on a folder (or the file's default program)
+    def open_path(self, path):                      # Explorer on a folder (or the file's default program: an
+                                                    # .exe would start, so a launcher's folder is given, never itself)
         ...
 
     def open_url(self, url):                        # the default browser; allowed_url addresses only
@@ -82,7 +84,7 @@ class NullBridge:
     def __init__(self):
         self.calls = []
 
-    def pick_file(self, title, filters):
+    def pick_file(self, title, filters, folder=None):
         self.calls.append(("pick_file", title))
         return None
 
@@ -119,8 +121,8 @@ class ShellBridge(NullBridge):
         """What the next pick_file / pick_folder answers (kind "file" or "folder"); None for "cancelled"."""
         self.answers[kind] = path
 
-    def pick_file(self, title, filters):
-        NullBridge.pick_file(self, title, filters)
+    def pick_file(self, title, filters, folder=None):
+        NullBridge.pick_file(self, title, filters, folder)
         return self.answers.get("file")
 
     def pick_folder(self, title):

@@ -133,19 +133,19 @@ def targets(cfg):
     own = {os.getpid(), os.getppid()}
     live = _run_of_ours(cfg)
     played = live.get("runner_pid") if live.get("play") else None
-    known = runone.blocking_names(cfg)[0]               # the runners that a benchmark looks for before it starts
+    names = runone.blocking_names(cfg)[0]               # the runners that a benchmark looks for before it starts
     found = []
     for process in winutil.list_processes():
         pid, name = process["pid"], process["name"]
         if pid not in areas or pid in own:
             continue
-        if process.get("ppid") == os.getpid() and pid != played and (
-                pid == live.get("runner_pid") or name.lower() not in known):
+        known = name.lower() in names and runone.is_foreign(cfg, pid)       # and not another program of that name
+        if process.get("ppid") == os.getpid() and pid != played and (pid == live.get("runner_pid") or not known):
             continue
         if name.lower() in NOT_A_GAME or not EXE_NAME.match(name):
             continue
         found.append({"pid": pid, "exe": name, "front": pid == front, "area": areas[pid],
-                      "known": pid == played or name.lower() in known})
+                      "known": pid == played or known})
     found.sort(key=lambda item: (item["pid"] != played, not item["known"], item["exe"].lower() in DESKTOP_APPS,
                                  -item["area"], item["exe"].lower(), item["pid"]))
     # "known": a runner, the only kind of program the page picks without being asked: a tool of the PC's maker has a

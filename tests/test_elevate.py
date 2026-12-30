@@ -106,6 +106,52 @@ class RunElevated(unittest.TestCase):
             self.assertEqual(json.load(stream), {"elevated": True})
 
 
+class OpenProgram(unittest.TestCase):
+    """A launcher is started as a double-click does it."""
+
+    EXE = os.path.join(tempfile.gettempdir(), "my alder", "l\u00e4uncher \u00e9.exe")
+
+    def call(self, ok=True, error=0, elevated=False, how="default", owner=None):
+        """What ShellExecuteEx or spawn was asked for, one of the two."""
+        seen = {}
+
+        def shell_execute(info):
+            seen.update(verb=info.lpVerb, file=info.lpFile, parameters=info.lpParameters, show=info.nShow,
+                        mask=info.fMask, hwnd=info.hwnd, directory=info.lpDirectory)
+            return ok, error
+
+        def spawn(cmd, env, cwd, **options):
+            seen.update(cmd=cmd, env=env, cwd=cwd, options=options)
+            return mock.Mock()
+        with mock.patch.object(elevate, "_shell_execute", shell_execute), mock.patch.object(elevate, "spawn", spawn), \
+                mock.patch.object(winutil, "is_elevated", lambda: elevated), \
+                mock.patch.object(winutil, "elevation_type", lambda: how), \
+                mock.patch.dict(os.environ, {"RBENCH_LAUNCHER": "constructed", "RBENCH_TEST_X": "1", "ALDER_X": "2"}):
+            self.assertIsNone(elevate.open_program(self.EXE, owner))
+        return seen
+
+    def test_the_request_is_that_of_a_double_click(self):
+        self.assertEqual(self.call(owner=0x5678), {
+            "verb": None, "file": self.EXE, "parameters": None, "show": 1, "hwnd": 0x5678,
+            "directory": os.path.dirname(self.EXE), "mask": 0x100}, "NOASYNC; no process handle, Windows may ask")
+
+    def test_a_no_and_other_errors(self):
+        with self.assertRaises(elevate.ElevationDeclined):
+            self.call(False, 1223)
+        for number in (2, 5, 225):
+            with self.assertRaises(OSError) as raised:
+                self.call(False, number)
+            self.assertEqual(raised.exception.errno, number)
+
+    def test_rbench_as_administrator_does_not_pass_its_rights_on(self):
+        seen = self.call(elevated=True, how="full")
+        self.assertEqual((seen["cmd"], seen["cwd"]), ([self.EXE], os.path.dirname(self.EXE)))
+        self.assertEqual(seen["env"]["ALDER_X"], "2")
+        self.assertEqual([name for name in seen["env"] if name.upper().startswith("RBENCH_")], [])
+        self.assertEqual(set(seen["options"]), {"stdin", "stdout", "stderr"}, "no job, and the rights of a normal user")
+        self.assertEqual(self.call(elevated=True, how="default")["file"], self.EXE, "account control is off")
+
+
 class Integrity(unittest.TestCase):
     def test_own_process(self):
         level = elevate.integrity_level(os.getpid())

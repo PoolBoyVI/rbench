@@ -134,13 +134,13 @@ release has several Windows builds, you pick one. rbench then downloads from Git
 SHA-256 against GitHub's record and against a `SHA256SUMS.txt` or `.sha256` file of the release when there is one,
 unpacks with checks against unsafe paths, finds the runner program that passes the inspection (when there are several,
 it asks you which one to add), and keeps the program, its shader and pipeline folders, its Direct3D 12 folder, its
-DLLs and its licences (never launchers, installers or scripts). The build is named `rel-<tag>-<hash>`. Refused: a
-private or missing repository, a repository blocked by a takedown (the reason and date are shown), a release with
-installers only, a checksum mismatch, a zip without a runner program.
+DLLs and its licences. Installers and scripts are never started, and a launcher only when you press "Open launcher".
+The build is named `rel-<tag>-<hash>`. Refused: a private or missing repository, a repository blocked by a takedown (the
+reason and date are shown), a release with installers only, a checksum mismatch, a zip without a runner program.
 
-Some releases hold only a launcher, which sets the runner up on your PC. rbench starts no launcher: start it yourself,
-then add the program it made with "Pick program". While that game runs, "Use a game that is running" lists it when
-rbench can fly it. An older release may still hold the program itself.
+Some releases hold only a launcher, which sets the runner up on your PC. rbench cannot add such a release: start the
+launcher yourself, then add the program it made with "Pick program". While that game runs, "Use a game that is running"
+lists it when rbench can fly it. An older release may still hold the program itself.
 
 *From another site.* The address may also be on a public site that runs Forgejo or Gitea, for example
 `https://codefloe.com/<owner>/<repo>`. rbench takes only an `https` address with a plain site name (no port, no user
@@ -252,9 +252,9 @@ many updates there are, and which runners could not be checked and why; the badg
 was built from a commit has no updates, because a commit does not change. The button installs nothing, and it does not
 look during a benchmark, a timed run or Play.
 
-On the card are **Update** (or **Rebuild**, or **Add new build**), **Play**, **Builds** and **Open folder**. "More"
-holds **Rename**, **Main save**, **Play once**, **Clear cache** and **Remove runner**. The table that "Builds" opens
-has **Set default**, **Apply NVIDIA profile** and **Remove**.
+On the card are **Update** (or **Rebuild**, or **Add new build**), **Play**, **Open launcher**, **Builds** and **Open
+folder**. "More" holds **Rename**, **Main save**, **Launcher** (once the runner has one), **Play once**, **Clear cache**
+and **Remove runner**. The table that "Builds" opens has **Set default**, **Apply NVIDIA profile** and **Remove**.
 
 - **Update** (release) adds the newest release as a new build; the old build stays. If all you have is a pre-release
   of a later version, it adds nothing: Add runner takes the older release. Of an author who publishes only
@@ -273,7 +273,9 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
 - **Rename** changes the name shown everywhere; runs keep the runner's id (a short ASCII name made when it was added).
 - **Remove** (a build) and **Remove runner** move the folders to the Recycle Bin; runs made with them keep their
   results. The saves and settings of a removed runner stay too: add it again from the same address, or pick the
-  same program again, and it goes on with them. Another runner of the same name does not take them over.
+  same program again, and it goes on with them. Another runner of the same name does not take them over. The launcher
+  that rbench took for the runner goes to the bin too, with everything in its folder, unless a save or the game file
+  that rbench uses is in it.
 - **Clear cache** moves the runner's shader cache to the Recycle Bin; the next start of each build is slow again
   while the runner rebuilds it. As with everything in the bin, the drive has the room back when you empty it.
 - **Apply NVIDIA profile** (NVIDIA cards): some runners want more of the driver's memory for shaders (the "shader
@@ -296,6 +298,30 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
     ask for more than the one before. So rbench offers it again for each new build and says when another one has it.
 - **Play** starts the runner with your own game; the menu asks which save to play on
   ([Play and your saves](#play-and-your-saves)).
+- **Open launcher** starts the runner's own launcher, a program that many projects have for setting the runner up and
+  starting it. The first press looks for one and asks you; from then on the button starts it, as a double-click would.
+  rbench gives it no save and no options, does not watch it, and leaves it open when you close rbench.
+  - *Where it comes from:* rbench looks into the release that your build came from. When a launcher is in it, rbench
+    unpacks the whole release once more, into a folder for the launcher alone. When the project publishes the launcher
+    as a file of its own, rbench names the file, its size and the site, and downloads it after your yes. When you have
+    one on this PC, press "Use the one I have" and choose its `.exe`: rbench makes no copy and starts it where it is. Do
+    that when you use this launcher already, because some keep their settings in one place for all their copies.
+  - *Your decision:* it is a program of the runner's project, not a part of rbench. None of those we looked at is
+    signed, so Windows may warn that it does not know the publisher. Start it only when you trust the project.
+  - *When it wants to install itself,* you may let it. Then press "Launcher" under "More", "Use another" and "Use the
+    one I have", and choose the installed one.
+  - *When it asks for the runner's program,* give it the one that it brought or installed, never one in rbench's
+    library: a launcher may change the files, and that would change what you measure.
+  - *Its save:* a game you start there plays on the launcher's own save. To go on with that save here, quit the game,
+    press Play and pick it there.
+  - *Updates:* "Update" on the card changes only the builds here. A launcher that cannot update itself: press "Update",
+    then "Launcher" under "More" and "Use another".
+  - *"Launcher" under "More"* says which one the button starts and how much room rbench's copy takes, opens its folder,
+    takes another one, or removes it. rbench's copy then goes to the Recycle Bin with everything in its folder: its
+    settings, and game files that it put there. When a save or the game file that rbench uses is in the folder, it
+    stays. A launcher that you chose stays where it is.
+  - *Before a benchmark* close the launcher: it could update itself or start a game during the run. The list before the
+    start warns you. A [timed run](#timed-run-any-runner-played-by-hand) can record a game that you started there.
 - **Your settings in a benchmark:** set the graphics in the runner's own menu while you Play, quit, and pick "My
   settings from <runner>" as the preset on the Run page. rbench gives the same settings to every runner of that job
   and warns when a runner does not take one. Such runs are ranked only against runs with exactly the same settings. A
@@ -352,6 +378,7 @@ title, its date and the folder it lies in, so that you can tell two launchers ap
 just begun, and the backups a launcher made, come after the others. rbench looks
 
 - where its own runners and "Play once" keep their data, and in the folder `data` beside a program you picked;
+- in the folder of a launcher that you open from rbench;
 - a few levels deep in the folders where Windows programs keep what is yours: `%LOCALAPPDATA%`, `%APPDATA%`, Saved Games
   and Documents, and in the folders of the programs you picked;
 - in the folders you once chose with "Browse" or "Import a save from a folder". rbench remembers the last eight.
@@ -363,6 +390,10 @@ has the rest when you open it again. It says so too when a folder does not answe
 is off: the other saves are listed all the same. A save that lies somewhere else, for example on another drive: take "A
 save from a folder" once, and it is in the list from then on. The folders rbench found are kept in `save-folders.json`
 in the data folder and go nowhere else.
+
+To use your main save in a launcher, open the save's folder ("More", "Main save", "Open folder") and copy `7952987A`,
+which lies there in `data`, into the launcher's data folder yourself. rbench does not do that for you, because it never
+writes into another program's folders.
 
 ## Lab testing
 
@@ -433,11 +464,14 @@ program; what it cannot tell, it does not say.
 
 The plan below the choices lists the runs in order, a time estimate and the preflight of each runner: game file, work
 folder, title profile, benchmark save, hook pack, frame capture, runner build, its host folder and its shader cache,
-display on and shown, no game, runner or build running, no other run holding the data folder. The estimate takes
+display on and shown, no other runner or build running, no other run holding the data folder. The estimate takes
 each build's last measured start-up, 1,145 seconds per six-zone run with the warm lap, and more for the first start of
 a build that never ran (its runner prepares its shaders first). It also says when the first flight of a runner will
 probably not count, because its shader cache is still empty. On an NVIDIA card the preflight offers "Apply NVIDIA
 profile" for a build that may need it ([Builds and actions](#builds-and-actions)); this is a hint and stops nothing.
+When something in the list prevents the start, for example a game that is still open, put it right and press "Check
+again". A runner that is still running without a window, because it hangs, has to be ended in Windows' Task Manager:
+look there, under "Details", for the number that the list gives as "process".
 
 ### Running
 
@@ -454,7 +488,10 @@ start that gets no further for 20 minutes ends the run, and the run says how man
 
 **Stop** asks for a confirmation, then closes the runner's window, waits up to 20 seconds, stops the capture and marks
 the run aborted; the remaining runs are skipped. **Force stop** can be used 60 seconds after Stop and ends the runner
-at once. rbench also aborts a run by itself when the game or another runner is started on the PC.
+at once. rbench also aborts a run by itself when another runner from your library is started on the PC, by you or by a
+launcher. It tells one by the file name of its program and by what that file is, so another program that only has the
+same name does no harm. A runner whose program is in no build of your library is not noticed. The list before the
+start knows it only when it lies in the folder of rbench's copy of a launcher.
 
 ### Finished
 
@@ -825,6 +862,7 @@ play\_shared\                    the main save of all runners and the earlier on
                                  there only when rbench found settings beside a save and did not know whose they are
 play\<runner>\                   the runner's own settings and, when it has one, its own save (data\), with its
                                  backups (backups\)
+play\<runner>\launcher\          the runner's own launcher, when rbench took one from a release
 vendor\vise\                     only after you downloaded VISE
 vendor\virage\                   only after "rbench-cli virage install": VIrage's flight file and its licence texts
 cache\github\                    cached GitHub answers
@@ -925,6 +963,10 @@ size) that it needs. The box comes from the runner, not from rbench: read it and
 In a benchmark nobody answers such a box: the run ends when the runner has written nothing to its log for a minute.
 Press "Play once" under "More" on the runner's card, answer the box there, quit the game, and fly again.
 
+**"Open launcher" does nothing.** The launcher may be open already: look in the taskbar, also at its end beside the
+clock. Many launchers need Microsoft's WebView2 Runtime and may show nothing without it: install it from Microsoft's
+WebView2 page.
+
 **A download breaks off.** When the connection is gone for a moment, rbench goes on with the download by itself, up to
 five times, with a pause of 2 to 30 seconds before each, and says so in the box; Cancel works in the pause too. It goes
 on where it stopped when the server says that the file is still the same, else from the beginning. If you close rbench
@@ -1020,7 +1062,7 @@ Options of `run`:
 | `--dry-run` | prepare the run folder and print the command line and environment; start nothing |
 
 Exit codes of `run`: 0 complete, 1 failed, 2 wrong arguments, 3 incomplete (some passes finished), 4 refused before
-anything was started, 5 aborted (stopped, or the game or another runner was started).
+anything was started, 5 aborted (stopped, or another runner was started).
 
 A job file (`rbench-job-1`); keys left out take the defaults of your settings:
 
@@ -1033,6 +1075,9 @@ A job file (`rbench-job-1`); keys left out take the defaults of your settings:
 
 It also takes `"weather"` (`overcast`, `fog` or `rain`), `"screenshots": true`, `"streamline": "always"`, and
 `"settings_from"` with a runner in place of `"preset"` (your own settings, as on the Run page).
+
+A script can start several jobs one after the other: a job waits up to 10 seconds for the runner of the last one to be
+gone.
 
 A job flies from the benchmark save: its `provider` is `shvi` or `vise` and its `input` is `keys` or `script`. A job
 that names `virage` or `none` is refused for now; they are for `run` only.

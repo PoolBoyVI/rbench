@@ -17,8 +17,9 @@ Fake mode (cfg["fake"], tools/dev_server.py --fake): runs use the fake runner, t
 actions that would reach the network, start a toolchain or ask for administrator rights (GitHub releases and
 source plans, release downloads, source builds, runtime, VISE and VIrage downloads, the NVIDIA profile, the update
 checks) are simulated: they report progress, can be cancelled and change nothing. The load check of VIrage's
-flight file loads nothing and says so. Everything local (the library, runs, compare, the Advanced page's routes,
-exports, settings, snapshots, data moves, Play once with the fake runner) is real.
+flight file loads nothing and says so, and a runner's own launcher is made ready and not started. Everything local (the
+library, runs, compare, the Advanced page's routes, exports, settings, snapshots, data moves, Play once with the fake
+runner) is real.
 """
 import contextlib
 import datetime
@@ -41,7 +42,8 @@ UPDATE_CHECK_EVERY_S = 24 * 3600
 RUNNER_UPDATE_EVERY_S = 6 * 3600
 DATA_COPIED = "%s is not possible while your data is copied to another folder. Try again when that is done."
 # Tasks that may not run beside a job, and a job not beside them (design 2.1: task threads never during a run).
-HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed", "updates")
+HEAVY_TASKS = ("download", "unpack", "build", "runtimes", "move", "vise", "play", "nvprofile", "timed", "updates",
+               "launcher")
 # The bundled parts the About screen lists (licence as the design's NOTICE gives it; versions from the pins).
 ABOUT_COMPONENTS = (
     ("python_embed", "CPython (embeddable)", "PSF-2.0"),
@@ -84,6 +86,7 @@ ROUTES = (
     ("POST", "/api/runners/<id>/play", "runner_play"),
     ("GET", "/api/runners/<id>/playthrough", "runner_playthrough"),
     ("POST", "/api/runners/<id>/playthrough", "runner_playthrough_act"),
+    ("POST", "/api/runners/<id>/launcher", "runner_launcher"),
     ("GET", "/api/tasks", "tasks_list"),
     ("POST", "/api/tasks/<id>/cancel", "task_cancel"),
     ("GET", "/api/own-settings", "own_settings"),
@@ -447,6 +450,7 @@ def fake_projects(host, words="", sort="updated", page=1, _word=""):
 
 
 FAKE_UPDATES = "Fake mode: rbench asks GitHub nothing, so it does not know whether there are updates."
+FAKE_LAUNCHER = "Fake mode: %s would start now. Nothing was started."
 
 
 def app_update_checked_recently(cfg, now=None):
@@ -1034,9 +1038,9 @@ class Api:
     def runner_remove(self, params, query, body):
         self._library_runner(params["id"])
         self._refuse_during_move("Removing a runner")
-        _module("library").remove_runner(self.cfg, params["id"])
+        left = _module("library").remove_runner(self.cfg, params["id"])
         self._runners_changed(params["id"])
-        return {}
+        return left
 
     def runner_remove_leftover(self, params, query, body):
         self._refuse_during_move("Removing what a source build left")
@@ -1135,6 +1139,92 @@ class Api:
         except playthrough.PlaythroughError as error:
             raise ApiError(error.code, str(error))
         raise ApiError("invalid", "action must be play, restore or open")
+
+    def runner_launcher(self, params, query, body):
+        """The runner's own launcher (launchers.py). action: open (it starts, or "ask" says what there is to choose
+        from), look ("ask" always), take ("program" and "take" of an offer, and its hosts: a task, which starts it at
+        its end), choose (the engine opens Windows' dialog, then it starts; an error with "chosen" is one of the start:
+        the runner has that launcher now), info, folder or remove. take and choose need "copy" of the answer that the
+        user was asked with. The page is told no folder of the PC and sends none."""
+        launchers, body, runner = _module("launchers"), _need_dict(body), params["id"]
+        action = body.get("action")
+        self._library_runner(runner)
+        with launchers.plain_errors():
+            if action in ("open", "look", "choose"):
+                self._refuse_launcher(action)
+            if action == "open":
+                return self._open_launcher(runner)
+            if action == "look":
+                return {"opened": None, "ask": launchers.look(self.cfg, runner)}
+            if action == "take":
+                return self._take_launcher(runner, body)
+            if action == "choose":
+                title, filters = hostbridge.FILE_PURPOSES["launcher_exe"]
+                path = self.bridge.pick_file(title, filters, launchers.start_folder(self.cfg, runner))
+                if not path:
+                    return {"opened": None}
+                self._refuse_launcher(action)           # a benchmark may have begun while the dialog was open
+                self._library_runner(runner)
+                launchers.choose(self.cfg, runner, path, _flag(body.get("copy")))
+                self._runners_changed(runner)
+                try:
+                    return self._open_launcher(runner)
+                except launchers.LauncherError as error:
+                    raise ApiError(error.code, str(error), chosen=True) from None
+            if action == "info":
+                return launchers.info(self.cfg, runner)
+            if action == "folder":
+                self.bridge.open_path(launchers.program_folder(self.cfg, runner))
+                return {}
+            if action == "remove":
+                self._refuse_during_move("Removing a launcher")
+                _module("library").refuse_while_running(self.cfg, "Removing a launcher")
+                launchers.refuse_while_open(self.cfg, runner)
+                left = launchers.remove(self.cfg, runner)
+                self._runners_changed(runner)
+                return {"left": left}
+        raise ApiError("invalid", "action must be open, look, take, choose, info, folder or remove")
+
+    def _refuse_launcher(self, action):
+        what = "Opening a launcher"
+        self._refuse_during_job(what)
+        self._refuse_during_move(what)
+        self._refuse_during_tasks(what, besides=[kind for kind in HEAVY_TASKS if kind not in ("play", "timed")])
+        if action in ("take", "choose") and self.registry.running(kinds=("launcher",)):
+            raise ApiError("busy", "rbench is making a launcher ready already.")
+
+    def _open_launcher(self, runner):
+        launchers = _module("launchers")
+        return launchers.start(self.cfg, runner, self._owner()) or {
+            "opened": None, "ask": launchers.look(self.cfg, runner, opening=True)}
+
+    def _take_launcher(self, runner, body):
+        launchers, program = _module("launchers"), _text(body, "program")
+        source = {key: _text(body, key) for key in ("build", "tag") if body.get(key) is not None}
+        if len(source) != 1:
+            raise ApiError("invalid", "build or tag must be given")
+        hosts, told, owner = _hosts(body), _flag(body.get("copy")), self._owner()
+
+        def take(progress=None, cancel=None):
+            """The result has no more than these: other keys are those of an update, which the page would act upon."""
+            with launchers.plain_errors():
+                name = launchers.take(self.cfg, runner, program, source, hosts, told, progress, cancel)
+                self._runners_changed(runner)
+                _module("fetch").check_cancel(cancel)           # it is ready, and it does not start any more
+                busy = _module("firstrun").busy_reason(self.cfg, self.registry)
+                if busy:
+                    return {"opened": None, "message": "The launcher is ready, but it was not started: %s. Press Open "
+                                                       "launcher later." % busy}
+                progress(line="starting %s" % name)
+                if self.fake:
+                    return {"opened": name, "message": FAKE_LAUNCHER % name}
+                if not launchers.start(self.cfg, runner, owner):
+                    raise launchers.LauncherError(launchers.GONE % (name, "ready"))
+                return {"opened": name, "message": "Started %s." % name}
+
+        with self.lock:                                 # two presses at the same moment start one
+            self._refuse_launcher("take")
+            return self._start("launcher", take, runner=runner)
 
     def _owner(self):
         try:

@@ -641,6 +641,14 @@ class Files(Case):
         self.sites.add(self.at(), *QUOTA_PAGE)
         self.assertIn("gives no more downloads for now (429)", self.refused(github.ApiError, self.hosts))
 
+    def test_a_launcher_is_no_zip_and_needs_not_be_one(self):
+        self.publish(files={"alder-launcher.exe": b"MZ constructed"}, store=STORE)
+        self.asset = self.release["assets"][0]
+        got = self.download(SITE, STORE)
+        with open(got["path"], "rb") as handle:
+            self.assertEqual(handle.read(), b"MZ constructed")
+        self.assertTrue(got["path"].endswith(".exe"))
+
     def test_a_length_that_is_no_number_is_not_known(self):
         self.publish(files={"alder-win64.zip": ZIP})
         self.sites.add(self.at(), 200, {"Content-Length": "\u00b2"}, ZIP)

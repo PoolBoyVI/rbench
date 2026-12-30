@@ -181,6 +181,19 @@ def runner_pe(prefix, build_id=None, extra=(), sdk_version=620, xinput=True, del
                     strings=strings, machine=machine, pe32_plus=pe32_plus, dll=dll, subsystem=subsystem)
 
 
+def version_text(key, text):
+    """One entry of a version resource, such as FileDescription, as a resource compiler writes it."""
+    name, value = ((part + "\0").encode("utf-16-le") for part in (key, text))
+    head = 6 + len(name) + (-(6 + len(name)) % 4)
+    return struct.pack("<HHH", head + len(value), len(value) // 2, 1) + name.ljust(head - 6, b"\0") + value
+
+
+def launcher_pe(says="", extra=(), **options):
+    """A constructed launcher: a program with a window that says this of itself in its version resource."""
+    return build_pe(imports=["kernel32.dll", "user32.dll"], strings=[version_text("CompanyName", "Constructed"),
+                    version_text("FileDescription", says)] + list(extra), **dict({"subsystem": 2}, **options))
+
+
 def d3d12_core_pe(sdk_version=620):
     """A constructed D3D12Core.dll: a DLL that exports D3D12SDKVersion."""
     return build_pe(exports={"D3D12SDKVersion": sdk_version}, imports=["kernel32.dll"], dll=True, subsystem=3)

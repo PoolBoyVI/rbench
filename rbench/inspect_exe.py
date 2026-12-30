@@ -20,6 +20,7 @@ export, without a way for the proxy to get in or without a prefix is refused wit
                       exe_name, profile, sha256, ...}
     refusal_words(detections, one) -> {cause, headline, advice}: the refusal for the user, in plain words
     refusal_text(detections, details, one) -> the same as one text, the technical reasons after "Details: "
+    may_be_launcher(data, name)            -> whether a program that came with a runner may be its launcher
 
 The reason of a detection is technical: it is for a report of the problem. What the user reads first is made by
 refusal_words from what the programs are, for every way of adding a runner alike (library.py, source_build.py).
@@ -440,6 +441,70 @@ def sdk_version_of_runtime(path):
     return image.export_u32(image.exports(), "D3D12SDKVersion")
 
 
+# ---------------------------------------------------------------- a runner's launcher
+
+HEAD_BYTES = 1 << 16            # so much of a program is enough for program_kind
+_VERSION_KEY = "FileDescription\0".encode("utf-16-le")
+# What installers and updaters are called (Microsoft's: vc_redist), and what the installer makers that most projects use
+# leave in theirs: Inno Setup, NSIS, and WiX, whose bundles have a section of this name.
+_SETUP_WORDS = ("unins", "install", "setup", "updat", "redist")
+_SETUP_MARKS = (b"JR.Inno.Setup", b"Nullsoft.NSIS", b".wixburn")
+# Programs with a window that come with runners and are no launchers.
+_HELPER_WORDS = ("crash", "report", "python")
+
+
+def program_kind(data):
+    """"gui" or "console" for a program that a 64-bit PC can start, told by its first HEAD_BYTES; None for a DLL, a
+    program for another processor, and what is no program."""
+    try:
+        image = PEImage(data)
+    except NotAProgram:
+        return None
+    kind = SUBSYSTEMS.get(image.subsystem)
+    fits = MACHINES.get(image.machine) in ("x64", "x86") and not image.characteristics & IMAGE_FILE_DLL
+    return kind if fits and kind in ("gui", "console") else None
+
+
+def description(data):
+    """What a program says of itself in its version resource (FileDescription), "" when it says nothing."""
+    at = data.find(_VERSION_KEY)
+    while at >= 0:
+        # Before the key stand the entry's length, the length of its text and 1 for "text"; a program that only asks
+        # Windows for such an entry has the word without them.
+        length, chars, kind = struct.unpack_from("<HHH", data, at - 6) if at >= 6 else (0, 0, 0)
+        if kind == 1 and length >= 6 + len(_VERSION_KEY):
+            start = at + len(_VERSION_KEY)
+            start += 2 * (data[start:start + 2] == b"\0\0")          # the text begins at a multiple of 4
+            text = data[start:min(start + 2 * chars, at - 6 + length)]
+            return text.decode("utf-16-le", "replace").split("\0", 1)[0].strip()
+        at = data.find(_VERSION_KEY, at + 2)
+    return ""
+
+
+def names_launcher(name):
+    """Whether a file name says that the program is a launcher."""
+    return any(word in name.lower() for word, one, _several in _KINDS if one == _LAUNCHER[0])
+
+
+def installer(data, name, described=True):
+    """Whether a program is an installer or an updater, by its file name, by what an installer maker leaves in it, or,
+    with described, by what it says of itself: a launcher too may say that it installs or updates."""
+    said = name.lower() + (" " + description(data).lower() if described else "")
+    return any(word in said for word in _SETUP_WORDS) or any(mark in data for mark in _SETUP_MARKS)
+
+
+def may_be_launcher(data, name):
+    """Whether a program that came with a runner may be the runner's launcher: it has a window, and it is no runner, no
+    installer and no helper."""
+    said = name.lower() + " " + description(data).lower()
+    if program_kind(data) != "gui" or installer(data, name) or any(word in said for word in _HELPER_WORDS):
+        return False
+    try:
+        return "D3D12SDKVersion" not in PEImage(data).exports()
+    except struct.error:                        # a damaged table
+        return False
+
+
 # ---------------------------------------------------------------- a refusal in plain words
 
 # A refusal is one text: what is the case for the user, what to do, then DETAILS and the technical reasons (they
@@ -472,7 +537,7 @@ ZIP_LAUNCHER = ("Add another Windows zip of the release if it has one (Download 
 _LAUNCHER = ("a launcher", "launchers")
 _KINDS = (("unins", "an uninstaller", "uninstallers"), ("install", "an installer", "installers"),
           ("setup", "an installer", "installers"), ("updat", "an updater", "updaters"),
-          ("launch",) + _LAUNCHER)
+          ("launch",) + _LAUNCHER, ("lanceur",) + _LAUNCHER)
 _32_BIT = ("a 32-bit program", "32-bit programs")
 _OTHER_PROCESSOR = ("a program for another kind of processor", "programs for another kind of processor")
 

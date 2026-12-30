@@ -11,7 +11,8 @@
   const {h, slot, fill} = RB;
 
   const CHECK_WORDS = {runner: "Runner build", modules: "Engine modules", elevated: "Administrator rights",
-                       lock: "No other run holds the data folder", processes: "No game, runner or build is running",
+                       lock: "No other run holds the data folder", processes: "No other runner or build is running",
+                       launcher: "No launcher is open",
                        "work-folder": "Work folder", display: "Display on and shown", game: "Game file",
                        presentmon: "PresentMon", vendor: "Hook pack", host: "Runner host folder",
                        profile: "Title profile", save: "Benchmark save", capture: "Frame capture", power: "Power",
@@ -179,19 +180,21 @@
         else ctx.later(200, () => RB.render());
       } catch (error) {
         startButton.disabled = true;        // it goes from the page until there is a new plan
-        fill(planSlot, RB.errorBox(error, "The job did not start"), error.extra && error.extra.plan ? planCard(error.extra.plan, null) : null, again());
+        fill(planSlot, RB.errorBox(error, "The job did not start"),
+             error.extra && error.extra.plan ? planCard(error.extra.plan, null) : null, again);
       }
     }, "primary full mt14");
     startButton.disabled = true;
-    // For a reason that ends without a word to rbench: a game that was running and is closed now. Start gets the keys.
-    const again = () => RB.button("Check again", () => { replan(); keys = true; }, "ghost full mt14");
+    // For a reason that ends without a word to rbench: a game that was running and is closed now. The keys go on to
+    // Start, or stay here.
+    const again = RB.button("Check again", () => { replan(); keys = true; }, "ghost full mt14");
     // The new plan in the place of the last one: a list that was open in that one is open again, and the keys stay. A
     // button "Apply NVIDIA profile" is known by its runner.
     const showPlan = plan => {
       const parts = () => [...planSlot.querySelectorAll("summary, button")], at = document.activeElement;
       const nameOf = el => el.dataset.nvidia || el.textContent, had = parts().includes(at);
       const open = parts().filter(el => el.parentNode.open).map(nameOf);
-      fill(planSlot, planCard(plan, startButton), plan.ok ? null : again());
+      fill(planSlot, planCard(plan, startButton), plan.ok ? null : again);
       for (const el of parts()) {
         if (open.includes(nameOf(el))) el.parentNode.open = true;
         if (had && nameOf(el) === nameOf(at)) el.focus({preventScroll: true});
@@ -215,7 +218,9 @@
           startButton.replaceChildren(`Start ${plan.runs.length} run${plan.runs.length === 1 ? "" : "s"}`);
           startButton.disabled = !plan.ok || RB.jobRunning();
           showPlan(plan);
-          if (keys && [null, document.body].includes(document.activeElement)) startButton.focus({preventScroll: true});
+          if (keys && [null, document.body].includes(document.activeElement)) {
+            (plan.ok ? startButton : again).focus({preventScroll: true});
+          }
           keys = false;
         } catch (error) {
           if (mine !== generation || !ctx.alive) return;

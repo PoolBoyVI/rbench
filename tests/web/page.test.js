@@ -2721,6 +2721,368 @@ test("Main save, under More: the backups of the main save and of the runner's ow
       "info: There is no main save yet, and alder has none of its own. Play makes one.");
   });
 
+/** The Runners tab with one runner, whose launcher rbench knows (`known`) or not. world.next: the answers of its
+    launcher's route, by action; world.posted: what it was asked; world.said(): the open dialog, a line for each
+    paragraph, its last line the buttons. */
+async function launching(known, next) {
+  const world = await updating(), posted = [];
+  world.answers["/api/runners"] = () => [Object.assign(world.card("alder", ["v1.0.0"], null), {launcher: world.known})];
+  world.answers["/api/runners/alder/launcher"] = body => { posted.push(body); return world.next[body.action]; };
+  const back = () => world.under(world.document.getElementById("modalBack"));
+  const words = el => wordsOf(el).join("");
+  Object.assign(world, {known, next, posted, back,
+    inDialog: label => back().find(el => el.tag === "button" && words(el) === label),
+    said: () => {
+      const buttons = back().filter(el => el.tag === "button").map(words).join(", ");
+      return back().filter(el => ["h1", "p"].includes(el.tag)).map(words).concat(buttons || []);
+    },
+    answer: async label => {
+      world.inDialog(label).heard.click[0]({});
+      for (let i = 0; i < 6; i++) await settle();
+    }});
+  await world.openAgain();
+  return world;
+}
+
+/** What rbench found (the route's `ask`), with what a test puts in; a launcher in the zip, or a file of its own. */
+const askOf = more => ({opened: null, ask: Object.assign({offer: null, why: "found", detail: null, tag: "v1.2.0",
+  gone: null, renamed: false, copy: false}, more)});
+const programOf = (program, more) => Object.assign({program, name: program.split("/").pop(), bytes: 22400000,
+                                                    named: true}, more);
+const inZip = (...programs) => ({kind: "zip", tag: "v1.2.0", programs, bytes: 161000000, hosts: null, checked: true,
+                                 sized: true, take: {build: "rel-v1.2.0-1"}});
+const ownFile = (more, ...programs) => Object.assign(inZip(...programs), {kind: "file", bytes: null,
+                                                                          take: {tag: "v1.2.0"}}, more);
+const LAUNCHER = programOf("alder-win64/alder-launcher.exe");
+const UNPACKS = "rbench unpacks the whole release once more (161.0 MB), into a folder for the launcher alone, because "
+  + "launchers change files beside them. Your builds here stay as they are.";
+const HAVE_ONE = "Do you use this launcher on this PC already? Then press \"Use the one I have\": a second copy could "
+  + "change the settings of yours.";
+const NOT_OURS = "It is a program of the runner's own project, not a part of rbench, and Windows may ask before it "
+  + "starts. At its first start it may ask where your game is and download more files. A game you start there plays on "
+  + "the launcher's own save, not on your main save.";
+const goesToTheBin = (first, last) => first + " launcher you have now goes to the Recycle Bin with everything in its "
+  + "folder: its settings, and game files that it put there. It stays when a save is in its folder, or the game file "
+  + "that rbench uses." + last;
+const REPLACES = goesToTheBin("The", " The new one starts afresh.");
+const REPLACES_IF = goesToTheBin("If you choose a program from another folder, the", "");
+const CHOOSE = "If you have its launcher on this PC, choose the program (.exe) once. From then on \"Open launcher\" "
+  + "starts it where it is.";
+
+test("Open launcher: the one that is known starts with one press, and a message says so", async () => {
+  const known = {name: "alder-launcher.exe", tag: "v1.2.0", copy: true};
+  const world = await launching(known, {open: {opened: "alder-launcher.exe", again: false}});
+  assert.deepStrictEqual(world.under(world.cards()[0]).filter(el => el.tag === "button").map(el => wordsOf(el).join(""))
+    .slice(0, 5), ["Update", "Play", "Open launcher", "Builds", "Open folder"]);
+  for (const [more, said] of [
+    [{}, "good: Started alder-launcher.exe. Its window can take a moment."],
+    [{again: true}, "info: alder-launcher.exe is open already. rbench has asked Windows to bring it to the front."],
+    [{simulated: true}, "info: Fake mode: alder-launcher.exe would start now. Nothing was started."]]) {
+    Object.assign(world.next.open, {again: false}, more);
+    await world.press("Open launcher");
+    assert.deepStrictEqual([plain(world.posted.splice(0)), world.toasts.splice(0), world.said()],
+      [[{action: "open"}], [said], []]);
+  }
+  // Windows asks, and that takes as long as the user does: no second press, and no word of looking for a launcher.
+  let done = null;
+  world.next.open = new Promise(resolve => { done = resolve; });
+  await world.press("Open launcher");
+  await world.press("Open launcher");
+  await world.time.tick(5000);
+  assert.deepStrictEqual([world.posted.length, world.toasts], [1, []]);
+  done({opened: "alder-launcher.exe", again: false});
+  await settle();
+  assert.strictEqual(world.toasts.length, 1);
+});
+
+test("Open launcher: the first press says what the release brings, and only the yes makes it ready", async () => {
+  const world = await launching(null, {open: askOf({offer: inZip(LAUNCHER)}), take: {task: "T1"}});
+  await world.press("Open launcher");
+  assert.deepStrictEqual(world.said(), ["Open alder's launcher?",
+    "Release v1.2.0 brings a launcher: alder-launcher.exe.", UNPACKS, HAVE_ONE, NOT_OURS,
+    "Use the one I have, Cancel, Open launcher"]);
+  assert.strictEqual(world.document.activeElement, world.inDialog("Cancel"), "no start by a second Enter");
+  await world.answer("Cancel");
+  assert.deepStrictEqual([world.said(), plain(world.posted.splice(0))], [[], [{action: "open"}]]);
+  world.next.open = askOf({offer: inZip(programOf("alder.exe", {named: false})), copy: true});
+  await world.press("Open launcher");
+  assert.deepStrictEqual([world.said()[1], world.said()[4]],
+    ["Release v1.2.0 brings a program that looks like its launcher: alder.exe.", REPLACES]);
+  await world.answer("Open launcher");
+  assert.deepStrictEqual(plain(world.posted.pop()),
+    {action: "take", program: "alder.exe", copy: true, build: "rel-v1.2.0-1"});
+  assert.deepStrictEqual([world.said(), linesWith(world, "Launcher of")], [[], ["Launcher of alder: running"]]);
+  // While it is made ready the button takes no press; when that is over it does, and More has the launcher.
+  const held = () => ["Open launcher", "Update"].map(label => world.button(label).getAttribute("aria-disabled"));
+  world.say("task_started", {task: "T1", kind: "launcher", runner: "alder"});
+  await world.time.tick(100);
+  assert.deepStrictEqual(held(), ["true", null]);
+  world.known = {name: "alder.exe", tag: "v1.2.0", copy: true};
+  await world.ends("T1", "ok", "Started alder.exe.", {opened: "alder.exe"});
+  assert.deepStrictEqual([held(), world.toasts, world.button("Launcher").classList.contains("hidden")],
+    [[null, null], ["good: Launcher of alder: ok. Started alder.exe."], false]);
+});
+
+test("Open launcher: of several programs the user picks one, told apart by their folders", async () => {
+  const many = [LAUNCHER, programOf("a/alder.exe", {named: false}), programOf("b/alder.exe", {named: false})];
+  const world = await launching(null, {open: askOf({offer: inZip(...many)}), take: {task: "T1"}});
+  await world.press("Open launcher");
+  const list = world.back().find(el => el.tag === "select");
+  assert.deepStrictEqual(world.said().slice(1, 3), ["Release v1.2.0 brings more than one program that can be its "
+    + "launcher. Pick one; you can change it later under More, Launcher.", UNPACKS]);
+  assert.deepStrictEqual(list.children.map(el => wordsOf(el).join("")),
+    ["alder-launcher.exe", "a/alder.exe", "b/alder.exe"]);
+  assert.strictEqual(world.document.activeElement, list);
+  list.value = "2";
+  list.heard.change[0]();
+  await world.answer("Open launcher");
+  assert.deepStrictEqual(plain(world.posted.pop()),
+    {action: "take", program: "b/alder.exe", copy: false, build: "rel-v1.2.0-1"});
+  world.next.open = askOf({offer: ownFile({}, programOf("alder-launcher.exe"),
+                                          programOf("alder-launcher-beta.exe", {bytes: 5000000}))});
+  await settle();
+  await world.press("Open launcher");
+  assert.strictEqual(world.said()[1], "Release v1.2.0 has more than one launcher as a file of its own. Pick one; you "
+    + "can change it later under More, Launcher.");
+  assert.deepStrictEqual(world.back().find(el => el.tag === "select").children.map(el => wordsOf(el).join("")),
+    ["alder-launcher.exe (22.4 MB)", "alder-launcher-beta.exe (5.0 MB)"]);
+});
+
+test("Open launcher: a file of its own is downloaded from the hosts that were read, and what is not checked is said",
+  async () => {
+    const file = programOf("alder-launcher.exe"), hosts = ["forge.example.org", "files.example.net"];
+    const world = await launching(null, {take: {task: "T1"}}), say = async (more, ...programs) => {
+      world.next.open = askOf({offer: ownFile(more, ...programs)});
+      await world.press("Open launcher");
+      const said = world.said();
+      await world.answer("Cancel");
+      return said;
+    };
+    const own = "If the launcher asks for the runner's program, let it install one of its own. Do not give it the one "
+      + "in rbench's library: it would change what you measure.";
+    assert.deepStrictEqual(await say({}, file), ["Open alder's launcher?",
+      "Release v1.2.0 has the launcher as a file of its own: alder-launcher.exe (22.4 MB).",
+      "rbench downloads it from GitHub and checks it against the SHA-256 that is published for it.", own, HAVE_ONE,
+      NOT_OURS, "Use the one I have, Cancel, Download and open"]);
+    const from = "rbench downloads it from forge.example.org and files.example.net, and from nowhere else";
+    assert.deepStrictEqual((await say({hosts}, file)).slice(2, 5), [
+      from + ", and checks it against the SHA-256 that is published for it.",
+      "rbench does not check who is behind such a site: add only what you trust.", own]);
+    assert.strictEqual((await say({hosts, checked: false}, file))[2],
+      from + ". No SHA-256 is published for it, so rbench can check only its size.");
+    const unsized = await say({hosts, checked: false, sized: false}, programOf("alder-launcher.exe", {bytes: null}));
+    assert.deepStrictEqual(unsized.slice(1, 3), [
+      "Release v1.2.0 has the launcher as a file of its own: alder-launcher.exe.",
+      from + ". The release gives neither a size nor a SHA-256, so rbench cannot check that the file is the right "
+      + "one."]);
+    for (const [more, sent] of [[{}, {}], [{hosts}, {hosts}]]) {
+      world.next.open = askOf({offer: ownFile(more, file)});
+      await world.press("Open launcher");
+      await world.answer("Download and open");
+      assert.deepStrictEqual(plain(world.posted.pop()),
+        Object.assign({action: "take", program: "alder-launcher.exe", copy: false, tag: "v1.2.0"}, sent));
+    }
+  });
+
+test("Open launcher: when none is found it says why, and the user can choose the one he has", async () => {
+  const world = await launching(null, {});
+  for (const [why, more, first] of [
+    ["none", {}, "Release v1.2.0 has no launcher that rbench can recognise."],
+    ["none", {tag: null}, "Its releases have no launcher that rbench can recognise."],
+    ["unknown", {tag: null}, "alder was added as a program, so rbench does not know where to look for its launcher."],
+    ["source", {tag: null}, "alder has no build from a release here, and its releases have no launcher as a file of "
+      + "its own. To take one out of a release, add that release first: Add runner, Download release."],
+    ["no-zip", {}, "rbench no longer has the file of release v1.2.0, so it cannot look into it. Adding that release "
+      + "again brings the file back."],
+    ["site", {detail: "GitHub's limit is used up until 2026-12-29 23:05 UTC"},
+      "rbench could not look for one: GitHub's limit is used up until 2026-12-30 00:05."]]) {
+    world.next.open = askOf(Object.assign({why}, more));
+    await world.press("Open launcher");
+    assert.deepStrictEqual(world.said(), ["No launcher found for alder", first, CHOOSE, NOT_OURS,
+                                          "Cancel, Choose the launcher"]);
+    await world.answer("Cancel");
+  }
+  // "Use another" with nothing to offer: a choice takes the place of rbench's copy all the same.
+  world.next.open = askOf({why: "no-zip", copy: true});
+  await world.press("Open launcher");
+  assert.deepStrictEqual(world.said().slice(2, 5), [CHOOSE, REPLACES_IF, NOT_OURS]);
+  // Cancel in Windows' dialog leads back to this one.
+  world.next.choose = {opened: null};
+  await world.answer("Choose the launcher");
+  assert.deepStrictEqual([world.said().length, world.toasts], [6, []]);
+  world.next.choose = {opened: "my-launcher.exe", again: false};
+  world.known = {name: "my-launcher.exe", tag: null, copy: false};
+  await world.answer("Choose the launcher");
+  assert.deepStrictEqual([world.said(), world.toasts, world.button("Launcher").classList.contains("hidden")],
+    [[], ["good: Started my-launcher.exe. Its window can take a moment."], false]);
+  assert.deepStrictEqual(plain(world.posted.slice(-2)), [{action: "choose", copy: true},
+                                                              {action: "choose", copy: true}]);
+});
+
+test("Open launcher: one that was chosen is the runner's, also when Windows does not start it", async () => {
+  const world = await launching(null, {open: askOf({offer: inZip(LAUNCHER)})}), message = "Windows did not start it.";
+  const {post} = world.RB.api, said = "crit: " + message;
+  const chosen = async more => {
+    world.RB.api.post = async (path, body) => {
+      if (body.action !== "choose") return post(path, body);
+      throw new world.RB.ApiError(403, {error: Object.assign({code: "refused", message}, more)}, "POST", path);
+    };
+    await world.press("Open launcher");
+    await world.answer("Use the one I have");
+    return [world.said()[0], world.toasts.splice(0), world.button("Launcher").classList.contains("hidden")];
+  };
+  assert.deepStrictEqual(await chosen({}), ["Open alder's launcher?", [said], true],
+    "a program that was refused: the user can choose another one");
+  world.RB.closeModal();
+  world.known = {name: "my-launcher.exe", tag: null, copy: false};
+  assert.deepStrictEqual(await chosen({chosen: true}), [undefined, [said], false],
+    "no dialog whose other button would take the place of the program that was just chosen");
+});
+
+test("Open launcher: one that is gone is said first, and rbench's copy is not given up by one press", async () => {
+  const known = {name: "alder-launcher.exe", tag: "v1.2.0", copy: true};
+  const world = await launching(known, {
+    open: askOf({gone: "alder-launcher.exe", offer: inZip(LAUNCHER)}),
+    look: askOf({gone: "alder-launcher.exe", offer: inZip(LAUNCHER), copy: true}),
+    choose: {opened: "alder-launcher.exe", again: false}});
+  const gone = "rbench does not find alder-launcher.exe where it was. ";
+  const maybe = "n update may have given it another name, or a virus scanner may have removed it.";
+  await world.press("Open launcher");
+  assert.deepStrictEqual(world.said().slice(0, 3), ["Open alder's launcher?", gone + "Its drive may be off, a" + maybe,
+                                                    "Release v1.2.0 brings a launcher: alder-launcher.exe."]);
+  await world.answer("Use the one I have");
+  assert.deepStrictEqual([world.said(), plain(world.posted.pop())], [[], {action: "choose", copy: false}]);
+  world.next.open = askOf({gone: "alder-launcher.exe", renamed: true, copy: true});
+  await world.press("Open launcher");
+  assert.deepStrictEqual(world.said(), ["No launcher found for alder", gone + "A" + maybe,
+    "Its folder is still there, with its settings. \"Choose the launcher\" opens it: pick the program there if it has "
+    + "another name now.", REPLACES_IF, NOT_OURS, "Look in the release again, Cancel, Choose the launcher"]);
+  await world.answer("Look in the release again");
+  assert.deepStrictEqual([plain(world.posted.pop()), world.said().slice(0, 2)],
+    [{action: "look"}, ["Open alder's launcher?", gone + "A" + maybe]], "its folder is there, so its drive is not off");
+});
+
+test("Open launcher: a look that takes a while is said, and its answer does not open over what the user went on to",
+  async () => {
+    const world = await launching(null, {}), seen = [];
+    const press = async meanwhile => {
+      let done = null;
+      world.next.open = new Promise(resolve => { done = resolve; });
+      await world.press("Open launcher");
+      await world.time.tick(600);
+      assert.deepStrictEqual(world.toasts, []);
+      await world.time.tick(200);
+      assert.deepStrictEqual(world.toasts.splice(0),
+        ["info: Looking for the launcher of alder. That can take a moment."]);
+      if (meanwhile) await meanwhile();
+      done(askOf({offer: inZip(LAUNCHER)}));
+      await settle();
+      seen.push(world.said()[0]);
+      world.RB.closeModal();
+    };
+    await press();
+    await press(() => { world.RB.modal(world.RB.h("div", null, world.RB.h("h1", null, "Another"))); });
+    world.answers["/api/runners/alder/playthrough"] = savesOf();
+    await press(() => world.press("Play"));
+    await press(() => { world.window.location.hash = "#/settings"; });
+    assert.deepStrictEqual(seen, ["Open alder's launcher?", "Another", "Play alder", undefined]);
+  });
+
+test("Launcher, under More: which one it is, another one, and none", async () => {
+  const world = await launching(null, {look: askOf({offer: inZip(LAUNCHER), copy: true}), folder: {}});
+  const inMore = () => !world.button("Launcher").classList.contains("hidden");
+  assert.strictEqual(inMore(), false, "a runner without a launcher is not nagged about it");
+  const open = async (info, left) => {
+    world.known = {name: info.name, tag: info.tag, copy: info.copy};
+    Object.assign(world.next, {info, remove: {left}});
+    await world.openAgain();
+    assert.strictEqual(inMore(), true);
+    await world.press("Launcher");
+    world.known = null;
+    world.posted.length = world.toasts.length = 0;
+  };
+  const save = "A game you start there plays on the launcher's own save. To go on with that save here, quit the game, "
+    + "press Play and pick it there.";
+  const buttons = "Open folder, Use another, Remove, Close";
+  const copied = {name: "alder-launcher.exe", tag: "v1.2.0", copy: true, bytes: 161000000, holds: null};
+  await open({name: "my-launcher.exe", tag: null, copy: false, bytes: null, holds: null}, "gone");
+  assert.deepStrictEqual(world.said(), ["Launcher of alder", "Open launcher starts my-launcher.exe, which you chose on "
+    + "this PC. rbench made no copy of it.", save, buttons]);
+  await world.answer("Remove");
+  assert.deepStrictEqual([plain(world.posted), world.toasts, world.said(), inMore()], [[{action: "remove"}],
+    ["good: rbench has forgotten this launcher. The program stays where it is."], [], false]);
+
+  await open(copied, "gone");
+  assert.strictEqual(world.said()[1], "Open launcher starts alder-launcher.exe from release v1.2.0. It lies in a "
+    + "folder of its own (161.0 MB now). Update on the card changes only the builds here. If the launcher cannot "
+    + "update itself, \"Use another\" looks for one again.");
+  await world.answer("Open folder");
+  await world.answer("Use another");
+  assert.deepStrictEqual([plain(world.posted), world.said()[0]],
+    [[{action: "folder"}, {action: "look"}], "Open alder's launcher?"]);
+  await world.answer("Cancel");
+
+  // What stands in the dialog that asks, and what came of the yes. The question lies over the dialog, below it here.
+  const goes = ["Remove the launcher?", "Its folder goes to the Recycle Bin with everything in it (161.0 MB now): its "
+    + "settings, and game files that it put there."], stays = "It stays on this PC, because ";
+  const yourself = "If you want to delete the folder, press Open folder first and do that yourself.";
+  for (const [holds, left, asks, yes, toast] of [
+    [null, "gone", goes, "Remove", "good: Launcher removed"],
+    [null, "kept", goes, "Remove", "warn: The launcher stays on this PC, because its folder could not be moved."],
+    ["save", "save", ["Forget the launcher?", stays + "a save is in its folder. The menu of Play still lists the save. "
+      + yourself], "Forget", "good: rbench has forgotten this launcher. " + stays + "a save is in its folder."],
+    ["game", "game", ["Forget the launcher?", stays + "the game file that rbench uses is in its folder. " + yourself],
+      "Forget", "good: rbench has forgotten this launcher. " + stays + "the game file that rbench uses is in its "
+      + "folder."]]) {
+    await open(Object.assign({}, copied, {holds}), left);
+    await world.answer("Remove");
+    assert.deepStrictEqual([world.said().slice(3, 5), world.posted], [asks, []], "nothing happens before the yes");
+    const question = world.back().filter(el => el.tag === "button" && wordsOf(el).join("") === yes).pop();
+    question.heard.click[0]({});
+    for (let i = 0; i < 6; i++) await settle();
+    assert.deepStrictEqual([plain(world.posted), world.toasts, world.said()], [[{action: "remove"}], [toast], []]);
+  }
+});
+
+test("Remove runner says what becomes of its launcher, before and after", async () => {
+  const world = await launching(null, {}), asked = [];
+  world.RB.confirm = async (_title, text) => { asked.push(text.split(". ")[1]); return true; };
+  const chosen = {name: "x.exe", tag: null, copy: false}, copy = {name: "x.exe", tag: "v1.2.0", copy: true};
+  for (const [known, launcher, more] of [
+    [null, null, ""], [chosen, "gone", ""], [copy, "gone", ""],
+    [copy, "save", ". Its launcher stays on this PC, because a save is in its folder."],
+    [copy, "game", ". Its launcher stays on this PC, because the game file that rbench uses is in its folder."],
+    [copy, "kept", ". Its launcher stays on this PC, because its folder could not be moved."]]) {
+    world.known = known;
+    await world.openAgain();
+    world.RB.api.del = async () => ({launcher});
+    await world.press("Remove runner");
+    await settle();
+    assert.strictEqual(world.toasts.pop(), "good: Runner removed" + more);
+  }
+  const none = "Runs made with it keep their results, and your saves and their backups stay on this PC.";
+  const goes = "Its launcher goes there too, with everything in its folder, unless a save or the game file that rbench "
+    + "uses is in it";
+  assert.deepStrictEqual(asked, [none, none, goes, goes, goes, goes]);
+});
+
+test("Runners: the end of a launcher's task never starts an update, and a page that is loaded again has its box",
+  async () => {
+    const world = await launching(null, {}), asked = [];
+    world.RB.confirm = async (title, _text, _button, more) => { asked.push(title); await more.act(); };
+    world.say("task_started", {task: "T1", kind: "launcher", runner: "alder"});
+    await world.time.tick(100);
+    assert.deepStrictEqual(linesWith(world, "Launcher of"), ["Launcher of alder: running"]);
+    world.asked.length = 0;
+    const says = "alder-launcher.exe comes from files2.example.net now, which you were not asked about.";
+    world.RB.taskRecord = async () => ({id: "T1", kind: "launcher", runner: "alder", status: "failed", message: says,
+                                        result: {hosts: ["files2.example.net"], tag: "v1.2.0"}});
+    await world.ends("T1", "failed", says, null);
+    assert.deepStrictEqual([asked, world.asked.filter(line => line.includes("/update"))], [[], []]);
+    assert.deepStrictEqual([world.toasts, linesWith(world, "Launcher of", says)],
+      [["crit: Launcher of alder: failed. " + says], ["Launcher of alder: failed", says]]);
+  });
+
 test("Lab testing: a Play there says too that its session left the save worse", async () => {
   const trouble = lostOf("alder", "B1");
   const world = await pressing("lab/test/b1", {"/api/runners": [RUNNERS[0]],
@@ -4431,7 +4793,7 @@ test("the Run tab: what was in the way of a start is looked at again when a task
   assert.deepStrictEqual([world.start().disabled, linesWith(world, held)], [false, []]);
 });
 
-test("the Run tab: a game that is closed says nothing to rbench, so what it was in the way of can be checked again", async () => {
+test("the Run tab: a plan that an open game stood in the way of can be checked again when it is closed", async () => {
   const world = await runTab(having("alder", "v1")), page = world.window.document;
   const open = "Alder: processes: running now: alder.exe (process 4711)";
   world.planned = body => ({ok: false, runs: body.runs, problems: [open], preflight: []});
@@ -4441,10 +4803,12 @@ test("the Run tab: a game that is closed says nothing to rbench, so what it was 
   await world.press("Check again");
   await world.time.tick(1000);
   assert.deepStrictEqual([world.sent.length, world.start().disabled, linesWith(world, open)], [1, true, [open]]);
+  assert.strictEqual(wordsOf(page.activeElement).join(""), "Check again", "it is still open: the keys stay for a try");
   world.planned = body => ({ok: true, runs: body.runs, preflight: []});
   await world.press("Check again");
   await world.time.tick(1000);
-  assert.deepStrictEqual([world.start().disabled, linesWith(world, open), linesWith(world, "Check again")], [false, [], []]);
+  assert.deepStrictEqual([world.start().disabled, linesWith(world, open), linesWith(world, "Check again")],
+    [false, [], []]);
   assert.ok(page.activeElement === world.start(), "the keys go on from the button that is gone to Start");
   // The game was opened again after the plan: the start is refused, and Start is gone until the next plan.
   const {post} = world.RB.api;
@@ -4682,7 +5046,8 @@ test("Settings, Updates: what it says of the runners, and of a check that was no
 
 test("the Run tab names the checks before the start for what they look at", async () => {
   const checks = [{id: "vendor", state: "ok", detail: "hook pack verified"},
-                  {id: "proxy", state: "ok", detail: "the loader's file"}];
+                  {id: "proxy", state: "ok", detail: "the loader's file"},
+                  {id: "launcher", state: "warn", detail: "alder-launcher.exe is open. Close it"}];
   const world = await pressing("run", {
     "/api/runners": [Object.assign({}, RUNNERS[0], {builds: [{key: "a", label: "a"}]})],
     "/api/settings": {defaults: {}}, "/api/own-settings": {runners: []},
@@ -4692,6 +5057,7 @@ test("the Run tab names the checks before the start for what they look at", asyn
   const lines = shows(world), before = detail => lines[lines.indexOf(detail) - 1];
   assert.strictEqual(before("hook pack verified"), "Hook pack", "it reads the hook pack's files, no graphics card");
   assert.strictEqual(before("the loader's file"), "Flight hook loader", "another check, another name");
+  assert.strictEqual(before("alder-launcher.exe is open. Close it"), "No launcher is open");
 });
 
 /** The Run tab beside a job of the event stream; send(type, data, run) sends one event of it. */

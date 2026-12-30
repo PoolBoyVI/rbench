@@ -50,6 +50,7 @@ DESIGN_TABLE = [
     ("POST", "/api/runners/<id>/open-folder"), ("POST", "/api/runners/<id>/clear-cache"),
     ("POST", "/api/runners/<id>/builds/<key>/nvprofile"), ("POST", "/api/runners/<id>/play"),
     ("GET", "/api/runners/<id>/playthrough"), ("POST", "/api/runners/<id>/playthrough"),
+    ("POST", "/api/runners/<id>/launcher"),
     ("GET", "/api/tasks"), ("POST", "/api/tasks/<id>/cancel"),
     ("GET", "/api/own-settings"), ("POST", "/api/jobs/plan"), ("POST", "/api/jobs"), ("GET", "/api/jobs/current"),
     ("POST", "/api/jobs/current/stop"), ("GET", "/api/timed"), ("POST", "/api/timed"), ("GET", "/api/events"), ("GET", "/api/runs"), ("GET", "/api/runs/<id>"),
@@ -288,6 +289,8 @@ class Contract(unittest.TestCase):
         for item in data:
             keys(self, item, "id", "display_name", "kind", "profile", "color", "source", "builds", "default_build",
                  "update", "cache_bytes", "nvprofile")
+            if item["kind"] == "library":
+                self.assertIsNone(item["launcher"])
             for build in item["builds"]:
                 keys(self, build, "key", "label", "exe_sha256", "added_utc")
         keys(self, by_id[self.runner]["builds"][0], "nvprofile_hint")
@@ -448,7 +451,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.env.call("DELETE", "/api/runners/%s/leftover" % self.runner)[0], 404)
 
     def case_runner_remove(self):
-        self.assertEqual(self.ok("DELETE", "/api/runners/%s" % self.spare), {})
+        self.assertEqual(self.ok("DELETE", "/api/runners/%s" % self.spare), {"launcher": None})
         self.assertNotIn(self.spare, [item["id"] for item in self.ok("GET", "/api/runners")])
         self.assertEqual(self.env.call("DELETE", "/api/runners/%s" % self.spare)[0], 404)
 
@@ -521,6 +524,26 @@ class Contract(unittest.TestCase):
                     self.assertEqual(self.env.call("POST", path, dict(body, save=which, main=other))[0], 403)
         self.assertEqual(self.env.call("POST", path, {"action": "play", "save": "own", "start": "new"})[0], 403,
                          "a runner's own save is never replaced")
+
+    def case_runner_launcher(self):
+        path = "/api/runners/%s/launcher" % self.runner
+        for action in ("open", "look"):
+            data = self.ok("POST", path, {"action": action})
+            self.assertEqual(data, {"opened": None, "ask": {
+                "offer": None, "why": "unknown", "detail": None, "tag": None, "gone": None, "renamed": False,
+                "copy": False}})
+        self.assertEqual(self.ok("POST", path, {"action": "choose"}), {"opened": None}, "the dialog was cancelled")
+        for action in ("info", "folder"):
+            self.assertEqual(self.env.call("POST", path, {"action": action})[0], 404)
+        self.assertEqual(self.ok("POST", path, {"action": "remove"}), {"left": "gone"})
+        for body in (None, {}, {"action": "start"}, {"action": "take"}, {"action": "take", "program": "a.exe"},
+                     {"action": "take", "program": "a.exe", "tag": "v1", "build": "rel-1"},
+                     {"action": "take", "program": 7, "tag": "v1"}, {"action": "take", "program": "a.exe", "tag": 1},
+                     {"action": "take", "program": "a.exe", "tag": "v1", "hosts": ["127.0.0.1"]}):
+            with self.subTest(body=body):
+                error_code(self, self.ok("POST", path, body, status=400), "invalid")
+        self.assertEqual(self.env.call("POST", "/api/runners/alder/launcher", {"action": "open"})[0], 404,
+                         "one of the practice runners, which is not in the library")
 
     def case_tasks_list(self):
         data = self.ok("GET", "/api/tasks")
@@ -2387,6 +2410,257 @@ class AgreedRuntime(unittest.TestCase):
                     self.assertEqual(given.pop(), (name, taken))
                     self.assertEqual((ended["status"], ended["result"]),
                                      ("failed", {"runtime": "Words.", "again": {"kind": name}}))
+
+
+class Launcher(unittest.TestCase):
+    """"Open launcher" from the press to the start. In these tests only the start is made up: elevate.open_program."""
+
+    def setUp(self):
+        from rbench import elevate, launchers
+        self.env, self.launchers = Env(self), launchers
+        self.started, self.open = [], []
+        for target, name, value in ((elevate, "open_program", lambda exe, owner=None: self.started.append(exe)),
+                                    (launchers, "_processes", lambda: list(self.open)),
+                                    (savefinder, "ANSWER_S", 60.0)):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.runner = self.env.add_runner("rowan")[0]["runner"]
+        self.env.cfg["fake"] = False
+        self.path = "/api/runners/%s/launcher" % self.runner
+        self.mine = pe_builder.write_file(os.path.join(self.env.root, "src", "my launcher.exe"),
+                                          pe_builder.launcher_pe("Rowan launcher"))
+
+    def post(self, action, code=200, **body):
+        status, data, response = self.env.call("POST", self.path, dict(body, action=action))
+        self.assertEqual(status, code, data)
+        self.assertNotIn(os.path.basename(self.env.root), response.payload().decode("utf-8"), "a path for the page")
+        return data
+
+    def release(self):
+        """The runner's build is of a release whose zip, with a launcher in it, is in the library's downloads."""
+        import hashlib
+        import zipfile
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w") as archive:
+            archive.writestr("rowan/rowan-launcher.exe", pe_builder.launcher_pe("Rowan launcher"))
+            archive.writestr("rowan/rowan.exe", pe_builder.runner_pe("LARP"))
+        library, sha256 = self.env.library, hashlib.sha256(packed.getvalue()).hexdigest()
+        pe_builder.write_file(os.path.join(library.downloads_dir(self.env.cfg), sha256 + ".zip"), packed.getvalue())
+        key = library.default_build(self.env.cfg, self.runner)
+        record = os.path.join(library.build_dir(self.env.cfg, self.runner, key), "build.json")
+        library.write_json(record, dict(library.read_json(record), source={
+            "kind": "release", "tag": "v1.2.0", "asset": "rowan-win64.zip", "asset_sha256": sha256}))
+
+    def take(self, **more):
+        ask = self.post("look")["ask"]
+        offer = ask["offer"]
+        return self.post("take", **dict({"program": offer["programs"][0]["program"], "copy": ask["copy"]},
+                                        **offer["take"], **more))["task"]
+
+    def test_the_first_press_asks_and_the_next_ones_start_it(self):
+        self.release()
+        ask = self.post("open")["ask"]
+        self.assertEqual((ask["why"], ask["offer"]["programs"][0]["name"], self.started),
+                         ("found", "rowan-launcher.exe", []))
+        before = self.env.emitter.seq
+        task = self.env.wait_task(self.take())
+        self.assertEqual((task["kind"], task["runner"], task["status"]), ("launcher", self.runner, "ok"))
+        self.assertEqual(task["result"], {"opened": "rowan-launcher.exe", "message": "Started rowan-launcher.exe."})
+        self.assertIn("runners_changed", [event["type"] for event in self.env.emitter.replay(before)])
+        copy = os.path.join(paths.play_dir(self.env.cfg), self.runner, "launcher", "1", "rowan")
+        self.assertEqual(self.started, [os.path.join(copy, "rowan-launcher.exe")])
+        self.assertEqual(self.post("open"), {"opened": "rowan-launcher.exe", "again": False})
+        [entry] = [item for item in self.env.call("GET", "/api/runners")[1] if item["id"] == self.runner]
+        self.assertEqual(entry["launcher"], {"name": "rowan-launcher.exe", "tag": "v1.2.0", "copy": True})
+        self.assertEqual({key: value for key, value in self.post("info").items() if key != "bytes"},
+                         {"name": "rowan-launcher.exe", "tag": "v1.2.0", "copy": True, "holds": None})
+        self.assertEqual(self.post("folder"), {})
+        self.assertEqual(self.env.bridge.calls[-1], ("open_path", copy), "never the program: that would start it")
+        self.assertEqual(self.post("remove"), {"left": "gone"})
+        self.assertEqual(self.env.trash.items, [os.path.dirname(copy)])
+
+    def test_practice_mode_unpacks_and_starts_nothing(self):
+        self.release()
+        self.env.cfg["fake"] = True
+        task = self.env.wait_task(self.take())
+        self.assertEqual((task["status"], task["result"]), ("ok", {"opened": "rowan-launcher.exe", "message":
+                         "Fake mode: rowan-launcher.exe would start now. Nothing was started."}))
+        self.assertEqual(self.post("open"), {"opened": "rowan-launcher.exe", "simulated": True})
+        self.assertEqual(self.started, [])
+
+    def test_the_users_own_is_chosen_in_windows_dialog_and_started(self):
+        opened_in = []
+        pick = self.env.bridge.pick_file
+        self.env.bridge.pick_file = lambda title, filters, folder=None: opened_in.append(folder) or pick(title, filters)
+        self.env.bridge.answer("file", self.mine)
+        self.assertEqual(self.post("choose"), {"opened": "my launcher.exe", "again": False})
+        self.assertEqual((self.started, self.env.bridge.calls[-1]), ([self.mine], ("pick_file",
+                                                                                   "Choose the runner's launcher")))
+        self.assertEqual(opened_in, [os.path.join(self.env.root, "src", "rowan")], "where the runner was picked")
+        self.env.bridge.answer("file", os.path.join(self.env.work, "library", "library.json"))
+        self.assertIn("one of rbench's own files", self.post("choose", 403)["error"]["message"])
+        self.assertEqual(self.post("open")["opened"], "my launcher.exe", "a refusal changes nothing")
+
+    def test_one_that_was_chosen_stays_the_runners_when_windows_does_not_start_it(self):
+        from rbench import elevate
+        self.env.bridge.answer("file", self.mine)
+        with mock.patch.object(elevate, "open_program", side_effect=elevate.ElevationDeclined("constructed")):
+            self.assertEqual(self.post("choose", 403)["error"], {
+                "code": "elevation_declined", "chosen": True, "message": "Windows did not start my launcher.exe, "
+                "because its question was answered with no. Press Open launcher to try again."})
+        self.assertEqual(self.post("open")["opened"], "my launcher.exe")
+        self.env.bridge.answer("file", pe_builder.write_file(os.path.join(self.env.root, "src", "setup.exe"), b"x"))
+        self.assertNotIn("chosen", self.post("choose", 403)["error"], "this one was not taken")
+
+    def test_a_copy_goes_to_the_bin_only_when_the_page_said_so(self):
+        self.release()
+        self.env.wait_task(self.take())
+        words = "This runner has got a launcher since you were asked. Press Open launcher to start it."
+        self.assertEqual(self.env.wait_task(self.take(copy=False))["message"], words)
+        self.env.bridge.answer("file", self.mine)
+        self.assertEqual(self.post("choose", 403)["error"]["message"], words)
+        self.assertEqual(self.env.trash.items, [])
+        self.assertEqual(self.post("choose", copy=True)["opened"], "my launcher.exe")
+        self.assertEqual(len(self.env.trash.items), 1)
+
+    def test_it_is_refused_while_something_is_measured_or_played(self):
+        def refused(words, actions=("open", "look", "take", "choose")):
+            for action in actions:
+                with self.subTest(words, action=action):
+                    answer = self.post(action, 409, **({"program": "a.exe", "tag": "v1"} if action == "take" else {}))
+                    self.assertEqual(answer["error"]["message"], words)
+        self.env.bridge.answer("file", self.mine)
+        for held, words in (({"play": "profile", "runner": "rowan"}, "a game that Play started is running"),
+                            ({"runner": "rowan", "run_id": "x"}, "a benchmark or a timed run is on")):
+            lock_ = lock.RunLock(self.env.work)
+            lock_.acquire(held)
+            refused("Opening a launcher is not possible while " + words)
+            lock_.release()
+        for kind, words in (("play", "a game that Play started is running"), ("timed", "a timed run is on"),
+                            ("move", "your data is copied to another folder. Try again when that is done.")):
+            task = self.env.registry.start_task(kind, tasks.simulated(seconds=60))
+            refused("Opening a launcher is not possible while " + words)
+            self.env.registry.cancel_task(task)
+            self.env.registry.wait(task, 30)
+        self.assertEqual((self.started, self.env.bridge.calls), ([], []))
+        for kind in ("download", "build"):                  # of another runner
+            self.env.registry.start_task(kind, tasks.simulated(seconds=60))
+        self.assertEqual(self.post("choose")["opened"], "my launcher.exe")
+
+    def test_while_one_is_made_ready_no_other_is_and_no_benchmark_starts(self):
+        self.env.bridge.answer("file", self.mine)
+        self.post("choose")
+        task = self.env.registry.start_task("launcher", tasks.simulated(seconds=60))
+        for body in ({"action": "choose"}, {"action": "take", "program": "a.exe", "tag": "v1"}):
+            self.assertEqual(self.post(code=409, **body)["error"]["message"],
+                             "rbench is making a launcher ready already.")
+        self.assertEqual(self.post("open")["opened"], "my launcher.exe")
+        code, data, _ = self.env.call("POST", "/api/jobs", {"runs": ["alder"], "preset": "a", "zones": "1"})
+        self.assertEqual((code, data["error"]["message"]), (
+            409, "A benchmark waits until the launcher task %s has finished or is cancelled" % task))
+
+    def test_what_the_user_agreed_to_goes_along(self):
+        asked = []
+        with mock.patch.object(self.launchers, "take", lambda *args: asked.append(args[2:6]) or "x.exe"):
+            for body in ({"tag": "v1", "hosts": ["forge.example.org"]}, {"build": "rel-1", "copy": True}):
+                self.env.wait_task(self.post("take", program="x.exe", **body)["task"])
+        self.assertEqual(asked, [("x.exe", {"tag": "v1"}, ["forge.example.org"], False),
+                                 ("x.exe", {"build": "rel-1"}, None, True)])
+
+    def test_every_window_hears_of_a_change(self):
+        self.env.bridge.answer("file", self.mine)
+        for action in ("choose", "remove"):
+            before = self.env.emitter.seq
+            self.post(action)
+            self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],
+                             [("runners_changed", {"runner": self.runner})])
+
+    def test_nothing_starts_when_a_benchmark_began_while_the_dialog_was_open(self):
+        lock_ = lock.RunLock(self.env.work)
+        self.addCleanup(lock_.release)
+        self.env.bridge.pick_file = lambda *_args: lock_.acquire({"runner": "rowan", "run_id": "x"}) and self.mine
+        self.post("choose", 409)
+        self.assertIsNone(self.launchers.known(self.env.cfg, self.runner))
+        self.assertEqual(self.started, [])
+
+    def test_nothing_starts_when_a_benchmark_began_while_it_was_made_ready(self):
+        self.release()
+        lock_, take = lock.RunLock(self.env.work), self.launchers.take
+        self.addCleanup(lock_.release)
+
+        def then_a_run_begins(*args):
+            name = take(*args)
+            lock_.acquire({"runner": "rowan", "run_id": "x"})
+            return name
+        with mock.patch.object(self.launchers, "take", then_a_run_begins):
+            task = self.env.wait_task(self.take())
+        self.assertEqual((task["status"], task["result"]), ("ok", {"opened": None, "message":
+                         "The launcher is ready, but it was not started: a benchmark or a timed run is on. Press Open "
+                         "launcher later."}))
+        self.assertEqual(self.started, [])
+        lock_.release()
+        self.assertEqual(self.post("open")["opened"], "rowan-launcher.exe")
+
+    def test_a_cancel_in_the_last_moment_still_starts_nothing(self):
+        self.release()
+        take = self.launchers.take
+
+        def cancelled(*args):
+            name = take(*args)
+            args[-1].set()
+            return name
+        with mock.patch.object(self.launchers, "take", cancelled):
+            self.assertEqual(self.env.wait_task(self.take())["status"], "cancelled")
+        self.assertEqual(self.started, [])
+        self.assertTrue(self.launchers.known(self.env.cfg, self.runner)["there"])
+
+    def test_two_presses_at_the_same_moment_make_one_ready(self):
+        self.release()
+        together, answers, ready = threading.Barrier(2), [], threading.Event()
+        self.addCleanup(ready.set)
+        real = self.env.registry.start_task
+
+        def press():
+            together.wait(30)
+            answers.append(self.env.call("POST", self.path, {"action": "take", "program": "rowan/rowan-launcher.exe",
+                                                             "build": self.env.library.default_build(
+                                                                 self.env.cfg, self.runner)})[0])
+
+        def slowly(*args, **more):                          # the first is not in the list yet when the second looks
+            time.sleep(0.2)
+            return real(*args, **more)
+        with mock.patch.object(self.env.registry, "start_task", slowly), \
+                mock.patch.object(self.launchers, "take", lambda *args: ready.wait(60) and "x.exe"):
+            threads = [threading.Thread(target=press) for _each in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(sorted(answers), [200, 409])
+
+    def test_it_is_not_removed_while_it_is_open_or_something_is_measured(self):
+        self.release()
+        self.env.wait_task(self.take())
+        self.env.call("PUT", "/api/runners/%s" % self.runner, {"display_name": "My Rowan"})
+        self.open = [(4711, self.started[0])]
+        for method, path, body in (("POST", self.path, {"action": "remove"}),
+                                   ("DELETE", "/api/runners/%s" % self.runner, None)):
+            code, data, _ = self.env.call(method, path, body)
+            self.assertEqual((code, data["error"]["message"]), (
+                409, "The launcher of My Rowan, or a game from its folder, is still open. Close it first."))
+        self.open = []
+        with mock.patch.object(self.env.library, "run_live", return_value=True):
+            self.assertIn("Removing a launcher is not possible while", self.post("remove", 409)["error"]["message"])
+        self.assertEqual(self.env.trash.items, [])
+        self.assertEqual(self.env.call("DELETE", "/api/runners/%s" % self.runner)[1], {"launcher": "gone"})
+
+    def test_a_file_that_windows_does_not_give_out_is_a_sentence_without_its_path(self):
+        self.env.bridge.answer("file", self.mine)
+        denied = PermissionError(13, "Access is denied", self.mine)
+        with mock.patch.object(self.launchers, "open", side_effect=denied, create=True):
+            self.assertEqual(self.post("choose", 403)["error"]["message"],
+                             "Windows did not let rbench use the launcher's files: Access is denied")
 
 
 class UpdatesAndStartup(unittest.TestCase):

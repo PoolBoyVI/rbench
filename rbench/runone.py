@@ -443,8 +443,13 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closin
     if not fake:
         _capture_leftover_check(checks, cfg)
 
+    launchers, opened = None if fake else optional_module("launchers"), []
     try:
         running = _blocking_running(cfg, closing_s)
+        # Launchers, and what they started: a game in a launcher's folder can have a file name that no build has.
+        for program in launchers.running(cfg) if launchers is not None else ():
+            if program["pid"] not in [p["pid"] for p in running]:
+                (running if is_foreign(cfg, program["pid"]) else opened).append(program)
     except OSError as error:
         _check(checks, "processes", "fail", "the process list cannot be read: %s" % error)
     else:
@@ -455,6 +460,11 @@ def preflight(cfg, runner=None, provider=None, purpose="run", build=None, closin
                 "" if state == "live" else ". Quit the game or close that program, then start again"))
         else:
             _check(checks, "processes", "ok", "no runner, engine or build is running")
+    names = sorted({program["name"] for program in opened})
+    if names:
+        words = ("is", "it", "it", "itself") if len(names) == 1 else ("are", "them", "they", "themselves")
+        _check(checks, "launcher", "warn", "%s %s open. Close %s: %s could update %s or start a game during the run"
+               % (" and ".join(names), *words))
 
     folders = paths.check_data_paths(cfg)
     broken = paths.rule_sentences(folders)
@@ -2149,7 +2159,8 @@ def _run(log, cfg, runner, preset_name, zones, warm, provider, input_method, lab
     try:
         if install_handlers:
             restore = _install_handlers(state)
-        _clear_stop_request(state)
+        if job is None:                 # a job clears old ones when it starts: from then on they are meant for it
+            _clear_stop_request(state)
         try:
             # ---- 3. prepare
             prepared = _prepare_source(state, definition, preset, route_data, zone_list, warm, provider,

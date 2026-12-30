@@ -64,7 +64,9 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 
 - "Build from source" runs the chosen project's own build scripts with your rights. rbench shows the commands and
   asks first; it cannot make an untrusted project safe to build. Build only projects you trust.
-- A runner you add is a program you chose to run; rbench starts it with standard rights but does not sandbox it.
+- A runner you add is a program you chose to run; rbench starts it with standard rights but does not sandbox it. The
+  same is true of its launcher: rbench starts it only when you press the button, and does not judge or limit what it
+  does.
 - VIrage's flight file changes the game inside the runner's memory: that is what it is for. rbench checks that the
   file is the one VIrage published, byte for byte. It does not judge what the file does, and it does not sandbox
   it. Download it only if you trust the VIrage project. A program that already runs with your rights can change
@@ -82,11 +84,13 @@ rbench has a few parts where a mistake would matter more than elsewhere:
 - Only PresentMon gets administrator rights, through the capture helper; the window, the engine, the runners and the
   build tools run with standard rights. The one exception is "Apply NVIDIA profile": when you press it, the runner's own
   command `nvprofile` runs once with administrator rights, after a check that the build's files are still those that
-  were added.
+  were added. A launcher may ask Windows for administrator rights itself; rbench gives it none. Only where Windows'
+  account control is switched off, every program you start has them, a launcher too.
 - rbench asks before every download and every build, and shows where a file comes from.
 - Downloads are refused when a redirect leaves the allowed hosts (GitHub's, or for another site those you agreed to),
   or when the size or the hash differs; partial files are removed.
-- Runner releases: only Windows `.zip` files are used, never installers.
+- Runner releases: only Windows `.zip` files are used, and an `.exe` only when it is the launcher you said yes to. What
+  rbench recognises as an installer is refused.
 - VIrage's flight file is loaded only in a run that asks for it, only after it was checked against the pinned
   value, and never with more rights than the runner has. The test `rbench-cli virage check` loads it with standard
   rights even when rbench itself runs as administrator.

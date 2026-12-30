@@ -214,6 +214,8 @@ def stub_modules(without=(), capture=True, library=None):
     for capture.py (capture.open gives a StubCapture; WP-D's real module would
     use the real presentmon, which is stubbed here); False: no capture.py at all,
     as before WP-D. library: a stub library module (stub_library_module)."""
+    # The preflight asks for it. Loaded in the block, it and the modules it needs would keep the stand-ins for good.
+    from rbench import launchers as _real       # noqa: F401
     calls = []
     modules = _stub_modules(calls)
     modules["rbench.capture"] = stub_capture_module() if capture else None

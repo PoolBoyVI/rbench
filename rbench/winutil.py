@@ -139,6 +139,7 @@ def clock_pair():
 
 _TOKEN_QUERY = 0x0008
 _TOKEN_GROUPS = 2
+_TOKEN_ELEVATION_TYPE = 18
 _TOKEN_ELEVATION = 20
 _TOKEN_INTEGRITY_LEVEL = 25
 _SE_GROUP_ENABLED = 0x00000004
@@ -243,6 +244,21 @@ def token_elevation_flag(token):
                                         ctypes.byref(size)):
         return None
     return bool(value.value)
+
+
+def elevation_type():
+    """How this process came to its rights: "full" (an administrator's, given after Windows' question), "limited" (an
+    administrator who was not asked yet) or "default" (nobody is asked: account control is off, or a normal user).
+    None when Windows does not tell."""
+    token = wt.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    try:
+        buffer = _token_information(token, _TOKEN_ELEVATION_TYPE)
+        return None if buffer is None else {1: "default", 2: "full", 3: "limited"}.get(
+            wt.DWORD.from_buffer(buffer).value)
+    finally:
+        kernel32.CloseHandle(token)
 
 
 def is_elevated():
@@ -883,6 +899,13 @@ def raise_window(hwnd):
     topmost = user32.GetWindowLongW(hwnd, -20) & _TOPMOST
     for place in (-1,) if topmost else (-1, -2):                # topmost, and then an ordinary window again
         user32.SetWindowPos(hwnd, place, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 | 0x4000)     # its size and place stay
+    return set_foreground(hwnd)[1]
+
+
+def bring_back(hwnd):
+    """Show a window that may be minimised, and ask for the front."""
+    if user32.IsIconic(hwnd):
+        user32.ShowWindowAsync(hwnd, 9)
     return set_foreground(hwnd)[1]
 
 

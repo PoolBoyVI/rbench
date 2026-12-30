@@ -18,6 +18,8 @@ github.py). A benchmark picks a build; results name the exact build (design 4, 7
       downloads\<sha256>.zip                     verified release archives
       staging\<random>\                          work in progress; nothing enters builds\ until it is complete
 
+A runner's own launcher is not in here: it changes what lies beside it, so its copy lies under play\ (launchers.py).
+
 Runner ids are ASCII slugs [a-z0-9-]{1,24} made from the repository's or the program folder's name, unique, and
 independent of the display name (which the user may change freely). Build keys: exe-<exe sha256[:12]> (picked),
 rel-<tag>-<asset sha256[:8]> (release), src-<commit[:12]>-<flags hash[:6]> (source).
@@ -30,9 +32,9 @@ long action takes progress= (called with task_progress fields: bytes, total, com
 threading.Event); a cancelled or failed add leaves nothing in builds\.
 
 Removing builds, runners, caches, what a failed source build left (source_leftovers) and moved data folders uses the
-Recycle Bin (least destructive), never a plain delete, and never anything outside the library. Errors are LibraryError
-subclasses whose str() is a plain sentence and whose .code is the API's error code (refused, busy, not_found, invalid).
-Standard library only.
+Recycle Bin (least destructive), never a plain delete, and never anything outside the library but the launcher that goes
+with its runner. Errors are LibraryError subclasses whose str() is a plain sentence and whose .code is the API's error
+code (refused, busy, not_found, invalid). Standard library only.
 """
 import contextlib
 import ctypes
@@ -567,7 +569,9 @@ def _public_source(source):
 def list_runners(cfg):
     """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
     color, source, builds: [{key, label, kind, exe_sha256, added_utc, ..., nvprofile_hint}], default_build, update,
-    cache_bytes, nvprofile: {build key: what is known of its NVIDIA profile}, unavailable_since}]."""
+    cache_bytes, nvprofile: {build key: what is known of its NVIDIA profile}, launcher (launchers.public),
+    unavailable_since}]."""
+    from . import launchers
     found = []
     for runner_id in runner_ids(cfg):
         try:
@@ -587,7 +591,7 @@ def list_runners(cfg):
             "default_build": chosen,
             "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
             "nvprofile": {build["key"]: _nvprofile_last(record, build, builds) for build in builds},
-            "unavailable_since": record.get("unavailable_since"),
+            "launcher": launchers.public(cfg, runner_id), "unavailable_since": record.get("unavailable_since"),
             "added_utc": record.get("added_utc")})
     return found
 
@@ -2035,15 +2039,19 @@ def remove_build(cfg, runner_id, key):
 
 
 def remove_runner(cfg, runner_id):
-    """Move a runner's folder (builds, hosts, cache, source) to the Recycle Bin. Results and saves stay, and so does
-    what tells whose they are (removed_runners)."""
+    """Move a runner's folder (builds, hosts, cache, source) to the Recycle Bin, and after it rbench's copies of its
+    launcher. Results and saves stay, and so does what tells whose they are (removed_runners). Returns {launcher}: None
+    without such a copy, else what became of it (launchers.remove)."""
+    from . import launchers
     refuse_while_running(cfg, "Removing a runner")
     refuse_while_building(cfg, "Removing a runner", runner_id)
     record = get_runner(cfg, runner_id)
+    launchers.refuse_while_open(cfg, runner_id)
+    copied = bool(launchers.copies(cfg, runner_id))
     with _lock:
         _keep_removed(cfg, record)
         _trash_inside(runner_dir(cfg, runner_id), runners_root(cfg))
-    return None
+    return {"launcher": launchers.remove(cfg, runner_id, forget=False) if copied else None}
 
 
 # What a build from source puts into its runner's folder before there is a runner.
@@ -2225,7 +2233,7 @@ def copy_folders(pairs, progress=None, cancel=None):
         for root, dirs, names in walk_data(source):
             dirs.sort()
             for path in [os.path.join(root, name) for name in dirs]:
-                if os.path.islink(path):
+                if os.path.islink(path) or os.path.isjunction(path):
                     raise LibraryError("%s is a link to another folder, and rbench does not copy links. Nothing was "
                                        "changed. Put the folder itself in its place, or remove the link" % path)
             inside = os.path.normpath(os.path.join(dest, os.path.relpath(root, source)))

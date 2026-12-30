@@ -92,6 +92,11 @@ class Case(unittest.TestCase):
         library.write_json(os.path.join(library.runner_dir(self.cfg, runner), "runner.json"), {
             "source": {"kind": "picked", "original_path": program}})
 
+    def chosen_launcher(self, program):
+        """The launcher of the runner rowan is this program of the user's."""
+        library.write_json(os.path.join(self.work, "play", "rowan", "launcher", "launcher.json"), {
+            "schema": "rbench-launcher-1", "kind": "chosen", "program": program})
+
     def off(self, *folders):
         """These folders lie on a network drive that is off: who asks one of them waits until the event that is
         returned is set. The test's own thread stands for the one that answers the window, and may not ask."""
@@ -182,6 +187,32 @@ class Search(Case):
         self.assertEqual(self.found(), {}, "nor by a link that leads there")
         savefinder.remember(self.cfg, os.path.join(own, "play", "alder", "data"))
         self.assertFalse(os.path.exists(os.path.join(self.work, savefinder.RECORD)))
+
+    def test_the_saves_in_rbenchs_copies_of_launchers_are_found_and_named(self):
+        play = os.path.join(self.work, "play")
+        self.make(play, "rowan", "data", title="Play's own")
+        self.make(play, "rowan", "launcher", "new", "data", title="half unpacked")
+        self.make(play, "_shared", "launcher", "1", "data", title="no runner")
+        ours = {title: self.make(play, *place, title=title, hours=hours) for title, hours, *place in (
+            ("deep", 4, "rowan", "launcher", "1", "rowan-win64", "runners", "rowan", "data"),
+            ("at the top", 3, "birch", "launcher", "2"), ("one", 2, "juniper", "launcher", "1", "data"),
+            ("two", 1, "juniper", "launcher", "2", "data"))}
+        for _look in range(2):                  # it is not remembered: the search finds it each time
+            self.assertEqual([(item["newest"]["title"], item["runner"], item["where"]) for item in self.menu()], [
+                ("deep", "rowan", "its launcher"), ("at the top", "birch", "its launcher"),
+                ("one", "juniper", ours["one"]), ("two", "juniper", ours["two"])])
+        self.assertFalse(os.path.exists(os.path.join(self.work, savefinder.RECORD)))
+        # A launcher that was led to the main save has none of its own.
+        main = playthrough.begin(self.cfg, playthrough.MAIN, {"folder": ours["deep"]})
+        os.makedirs(os.path.join(play, "spruce", "launcher", "1", "data"))
+        self.link(os.path.join(main, "7952987A"), os.path.join(play, "spruce", "launcher", "1", "data", "7952987A"))
+        self.assertEqual(len(self.menu()), 4)
+
+    def test_the_folder_of_a_launcher_that_the_user_chose_is_searched_too(self):
+        games = os.path.join(self.root, "games", "rowan")
+        there = self.make(games, "profiles", "data", title="there")
+        self.chosen_launcher(os.path.join(games, "launcher.exe"))
+        self.assertEqual([(item["path"], item["runner"]) for item in self.menu()], [(there, None)])
 
     def test_links_are_not_followed_and_a_shared_save_is_listed_once(self):
         there = self.make(self.local, "juniper", "data", title="there")
@@ -301,6 +332,13 @@ class Waiting(Case):
                                  playthrough.data_dir(self.cfg, playthrough.MAIN))
                 with mock.patch.object(savefinder, "ANSWER_S", 0.1):
                     self.assertEqual(firstrun.act(self.cfg, "profile", {"action": "scan"}, None)["containers"], [])
+
+    def test_a_chosen_launcher_on_a_drive_that_is_off_holds_nothing_up(self):
+        there = self.make(self.local, "juniper", "data", title="there")
+        away = os.path.join(self.root, "away")
+        self.chosen_launcher(os.path.join(away, "rowan", "launcher.exe"))
+        self.off_until_the_search_ends(away)
+        self.assertEqual([item["path"] for item in self.menu()], [there])
 
     def test_a_place_that_does_not_answer_hides_no_save_of_another(self):
         away = os.path.join(self.root, "a")             # the shortest path: it was asked first

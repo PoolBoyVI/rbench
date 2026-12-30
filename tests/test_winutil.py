@@ -147,10 +147,11 @@ class WindowPlaceTest(unittest.TestCase):
         self.assertNotRegex(winutil.window_state(game), r"\(Static\)")
         self.assertFalse(winutil.user32.GetWindowLongW(game, -20) & 0x8, "an ordinary window again")
 
-    def test_minimised_and_shown_again(self):
-        """As with a game: the window's own thread reads its messages while rbench asks from another one."""
-        game, message, states = self.window(50, 50, 400, 200), wt.MSG(), []
-        asking = threading.Thread(target=winutil.show_window_again, args=(game, 0.5))
+    def asked_from_outside(self, what, game, *arguments):
+        """As with a game: the window's own thread reads its messages while rbench asks from another one. Whether it
+        was minimised, again and again until rbench is through."""
+        message, states = wt.MSG(), []
+        asking = threading.Thread(target=what, args=(game,) + arguments)
         asking.start()
         while asking.is_alive():
             while winutil.user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 1):
@@ -158,10 +159,22 @@ class WindowPlaceTest(unittest.TestCase):
             states.append(bool(winutil.user32.IsIconic(game)))
             time.sleep(0.01)
         asking.join()
+        return states
+
+    def test_minimised_and_shown_again(self):
+        game = self.window(50, 50, 400, 200)
+        states = self.asked_from_outside(winutil.show_window_again, game, 0.5)
         self.assertIn(True, states)
         self.assertFalse(states[-1])
         self.assertNotIn("minimised", winutil.window_state(game))
         self.assertIn("400 x 200 at 50, 50", winutil.window_state(game))
+
+    def test_a_window_is_brought_back_without_being_minimised_for_it(self):
+        game = self.window(50, 50, 400, 200)
+        self.assertNotIn(True, self.asked_from_outside(winutil.bring_back, game))
+        winutil.user32.ShowWindow(game, 6)
+        self.assertTrue(winutil.user32.IsIconic(game))
+        self.assertFalse(self.asked_from_outside(winutil.bring_back, game)[-1])
 
     def test_a_window_that_is_gone(self):
         self.assertEqual(winutil.window_state(0), "the window is gone")
@@ -374,6 +387,9 @@ class TokenTest(unittest.TestCase):
         self.assertEqual(winutil.token_group_state(token, "S-1-5-32-546") in ("enabled", "absent", "deny_only",
                                                                                "disabled"), True)
         self.assertEqual(winutil.is_elevated(), group == "enabled" and integrity in ("high", "system"))
+        how = winutil.elevation_type()
+        self.assertIn(how, ("default", "full", "limited"))
+        self.assertFalse(how == "limited" and winutil.is_elevated())
 
     def test_integrity_levels_by_rid(self):
         self.assertEqual(dict((name, rid) for rid, name in winutil.INTEGRITY_LEVELS),

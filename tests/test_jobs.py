@@ -406,6 +406,20 @@ class FakeJobs(unittest.TestCase):
         self.assertEqual(emitter.replay(0)[0]["data"]["code"], "busy")
         self.assertFalse(os.path.isdir(os.path.join(self.work, "jobs")))
 
+    def test_a_job_of_a_script_waits_once_for_a_runner_that_is_still_closing(self):
+        # Two lines "rbench-cli job": the runner of the first needs a moment to be gone when the second starts.
+        waited, request = [], {"runs": ["alder", "birch"], "preset": "a", "zones": "1"}
+
+        def preflight(cfg, runner, provider, closing_s=0.0):
+            waited.append(closing_s)
+            return [{"id": "processes", "state": "fail", "detail": "running now: x.exe (process 4711)"}]
+        with core_support.stub_modules(), mock.patch.object(runone, "preflight", preflight):
+            self.assertEqual(jobs.run_job_blocking(self.cfg, request), jobs.EXIT_REFUSED)
+            self.assertEqual(waited, [runone.CLOSING_WAIT_S, 0.0])
+            with self.assertRaises(jobs.Refused):
+                jobs.start(self.cfg, request, events.Emitter())
+        self.assertEqual(waited[2:], [0.0, 0.0], "the window has \"Check again\"")
+
 
 class RealLibrary(unittest.TestCase):
     """A fake job over runners of the real runner library (WP-E2), added from constructed programs that are never

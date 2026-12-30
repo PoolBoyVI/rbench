@@ -103,7 +103,8 @@ class Arguments(unittest.TestCase):
         held = lock.RunLock(work)
         with mock.patch.object(winutil, "list_processes", return_value=processes), \
                 mock.patch.object(winutil, "window_processes", return_value={14: 100, 15: 900, 16: 800}), \
-                mock.patch.object(winutil, "foreground_pid", return_value=14):
+                mock.patch.object(winutil, "foreground_pid", return_value=14), \
+                mock.patch.object(timed.runone, "is_foreign", return_value=True):
             self.assertEqual([item["exe"] for item in timed.targets(cfg)], ["other.exe"])
             held.acquire({"runner": "alder", "play": "profile"})
             self.addCleanup(held.release)
@@ -599,13 +600,16 @@ class TheGameComesFirst(unittest.TestCase):
         core_support.library_build(cfg, "rowan", "myrunner.exe")
         core_support.library_build(cfg, "rowan", "other.exe", "exe-ba9876543210")      # the default build
         processes = [{"pid": 11, "name": "MakersTool.exe", "ppid": 1}, {"pid": 12, "name": "MyRunner.exe", "ppid": 1},
-                     {"pid": 13, "name": "chrome.exe", "ppid": 1}, {"pid": 14, "name": "Birch.exe", "ppid": 1}]
-        with mock.patch.object(winutil, "window_processes", return_value={11: 900, 12: 100, 13: 990, 14: 50}), \
+                     {"pid": 13, "name": "chrome.exe", "ppid": 1}, {"pid": 14, "name": "Birch.exe", "ppid": 1},
+                     {"pid": 15, "name": "Other.exe", "ppid": 1}]       # something else with the name of a build
+        windows = {11: 900, 12: 100, 13: 990, 14: 50, 15: 980}
+        with mock.patch.object(winutil, "window_processes", return_value=windows), \
                 mock.patch.object(winutil, "foreground_pid", return_value=11), \
-                mock.patch.object(winutil, "list_processes", return_value=processes):
+                mock.patch.object(winutil, "list_processes", return_value=processes), \
+                mock.patch.object(timed.runone, "is_foreign", side_effect=lambda cfg, pid: pid != 15):
             self.assertEqual([(item["exe"], item["known"]) for item in timed.targets(cfg)],
-                             [("MyRunner.exe", True), ("Birch.exe", True), ("MakersTool.exe", False),
-                              ("chrome.exe", False)])
+                             [("MyRunner.exe", True), ("Birch.exe", True), ("Other.exe", False),
+                              ("MakersTool.exe", False), ("chrome.exe", False)])
 
 
 if __name__ == "__main__":

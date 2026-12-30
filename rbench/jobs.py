@@ -316,10 +316,10 @@ def _order(runs, repeats, order):
     return [(item, repeat) for repeat in range(1, repeats + 1) for item in runs]
 
 
-def plan(cfg, request, preflight=True):
+def plan(cfg, request, preflight=True, closing_s=0.0):
     """The checked job: {"schema", "request" (normalized), "runs" [...], "estimate_s", "preflight" [...],
     "ok", "problems"}. Raises UsageError for a request that cannot be a job (unknown runner or build,
-    wrong keys, unknown preset)."""
+    wrong keys, unknown preset). closing_s: as in runone.preflight, once for all runners."""
     from . import presets, route, runone
     wanted = normalize(cfg, request)
     own = None
@@ -385,7 +385,8 @@ def plan(cfg, request, preflight=True):
             if definition.name in done:
                 continue
             done.add(definition.name)
-            found = runone.preflight(cfg, definition, wanted["provider"])
+            found = runone.preflight(cfg, definition, wanted["provider"], closing_s=closing_s)
+            closing_s = 0.0
             checks.append({"runner": definition.name, "checks": found})
             problems += ["%s: %s: %s" % (definition.display_name, check["id"], check["detail"])
                          for check in runone.refusals(found)]
@@ -462,7 +463,7 @@ def request_stop(cfg, force=False, by="user", origin=None):
             "force": bool(force)}
 
 
-def _prepare_job(cfg, request, emitter, out):
+def _prepare_job(cfg, request, emitter, out, closing_s=0.0):
     """Plan, lock and set up a job; returns the job dict. Raises UsageError, Busy."""
     global _current
     try:
@@ -472,7 +473,7 @@ def _prepare_job(cfg, request, emitter, out):
     reason = _busy_reason(cfg)
     if reason:
         raise Busy(reason)
-    checked = plan(cfg, request)
+    checked = plan(cfg, request, closing_s=closing_s)
     if not checked["ok"]:
         raise Refused("refused at preflight: " + "; ".join(checked["problems"]), checked)
     reason = _busy_reason(cfg)
@@ -636,9 +637,11 @@ def wait(timeout_s=None):
 
 def run_job_blocking(cfg, request, emitter=None, out=None):
     """Plan and run a job on this thread (`rbench-cli job`). Returns 0 complete, 1 failed, 2 wrong request,
-    4 refused (busy or preflight), 5 stopped."""
+    4 refused (busy or preflight), 5 stopped. A script may have ended another job just now, so a runner that is still
+    closing is waited for."""
+    from . import runone
     try:
-        job = _prepare_job(cfg, request, emitter, out)
+        job = _prepare_job(cfg, request, emitter, out, runone.CLOSING_WAIT_S)
     except UsageError as error:
         if emitter is not None:
             emitter.emit("error", code="usage", message=str(error))

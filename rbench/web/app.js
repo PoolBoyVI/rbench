@@ -1070,7 +1070,7 @@
   const TASK_WORDS = {download: "Download", unpack: "Adding", build: "Source build", runtimes: "Runtime download",
                       snapshot: "Snapshot", play: "Play", move: "Data move", nvprofile: "NVIDIA profile",
                       vise: "VISE download", cleanup: "Clean-up", timed: "Timed run", frames: "Reading frames",
-                      updates: "Looking for updates"};
+                      updates: "Looking for updates", launcher: "Launcher"};
   // The tasks whose box the user dismissed: it stays away also after the page was loaded again.
   const dismissed = () => {
     try { return JSON.parse(sessionStorage.getItem("rb.dismissed")) || []; } catch (_e) { return []; }

@@ -162,8 +162,9 @@ Runners tab, "Add runner". A runner keeps several builds side by side; every res
   rbench lists the releases (stable ones; pre-releases on request) with the Windows `.zip` it would use; nothing is
   downloaded before you press "Download and add". It downloads only from GitHub's own hosts, checks the size and the
   SHA-256 that GitHub and the release publish, unpacks safely and keeps only the runner's files. Installers are never
-  run. rbench looks for newer releases when it starts and when you press "Check for updates"; "Update" adds one as a
-  new build and keeps the old one.
+  run. "Open launcher" on the card starts the runner's own launcher, in a folder of its own. rbench looks for newer
+  releases when it starts and when you press "Check for updates"; "Update" adds one as a new build and keeps the old
+  one.
 - **From another site.** The address may also be on a public site that runs Forgejo or Gitea, such as
   `https://codefloe.com/<owner>/<repo>`. rbench does not check who is behind such a site: add only what you trust.
   Before the download it names the hosts that the file comes from and what it can check: the size, and the SHA-256 when
@@ -201,6 +202,10 @@ menu goes on with it, or takes another save you have, a new game or a backup, an
 runner. Each runner keeps its own graphics settings, or a separate save if you want one. rbench backs the save up
 before each session, and benchmarks never use it
 ([Play and your saves](docs/user-guide.md#play-and-your-saves)).
+
+**Open launcher** starts the runner's own launcher, when its project has one or you have it already. A game you start
+there plays on the launcher's own save. Pick that save in the menu of Play, and rbench copies it into your main save
+([Builds and actions](docs/user-guide.md#builds-and-actions)).
 
 <img src="docs/images/play-menu.png" width="520" alt="The menu that Play opens for a runner called alder: Continue my
 main save is picked, with the save's title, its date and the runner that played it last; below it are Play another save,
@@ -330,14 +335,15 @@ does. While a run flies, its Live view shows what the game itself reports.
 | --- | --- |
 | `C:\Program Files\rbench` | the program: launchers, the Python runtime, the app, the hook pack, PresentMon 2.6.1, rbench's controller proxy, licences |
 | `%ProgramData%\rbench\capture` and `logs` | the capture helper's working folder and log (owned by Administrators) |
-| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `save-folders.json` (the folders where rbench found saves of the game), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (your main save, the runners' own saves and settings, and the backups), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
+| `%LOCALAPPDATA%\rbench` (when you chose a data folder, `runs\` and `library\` lie there instead, and `snapshots\` and `play\` when setup step 1 placed them there; Settings, Folders, shows where each is) | `settings.json`, `advanced-page.json` (your settings of the Advanced tab), `save-folders.json` (the folders where rbench found saves of the game), `runs\`, `jobs\`, the runner `library\` (builds, host folders, shader caches, downloads, runtimes), `snapshots\` (copies of your save and profile), `play\` (your main save, the runners' own saves and settings, the backups, and the launchers rbench took from releases), `vendor\` (VISE and VIrage's flight file, only when you downloaded them), `cache\advanced\` (what the Advanced tab worked out from your runs; safe to delete), `logs\`, the window's `WebView2\` data |
 
 A runner's shader cache can grow to several GB; Settings shows the sizes, and "Clear cache" (Runners) moves a cache to
 the Recycle Bin. Removing a build or a runner also uses the Recycle Bin.
 
 rbench never writes into the game's folder, a runner's original folder, your own data folders and saves (it only
 copies from them) or the folders of an installed runner, and it changes no Windows setting (power plan, display mode,
-graphics driver settings) except the NVIDIA profile when you apply it.
+graphics driver settings) except the NVIDIA profile when you apply it. A launcher you open is the runner's own program:
+what it changes on your PC, it changes without rbench too.
 
 **Processes and rights.**
 
@@ -345,21 +351,23 @@ graphics driver settings) except the NVIDIA profile when you apply it.
   that listens on `127.0.0.1` only (a one-time secret and a session cookie; no other PC can reach it).
 - **Runners** start with standard rights (also when rbench itself runs as administrator, unless you change that in
   Settings, Runs) inside a Windows job object, so they end when rbench ends. While a run is live, rbench keeps the
-  PC awake, and it stops the run at once when the game or another runner is started. The one exception is "Apply NVIDIA
-  profile": when you press it, the runner's own command for that runs once with administrator rights.
+  PC awake, and it stops the run at once when another runner from your library is started. The one exception is "Apply
+  NVIDIA profile": when you press it, the runner's own command for that runs once with administrator rights.
 - **Frame capture:** `rbench-capture.exe` is the only part with administrator rights (one prompt per app session).
   It runs only the bundled, signature-checked PresentMon, which records the frames of processes with the runner's
   program name in an event-trace session named `rbench_pm_frames`; it takes no program, path or switch from the app.
   It exits after 30 minutes without work, and stops its capture in order when you log off or shut down.
 - **Build tools** (git, rustup, cargo) run with your normal rights, only for "Build from source".
+- **A launcher** starts through Windows, as with a double-click, only when you press "Open launcher". It and its games
+  go on when rbench ends, and rbench never ends them.
 - rbench ends only processes it started itself.
 
 **Network.** rbench connects only for what you ask, plus the update checks:
 
 | Host | What for | When |
 | --- | --- | --- |
-| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner, use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
-| The sites you search or add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | a site's list of projects; releases, source files and updates of these runners | when you press Search for a site, or look up, add or update such a runner; update checks at the same times as for GitHub; no search and no update check during a run |
+| GitHub: `api.github.com`, `github.com`, `codeload.github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com`, `raw.githubusercontent.com` | runner releases and their updates; a launcher that is a file of its own; rbench's own update check (`releases/latest` and `rbench-latest.json`); the optional downloads of the ready-made save, VISE and VIrage's flight file | when you add or update a runner; when you press "Open launcher" and the stored release holds none (the list of releases), and after your yes (the file); when you use the ready-made save, download VISE, or run `rbench-cli virage install`; update checks when you press "Check for updates" (Runners) or "Check now" (Settings), and when rbench starts, at most every 6 hours for runners and once a day for rbench (Settings, Updates switches these off); none during a run |
+| The sites you search or add runners from, such as `codefloe.com`, and the hosts that keep their files; rbench names each one before a download | a site's list of projects; releases, source files and updates of these runners; a launcher that is a file of its own | when you press Search for a site, or look up, add or update such a runner; when you press "Open launcher", as for GitHub; update checks at the same times as for GitHub; no search and no update check during a run |
 | The PortWatch Lab: `portwatch-vi.xyz` | its public list of builds (one file, `data/community.json`) | when you open the Lab testing tab or press Refresh there; kept for 15 minutes, never read during a run |
 | Microsoft NuGet: `api.nuget.org` | the Direct3D 12 Agility runtime | setup step 3, after your yes; another version of it when you add or update a runner that needs it, once, after your yes |
 | NVIDIA's GitHub repositories: `github.com/NVIDIA/DLSS` (served by `raw.githubusercontent.com`), `github.com/NVIDIA-RTX/Streamline` | DLSS and Streamline, NVIDIA cards only | setup step 3, after your yes |

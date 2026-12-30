@@ -442,7 +442,7 @@ class Forge(github.Client):
                                   passing=tuple(status for status in fetch.PASSING if status != 429))
         except fetch.FetchError as error:
             raise self._file_error(error, release, asset, asset) from None
-        if not zipfile.is_zipfile(info["path"]):
+        if asset["name"].lower().endswith(".zip") and not zipfile.is_zipfile(info["path"]):
             fetch.remove_quietly(info["path"])
             raise github.ApiError("what came as %s is not a zip file, so nothing was added; try again later"
                                   % asset["name"])

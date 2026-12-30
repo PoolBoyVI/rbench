@@ -179,8 +179,8 @@ uses nothing of it.
 The runner is started as `<host>\<program> run <game exe> --execute --console series-x`, with standard rights by
 default (a lowered token when rbench itself runs as administrator), inside a job object that ends it if rbench ends.
 Its output goes to `runner.log`. rbench follows `runner.log`, the hook's log and `scenario.jsonl`, enforces a deadline
-for every step, and aborts the run as soon as the game or another runner is started on the PC. After the last flight
-it posts a close message to the runner's window and ends the runner by force only if it does not close within 20
+for every step, and aborts the run as soon as another runner from your library is started on the PC. After the last
+flight it posts a close message to the runner's window and ends the runner by force only if it does not close within 20
 seconds.
 
 A new game has no hook's log. In its place rbench reads the proxy's line in `proxy.log` that says the flight file

@@ -5,9 +5,11 @@ nothing is ever started. The one profile for every prefix, the refusals, the bui
 and the D3D12Core.dll version reader."""
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -549,6 +551,57 @@ class Details(unittest.TestCase):
         self.assertIsNone(refused["profile"])
         with self.assertRaises(ValueError):
             runners.profile_for(refused)
+
+
+class Launchers(unittest.TestCase):
+    """Which program that came with a runner may be the runner's launcher."""
+
+    def test_the_kind_is_told_by_the_first_bytes(self):
+        for data, kind in ((pe_builder.launcher_pe(), "gui"), (pe_builder.runner_pe("LARP"), "console"),
+                           (pe_builder.launcher_pe(machine=0x14C, pe32_plus=False), "gui"),
+                           (pe_builder.launcher_pe(machine=0xAA64), None), (pe_builder.launcher_pe(dll=True), None),
+                           (pe_builder.launcher_pe(subsystem=1), None), (b"MZ", None), (b"", None)):
+            self.assertEqual(inspect_exe.program_kind(data), kind)
+            self.assertEqual(inspect_exe.program_kind(data[:0x400]), kind)
+
+    def test_what_a_program_says_of_itself(self):
+        asks = "\\StringFileInfo\\FileDescription\0".encode("utf-16-le") + b"next text"
+        for data, says in ((pe_builder.launcher_pe("Alder \u00e9 launcher "), "Alder \u00e9 launcher"),
+                           (pe_builder.launcher_pe(), ""), (pe_builder.runner_pe("LARP"), ""), (b"", ""),
+                           (asks + pe_builder.version_text("FileDescription", "Alder"), "Alder"), (asks, ""),
+                           (pe_builder.version_text("FileDescription", "Alder")[6:], ""),
+                           (pe_builder.version_text("FileDescription", "Alder")[:-4], "Alde")):
+            self.assertEqual(inspect_exe.description(data), says)
+
+    def test_an_installer_is_told_by_its_name_its_maker_or_what_it_says(self):
+        plain, says = pe_builder.launcher_pe("Alder launcher"), pe_builder.launcher_pe("Alder Update Helper")
+        for name in ("Alder-Setup.exe", "unins000.exe", "alder_installer.exe", "AlderUpdater.exe", "vc_redist.x64.exe"):
+            self.assertTrue(inspect_exe.installer(plain, name), name)
+        self.assertFalse(inspect_exe.installer(plain, "alder-launcher.exe"))
+        for mark in (b"JR.Inno.Setup", b"Nullsoft.NSIS.exehead", b".wixburn"):
+            self.assertTrue(inspect_exe.installer(pe_builder.launcher_pe(extra=[mark]), "alder.exe", described=False))
+        self.assertTrue(inspect_exe.installer(says, "alder.exe"))
+        self.assertFalse(inspect_exe.installer(says, "alder.exe", described=False), "the user picked it himself")
+
+    def test_a_program_with_a_window_that_is_nothing_else_may_be_one(self):
+        launcher = pe_builder.launcher_pe("Alder")
+        self.assertTrue(inspect_exe.may_be_launcher(launcher, "alder.exe"))
+        self.assertTrue(inspect_exe.may_be_launcher(pe_builder.launcher_pe(machine=0x14C, pe32_plus=False), "a.exe"))
+        for name in ("crashpad_handler.exe", "bug-report.exe", "pythonw.exe", "setup.exe"):
+            self.assertFalse(inspect_exe.may_be_launcher(launcher, name), name)
+        for data in (pe_builder.launcher_pe("Crash Reporter"), pe_builder.runner_pe("LARP", subsystem=2),
+                     pe_builder.runner_pe("LARP"), pe_builder.launcher_pe(dll=True), b"MZ no program"):
+            self.assertFalse(inspect_exe.may_be_launcher(data, "alder.exe"))
+        damaged = pe_builder.build_pe(exports={"Other": 1}, subsystem=2)
+        with mock.patch.object(inspect_exe.PEImage, "exports", side_effect=struct.error("constructed")):
+            self.assertFalse(inspect_exe.may_be_launcher(damaged, "alder.exe"))
+
+    def test_the_names_that_say_so(self):
+        for name, says in (("Alder-Launcher.exe", True), ("launch.exe", True), ("Lanceur-Alder.exe", True),
+                           ("alder.exe", False)):
+            self.assertEqual(inspect_exe.names_launcher(name), says, name)
+        words = inspect_exe.refusal_words([inspect(pe_builder.launcher_pe(), "Lanceur.exe")], one=True)
+        self.assertEqual(words["headline"], "This program is a launcher, not a runner.")
 
 
 class Files(unittest.TestCase):

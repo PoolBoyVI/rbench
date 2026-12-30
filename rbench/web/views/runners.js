@@ -373,7 +373,9 @@
           rel.asset || choices.length ? runtimeSlot : sourceButton(),
           known.length ? RB.statusLine("info", "Already in the library", `as ${known.join(", ")}`) : null,
           rel.note ? RB.statusLine(rel.replaced ? "warn" : "info", rel.replaced ? "The publisher replaced this release" : "Note", rel.note) : null,
-          h("div", {class: "muted small"}, `Launchers, installers and scripts in the release are never run.${info.license_name || info.license ? " Licence: " + (info.license_name || info.license) + "." : ""}`))));
+          h("div", {class: "muted small"}, "Installers and scripts in the release are never run, and a launcher only "
+            + "when you press Open launcher.", info.license_name || info.license
+            ? ` Licence: ${info.license_name || info.license}.` : null))));
       };
       const left = again.wanted || {};
       const first = releases.find(rel => answer.repo === left.repo && rel.tag === left.tag) || releases[0];
@@ -830,9 +832,18 @@
   const dialogOpen = () => document.getElementById("modalBack").classList.contains("open");
   const ADDING = ["download", "build", "unpack"];                          // the tasks that add a build
   // What a task does, as the card's button that starts it says it.
-  const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of", play: "Play:"};
+  const TASK_TITLES = {download: "Update of", build: "Rebuild of", unpack: "New build of", play: "Play:",
+                       launcher: "Launcher of"};
   const taskTitle = task => TASK_TITLES[task.kind] && (RB.runner(task.runner) || RB.removedName(task.runner))
     ? `${TASK_TITLES[task.kind]} ${RB.nameOf(task.runner)}` : RB.taskWords(task.kind);
+
+  // A card's button whose dialog needs an answer first, which can take a while. waiting() is called at the press; what
+  // it gives says at the answer whether the user still waits, or went on: to another such button, a dialog or a page.
+  let asked = 0;
+  const waiting = () => {
+    const mine = ++asked, page = window.location.hash;
+    return () => mine === asked && !dialogOpen() && window.location.hash === page;
+  };
 
   // ------------------------------------------------------------------ Play and its saves
 
@@ -971,10 +982,9 @@
 
   // Play: a menu that asks which save to play on. The one to go on with is picked and the button has the keys, so
   // that Play and Enter go on.
-  let asked = 0;
   async function playMain(runner, startTask) {
     let picked = null, close = null, saves = null;
-    const mine = ++asked, page = window.location.hash;
+    const waits = waiting();
     const list = h("div", {role: "radiogroup", "aria-label": "Which save to play on"});
     const kept = h("p", {class: "small mt8", hidden: true});
     const looking = h("p", {class: "small mt8", hidden: true}, "rbench is still looking for saves on this PC. If yours "
@@ -1045,8 +1055,7 @@
         RB.playChoices(state, runner.id).map((choice, i) => row(choice, state, i === 0)));
     };
     await load();
-    // While the answer was on its way the user went on: to Play on another runner, a dialog or another page.
-    if (mine !== asked || dialogOpen() || window.location.hash !== page) return;
+    if (!waits()) return;
     const title = `Play ${runner.display_name}`;
     close = RB.modal(h("div", null, h("h1", null, title), list, looking, kept,
       h("p", {class: "note mt8"}, "Each runner keeps its own settings. rbench backs the save up before each session, "
@@ -1096,6 +1105,163 @@
       {narrow: true, label: "Main save"});
   }
 
+  // ------------------------------------------------------------------ the runner's own launcher
+
+  // rbench knows which launcher a runner has, or looks for one: the page sends the runner's id and never a path.
+  const postLauncher = (id, body) => RB.api.post(`/api/runners/${enc(id)}/launcher`, body);
+  const tellOpened = ({opened, again, simulated}) => RB.toast(again || simulated ? "info" : "good",
+    simulated ? `Fake mode: ${opened} would start now. Nothing was started.`
+      : again ? `${opened} is open already. rbench has asked Windows to bring it to the front.`
+      : `Started ${opened}. Its window can take a moment.`);
+  const launcherChanged = () => RB.loadRunners().catch(() => {}).then(() => cardsAgain());
+  const sizeOf = bytes => bytes ? ` (${RB.bytes(bytes)})` : "";
+  // Why rbench's copy of a launcher stays on this PC.
+  const STAYS = {save: "a save is in its folder", game: "the game file that rbench uses is in its folder",
+                 kept: "its folder could not be moved"};
+
+  // Open launcher: the known one starts. Without one, or to take another one (look), a dialog says what was found.
+  async function openLauncher(runner, startTask, look) {
+    const waits = waiting();
+    const told = look || !runner.launcher ? setTimeout(() => RB.toast("info",
+      `Looking for the launcher of ${runner.display_name}. That can take a moment.`), 700) : null;
+    let answer;
+    try { answer = await postLauncher(runner.id, {action: look ? "look" : "open"}); } finally { clearTimeout(told); }
+    if (answer.opened) tellOpened(answer);
+    else if (waits()) launcherDialog(runner, answer.ask, startTask);
+  }
+
+  // What the dialog says of a launcher that was found: offer.kind "zip" (it is in the release's zip) or "file" (the
+  // release has it as a file of its own). pick: the list to pick from when there are several, else null.
+  const offerLines = (offer, pick) => {
+    const file = offer.kind === "file", release = `Release ${offer.tag}`, [first] = offer.programs, {hosts} = offer;
+    return [
+      pick ? [h("p", null, file ? `${release} has more than one launcher as a file of its own.`
+        : `${release} brings more than one program that can be its launcher.`,
+        " Pick one; you can change it later under More, Launcher."),
+        h("div", {class: "field"}, h("label", null, "Launcher"), pick)]
+      : h("p", null, file ? `${release} has the launcher as a file of its own: `
+        : `${release} brings ${first.named ? "a launcher" : "a program that looks like its launcher"}: `,
+        fileName(first.name), file ? sizeOf(first.bytes) : null, "."),
+      file ? [h("p", null, `rbench downloads it from ${hosts ? `${inWords(hosts)}, and from nowhere else` : "GitHub"}`,
+        offer.checked ? `${hosts ? "," : ""} and checks it against the SHA-256 that is published for it.`
+          : offer.sized ? ". No SHA-256 is published for it, so rbench can check only its size."
+          : ". The release gives neither a size nor a SHA-256, so rbench cannot check that the file is the right one."),
+        hosts ? h("p", null, h("b", null, NOT_KNOWN)) : null,
+        h("p", null, "If the launcher asks for the runner's program, let it install one of its own. Do not give it the "
+          + "one in rbench's library: it would change what you measure.")]
+      : h("p", null, `rbench unpacks the whole release once more${sizeOf(offer.bytes)}, into a folder for the `
+        + "launcher alone, because launchers change files beside them. Your builds here stay as they are.")];
+  };
+  // ... and why none was found.
+  const noLauncher = (name, {why, tag, detail}) => ({
+    none: `${tag ? `Release ${tag} has` : "Its releases have"} no launcher that rbench can recognise.`,
+    unknown: `${name} was added as a program, so rbench does not know where to look for its launcher.`,
+    source: `${name} has no build from a release here, and its releases have no launcher as a file of its own. To take `
+      + "one out of a release, add that release first: Add runner, Download release.",
+    "no-zip": `rbench no longer has the file of release ${tag}, so it cannot look into it. Adding that release again `
+      + "brings the file back.",
+    site: `rbench could not look for one: ${withStop(detail || "the site did not answer")}`}[why]);
+
+  // ask: what rbench found (the route's answer). It is asked once: from then on the card's button starts it.
+  function launcherDialog(runner, ask, startTask) {
+    const name = runner.display_name, {offer, gone, renamed} = ask;
+    const title = offer ? `Open ${name}'s launcher?` : `No launcher found for ${name}`;
+    const programs = offer ? offer.programs : [], several = programs.length > 1;
+    let close = null, picked = programs[0];
+    const choose = async () => {
+      let answer;
+      try { answer = await postLauncher(runner.id, {action: "choose", copy: ask.copy}); } catch (error) {
+        if (error.extra && error.extra.chosen) { close(); launcherChanged(); }          // only its start failed
+        throw error;
+      }
+      if (!answer.opened) return;                             // Cancel in Windows' dialog leads back to this one
+      close();
+      tellOpened(answer);
+      await launcherChanged();
+    };
+    const take = async () => {
+      const started = await postLauncher(runner.id, Object.assign({action: "take", program: picked.program,
+        copy: ask.copy}, offer.take, offer.hosts ? {hosts: offer.hosts} : {}));
+      close();
+      startTask(started, `Launcher of ${name}`);
+    };
+    const labelOf = item => (programs.filter(one => one.name === item.name).length > 1 ? item.program : item.name)
+      + (offer.kind === "file" ? sizeOf(item.bytes) : "");
+    const pick = several ? RB.select("Launcher", programs.map((item, i) => [i, labelOf(item)]), 0,
+      value => { picked = programs[Number(value)]; }) : null;
+    const cancel = RB.button("Cancel", () => close(), "ghost");
+    close = RB.modal(h("div", null, h("h1", null, title),
+      gone ? h("p", null, "rbench does not find ", fileName(gone), " where it was. ",
+        ask.copy ? "An update" : "Its drive may be off, an update",
+        " may have given it another name, or a virus scanner may have removed it.") : null,
+      offer ? [offerLines(offer, pick),
+        h("p", null, "Do you use this launcher on this PC already? Then press \"Use the one I have\": a second copy "
+          + "could change the settings of yours.")]
+      : renamed ? h("p", null, "Its folder is still there, with its settings. \"Choose the launcher\" opens it: pick "
+        + "the program there if it has another name now.")
+      : [h("p", null, RB.said(noLauncher(name, ask))),
+        h("p", null, "If you have its launcher on this PC, choose the program (.exe) once. From then on \"Open "
+          + "launcher\" starts it where it is.")],
+      ask.copy ? h("p", null, offer ? "The" : "If you choose a program from another folder, the", " launcher you have "
+        + "now goes to the Recycle Bin with everything in its folder: its settings, and game files that it put there. "
+        + "It stays when a save is in its folder, or the game file that rbench uses.",
+        offer ? " The new one starts afresh." : null) : null,
+      h("p", {class: "note mt12"}, "It is a program of the runner's own project, not a part of rbench, and Windows may "
+        + "ask before it starts. At its first start it may ask where your game is and download more files. A game you "
+        + "start there plays on the launcher's own save, not on your main save."),
+      h("div", {class: "row end mt12"},
+        offer ? RB.action("Use the one I have", choose, "ghost") : null,
+        renamed ? RB.action("Look in the release again", () => {
+          close();
+          return openLauncher(runner, startTask, true);
+        }, "ghost") : null,
+        cancel,
+        offer ? RB.action(offer.kind === "file" ? "Download and open" : "Open launcher", take, "primary")
+          : RB.action("Choose the launcher", choose, "primary"))),
+      {narrow: true, label: title});
+    (pick || cancel).focus();                    // a second Enter must not start what the user has not read of yet
+  }
+
+  // "Launcher" under More: which one the button starts, where it lies, and the way to another one or to none.
+  async function launcherInfo(runner, startTask) {
+    const waits = waiting(), {name, tag, copy, bytes, holds} = await postLauncher(runner.id, {action: "info"});
+    if (!waits()) return;
+    const title = `Launcher of ${runner.display_name}`;
+    let close = null;
+    const forget = async () => {
+      const {left} = await postLauncher(runner.id, {action: "remove"});
+      RB.toast(left === "kept" ? "warn" : "good",
+        !copy ? "rbench has forgotten this launcher. The program stays where it is."
+          : !STAYS[left] ? "Launcher removed"
+          : `${left === "kept" ? "The launcher" : "rbench has forgotten this launcher. It"} stays on this PC, because `
+            + `${STAYS[left]}.`);
+    };
+    const question = holds ? ["Forget the launcher?", `It stays on this PC, because ${STAYS[holds]}. `
+      + (holds === "save" ? "The menu of Play still lists the save. " : "") + "If you want to delete the folder, press "
+      + "Open folder first and do that yourself.", "Forget"]
+      : ["Remove the launcher?", "Its folder goes to the Recycle Bin with everything in it "
+        + `(${RB.bytes(bytes)} now): its settings, and game files that it put there.`, "Remove"];
+    const remove = async () => {
+      if (!copy) await forget();                                      // rbench only forgets where it is
+      else if (!await RB.confirm(...question, {act: forget, danger: !holds})) return;
+      close();
+      await launcherChanged();
+    };
+    close = RB.modal(h("div", null, h("h1", null, title),
+      h("p", null, "Open launcher starts ", fileName(name), copy ? `${tag ? ` from release ${tag}` : ""}. It lies in a `
+        + `folder of its own (${RB.bytes(bytes)} now). Update on the card changes only the builds here. If the `
+        + "launcher cannot update itself, \"Use another\" looks for one again."
+        : ", which you chose on this PC. rbench made no copy of it."),
+      h("p", {class: "note mt12"}, "A game you start there plays on the launcher's own save. To go on with that save "
+        + "here, quit the game, press Play and pick it there."),
+      h("div", {class: "row end mt12"},
+        RB.action("Open folder", () => postLauncher(runner.id, {action: "folder"}), "ghost"),
+        RB.action("Use another", () => { close(); return openLauncher(runner, startTask, true); }, "ghost"),
+        RB.action("Remove", remove, "ghost danger"),
+        RB.button("Close", () => close(), "primary"))),
+      {narrow: true, label: title});
+  }
+
   function runnerCard(ctx, runner, startTask) {
     const library = RB.isLibrary(runner);
     const source = runner.source || {};
@@ -1136,6 +1302,9 @@
     };
     const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
       {title: "Play your own game with this runner: pick the save, or go on with the last one"}) : null;
+    const launch = library ? RB.action("Open launcher", () => openLauncher(runner, startTask), "",
+      {title: "Starts the runner's own launcher, a program from the runner's project"}) : null;
+    const launcherMore = library ? RB.action("Launcher", () => launcherInfo(runner, startTask), "ghost") : null;
     // The open table of builds, drawn again when they have changed; the button that has the keys keeps them. Not
     // under a dialog, which gives the keys back to the button it was opened with.
     let shownBuilds = null;
@@ -1156,7 +1325,14 @@
       const build = RB.defaultBuild(runner);
       const same = ((now.update || {}).results || []).find(item => item.same);     // why it is no update
       fill(badge, updateBadge(now));
-      if (library) { showMain(now.update); play.classList.toggle("hidden", !build); }
+      if (library) {
+        showMain(now.update);
+        play.classList.toggle("hidden", !build);
+        launcherMore.classList.toggle("hidden", !now.launcher);
+        if (launch.getAttribute("aria-busy") !== "true") {               // while one is made ready it takes no press
+          RB.hold(launch, RB.tasksRunning().some(task => task.runner === runner.id && task.kind === "launcher"));
+        }
+      }
       showBuilds();
       fill(facts, RB.kv([["Default build", build ? build.label || build.key : "none"],
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
@@ -1177,7 +1353,7 @@
       facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, library ? main : null,
-        play,
+        play, launch,
         RB.button("Builds", ev => {
           const open = buildsBox.classList.toggle("hidden") === false;
           ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
@@ -1195,6 +1371,7 @@
           RB.render();
         }, "ghost"),
         RB.action("Main save", () => mainSave(runner), "ghost"),
+        launcherMore,
         RB.action("Play once", async () => {
           // What the game starts with: a new game, a copy of the benchmark save (where the flights start), or a
           // copy of a save from a folder. The game always plays on a copy.
@@ -1241,19 +1418,26 @@
           RB.render();
         }, "ghost"),
         RB.action("Remove runner", async () => {
-          const ok = await RB.confirm(`Remove ${runner.display_name}?`, "Its builds go to the Recycle Bin. Runs made with it keep their results, and your saves and their backups stay on this PC.", "Remove runner", {danger: true});
+          const launcher = runner.launcher && runner.launcher.copy
+            ? "Its launcher goes there too, with everything in its folder, unless a save or the game file that rbench "
+              + "uses is in it. " : "";
+          const ok = await RB.confirm(`Remove ${runner.display_name}?`, `Its builds go to the Recycle Bin. ${launcher}`
+            + "Runs made with it keep their results, and your saves and their backups stay on this PC.",
+            "Remove runner", {danger: true});
           if (!ok) return;
           // A refusal comes at once. Said only when there is none: that the files are on their way.
           const told = setTimeout(() => RB.toast("info", `Removing ${runner.display_name}: its files go to the Recycle `
             + "Bin, which can take a moment", 15000), 700);
-          try { await RB.api.del(`/api/runners/${enc(runner.id)}`); } finally { clearTimeout(told); }
-          RB.toast("good", "Runner removed");
+          let left = null;
+          try { left = (await RB.api.del(`/api/runners/${enc(runner.id)}`)).launcher; } finally { clearTimeout(told); }
+          const why = STAYS[left];
+          RB.toast("good", `Runner removed${why ? `. Its launcher stays on this PC, because ${why}.` : ""}`);
           await Promise.all([RB.loadRunners(), RB.refreshState()]);
           RB.render();
         }, "ghost danger"))) : null), {show});
   }
 
-  const TASKS = ["download", "unpack", "build", "nvprofile", "play"];       // those that have a box on the page
+  const TASKS = ["download", "unpack", "build", "nvprofile", "play", "launcher"];     // they have a box on the page
   const RECENT_MS = 60000;                                     // a box of a task that has ended is news for so long
 
   RB.views.runners = async ctx => {
@@ -1295,7 +1479,7 @@
       const status = (record && record.status) || "ended";
       RB.playEnded(record, box);
       RB.loadRunners().catch(() => {}).then(() => offerNvidia(record, box));
-      const known = record && RB.runner(record.runner);
+      const known = record && ADDING.includes(record.kind) && RB.runner(record.runner);
       const asked = (status === "failed" && ctx.alive && !dialogOpen() && known && record.result) || {};
       if (asked.hosts || asked.elsewhere || asked.runtime) {  // an update that needs the user's word
         RB.dismissTask(record.id);
