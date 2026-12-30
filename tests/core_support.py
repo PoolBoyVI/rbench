@@ -222,6 +222,7 @@ def stub_modules(without=(), capture=True, library=None):
     for name in without:
         modules["rbench." + name] = None        # None in sys.modules makes the import fail
     StubCapture.reset()
+    from rbench import library as _real         # noqa: F401 -- loaded in the block it would keep the stand-ins for good
     with mock.patch.dict(sys.modules, modules):
         yield calls
 
