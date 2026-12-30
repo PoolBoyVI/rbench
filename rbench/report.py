@@ -497,11 +497,13 @@ def check_words(check, passes):
     """A check that did not pass, for a reader: {"headline" (what went wrong, in one plain sentence), "advice"
     (what to do, or ""), "where" (whole run, or the pass and zone), "details" (the proof in one line: expected,
     found, the evidence cut short, the check's id)}. The headline and advice are those of checks.json when it
-    holds them (plainwords.plain), else they are made here, so an older run reads the same."""
+    holds them (plainwords.plain), else they are made here, so an older run reads the same. The advice of a run that
+    flew the warm lap, which its passes tell, is put right in either case (plainwords.warm_advice)."""
     from rbench import plainwords
-    words = {"headline": check.get("headline"), "advice": check.get("advice")}
+    warm = any(entry.get("measured") is False for entry in _dicts(passes)) if _dicts(passes) else None
+    words = {"headline": check.get("headline"), "advice": plainwords.warm_advice(check.get("advice"), warm)}
     if not isinstance(words["headline"], str) or not words["headline"]:
-        words = plainwords.plain(check)
+        words = plainwords.plain(check, warm)
     scope = str(check.get("scope") or "run")
     where = "whole run"
     if scope.startswith("pass:"):
@@ -1981,6 +1983,24 @@ def compare_data(run_dirs, include_invalid=False):
     return _compare(list(run_dirs), include_invalid)[0]
 
 
+def shown_condition(field, value):
+    """A key value as a reader gets it (the pages, the report): the kind of save in the setup's word for it. The key
+    itself, which the JSON export holds, keeps the record's word."""
+    from rbench import save
+    return save.kind_words(value) if field == "save kind" else value
+
+
+def compare_page(run_dirs, include_invalid=False):
+    """compare_data for the window (Compare and Home), with what only a reader needs: each run's "status", because a
+    run that failed is called that and not invalid, and the information in words (shown_condition)."""
+    data, entries = _compare(list(run_dirs), include_invalid)
+    for run, entry in zip(data["runs"], entries):
+        run["status"] = _dict(entry["_item"]["run"]).get("status")
+    data["key"]["information"] = [[field, [shown_condition(field, value) for value in values]]
+                                  for field, values in data["key"]["information"]]
+    return data
+
+
 def shown_mean(results):
     """The run's mean of zones for a page, or None when a measured pass holds too few frames to be a figure at all
     (a capture that lost its frames: one frame is no frame rate)."""
@@ -2207,7 +2227,8 @@ def run_detail(run_dir):
         "checks": {"counts": {status: len(grouped.get(status, [])) for status in ("pass", "warn", "fail", "unknown")},
                    "issues": issues, "present": checks is not None},
         "flags": [{"flag": flag, "text": flag_words(flag, run)} for flag in run_flags(run)],
-        "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": key.get(field)} for field in KEY_FIELDS],
+        "conditions": [{"field": field, "class": FIELD_CLASSES[field], "value": shown_condition(field, key.get(field))}
+                       for field in KEY_FIELDS],
         "capture": {"backend": capture.get("backend"), "broker_version": capture.get("broker_version"),
                     "tool": capture.get("tool")},
         "files": files, "memory": memory.of_run(run), "screenshots": shots.of_run(run, run_dir),
@@ -2249,9 +2270,9 @@ def _spread_words(value):
     return "not known (one run)" if value is None else "%.2f %%" % value
 
 
-def _value_words(value):
+def _value_words(field, value):
     if isinstance(value, list):
-        return "; ".join(str(item) for item in value)
+        return "; ".join(str(shown_condition(field, item)) for item in value)
     return str(value)
 
 
@@ -2331,7 +2352,7 @@ def _compare_markdown(data, entries):
                          ("Not recorded in some runs (caveat)", key["caveat"]["not_recorded"]),
                          ("Information", key["information"])):
         if pairs:
-            lines.append("- %s: %s." % (title, "; ".join("%s: %s" % (field, _value_words(value))
+            lines.append("- %s: %s." % (title, "; ".join("%s: %s" % (field, _value_words(field, value))
                                                          for field, value in pairs)))
     if key["unknown"]:
         lines.append("- Not recorded in any run, so not compared: %s." % ", ".join(key["unknown"]))

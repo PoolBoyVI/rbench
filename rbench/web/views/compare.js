@@ -48,15 +48,18 @@
           h("th", {class: "num"}, "1 % low (fps)"), h("th", null, "Verdict"), h("th", null, "Note"))),
         h("tbody", null, builds.map(b => {
           const r = rank.get(`${b.runner}|${b.build}`), nr = notRanked.get(`${b.runner}|${b.build}`);
-          // The build's verdict: invalid without a valid run, else the weakest verdict of the runs it uses.
-          const used = (data.runs || []).filter(x => x.runner === b.runner && x.build === b.build && x.used !== false);
+          // The build's verdict: invalid without a valid run (or how its runs ended, when none got to its end), else
+          // the weakest verdict of the runs it uses.
+          const own = (data.runs || []).filter(x => x.runner === b.runner && x.build === b.build);
+          const used = own.filter(x => x.used !== false), ended = !b.n_valid && own.every(x => RB.endedAs(x.status))
+            && (own.find(x => x.status === "failed") || own[0]);
           const verdict = !b.n_valid ? "invalid" : used.some(x => x.verdict === "valid_with_warnings") ? "valid_with_warnings" : "valid";
           return h("tr", null, h("td", null, r ? String(r.rank) : "-"), h("td", null, RB.rn(b.runner)), h("td", null, RB.buildText(b.runner, b.label) || b.build),
             h("td", {class: "num"}, RB.fmt(b.fps, 2)), h("td", {class: "sub"}, `${b.n_valid} of ${b.n_runs}`),
             h("td", {class: "num"}, RB.num(b.spread_pct) ? `${RB.fmt(b.spread_pct, 1)} %` : "-"),
             h("td", {class: "num"}, r ? (r.rank === 1 ? "leader" : RB.pct(r.delta_pct)) : "-"),
             h("td", {class: "num"}, RB.fmt(b.p50_ms, 2)), h("td", {class: "num"}, RB.fmt(b.low_1pct_fps, 1)),
-            h("td", null, RB.verdictBadge(verdict)),
+            h("td", null, RB.verdictBadge(verdict, ended ? ended.status : null)),
             h("td", {class: "sub small"}, r ? "" : nr ? RB.notRankedWords(nr) : "not ranked"));
         })))) : RB.empty("No run to rank.", "Run a benchmark", () => RB.go("run")),
       lead && lead.text ? h("div", {class: "banner mt14 " + (lead.winner ? "ok" : "warn")}, RB.icon(lead.winner ? "good" : "warn", 18), h("div", {class: "t"},
@@ -148,11 +151,11 @@
               runner, color: RB.colorOf(runner), runs,
               points: runs.map(r => ({value: r.fps_mean_of_zones, hollow: r.verdict === "invalid" || !r.used,
                 tip: [`${RB.nameOf(runner)} ${r.build_label || ""}`, `${RB.stamp(r.id)}, repeat ${r.repeat || "-"}`, `${RB.fmt(r.fps_mean_of_zones, 2)} fps`,
-                      `${RB.words(r.verdict || "not checked")}${r.used ? "" : ", not used"}`]}))};
+                      `${RB.endedAs(r.status) || RB.words(r.verdict || "not checked")}${r.used ? "" : ", not used"}`]}))};
     });
     const table = RB.charts.table(["Runner", "Run", {text: "fps", num: true}, "Verdict", "Used"],
       groups.flatMap(g => g.runs.map(r => [RB.rn(g.runner), h("span", {class: "mono"}, RB.stamp(r.id)), {text: RB.fmt(r.fps_mean_of_zones, 2), num: true},
-        RB.verdictBadge(r.verdict), r.used ? "yes" : "no"])));
+        RB.verdictBadge(r.verdict, r.status), r.used ? "yes" : "no"])));
     const runners = [...new Set(groups.map(g => g.runner))];
     return RB.charts.card("Repeat spread", "Every run of each runner build, mean of zones; the build's figure is the median of its valid runs; hollow = invalid or left out.",
       RB.charts.dots(groups), table, RB.charts.legend(runners.map(r => ({name: RB.nameOf(r), color: RB.colorOf(r)})),
@@ -214,7 +217,7 @@
       return h("button", {type: "button", class: "chip", "aria-pressed": "true", title: ids.length ? "Remove from the comparison" : "Picked automatically: click to remove",
         "aria-label": `${RB.nameOf(r.runner)} ${RB.stamp(id)}: remove`, onclick: () => choose(picked.filter(x => x !== id))},
         dot, `${RB.nameOf(r.runner)} ${r.build_label || ""}`.trim(), h("span", {class: "muted small"}, RB.stamp(id).slice(0, 16)),
-        r.verdict === "invalid" ? h("span", {class: "tag warn"}, "invalid") : null, h("span", {class: "x", "aria-hidden": "true"}, "x"));
+        r.verdict === "invalid" ? h("span", {class: "tag warn"}, RB.endedAs(r.status) || "invalid") : null, h("span", {class: "x", "aria-hidden": "true"}, "x"));
     });
     const presetSame = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "preset");
     const zonesSame = ((data.key && data.key.blocking && data.key.blocking.same) || []).find(f => f[0] === "zones");

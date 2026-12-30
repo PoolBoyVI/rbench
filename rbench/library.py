@@ -1798,8 +1798,8 @@ def set_default_build(cfg, runner_id, key):
 
 
 def clear_cache(cfg, runner_id):
-    """Move the runner's cache\\ to the Recycle Bin (the next start of each build is slow); {bytes_freed}.
-    Refused during a run."""
+    """Move the runner's cache\\ to the Recycle Bin (the next start of each build is slow); {bytes_freed}: what the
+    drive has back once the bin is emptied, not before. Refused during a run."""
     refuse_while_running(cfg, "Clearing a cache")
     get_runner(cfg, runner_id)
     folder = cache_dir(cfg, runner_id)

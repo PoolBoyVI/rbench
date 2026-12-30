@@ -323,6 +323,8 @@ test("Newest runs has no base: the engine's two sentences that name one say what
     + " The run before is invalid: Compare would leave it out.");
   // Without a frame rate on one side there is no figure: the first sentence is the cell's whole word.
   assert.strictEqual(tip(change(null, null, INVALID)), "The run before is invalid: Compare would leave it out.");
+  assert.strictEqual(tip(change(null, null, "The base run failed: Compare would leave it out.")),
+    "The run before failed: Compare would leave it out.");
   // A timed run: no advice to choose a base, which this list does not have.
   assert.strictEqual(tip(change(null, null, TIMED)), "A timed run is not set against the run before it.");
   assert.strictEqual(tip(change(null, null, "There is nothing to set this row against.")),

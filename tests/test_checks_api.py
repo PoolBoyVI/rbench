@@ -1166,6 +1166,21 @@ class SmokeRuns(unittest.TestCase):
                 capture = {item["id"]: item["status"] for item in result["checks"] if item["id"].startswith("cap")}
                 self.assertEqual(set(capture.values()), {"unknown"})
 
+    def test_the_advice_kept_with_a_run_fits_its_warm_lap(self):
+        # This run built shaders in its measured lap. checks.json keeps the advice, and the report takes it from there.
+        folder = os.path.join(self.root, "warm")
+        os.makedirs(folder)
+        run = cs.make_smoke_run(folder, "spruce")
+        both = "Switch on the warm lap, or run again now that the shaders are built."
+        for route, advice in (({"warm_lap": False}, both), ({"warm_lap": True}, plainwords.WARM_LAP_WAS_ON),
+                              ({}, plainwords.WARM_LAP_WAS_ON), (None, plainwords.WARM_LAP_WAS_ON)):
+            with self.subTest(route=route):
+                cs.write_json(os.path.join(folder, "run.json"), dict(run, route=route))
+                checks_api.run_checks(folder)
+                with open(os.path.join(folder, "checks.json"), encoding="utf-8") as handle:
+                    kept = cs.by_id(json.load(handle)["checks"], "pass:1")["clean.pipelines"]
+                self.assertEqual((kept["status"], kept["advice"]), ("fail", advice))
+
     def test_with_the_settings_the_smoke_runs_had(self):
         for runner in ("alder", "birch"):
             with self.subTest(runner=runner):

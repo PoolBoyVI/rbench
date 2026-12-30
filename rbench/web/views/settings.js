@@ -22,7 +22,9 @@
   function foldersCard(ctx, paths, tasksSlot) {
     const move = what => RB.action("Move", async () => {
       const ok = await RB.confirm(`Move the ${what === "runs" ? "runs" : "runner library"} folder?`,
-        "Choose the new folder next. rbench copies everything there, checks the copy and then removes the old folder. It runs as a task you can cancel; no job can run meanwhile.", "Choose folder");
+        "Choose the new folder next. rbench copies everything there, checks the copy and then moves the old folder to the "
+          + "Recycle Bin: empty that to get the space back. It runs as a task you can cancel; no job can run meanwhile.",
+        "Choose folder");
       if (!ok) return;
       const answer = await RB.api.post("/api/data/move", {what});
       if (!answer.task) { RB.toast("info", "No folder was chosen"); return; }

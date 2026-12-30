@@ -120,7 +120,11 @@ unpacks with checks against unsafe paths, finds the runner program that passes t
 it asks you which one to add), and keeps the program, its shader and pipeline folders, its Direct3D 12 folder, its
 DLLs and its licences (never launchers, installers or scripts). The build is named `rel-<tag>-<hash>`. Refused: a
 private or missing repository, a repository blocked by a takedown (the reason and date are shown), a release with
-installers only, a checksum mismatch.
+installers only, a checksum mismatch, a zip without a runner program.
+
+Some releases hold only a launcher, which sets the runner up on your PC. rbench starts no launcher: start it yourself,
+then add the program it made with "Pick program". While that game runs, "Use a game that is running" lists it when
+rbench can fly it. An older release may still hold the program itself.
 
 *From another site.* The address may also be on a public site that runs Forgejo or Gitea, for example
 `https://codefloe.com/<owner>/<repo>`. rbench takes only an `https` address with a plain site name (no port, no user
@@ -205,7 +209,7 @@ has **Set default**, **Apply NVIDIA profile** and **Remove**.
   results. The saves and settings of a removed runner stay too: add it again from the same address, or pick the
   same program again, and it goes on with them. Another runner of the same name does not take them over.
 - **Clear cache** moves the runner's shader cache to the Recycle Bin; the next start of each build is slow again
-  while the runner rebuilds it.
+  while the runner rebuilds it. As with everything in the bin, the drive has the room back when you empty it.
 - **Apply NVIDIA profile** (NVIDIA cards): runners started with standard rights do not write NVIDIA's shader-heap
   driver profile. This action runs the build's own `nvprofile` command once with administrator rights (one prompt)
   and says what it did: set, nothing to do, failed, or needs administrator rights. A runner may know its command by two
@@ -424,7 +428,8 @@ rule.
 ## Results
 
 The history lists every run on this PC: date (UTC), runner, build, preset, zones, label, verdict and mean of zones,
-with filters for runner, preset and verdict and a label search.
+with filters for runner, preset and verdict and a label search. A run that failed or was aborted says so in the
+verdict's place, here and wherever runs are listed.
 
 A run's page shows:
 
@@ -788,9 +793,9 @@ character or blocks the flight; make a new manual save in free roam (Setup, step
 version: take a new one in Setup, step 6.
 
 **A run is invalid.** Its page lists the failed checks in plain words. The most common: `clean.pipelines` (the runner
-made pipelines during the measured flight: use the warm lap), `camera.*` (a hitch or a moved character: see the save
-above), `run.display` (see [The game must be on a screen](#the-game-must-be-on-a-screen)), `run.power` (the PC ran
-on battery).
+made pipelines during the measured flight: use the warm lap, or run again if it was on), `camera.*` (a hitch or a moved
+character: see the save above), `run.display` (see [The game must be on a screen](#the-game-must-be-on-a-screen)),
+`run.power` (the PC ran on battery).
 
 **No frames were recorded.** See [The game must be on a screen](#the-game-must-be-on-a-screen).
 

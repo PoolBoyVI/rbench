@@ -393,9 +393,9 @@ class Picked(Base):
                                          pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2))
         found = library.inspect_program(self.cfg, launcher)
         self.assertTrue(found["reason"].startswith(
-            "This program is a launcher, not a runner. Pick the runner's own program in the folder where it is "
-            "installed (Pick program), or add the release's main Windows zip (Download release). Details: not a runner "
-            "rbench can fly: no D3D12SDKVersion export"), found["reason"])
+            "This program is a launcher, not a runner. Start the launcher yourself: it may set the runner up on this "
+            "PC. Then add the runner's own program with Pick program. An older release may still hold that program. "
+            "Details: not a runner rbench can fly: no D3D12SDKVersion export"), found["reason"])
         self.assertEqual(found["reason"].split(" Details: ")[1], inspect_exe.inspect(launcher)["reason"])
         with self.assertRaises(library.Refused) as caught:
             library.add_picked(self.cfg, launcher)
@@ -1060,9 +1060,8 @@ class Releases(ServerBase):
         with self.assertRaises(library.Refused) as caught:
             library.add_release(self.cfg, REPO)
         self.assertTrue(str(caught.exception).startswith(
-            "This file holds no runner program, only a launcher. Pick the release's main Windows zip (Download "
-            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
-            "alder-win64/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export"), caught.exception)
+            "This file holds no runner program, only a launcher. %s Details: alder-win64/launcher.exe: not a runner "
+            "rbench can fly: no D3D12SDKVersion export" % inspect_exe.RUN_LAUNCHER), caught.exception)
         self.assertTrue(self.staging_empty())
 
     def refused_release(self, entries, **options):
@@ -1097,21 +1096,32 @@ class Releases(ServerBase):
         self.assertIn("alder/launcher.exe: not a runner rbench can fly: no D3D12SDKVersion export", details)
         self.assertEqual(code, "refused")
 
+    def test_a_release_whose_main_zip_holds_a_launcher_and_tools(self):
+        # Live: since its last versions such a release's launcher makes the runner from the game's files on the PC.
+        # The zip was the main one, and the refusal told the user to pick the main one.
+        other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
+        text, code = self.refused_release([("alder/AlderLauncher.exe", other), ("alder/tools/pack.exe", other),
+                                           ("alder/tools/spruce.exe", other)])
+        plain, details = text.split(" Details: ")
+        self.assertEqual(plain, "This file holds a launcher, but no runner program of a kind rbench can fly. Start the "
+                                "launcher yourself: it may set the runner up on this PC. Then add the runner's own "
+                                "program with Pick program. An older release may still hold that program.")
+        self.assertEqual((details.count("no D3D12SDKVersion export"), code), (3, "refused"))
+
     def test_a_zip_with_an_updater_only(self):
         # Live: a release's update zip. It holds an updater and nothing else.
         other = pe_builder.build_pe(imports=["kernel32.dll", "user32.dll"], subsystem=2)
         text, code = self.refused_release([("update/alder-updater.exe", other), ("update/notes.txt", b"constructed")])
         self.assertTrue(text.startswith(
-            "This file holds no runner program, only an updater. Pick the release's main Windows zip (Download "
-            "release), or the runner's own program in the folder where it is installed (Pick program). Details: "
-            "update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
+            "This file holds no runner program, only an updater. Add another Windows zip of the release if it has one "
+            "(Download release), or pick the runner's own program in the folder where it is installed (Pick program). "
+            "Details: update/alder-updater.exe: not a runner rbench can fly: no D3D12SDKVersion export"), text)
         self.assertEqual(code, "refused")
 
     def test_a_zip_without_any_program(self):
         text, code = self.refused_release([("update/notes.txt", b"constructed")])
-        self.assertEqual(text, "This file holds no program at all. Pick the release's main Windows zip (Download "
-                         "release), or the runner's own program in the folder where it is installed (Pick program). "
-                         "Details: it holds no .exe")
+        self.assertEqual(text, "This file holds no program at all. %s Details: it holds no .exe"
+                         % inspect_exe.OTHER_ZIP)
         self.assertEqual(code, "refused")
 
     def test_the_details_name_the_program_the_first_sentence_is_about(self):

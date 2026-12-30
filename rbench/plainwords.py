@@ -7,10 +7,11 @@ checks.json keeps every check as its proof: what was expected, what was found, t
 wrong and what to do next, without the check's name, a variable or a line of the runner's log. This module adds
 that: for a check with the status fail, warn or unknown,
 
-    plain(check) -> {"headline": "...", "advice": "..." or ""}
+    plain(check, warm) -> {"headline": "...", "advice": "..." or ""}
 
 and `short_evidence(text)`, the evidence cut to what a page can show: no colour codes, no folder of the user's
-profile, and not longer than EVIDENCE_CHARS.
+profile, and not longer than EVIDENCE_CHARS. warm says whether the run flew the warm lap: what helps against shaders
+that were built in the measured lap depends on it (warm_advice).
 
 The sentences are per check id and status (WORDS); a check without its own gets one from its group and its
 status, so that a new check never shows a blank. They name no runner. Standard library only.
@@ -37,7 +38,10 @@ NOTHING_TO_DO = "Nothing to do: the runner's log does not say it, so the result 
 # can stay open although the log has its line (runner.nvprofile).
 LEFT_OPEN = "Nothing to do: the result stands with this left open."
 RUN_AGAIN = "Run again."
+# Shaders were still built in the measured lap. The first is for a run without the warm lap; one that flew it, or whose
+# record does not say, is told only what helps in either case (warm_advice).
 WARM_LAP = "Switch on the warm lap, or run again now that the shaders are built."
+WARM_LAP_WAS_ON = "Run again now that the shaders are built."
 SAME_SETTINGS = "The result stands, but compare it only with runs made the same way."
 # What hook.pack expects of a run flown by VIrage's flight file (checks_api writes it). plain() knows such a check
 # by these words, because the sentences of a hook pack name a thing that run never had.
@@ -329,9 +333,15 @@ def _only_unseen(observed):
     return bool(parts) and all("of the frames never reached the screen" in part for part in parts)
 
 
-def plain(check):
+def warm_advice(advice, warm):
+    """An advice as it fits the run: nobody is told to switch on a warm lap that was on. warm is True, False or None
+    (not known). Every other advice comes back as it is, also one that an older rbench kept with a run."""
+    return WARM_LAP_WAS_ON if advice == WARM_LAP and warm is not False else advice
+
+
+def plain(check, warm=None):
     """{"headline", "advice"} for a check dict (id, status, expected, observed, evidence). A passed check has the
-    headline "" (there is nothing to say)."""
+    headline "" (there is nothing to say). warm: whether its run flew the warm lap (warm_advice)."""
     check = check if isinstance(check, dict) else {}
     check_id = str(check.get("id") or "")
     status = str(check.get("status") or "")
@@ -419,4 +429,4 @@ def plain(check):
     headline = re.sub(r"(?<!\.)\.\.(?!\.)", ".", headline)
     if status == "unknown" and not advice:
         advice = NOTHING_TO_DO
-    return {"headline": headline, "advice": advice}
+    return {"headline": headline, "advice": warm_advice(advice, warm)}

@@ -741,10 +741,10 @@ class AdvancedReviewFixes(unittest.TestCase):
         timed = "A timed run is not set against the run or the build before it: choose a run as the base."
         self.assertIn('TIMED_ALONE = "%s"' % timed, engine)
         self.assertIn('const TAPE_TIMED = ["%s",' % timed, extra)
-        self.assertIn('why.append("The base run is %s: Compare would leave it out." % _verdict_words(', engine)
-        self.assertIn("const TAPE_BEFORE = [/^The base run is (.+): Compare would leave it out\\.$/,", extra)
+        self.assertIn('why.append("The base run %s: Compare would leave it out." % _verdict_words(', engine)
+        self.assertIn("const TAPE_BEFORE = [/^The base run (.+): Compare would leave it out\\.$/,", extra)
         self.assertIn('"A timed run is not set against the run before it."', extra)
-        self.assertIn('"The run before is $1: Compare would leave it out."', extra)
+        self.assertIn('"The run before $1: Compare would leave it out."', extra)
 
     def test_a_run_with_a_file_rbench_cannot_use_says_so_in_the_charts_place(self):
         """The engine answers such a run 404 with one sentence and `unusable`. The run is there: its row stays

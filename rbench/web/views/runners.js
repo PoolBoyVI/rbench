@@ -959,7 +959,9 @@
           const ok = await RB.confirm("Clear the shader cache?", "The next run of this runner builds its pipelines again (a slower first start).", "Clear cache");
           if (!ok) return;
           const answer = await RB.api.post(`/api/runners/${enc(runner.id)}/clear-cache`);
-          RB.toast("good", `${RB.bytes(answer.bytes_freed)} freed`);
+          // It lies in the Recycle Bin (rbench cannot tell when Windows asked and deleted it for good instead).
+          RB.toast("good", answer.bytes_freed ? `Cache cleared: ${RB.bytes(answer.bytes_freed)}. Empty the Recycle Bin `
+            + "to get the space back." : "There was no cache to clear");
           await RB.loadRunners();
           RB.render();
         }, "ghost"),

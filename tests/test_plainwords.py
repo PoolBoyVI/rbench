@@ -35,7 +35,7 @@ class Headlines(unittest.TestCase):
         self.assertEqual(words["headline"], "The runner took a setting from somewhere other than this run's preset: "
                                             "gamma=22 comes from GENR_GAMMA, which this run did not set.")
         self.assertIn("then run again", words["advice"])
-        words = plainwords.plain(PIPELINES)
+        words = plainwords.plain(PIPELINES, warm=False)
         self.assertEqual(words["headline"], "The game was still building shaders during the measured lap, which "
                                             "changes the frame times.")
         self.assertEqual(words["advice"], "Switch on the warm lap, or run again now that the shaders are built.")
@@ -43,6 +43,17 @@ class Headlines(unittest.TestCase):
         self.assertEqual(words["headline"], "The camera did not stay on the route: 24 of 60 camera samples are off "
                                             "the route, the farthest 0.08 m from it at 1.0 s (tolerance 0.05 m).")
         self.assertIn("Run again.", words["advice"])
+
+    def test_a_run_that_flew_the_warm_lap_is_not_told_to_switch_it_on(self):
+        # Live: a run with the warm lap still built shaders in the measured lap, and was told to switch it on.
+        for check_id in ("clean.pipelines", "clean.dropped_draws", "clean.hitches"):
+            check = {"id": check_id, "status": "fail"}
+            for warm, advice in ((True, "Run again now that the shaders are built."),
+                                 (None, "Run again now that the shaders are built."),     # true in either case
+                                 (False, "Switch on the warm lap, or run again now that the shaders are built.")):
+                with self.subTest(check=check_id, warm=warm):
+                    self.assertEqual(plainwords.plain(check, warm)["advice"], advice)
+        self.assertEqual(plainwords.plain(CAMERA, True), plainwords.plain(CAMERA, False), "about another matter")
 
     def test_every_known_check_reads_as_a_sentence_and_names_no_check(self):
         for check_id, by_status in plainwords.WORDS.items():
@@ -303,6 +314,16 @@ class InTheReport(unittest.TestCase):
         # checks.json's own words win when it holds them (a later rbench may word a check differently).
         kept = report.check_words(dict(PIPELINES, headline="Kept.", advice="As written."), PASSES)
         self.assertEqual((kept["headline"], kept["advice"]), ("Kept.", "As written."))
+        # But a run whose passes hold a warm lap is not told to switch it on, whether an older rbench kept that
+        # advice in checks.json or none. Without any pass in the record nobody can tell.
+        flown = [dict(PASSES[0], measured=False), dict(PASSES[0], **{"pass": 2})]
+        old = dict(PIPELINES, scope="pass:2", headline="Shaders.", advice="Switch on the warm lap, or run again now "
+                                                                          "that the shaders are built.")
+        for passes, advice in ((flown, "Run again now that the shaders are built."), (PASSES, old["advice"]),
+                               ([], "Run again now that the shaders are built.")):
+            self.assertEqual(report.check_words(old, passes)["advice"], advice)
+            self.assertEqual(report.check_words(PIPELINES, passes)["advice"], advice)
+        self.assertTrue(report._check_lines(old, flown)[0].endswith(") Run again now that the shaders are built."))
         self.assertIsNone(re.search(r"\[[a-z_.]+\]", lines[0]), "no check id in the headline")
 
 

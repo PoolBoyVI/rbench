@@ -3286,6 +3286,26 @@ test("Runners: Remove runner speaks of the Recycle Bin only when it is not refus
     ["good: Runner removed", 0, "My Alder"], "what is said of its saves has its name at once");
 });
 
+test("Runners: a cleared cache lies in the Recycle Bin, so no room is said to be free", async () => {
+  // Live: "4.4 GB freed", and the drive had no more room than before.
+  const world = await updating();
+  world.RB.confirm = async () => true;
+  for (const [bytes, said] of [[4.4e9, "Cache cleared: 4.4 GB. Empty the Recycle Bin to get the space back."],
+                               [0, "There was no cache to clear"]]) {
+    world.answers["/api/runners/alder/clear-cache"] = {bytes_freed: bytes};
+    await world.press("Clear cache");
+    await settle();
+    assert.strictEqual(world.toasts.pop(), "good: " + said);
+  }
+  // So does the old folder after a move of the data, which is made for the room as a rule.
+  const settings = await pressing("settings", {"/api/settings": {updates: {}, defaults: {}, capture: {}}, "/api/hook": {},
+    "/api/runners": [], "/api/setup/welcome": {}, "/api/capture": {}, "/api/vise": {}});
+  let asked = "";
+  settings.RB.confirm = async (_title, words) => { asked = words; return false; };
+  await settings.press("Move");
+  assert.ok(asked.includes("then moves the old folder to the Recycle Bin: empty that to get the space back."), asked);
+});
+
 test("Play: what is said of the saves of a removed runner has the name it had, and goes on", async () => {
   const world = await updating(), posted = [], trouble = lostOf("gone-2", "B1");
   world.answers["/api/state"] = {setup_done: true, fake: false, removed: {"gone-2": "My Gone"}};
@@ -3835,6 +3855,48 @@ test("Compare names the runs that are left out, also one that was never flown", 
   const alone = await pressing("compare", {"/api/compare": {picked: [id(2)], runs: [failed], excluded: [excluded[0]],
                                                              builds: [Object.assign({}, none, {runner: "birch"})]}});
   assert.deepStrictEqual(linesWith(alone, "Comparable", "1 run left out"), ["1 run left out"]);
+});
+
+test("a run that failed is called failed on every page, and an invalid one invalid", async () => {
+  // Live: "invalid" on the chip of a run in Compare, "the run failed" in the list below it.
+  const run = (n, runner, status, verdict) => ({id: `20261201T10${n}000Z-${runner}-a`, runner, build: "b", repeat: 1,
+    status, verdict, build_label: "v1", preset: "a", used: verdict === "valid", fps_mean_of_zones: 30});
+  const runs = [run(1, "alder", "complete", "valid"), run(2, "alder", "failed", "invalid"),
+                run(3, "birch", "aborted", "invalid"), run(4, "birch", "failed", "invalid"),
+                run(5, "spruce", "failed", "invalid"), run(0, "spruce", "complete", "invalid"),
+                run(0, "rowan", "aborted", "invalid")];
+  const words = {alder: "valid", birch: "failed", spruce: "invalid", rowan: "aborted"};    // of a build: all its runs
+  const builds = Object.keys(words).map(runner => ({runner, build: "b", label: runner + " v1", fps: null, zones: [],
+    n_valid: runner === "alder" ? 1 : 0, n_used: runner === "alder" ? 1 : 0, n_runs: 1}));
+  const named = {"/api/runners": Object.keys(words).map(id => ({id, display_name: id, builds: []}))};
+  const world = await pressing("compare", Object.assign({
+    "/api/compare": {picked: runs.map(r => r.id), runs, builds, excluded: []}}, named));
+  const all = (cls, el) => world.under(el).filter(found => found.attrs.class === cls);
+  assert.deepStrictEqual(all("chip").map(chip => wordsOf(all("tag warn", chip)[0] || "")[0]),
+    [undefined, "failed", "aborted", "failed", "failed", "invalid", "aborted"]);
+  // The badges of a table's rows, by its first head.
+  const inRows = (page, head) => page.under().filter(el => el.tag === "table" && wordsOf(el)[0] === head)
+    .map(table => page.under(table).filter(el => el.attrs.class === "badge").map(el => wordsOf(el)[0]));
+  assert.deepStrictEqual(inRows(world, "#")[0], Object.values(words), "the builds");
+  const each = ["valid", "failed", "aborted", "failed", "failed", "invalid", "aborted"];
+  assert.deepStrictEqual(inRows(world, "Runner").filter(row => row.length), [each], "the repeats, as a table");
+  // A build that is ranked keeps its verdict, also when its only run lacks a zone.
+  const short = await pressing("compare", Object.assign({"/api/compare": {picked: [runs[0].id], excluded: [],
+    runs: [Object.assign({}, runs[0], {status: "incomplete"})], builds: builds.slice(0, 1)}}, named));
+  assert.deepStrictEqual(inRows(short, "#")[0], ["valid"]);
+  // Home and Runs, where a figure that is struck through says the same of both.
+  for (const tab of ["home", "results"]) {
+    const page = await pressing(tab, Object.assign({"/api/runs": runs}, named));
+    assert.deepStrictEqual(inRows(page, "Date (UTC)"), [each], tab);
+    assert.deepStrictEqual([...new Set(page.under().filter(el => el.tag === "s").map(el => el.attrs.title))],
+      ["This run does not count: do not use this figure"], tab);
+  }
+  // The run's own page sends nobody to a warm lap that was on.
+  const id = runs[5].id, own = await pressing("results/" + id, Object.assign({"/api/runs": runs, ["/api/runs/" + id]:
+    {summary: Object.assign({warm_lap: true}, runs[5]), verdict: {verdict: "invalid", reasons: ["1 check(s) failed"]},
+     checks: {counts: {fail: 1}, issues: []}}}, named));
+  assert.deepStrictEqual(linesWith(own, "never ranked", "warm lap"),
+    ["This run is shown but never ranked. The lines above say why."]);
 });
 
 test("Home names the build that is not ranked: another one of the same runner may be", async () => {

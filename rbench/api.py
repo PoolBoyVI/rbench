@@ -1285,7 +1285,7 @@ class Api:
     def compare(self, params, query, body):
         body = _need_dict(body)
         picked = self._compare_dirs(body)
-        data = _module("report").compare_data([folder for _id, folder in picked],
+        data = _module("report").compare_page([folder for _id, folder in picked],
                                               include_invalid=_flag(body.get("include_invalid")))
         if isinstance(data, dict):
             data = dict(data, picked=[run_id for run_id, _folder in picked])

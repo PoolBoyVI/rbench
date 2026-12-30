@@ -181,8 +181,8 @@
   // true here. What is looked for are the engine's own words (rbench/advindex.py); a test holds them against it.
   const TAPE_TIMED = ["A timed run is not set against the run or the build before it: choose a run as the base.",
                       "A timed run is not set against the run before it."];
-  const TAPE_BEFORE = [/^The base run is (.+): Compare would leave it out\.$/,
-                       "The run before is $1: Compare would leave it out."];
+  const TAPE_BEFORE = [/^The base run (.+): Compare would leave it out\.$/,
+                       "The run before $1: Compare would leave it out."];
   /** A change as "Newest runs" says it: the engine's, with those two sentences in the list's own words. */
   X.tapeChange = change => !change || !Array.isArray(change.why) ? change : Object.assign({}, change, {
     why: change.why.map(said => said === TAPE_TIMED[0] ? TAPE_TIMED[1] : String(said).replace(...TAPE_BEFORE))});

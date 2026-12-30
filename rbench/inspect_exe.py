@@ -421,17 +421,22 @@ NO_SETTINGS = ("This program does not read the settings rbench gives a runner, s
 # A timed run records any program that is running with a window (timed.py): it needs no runner in the library.
 TIMED_RUN = ('You can still measure it: start the game yourself and record a timed run on the Run tab, under "%s".'
              % TIMED_CARD)
-# The two ways to the runner's own program, the nearer one first: for a program that was picked, and for a zip.
+# The ways to the runner's own program, the nearer one first: for a program that was picked; for a zip, which may well
+# be the release's main one, so nobody is told to take that; and where a launcher was found: some releases hold only
+# that, and it makes the runner's program on the user's PC.
 OWN_PROGRAM = ("Pick the runner's own program in the folder where it is installed (Pick program), or add the "
                "release's main Windows zip (Download release).")
-MAIN_ZIP = ("Pick the release's main Windows zip (Download release), or the runner's own program in the folder where "
-            "it is installed (Pick program).")
+OTHER_ZIP = ("Add another Windows zip of the release if it has one (Download release), or pick the runner's own "
+             "program in the folder where it is installed (Pick program).")
+RUN_LAUNCHER = ("Start the launcher yourself: it may set the runner up on this PC. Then add the runner's own program "
+                "with Pick program. An older release may still hold that program.")
 # What a program that is no runner is, told by a word in its file name: (the word, one of them, several of them).
 # No runner is known by its name here; these are the words publishers use for what comes with a runner. Where the
 # name tells nothing, the processor the program is made for may.
+_LAUNCHER = ("a launcher", "launchers")
 _KINDS = (("unins", "an uninstaller", "uninstallers"), ("install", "an installer", "installers"),
           ("setup", "an installer", "installers"), ("updat", "an updater", "updaters"),
-          ("launch", "a launcher", "launchers"))
+          ("launch",) + _LAUNCHER)
 _32_BIT = ("a 32-bit program", "32-bit programs")
 _OTHER_PROCESSOR = ("a program for another kind of processor", "programs for another kind of processor")
 
@@ -474,7 +479,8 @@ def _listed(words):
 def _no_runner(refused, one):
     """The sentence for programs none of which is a runner: what they are, where their names or processors tell.
     rbench knows no runner by name, so a program that nothing is known of is only said not to be of a kind rbench
-    can fly. A program for another processor may be a build of a runner: it is said to be that, not to be none."""
+    can fly; a launcher beside such programs is named, because the advice is about it. A program for another
+    processor may be a build of a runner: it is said to be that, not to be none."""
     if one:
         if not refused or refused[0].get("machine") is None:
             return "This file is not a program rbench can read."
@@ -488,7 +494,9 @@ def _no_runner(refused, one):
         return "This file holds no program at all."
     kinds = [_kind(found) for found in refused]
     if not all(kinds):
-        return "This file holds no runner program of a kind rbench can fly."
+        launchers = kinds.count(_LAUNCHER)
+        return "This file holds %sno runner program of a kind rbench can fly." % (
+            "%s, but " % _LAUNCHER[launchers > 1] if launchers else "")
     counts = {}
     for kind in kinds:
         counts[kind] = counts.get(kind, 0) + 1
@@ -511,7 +519,8 @@ def refusal_words(detections, one=False):
         return {"cause": "late", "headline": LATE, "advice": TIMED_RUN}
     if "settings" in causes:
         return {"cause": "settings", "headline": NO_SETTINGS, "advice": TIMED_RUN}
-    return {"cause": "none", "headline": _no_runner(refused, one), "advice": OWN_PROGRAM if one else MAIN_ZIP}
+    return {"cause": "none", "headline": _no_runner(refused, one), "advice": RUN_LAUNCHER
+            if _LAUNCHER in map(_named_kind, refused) else OWN_PROGRAM if one else OTHER_ZIP}
 
 
 def with_details(plain, details):

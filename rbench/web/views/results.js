@@ -10,7 +10,8 @@
   const enc = RB.enc;
 
   const filters = {runner: "", preset: "", verdict: "", q: ""};
-  const VERDICTS = [["", "All verdicts"], ["valid", "valid"], ["valid_with_warnings", "valid with warnings"], ["invalid", "invalid"]];
+  const VERDICTS = [["", "All verdicts"], ["valid", "valid"], ["valid_with_warnings", "valid with warnings"],
+                    ["invalid", "invalid or failed"]];
   const CLASS_WORDS = {blocking: "must match", caveat: "should match", information: "information"};
 
   // The comparison's chosen runs live in the session (Compare reads them).
@@ -136,7 +137,8 @@
       unknown.length ? h("details", {class: "mt8"},
         h("summary", {class: "sub small"}, `${RB.plural(unknown.length, "check")} could not be decided`),
         h("div", {class: "mt8"}, unknown.map(line))) : null,
-      verdict.verdict === "invalid" ? h("p", {class: "note mt8"}, "An invalid run is shown but never ranked. The checks above say why; most can be avoided with a warm lap or a fresh start.") : null);
+      verdict.verdict === "invalid" ? h("p", {class: "note mt8"},
+        "This run is shown but never ranked. The lines above say why.") : null);
   }
 
   function zonesCard(detail) {

@@ -671,6 +671,7 @@ class Contract(unittest.TestCase):
         data = self.ok("POST", "/api/compare", {"runs": [ALDER_RUN, BIRCH_RUN], "include_invalid": False})
         keys(self, data, "schema", "runs")
         self.assertEqual(data["schema"], "rbench-compare-1")
+        self.assertEqual([run.get("status") for run in data["runs"]], ["complete", "complete"])  # for the page's chips
         latest = self.ok("POST", "/api/compare", {})
         self.assertTrue(latest["picked"])
 
