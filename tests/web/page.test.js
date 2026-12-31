@@ -5434,40 +5434,21 @@ test("Runners: what a build left is removed, and the keys go to the next line, t
   }
 });
 
-/** Whether a key that is pressed on this button, or held down on it (repeat), does there what it does. */
-const pressedOn = (button, key, repeat) => {
-  let stopped = false;
-  for (const fn of button.heard.keydown || []) fn({key, repeat, preventDefault() { stopped = true; }});
-  return !stopped;
-};
-
-test("Play: Enter that is held down opens the menu and starts nothing, a new press does", async () => {
-  // Held for half a second it repeats: the menu has the keys on its Play by then, and the game started.
-  const world = await playMenu(savesOf({main: savedOf("The Bridge", 27), choice: "main"}));
-  const pressed = (key, repeat) => pressedOn(world.inMenu("Play"), key, repeat);
-  assert.deepStrictEqual([pressed("Enter", true), pressed("Enter", false)], [false, true]);
-  assert.ok(pressed("Tab", true), "Shift and Tab held down go on to the button before it");
-});
-
-test("Open launcher, and Launcher under More: Enter that is held down opens the dialog and presses nothing in it",
-  async () => {
-    // Held for two seconds it opened the launcher's folder 45 times, or looked for a launcher again and again.
-    const known = {name: "my-launcher.exe", tag: null, copy: false};
-    const world = await launching(known, {info: Object.assign({bytes: null, holds: null, older: false}, known),
-                                          open: askOf({offer: inZip(LAUNCHER)})});
-    for (const [words, first] of [["Launcher", "Open folder"], ["Open launcher", "Cancel"]]) {
-      await world.press(words);
-      const button = world.inDialog(first);
-      assert.deepStrictEqual([pressedOn(button, "Enter", true), pressedOn(button, "Enter", false)], [false, true], words);
-      world.RB.closeModal();
-    }
-  });
-
-test("Open launcher: Enter that is held down starts the launcher once, on the card and from the dialog", async () => {
-  // Held for two seconds it started it 46 times: when the dialog closes, the card's button has the keys again.
-  const world = await launching({name: "my-launcher.exe", tag: null, copy: false}, {});
-  const pressed = (key, repeat) => pressedOn(world.button("Open launcher", world.cards()[0]), key, repeat);
-  assert.deepStrictEqual([pressed("Enter", true), pressed("Enter", false), pressed("Tab", true)], [false, true, true]);
+test("Enter that is held down on a button or a link presses it once", async () => {
+  // Seen: it opened a runner's folder 46 times in two seconds, started its launcher as often, and started the game from
+  // the menu of Play, which has the keys on its Play by then.
+  const {document, RB} = await openCards([["alder", ["a1"]]]);
+  const pressed = (tag, key, repeat) => {
+    const target = Object.assign(RB.h(tag), {tagName: tag.toUpperCase()});
+    let stopped = false;
+    for (const fn of document.heard.keydown) fn({key, repeat, target, preventDefault() { stopped = true; }});
+    return !stopped;
+  };
+  for (const tag of ["button", "a"]) {
+    assert.deepStrictEqual([pressed(tag, "Enter", true), pressed(tag, "Enter", false)], [false, true], tag);
+    assert.ok(pressed(tag, "ArrowDown", true), "other keys go on as long as they are held");
+  }
+  for (const tag of ["input", "textarea", "summary"]) assert.ok(pressed(tag, "Enter", true), tag);
 });
 
 test("Play: it starts the default build of the moment it is pressed, which the card names", async () => {

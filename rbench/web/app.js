@@ -384,6 +384,11 @@
       else if (unseen) { ev.preventDefault(); ev.stopPropagation(); }
     }, true);
   }
+  // Enter held down on a button presses it again and again: it opened a runner's folder 46 times in two seconds, and
+  // started the game from the menu of Play, which has the keys by then. On buttons and links only a new press counts.
+  document.addEventListener("keydown", ev => {
+    if (ev.repeat && ev.key === "Enter" && ["BUTTON", "A"].includes(ev.target.tagName)) ev.preventDefault();
+  });
   RB.modal = (content, opts = {}) => {
     const back = document.getElementById("modalBack");
     const before = document.activeElement;

@@ -897,10 +897,6 @@
     const mine = ++asked, page = window.location.hash;
     return () => mine === asked && !dialogOpen() && window.location.hash === page;
   };
-  // Enter held down on such a button goes on pressing in the dialog, and started the game from the menu of Play: on the
-  // button that has the keys there only a new press counts. So it does on the card's Open launcher, which starts a
-  // program without a dialog, and has the keys again when its dialog closes.
-  const NEW_PRESS = {onkeydown: ev => { if (ev.repeat && ev.key === "Enter") ev.preventDefault(); }};
 
   // ------------------------------------------------------------------ Play and its saves
 
@@ -1054,7 +1050,7 @@
       const answer = await actOnSave(runner.id, saves, {action: "play", build, save, start});
       close();
       startTask(answer, () => `Play: ${RB.nameOf(runner.id)}`);
-    }, "primary", NEW_PRESS);
+    }, "primary");
     const row = (choice, state, first) => {
       const listed = choice.from.length > 1 || !!choice.from[0].hint;
       let at = 0, folder = null, said = PICK_ONE;
@@ -1251,7 +1247,7 @@
       + (offer.kind === "file" ? sizeOf(item.bytes) : "");
     const pick = several ? RB.select("Launcher", programs.map((item, i) => [i, labelOf(item)]), 0,
       value => { picked = programs[Number(value)]; }) : null;
-    const cancel = RB.button("Cancel", () => close(), "ghost", NEW_PRESS);
+    const cancel = RB.button("Cancel", () => close(), "ghost");
     close = RB.modal(h("div", null, h("h1", null, title),
       gone ? h("p", null, "rbench does not find ", fileName(gone), " where it was. ",
         ask.copy ? "An update" : "Its drive may be off, an update",
@@ -1329,7 +1325,7 @@
       h("p", {class: "note mt12"}, "A game you start there plays on the launcher's own save. To go on with that save "
         + "here, quit the game, press Play and pick it there."),
       h("div", {class: "row end mt12"},
-        RB.action("Open folder", () => postLauncher(runner.id, {action: "folder"}), "ghost", NEW_PRESS),
+        RB.action("Open folder", () => postLauncher(runner.id, {action: "folder"}), "ghost"),
         RB.action("Use another", () => { close(); return openLauncher(runner, startTask, true); }, "ghost"),
         RB.action("Remove", remove, "ghost danger"),
         RB.button("Close", () => close(), "primary"))),
@@ -1380,7 +1376,7 @@
     const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
       {title: "Play your own game with this runner: pick the save, or go on with the last one"}) : null;
     const launch = library ? RB.action("Open launcher", () => openLauncher(runner, startTask), "",
-      Object.assign({title: "Starts the runner's own launcher, a program from the runner's project"}, NEW_PRESS)) : null;
+      {title: "Starts the runner's own launcher, a program from the runner's project"}) : null;
     const launcherMore = library ? RB.action("Launcher", () => launcherInfo(runner, startTask), "ghost hidden") : null;
     const buildsButton = RB.button("Builds", ev => {
       const open = buildsBox.classList.toggle("hidden") === false;
