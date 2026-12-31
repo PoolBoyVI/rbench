@@ -839,8 +839,8 @@ again", and "Load this page again" does it.
 size) that it needs. The box comes from the runner, not from rbench: read it and answer it there.
 
 - *The box asks for an NVIDIA setting.* Try "Apply NVIDIA profile" first, best before the first start: press "Builds" on
-  the runner's card (Runners), and the button is in the build's row. rbench says what came of it, also when this build
-  has no such command.
+  the runner's card (Runners), and the button is below the build. rbench says what came of it, also when this build has
+  no such command.
 - *That did not help, the box's own button does not work, and the box names a command.* Quit the runner and run the
   command yourself: on the runner's card press "Open folder", open `hosts` and in it the folder of the build, where the
   runner's program is, type `cmd` in the address bar of that window, press Enter, and type the command as the box

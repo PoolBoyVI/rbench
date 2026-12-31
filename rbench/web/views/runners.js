@@ -927,7 +927,8 @@
       const newer = Boolean(update && update.available);
       const wanted = [newer ? {release: "release", rebuild: "source", "picked-changed": "picked"}[update.kind] : null, kind]
         .find(name => mainActions[name]) || "release";
-      if (wanted !== mainKind) {
+      // Not under a dialog, which may give the keys back to it: it changes when the dialog has closed.
+      if (wanted !== mainKind && !(mainButton && dialogOpen())) {
         const keys = mainButton && mainButton === document.activeElement;
         mainKind = wanted;
         fill(main, mainButton = mainActions[wanted]());

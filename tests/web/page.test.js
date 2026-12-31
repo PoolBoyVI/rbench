@@ -3557,6 +3557,21 @@ test("Runners: a change in another window shows at once, but under a dialog only
   assert.deepStrictEqual([world.cards().length, world.keys()], [2, "Play, birch"]);
 });
 
+test("Runners: a card's first button changes only after a dialog, which gives the keys back to it", async () => {
+  // Seen: Play was slow to open its menu, Update was pressed on another card meanwhile and ended under the menu.
+  const cards = offer => [["alder", ["a1"]], ["birch", ["b1"], {source: {kind: "github-source", repo: "example/birch"},
+    update: {checked_utc: "x", kind: "release", available: offer, results: [{kind: "release", available: offer}]}}]];
+  const world = await openCards(cards("v2.0.0"));
+  world.of("birch", "Update").focus();
+  world.RB.modal(world.RB.h("div", null, world.RB.button("Cancel")));
+  world.has(cards(null));
+  await world.hears("runners_changed");
+  world.RB.closeModal();
+  assert.strictEqual(world.keys(), "Update, birch");
+  await world.time.tick(100);
+  assert.deepStrictEqual([world.keys(), world.of("birch", "Update"), world.stays()], ["Rebuild, birch", undefined, true]);
+});
+
 test("Runners: a new name shows on the whole page, also in the box of a task and in what a build left", async () => {
   const site = {source: {kind: "github-release", repo: "forge.example.org/example/alder"}};
   const named = name => [["alder", ["a1"], Object.assign({display_name: name}, site)], ["birch", ["b1"]]];
@@ -3768,7 +3783,16 @@ test("a double click on the button of a dialog opens it, and its second press do
     assert.deepStrictEqual([press(inside, 1), press(inside, 2)], ["true,true", "true,true"]);
     assert.deepStrictEqual([press(beside, 1), open()], ["true,true", false], "one click beside it closes it as ever");
   }
-  assert.strictEqual(press(inside, 2), "true,true", "without a dialog every press counts");
+  // The last dialog was closed by a click: the second press of a double click comes down on the page, on a card's
+  // Update for example. It does nothing there; the next one counts, and so does a double click without a dialog.
+  assert.deepStrictEqual([press(inside, 2), press(inside, 3), press(inside, 1), press(inside, 2)],
+    ["false,false", "false,false", "true,true", "true,true"]);
+  // A question is answered with a double click: the dialog that it was asked from is there again, under the second.
+  world.RB.modal(world.RB.h("div", null, inside));
+  const answer = world.RB.modal(world.RB.h("div"));
+  press(inside, 1);
+  answer();
+  assert.deepStrictEqual([press(inside, 2), press(inside, 1)], ["false,false", "true,true"]);
 });
 
 test("Setup, First runner: a task goes on when the dialog it was started in is closed", async () => {

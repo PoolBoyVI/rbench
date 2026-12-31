@@ -359,11 +359,12 @@
   const modals = [];
   // A double click on the button that opens a dialog: its second press comes down on whatever the dialog has there, or
   // beside it, where a click closes it. It was meant for neither: it does nothing, and the keys stay where they are.
-  let unseen = false;                                    // a dialog was opened, and no new press was made since
+  // The same for the page when a dialog closes: a card's button that lay below its Cancel began an update.
+  let unseen = false;                                    // a dialog came or went, and no new press was made since
   for (const type of ["mousedown", "click"]) {
     document.addEventListener(type, ev => {
       if (!(ev.detail > 1)) unseen = false;
-      else if (unseen && modals.length) { ev.preventDefault(); ev.stopPropagation(); }
+      else if (unseen) { ev.preventDefault(); ev.stopPropagation(); }
     }, true);
   }
   RB.modal = (content, opts = {}) => {
@@ -382,6 +383,7 @@
       if (i < 0) return;
       modals.splice(i, 1);
       box.remove();
+      unseen = true;
       const top = modals[modals.length - 1];
       if (top) top.box.hidden = false; else { back.classList.remove("open"); notify({type: "closed", data: {}}); }
       if (opts.onClose) opts.onClose();
