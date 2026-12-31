@@ -39,7 +39,7 @@ from . import advcache, export, fileio, logcheck, memory, presets, report, scena
 
 INDEX_SCHEMA = "rbench-advanced-index-1"
 INDEX_NAME = "index.jsonl"
-ENTRY = 1                           # raised when an entry's content changes: an older file is made again
+ENTRY = 2                           # raised when an entry's content changes: an older file is made again
 SOURCES = ("run.json", "results.json", "checks.json", "runner.log", "scenario.jsonl", "memory.jsonl",
            "presentmon-frames.csv")
 CHECK_EVERY_S = 3.0                 # the runs folder is looked at this often at most, however many requests come

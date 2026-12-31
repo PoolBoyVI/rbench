@@ -41,6 +41,7 @@ BIRCH_RUN = "20261102T093000Z-birch-a"
 DESIGN_TABLE = [
     ("GET", "/api/state"), ("GET", "/api/setup"), ("POST", "/api/setup/<step>"), ("GET", "/api/readiness"),
     ("GET", "/api/runners"), ("GET", "/api/runners/running"), ("GET", "/api/runners/leftovers"),
+    ("GET", "/api/runners/caches"),
     ("POST", "/api/runners/inspect"), ("POST", "/api/runners"), ("POST", "/api/runners/check-updates"),
     ("GET", "/api/github/releases"), ("GET", "/api/github/file-hosts"), ("POST", "/api/github/source-plan"),
     ("GET", "/api/lab/builds"),
@@ -287,7 +288,7 @@ class Contract(unittest.TestCase):
         by_id = {item["id"]: item for item in data}
         for item in data:
             keys(self, item, "id", "display_name", "kind", "profile", "color", "source", "builds", "default_build",
-                 "update", "cache_bytes", "nvprofile")
+                 "update", "nvprofile")
             for build in item["builds"]:
                 keys(self, build, "key", "label", "exe_sha256", "added_utc")
         self.assertEqual(by_id[self.runner]["kind"], "library")
@@ -308,6 +309,10 @@ class Contract(unittest.TestCase):
         found = self.ok("GET", "/api/runners/leftovers")["leftovers"]
         self.assertGreater(found[0].pop("bytes"), 12)
         self.assertEqual(found, [{"id": "spruce", "repo": "example/Spruce", "name": "Spruce", "in_library": False}])
+
+    def case_runners_caches(self):
+        self.assertEqual(set(self.ok("GET", "/api/runners/caches")["caches"]),
+                         set(self.env.library.runner_ids(self.env.cfg)))
 
     def case_runners_inspect(self):
         data = self.ok("POST", "/api/runners/inspect", {"path": self.exe})
@@ -1373,6 +1378,32 @@ class JobsAndTasks(unittest.TestCase):
                 self.assertEqual((code, data["error"]["message"]), (
                     409, "%s is not possible while a timed run is on" % what))
 
+    def test_the_list_of_runners_does_not_wait_until_the_caches_are_counted(self):
+        # Live: 213,000 files, counted twice for each answer: half a second, on each page that asks for the runners.
+        added, _exe = self.env.add_runner("alder")
+        runner, library = added["runner"], self.env.library
+        pe_builder.write_file(os.path.join(library.cache_dir(self.env.cfg, runner), "pipelines.bin"), b"c" * 1000)
+        with mock.patch.object(library, "_folder_bytes", side_effect=AssertionError("counted")):
+            for method, path, body in (("GET", "/api/runners", None), ("GET", "/api/setup", None),
+                                       ("PUT", "/api/runners/%s" % runner, {"display_name": "My Alder"})):
+                self.assertEqual(self.env.call(method, path, body)[0], 200, path)
+        caches = lambda: self.env.call("GET", "/api/runners/caches")[1]["caches"]             # noqa: E731
+        self.assertEqual(caches(), {runner: 1000})
+        # A benchmark does not share the drive with the count; afterwards what the game wrote is counted too.
+        held = lock.RunLock(self.env.cfg["work_dir"])
+        held.acquire({"runner": runner})
+        self.addCleanup(held.release)
+        with mock.patch.object(lock, "owner_alive", return_value=True), \
+                mock.patch.object(library, "_folder_bytes", side_effect=AssertionError("counted")):
+            self.assertIsNone(caches())
+        pe_builder.write_file(os.path.join(library.cache_dir(self.env.cfg, runner), "more.bin"), b"c" * 500)
+        held.release()
+        self.assertEqual(caches(), {runner: 1500})
+        # One that this window has started counts from its first moment, before it has the lock.
+        task = self.env.registry.start_task("play", tasks.simulated(seconds=60))
+        self.addCleanup(self.env.registry.cancel_task, task)
+        self.assertIsNone(caches())
+
     def test_every_window_hears_that_a_runner_was_changed_or_removed(self):
         # The end of a task tells of what it added; a name, a default build and a removal came with no word.
         added, _exe = self.env.add_runner("alder")
@@ -1381,9 +1412,13 @@ class JobsAndTasks(unittest.TestCase):
         for method, path, body, code in (("PUT", runner, {"display_name": "My Alder"}, 200),
                                          ("PUT", runner, {"default_build": added["build"]}, 200),
                                          ("PUT", runner, {"default_build": "no-such"}, 404),
+                                         ("POST", runner + "/clear-cache", None, 200),
+                                         ("POST", build + "/nvprofile", None, 200),
                                          ("DELETE", build, None, 200), ("DELETE", build, None, 404),
                                          ("DELETE", runner, None, 200), ("DELETE", runner, None, 404)):
-            with self.subTest(method=method, path=path, body=body):
+            with self.subTest(method=method, path=path, body=body), \
+                    mock.patch.dict(self.env.cfg, fake=not path.endswith("nvprofile")), \
+                    mock.patch.object(self.env.library, "apply_nvprofile", return_value={"state": "set"}):
                 before = self.env.emitter.seq
                 self.assertEqual(self.env.call(method, path, body)[0], code)
                 self.assertEqual([(event["type"], event["data"]) for event in self.env.emitter.replay(before)],

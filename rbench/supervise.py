@@ -126,6 +126,7 @@ class Outcome:
     finished_passes: list = field(default_factory=list)
     events: int = 0
     flags: list = field(default_factory=list)
+    in_front_instead: list = field(default_factory=list)    # what had the front in the game's place, each once
     timeline: dict = field(default_factory=dict)
     exit_code: int = None
     hwnd: int = None
@@ -424,6 +425,37 @@ class Supervisor:
             self.asking_since = now
             self.next_ask = now + self.timing.front_retry_s
 
+    def _ask_again(self, now):
+        """The game is in the world, and its first flight begins in some seconds. A window that had come to the front
+        and has lost it since is asked for once more until then, because rbench stopped looking when it came. Not
+        earlier: a start can take many minutes, in which the user may be at work in another program."""
+        if not self.bring_to_front or self.hwnd is None or self.asking_since is not None \
+                or winutil.is_foreground(self.hwnd):
+            return
+        self.log("the runner's window has lost the front since it came there: asking again until the first flight "
+                 "starts; in front: %s" % self._in_front()[0])
+        self.asking_since = self.next_ask = now
+
+    def _in_front(self):
+        """What has the front in the game's place (winutil.who_is_in_front). The log names a program; run.json, which
+        the checks read, only says that it was one: a run's checks may be passed on."""
+        try:
+            return winutil.who_is_in_front(self.hwnd)
+        except Exception as error:              # a look at other programs' windows must not end a flight
+            return "not known (%s)" % type(error).__name__, False
+
+    def _not_in_front(self, text):
+        """The warning that the game is not in front, with what is."""
+        words, program = self._in_front()
+        self.log("WARNING %s; in front: %s" % (text, words))
+        words = "another program (harness.log names it)" if program else words
+        if words not in self.outcome.in_front_instead:
+            self.outcome.in_front_instead.append(words)
+
+    def _window_state(self):
+        state = winutil.window_state(self.hwnd)
+        return state if winutil.is_foreground(self.hwnd) else "%s; in front: %s" % (state, self._in_front()[0])
+
     def _stop_asking(self, when):
         """The first flight starts (or the run ends): a window that is still not in front is recorded, and from here
         on the flight's own looks (_check_foreground) say how it is."""
@@ -431,8 +463,8 @@ class Supervisor:
             return
         self.asking_since = None
         if not winutil.is_foreground(self.hwnd):
-            self.log("WARNING Windows did not bring the runner's window to the front before %s; a game that is not in "
-                     "front presents differently" % when)
+            self._not_in_front("Windows did not bring the runner's window to the front before %s; a game that is not "
+                               "in front presents differently" % when)
             self.outcome.flags.append("not_foreground")
 
     def _check_foreground(self, label, look_inside=False):
@@ -441,7 +473,7 @@ class Supervisor:
         if not self.bring_to_front or self.hwnd is None:
             return
         if not winutil.is_foreground(self.hwnd):
-            self.log("WARNING %s: the runner's window is not the foreground window" % label)
+            self._not_in_front("%s: the runner's window is not the foreground window" % label)
             if "lost_foreground" not in self.outcome.flags:
                 self.outcome.flags.append("lost_foreground")
         try:
@@ -473,8 +505,7 @@ class Supervisor:
                     self.log("frames are recorded since the runner's window was %s" % self.recording_helped)
                     self.outcome.flags.append("window_put_right")
             elif size == 0:
-                self.log("WARNING no frame has been recorded yet; the runner's window: %s"
-                         % winutil.window_state(self.hwnd))
+                self.log("WARNING no frame has been recorded yet; the runner's window: %s" % self._window_state())
                 if self.recording_help and self.flight_look is None and self.hwnd is not None:
                     self.recording_helped, action = self.recording_help.pop(0)
                     self.log("the runner's window is %s" % self.recording_helped)
@@ -487,7 +518,7 @@ class Supervisor:
             self.flight_look = None
             size = self._frame_file_size()
             if size is not None and size == self.flight_started_bytes:
-                self.log("the runner's window: %s" % winutil.window_state(self.hwnd))
+                self.log("the runner's window: %s" % self._window_state())
                 return self._end("nothing_recorded", "%s: not one frame was recorded in the first %.0f s of the "
                                  "flight, so the run was stopped early. Windows did not put the game's picture on the "
                                  "screen; run again, and leave the game alone while it starts" % (
@@ -554,6 +585,7 @@ class Supervisor:
             self.log("plugin anchored: the game is in the world%s" % (
                 " (%d accept(s) sent)" % getattr(self.input, "accepts", 0) if self.traits.presses_accept else ""))
             self._emit("world_reached", seconds=round((now - self.started) * timing.speed, 1), accepts=self._accepts())
+            self._ask_again(now)
             return None
         if self.phase == "session":
             if (kind, name) != ("finish", "session"):
@@ -591,7 +623,7 @@ class Supervisor:
                 self.flight_look = now + timing.recording_still_s
             self._stop_asking("the first flight")
             if self.pass_index == 0 and self.bring_to_front and self.hwnd is not None:
-                self.log("the runner's window: %s" % winutil.window_state(self.hwnd))
+                self.log("the runner's window: %s" % self._window_state())
             self._check_foreground(label + " flight start")
             if self.on_flight is not None:
                 try:

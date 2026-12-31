@@ -7,6 +7,7 @@ built: git, rustup and cargo are never started here."""
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -125,6 +126,22 @@ class Preflight(ToolsBase):
         self.assertIn("10.0.26100.0", found["tools"]["dxc"])
         self.assertEqual([item["name"] for item in found["items"]],
                          ["git", "rustup", "msvc", "dxc", "disk", "toolchain"])
+
+    def test_what_was_found_is_text_for_the_user(self):
+        # Live: the dialog showed "disk: 15971524608, enough free space".
+        low = "%s GB free on the library's drive; a build needs at least 5 GB"
+        for free, shown in ((15971524608, ("14.8 GB", "enough free space", True)),
+                            (5 << 30, ("5.0 GB", "enough free space", True)),
+                            ((5 << 30) - (1 << 29), (None, low % "4.5", False)),
+                            ((5 << 30) - 1, (None, low % "4.9", False)),            # never "5.0 GB, at least 5 GB"
+                            (None, (None, "the free space could not be read", True))):
+            with self.subTest(free=free), mock.patch.object(source_build, "_free_bytes", return_value=free):
+                found = source_build.preflight(self.cfg, "1.98.1", self.env, run_vswhere=False)
+                items = {item["name"]: (item["found"], item["detail"], item["ok"]) for item in found["items"]}
+                self.assertEqual((items["disk"], found["free_bytes"]), (shown, free))
+                for name, (what, detail, _ok) in items.items():
+                    self.assertIsInstance(what, (str, type(None)), name)
+                    self.assertIsInstance(detail, str, name)
 
     def test_missing_tools_are_named_with_their_installers(self):
         env = {"PATH": os.path.join(self.root, "empty"), "USERPROFILE": os.path.join(self.root, "nobody")}
@@ -380,6 +397,182 @@ class RuntimeAskedFor(unittest.TestCase):
         self.assertIsNotNone(self.refusal(newer, target))
         pe_builder.write_file(beside, pe_builder.d3d12_core_pe(NEWER))
         self.assertIsNone(self.refusal(newer, target))
+
+
+def locked(**needs):
+    """A Cargo.lock in which each of these packages of the project (some_name: some-name) needs those named for it."""
+    return "version = 4\n" + "".join(
+        '\n[[package]]\nname = "%s"\nversion = "0.1.0"\ndependencies = [\n%s]\n'
+        % (name.replace("_", "-"), "".join(' "%s",\n' % need for need in wanted)) for name, wanted in needs.items())
+
+
+def crate(name, more=""):
+    return '[package]\nname = "%s"\nversion = "0.1.0"\n%s' % (name, more)
+
+
+class WhoseScript(unittest.TestCase):
+    """Only the build scripts of the runner and of what it needs run in its build: what another one of the project
+    brings is not there. Each project is looked at as before the clone, file by file, and as a checkout."""
+
+    BRINGS = 'fn main() {\n    copy("vendor/D3D12", out.join("D3D12"));\n}\n'
+    PLAIN = "fn main() {}\n"
+    # The runner needs render, which needs paint, and its build script a crate that lies in crates/helper. The viewer is
+    # another program of the same workspace, and the launcher has a workspace of its own, with a crate named render too.
+    PROJECT = dict(with_files(agility=EXPORT % NEWER), **{
+        "Cargo.toml": '[workspace]\nmembers = ["apps/*", "crates/*"]\n\n[workspace.dependencies]\n'
+                      'render = { path = "crates/render" }\n'
+                      'help = { path = "crates/helper", package = "build-help" }\n',
+        "Cargo.lock": locked(larp=["render", "build-help", "winres 0.1.0"], render=["paint"], paint=[], build_help=[],
+                             viewer=["some-agility-sdk"], some_agility_sdk=[])
+        + '\n[[package]]\nname = "winres"\nversion = "0.1.0"\nsource = "registry+https://example.org"\n',
+        "apps/larp/Cargo.toml": crate("larp", "\n[target.'cfg(windows)'.dependencies]\nrender.workspace = true\n\n"
+                                              '[build-dependencies]\nhelp.workspace = true\nwinres = "0.1"\n'),
+        "apps/viewer/Cargo.toml": crate("viewer"), "apps/viewer/build.rs": PLAIN, "apps/viewer/src/main.rs": PLAIN,
+        "crates/render/Cargo.toml": crate("render", '\n[dependencies]\npaint = { path = "../paint" }\n'),
+        "crates/render/build.rs": PLAIN, "crates/render/src/lib.rs": "",
+        "crates/paint/Cargo.toml": crate("paint"), "crates/paint/src/lib.rs": "",
+        "crates/helper/Cargo.toml": crate("build-help"), "crates/helper/src/lib.rs": 'pub fn icon() { copy("a.ico"); }',
+        "launcher/Cargo.toml": '[workspace]\nmembers = ["app", "crates/render"]\n',
+        "launcher/app/Cargo.toml": crate("launcher"), "launcher/app/build.rs": PLAIN,
+        "launcher/crates/render/Cargo.toml": crate("render"), "launcher/crates/render/build.rs": PLAIN,
+    })
+
+    def both(self, more):
+        """Whether the project with these files is refused; the same before the clone and in the checkout."""
+        files = {path: text for path, text in dict(self.PROJECT, **more).items() if text is not None}
+        root = tempfile.mkdtemp(prefix="rb-src-whose-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for path, text in files.items():
+            pe_builder.write_file(os.path.join(root, *path.split("/")), text)
+        self.read = []
+        site = mock.Mock(tree=lambda *_: [{"path": path, "type": "blob"} for path in files],
+                         file_at=lambda _repo, _commit, path, *_: self.read.append(path) or files[path].encode("utf-8"))
+        with mock.patch.object(github, "site", return_value=site):
+            before = source_build.remote_files(REPO, TAG_COMMIT)
+        self.found = (before, source_build.local_files(root))
+        said = [source_build.runtime_refusal(found, "apps/larp/build.rs", "no-such-folder", REPO, "v0.7.6")
+                for found in self.found]
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(len(self.read), len(set(self.read)), "a file is asked for once")
+        return bool(said[0])
+
+    def test_a_script_of_another_program_brings_the_runner_nothing(self):
+        # Live: a build was offered, because the launcher of the project (a workspace of its own) names "d3d12" in its
+        # build script. After the build the runner would have been refused.
+        for more in ({}, {"launcher/app/build.rs": self.BRINGS}, {"apps/viewer/build.rs": self.BRINGS},
+                     {"launcher/crates/render/build.rs": self.BRINGS},
+                     {"launcher/larp/build.rs": self.BRINGS, "launcher/larp/Cargo.toml": crate("larp")},
+                     {"apps/viewer/build/copy.rs": self.BRINGS}, {"tools/pack/copy.rs": self.BRINGS,
+                                                                 "tools/pack/Cargo.toml": crate("pack")},
+                     {"apps/viewer/build.rs": 'include!("../../crates/paint/src/bring.rs");',
+                      "crates/paint/src/bring.rs": self.BRINGS}):
+            with self.subTest(more=more):
+                self.assertTrue(self.both(more))
+        # The Cargo.toml files that tell it are read for a runtime that rbench does not have, and only then.
+        self.both({"tools/pack/copy.rs": self.BRINGS, "tools/pack/Cargo.toml": crate("pack")})
+        plain = [path for path in self.read if path in ("Cargo.toml", "tools/pack/Cargo.toml")]
+        self.assertEqual((plain, "tools/pack/copy.rs" in self.read, "crates/paint/Cargo.toml" in self.read),
+                         (["Cargo.toml", "tools/pack/Cargo.toml"], False, False))
+        self.assertFalse(self.both({AGILITY: EXPORT % 620}))
+        self.assertNotIn("Cargo.toml", self.read)
+
+    def test_a_script_that_can_run_may_bring_it(self):
+        help_it = 'fn main() {\n    %s\n}\n' + BUILD_RS
+        for more in ({"apps/larp/build.rs": BUILD_RS + self.BRINGS}, {"crates/render/build.rs": self.BRINGS},
+                     {"crates/paint/build.rs": self.BRINGS},                    # what it needs needs it
+                     {"crates/render/steps/copy.rs": self.BRINGS},
+                     {"src/render/build.rs": self.BRINGS, "src/render/Cargo.toml": crate("render"),
+                      "Cargo.toml": self.PROJECT["Cargo.toml"].replace("crates/render", "src/render")},
+                     {"vendor/x64/D3D12Core.dll": "MZ"}, {"launcher/D3D12/D3D12Core.dll": "MZ"},
+                     # The crate that the script calls, by the name it has for it: its folder has another one.
+                     {"apps/larp/build.rs": help_it % "help::bring();", "crates/helper/src/lib.rs": self.BRINGS},
+                     {"crates/helper/src/bring.rs": self.BRINGS}, {"crates/helper/src/lib.rs": None},
+                     # A file of a program that is not built, which the runner's script takes in.
+                     {"apps/larp/build.rs": BUILD_RS + '#[path = "../viewer/build/copy.rs"] mod copy;',
+                      "apps/viewer/build/copy.rs": self.BRINGS},
+                     # One that takes in the file beside it, which no script names.
+                     {"apps/larp/build.rs": BUILD_RS + '#[path = "../viewer/common.rs"] mod common;',
+                      "apps/viewer/common.rs": "mod copy;", "apps/viewer/copy.rs": self.BRINGS},
+                     {"Cargo.lock": locked(larp=["render", "agility-files"], render=[], agility_files=[])}):
+            with self.subTest(more=more):
+                self.assertFalse(self.both(more))
+        # A crate that the called one needs, and calls by a name of its own.
+        lock = self.PROJECT["Cargo.lock"].replace('name = "build-help"\nversion = "0.1.0"\ndependencies = [\n',
+                                                  'name = "build-help"\nversion = "0.1.0"\ndependencies = [\n "deep",\n')
+        deep = {"Cargo.lock": lock + locked(deep=[]).partition("\n")[2],
+                "apps/larp/build.rs": help_it % "help::bring();",
+                "crates/helper/Cargo.toml": crate("build-help", '\n[dependencies]\n'
+                                                                'nick = { path = "../deep", package = "deep" }\n'),
+                "crates/helper/src/lib.rs": "pub fn bring() { nick::bring() }"}
+        for folder, text, refused in (("deep", self.BRINGS, False), ("deep", self.PLAIN, True),
+                                      ("other", self.PLAIN, False)):            # which folder it is cannot be told
+            with self.subTest(folder=folder, text=text):
+                self.assertEqual(self.both(dict(deep, **{"crates/%s/Cargo.toml" % folder: crate("deep"),
+                                                         "crates/%s/src/lib.rs" % folder: text})), refused)
+
+    def test_the_mark_that_some_editors_put_before_a_text(self):
+        # cargo skips it; rbench found no package in such a file.
+        marked = {path: "\ufeff" + self.PROJECT[path] for path in ("apps/larp/Cargo.toml", "apps/larp/build.rs")}
+        self.assertTrue(self.both(marked))
+        self.assertEqual([source_build.analyse_sources(found)["package"] for found in self.found], ["larp"] * 2)
+
+    def test_a_path_that_git_cannot_hold_ends_the_look(self):
+        # A site can list any text: nothing lies above "/", and the look for a Cargo.toml went on there for ever.
+        steps = []
+
+        def dirname(path, real=posixpath.dirname):
+            steps.append(path)
+            self.assertLess(len(steps), 100, "it does not end")
+            return real(path)
+
+        for path in ("/evil/x.rs", "//x.rs", "/x.rs"):
+            for there, found in (({"Cargo.toml"}, "Cargo.toml"), (set(), None)):
+                steps.clear()
+                with self.subTest(path=path), mock.patch.object(posixpath, "dirname", dirname):
+                    self.assertEqual(source_build._manifest_of(path, there), found)
+
+    def test_a_crate_that_cannot_be_told_counts_as_before(self):
+        brings = {"apps/viewer/build.rs": self.BRINGS}
+        for more in ({"apps/viewer/Cargo.toml": None}, {"apps/viewer/Cargo.toml": "[package\n"},
+                     {"apps/viewer/Cargo.toml": "package = 5\n"}, {"apps/viewer/Cargo.toml": "[package]\nname = [1]\n"},
+                     {"apps/viewer/Cargo.toml": "a = " + "[" * 5000},
+                     {"Cargo.lock": locked(viewer=[])}, {"Cargo.lock": "version = 4\n[[package]\n"},
+                     {"Cargo.lock": "package = [1]\n"}, {"Cargo.lock": locked(larp=["gone"])}):
+            with self.subTest(more=str(more)[:60]):
+                self.assertFalse(self.both(dict(brings, **more)))
+        # Two folders with a crate of a name that the runner needs: which one is meant is not said, or both are.
+        other = {"launcher/crates/render/build.rs": self.BRINGS}
+        by_path = crate("larp", '\n[target."cfg(windows)".dependencies]\nrender = { path = "..\\\\..\\\\%s" }\n')
+        silent = {"Cargo.toml": "[workspace]\n", "apps/larp/Cargo.toml": crate("larp", '\n[dependencies]\nx = "1"\n')}
+        self.assertFalse(self.both(dict(other, **silent)))
+        self.assertFalse(self.both(dict(other, **{"Cargo.lock": self.PROJECT["Cargo.lock"] + '\n[[package]]\n'
+                                                  'name = "render"\nversion = "0.2.0"\n'})))
+        for folder, refused in (("Launcher\\\\crates\\\\render", False), ("crates\\\\render", True)):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.both(dict(other, **dict(silent, **{"apps/larp/Cargo.toml": by_path % folder}))),
+                                 refused)
+        # The top folder holds a crate of the project itself, which the runner needs.
+        self.assertFalse(self.both({"build.rs": self.BRINGS, "Cargo.toml": crate("render", "\n[workspace]\n"),
+                                    "apps/larp/Cargo.toml": crate("larp", '\n[dependencies]\nrender.path = "../.."\n'),
+                                    "crates/render/Cargo.toml": None, "crates/render/build.rs": None}))
+
+    def test_names_of_libraries_for_the_linker_bring_nothing(self):
+        late = 'println!("cargo:rustc-link-arg-bins=/DELAYLOAD:%s.dll"%s);'
+        loop = '    for name in %s {\n        %s\n    }\n'
+        for listed, line in (('["d3d11", "d3d12", "dwmapi"]', late % ("{name}", "")),
+                             ('["d3d12", "dxgi"].iter()', late % ("{}", ", name")),
+                             ('&["d3d12"]', 'println!("cargo::rustc-link-lib={name}");\n' + late % ("{name}", ""))):
+            with self.subTest(listed=listed):
+                self.assertTrue(self.both({"apps/larp/build.rs": BUILD_RS.replace(
+                    "}\n", loop % (listed, line) + "}\n")}))
+        # A list of folders to copy looks the same, up to what is done with it.
+        for line in ('copy(name, out.join(name));', late % ("{name}", "") + ' copy(name, out.join(name));',
+                     late % ("{}", ", bring(name)"), 'if name != "dxgi" { copy(name, out.join(name)); }'):
+            with self.subTest(line=line):
+                self.assertFalse(self.both({"apps/larp/build.rs": BUILD_RS.replace(
+                    "}\n", loop % ('["d3d12", "dxgi"]', line) + "}\n")}))
+        self.assertFalse(self.both({"apps/larp/build.rs": BUILD_RS.replace("}\n", loop % (
+            '["d3d12", "dxgi"]', late % ("{name}", "")) + '    copy("d3d12", out);\n}\n')}))
 
 
 class ServerBase(ToolsBase):

@@ -610,9 +610,10 @@ class Removal(Base):
         added, _ = self.add()
         cache = library.cache_dir(self.cfg, added["runner"])
         pe_builder.write_file(os.path.join(cache, "pipelines.bin"), b"c" * 1000)
-        self.assertEqual(library.list_runners(self.cfg)[0]["cache_bytes"], 1000)
+        self.assertEqual(library.cache_sizes(self.cfg), {added["runner"]: 1000})
         self.assertEqual(library.clear_cache(self.cfg, added["runner"]), {"bytes_freed": 1000})
         self.assertEqual(self.trash.items, [cache])
+        self.assertEqual(library.cache_sizes(self.cfg), {added["runner"]: 0})
         self.assertEqual(library.clear_cache(self.cfg, added["runner"]), {"bytes_freed": 0})
 
     def test_a_live_run_is_found_at_the_data_root_when_the_library_moved(self):

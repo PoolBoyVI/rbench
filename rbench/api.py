@@ -65,6 +65,7 @@ ROUTES = (
     ("GET", "/api/runners", "runners_list"),
     ("GET", "/api/runners/running", "runners_running"),
     ("GET", "/api/runners/leftovers", "runners_leftovers"),
+    ("GET", "/api/runners/caches", "runners_caches"),
     ("POST", "/api/runners/inspect", "runners_inspect"),
     ("POST", "/api/runners", "runners_add"),
     ("POST", "/api/runners/check-updates", "runners_check_updates"),
@@ -772,7 +773,7 @@ class Api:
                           "color": color, "source": {"kind": definition.kind},
                           "builds": [{"key": definition.build_key, "label": runners.build_label(definition),
                                       "kind": definition.kind, "exe_sha256": None, "added_utc": None}],
-                          "default_build": definition.build_key, "update": None, "cache_bytes": None,
+                          "default_build": definition.build_key, "update": None,
                           "nvprofile": {}})
         return found
 
@@ -802,6 +803,12 @@ class Api:
     def runners_leftovers(self, params, query, body):
         """What builds from source left behind without adding anything (library.source_leftovers), with its size."""
         return {"leftovers": _module("library").source_leftovers(self.cfg)}
+
+    def runners_caches(self, params, query, body):
+        """How large each runner's shader cache is now (library.cache_sizes). null while a game runs: a benchmark does
+        not share the drive with the count, and the game may be writing into its cache."""
+        plays = self.busy() is not None or self.registry.running(kinds=("timed", "play"))
+        return {"caches": None if plays else _module("library").cache_sizes(self.cfg)}
 
     def runners_inspect(self, params, query, body):
         body = _need_dict(body)
@@ -959,8 +966,8 @@ class Api:
         raise ApiError("not_found", "no runner %r in the library" % runner_id)
 
     def _runners_changed(self, runner_id):
-        """Tell every open window of a new name, another default build or a removal. What a task adds they hear of at
-        the task's end."""
+        """Tell every open window of a new name, another default build, what became of an NVIDIA profile, an emptied
+        cache or a removal. What a task adds they hear of at the task's end."""
         self.emitter("runners_changed", runner=runner_id)
 
     def runner_put(self, params, query, body):
@@ -1007,6 +1014,7 @@ class Api:
     def runner_clear_cache(self, params, query, body):
         self._library_runner(params["id"])
         result = _module("library").clear_cache(self.cfg, params["id"])
+        self._runners_changed(params["id"])
         return {"bytes_freed": result.get("bytes_freed", 0)}
 
     def runner_nvprofile(self, params, query, body):
@@ -1017,7 +1025,9 @@ class Api:
         if self.fake:
             state, text = library.nvprofile_text(3)
             return {"code": 3, "state": state, "text": text, "simulated": True}
-        return library.apply_nvprofile(self.cfg, params["id"], params["key"], owner_hwnd=self._owner())
+        result = library.apply_nvprofile(self.cfg, params["id"], params["key"], owner_hwnd=self._owner())
+        self._runners_changed(params["id"])
+        return result
 
     def runner_play(self, params, query, body):
         firstrun = _module("firstrun")

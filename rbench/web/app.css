@@ -98,6 +98,8 @@ p{margin:0 0 8px}
 .btn.danger{border-color:var(--crit)}
 .btn.small{padding:4px 10px;font-size:12.5px;white-space:nowrap;flex:none}
 .btn[disabled],.btn[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+/* pressed, and what it does is on its way */
+.btn[aria-busy="true"]{cursor:progress}
 .seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--line);border-radius:9px;padding:2px;flex-wrap:wrap}
 .seg button{background:none;border:0;border-radius:7px;padding:5px 12px;color:var(--text-2);cursor:pointer;font-size:13px}
 .seg button[aria-pressed="true"]{background:var(--surface-3);color:var(--text)}
@@ -220,13 +222,21 @@ footer{max-width:1280px;margin:0 auto;padding:0 24px 32px;color:var(--text-3);fo
 .tasks{scroll-margin-top:74px}
 .grid > *{min-width:0}
 .field > select{max-width:100%}
-.check > select{flex:none;max-width:260px}
+.check > select{flex:none;max-width:330px}
 .check > .switch{flex:none}
 .chip[aria-pressed="true"]{border-color:var(--text-3)}
 .chip:hover{background:var(--surface-3)}
 .task{margin-top:12px}
 .tasks > .task:first-child{margin-top:0}
 .rcard .kv{grid-template-columns:120px 1fr}
+/* The builds of a runner: the row of buttons below a build is as wide as what is seen of the table (cqw) and stays
+   there when the table is moved sideways, so that no button lies outside of the card. */
+.builds{container-type:inline-size}
+.builds th,.builds td{padding-left:6px;padding-right:6px}
+.builds th{white-space:normal}
+.builds tr:has(+ .acts) td{border-bottom:0}
+.builds .acts td{padding-top:0}
+.builds .acts .row{position:sticky;left:6px;width:calc(100cqw - 12px);gap:4px 6px}
 .row.tight{gap:6px}
 .lab-score{text-align:right;line-height:1.2}
 .lab-score b{display:block;font-size:20px}

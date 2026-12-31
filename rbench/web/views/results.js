@@ -116,18 +116,21 @@
       return h("div", {class: "check"}, RB.icon(kind, 16), h("div", {class: "t"},
         h("div", null, `${c.headline}${where}`),
         c.advice ? h("div", {class: "muted small"}, c.advice) : null,
-        h("details", {class: "mt4"}, h("summary", {class: "sub small"}, "Details"),
-          h("p", {class: "small muted break"}, RB.counted(c.details || "")))));
+        c.details ? h("details", {class: "mt4"}, h("summary", {class: "sub small"}, "Details"),
+          h("p", {class: "small muted break"}, RB.counted(c.details))) : null));
     };
+    // How a run ended that failed or was stopped is told like a check: what it recorded quotes logs.
+    const ended = detail.failure || {};
     const flagCheck = all.find(c => c.id === "run.flags" && c.status !== "pass");
     const flagsCovered = Boolean(flagCheck);
     // With a single flag that check says it whole, so the verdict's warning about the same flag is left out; with
-    // several it only counts them, and the warning stays.
+    // several it only counts them (or tells of two as one, plainwords.py), and the warnings stay.
     const flagTexts = flagCheck && !String(flagCheck.observed || "").includes("; ") ? (detail.flags || []).map(f => f.text) : [];
     return h("section", {class: "card"}, h("div", {class: "card-h"}, h("h2", null, "Checks"),
         h("span", {class: "sub small"}, `${counts.pass || 0} passed, ${RB.plural(counts.warn || 0, "warning")}, `
           + `${counts.fail || 0} failed${counts.unknown ? ", " + counts.unknown + " could not be decided" : ""}`)),
-      (verdict.reasons || []).map(r => RB.statusLine("crit", r)),
+      (verdict.reasons || []).map(r => r === ended.reason ? line(Object.assign({status: "fail"}, ended))
+        : RB.statusLine("crit", r)),
       issues.length ? issues.map(line)
         : checks.present === false ? h("p", {class: "sub"}, "This run has no checks.") : h("p", {class: "sub"}, "No check failed or warned."),
       // The checks above already say these in plain words: a count with the checks' internal names, and a flag
@@ -184,8 +187,15 @@
     return box;
   }
 
-  function histogramCard(ctx, id, color) {
+  function histogramCard(ctx, id, detail, color) {
     const box = slot();
+    // A run that was analysed and has no measured zone has no frames to show: nothing to ask for. One that rbench did
+    // not get to analyse, because it was ended or the PC went down, or whose analysis failed, may have them.
+    if (!(detail.zones || []).length && (detail.files || []).some(f => f.name === "results.json")
+        && !(detail.flags || []).some(f => f.flag === "analysis_failed")) {
+      return h("section", {class: "card"}, h("h2", null, "Frame-time distribution"),
+        h("p", {class: "sub mt8"}, "No frames were measured."));
+    }
     fill(box, h("section", {class: "card"}, h("h2", null, "Frame-time distribution"), RB.loading()));
     RB.api.get(`/api/runs/${enc(id)}/histogram`).then(hist => {
       if (!ctx.alive) return;
@@ -252,7 +262,7 @@
       labCard(detail, id),
       RB.shots.runCard(sum.id || id, detail.screenshots),
       h("div", {class: "mt16"}, framesCard(ctx, id, detail, color)),
-      h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, color), conditionsCard(detail)),
+      h("div", {class: "grid g2 mt16"}, histogramCard(ctx, id, detail, color), conditionsCard(detail)),
       h("div", {class: "mt16"}, filesCard(id, detail)));
   }
 

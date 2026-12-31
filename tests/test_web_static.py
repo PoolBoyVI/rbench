@@ -491,6 +491,21 @@ class ReviewFixes(unittest.TestCase):
         self.assertIn("aria-disabled", action)
         self.assertIn('.btn[aria-disabled="true"]', read("app.css"))
 
+    def test_the_buttons_of_a_build_stay_inside_the_card(self):
+        # "Remove" lay outside of it at every width of the window, and showed only after the table was moved sideways.
+        css = read("app.css")
+        self.assertIn("container-type:inline-size", block_after(css, "\n.builds{", "}"))
+        row = block_after(css, "\n.builds .acts .row{", "}")
+        self.assertIn("position:sticky;left:6px;width:calc(100cqw - 12px)", row, "as wide as what is seen, and there")
+        self.assertIn("\n.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}", css, "a second line if needed")
+        # A button that is pressed waits for its answer: it is not forbidden.
+        self.assertLess(css.index('.btn[aria-disabled="true"]{'), css.index('.btn[aria-busy="true"]{cursor:progress}'))
+
+    def test_the_list_of_builds_on_the_run_tab_shows_a_release_to_its_end(self):
+        # "v3.2.2 (release, exe 1bf8047d) (default)" is 300 px wide and was cut at 260.
+        found = re.search(r"\n\.check > select\{flex:none;max-width:(\d+)px\}", read("app.css"))
+        self.assertGreaterEqual(int(found.group(1)), 320)
+
     def test_the_task_panel_is_built_once(self):
         panel = block_after(read("app.js"), "RB.taskPanel = (ctx, taskId, opts = {}) => {", "\n  };\n")
         draw = block_after(panel, "const draw = () => {", "\n    };\n")
@@ -1313,11 +1328,13 @@ class SecondRealPc(unittest.TestCase):
             return ["%s: %s" % (name, found) for name in js_files() for found in re.findall(pattern, read(name))]
 
         timers, repeats = lines(r"\.every\((?!\(?[\w, ]*\)? =>)[^\n]*"), lines(r"setInterval\([^\n]*")
-        self.assertEqual(len(timers), 4, timers)
+        self.assertEqual(len(timers), 5, timers)
         self.assertEqual(sorted(line for line in repeats if ".alive) fn(); }, ms);" not in line),
                          ["app.js: setInterval(() => { if (!RB.reconnecting()) RB.refreshState(); }, 30000);"], repeats)
         self.assertIn("ctx.every(1000, () => { if (RB.live.job && RB.live.job.stop) draw(); });", run)
         self.assertIn('ctx.every(5000, () => { if (mode === "idle") idle(); });', view)
+        self.assertIn("if (!known && !RB.reconnecting() && !(RB.data.app && RB.data.app.busy)) countCaches();",
+                      block_after(read("views/runners.js"), "ctx.every(30000, () => {", "\n    });"))
 
     def test_an_old_page_says_that_rbench_was_closed_or_started_again(self):
         """A page left open said "Reconnecting" for ever, whether rbench was closed, had been started again and

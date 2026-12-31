@@ -357,6 +357,15 @@
 
   // Dialogs stack: a confirmation asked from inside a dialog hides that dialog until it is answered.
   const modals = [];
+  // A double click on the button that opens a dialog: its second press comes down on whatever the dialog has there, or
+  // beside it, where a click closes it. It was meant for neither: it does nothing, and the keys stay where they are.
+  let unseen = false;                                    // a dialog was opened, and no new press was made since
+  for (const type of ["mousedown", "click"]) {
+    document.addEventListener(type, ev => {
+      if (!(ev.detail > 1)) unseen = false;
+      else if (unseen && modals.length) { ev.preventDefault(); ev.stopPropagation(); }
+    }, true);
+  }
   RB.modal = (content, opts = {}) => {
     const back = document.getElementById("modalBack");
     const before = document.activeElement;
@@ -367,6 +376,7 @@
     back.classList.add("open");
     const entry = {box};
     modals.push(entry);
+    unseen = true;
     const close = () => {
       const i = modals.indexOf(entry);
       if (i < 0) return;
@@ -376,6 +386,7 @@
       if (top) top.box.hidden = false; else { back.classList.remove("open"); notify({type: "closed", data: {}}); }
       if (opts.onClose) opts.onClose();
       if (before && before.focus && before.isConnected) before.focus();
+      else if (!top) document.getElementById("main").focus({preventScroll: true});      // its button went meanwhile
     };
     entry.close = close;
     const first = box.querySelector("[autofocus], button, input, select, textarea, [tabindex='0']");
@@ -441,6 +452,11 @@
     if (mine < listTaken) return RB.data.runners;
     listTaken = mine;
     const had = new Set((RB.data.runners || []).map(r => r.color));
+    // A runner that is gone has its last name here, until the state of the app says it too (RB.removedName).
+    for (const r of RB.data.runners || []) {
+      if (!RB.data.app || runners.some(now => now.id === r.id)) continue;
+      RB.data.app.removed = Object.assign({[r.id]: r.display_name || r.id}, RB.data.app.removed);
+    }
     RB.data.runners = runners;
     // A colour lent to a runner outside the library that the library has now given to one of its own goes back:
     // the borrower is lent another at its next use.
@@ -1069,15 +1085,17 @@
   // built once: a progress event changes its text, bar and log in place, so Cancel keeps the keyboard focus and a
   // screen reader hears only the short status line (aria-live), not the whole panel again. Cancel becomes Dismiss
   // when the task ends (the focus moves along when Cancel had it). opts.answer: the user waits for the sentence at
-  // the end, so the log goes when it is there.
+  // the end, so the log goes when it is there. opts.title: a text, or a function that gives it: it is asked again when
+  // the runners were read anew, because one of them may have another name.
   RB.taskPanel = (ctx, taskId, opts = {}) => {
+    const titleOf = kind => (typeof opts.title === "function" ? opts.title() : opts.title) || RB.taskWords(kind);
     const statusIcon = h("span", {class: "row"});
     const what = h("b");
     const counts = h("span", {class: "sub small"});
     const status = h("span", {class: "row", role: "status", "aria-live": "polite"}, statusIcon, what, counts);
     const fillBar = h("div");
     const bar = h("div", {class: "prog mt8", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100,
-                          "aria-label": opts.title || RB.taskWords(opts.kind)}, fillBar);
+                          "aria-label": titleOf(opts.kind)}, fillBar);
     const log = h("div", {class: "log short mt8", hidden: true});
     const message = h("p", {class: "small mt8", hidden: true});
     const cancel = RB.action("Cancel", async () => {
@@ -1102,8 +1120,8 @@
       const running = task.status === "running";
       const kind = running ? "busy" : task.status === "ok" ? "good" : task.status === "cancelled" ? "info" : "crit";
       if (kind !== shownKind) { statusIcon.replaceChildren(icon(kind, 16)); shownKind = kind; }
-      const words = [opts.title || RB.taskWords(task.kind), running ? "running" : RB.words(task.status)].join(": ");
-      if (what.textContent !== words) what.textContent = words;
+      const title = titleOf(task.kind), words = [title, running ? "running" : RB.words(task.status)].join(": ");
+      if (what.textContent !== words) { what.textContent = words; bar.setAttribute("aria-label", title); }
       // A finished task says what it fetched, not a part of a total that was only an estimate.
       const amount = [share !== null ? (!running && task.status === "ok" ? RB.bytes(p.bytes) : `${RB.bytes(p.bytes)} of ${RB.bytes(p.total)}`) : null,
                       num(p.compiled) ? `${p.compiled} compiled` : null].filter(Boolean).join(", ");
@@ -1140,7 +1158,7 @@
       }
     };
     draw();
-    ctx.on(batch => { if (batch.some(ev => ev.data && ev.data.task === taskId)) draw(); });
+    ctx.on(batch => { if (batch.some(ev => ev.type === "runners" || ev.data && ev.data.task === taskId)) draw(); });
     return box;
   };
   // The running tasks of these kinds; with recentMs also those that ended that recently, so a screen drawn again after
@@ -1158,7 +1176,7 @@
     return RB.tasksRunning().concat(recent)
       .filter(task => !kinds || kinds.includes(task.kind))
       .map(task => RB.taskPanel(ctx, task.id, Object.assign({kind: task.kind}, panelOpts,
-        typeof opts.title === "function" ? {title: opts.title(task)} : null)));
+        typeof opts.title === "function" ? {title: () => opts.title(task)} : null)));
   };
 
   // ------------------------------------------------------------------ host dialogs (design 7.3.10)

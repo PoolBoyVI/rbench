@@ -443,8 +443,8 @@ def _public_source(source):
 
 def list_runners(cfg):
     """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
-    color, source, builds: [{key, label, kind, exe_sha256, added_utc, ...}], default_build, update, cache_bytes,
-    nvprofile, unavailable_since}]."""
+    color, source, builds: [{key, label, kind, exe_sha256, added_utc, ...}], default_build, update, nvprofile,
+    unavailable_since}]. How large the caches are is asked apart (cache_sizes): that takes time."""
     found = []
     for runner_id in runner_ids(cfg):
         try:
@@ -460,10 +460,15 @@ def list_runners(cfg):
             "kind": "library", "profile": record.get("profile"), "color": record.get("color"),
             "source": _public_source(record.get("source")), "detected": record.get("detected") or {},
             "builds": [build_summary(build) for build in builds], "default_build": chosen,
-            "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
+            "update": record.get("update"),
             "nvprofile": record.get("nvprofile") or {}, "unavailable_since": record.get("unavailable_since"),
             "added_utc": record.get("added_utc")})
     return found
+
+
+def cache_sizes(cfg):
+    """{runner id: the bytes of its shader cache}. Counted file by file, and a cache can hold a hundred thousand."""
+    return {runner_id: _folder_bytes(cache_dir(cfg, runner_id)) for runner_id in runner_ids(cfg)}
 
 
 # ---------------------------------------------------------------- ids, names and colours

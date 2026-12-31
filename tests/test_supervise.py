@@ -476,7 +476,9 @@ class FrontTest(unittest.TestCase):
         folder = core_support.temp_dir()
         self.addCleanup(core_support.remove_dir, folder)
         self.front, self.asked, self.lines, self.size, self.over = False, [], [], [0], []
+        self.instead = ("Other.exe", True)
         for name, stand_in in (("find_main_window", lambda pid: 77), ("is_foreground", lambda hwnd: self.front),
+                               ("who_is_in_front", lambda hwnd: self.instead),
                                ("set_foreground", self.ask), ("covering", lambda hwnd, look_inside: self.over)):
             patch = mock.patch.object(winutil, name, side_effect=stand_in)
             patch.start()
@@ -529,6 +531,57 @@ class FrontTest(unittest.TestCase):
         asked = len(self.asked)
         self.look(30)
         self.assertEqual(len(self.asked), asked)
+
+    def test_a_window_that_lost_the_front_again_is_asked_for_before_the_first_flight(self):
+        # Live: the game came to the front, lost it while it loaded, and was not asked for again. Both laps were
+        # flown without the front, and nothing said what had it.
+        self.front = True
+        self.look(1)
+        self.front = False
+        self.look(100)
+        self.assertEqual(len(self.asked), 1, "not while the game loads: the user may be at work elsewhere")
+        self.enter_the_world()
+        self.look(0)
+        self.look(1)
+        self.assertEqual(len(self.asked), 3)
+        self.front = True
+        self.look(1)
+        self.look(1)
+        self.assertEqual(len(self.asked), 3)
+        self.fly()
+        self.assertEqual((self.supervisor.outcome.flags, self.supervisor.outcome.in_front_instead), ([], []))
+        self.assertIn("lost the front since it came there: asking again until the first flight starts; in front: "
+                      "Other.exe", "\n".join(self.lines))
+        self.front = False                  # in the flights it is left alone, as before
+        self.fly()
+        self.look(30)
+        self.assertEqual((len(self.asked), self.supervisor.outcome.flags), (3, ["lost_foreground"]))
+
+    def test_what_is_in_front_instead_is_named_in_the_log_alone(self):
+        self.front = True
+        self.look(1)
+        self.enter_the_world()
+        self.front = False
+        self.fly()
+        self.instead = ("no window", False)
+        self.fly_again()
+        self.fly_again()
+        self.assertEqual(self.supervisor.outcome.in_front_instead,
+                         ["another program (harness.log names it)", "no window"])
+        warned = [line for line in self.lines if "is not the foreground window; in front: " in line]
+        self.assertEqual([line.rpartition("; in front: ")[2] for line in warned],
+                         ["Other.exe"] * 2 + ["no window"] * 4)
+        self.assertTrue([line for line in self.lines if line.startswith("the runner's window: ")
+                         and line.endswith("; in front: Other.exe")], self.lines)
+        # A look that fails is no reason to end the flight.
+        with mock.patch.object(winutil, "who_is_in_front", side_effect=OSError("gone")):
+            self.fly_again()
+        self.assertTrue(self.lines[-1].endswith("; in front: not known (OSError)"), self.lines[-1])
+
+    def fly_again(self):
+        """The last pass once more."""
+        self.supervisor.phase, self.supervisor.pass_index = "passes", len(self.PASSES) - 1
+        self.fly()
 
     def test_a_window_over_the_game_is_named_in_the_log_and_flagged_once(self):
         self.front = True

@@ -76,7 +76,7 @@ def index_lines(path):
         data = handle.read()
     assert b"\r" not in data
     rows = [json.loads(row) for row in data.split(b"\n") if row.strip()]
-    assert rows[0] == {"schema": "rbench-advanced-index-1", "entry": 1}, rows[0]
+    assert rows[0] == {"schema": "rbench-advanced-index-1", "entry": advindex.ENTRY}, rows[0]
     return rows[1:]
 
 
@@ -967,7 +967,7 @@ class TheFile(Runs):
         made_again = ("The list of runs kept by rbench was damaged or made by another version. It is made again "
                       "from the runs.")
         for content, problem in ((b"not the list of runs\n", made_again),
-                                 (good.replace(b'"entry":1', b'"entry":2', 1), made_again),
+                                 (good.replace(b'"entry":%d' % advindex.ENTRY, b'"entry":1', 1), made_again),
                                  (good.replace(b"rbench-advanced-index-1", b"rbench-advanced-index-0", 1), made_again),
                                  (b"", None)):
             with self.subTest(content=content[:40]):

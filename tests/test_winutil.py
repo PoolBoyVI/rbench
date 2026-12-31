@@ -142,6 +142,9 @@ class WindowPlaceTest(unittest.TestCase):
         self.assertIn("400 x 200 at 50, 50", state)
         self.assertRegex(state, r"(?i)python[^;]* \(Static\) over 50 %")
         self.assertNotIn("private words", state)
+        words, _program = winutil.who_is_in_front(0)
+        self.assertTrue(words)
+        self.assertNotIn("private words", words)
         winutil.raise_window(game)
         self.assertTrue(self.is_above(game, cover))
         self.assertNotRegex(winutil.window_state(game), r"\(Static\)")
@@ -165,6 +168,33 @@ class WindowPlaceTest(unittest.TestCase):
 
     def test_a_window_that_is_gone(self):
         self.assertEqual(winutil.window_state(0), "the window is gone")
+
+
+class InFrontTest(unittest.TestCase):
+    """What rbench's log says has the front while the game has not."""
+
+    def words(self, front, kind="Any", owner="Other.exe", game=77):
+        """Windows as this test says it is: the window in front, its class, and its program's file."""
+        def class_name(_hwnd, buffer, _size):
+            buffer.value = kind
+            return len(kind)
+        windows = mock.Mock(spec=["GetForegroundWindow", "GetClassNameW"], GetClassNameW=class_name,
+                            GetForegroundWindow=lambda: front)
+        with mock.patch.object(winutil, "user32", windows), \
+                mock.patch.object(winutil, "_window_pid", side_effect={77: 7, 78: 7, 99: 9, 55: 0}.get), \
+                mock.patch.object(winutil, "process_image", side_effect=lambda pid: owner and "some/folder/" + owner):
+            return winutil.who_is_in_front(game)
+
+    def test_a_program_the_desktop_or_no_window(self):
+        self.assertEqual(self.words(99), ("Other.exe", True))
+        self.assertEqual(self.words(99, owner=None), ("process 9", True))
+        for kind in ("Progman", "WorkerW"):
+            self.assertEqual(self.words(99, kind, "explorer.exe"), ("the desktop", False))
+        self.assertEqual(self.words(99, "Shell_TrayWnd", "explorer.exe"), ("the taskbar", False))
+        self.assertEqual(self.words(78), ("another window of the runner itself", False))
+        for front in (None, 0, 55):                     # 55: a window that has gone since
+            self.assertEqual(self.words(front), ("no window", False))
+        self.assertEqual(self.words(77), ("the game again, a moment later", False))
 
 
 class ClockTest(unittest.TestCase):
