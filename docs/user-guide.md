@@ -106,7 +106,8 @@ One card per runner: its name and colour, where its builds come from (release, s
 build and version, its profile, its cache size, an update badge, and its NVIDIA profile. There "set" and "not set when
 last asked" are what the runner itself said last; "set by rbench" and "not set by rbench" are what "Apply NVIDIA
 profile" did, because not every runner can tell (then the runner, or you, may have set it). "Set with" and a version
-names another build of the runner whose program has the same file name: it shares the setting.
+names another build of the runner whose program has the same file name: it shares the setting. The cache size is a dash
+until rbench has counted the files, which it does not do while a benchmark, a timed run or Play runs.
 "Builds" on the card lists its builds. Every result names the exact build it was made with.
 
 ### Add a runner
@@ -254,7 +255,8 @@ look during a benchmark, a timed run or Play.
 
 On the card are **Update** (or **Rebuild**, or **Add new build**), **Play**, **Open launcher**, **Builds** and **Open
 folder**. "More" holds **Rename**, **Main save**, **Launcher** (once the runner has one), **Play once**, **Clear cache**
-and **Remove runner**. The table that "Builds" opens has **Set default**, **Apply NVIDIA profile** and **Remove**.
+and **Remove runner**. The table that "Builds" opens has **Set default**, **Apply NVIDIA profile** and **Remove** below
+each build.
 
 - **Update** (release) adds the newest release as a new build; the old build stays. If all you have is a pre-release
   of a later version, it adds nothing: Add runner takes the older release. Of an author who publishes only
@@ -572,7 +574,8 @@ A run's page shows:
 
 - the **figures**: mean of zones, 1 % low, median frame time, p99, frames over 100 ms, worst frame;
 - the **verdict** with the counts of passed, warned and failed checks, and every check that did not pass, in plain
-  words with what it expected, what it found and where;
+  words with what it expected, what it found and where. A run that failed says first what happened and what you can
+  do; what the logs said is under "Details";
 - the **zone table**, a **frame-time chart** per zone (mean and worst per short time slice, with the long frames
   marked) and a **frame-time histogram**;
 - the **memory** the game used in the measured lap: video memory, RAM, and how full the graphics card was with all
@@ -723,7 +726,8 @@ choose another base, or take the build before with the button in that line.
   number means "About here": the moment is known only to about a tenth of a second. The legend names what is in
   view; click a kind there to switch it off or on. A mark shows none of your folders, and rbench's warning that a
   window of another program lay over the game does not name that program here: it ends "a window of another
-  program lies over the game; harness.log names it".
+  program lies over the game; harness.log names it". The warning that the game was not in front ends "harness.log
+  says what was in front".
 - **Lower charts.** Six can be ticked under the chart, each on the same time line: "Stutters" (the time lost to
   stutters), "Never shown" (frames that never reached the screen), "Shaders being built" (the game's own reports),
   "Video memory", "RAM" and "Frame rate" (the line is what rbench measured, the grey lines are the game's own
@@ -899,6 +903,10 @@ rbench looks whether frames arrive before the first flight. When none has, it wr
 window to `harness.log`, puts the window above the others, and minimises it and shows it again if that did not help. A
 flight whose first 20 seconds bring no frame ends the run, so that the rest of the route is not flown for nothing.
 
+The game must also be the window in front while a run flies. rbench asks Windows for that when the game's window
+appears, and once more before the first flight when the game has lost the front by then. A run whose game was not in
+front gets a warning, and `harness.log` says what was: a program (the name of its file), the desktop, or no window.
+
 rbench reads the lid, the console display and the active screens before a run and at its end. A run is refused (the
 preflight fails) when the lid is closed and no other screen is active, or when the display is off; it warns when the
 lid is closed with an external screen active, when the screens cannot be read with the lid closed, or when the display
@@ -953,7 +961,7 @@ again", and "Load this page again" does it.
 size) that it needs. The box comes from the runner, not from rbench: read it and answer it there.
 
 - *The box asks for an NVIDIA setting.* "Apply NVIDIA profile" sets it, best before the first start: rbench offers it
-  when you add the runner, and it is in the build's row under "Builds" on the runner's card (Runners). When the box is
+  when you add the runner, and it is below the build under "Builds" on the runner's card (Runners). When the box is
   open and its own button does not work, quit the runner, press "Apply NVIDIA profile" and start the runner again.
 - *That did not help, the box's own button does not work, and the box names a command.* Quit the runner and run the
   command yourself: on the runner's card press "Open folder", open `hosts` and in it the folder of the build, where the

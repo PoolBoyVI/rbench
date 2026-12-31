@@ -57,6 +57,13 @@ FLIGHT_FILE_WORDS = {
 # of an older build that only begins like it keeps the sentence it always had.
 PROFILE_SMALL = "set to %s MiB, under the %s MiB the runner wants"
 _PROFILE_SMALL = re.compile(re.escape(PROFILE_SMALL) % (r"\d+", r"\d+"))
+# What a runner's older line says behind "NVIDIA driver profile: " in the words rbench knows: "the shader heap setting
+# is set", or "the shader heap and DXCache settings are set" from a build that sets another setting with it; and the
+# same with "not set". Any other words are no finding: they say neither.
+PROFILE_SAID = r"the shader heap(?: and \w+)? settings? (?:is|are) (not set|set)\b"
+# Two flags of a run tell of one thing: the game was not in front (checks_api.FLAG_TEXT).
+FRONT_NOT_GIVEN = "Windows did not bring the game to the front before the first flight"
+FRONT_LOST = "the game was not the window in front during a flight"
 
 # id -> {status: (headline, advice)}. "{observed}" is the check's own finding, where that is already plain words.
 WORDS = {
@@ -339,6 +346,33 @@ def warm_advice(advice, warm):
     return WARM_LAP_WAS_ON if advice == WARM_LAP and warm is not False else advice
 
 
+def put_right(document):
+    """checks.json as it is read again. An older rbench took every line of a runner about its NVIDIA profile whose
+    words it did not know for "not set", also one that says that the settings are set: such a check says here what the
+    line says, or stays a warning that says that it cannot be told. The file stays as it is; the verdict changes only
+    when nothing else was amiss. Everything else comes back untouched."""
+    checks = document.get("checks") if isinstance(document, dict) else None
+    if not isinstance(checks, list):
+        return document
+    out = []
+    for check in checks:
+        found = str(check.get("observed") or "") if isinstance(check, dict) and check.get("status") == "warn" \
+            and check.get("id") == "runner.nvprofile" else "not set"
+        said = re.match(PROFILE_SAID, found)
+        if found == "not set" or _PROFILE_SMALL.fullmatch(found) or said and said.group(1) == "not set":
+            out.append(check)
+            continue
+        check = dict(check, status="pass", observed="set") if said else check
+        out.append(dict(check, **plain(check if said else dict(check, status="unknown"))))
+    if out == checks:
+        return document
+    document = dict(document, checks=out)
+    if document.get("verdict") == "valid_with_warnings" and all(
+            isinstance(check, dict) and check.get("status") == "pass" for check in out):
+        document["verdict"] = "valid"
+    return document
+
+
 def plain(check, warm=None):
     """{"headline", "advice"} for a check dict (id, status, expected, observed, evidence). A passed check has the
     headline "" (there is nothing to say). warm: whether its run flew the warm lap (warm_advice)."""
@@ -412,7 +446,13 @@ def plain(check, warm=None):
         advice = "%s%s." % (what[:1].upper(), what[1:].rstrip("."))
     if check_id == "run.flags" and status == "warn":
         notes = [part for part in str(check.get("observed") or "").split("; ") if part.strip()]
-        if len(notes) > 1:              # too much for one line: the list is under Details, whole
+        if FRONT_LOST in notes and set(notes) <= {FRONT_LOST, FRONT_NOT_GIVEN}:
+            # (A window over the game is a flag of its own. A run that failed gets these words too: no word of its
+            # result.)
+            headline = "The game was not the window in front during a flight. rbench saw no other window over it."
+            advice = ("A game that is not in front can show its frames in another way. Leave the PC alone while a run "
+                      "flies.")
+        elif len(notes) > 1:            # too much for one line: the list is under Details, whole
             headline = "%d unusual things happened during the run. They are listed under Details." % len(notes)
     if check_id == "capture.frames" and status == "fail" and _only_unseen(check.get("observed")):
         headline = ("The game could not be seen on the screen during a measured flight, most likely because another "

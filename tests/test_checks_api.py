@@ -414,6 +414,39 @@ class RecordedFields(RunFolder):
         found = self.checked(lambda run: run["runner"].pop("nvprofile"), log=without)
         self.assertEqual(found["runner.nvprofile"]["status"], "unknown")
 
+    def test_the_older_nvidia_line_says_set_in_more_than_one_way(self):
+        # Live: "the shader heap and DXCache settings are set" was told as "not set", with those words beside it.
+        with_line = cs.fixture_text("alder-preset-a.log")
+
+        def said(words, recorded=None, newer=""):
+            log = with_line.replace("the shader heap setting is set", words)
+            line = next(item for item in log.splitlines() if "NVIDIA driver profile" in item)
+            if newer:
+                log = log.replace(line, line + "\n" + line.partition("NVIDIA driver profile")[0] + self.HEAP + newer)
+            return self.nvidia(log, lambda run: run["runner"].update({"nvprofile": recorded}))
+        for words in ("the shader heap setting is %s", "the shader heap and DXCache settings are %s"):
+            with self.subTest(words=words):
+                found = said(words % "set", "unset")
+                self.assertEqual((found["status"], found["observed"]), ("pass", "set"))
+                self.assertIn(words % "set", found["evidence"])
+                self.assertNotIn("headline", found)
+                found = said(words % "not set", "set")
+                self.assertEqual(found["status"], "warn")
+                self.assertIn(words % "not set", found["observed"])
+                self.assertEqual(found["headline"],
+                                 "The runner's NVIDIA driver profile is not set, which can cost speed.")
+        # Words rbench does not know are neither: a newer line, then run.json's record decides, else it is left open.
+        for words in ("the settings could not be read", "set to another value than this program wants",
+                      "the shader heap setting and one more are set"):
+            with self.subTest(words=words):
+                found = said(words)
+                self.assertEqual((found["status"], found["observed"]), ("unknown", ""))
+                self.assertIn("could not tell whether", found["headline"])
+                self.assertEqual(said(words, "set")["status"], "pass")
+                self.assertEqual((said(words, "unset")["status"], said(words, "unset")["observed"]),
+                                 ("warn", "not set"))
+                self.assertEqual(said(words, "unset", "2048 MiB")["status"], "pass")
+
     # The line newer builds print at their start, up to the program's name. What follows is the finding.
     HEAP = "NVIDIA shader heap (DRS 0x001ABC0F) for alder.exe: "
     # What a build may add behind the finding, in words of this test's own: a hint that names another program and
@@ -586,6 +619,16 @@ class RecordedFields(RunFolder):
             self.assertIn(flag, checks_api.FLAG_TEXT)
         found = self.checked(lambda run: run["flags"].append("nvprofile_unset"))
         self.assertIn("driver profile was not set", found["run.flags"]["observed"])
+
+    def test_what_was_in_front_in_the_games_place_is_told(self):
+        told = lambda **more: self.checked(lambda run: run.update(more))["run.flags"]              # noqa: E731
+        found = told(flags=["lost_foreground"], in_front_instead=["the desktop", "no window"])
+        self.assertEqual(found["evidence"], "run.json flags: lost_foreground; in front instead: the desktop, no window")
+        self.assertEqual(found["observed"], "the game was not the window in front during a flight")
+        # An older run recorded none, and without the flag there is nothing to tell.
+        self.assertEqual(told(flags=["lost_foreground"])["evidence"], "run.json flags: lost_foreground")
+        self.assertEqual(told(flags=["runner_killed"], in_front_instead=["the desktop"])["evidence"],
+                         "run.json flags: runner_killed")
 
     def test_a_session_that_ended_is_named_from_the_capture_record(self):
         # capture.py records session_ended in the capture block; the run flag may be missing (design 7.3.4).

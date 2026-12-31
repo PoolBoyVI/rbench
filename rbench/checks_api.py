@@ -159,8 +159,8 @@ FLAG_TEXT = {
                              "(restart the PC and run again)",
     "window_put_right": "no frame was recorded at first, so rbench put the runner's window right before the first "
                         "flight, and frames have been recorded since",
-    "not_foreground": "Windows did not bring the game to the front before the first flight",
-    "lost_foreground": "the game was not the window in front during a flight",
+    "not_foreground": plainwords.FRONT_NOT_GIVEN,
+    "lost_foreground": plainwords.FRONT_LOST,
     "window_over_game": "a window of another program lay over the game during a flight (harness.log names it)",
     "build_during_run": "a build (cargo or rustc) ran during the run",
     "cleanup_error": "a step of the clean-up after the run failed (see harness.log)",
@@ -308,6 +308,9 @@ def _run_entries(run, windows, windows_problem):
         evidence = "run.json flags: %s" % (", ".join(listed) or "none")
         if "session_ended" in flags and "session_ended" not in listed:
             evidence += "; run.json capture.session_ended is true"
+        instead = run.get("in_front_instead")       # newer runs: in words that name no program (supervise.py)
+        if isinstance(instead, list) and {"not_foreground", "lost_foreground"} & set(flags):
+            evidence += "; in front instead: %s" % ", ".join(str(item) for item in instead)
         out.append(entry("run.flags", "warn" if notes else "pass", "no flag raised by the harness",
                          # One "; " between two flags and none inside one: plainwords and the page count them by it.
                          "; ".join(note.replace("; ", ", ") for note in notes) or "none", evidence))
@@ -779,7 +782,8 @@ def verdict_of(checks):
     return "valid"
 
 
-RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (the shader heap setting is (not set|set)\b[^\n]*|[^\n]*)")
+# The runner's own line about its NVIDIA profile, when it is in words rbench knows (plainwords.PROFILE_SAID).
+RX_NVPROFILE = re.compile(r"NVIDIA driver profile: (%s[^\n]*)" % plainwords.PROFILE_SAID)
 # Newer builds print another line at their start: "NVIDIA shader heap (DRS <setting>) for <program>: " and then one
 # of four things. "<N> MiB": set, and the runner is content. "<N> MiB, under <M> MiB": set, but smaller than the
 # runner wants. "not set, ...". "no NVIDIA profile store": the runner found no NVIDIA driver settings on this PC.
@@ -874,10 +878,10 @@ def _record_entries(run, profile, log, run_dir=None):
     want = "the runner's NVIDIA driver profile set (the shader heap setting)"
     readable = log is not None and not log.problem
     found = log.find(RX_NVPROFILE) if readable else None
-    # The newer line is looked for only in a log without the older one, so no run with the older line gets
-    # another answer. A runner that sets the profile at its start begins anew and prints the line again, so the
-    # last such line counts: it is of the start that flew. When that line is in words rbench does not know, it is
-    # no finding, and no earlier line stands in for it. The evidence is the line up to the end of what was
+    # The newer line is looked for only in a log without the older one in words rbench knows, so no run with that
+    # line gets another answer. A runner that sets the profile at its start begins anew and prints the line again,
+    # so the last such line counts: it is of the start that flew. When that line is in words rbench does not know,
+    # it is no finding, and no earlier line stands in for it. The evidence is the line up to the end of what was
     # judged: nothing behind "; " is repeated.
     heap_lines = log.find_all(RX_SHADER_HEAP_LINE) if readable and not found else []
     heap = RX_SHADER_HEAP.match(log.text, heap_lines[-1].start()) if heap_lines else None

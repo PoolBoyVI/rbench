@@ -62,10 +62,46 @@ FAILURE_WORDS = {
     # and its sentence for the user stands right behind these words.
     "prepare_failed": "rbench could not prepare the run",
 }
-# What Compare says of a run that was stopped, for the codes the words above do not have.
+# What Compare and a run's own page say of a run that was stopped, for the codes the words above do not have.
 STOP_WORDS = dict.fromkeys(("stop_requested", "user_abort", "console_closed", "stopped"),
                            "the run was stopped before its end")
 STOP_WORDS["harness_gone"] = "rbench ended before the run was over"
+# What a run's page and the top of its report say of a run that failed or was stopped (failure_words): {code: (what
+# happened, None for the words above; what to do)}. What the run recorded with the code often quotes a log or names an
+# error of the system: that is told apart from these sentences.
+_BUG_REPORT = "Run again. If it happens again, send the run's folder with a bug report."
+FAILURE_ADVICE = {
+    "hook_inert": (None, "In Settings, press \"Verify\" beside \"Hook pack\", then run again. If it happens again, try "
+                         "another version of this runner."),
+    "hook_timeout": (None, "Run again. If it happens again, press \"Verify\" beside \"Hook pack\" in Settings."),
+    "startup_timeout": (None, "Run again and look at the game's window: it shows where the start stops."),
+    "scenario_error": (None, _BUG_REPORT),
+    "runner_exited": (None, "Run again. If it happens again, try another version of this runner."),
+    "runner_stalled": (None, "Run again and look at the game's window: the runner may show a box of its own that waits "
+                             "for an answer."),
+    "foreign_process": (None, "Close other runners of the game and leave the PC alone while a run flies. Then run "
+                              "again."),
+    "nothing_recorded": ("not one frame was recorded in the first seconds of a flight",
+                         "Windows did not put the game's picture on the screen. Run again, and leave the game alone "
+                         "while it starts."),
+    "scenario_timeout": ("a flight did not start or end in time", _BUG_REPORT),
+    "scenario_mismatch": ("the flight did not go the way rbench planned it", _BUG_REPORT),
+    "capture_not_receiving": ("Windows did not hand the frame data to the recorder",
+                              "This is a state of the PC, not of the runner. Restart the PC and run again."),
+    "capture_failed": ("the frame capture did not start",
+                       "Press \"Test capture\" in Setup, step 4: it says what is wrong. Then run again."),
+    "elevation_declined": ("the frame capture needs administrator rights, and the request was declined",
+                           "Run again and answer Yes when Windows asks."),
+    "runner_start_failed": ("the runner could not be started",
+                            "Press \"Play\" on the runner's card (Runners) to see whether it starts at all."),
+    "harness_error": ("rbench met an error of its own", _BUG_REPORT),
+    "missing_module": ("a part of rbench is missing", "Install rbench again, then run again."),
+    "harness_interrupted": ("rbench ended before the run was over", "Run again."),
+    "harness_gone": (None, "Run again."),
+}
+# The failures whose detail is written for the user, what to do included, and the places where it quotes a log.
+TOLD_BY_DETAIL = ("prepare_failed", "flight_file_not_loaded", "flight_file_refused", "game_not_changed", "host_failed")
+LOG_QUOTES = re.compile(r" \(its log says: .*\)(?=\. )| The proxy's log ends: .*\.(?= Run again, or )")
 FLAG_WORDS = {
     "not_quiet": "the PC was busy when the run began (flag not_quiet)",
     "runner_killed": "the runner did not close by itself after the flight and was ended (flag runner_killed)",
@@ -245,12 +281,14 @@ def flag_words(flag, run=None):
 
 
 def load_run(run_dir):
-    """The three files of a run folder, each None when absent or unreadable."""
+    """The three files of a run folder, each None when absent or unreadable. What an older rbench is known to have
+    checked wrongly is put right as it is read (plainwords.put_right)."""
+    from rbench import plainwords
     return {
         "dir": run_dir,
         "run": _load_json(os.path.join(run_dir, "run.json")),
         "results": _load_json(os.path.join(run_dir, "results.json")),
-        "checks": _load_json(os.path.join(run_dir, "checks.json")),
+        "checks": plainwords.put_right(_load_json(os.path.join(run_dir, "checks.json"))),
     }
 
 
@@ -269,6 +307,61 @@ def _headlines(failed, passes, most=3):
     return " ".join(said[:most]) + (" And %d more, under Checks." % left if left > 0 else "")
 
 
+def _failure_reason(run):
+    """Why a run failed or was stopped, with everything it recorded about it, in one line; None for any other run."""
+    status, failure = run.get("status"), _dict(run.get("failure"))
+    if status not in ("failed", "aborted"):
+        return None
+    code = failure.get("code")
+    words = FAILURE_WORDS.get(code, code or "no reason recorded")
+    detail = (" (%s)" % failure.get("detail")) if failure.get("detail") else ""
+    return "the run %s: %s%s" % ("was aborted" if status == "aborted" else "failed", words, detail)
+
+
+def _said_to_the_user(code, detail):
+    """The part of a failure's detail that is written for the user, "" when it has none."""
+    if code in TOLD_BY_DETAIL:
+        return LOG_QUOTES.sub("", detail)
+    if code == "startup_timeout":           # (an older rbench quoted the hook's log here and said nothing else)
+        return detail if "run again" in detail.lower() and "log ends: " not in detail else ""
+    if code == "runner_stalled":
+        return re.sub(r"^no new line in runner\.log for \d+ s(?:, and|\.)? ?", "", detail)
+    if code == "scenario_error":            # the error's name and place, and a sentence for it when there is one
+        return detail.partition(": ")[2]
+    return ""
+
+
+def failure_words(run):
+    """Why a run failed or was stopped, for a reader: {"reason": the line that validity gives for it, "headline": what
+    happened, in one sentence, "advice": what to do, or "", "details": what the run recorded word for word, or "" when
+    the sentences say it all}. None for a run that did not fail and was not stopped. An older run reads the same."""
+    from rbench import plainwords
+    run = _dict(run)
+    reason = _failure_reason(run)
+    if reason is None:
+        return None
+    failure, stopped = _dict(run.get("failure")), run.get("status") == "aborted"
+    code, detail = failure.get("code"), " ".join(str(failure.get("detail") or "").split())
+    code = code if isinstance(code, str) else ""
+    words, advice = FAILURE_ADVICE.get(code, (None, ""))
+    if code == "runner_exited" and is_timed_run(run):
+        words, advice = "the game ended before the recording was over", "Start the game again and record once more."
+    said = _said_to_the_user(code, detail)
+    if stopped and code in STOP_WORDS:
+        headline = STOP_WORDS[code]
+    else:
+        headline = "the run %s: %s" % ("was stopped" if stopped else "failed", words or FAILURE_WORDS.get(code)
+                                       or code.replace("_", " ") or "no reason recorded")
+
+    def sentence(text):
+        if not text.startswith("rbench"):       # the program's own name is written small, also as a first word
+            text = text[:1].upper() + text[1:]
+        return text + "." if text and text[-1] not in ".!?" else text
+    whole = not detail or said == detail
+    return {"reason": reason, "headline": sentence(headline), "advice": sentence(said) or advice,
+            "details": "" if whole else "%s [%s]" % (plainwords.short_evidence(detail, 2000), code or "no code")}
+
+
 def validity(run, results, checks):
     """The verdict on one run and the reasons for it.
 
@@ -282,14 +375,11 @@ def validity(run, results, checks):
     reasons, warnings = [], []
     run = _dict(run)
     status = run.get("status")
-    failure = _dict(run.get("failure"))
     if not run:
         reasons.append("run.json is missing or unreadable: what was run is not known")
-    if status in ("failed", "aborted"):
-        code = failure.get("code")
-        words = FAILURE_WORDS.get(code, code or "no reason recorded")
-        detail = (" (%s)" % failure.get("detail")) if failure.get("detail") else ""
-        reasons.append("the run %s: %s%s" % ("was aborted" if status == "aborted" else "failed", words, detail))
+    ended = _failure_reason(run)
+    if ended:
+        reasons.append(ended)
     warnings.extend(FLAG_WORDS[flag] for flag in VERDICT_FLAGS if flag in _list(run.get("flags")))
     shown_reasons, shown_warnings = display.verdict_notes(run)
     reasons.extend(shown_reasons)
@@ -662,7 +752,7 @@ def _facts(run, results, pictures=None):
     failure = _dict(run.get("failure"))
     if failure:
         outcome += "; %s" % FAILURE_WORDS.get(failure.get("code"), failure.get("code") or "failure without a code")
-        if failure.get("detail"):
+        if failure.get("detail") and failure_words(run) is None:        # else the top of the report tells it
             outcome += " (%s)" % failure["detail"]
     preset_text, preset_note = _preset_words(run)
     # A run flown by VIrage's flight file names the file's version here: the provider's name alone does not say it.
@@ -710,7 +800,14 @@ def _report_text(loaded):
     lines = ["# Benchmark run %s" % _run_id(loaded), "", "Verdict: **%s**" % VERDICT_WORDS[verdict["verdict"]], ""]
     if verdict["verdict"] == "valid":
         lines.append("Every check passed and the frame capture is healthy.")
-    lines.extend("- %s" % reason for reason in verdict["reasons"])
+    failed = failure_words(run)
+    for reason in verdict["reasons"]:
+        if failed is None or reason != failed["reason"]:
+            lines.append("- %s" % reason)
+            continue
+        lines.append("- **%s**%s" % (failed["headline"], " " + failed["advice"] if failed["advice"] else ""))
+        if failed["details"]:
+            lines.append("  - Details: %s" % failed["details"])
     lines.extend("- Warning: %s" % warning for warning in verdict["warnings"])
     lines.append("")
 
@@ -2163,8 +2260,9 @@ def _seconds_between(run, first, second):
 
 def run_detail(run_dir):
     """Everything the run page shows (GET /api/runs/<id>), as data: {"schema": "rbench-run-detail-1", "summary"
-    (run_summary), "verdict" ({verdict, reasons, warnings, complete}), "overall" and "zones" and "warm_lap_zones"
-    (figures: seconds, frames, fps, low_1pct_fps, low_0_1pct_fps, p50_ms, p95_ms, p99_ms, p99_9_ms,
+    (run_summary), "verdict" ({verdict, reasons, warnings, complete}), "failure" (failure_words: the plain words for
+    the one of the reasons that says how the run ended, None for a run that came to its end), "overall" and "zones"
+    and "warm_lap_zones" (figures: seconds, frames, fps, low_1pct_fps, low_0_1pct_fps, p50_ms, p95_ms, p99_ms, p99_9_ms,
     frames_over_100ms, worst_ms), "fps_mean_of_zones", "timing" ({world_reached_s, run_s}), "checks" ({counts,
     issues: the checks that did not pass, each with its sentence}), "flags" ([{flag, text}]), "conditions"
     ([{field, class, value}], value None = not recorded), "capture" ({backend, broker_version, tool}), "files"
@@ -2217,7 +2315,7 @@ def run_detail(run_dir):
                         "rule": "", "problems": ["%s: %s" % (type(error).__name__, error)], "log_name": None}
     return {
         "schema": RUN_DETAIL_SCHEMA, "summary": run_summary(run_dir), "lab": lab_part, "timed": extras,
-        "verdict": verdict,
+        "verdict": verdict, "failure": failure_words(run),
         "overall": dict(_zone_figures(overall), zone=None, name="all zones (pooled)") if overall else None,
         "fps_mean_of_zones": shown_mean(results),
         "zones": [_zone_figures(entry) for entry in _dicts(results.get("zones"))],

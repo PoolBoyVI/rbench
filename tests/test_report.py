@@ -10,6 +10,7 @@ import hashlib
 import itertools
 import json
 import random
+import re
 import shutil
 import tempfile
 import unittest
@@ -175,7 +176,11 @@ class Report(Folders):
                                   capture_record=dict(GOOD_RECORD, csv_exists=False))
         text = report.write_report(run_dir)
         self.assertIn("Verdict: **INVALID**", text)
-        self.assertIn("- the run failed: the game did not reach the open world in time (no event after 300 s)", text)
+        self.assertIn("- **The run failed: the game did not reach the open world in time.** Run again and look at the "
+                      "game's window: it shows where the start stops.\n  - Details: no event after 300 s "
+                      "[startup_timeout]\n", text)
+        self.assertIn("| Outcome | failed: 0 of 2 measured passes have figures; the game did not reach the open world "
+                      "in time |", text)
         self.assertIn("- no measured pass has figures", text)
         self.assertIn("No measured pass has figures. The reasons are listed below.", text)
         self.assertIn("- Pass 1 (zone 1 island-road, measured): the pass never started: the event file has no event of it.", text)
@@ -1572,6 +1577,110 @@ class RunHistory(Folders):
                       detail["files"])
         json.dumps(detail)
 
+    # What the hook's log said at the end of a run of an older rbench, in one line with rbench's own words.
+    RAW = ("no anchor event 1200 s after the start; the hook's log ends: [12:00:01.120] ready: 1 plugin(s); waiting | "
+           "[12:00:02.000] scripts: 0")
+
+    def test_why_a_run_failed_is_told_apart_from_what_it_recorded(self):
+        # Live: the page's sentence ran into raw lines of the hook's log.
+        run_dir = self.run_folder(analysed=False, checks=[dict(PASSING, id="run.passes", status="fail")],
+                                  status="failed", failure={"code": "startup_timeout", "detail": self.RAW})
+        detail = report.run_detail(run_dir)
+        self.assertEqual(detail["failure"], {
+            "reason": "the run failed: the game did not reach the open world in time (%s)" % self.RAW,
+            "headline": "The run failed: the game did not reach the open world in time.",
+            "advice": "Run again and look at the game's window: it shows where the start stops.",
+            "details": self.RAW + " [startup_timeout]"})
+        self.assertEqual(detail["verdict"]["reasons"].count(detail["failure"]["reason"]), 1, "the page finds its line")
+        text = report.write_report(run_dir)
+        self.assertEqual(text.count("log ends"), 1, text)
+        self.assertIn("\n  - Details: %s [startup_timeout]\n" % self.RAW, text)
+        json.dumps(detail)
+        # A run that came to its end, or that lacks a pass, has nothing of the kind.
+        for status in ("complete", "incomplete", "running", None):
+            self.assertIsNone(report.failure_words({"status": status, "failure": {"code": "x", "detail": "y"}}))
+
+    def test_the_plain_words_of_every_failure(self):
+        def told(code, detail="", status="failed", **more):
+            words = report.failure_words(dict({"status": status, "failure": {"code": code, "detail": detail}}, **more))
+            self.assertRegex(words["headline"], r"^(?:[A-Z]|rbench ).*[^.]\.$")
+            self.assertNotRegex(words["headline"] + words["advice"],
+                                r"[a-z]_[a-z]|log ends|its log: |its log says|Error:|Errno")
+            return words["headline"], words["advice"], words["details"]
+        in_time = "The run failed: the game did not reach the open world in time."
+        waited = "rbench waited 5 minutes. Run again and look at the game's window: it shows where the start stops"
+        self.assertEqual(told("startup_timeout", waited),
+                         (in_time, "rbench waited 5 minutes. Run again and look at the game's window: it shows where "
+                                   "the start stops.", ""))
+        # What stands in a log or comes from the system is never in the sentences, and always under Details.
+        for code, detail in (("hook_inert", "[1.2] preflight refused: no pattern; staying inert"),
+                             ("hook_timeout", "the hook was not ready 180 s after the start; its log: a | b"),
+                             ("startup_timeout", self.RAW), ("runner_exited", "ended by itself with exit code 3"),
+                             ("scenario_error", "player_unavailable in pass 1 zone 1 island-road"),
+                             ("scenario_mismatch", "expected phase/flight, got finish/flyover"),
+                             ("scenario_timeout", "pass 1: no phase/flight within 90 s of the anchor"),
+                             ("capture_failed", "the capture did not start: OSError: [Errno 5] no"),
+                             ("runner_start_failed", "the runner could not be started: [WinError 5] no"),
+                             ("harness_error", "KeyError: 'x'"), ("nothing_recorded", "pass 1: not one frame"),
+                             ("runner_stalled", "no new line in runner.log for 60 s")):
+            with self.subTest(code=code):
+                headline, advice, details = told(code, detail)
+                self.assertTrue(headline.startswith("The run failed: "))
+                self.assertTrue(advice.endswith("."), advice)
+                self.assertEqual(details, "%s [%s]" % (detail, code))
+        # A detail that is written for the user stays in sight, without the log it quotes.
+        self.assertEqual(told("runner_stalled", "no new line in runner.log for 60 s, and the runner has a box of its "
+                                                "own open (its title is in the run's log). On its card, look")[1],
+                         "The runner has a box of its own open (its title is in the run's log). On its card, look.")
+        self.assertEqual(told("runner_stalled", "no new line in runner.log for 60 s. At a start look")[1],
+                         "At a start look.")
+        self.assertEqual(told("scenario_error", "player_unavailable in pass 1 zone 1 a: No player. Run again.")[1],
+                         "No player. Run again.")
+        self.assertEqual(told("prepare_failed", "The save is gone. Take it again"),
+                         ("The run failed: rbench could not prepare the run.", "The save is gone. Take it again.", ""))
+        for quoted, sentence in (
+                ("rbench's proxy could not load it (its log says: hook: not loaded (5). x). Something on this PC may",
+                 "rbench's proxy could not load it. Something on this PC may."),
+                ("It was not loaded within 90 s. The proxy's log ends: a. b | c. Run again, or leave it.",
+                 "It was not loaded within 90 s. Run again, or leave it.")):
+            self.assertEqual(told("flight_file_not_loaded", quoted)[1:],
+                             (sentence, quoted + " [flight_file_not_loaded]"))
+        # A run that was stopped, and one that ended with a code nobody gave words to.
+        self.assertEqual(told("stop_requested", "a stop was requested by the user (x)", "aborted"),
+                         ("The run was stopped before its end.", "",
+                          "a stop was requested by the user (x) [stop_requested]"))
+        self.assertEqual(told("harness_gone", "", "aborted"),
+                         ("rbench ended before the run was over.", "Run again.", ""))
+        self.assertEqual(told("foreign_process", "other.exe (process 7) appeared", "aborted")[0],
+                         "The run was stopped: another runner or engine was started on the PC during the run.")
+        self.assertEqual(told("a_new_code", "words"), ("The run failed: a new code.", "", "words [a_new_code]"))
+        for code in (None, 7, ""):
+            self.assertEqual(told(code)[0], "The run failed: no reason recorded.")
+        self.assertEqual(told("runner_exited", "alder.exe ended", mode="timed")[:2],
+                         ("The run failed: the game ended before the recording was over.",
+                          "Start the game again and record once more."))
+        # Every way in which the supervision or a step of a run ends it has words of its own.
+        raised, folder = set(), os.path.dirname(report.__file__)
+        for name in ("supervise.py", "runone.py", "providers.py"):
+            with open(os.path.join(folder, name), encoding="utf-8") as handle:
+                raised.update(re.findall(r'(?:_end\(|_Failure\(|return "failed", |return )"([a-z]+_[a-z_]+)"',
+                                         handle.read()))
+        self.assertLessEqual({"startup_timeout", "capture_failed", "hook_inert", "hook_timeout"}, raised)
+        for code in raised:
+            self.assertTrue(code in report.FAILURE_ADVICE or code in report.TOLD_BY_DETAIL, code)
+
+    def test_a_profile_check_of_an_older_rbench_reads_right(self):
+        old = {"id": "runner.nvprofile", "scope": "run", "status": "warn", "expected": "set",
+               "observed": "the shader heap and DXCache settings are set", "evidence": "the line",
+               "headline": "The runner's NVIDIA driver profile is not set, which can cost speed.",
+               "advice": "Apply it."}
+        run_dir = self.run_folder(checks=[PASSING, old])
+        self.assertEqual(report.run_summary(run_dir)["verdict"], "valid")
+        detail = report.run_detail(run_dir)
+        self.assertEqual((detail["verdict"]["verdict"], detail["checks"]["issues"]), ("valid", []))
+        self.assertEqual(detail["checks"]["counts"], {"pass": 2, "warn": 0, "fail": 0, "unknown": 0})
+        self.assertNotIn("not set", report.write_report(run_dir))
+
     def test_the_run_page_of_damaged_folders(self):
         detail = report.run_detail(os.path.join(self.root, "no-such-run"))
         self.assertEqual((detail["verdict"]["verdict"], detail["zones"], detail["files"], detail["overall"]),
@@ -2036,7 +2145,8 @@ class NewGameRuns(Folders):
                                           status="failed", failure={"code": code, "detail": sentence})
                 self.edit_run(run_dir, lambda record: cs.new_game_record(record))
                 text = report.write_report(run_dir)
-                self.assertIn("- the run failed: %s (%s)" % (words, sentence), text)
+                self.assertIn("- **The run failed: %s.** %s\n" % (words, sentence), text)
+                self.assertNotIn("Details: " + sentence[:20], text, "it is said once")
                 self.assertNotIn(code, text.split("## Checks")[0].replace("flag %s" % code, ""))
 
     def test_a_missing_profile_container_is_told_without_accept_presses(self):

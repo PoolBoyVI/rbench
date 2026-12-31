@@ -1035,6 +1035,30 @@ def covering(hwnd, look_inside=True):
     return found
 
 
+_DESKTOP, _TASKBAR = ("Progman", "WorkerW"), ("Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+
+
+def who_is_in_front(hwnd):
+    """What has the front while this window has not, for a run's log: (words, whether they name another program). A
+    program is named by its exe file, and Windows' desktop and taskbar by what they are; it can also be another window
+    of this window's own program, or no window at all. A window's text is never read."""
+    front = user32.GetForegroundWindow()
+    pid = _window_pid(front) if front else 0
+    if not pid:
+        return "no window", False
+    if front == hwnd:
+        return "the game again, a moment later", False
+    if pid == _window_pid(hwnd):
+        return "another window of the runner itself", False
+    kind = ctypes.create_unicode_buffer(64)
+    user32.GetClassNameW(front, kind, 64)
+    if kind.value in _DESKTOP:
+        return "the desktop", False
+    if kind.value in _TASKBAR:
+        return "the taskbar", False
+    return _window_owner(front), True
+
+
 def window_state(hwnd):
     """One line for a run's log: what decides whether Windows shows this window's frames, and which windows lie on
     it. Programs are named by their exe file; a window's text is never read."""

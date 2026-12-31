@@ -1976,6 +1976,10 @@ async function pressing(tab, answers) {
                                   el.kids.unshift(...kids);
                                   for (const kid of kids) kid.parentNode = el;
                                 },
+                                insertBefore(kid, next) {
+                                  el.append(kid);
+                                  if (next) el.kids.splice(el.kids.indexOf(next), 0, el.kids.pop());
+                                },
                                 remove() {
                                   if (el.parentNode) el.parentNode.kids = el.parentNode.kids.filter(kid => kid !== el);
                                 },
@@ -2095,7 +2099,8 @@ test("Runners: a runner that was added while rbench looked gets its card", async
 });
 
 test("Runners: a card never says up to date of a runner that could not be checked", async () => {
-  const card = update => Object.assign({}, RUNNERS[0], {update});
+  let made = 0;
+  const card = update => Object.assign({}, RUNNERS[0], {id: `alder-${made += 1}`, update});
   const world = await pressing("runners", {"/api/runners": [
     card({checked_utc: "x", available: null, results: [{available: null}, {available: null, error: "no answer"}]}),
     card({checked_utc: "x", available: null, results: []}), card(null),
@@ -2814,6 +2819,13 @@ test("Open launcher: the first press says what the release brings, and only the 
   assert.deepStrictEqual(plain(world.posted.pop()),
     {action: "take", program: "alder.exe", copy: true, older: false, build: "rel-v1.2.0-1"});
   assert.deepStrictEqual([world.said(), linesWith(world, "Launcher of")], [[], ["Launcher of alder: running"]]);
+  // Its box has the runner's name of now, like the boxes of the card's other tasks.
+  const list = world.answers["/api/runners"];
+  world.answers["/api/runners"] = () => list().map(runner => Object.assign(runner, {display_name: "My Alder"}));
+  await world.RB.loadRunners();
+  await world.time.tick(100);
+  assert.deepStrictEqual(linesWith(world, "Launcher of"), ["Launcher of My Alder: running"]);
+  world.answers["/api/runners"] = list;
   // While it is made ready the button takes no press; when that is over it does, and More has the launcher.
   const held = () => ["Open launcher", "Update"].map(label => world.button(label).getAttribute("aria-disabled"));
   world.say("task_started", {task: "T1", kind: "launcher", runner: "alder"});
@@ -3071,6 +3083,53 @@ test("Launcher, under More: which one it is, another one, and none", async () =>
   assert.deepStrictEqual([plain(world.posted), world.toasts, world.said().length, world.said()[1].slice(0, 41)],
     [[{action: "info"}, {action: "info"}], [], 4, "Open launcher starts alder-launcher.exe f"]);
 });
+
+test("Launcher, under More: when it is gone the keys go to More, and nothing is asked once the dialog is closed",
+  async () => {
+    const known = {name: "my-launcher.exe", tag: null, copy: false};
+    const info = Object.assign({bytes: null, holds: null, older: true}, known);
+    const world = await launching(known, {info, remove: {left: "gone"}}), {document} = world;
+    const [card] = world.cards(), button = world.button("Launcher", card);
+    const now = () => [document.activeElement.textContent, button.classList.contains("hidden")];
+    const open = async () => { button.focus(); await world.press("Launcher"); };
+    const hears = async () => {
+      world.say("runners_changed", {runner: "alder"});
+      await world.time.tick(200);
+      await settle();
+    };
+    await open();
+    world.next.info = Object.assign({}, info, {older: false});
+    world.known = null;
+    await world.answer("Remove");
+    assert.deepStrictEqual([now(), world.cards()[0] === card], [["More", true], true]);
+    // Another window removes it while the dialog is open here: its button stays until it has the keys again.
+    world.known = known;
+    await hears();
+    await open();
+    world.known = null;
+    await hears();
+    assert.strictEqual(button.classList.contains("hidden"), false);
+    world.RB.closeModal();
+    assert.deepStrictEqual(now(), ["Launcher", false]);
+    await world.time.tick(200);
+    assert.deepStrictEqual(now(), ["More", true]);
+    // "Remove" looks once more into the launcher's folder, which can take a moment.
+    world.known = known;
+    await hears();
+    await open();
+    let done = null;
+    world.next.info = new Promise(resolve => { done = resolve; });
+    await world.answer("Remove");
+    world.RB.closeModal();
+    done(info);
+    await settle();
+    assert.deepStrictEqual([world.said(), plain(world.posted.pop())], [[], {action: "info"}]);
+    // A runner that comes in while a dialog is open has no such button from the start.
+    world.RB.modal(world.RB.h("div"));
+    world.answers["/api/runners"] = [world.card("alder", ["v1.0.0"], null), world.card("birch", ["v1.0.0"], null)];
+    await hears();
+    assert.match(world.button("Launcher", world.cards()[1]).attrs.class, /\bhidden\b/);
+  });
 
 test("Remove runner says what becomes of its launcher, before and after", async () => {
   const world = await launching(null, {}), asked = [];
@@ -4485,12 +4544,86 @@ test("Runners: the box of a task that brought a build offers its NVIDIA profile,
     builds: HINTED.builds.map(build => Object.assign({}, build, {nvprofile_hint: null}))})];
   await world.press("Apply NVIDIA profile");
   assert.deepStrictEqual(boxOffers(world), [null, null, null, ["It is set.", false], null]);
+  world.say("runners_changed", {runner: "alder"});
+  await world.time.tick(200);
+  assert.deepStrictEqual(boxOffers(world), [null, null, null, ["It is set.", false], null], "what came of it stays");
   const facts = wordsOf(world.cards()[0]);
   assert.strictEqual(facts[facts.indexOf("NVIDIA profile") + 1], "set by rbench");
   const [, , , box] = world.under().filter(el => el.attrs.class === "task");
   world.under(box).find(el => el.textContent === "Dismiss").heard.click[0]({});
   assert.deepStrictEqual(boxOffers(world), [null, null, null, null], "it goes with its box");
 });
+
+test("Runners: what a box offers has the runner's name of now, and goes when the card or another window has done it",
+  async () => {
+    // The page was drawn anew after such a change, and the boxes with it: now they stay.
+    const world = await updating(), {document} = world;
+    const unhinted = HINTED.builds.map(build => ({key: build.key, label: "x"}));
+    onPage(world);
+    const says = () => world.under().filter(el => el.attrs.class === "task").map(box =>
+      wordsOf(box).filter(text => text.startsWith("NVIDIA profile (")).join());
+    const hears = async (...runners) => {
+      world.answers["/api/runners"] = runners;
+      world.say("runners_changed", {runner: "alder"});
+      await world.time.tick(200);
+      await settle();
+      return says();
+    };
+    const update = async task => {
+      world.answers["/api/runners"] = [HINTED];
+      world.starts(task);
+      await world.time.tick(100);
+      await world.ends(task, "ok", null, {runner: "alder", build: "new", added: true});
+    };
+    await update("T1");
+    const offer = world.button("Apply NVIDIA profile"), named = Object.assign({}, HINTED, {display_name: "My Alder"});
+    offer.focus();
+    assert.deepStrictEqual([await hears(named), document.activeElement === offer], [["NVIDIA profile (My Alder)"], true]);
+    world.RB.modal(world.RB.h("div"));
+    assert.deepStrictEqual(await hears(Object.assign({}, named, {builds: unhinted})), ["NVIDIA profile (My Alder)"],
+      "not under a dialog, which may give the keys back to it");
+    world.RB.closeModal();
+    await world.time.tick(200);
+    assert.deepStrictEqual([says(), document.activeElement.textContent], [[""], "Dismiss"]);
+    await update("T2");
+    assert.deepStrictEqual(says(), ["NVIDIA profile (Alder)", ""]);
+    assert.deepStrictEqual(await hears(), ["", ""], "the runner was removed");
+  });
+
+test("Runners: that a press in a box did not work is said until the profile is set, on the card or in another window",
+  async () => {
+    const world = await updating();
+    onPage(world);
+    const now = state => { world.answers["/api/runners"] = [Object.assign({}, HINTED, {nvprofile: {new: {state}},
+      builds: HINTED.builds.map(build => Object.assign({}, build, {nvprofile_hint: null}))})]; };
+    const hears = async state => {
+      now(state);
+      world.say("runners_changed", {runner: "alder"});
+      await world.time.tick(200);
+      await settle();
+      return boxOffers(world);
+    };
+    world.starts("T1");
+    await world.time.tick(100);
+    world.answers["/api/runners"] = [HINTED];
+    await world.ends("T1", "ok", null, {runner: "alder", build: "new", added: true});
+    const press = async (state, text) => {
+      world.answers[APPLY] = {state, text};
+      now(state);
+      await world.press("Apply NVIDIA profile");
+      return boxOffers(world);
+    };
+    const failed = [["It is not set.", true]];
+    assert.deepStrictEqual([await press("needs_admin", "It is not set."), await hears("needs_admin")], [failed, failed]);
+    for (const state of ["set", "nothing_to_do"]) {
+      assert.deepStrictEqual(await hears(state), [null], state);
+      world.answers["/api/runners"] = [HINTED];
+      await world.openAgain();
+      assert.deepStrictEqual(await press("failed", "It is not set."), failed);
+    }
+    assert.deepStrictEqual([await press("set", "It is set."), await hears("set")],
+      [[["It is set.", false]], [["It is set.", false]]], "what the press in the box brought stays");
+  });
 
 test("Runners: a box that is gone by then draws no line that would take the answer from the one on show", async () => {
   const world = await updating(), {RB} = world, read = RB.loadRunners, waiting = [];
@@ -4998,6 +5131,393 @@ test("Runners: the open table of builds changes with them, never under a dialog,
   assert.ok(table() !== second && remove("v1.3.0") && page.activeElement === remove("v1.0.0"));
 });
 
+/** The Runners page of the runners of `cards` ([id, its builds]), each with "Builds" open and moved sideways. What is
+    on the page is connected, as in a browser. `world.has(cards)`: rbench's answer from now on; `world.keys()`: the
+    button that has the keys, and its build or its card; `world.stays()`: whether the page was not emptied since, and
+    the cards that are left are the ones it had, with their tables where they were moved to. */
+async function openCards(cards) {
+  const world = await updating(), back = world.document.getElementById("modalBack"), {document} = world;
+  Object.defineProperty(world.window.Node.prototype, "isConnected",
+    {get() { return world.under().includes(this) || world.under(back).includes(this); }});
+  world.main().focus = () => { document.activeElement = world.main(); };
+  const table = card => world.under(card).find(el => el.attrs.class === "table-wrap builds");
+  const nameOf = card => wordsOf(card.children[0])[0];
+  world.has = list => {
+    world.answers["/api/runners"] = list.map(([id, builds, more]) => Object.assign(world.card(id, builds, null), more));
+  };
+  world.has(cards);
+  await world.openAgain();
+  for (const card of world.cards()) {
+    world.button("Builds", card).click();
+    table(card).scrollLeft = 40;
+  }
+  const drawn = world.main().drawn, had = new Map(world.cards().map(card => [nameOf(card), card]));
+  world.stays = () => world.main().drawn === drawn && world.cards().every(card =>
+    had.get(nameOf(card)) === card && table(card).scrollLeft === 40);
+  world.keys = () => {
+    const el = document.activeElement, card = el && world.cards().find(one => world.under(one).includes(el));
+    if (!el || !el.isConnected) return "nowhere";
+    return [el.textContent, el.dataset.row || (card && nameOf(card))].filter(Boolean).join(", ");
+  };
+  world.of = (id, words, build) => world.under(had.get(id)).find(el =>
+    ["button", "summary"].includes(el.tag) && el.textContent === words && (!build || el.dataset.row === build));
+  world.hit = async button => { button.focus(); button.click(); await settle(); };
+  world.reply = words => world.hit(world.under(back).filter(el =>
+    el.tag === "button" && el.textContent === words).pop());
+  world.hears = async type => { world.say(type, {runner: "x"}); await world.time.tick(200); await settle(); };
+  return world;
+}
+
+test("Runners: what is done to a build changes the card where it is, and the keys stay near", async () => {
+  // Live: after each removal the page was empty for half a second, and the list of builds closed.
+  const runner = "/api/runners/alder", toBuild = key => `${runner}/builds/${key}`;
+  const others = [["birch", ["b1"]]], v = (...keys) => keys;
+  const steps = [                                     // the button, its question, what is left, and where the keys are
+    ["Remove", "v3", "Remove build", v("v4", "v2", "v1"), "v4", "Remove, v2"],
+    ["Set default", "v2", null, v("v4", "v2", "v1"), "v2", "Apply NVIDIA profile, v2"],
+    ["Apply NVIDIA profile", "v2", "Apply", v("v4", "v2", "v1"), "v2", "Apply NVIDIA profile, v2"],
+    ["Remove", "v1", "Remove build", v("v4", "v2"), "v2", "Remove, v2"],                       // the last row
+    ["Remove", "v2", "Remove build", v("v4"), "v4", "Apply NVIDIA profile, v4"]];              // the default, but one
+  for (const told of ["after", "before"]) {           // every window is told of it, before or after the answer comes
+    const world = await openCards([["alder", v("v4", "v3", "v2", "v1")], ...others]);
+    for (const [words, build, question, left, chosen, keys] of steps) {
+      const answer = async () => {
+        world.has([["alder", left, {default_build: chosen, nvprofile: {[chosen]: {state: words}}}], ...others]);
+        if (told === "before") await world.hears("runners_changed");
+        return {state: "set", text: "It is set."};
+      };
+      Object.assign(world.RB.api, {del: async path => { assert.strictEqual(path, toBuild(build)); return answer(); },
+                                   put: async path => { assert.strictEqual(path, runner); return answer(); },
+                                   post: async path => { assert.strictEqual(path, `${toBuild(build)}/nvprofile`);
+                                                         return answer(); }});
+      await world.hit(world.of("alder", words, build));
+      if (question) await world.reply(question);
+      await world.time.tick(500);
+      if (told === "after") await world.hears("runners_changed");
+      const rows = new Set(world.under(world.cards()[0]).map(el => el.dataset.build).filter(Boolean));
+      assert.deepStrictEqual([[...rows], world.keys(), world.stays()], [left, keys, true],
+        `${words} ${build}, ${told}`);
+      assert.ok(wordsOf(world.cards()[0]).includes(`${chosen} (release)`), "the default build among the facts");
+    }
+  }
+});
+
+test("Runners: the card of a removed runner goes alone, and the keys go to the next one, never nowhere", async () => {
+  const world = await openCards([["alder", ["a1"]], ["birch", ["b1"]], ["rowan", ["r1"]]]);
+  world.RB.api.del = async () => ({});
+  const ids = () => world.cards().map(card => wordsOf(card.children[0])[0]).join();
+  for (const [id, left, keys] of [["birch", ["alder", "rowan"], "More, rowan"], ["rowan", ["alder"], "More, alder"],
+                                  ["alder", [], "Add your first runner"]]) {
+    world.has(left.map(name => [name, [name[0] + "1"]]));
+    await world.hit(world.of(id, "Remove runner"));
+    await world.reply("Remove runner");
+    await world.time.tick(500);
+    assert.deepStrictEqual([ids(), world.keys(), world.stays()], [left.join(), keys, true], id);
+  }
+  // The first runner is added in the dialog, and its card takes the place of the button that opened it.
+  world.RB.modal(world.RB.h("div"));
+  world.has([["spruce", ["s1"]]]);
+  await world.hears("runners_changed");
+  assert.strictEqual(ids(), "spruce");
+  world.RB.closeModal();
+  assert.ok(world.document.activeElement === world.main(), "the page has the keys then");
+});
+
+test("Runners: a change in another window shows at once, but under a dialog only when that is closed", async () => {
+  const both = [["alder", ["a2", "a1"]], ["birch", ["b2", "b1"]]], world = await openCards(both);
+  const {get} = world.RB.api;                                        // the count of the caches takes its time
+  world.RB.api.get = path => path === "/api/runners/caches" ? new Promise(() => {}) : get(path);
+  const now = () => [world.cards().map(card => wordsOf(card.children[0])[0]).join(), world.keys(), world.stays()];
+  world.of("birch", "Remove", "b1").focus();
+  world.has([both[0], ["birch", ["b2"]]]);
+  await world.hears("runners_changed");
+  assert.deepStrictEqual(now(), ["alder,birch", "Apply NVIDIA profile, b2", true], "its button has gone");
+  await world.hit(world.of("alder", "Rename"));                      // its question is open, and the runner goes
+  world.has([["birch", ["b2"]]]);
+  await world.hears("runners_changed");
+  assert.deepStrictEqual(now(), ["alder,birch", "Rename, alder", true], "the dialog still belongs to it");
+  world.RB.closeModal();
+  await world.time.tick(200);
+  assert.deepStrictEqual(now(), ["birch", "More, birch", true]);
+  world.of("birch", "Play").focus();                                 // keys that are elsewhere stay there
+  world.has([["alder", ["a1"]], ["birch", ["b2"]]]);
+  await world.hears("runners_changed");
+  assert.deepStrictEqual([world.cards().length, world.keys()], [2, "Play, birch"]);
+});
+
+test("Runners: after a benchmark a card says what the runner answered then of its NVIDIA profile", async () => {
+  const world = await openCards([["alder", ["a1"]], ["birch", ["b1"]]]), profile = () => {
+    const facts = wordsOf(world.cards()[1]);
+    return [facts[facts.indexOf("NVIDIA profile") + 1], world.keys(), world.stays()];
+  };
+  world.of("birch", "Play").focus();
+  assert.deepStrictEqual(profile(), ["not set by rbench", "Play, birch", true]);
+  world.has([["alder", ["a1"]], ["birch", ["b1"], {nvprofile: {b1: {state: "set", by: "runner"}}}]]);
+  await world.hears("job_finished");
+  assert.deepStrictEqual(profile(), ["set", "Play, birch", true]);
+});
+
+test("Runners: a card's first button changes only after a dialog, which gives the keys back to it", async () => {
+  // Seen: Play was slow to open its menu, Update was pressed on another card meanwhile and ended under the menu.
+  const cards = offer => [["alder", ["a1"]], ["birch", ["b1"], {source: {kind: "github-source", repo: "example/birch"},
+    update: {checked_utc: "x", kind: "release", available: offer, results: [{kind: "release", available: offer}]}}]];
+  const world = await openCards(cards("v2.0.0"));
+  world.of("birch", "Update").focus();
+  world.RB.modal(world.RB.h("div", null, world.RB.button("Cancel")));
+  world.has(cards(null));
+  await world.hears("runners_changed");
+  world.RB.closeModal();
+  assert.strictEqual(world.keys(), "Update, birch");
+  await world.time.tick(100);
+  assert.deepStrictEqual([world.keys(), world.of("birch", "Update"), world.stays()], ["Rebuild, birch", undefined, true]);
+});
+
+test("Runners: a new name shows on the whole page, also in the box of a task and in what a build left", async () => {
+  const site = {source: {kind: "github-release", repo: "forge.example.org/example/alder"}};
+  const named = name => [["alder", ["a1"], Object.assign({display_name: name}, site)], ["birch", ["b1"]]];
+  const world = await openCards(named("alder"));
+  world.answers["/api/runners/leftovers"] = {leftovers: [
+    {id: "alder", repo: "example/alder", in_library: true, bytes: 5}]};
+  await world.press("Update");                                       // one started here, and one of another window
+  for (const [task, kind] of [["T1", "download"], ["T2", "play"]]) {
+    world.say("task_started", {task, kind, runner: "alder"});
+  }
+  await world.hears("runners_changed");
+  const says = name => ["Update of ", "Play: "].map(words => `${words}${name}: running`).concat(
+    [`A build of ${name} from source left 5 bytes`]);
+  const lines = () => linesWith(world, "Update of", "Play: ", " from source left").sort();
+  assert.deepStrictEqual(lines(), says("alder").sort());
+  world.RB.confirm = async (_title, _text, _ok, opts) => { opts.extra.children[0].value = " My Alder "; return true; };
+  world.RB.api.put = async (_path, body) => { world.has(named(body.display_name)); return {}; };
+  await world.hit(world.of("alder", "Rename"));
+  await world.time.tick(200);
+  assert.deepStrictEqual([lines(), world.keys()], [says("My Alder").sort(), "Rename, My Alder"]);
+  assert.ok(world.under(world.cards()[0]).some(el => el.attrs["aria-label"] === "Copy the address of My Alder"));
+  // The runner goes, and rbench's state, which has the names of those that are gone, is not read yet.
+  world.RB.refreshState = async () => {};
+  world.has([["birch", ["b1"]]]);
+  await world.hears("runners_changed");
+  assert.deepStrictEqual(lines(), says("My Alder").sort());
+});
+
+/** openCards with the counts of the caches in the test's hands: `world.waiting`, those asked for and not answered;
+    `world.count(caches)`: the oldest is answered so; `world.sizes()`: what the cards say. */
+async function counting() {
+  const world = await openCards([["alder", ["a1"]], ["birch", ["b1"]]]), {get} = world.RB.api;
+  world.waiting = [];
+  world.RB.api.get = path => path !== "/api/runners/caches" ? get(path)
+    : new Promise((done, fail) => world.waiting.push({done, fail}));
+  world.sizes = () => world.cards().map(card => { const all = wordsOf(card); return all[all.indexOf("Cache") + 1]; });
+  world.count = async caches => { world.waiting.shift().done({caches}); await settle(); return world.sizes(); };
+  await world.openAgain();
+  return world;
+}
+
+test("Runners: the page does not wait for the size of the caches, and asks anew when one can differ", async () => {
+  const world = await counting(), {waiting} = world;
+  assert.deepStrictEqual([world.cards().length, waiting.length, world.sizes()], [2, 1, ["-", "-"]], "the cards are there");
+  assert.deepStrictEqual(await world.count({alder: 4.4e9, birch: 0}), ["4.4 GB", "0 bytes"]);
+  for (const type of ["runners_changed", "task_finished", "job_finished"]) {
+    await world.hears(type);
+    assert.deepStrictEqual([waiting.length, world.sizes()], [1, ["4.4 GB", "0 bytes"]], type);
+    await world.count({alder: 4.4e9, birch: 0});
+  }
+  await world.hears("job_started");
+  assert.strictEqual(waiting.length, 0, "and never for anything else");
+  await world.openAgain();
+  assert.deepStrictEqual(world.sizes(), ["-", "-"], "a size of the last visit may be long untrue");
+  await world.count({alder: 2e9, birch: 0});
+  // The cache is cleared: nothing goes on saying what was in it.
+  Object.assign(world.RB, {confirm: async () => true});
+  world.answers["/api/runners/alder/clear-cache"] = {bytes_freed: 2e9};
+  await world.press("Clear cache");
+  assert.deepStrictEqual([world.toasts.length, world.sizes()], [1, ["-", "0 bytes"]]);
+});
+
+test("Runners: one count of the caches at a time, and what changed during it is counted after it", async () => {
+  // Seen with slow counts: five changes took all the connections of the browser, and the next press waited for one.
+  const world = await counting(), {waiting} = world;
+  for (let i = 0; i < 3; i += 1) await world.hears("runners_changed");
+  assert.strictEqual(waiting.length, 1);
+  assert.deepStrictEqual([await world.count({alder: 1, birch: 1}), waiting.length], [["-", "-"], 1],
+    "counted before the last change: not shown");
+  assert.deepStrictEqual([await world.count({alder: 5, birch: 0}), waiting.length], [["5 bytes", "0 bytes"], 0]);
+});
+
+test("Runners: a size that was not to be had is asked for again when nothing runs", async () => {
+  // Live: opened during a run from the command line, the page had a dash for every cache for good.
+  const world = await counting(), {waiting} = world;
+  const state = busy => { world.answers["/api/state"] = {setup_done: true, fake: false, busy}; };
+  state({job: null, run: "R", what: "run"});
+  await world.RB.refreshState();
+  assert.deepStrictEqual(await world.count(null), ["-", "-"], "a game runs: nothing is counted");
+  await world.time.tick(120000);
+  assert.strictEqual(waiting.length, 0, "nor asked for");
+  state(null);
+  await world.time.tick(120000);                                     // the page reads the state every 30 seconds
+  assert.strictEqual(waiting.length, 1, "and once, however long the count takes");
+  waiting.shift().fail(new Error("no answer"));
+  await settle();
+  await world.time.tick(31000);
+  assert.deepStrictEqual([await world.count({alder: 5, birch: 0}), waiting.length], [["5 bytes", "0 bytes"], 0]);
+  await world.time.tick(120000);
+  assert.strictEqual(waiting.length, 0, "what is known is not counted again");
+});
+
+test("Runners: a change that worked is not all: when the runners cannot be read then, the page says so", async () => {
+  const world = await openCards([["alder", ["a2", "a1"]]]), {get} = world.RB.api;
+  world.RB.confirm = async (_title, _text, ok, opts) => { if (ok === "Rename") opts.extra.children[0].value = "x"; return true; };
+  Object.assign(world.RB.api, {put: async () => ({}), del: async () => ({}),
+    get: async path => { if (path !== "/api/runners") return get(path); throw new Error("rbench could not read them"); }});
+  for (const [words, build, said] of [["Rename", null, []], ["Remove", "a1", ["good: Build removed"]],
+                                      ["Remove runner", null, ["good: Runner removed"]]]) {
+    await world.hit(world.of("alder", words, build));
+    assert.deepStrictEqual(world.toasts.splice(0), [...said, "crit: rbench could not read them"], words);
+    assert.ok(world.stays(), "and what was there is still there");
+  }
+});
+
+test("Runners: a task of another window gets its box, and this window stays where the user has it", async () => {
+  const world = await updating(), box = () => linesWith(world, "Update of alder");
+  world.starts("T9");
+  await world.time.tick(100);
+  assert.deepStrictEqual([box().length, world.inSight.length], [1, 0]);
+  world.RB.modal(world.RB.h("div"));                                 // any dialog that is closed while it runs
+  world.RB.closeModal();
+  await world.time.tick(100);
+  assert.deepStrictEqual([box().length, world.inSight.length], [1, 0]);
+  await world.ends("T9", "ok", null, {runner: "alder"});
+  // The user's own comes into sight, also when the page hears of it before the answer to the press is there.
+  const {post} = world.RB.api;
+  for (const task of ["T1", "T2"]) {
+    world.RB.api.post = async (...args) => {
+      if (task === "T2") { world.starts(task); await world.time.tick(100); }
+      return Object.assign(await post(...args), {task});
+    };
+    world.inSight.length = 0;
+    await world.press("Update");
+    await world.time.tick(100);
+    assert.ok(world.inSight.length > 0, task);
+    await world.ends(task, "ok", null, {runner: "alder"});
+  }
+});
+
+test("Runners: the buttons of a build have a row of their own that says whose they are", async () => {
+  const world = await openCards([["alder", ["a2", "a1"]]]);
+  const [head, body] = world.under().find(el => el.tag === "table").children;
+  assert.deepStrictEqual(wordsOf(head), ["Build", "From", "Added", "NVIDIA profile"], "a column for each cell");
+  const rows = body.children.map(row => [row.dataset.build, row.attrs.class || "", row.children.length]);
+  assert.deepStrictEqual(rows, [["a2", "", 4], ["a2", "acts", 1], ["a1", "", 4], ["a1", "acts", 1]]);
+  const [cell] = body.children[3].children, [group] = cell.children;
+  assert.deepStrictEqual([cell.attrs.colspan, group.attrs.role, group.attrs["aria-label"], wordsOf(group)],
+    ["4", "group", "a1 (release)", ["Set default", "Apply NVIDIA profile", "Remove"]]);
+  // A practice runner has none.
+  world.has([["alder", ["a2", "a1"], {kind: "fake"}]]);
+  await world.openAgain();
+  await world.press("Builds");
+  assert.strictEqual(world.under().find(el => el.tag === "table").children[1].children.length, 2);
+});
+
+test("Runners: what a build left is removed, and the keys go to the next line, then to the last card", async () => {
+  const world = await openCards([["alder", ["a1"]]]);
+  const other = Object.assign({}, LEFT, {id: "rowan", repo: "example/rowan", name: "rowan"});
+  world.answers["/api/runners/leftovers"] = {leftovers: [LEFT, other]};
+  await world.hears("runners_changed");
+  world.RB.api.del = async () => ({});
+  for (const [name, left, keys] of [["spruce", [other], "Remove, rowan"], ["rowan", [], "More, alder"]]) {
+    const button = world.under().find(el => el.attrs["aria-label"] === `Remove what the build of ${name} left`);
+    await world.hit(button);
+    world.answers["/api/runners/leftovers"] = {leftovers: left};
+    await world.reply("Remove");
+    await world.time.tick(200);
+    assert.deepStrictEqual([leftLines(world).length, world.keys(), world.stays()], [left.length, keys, true]);
+  }
+});
+
+/** Whether a key that is pressed on this button, or held down on it (repeat), does there what it does. */
+const pressedOn = (button, key, repeat) => {
+  let stopped = false;
+  for (const fn of button.heard.keydown || []) fn({key, repeat, preventDefault() { stopped = true; }});
+  return !stopped;
+};
+
+test("Play: Enter that is held down opens the menu and starts nothing, a new press does", async () => {
+  // Held for half a second it repeats: the menu has the keys on its Play by then, and the game started.
+  const world = await playMenu(savesOf({main: savedOf("The Bridge", 27), choice: "main"}));
+  const pressed = (key, repeat) => pressedOn(world.inMenu("Play"), key, repeat);
+  assert.deepStrictEqual([pressed("Enter", true), pressed("Enter", false)], [false, true]);
+  assert.ok(pressed("Tab", true), "Shift and Tab held down go on to the button before it");
+});
+
+test("Open launcher, and Launcher under More: Enter that is held down opens the dialog and presses nothing in it",
+  async () => {
+    // Held for two seconds it opened the launcher's folder 45 times, or looked for a launcher again and again.
+    const known = {name: "my-launcher.exe", tag: null, copy: false};
+    const world = await launching(known, {info: Object.assign({bytes: null, holds: null, older: false}, known),
+                                          open: askOf({offer: inZip(LAUNCHER)})});
+    for (const [words, first] of [["Launcher", "Open folder"], ["Open launcher", "Cancel"]]) {
+      await world.press(words);
+      const button = world.inDialog(first);
+      assert.deepStrictEqual([pressedOn(button, "Enter", true), pressedOn(button, "Enter", false)], [false, true], words);
+      world.RB.closeModal();
+    }
+  });
+
+test("Open launcher: Enter that is held down starts the launcher once, on the card and from the dialog", async () => {
+  // Held for two seconds it started it 46 times: when the dialog closes, the card's button has the keys again.
+  const world = await launching({name: "my-launcher.exe", tag: null, copy: false}, {});
+  const pressed = (key, repeat) => pressedOn(world.button("Open launcher", world.cards()[0]), key, repeat);
+  assert.deepStrictEqual([pressed("Enter", true), pressed("Enter", false), pressed("Tab", true)], [false, true, true]);
+});
+
+test("Play: it starts the default build of the moment it is pressed, which the card names", async () => {
+  // Seen: an update ended under the open menu, and Play started the build of before.
+  const world = await playMenu(savesOf({main: savedOf("The Bridge", 27), choice: "main"}));
+  world.answers["/api/runners"] = [world.card("alder", ["v2.0.0", "v1.0.0"], null)];
+  world.say("runners_changed", {runner: "alder"});
+  await world.time.tick(200);
+  await settle();
+  world.inMenu("Play").heard.click[0]();
+  await settle();
+  assert.strictEqual(world.posted[0].build, "v2.0.0");
+});
+
+test("a double click on the button of a dialog opens it, and its second press does nothing in it", async () => {
+  // Live, on a card's Play: the second click came down beside the menu, where a click closes it, or on a choice of the
+  // menu, which it took: Enter then went back to a backup.
+  const world = await updating(), back = world.document.getElementById("modalBack");
+  const beside = Object.assign(back, {id: "modalBack"}), inside = world.RB.h("label");
+  /** A press as the page hears it first: whether it gets to what lies there, and takes the keys to it. */
+  const press = (target, detail) => ["mousedown", "click"].map(type => {
+    let stopped = false, prevented = false;
+    for (const fn of world.document.heard[type]) {
+      if (!stopped) fn({type, target, detail, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }});
+    }
+    assert.strictEqual(stopped, prevented, type);
+    return !stopped;
+  }).join();
+  const open = () => back.classList.contains("open");
+  for (const target of [beside, inside]) {
+    press(target, 1);
+    world.RB.modal(world.RB.h("div", null, inside));
+    assert.deepStrictEqual([press(target, 2), press(target, 3), open()], ["false,false", "false,false", true]);
+    // A new press is meant for the dialog, and so is a double click that begins on it.
+    assert.deepStrictEqual([press(inside, 1), press(inside, 2)], ["true,true", "true,true"]);
+    assert.deepStrictEqual([press(beside, 1), open()], ["true,true", false], "one click beside it closes it as ever");
+  }
+  // The last dialog was closed by a click: the second press of a double click comes down on the page, on a card's
+  // Update for example. It does nothing there; the next one counts, and so does a double click without a dialog.
+  assert.deepStrictEqual([press(inside, 2), press(inside, 3), press(inside, 1), press(inside, 2)],
+    ["false,false", "false,false", "true,true", "true,true"]);
+  // A question is answered with a double click: the dialog that it was asked from is there again, under the second.
+  const first = world.RB.modal(world.RB.h("div", null, inside)), answer = world.RB.modal(world.RB.h("div"));
+  press(inside, 1);
+  answer();
+  assert.deepStrictEqual([press(inside, 2), press(beside, 2), open()], ["false,false", "false,false", true]);
+  assert.strictEqual(press(inside, 1), "true,true");
+  first();
+});
+
 test("Setup, First runner: a task goes on when the dialog it was started in is closed", async () => {
   // Live: the page showed nothing, neither the download nor the runner that came of it.
   const world = await pressing("setup/runner", {"/api/setup": {steps: [{id: "runner", title: "First runner"}]},
@@ -5370,6 +5890,45 @@ test("a run that failed is called failed on every page, and an invalid one inval
      checks: {counts: {fail: 1}, issues: []}}}, named));
   assert.deepStrictEqual(linesWith(own, "never ranked", "warm lap"),
     ["This run is shown but never ranked. The lines above say why."]);
+});
+
+test("a failed run's page: plain words, what was recorded under Details, and no question for frames", async () => {
+  const id = "20261201T103000Z-alder-a", raw = "no anchor event 1200 s after the start; the hook's log ends: a | b";
+  const failure = {reason: `the run failed: it did not start (${raw})`, headline: "The run failed: it did not start.",
+                   advice: "Run again.", details: raw + " [startup_timeout]"};
+  const page = (more, zones) => pressing("results/" + id, {"/api/runs": [{id, runner: "alder", preset: "a"}],
+    ["/api/runs/" + id]: Object.assign({summary: {id, runner: "alder"}, zones, checks: {counts: {fail: 1}, issues: []},
+      files: [{name: "results.json", bytes: 5}, {name: "run.json", bytes: 5}],
+      verdict: {verdict: "invalid", reasons: [failure.reason, "no measured pass has figures"]}}, more)});
+  const world = await page({failure}, []);
+  assert.deepStrictEqual(linesWith(world, "did not start", "Run again.", "log ends", "no measured pass"),
+    ["The run failed: it did not start.", "Run again.", raw + " [startup_timeout]", "no measured pass has figures"]);
+  // What it recorded can be opened, and stands nowhere else.
+  const parts = world.under().filter(el => el.tag === "details");
+  assert.deepStrictEqual(parts.map(el => wordsOf(el).join("")), ["Details" + raw + " [startup_timeout]"]);
+  assert.deepStrictEqual(world.asked.filter(name => name.includes(id)), [`GET /api/runs/${id}`]);
+  assert.deepStrictEqual(linesWith(world, "Frame-time distribution", "No frames were measured."),
+    ["Frame-time distribution", "No frames were measured."]);
+  // A time in it is the PC's own, as everywhere in the window.
+  const held = await page({failure: Object.assign({}, failure, {advice: "Busy since 2026-12-01 10:00 UTC.",
+                                                                details: "held since 2026-12-01 10:00 UTC [x]"})}, []);
+  const at = held.RB.stamp("2026-12-01T10:00:00Z"), all = wordsOf(held.main()).join("");
+  assert.deepStrictEqual([all.includes(`Busy since ${at}.`), all.includes(`held since ${at} [x]`)], [true, true]);
+  // Where the words say it all there is nothing to open.
+  const short = await page({failure: Object.assign({}, failure, {details: ""})}, []);
+  assert.deepStrictEqual(short.under().filter(el => el.tag === "details"), []);
+  // A run that was never analysed (rbench ended before that), or not to the end, may have frames: it is asked for them,
+  // as ever.
+  for (const more of [{files: [{name: "run.json", bytes: 5}]}, {flags: [{flag: "analysis_failed", text: "x"}]}]) {
+    const cut = await page(Object.assign({failure}, more), []);
+    assert.deepStrictEqual(cut.asked.filter(name => name.includes(id)).sort(),
+      [`GET /api/runs/${id}`, `GET /api/runs/${id}/histogram`]);
+    assert.deepStrictEqual(linesWith(cut, "No frames were measured."), []);
+  }
+  // A run with a measured zone is asked for both, as ever.
+  const flown = await page({failure: null}, [{zone: 1, seconds: 60}]);
+  assert.deepStrictEqual(flown.asked.filter(name => name.includes(id)).sort(),
+    [`GET /api/runs/${id}`, `GET /api/runs/${id}/frames`, `GET /api/runs/${id}/histogram`]);
 });
 
 test("Home names the build that is not ranked: another one of the same runner may be", async () => {

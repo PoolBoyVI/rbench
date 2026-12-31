@@ -25,7 +25,6 @@
   };
   const applyNvidia = (id, key) => RB.api.post(`/api/runners/${enc(id)}/builds/${enc(key)}/nvprofile`);
   const applied = answer => answer.state === "set" || answer.state === "nothing_to_do";
-  let cardsAgain = () => {};                    // what the page's cards show, brought up to date where they are
   const nvLines = {};                           // the line below that was drawn last for a build
   const nvShown = new Set();                    // the tasks whose end in the dialog had that line
 
@@ -33,26 +32,77 @@
    *  of it (library.nvprofile_hint), by default that of the runner's list. While Windows asks, whoever draws the line
    *  anew gets the same one. What came of it takes the text's place; the button stays only when it did not work, and
    *  else the keys go to the line. When the line is gone by then (the dialog closed, another plan) a message says it,
-   *  and the cards show it. */
+   *  and the cards show it. line.holds(): whether it is still true of the runners as they are now, which gives it the
+   *  runner's name of now. */
   RB.nvidiaLine = (id, key, text) => {
     text = text || (RB.buildOf(RB.runner(id), key) || {}).nvprofile_hint;
     if (!text) return null;
+    let good = null;                            // what the last press here brought: true, false, or none yet
     const build = `${id} ${key}`, before = nvLines[build];
     if (before && before.button.getAttribute("aria-busy")) return before;
-    const words = (kind, said, ...more) => RB.statusLine(kind, `NVIDIA profile (${RB.nameOf(id)})`, [said, more]);
+    const title = () => `NVIDIA profile (${RB.nameOf(id)})`;
+    const words = (kind, said, ...more) => RB.statusLine(kind, title(), [said, more]);
     const button = RB.action("Apply NVIDIA profile", async () => {
-      const answer = await applyNvidia(id, key), good = applied(answer);
-      const keys = document.activeElement === button;
+      const answer = await applyNvidia(id, key), keys = document.activeElement === button;
+      good = applied(answer);
       fill(line, [...words(good ? "good" : "warn", answer.text, good ? null : again).children]);
       line.setAttribute("role", "status");
       if (keys) (good ? line : button).focus({preventScroll: true});
       const gone = !line.isConnected;
       if (gone) RB.toast(good ? "good" : "warn", `${RB.nameOf(id)}: ${answer.text}`);
-      await RB.loadRunners().catch(() => {});
-      cardsAgain();
+      await runnersChanged();
     }, "small", {"data-nvidia": id});
     const again = h("div", {class: "row mt8"}, button), line = nvLines[build] = words("info", text, again);
-    return Object.assign(line, {button, tabIndex: -1});
+    const holds = () => {
+      const runner = RB.runner(id), now = RB.buildOf(runner, key);
+      line.children[1].children[0].textContent = title();
+      if (!now) return false;
+      // That a press did not work holds until the card or another window has set the profile.
+      const failed = good === false && !applied((runner.nvprofile || {})[key] || {});
+      return !!(good || failed || button.getAttribute("aria-busy") || now.nvprofile_hint);
+    };
+    return Object.assign(line, {button, holds, tabIndex: -1});
+  };
+
+  // ------------------------------------------------------------------ the page stays while its parts change
+
+  let cardsAgain = () => {};                    // what the page's cards show, brought up to date where they are
+  // The user changed a runner on its card: the cards say so, and what is open on the page stays open.
+  // (When the list cannot be read they stay as they were, so the page says why.)
+  const runnersChanged = () => RB.loadRunners().catch(RB.toastError).then(() => cardsAgain());
+  // How large each runner's shader cache is. It is counted for this page alone, which does not wait for it: caches can
+  // hold hundreds of thousands of files. One count at a time, or slow ones take all the browser's connections: what
+  // changes during one asks for one more, and only what the last one found is shown. While a benchmark, a timed run or
+  // Play runs nothing is counted: who asks then gets no size.
+  let caches = {}, counting = false, countAgain = false;
+  const countCaches = async () => {
+    countAgain = counting;
+    if (counting) return;
+    counting = true;
+    let answer = {};
+    do {
+      countAgain = false;
+      answer = await RB.api.get("/api/runners/caches").catch(() => ({}));
+    } while (countAgain);
+    counting = false;
+    caches = answer.caches || {};
+    cardsAgain();
+  };
+  // Of what stood in this order, the nearest to one that is still there: itself, what came after it, what came before.
+  const nearest = (order, one, there) => {
+    const i = order.indexOf(one);
+    return [one, ...order.slice(i + 1), ...order.slice(0, i).reverse()].find(other => there.includes(other));
+  };
+  // Draw a list of rows again (each button names its row in data-row). The button that has the keys keeps them. When it
+  // goes, the nearest that is left takes them, the same one of another row if there is one, or else instead().
+  const redraw = (box, draw, instead) => {
+    const buttons = () => [...box.querySelectorAll("button")], rowsOf = list => list.map(el => el.dataset.row);
+    const before = buttons(), keys = before.find(el => el === document.activeElement);
+    draw();
+    if (!keys) return;
+    const now = buttons(), row = nearest([...new Set(rowsOf(before))], keys.dataset.row, rowsOf(now));
+    const left = now.filter(el => el.dataset.row === row);
+    (left.find(el => el.textContent === keys.textContent) || left[0] || instead()).focus({preventScroll: true});
   };
 
   // ------------------------------------------------------------------ the Add runner dialog
@@ -632,7 +682,7 @@
         try { await RB.api.del(`/api/runners/${enc(item.id)}/leftover`); } finally { clearTimeout(told); }
         RB.toast("good", "Moved to the Recycle Bin");
         await gone();
-      }, "small", {"aria-label": `Remove what the build of ${name} left`}));
+      }, "small", {"aria-label": `Remove what the build of ${name} left`, "data-row": item.id}));
   };
 
   function sourceTab(ctx, body, done, prefill, go) {
@@ -794,38 +844,41 @@
     return null;
   }
 
+  // The buttons of a build stand in a row of their own below it, as wide as the card (app.css, .builds): beside the
+  // other columns they lay outside of it, where nobody saw them.
   function buildsTable(ctx, runner) {
     const library = RB.isLibrary(runner);
-    return h("div", {class: "table-wrap"}, h("table", null,
-      h("thead", null, h("tr", null, h("th", null, "Build"), h("th", null, "From"), h("th", null, "Added"), h("th", null, "NVIDIA profile"), h("th", null, ""))),
+    return h("div", {class: "table-wrap builds"}, h("table", null,
+      h("thead", null, h("tr", null, h("th", null, "Build"), h("th", null, "From"), h("th", null, "Added"), h("th", null, "NVIDIA profile"))),
       h("tbody", null, (runner.builds || []).map(build => {
-        return h("tr", {"data-build": build.key},
+        const row = {"data-row": build.key};
+        return [h("tr", {"data-build": build.key},
           h("td", null, build.label || build.key, build.key === runner.default_build ? h("span", {class: "tag"}, " default") : null,
             h("div", {class: "muted small mono"}, build.exe_sha256 ? `exe ${RB.short(build.exe_sha256, 12)}` : build.key || "")),
           h("td", {class: "sub small"}, [RB.sourceWords(build.kind, (runner.source || {}).repo), build.tag, build.commit ? RB.short(build.commit, 10) : null].filter(Boolean).join(", ")),
           h("td", {class: "sub small"}, RB.time(build.added_utc)),
-          h("td", {class: "sub small"}, nvWords(runner, build)),
-          h("td", null, library ? h("div", {class: "row end nowrap"},
+          h("td", {class: "sub small"}, nvWords(runner, build))),
+        library ? h("tr", {"data-build": build.key, class: "acts"}, h("td", {colspan: 4},
+          h("div", {class: "row", role: "group", "aria-label": build.label || build.key},
             build.key !== runner.default_build ? RB.action("Set default", async () => {
               await RB.api.put(`/api/runners/${enc(runner.id)}`, {default_build: build.key});
               RB.toast("good", `${build.label} is the default build`);
-              RB.render();
-            }, "ghost small") : null,
+              await runnersChanged();
+            }, "ghost small", row) : null,
             RB.action("Apply NVIDIA profile", async () => {
               const ok = await RB.confirm("Apply the NVIDIA profile?", "The runner's own program writes its setting into NVIDIA's driver, under the program's name. Windows asks once for administrator rights, unless the runner says that the setting is there already.", "Apply");
               if (!ok) return;
               const answer = await applyNvidia(runner.id, build.key);
               RB.toast(applied(answer) ? "good" : "warn", answer.text || RB.words(answer.state));
-              RB.render();
-            }, "ghost small"),
+              await runnersChanged();
+            }, "ghost small", row),
             (runner.builds || []).length > 1 ? RB.action("Remove", async () => {
               const ok = await RB.confirm(`Remove ${build.label}?`, "Its folder goes to the Recycle Bin. Runs made with it keep their results.", "Remove build", {danger: true});
               if (!ok) return;
               await RB.api.del(`/api/runners/${enc(runner.id)}/builds/${enc(build.key)}`);
               RB.toast("good", "Build removed");
-              await RB.loadRunners();
-              RB.render();
-            }, "ghost small") : null) : null));
+              await runnersChanged();
+            }, "ghost small", row) : null))) : null];
       }))));
   }
 
@@ -844,6 +897,10 @@
     const mine = ++asked, page = window.location.hash;
     return () => mine === asked && !dialogOpen() && window.location.hash === page;
   };
+  // Enter held down on such a button goes on pressing in the dialog, and started the game from the menu of Play: on the
+  // button that has the keys there only a new press counts. So it does on the card's Open launcher, which starts a
+  // program without a dialog, and has the keys again when its dialog closes.
+  const NEW_PRESS = {onkeydown: ev => { if (ev.repeat && ev.key === "Enter") ev.preventDefault(); }};
 
   // ------------------------------------------------------------------ Play and its saves
 
@@ -992,10 +1049,12 @@
     const play = RB.action("Play", async () => {
       if (picked.asks() && !await picked.browse()) return;
       const {save, start} = picked.item();
-      const answer = await actOnSave(runner.id, saves, {action: "play", build: runner.default_build, save, start});
+      // The default build of now: an update may have ended under the open menu, and the card names what it brought.
+      const build = (RB.runner(runner.id) || runner).default_build;
+      const answer = await actOnSave(runner.id, saves, {action: "play", build, save, start});
       close();
-      startTask(answer, `Play: ${runner.display_name}`);
-    }, "primary");
+      startTask(answer, () => `Play: ${RB.nameOf(runner.id)}`);
+    }, "primary", NEW_PRESS);
     const row = (choice, state, first) => {
       const listed = choice.from.length > 1 || !!choice.from[0].hint;
       let at = 0, folder = null, said = PICK_ONE;
@@ -1113,7 +1172,6 @@
     simulated ? `Fake mode: ${opened} would start now. Nothing was started.`
       : again ? `${opened} is open already. rbench has asked Windows to bring it to the front.`
       : `Started ${opened}. Its window can take a moment.`);
-  const launcherChanged = () => RB.loadRunners().catch(() => {}).then(() => cardsAgain());
   const sizeOf = bytes => bytes ? ` (${RB.bytes(bytes)})` : "";
   // Why rbench's copy of a launcher stays on this PC.
   const STAYS = {save: "a save is in its folder", game: "the game file that rbench uses is in its folder",
@@ -1175,25 +1233,25 @@
     const choose = async () => {
       let answer;
       try { answer = await postLauncher(runner.id, Object.assign({action: "choose"}, told)); } catch (error) {
-        if (error.extra && error.extra.chosen) { close(); launcherChanged(); }          // only its start failed
+        if (error.extra && error.extra.chosen) { close(); runnersChanged(); }          // only its start failed
         throw error;
       }
       if (!answer.opened) return;                             // Cancel in Windows' dialog leads back to this one
       close();
       tellOpened(answer);
-      await launcherChanged();
+      await runnersChanged();
     };
     const take = async () => {
       const started = await postLauncher(runner.id, Object.assign({action: "take", program: picked.program}, told,
         offer.take, offer.hosts ? {hosts: offer.hosts} : {}));
       close();
-      startTask(started, `Launcher of ${name}`);
+      startTask(started, () => `Launcher of ${RB.nameOf(runner.id)}`);
     };
     const labelOf = item => (programs.filter(one => one.name === item.name).length > 1 ? item.program : item.name)
       + (offer.kind === "file" ? sizeOf(item.bytes) : "");
     const pick = several ? RB.select("Launcher", programs.map((item, i) => [i, labelOf(item)]), 0,
       value => { picked = programs[Number(value)]; }) : null;
-    const cancel = RB.button("Cancel", () => close(), "ghost");
+    const cancel = RB.button("Cancel", () => close(), "ghost", NEW_PRESS);
     close = RB.modal(h("div", null, h("h1", null, title),
       gone ? h("p", null, "rbench does not find ", fileName(gone), " where it was. ",
         ask.copy ? "An update" : "Its drive may be off, an update",
@@ -1232,7 +1290,7 @@
     const waits = waiting(), {name, tag, copy, bytes} = await postLauncher(runner.id, {action: "info"});
     if (!waits()) return;
     const title = `Launcher of ${runner.display_name}`;
-    let close = null;
+    let close = null, open = true;
     // What becomes of the folder, or null when rbench only forgets where the user's own program is.
     const question = ({holds, older, bytes}) => {
       const too = older ? ` An ${OLDER}` : "";
@@ -1247,6 +1305,7 @@
     const remove = async () => {
       // Asked again: "Open folder" leads there, and what kept the folder may be out of it since the dialog was opened.
       const now = await postLauncher(runner.id, {action: "info"}), {holds, older} = now;
+      if (!open) return;                                              // the user closed the dialog meanwhile
       if (now.name !== name || now.copy !== copy) {                   // another window took another launcher
         close();
         return launcherInfo(runner, startTask);
@@ -1260,7 +1319,7 @@
           : `${left === "kept" ? "The launcher" : "rbench has forgotten this launcher. It"} stays on this PC, because `
             + `${STAYS[left]}.`);
       close();
-      await launcherChanged();
+      await runnersChanged();
     };
     close = RB.modal(h("div", null, h("h1", null, title),
       h("p", null, "Open launcher starts ", fileName(name), copy ? `${tag ? ` from release ${tag}` : ""}. It lies in a `
@@ -1270,11 +1329,11 @@
       h("p", {class: "note mt12"}, "A game you start there plays on the launcher's own save. To go on with that save "
         + "here, quit the game, press Play and pick it there."),
       h("div", {class: "row end mt12"},
-        RB.action("Open folder", () => postLauncher(runner.id, {action: "folder"}), "ghost"),
+        RB.action("Open folder", () => postLauncher(runner.id, {action: "folder"}), "ghost", NEW_PRESS),
         RB.action("Use another", () => { close(); return openLauncher(runner, startTask, true); }, "ghost"),
         RB.action("Remove", remove, "ghost danger"),
         RB.button("Close", () => close(), "primary"))),
-      {narrow: true, label: title});
+      {narrow: true, label: title, onClose: () => { open = false; }});
   }
 
   function runnerCard(ctx, runner, startTask) {
@@ -1283,6 +1342,8 @@
     const kind = RB.runnerSource(runner);
     const elsewhere = RB.hostOf(source.repo);     // on another site than GitHub: its address gets a line of its own
     const badge = slot("row"), facts = slot(), main = slot("row"), buildsBox = slot("hidden mt8");
+    const name = h("span"), address = elsewhere
+      ? RB.addressText(source.address || source.repo, runner.display_name || runner.id, source.repo) : null;
     // The card's first button does what its badge offers, and else what fits where the runner came from. While a press
     // is under way it stays as it is, and takes no second one; what a look found meanwhile shows when the press ends.
     // Nor does it take one while a task adds a build to this runner: that would fetch or build the same again.
@@ -1290,15 +1351,15 @@
     const mainAction = (label, press, attrs) => RB.action(label,
       () => press().finally(() => ctx.later(0, () => showMain(latest))), "", attrs);
     const mainActions = {source: () => mainAction("Rebuild", async () => {
-      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "rebuild"}), `Rebuild of ${runner.display_name}`);
+      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "rebuild"}), () => `Rebuild of ${runner.display_name}`);
     }), picked: () => mainAction("Add new build", async () => {
       const version = versionInput();
       version.need(false);
       const ok = await RB.confirm(`Add a new build of ${runner.display_name}?`, "rbench adds the program at its original place again, as a new build. Name its version so results can tell the builds apart.", "Add build", {extra: version.field});
       if (!ok) return;
-      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), `New build of ${runner.display_name}`);
+      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "picked", version: version.value.trim() || null}), () => `New build of ${runner.display_name}`);
     }, {title: "Adds the program at its original place again, as a new build"}), release: () => mainAction("Update", async () => {
-      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), `Update of ${runner.display_name}`);
+      startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/update`, {kind: "release"}), () => `Update of ${runner.display_name}`);
     })};
     const showMain = update => {
       latest = update;
@@ -1306,7 +1367,8 @@
       const newer = Boolean(update && update.available);
       const wanted = [newer ? {release: "release", rebuild: "source", "picked-changed": "picked"}[update.kind] : null, kind]
         .find(name => mainActions[name]) || "release";
-      if (wanted !== mainKind) {
+      // Not under a dialog, which may give the keys back to it: it changes when the dialog has closed.
+      if (wanted !== mainKind && !(mainButton && dialogOpen())) {
         const keys = mainButton && mainButton === document.activeElement;
         mainKind = wanted;
         fill(main, mainButton = mainActions[wanted]());
@@ -1318,32 +1380,43 @@
     const play = library ? RB.action("Play", () => playMain(runner, startTask), "",
       {title: "Play your own game with this runner: pick the save, or go on with the last one"}) : null;
     const launch = library ? RB.action("Open launcher", () => openLauncher(runner, startTask), "",
-      {title: "Starts the runner's own launcher, a program from the runner's project"}) : null;
-    const launcherMore = library ? RB.action("Launcher", () => launcherInfo(runner, startTask), "ghost") : null;
-    // The open table of builds, drawn again when they have changed; the button that has the keys keeps them. Not
-    // under a dialog, which gives the keys back to the button it was opened with.
+      Object.assign({title: "Starts the runner's own launcher, a program from the runner's project"}, NEW_PRESS)) : null;
+    const launcherMore = library ? RB.action("Launcher", () => launcherInfo(runner, startTask), "ghost hidden") : null;
+    const buildsButton = RB.button("Builds", ev => {
+      const open = buildsBox.classList.toggle("hidden") === false;
+      ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) showBuilds();
+    }, "", {"aria-expanded": "false"});
+    const more = library ? h("summary", {class: "sub small"}, "More") : null;
+    // The open table of builds, drawn again when they have changed; the button that has the keys keeps them, and the
+    // table stays where it was moved to. Not under a dialog, which gives the keys back to the button it was opened
+    // with.
     let shownBuilds = null;
     const showBuilds = () => {
       const builds = JSON.stringify([runner.builds, runner.default_build, runner.nvprofile]);
       if (buildsBox.classList.contains("hidden") || builds === shownBuilds || dialogOpen()) return;
       shownBuilds = builds;
-      const keys = buildsBox.contains(document.activeElement) ? document.activeElement : null;
-      const row = keys && keys.closest("tr");
-      fill(buildsBox, buildsTable(ctx, runner));
-      const same = row && [...buildsBox.querySelectorAll("tr button")].find(b =>
-        b.textContent === keys.textContent && b.closest("tr").dataset.build === row.dataset.build);
-      if (same) same.focus({preventScroll: true});
+      const moved = buildsBox.children.length ? buildsBox.children[0].scrollLeft : 0;
+      redraw(buildsBox, () => fill(buildsBox, buildsTable(ctx, runner)), () => buildsButton);
+      buildsBox.children[0].scrollLeft = moved;
     };
-    // What a look for updates or a task can change on the card. The rest stays, with what is open on it and the focus.
+    // What a look for updates, a task or the user can change of a runner. The rest of the card stays, with what is open
+    // on it and the focus.
     const show = now => {
       runner = now;
       const build = RB.defaultBuild(runner);
       const same = ((now.update || {}).results || []).find(item => item.same);     // why it is no update
+      name.textContent = runner.display_name || runner.id;
+      if (address) address.children[1].setAttribute("aria-label", `Copy the address of ${name.textContent}`);
       fill(badge, updateBadge(now));
       if (library) {
         showMain(now.update);
         play.classList.toggle("hidden", !build);
-        launcherMore.classList.toggle("hidden", !now.launcher);
+        // Not under a dialog: that of this button gives the keys back to it, and only then they go to "More" beside it.
+        if (now.launcher || !dialogOpen()) {
+          if (!now.launcher && launcherMore === document.activeElement) more.focus({preventScroll: true});
+          launcherMore.classList.toggle("hidden", !now.launcher);
+        }
         if (launch.getAttribute("aria-busy") !== "true") {               // while one is made ready it takes no press
           RB.hold(launch, RB.tasksRunning().some(task => task.runner === runner.id && task.kind === "launcher"));
         }
@@ -1352,38 +1425,31 @@
       fill(facts, RB.kv([["Default build", build ? build.label || build.key : "none"],
                          ["Executable", build && build.exe_sha256 ? h("span", {class: "mono"}, `sha256 ${RB.short(build.exe_sha256, 12)}...`) : "-"],
                          ["Profile", runner.profile || "-"], ["Builds", String((runner.builds || []).length)],
-                         ["Cache", RB.num(runner.cache_bytes) ? RB.bytes(runner.cache_bytes) : "-"],
+                         ["Cache", RB.num(caches[runner.id]) ? RB.bytes(caches[runner.id]) : "-"],
                          ["NVIDIA profile", nvWords(runner, build)], same ? ["Newest release", same.text] : null,
                          now.unavailable_since ? ["Unavailable since", RB.time(now.unavailable_since)] : null]));
     };
     show(runner);
     return Object.assign(h("section", {class: "card rcard"},
-      h("div", {class: "top"}, h("div", null, h("div", {class: "rn big"}, RB.swatch(runner.color || RB.colorOf(runner.id)), runner.display_name || runner.id),
+      h("div", {class: "top"}, h("div", null, h("div", {class: "rn big"}, RB.swatch(runner.color || RB.colorOf(runner.id)), name),
         h("div", {class: "sub small mt4"}, elsewhere && kind === "release" ? "release" : RB.sourceWords(kind),
           source.repo ? ": " : "", source.repo && !elsewhere
             ? RB.githubLink(`https://github.com/${source.repo}`, source.repo) : null)),
         badge),
-      elsewhere ? h("div", {class: "sub small"},
-        RB.addressText(source.address || source.repo, runner.display_name || runner.id, source.repo)) : null,
+      address ? h("div", {class: "sub small"}, address) : null,
       facts,
       !library ? h("p", {class: "note"}, runner.kind === "fake" ? "Fake runner of the test mode: nothing to manage." : "Configured in the settings file; manage it there.") : null,
       h("div", {class: "row"}, library ? main : null,
-        play, launch,
-        RB.button("Builds", ev => {
-          const open = buildsBox.classList.toggle("hidden") === false;
-          ev.currentTarget.setAttribute("aria-expanded", open ? "true" : "false");
-          if (open) showBuilds();
-        }, "", {"aria-expanded": "false"}),
+        play, launch, buildsButton,
         library ? RB.action("Open folder", () => RB.api.post(`/api/runners/${enc(runner.id)}/open-folder`), "ghost") : null),
       buildsBox,
-      library ? h("details", null, h("summary", {class: "sub small"}, "More"), h("div", {class: "row mt8"},
+      library ? h("details", null, more, h("div", {class: "row mt8"},
         RB.action("Rename", async () => {
           const input = h("input", {type: "text", value: runner.display_name || runner.id, "aria-label": "New name"});
           const ok = await RB.confirm("Rename runner", "The new name shows in every screen; runs keep their runner id.", "Rename", {extra: h("div", {class: "field"}, input)});
           if (!ok || !input.value.trim()) return;
           await RB.api.put(`/api/runners/${enc(runner.id)}`, {display_name: input.value.trim()});
-          await RB.loadRunners();
-          RB.render();
+          await runnersChanged();
         }, "ghost"),
         RB.action("Main save", () => mainSave(runner), "ghost"),
         launcherMore,
@@ -1420,17 +1486,17 @@
           if (!ok) return;
           if (start === "folder" && !folder) { RB.toast("warn", "No folder with a save was picked, so nothing was started"); return; }
           startTask(await RB.api.post(`/api/runners/${enc(runner.id)}/play`, {build: runner.default_build, purpose: "profile", data_dir: null,
-            start: start === "folder" ? {folder} : start}), `Play once: ${runner.display_name}`);
+            start: start === "folder" ? {folder} : start}), () => `Play once: ${runner.display_name}`);
         }, "ghost"),
         RB.action("Clear cache", async () => {
           const ok = await RB.confirm("Clear the shader cache?", "The next run of this runner builds its pipelines again (a slower first start).", "Clear cache");
           if (!ok) return;
           const answer = await RB.api.post(`/api/runners/${enc(runner.id)}/clear-cache`);
+          delete caches[runner.id];                          // the size of before: a dash until it is counted anew
+          show(runner);
           // It lies in the Recycle Bin (rbench cannot tell when Windows asked and deleted it for good instead).
           RB.toast("good", answer.bytes_freed ? `Cache cleared: ${RB.bytes(answer.bytes_freed)}. Empty the Recycle Bin `
             + "to get the space back." : "There was no cache to clear");
-          await RB.loadRunners();
-          RB.render();
         }, "ghost"),
         RB.action("Remove runner", async () => {
           const launcher = runner.launcher && runner.launcher.copy
@@ -1447,9 +1513,8 @@
           try { left = (await RB.api.del(`/api/runners/${enc(runner.id)}`)).launcher; } finally { clearTimeout(told); }
           const why = STAYS[left];
           RB.toast("good", `Runner removed${why ? `. Its launcher stays on this PC, because ${why}.` : ""}`);
-          await Promise.all([RB.loadRunners(), RB.refreshState()]);
-          RB.render();
-        }, "ghost danger"))) : null), {show});
+          await Promise.all([runnersChanged(), RB.refreshState()]);
+        }, "ghost danger"))) : null), {show, rest: more || buildsButton});
   }
 
   const TASKS = ["download", "unpack", "build", "nvprofile", "play", "launcher"];     // they have a box on the page
@@ -1458,17 +1523,41 @@
   RB.views.runners = async ctx => {
     const opened = Date.now();
     const lookSlot = slot("tasks"), tasksSlot = slot("tasks"), cardsSlot = slot(), leftSlot = slot();
+    const grid = h("div", {class: "grid g3"});
     let cards = null, drawn = false;                // by runner id, once they are drawn; whether the page is
+    caches = {};                                    // those of the last visit are old: a dash until they are counted
+    // Where the keys go when what had them has left the page: on a card to what does no harm when it is pressed once
+    // too often (card.rest: "More", beside "Remove runner"), and without any card to the button of the empty page.
+    const restOf = card => card ? card.rest : cardsSlot.querySelectorAll("button")[0];
+    // What the boxes of tasks offer (offerNvidia) goes when the profile was set on the card, or the build is gone.
+    const showOffers = () => {
+      for (const {offer} of [...tasksSlot.children]) {
+        if (!offer || !offer.parentNode || offer.holds()) continue;
+        const box = offer.parentNode, keys = offer.contains(document.activeElement);
+        offer.remove();
+        if (keys) box.querySelectorAll("button")[0].focus({preventScroll: true});
+      }
+    };
     const showCards = () => {
       if (!ctx.alive) return;
-      const list = RB.data.runners, had = cards || new Map(), keys = document.activeElement;
+      const list = RB.data.runners, had = cards || new Map(), order = [...had.keys()];
       for (const r of list) if (had.has(r.id)) had.get(r.id).show(r);
-      if (cards && cards.size === list.length && list.every(r => cards.has(r.id))) return;
-      const made = list.map(r => had.get(r.id) || runnerCard(ctx, r, startTask));
-      cards = new Map(list.map((r, i) => [r.id, made[i]]));
-      fill(cardsSlot, list.length ? h("div", {class: "grid g3"}, made)
-        : h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
-      if (cardsSlot.contains(keys)) keys.focus({preventScroll: true});
+      if (!dialogOpen()) showOffers();
+      const gone = order.filter(id => !list.some(r => r.id === id));
+      if (cards && !gone.length && order.length === list.length) return;
+      // No card goes under a dialog, which gives the keys back to the button it was opened with: it goes after it.
+      if (gone.length && dialogOpen()) return;
+      const lost = gone.find(id => had.get(id).contains(document.activeElement));
+      cards = new Map(list.map(r => [r.id, had.get(r.id) || runnerCard(ctx, r, startTask)]));
+      if (!list.length) {
+        fill(cardsSlot, h("section", {class: "card"}, RB.empty("No runner yet. Add the runners you want to compare.", "Add your first runner", () => RB.openAddRunner("pick"))));
+      } else if (!order.length) fill(cardsSlot, grid);
+      // A card that stays is not touched: off the page for a moment it would lose the keys, and its table its place.
+      for (const id of gone) had.get(id).remove();
+      [...cards.values()].forEach((card, i) => {
+        if (grid.children[i] !== card) grid.insertBefore(card, grid.children[i] || null);
+      });
+      if (lost) restOf(cards.get(nearest(order, lost, [...cards.keys()]))).focus({preventScroll: true});
     };
     const drawCards = () => RB.loadRunners().then(showCards);
     cardsAgain = showCards;
@@ -1479,17 +1568,33 @@
       if (!added || !added.build || nvShown.has(record.id) || !box.isConnected) return;
       const before = nvLines[`${added.runner} ${added.build}`], line = RB.nvidiaLine(added.runner, added.build);
       if (line && before && tasksSlot.contains(before)) before.remove();
-      if (line) box.append(line);
+      if (line) box.append(box.offer = line);
     };
-    let leftAsked = 0;
+    // A size that is still not known is asked for again when nothing runs any more: a run that was started from the
+    // command line tells nobody that it has ended, and one count may have failed.
+    ctx.every(30000, () => {
+      const known = counting || RB.data.runners.every(r => !RB.isLibrary(r) || RB.num(caches[r.id]));
+      if (!known && !RB.reconnecting() && !(RB.data.app && RB.data.app.busy)) countCaches();
+    });
+    let leftAsked = 0, left = [], shownLeft = "[]";
+    // Drawn when it has changed, or a runner's name in it. Not under a dialog, as the builds of a card.
+    const drawLeft = () => {
+      const now = JSON.stringify(left.map(item => [item, RB.nameOf(item.id)]));
+      if (now === shownLeft || dialogOpen()) return;
+      shownLeft = now;
+      redraw(leftSlot, () => fill(leftSlot, left.length ? h("section", {class: "card mt16"},
+        h("h2", null, "Left over from builds"), left.map(item => leftLine(item, showLeft))) : null),
+      () => restOf([...cards.values()].pop()));
+    };
     const showLeft = async () => {
       const mine = ++leftAsked, list = await leftovers();
       if (mine !== leftAsked) return;                          // what was asked later knows better
-      fill(leftSlot, list.length ? h("section", {class: "card mt16"}, h("h2", null, "Left over from builds"),
-        list.map(item => leftLine(item, showLeft))) : null);
+      left = list;
+      drawLeft();
     };
-    // A task that has ended: a toast says how. What it changed the cards show by themselves (below). agreed: what the
-    // user has said yes to already, when it was started by a question.
+    // A task that has ended: a toast says how. What it changed the cards show by themselves (below). title(): what it
+    // did, with the name that the runner has then. agreed: what the user has said yes to already, when it was started
+    // by a question.
     const taskEnded = (title, record, box, agreed) => {
       const status = (record && record.status) || "ended";
       RB.playEnded(record, box);
@@ -1519,7 +1624,7 @@
       if (record && record.runner && !RB.runner(record.runner)) return;      // the user removed the runner meanwhile
       const worse = record && record.result && record.result.trouble;
       RB.toast(worse ? "warn" : status === "ok" ? "good" : status === "cancelled" ? "info" : "crit",
-        worse ? RB.troubleWords(worse, record.result.save, record.runner)[0] : `${title}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
+        worse ? RB.troubleWords(worse, record.result.save, record.runner)[0] : `${title()}: ${RB.words(status)}${record && record.message ? ". " + plainPart(record.message) : ""}`, 9000);
     };
     // The hosts that the user agreed to with the last download do not give this one: they are named and asked about.
     const otherHosts = async (runner, asked, title, agreed) => {
@@ -1550,12 +1655,14 @@
         }
       }
     };
-    const startTask = (answer, title, agreed) => {
-      if (boxed(answer.task)) return;
-      clearDone();
-      tasksSlot.prepend(RB.taskPanel(ctx, answer.task,
-        {title, onDone: (record, box) => taskEnded(title, record, box, agreed)}));
-      tasksSlot.scrollIntoView({block: "nearest"});
+    // here: it was started in this window, so its box comes into sight. A page that only hears of it stays where it is.
+    const startTask = (answer, title, agreed, here = true) => {
+      if (!boxed(answer.task)) {
+        clearDone();
+        tasksSlot.prepend(RB.taskPanel(ctx, answer.task,
+          {title, onDone: (record, box) => taskEnded(title, record, box, agreed)}));
+      }
+      if (here) tasksSlot.scrollIntoView({block: "nearest"});
     };
     ctx.on(batch => {
       const has = type => batch.some(ev => ev.type === type), changed = has("task_started") || has("closed");
@@ -1564,9 +1671,13 @@
       // the boxes of all tasks come with it (below).
       const running = drawn && changed && !dialogOpen()
         ? RB.tasksRunning().filter(task => TASKS.includes(task.kind)) : [];
-      for (const task of running) startTask({task: task.id}, taskTitle(task));
-      if (has("task_finished")) drawCards().catch(showCards); else if (changed) showCards();
-      if (has("task_finished") || has("runners_changed")) showLeft();
+      for (const task of running) {
+        if (!boxed(task.id)) startTask({task: task.id}, () => taskTitle(task), null, has("closed"));
+      }
+      // "runners": they were read anew, also because another window has changed one.
+      if (has("task_finished")) drawCards().catch(showCards); else if (changed || has("runners")) showCards();
+      if (has("task_finished") || has("runners_changed")) showLeft(); else if (changed || has("runners")) drawLeft();
+      if (has("task_finished") || has("runners_changed") || has("job_finished")) countCaches();
     });
     await drawCards();
     // The box says what was found; of the rest only what the cards say of updates changes: the button keeps the keys.
@@ -1582,10 +1693,11 @@
         }), RB.button("Add runner", () => RB.openAddRunner("pick"), "primary"))),
       lookSlot, tasksSlot, cardsSlot, leftSlot);
     showLeft();
+    countCaches();
     fill(lookSlot, RB.runningTaskPanels(ctx, ["updates"], Object.assign({recentMs: RECENT_MS}, looking))[0]);
     // The box of a task that ended before the page was opened says so, and nothing more comes of it.
     const running = {recentMs: RECENT_MS, title: taskTitle, onDone: (record, box) => {
-      if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(taskTitle(record), record, box);
+      if (RB.live.tasks.get(record.id).ended >= opened) taskEnded(() => taskTitle(record), record, box);
       else {
         RB.playEnded(record, box);
         offerNvidia(record, box);

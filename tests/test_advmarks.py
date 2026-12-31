@@ -606,6 +606,14 @@ class Constructed(Made):
             line = "WARNING pass 3 zone 1 island-road: a window of another program lies over the game: " + several
             self.assertEqual(advmarks._shown(flight.folder, None)(line), "WARNING pass 3 zone 1 island-road: a "
                              "window of another program lies over the game; harness.log names it")
+        # The same for what was in front in the game's place, in each line rbench says it with.
+        for line in ("WARNING pass 1 zone 1 zone-1: the runner's window is not the foreground window",
+                     "WARNING Windows did not bring the runner's window to the front before the first flight",
+                     "the runner's window: not in front, 2560 x 1440 at 0, 0, above it: nothing"):
+            self.assertEqual(advmarks._shown(flight.folder, None)(line + "; in front: Notepad.exe"),
+                             line + "; harness.log says what was in front")
+        with open(os.path.join(os.path.dirname(TESTS), "rbench", "supervise.py"), encoding="utf-8") as handle:
+            self.assertIn('"WARNING %s; in front: %s"', handle.read())
         # Another warning of rbench is shown as it is.
         other = "WARNING pass 1 zone 1 zone-1: the runner's window is not the foreground window"
         self.assertEqual(advmarks._shown(flight.folder, None)(other), other)

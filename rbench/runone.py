@@ -1863,6 +1863,8 @@ def _fly_source(run, prepared, passes):
         pass                            # an extra must not fail a run that flew
     run.hwnd = outcome.hwnd
     run.flags += outcome.flags
+    if outcome.in_front_instead:
+        run.record["in_front_instead"] = outcome.in_front_instead
     for key in ("hook_ready", "first_event", "finished"):
         run.record["timeline_qpc"][key] = outcome.timeline.get(key, 0)
     run.record["input_presses"] = {"accepts": getattr(prepared["device"], "accepts", None),

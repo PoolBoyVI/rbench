@@ -50,6 +50,7 @@ import shutil
 import subprocess
 import threading
 import time
+import tomllib
 
 from . import fetch, github, inspect_exe, library, runners, runtimes, winutil
 
@@ -248,9 +249,10 @@ def _free_bytes(folder):
 
 def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
     """What a source build needs on this PC, checked without installing or downloading anything:
-    {ok, items: [{name, ok, found, detail}], needs: [{name, detail, winget, url, blocking}], tools: {git, rustup,
-    cargo, dxc, link}, toolchain_installed, free_bytes, msvc_version, sdk_version (of the dxc.exe found)}. A missing
-    toolchain is a need but not blocking: the build's own rustup command installs it (the user confirms the plan)."""
+    {ok, items: [{name, ok, found, detail}: found and detail are text for the user], needs: [{name, detail, winget, url,
+    blocking}], tools: {git, rustup, cargo, dxc, link}, toolchain_installed, free_bytes, msvc_version, sdk_version (of
+    the dxc.exe found)}. A missing toolchain is a need but not blocking: the build's own rustup command installs it (the
+    user confirms the plan)."""
     env = _environ(env)
     items, needs = [], []
     tools = {name: find_tool(name, env) for name in ("git", "rustup", "cargo")}
@@ -277,9 +279,11 @@ def preflight(cfg, toolchain=None, env=None, run_vswhere=True):
     item("dxc", dxc, dxc, "the DirectX shader compiler (dxc.exe, part of the Windows SDK) was not found"
          if not dxc else "dxc.exe found")
     free = _free_bytes(library.library_dir(cfg))
-    item("disk", free is None or free >= MIN_FREE_BYTES, free,
-         "%.1f GB free on the library's drive; a build needs at least %d GB" % ((free or 0) / 1e9, MIN_FREE_BYTES >> 30)
-         if free is not None and free < MIN_FREE_BYTES else "enough free space")
+    # As Windows counts, and rounded down: "5.0 GB free, at least 5 GB needed" would be no reason.
+    low, room = free is not None and free < MIN_FREE_BYTES, "%.1f GB" % ((free or 0) * 10 // (1 << 30) / 10)
+    item("disk", not low, None if low or free is None else room,
+         "%s free on the library's drive; a build needs at least %d GB" % (room, MIN_FREE_BYTES >> 30) if low else
+         "the free space could not be read" if free is None else "enough free space")
     installed = toolchain_installed(toolchain, env)
     if toolchain:
         items.append({"name": "toolchain", "ok": installed, "found": toolchain,
@@ -468,7 +472,10 @@ RUNTIME_FILE = "d3d12core.dll"
 SDK_OLDEST = 600                   # a smaller number is hardly a version of the runtime, but another constant
 # In a build script: it may put the runtime beside the program (the two exports and a linker's d3d12.dll are none).
 RUNTIME_MARK = re.compile(r'(?i)d3d12core|agility|microsoft\.direct3d|["/\\]d3d12["/\\]|\bd3d12\w*::')
-RUNTIME_CRATE = re.compile(r'(?im)^name\s*=\s*"[^"]*agility')
+# A loop that only tells the linker the names of libraries: "d3d12" among them is Windows' own file.
+LINKING = re.compile(r'\bfor\s+\w+\s+in\s+&?\[[^\[\]]*\](?:\.\w+\(\))?\s*'
+                     r'\{\s*(?:println!\(\s*"cargo::?rustc-link-[^"]*"(?:\s*,\s*\w+)*\s*,?\s*\);\s*)+\}')
+LOCKED_NAME = re.compile(r'(?m)^name\s*=\s*"([^"]+)"')
 OWN_PACKAGE = re.compile(r'(?m)^name = "([^"]+)"\r?\nversion = .*\n(?!source)')    # in Cargo.lock: the project's own
 COMMENT = re.compile(r"(^|\s)(?://[^\n]*|/\*.*?\*/)", re.M | re.S)
 TESTS = re.compile(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{.*", re.S)
@@ -540,32 +547,169 @@ def sdk_asked(files, build_rs):
     return None
 
 
+def _toml(text):
+    """What a Cargo.toml or Cargo.lock says, {} when it is missing or not understood."""
+    try:
+        return tomllib.loads(text or "")
+    except (ValueError, RecursionError):
+        return {}
+
+
+def _manifest_of(path, manifests):
+    """The Cargo.toml of the crate that this file belongs to: the nearest one above it, or None. (Git holds no path that
+    begins with a slash, but a site can list one, and nothing lies above that.)"""
+    folder = posixpath.dirname(path.lstrip("/"))
+    while folder and posixpath.join(folder, "Cargo.toml") not in manifests:
+        folder = posixpath.dirname(folder)
+    found = posixpath.join(folder, "Cargo.toml")
+    return found if found in manifests else None
+
+
+def _outside_code(path, manifests):
+    """Whether a Rust file may run while cargo builds: it lies in no folder of a crate's own code, or it is the build.rs
+    of a crate (one that lies in such a folder itself)."""
+    return not OWN_CODE & set(path.split("/")[:-1]) or (
+        path.split("/")[-1] == "build.rs" and _crate_prefix(path) + "Cargo.toml" in manifests)
+
+
+def _manifests(rust, manifests):
+    """Those of the Cargo.toml files that _idle needs: of each crate that may have a build script, and the top one."""
+    return {_manifest_of(path, manifests) for path in rust if _outside_code(path, manifests)} - {None} \
+        | {"Cargo.toml"} & set(manifests)
+
+
+def _folder(path):
+    """A folder of the project in one way of writing it (Windows does not tell capitals from small letters)."""
+    return posixpath.normpath(path).lower()
+
+
+def _dependencies(manifest, files, kinds=("dependencies", "build-dependencies")):
+    """[(name, package, folder)] of what this Cargo.toml says its crate needs, on whatever system; name: what the crate
+    calls the package, folder: where it lies in the project, or None. In the top one also what the others refer to."""
+    crate, shared, found = _toml(files.get(manifest)), _toml(files.get("Cargo.toml")).get("workspace"), []
+    try:
+        for table in [crate, crate.get("workspace") or {}, *(crate.get("target") or {}).values()]:
+            for name, what in [pair for kind in kinds for pair in table.get(kind, {}).items()]:
+                folder = posixpath.dirname(manifest)
+                if isinstance(what, dict) and what.get("workspace"):
+                    what, folder = shared["dependencies"][name], ""
+                what = what if isinstance(what, dict) else {}
+                place = posixpath.join(folder, what["path"].replace("\\", "/")) if "path" in what else None
+                found.append((name, str(what.get("package", name)), None if place is None else _folder(place)))
+    except (AttributeError, KeyError, TypeError):
+        pass                                            # not understood: what was read so far
+    return found
+
+
+def _taking_part(files):
+    """{name: its entries in Cargo.lock} of the packages that can take part in the build of the runner: its own, the
+    first, and all that it needs and these need in turn. cargo is held to that file (--locked), which has them for every
+    system and feature, and also what only tests need: rather one too many. None when it cannot be told."""
+    runner, packages = _exporting(files), {}
+    name = _toml_string(files.get(_crate_prefix(runner[0]) + "Cargo.toml") or "", "package", "name") \
+        if len(runner) == 1 else None
+    try:
+        for package in _toml(files.get("Cargo.lock"))["package"]:
+            packages.setdefault(package["name"], []).append(package)
+        found, left = {}, [name]
+        while left:
+            one = left.pop()
+            if one not in found:
+                found[one] = packages[one]
+                left += [text.split()[0] for package in found[one] for text in package.get("dependencies", [])]
+        return found
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return None
+
+
+def _idle(files):
+    """The Cargo.toml files of the crates that surely have no part in the build of the runner, so that their build
+    scripts never run: those of other programs. A second workspace in the project may hold crates of the same names;
+    these are not meant when Cargo.lock has one such package of the project, and the runner's or the top Cargo.toml
+    says that it lies elsewhere."""
+    part, idle = _taking_part(files), set()
+    if part is None:
+        return idle
+    runner = _crate_prefix(_exporting(files)[0]) + "Cargo.toml"
+    places = {next(iter(part)): {_folder(posixpath.dirname(runner))}}
+    for _name, package, folder in _dependencies(runner, files) + _dependencies("Cargo.toml", files):
+        if folder is not None:
+            places.setdefault(package, set()).add(folder)
+    for path in files:
+        crate = _toml(files[path]).get("package") if path.split("/")[-1] == "Cargo.toml" else None
+        name = crate.get("name") if isinstance(crate, dict) else None
+        if not isinstance(name, str):
+            continue                                    # not understood, or no crate: not sure
+        own = [package for package in part.get(name, []) if "source" not in package]
+        elsewhere = name in places and _folder(posixpath.dirname(path)) not in places[name]
+        if name not in part or len(own) == 1 and elsewhere:
+            idle.add(path)
+    return idle
+
+
+def _own_needs(files):
+    """{name: [name]} of the project's own packages in Cargo.lock and those of them that each needs, as Rust writes a
+    name. {} when that file is not understood."""
+    needs = {}
+    try:
+        for package in _toml(files.get("Cargo.lock"))["package"]:
+            if "source" not in package:
+                needs.setdefault(package["name"].replace("-", "_"), []).extend(
+                    text.split()[0].replace("-", "_") for text in package.get("dependencies", []))
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return {}
+    return {name: [need for need in wanted if need in needs] for name, wanted in needs.items()}
+
+
 def _called(paths, files):
-    """The crates and modules that these Rust files name (the first word of a::b), as far as files has their text."""
-    return {name for path in paths for name in re.findall(r"(?<![\w:])(\w+)::", _code(files.get(path) or ""))}
+    """{name: folder or None} of the crates and modules that these Rust files name (the first word of a::b), as far as
+    files has their text, of the crates that are there for a build.rs among them: the name it has for them and their
+    own, and of the crates of the project that all these need in turn, which they may call by yet another name."""
+    called = {name: None for path in paths for name in re.findall(r"(?<![\w:])(\w+)::", _code(files.get(path) or ""))}
+    for path in paths:
+        if path.split("/")[-1] == "build.rs":
+            for *names, folder in _dependencies(_crate_prefix(path) + "Cargo.toml", files, ("build-dependencies",)):
+                called.update({name.replace("-", "_"): folder for name in names})
+    needs, left = _own_needs(files), list(called)
+    while left:
+        more = [name for name in needs.get(left.pop(), []) if name not in called]
+        called.update(dict.fromkeys(more))
+        left += more
+    return called
 
 
 def _scripts(paths, files):
-    """Those of the paths that run while cargo builds: the .rs files outside the folders of a crate's own code, those
-    that a build.rs of files names, and the crates of the project that one of these calls."""
-    named = {posixpath.normpath(_crate_prefix(path) + name) for path, text in files.items()
-             if path.split("/")[-1] == "build.rs" for name in re.findall(r'"([^"\n]+\.rs)"', text)}
-    rust = [path for path in paths if path.endswith(".rs")]
-    found = {path for path in rust if path in named or not OWN_CODE & set(path.split("/")[:-1])}
+    """Those of the paths that can run while cargo builds the runner: the .rs files outside the folders of a crate's own
+    code, but for the crates that have no part in it, those that a build.rs of the others names, and the crates of the
+    project that one of these calls. (A crate whose Cargo.toml says that its build script is a file in the folder of
+    another program is not seen: that would take the Cargo.toml of every crate.)"""
+    rust, idle = [path for path in paths if path.endswith(".rs")], _idle(files)
+    loose = {path: _manifest_of(path, files) for path in rust if _outside_code(path, files)}
+    found = {path for path, crate in loose.items() if crate not in idle}
+    named = {posixpath.normpath(_crate_prefix(path) + name) for path in found if path.split("/")[-1] == "build.rs"
+             for name in re.findall(r'"([^"\n]+\.rs)"', files.get(path) or "")} & set(rust)
+    # A file that is taken in from the folder of another program may take in the ones beside it.
+    lent = {_manifest_of(path, files) for path in named}
+    found |= named | {path for path, crate in loose.items() if crate in lent}
     called = _called(found, files)
-    crates = tuple(_crate_of(path) + "src/" for path in rust if path.endswith("src/lib.rs") and _module(path) in called)
+    crates = tuple(_crate_of(path) + "src/" for path in rust if path.endswith("src/lib.rs") and (
+        _module(path) in called or _folder(_crate_of(path)) in called.values()))
     return [path for path in rust if path in found or path.startswith(crates)]
 
 
 def _may_bring_runtime(files):
     """Whether the build itself may put a D3D12 folder beside the program (cargo's folder for it is a build script's to
-    write into): the project holds the runtime's file, a build script speaks of it, or a crate is named after it. A
-    script may also call a crate of the project that is not among _scripts, because its folder has another name."""
+    write into): the project holds the runtime's file, a build script that can run speaks of it, or a crate that the
+    runner needs is named after it. A script may also call a crate of the project that is not among _scripts, because
+    its folder has another name."""
     lock, scripts = files.get("Cargo.lock") or "", _scripts(files, files)
-    unread = _called(scripts, files) & {name.replace("-", "_") for name in OWN_PACKAGE.findall(lock)}
-    return any(path.lower().endswith(RUNTIME_FILE) for path in files) or bool(RUNTIME_CRATE.search(lock)) \
-        or bool(unread - {_module(path) for path in scripts if path.endswith("src/lib.rs")}) \
-        or any(RUNTIME_MARK.search(_code(files[path])) for path in scripts)
+    own = {name.replace("-", "_") for name in OWN_PACKAGE.findall(lock)}
+    crates = [path for path in scripts if path.endswith("src/lib.rs")]
+    known = {_module(path) for path in crates} | {_folder(_crate_of(path)) for path in crates}
+    return any(path.lower().endswith(RUNTIME_FILE) for path in files) \
+        or any("agility" in name.lower() for name in _taking_part(files) or LOCKED_NAME.findall(lock)) \
+        or any(name in own and not {name, folder} & known for name, folder in _called(scripts, files).items()) \
+        or any(RUNTIME_MARK.search(LINKING.sub("", _code(files[path]))) for path in scripts)
 
 
 def runtime_missing(files, build_rs, target_dir):
@@ -620,7 +764,12 @@ def _runtime_files(files, listed, build_rs, read):
         return {}
     if asked[0] == library.pinned_d3d12_version():
         return more
-    scripts = _scripts(rust, files)
+    # First what tells which build scripts can run: most of these Cargo.toml files are in `files` already.
+    crates = _manifests(rust, {path for path in listed if path.split("/")[-1] == "Cargo.toml"}) - set(files)
+    if len(crates) > MAX_LOOKED:
+        return {}
+    more.update({path: read(path) for path in sorted(crates)})
+    scripts = _scripts(rust, dict(files, **more))
     if len(scripts) > 3 * MAX_LOOKED:
         return {}
     for other in [path for path in likely if LIKELY.search(path)] + scripts:
@@ -651,7 +800,8 @@ def remote_files(repo, commit, cancel=None):
 
     def read(path):
         fetch.check_cancel(cancel)
-        return site.file_at(repo, commit, path, MAX_REPO_FILE, cancel).decode("utf-8", "replace")
+        # "-sig": without the mark that some editors put before the first character. cargo skips it too.
+        return site.file_at(repo, commit, path, MAX_REPO_FILE, cancel).decode("utf-8-sig", "replace")
 
     for path in sorted(paths):
         files[path] = read(path)
@@ -676,13 +826,12 @@ def local_files(folder):
                 files[path] = ""                                            # listed, not read
             elif _wanted(path) or name.endswith(".rs"):
                 try:
-                    with open(os.path.join(root, name), "r", encoding="utf-8", errors="replace") as handle:
+                    with open(os.path.join(root, name), "r", encoding="utf-8-sig", errors="replace") as handle:
                         files[path] = handle.read(MAX_REPO_FILE)
                 except OSError:
                     continue
-    folders = {path.rsplit("/", 1)[0] if "/" in path else "" for path in files if path.endswith("build.rs")}
-    return {path: text for path, text in files.items() if not path.endswith("Cargo.toml") or (
-        path.rsplit("/", 1)[0] if "/" in path else "") in folders}
+    needed = _manifests([path for path in files if path.endswith(".rs")], files)
+    return {path: text for path, text in files.items() if not path.endswith("Cargo.toml") or path in needed}
 
 
 LFS_POINTER = b"version https://git-lfs.github.com/spec/"

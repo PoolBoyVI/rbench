@@ -5,6 +5,7 @@ The fixtures are the three failed checks of the first live flight (2026-12-19), 
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import json
 import re
 import unittest
 
@@ -237,6 +238,40 @@ class Headlines(unittest.TestCase):
             self.assertEqual(left, {"headline": "rbench could not tell whether the runner's NVIDIA driver profile "
                                                 "is set.", "advice": plainwords.LEFT_OPEN})
 
+    def test_a_check_of_an_older_rbench_that_called_a_set_profile_not_set(self):
+        def kept(observed, *others, verdict="valid_with_warnings", status="warn"):
+            wrong = plainwords.WORDS["runner.nvprofile"]["warn"]
+            return {"verdict": verdict, "checks": list(others) + [
+                {"id": "runner.nvprofile", "status": status, "observed": observed, "evidence": "the runner's line",
+                 "headline": wrong[0], "advice": wrong[1]}]}
+        said = "the shader heap and DXCache settings are set"
+        document = kept(said, {"id": "run.power", "status": "pass"})
+        before = json.dumps(document)
+        found = plainwords.put_right(document)
+        self.assertEqual(json.dumps(document), before, "what was read stays as it is")
+        self.assertEqual(found["verdict"], "valid")
+        self.assertEqual(found["checks"][1], {"id": "runner.nvprofile", "status": "pass", "observed": "set",
+                                              "evidence": "the runner's line", "headline": "", "advice": ""})
+        # Another warning, or a failed check, keeps the verdict.
+        for status, verdict in (("warn", "valid_with_warnings"), ("fail", "invalid")):
+            found = plainwords.put_right(kept(said, {"id": "run.power", "status": status}, verdict=verdict))
+            self.assertEqual((found["verdict"], found["checks"][1]["status"]), (verdict, "pass"))
+        # Words that say neither: the run keeps its verdict, so it keeps the warning too. Without one the page gave the
+        # verdict no reason but the name of a file.
+        found = plainwords.put_right(kept("the settings could not be read"))
+        self.assertEqual((found["verdict"], found["checks"][0]["status"]), ("valid_with_warnings", "warn"))
+        given = report.validity({"status": "complete"}, {}, found)
+        self.assertEqual([line for line in given["warnings"] if "check" in line],
+                         ["1 check(s) gave a warning: runner.nvprofile"])
+        self.assertIn("could not tell whether", found["checks"][0]["headline"])
+        self.assertEqual(found["checks"][0]["observed"], "the settings could not be read")
+        # What was right stays, and what is no list of checks comes back as it came.
+        for right in (kept("not set"), kept(plainwords.PROFILE_SMALL % (1024, 2048)), kept("set", status="pass"),
+                      kept("the shader heap setting is not set setting=0x001abc0f value=0x00000000"),
+                      kept("the shader heap and DXCache settings are not set"),
+                      None, {}, {"checks": 5}, {"checks": [5]}):
+            self.assertIs(plainwords.put_right(right), right)
+
 
 class Evidence(unittest.TestCase):
     def test_a_flight_nobody_could_see(self):
@@ -262,11 +297,24 @@ class Evidence(unittest.TestCase):
 
     def test_one_flag_is_told_as_one_thing(self):
         from rbench import checks_api
+
+        def check_of(*flags):
+            found = checks_api._run_entries({"flags": list(flags), "machine": {"quiet": True}, "passes": []}, [], None)
+            return next(item for item in found if item["id"] == "run.flags")
         for flag in checks_api.FLAG_TEXT:
-            found = checks_api._run_entries({"flags": [flag], "machine": {"quiet": True}, "passes": []}, [], None)
-            check = next(item for item in found if item["id"] == "run.flags")
+            check = check_of(flag)
             self.assertNotIn("; ", check["observed"], flag)
-            self.assertTrue(plainwords.plain(check)["headline"].startswith("Something unusual happened"), flag)
+            if flag != "lost_foreground":
+                self.assertTrue(plainwords.plain(check)["headline"].startswith("Something unusual happened"), flag)
+        # A game that was not in front, with nothing over it: said as what it is. Two flags can tell of it.
+        for flags in (("lost_foreground",), ("not_foreground", "lost_foreground")):
+            words = plainwords.plain(check_of(*flags))
+            self.assertEqual(words["headline"], "The game was not the window in front during a flight. rbench saw no "
+                                                "other window over it.")
+            # The likeliest run of this kind failed, because no frame was recorded: nothing says that its result stands.
+            self.assertTrue(words["advice"].startswith("A game that is not in front "), words["advice"])
+        for flags in (("lost_foreground", "window_over_game"), ("lost_foreground", "runner_killed")):
+            self.assertTrue(plainwords.plain(check_of(*flags))["headline"].startswith("2 unusual things"), flags)
 
     def test_colour_codes_paths_and_length(self):
         short = plainwords.short_evidence(FPS_LINE)

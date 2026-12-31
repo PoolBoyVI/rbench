@@ -1565,6 +1565,7 @@ class HarnessTest(unittest.TestCase):
 
             def run(self):
                 self.outcome.code, self.outcome.detail = "ended_by_the_test", "the stand-in supervisor ended at once"
+                self.outcome.in_front_instead = ["the desktop"] if len(handed) == 1 else []
                 return self.outcome
 
         def flown(**more):
@@ -1589,6 +1590,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(handed, [{"provider": "virage", "hook_log": os.path.join(result["run_dir"], "proxy.log"),
                                    "flight_file": flight, "longest_s": 1800}])
         self.assertEqual(record["hook_pack"]["flight_file"], flight)
+        self.assertEqual(record["in_front_instead"], ["the desktop"], "what the supervisor saw in the game's place")
         # Looked at just before the start: no save was in the data folder.
         self.assertEqual(record["save"], dict(NO_SAVE, slots_before=[]))
         self.assertNotIn("save_sha256", record["vendor"])
@@ -1602,6 +1604,7 @@ class HarnessTest(unittest.TestCase):
 
         # A flight from a save around the same stand-in: nothing of the above is its business.
         result, record = flown()
+        self.assertNotIn("in_front_instead", record)
         self.assertEqual(handed[1], {"provider": "shvi", "flight_file": None, "longest_s": 3600,
                                      "hook_log": os.path.join(result["run_dir"], "shvi", "shvi.log")})
         self.assertEqual(record["save"], {"kind": "own", "start": "save", "sha256": None, "snapshot": None})
@@ -1735,7 +1738,8 @@ class HarnessTest(unittest.TestCase):
 
     def failed_new_game(self, fail, speed, code, detail):
         """A practice run of a new game whose start fails in the way `fail` names: it must end failed with that
-        code, say why in one plain text in the record, and say the same in the report it writes."""
+        code, say why in one plain text in the record, and say the same in the report it writes (without the name
+        an error has in the flight's events)."""
         result = core_support.run_fake(self.work, zones="1", provider="virage", fail=fail, speed=speed, stubs=False)
         record, output = result["record"], result["output"]
         self.assertEqual((result["code"], record["status"]), (1, "failed"), output)
@@ -1744,7 +1748,9 @@ class HarnessTest(unittest.TestCase):
             self.assertNotIn(word, detail)
         self.assertIn("FAILED: %s: %s\n" % (code, detail), output)
         with open(os.path.join(result["run_dir"], "report.md"), "r", encoding="utf-8") as handle:
-            self.assertIn("- the run failed: %s (%s)\n" % (report.FAILURE_WORDS[code], detail), handle.read())
+            self.assertIn("- **The run failed: %s.** %s\n" % (
+                report.FAILURE_WORDS[code], detail.partition(": ")[2] if code == "scenario_error" else detail),
+                handle.read())
         self.assertEqual((record["provider"], record["finished_passes"]), ("virage", []))
         self.assertEqual(record["input_presses"], {"accepts": None, "nudges": None})
         # The runner was started, and closed by its window when the run was given up.

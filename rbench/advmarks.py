@@ -100,6 +100,9 @@ RUNNER_STARTED = re.compile(r"^(runner started: process \d+)\b")
 # that name out of what people pass on and say where it stands (report.FLAG_WORDS): a mark does the same.
 WINDOW_OVER_GAME = re.compile(r"^(.*\ba window of another program lies over the game): .+$")
 WINDOW_NAMED_IN = "; harness.log names it"
+# The same for what was in front in the game's place, which these lines of rbench say at their end.
+WINDOW_IN_FRONT = re.compile(r"^(.*\bthe runner's window\b.*?); in front: .+$")
+FRONT_NAMED_IN = "; harness.log says what was in front"
 MEMORY_LISTS = ("vram_mb", "card_used_mb", "ram_mb", "private_mb")      # memory.LOOKS_COLUMNS 1 to 4
 
 _LOCK = threading.Lock()
@@ -149,8 +152,8 @@ def _shown(run_dir, jobs_dir):
     """The function that makes a line of a log fit for a page people take pictures of: what names the user or the
     PC is replaced by the rule of rbench's exports (export.Sanitizer: "<data>" for the data folder, "<home>", a
     foreign path cut to its file's name), which is told the folders this run lies in; the line of a runner's start
-    keeps its process and loses its command line; the warning of a window of another program over the game loses
-    that program's name."""
+    keeps its process and loses its command line; the warnings of a window of another program over the game, or in
+    front in its place, lose that program's name."""
     cfg = {"runs_dir": os.path.dirname(os.path.abspath(run_dir))}
     if jobs_dir:
         cfg["work_dir"] = os.path.dirname(os.path.abspath(jobs_dir))        # the data folder the jobs lie in
@@ -168,6 +171,9 @@ def _shown(run_dir, jobs_dir):
         found = WINDOW_OVER_GAME.match(words)
         if found:
             return found.group(1) + WINDOW_NAMED_IN
+        found = WINDOW_IN_FRONT.match(words)
+        if found:
+            return found.group(1) + FRONT_NAMED_IN
         lower = words.lower()
         # Most lines hold no path, no name and no id of a settings folder: they are shown as they are.
         if not any(sign in words for sign in "\\/~") and not any(name in lower for name in names):

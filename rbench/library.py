@@ -569,8 +569,8 @@ def _public_source(source):
 def list_runners(cfg):
     """The library's runners for the Runners screen (design 7.3.9): [{id, display_name, kind: "library", profile,
     color, source, builds: [{key, label, kind, exe_sha256, added_utc, ..., nvprofile_hint}], default_build, update,
-    cache_bytes, nvprofile: {build key: what is known of its NVIDIA profile}, launcher (launchers.public),
-    unavailable_since}]."""
+    nvprofile: {build key: what is known of its NVIDIA profile}, launcher (launchers.public), unavailable_since}]. How
+    large the caches are is asked apart (cache_sizes): that takes time."""
     from . import launchers
     found = []
     for runner_id in runner_ids(cfg):
@@ -588,12 +588,16 @@ def list_runners(cfg):
             "source": _public_source(record.get("source")), "detected": record.get("detected") or {},
             "builds": [dict(build_summary(build), nvprofile_hint=_nvprofile_hint(cfg, record, build, builds))
                        for build in builds],
-            "default_build": chosen,
-            "update": record.get("update"), "cache_bytes": _folder_bytes(cache_dir(cfg, runner_id)),
+            "default_build": chosen, "update": record.get("update"),
             "nvprofile": {build["key"]: _nvprofile_last(record, build, builds) for build in builds},
             "launcher": launchers.public(cfg, runner_id), "unavailable_since": record.get("unavailable_since"),
             "added_utc": record.get("added_utc")})
     return found
+
+
+def cache_sizes(cfg):
+    """{runner id: the bytes of its shader cache}. Counted file by file, and a cache can hold a hundred thousand."""
+    return {runner_id: _folder_bytes(cache_dir(cfg, runner_id)) for runner_id in runner_ids(cfg)}
 
 
 # ---------------------------------------------------------------- ids, names and colours
